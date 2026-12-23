@@ -145,8 +145,8 @@ pub enum Cmd {
         #[arg(long)]
         timeout: Option<u64>,
     },
-    /// Resume a VM that QEMU paused because this host's disk is full, once there is room on it
-    /// again: its guest carries on from where it stopped
+    /// Resume a paused VM: one QEMU paused because this host's disk is full, once there is room
+    /// on it again, or one whose suspend was cut off. Its guest carries on from where it stopped
     Resume { name: String },
     /// Show which of a running x86-64 VM's displays are plugged in, and plug one in or out
     ///
@@ -1560,10 +1560,10 @@ pub fn script_comment(vm: &Vm, headless: bool) -> String {
     )
 }
 
-/// Whether QEMU has paused the running `vm` because the host's disk is full: None where it runs
-/// on, or its QMP socket does not answer in [`runtime::PAUSE_WAIT`].
-fn disk_full(vm: &Vm) -> Option<runtime::DiskFull> {
-    runtime::disk_full(vm, runtime::PAUSE_WAIT).ok().flatten()
+/// Why the running `vm`'s guest stands still: None where it runs, or its QMP socket does not
+/// answer in [`runtime::PAUSE_WAIT`].
+fn paused(vm: &Vm) -> Option<runtime::Paused> {
+    runtime::paused(vm, runtime::PAUSE_WAIT).ok().flatten()
 }
 
 fn list(json: bool) -> Result<()> {
@@ -1573,8 +1573,8 @@ fn list(json: bool) -> Result<()> {
         for e in &reg.vms {
             let (state, pid, why, headless) = match Vm::load(&e.dir) {
                 Ok(vm) => match runtime::pid(&vm) {
-                    Some(p) => match disk_full(&vm) {
-                        Some(f) => ("paused", Some(p), Some(f.explain(&vm)), false),
+                    Some(p) => match paused(&vm) {
+                        Some(why) => ("paused", Some(p), Some(why.explain(&vm)), false),
                         None => ("running", Some(p), None, runtime::started_headless(&vm)),
                     },
                     None if crate::suspend::saved(&vm) => ("suspended", None, None, false),
@@ -1615,8 +1615,8 @@ fn list(json: bool) -> Result<()> {
                     } else {
                         "stopped"
                     }
-                } else if let Some(f) = disk_full(&vm) {
-                    notes.push(format!("{} is paused: {}", e.name, f.explain(&vm)));
+                } else if let Some(why) = paused(&vm) {
+                    notes.push(format!("{} is paused: {}", e.name, why.explain(&vm)));
                     "paused"
                 } else {
                     if runtime::started_headless(&vm) {
@@ -2047,12 +2047,12 @@ pub fn firewall_note(forwards: &[vm::Forward], windows: bool) -> Option<&'static
 }
 
 /// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
-/// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
-pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
+/// it, paused where `paused` says why its guest stands still.
+pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(String, String)> {
     let c = &vm.config;
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, val: String| v.push((k.into(), val));
-    add("state", runtime::state_line(vm, runtime::pid(vm), full));
+    add("state", runtime::state_line(vm, runtime::pid(vm), paused));
     add("kind", c.profile.describe(host).into());
     add("directory", paths::tilde(&vm.dir));
     add("cpus", create::cpus_line(c.cpus, create::host_cpus()));
@@ -2246,8 +2246,8 @@ fn still_to_do(vm: &Vm, host: Host) -> Vec<String> {
 
 fn show(vm: &Vm, host: Host) {
     println!("{}", vm.name());
-    let full = runtime::running(vm).then(|| disk_full(vm)).flatten();
-    for (k, v) in describe(vm, host, full.as_ref()) {
+    let paused = runtime::running(vm).then(|| paused(vm)).flatten();
+    for (k, v) in describe(vm, host, paused.as_ref()) {
         println!("  {k:<13} {v}");
     }
 }

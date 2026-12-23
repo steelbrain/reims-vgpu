@@ -415,6 +415,31 @@ pub fn under_way(vm: &Vm) -> bool {
         .is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
+/// Whether a suspend of `vm`, or a start that brings it back from one, was cut off part way, as its
+/// reims-ctl was killed: what it leaves is there, and no suspend is under way. Its QEMU, where it
+/// still runs, may stand still, which [`runtime::paused`] asks it.
+pub fn cut_off(vm: &Vm) -> bool {
+    (vm.dir.join(PART).exists() || saved(vm)) && !under_way(vm)
+}
+
+/// Ends the save that a suspend which was cut off left QEMU, at `q`, to write by itself.
+pub fn end_cut_off(q: &mut Qmp) -> Result<()> {
+    if migrating(q)? {
+        q.execute("migrate_cancel", None)?;
+        while migrating(q)? {
+            std::thread::sleep(LOOK);
+        }
+    }
+    Ok(())
+}
+
+/// Once the guest of `vm`, whose suspend was cut off, runs on: gives it back the USB devices the
+/// suspend took out, and removes what there is of its state.
+pub fn clear_cut_off(vm: &Vm, q: &mut Qmp) {
+    crate::usb::put_back(vm, q);
+    let _ = std::fs::remove_dir_all(vm.dir.join(PART));
+}
+
 /// A stop of `vm` while a suspend of it is under way: waits for the suspend, which ends the VM once
 /// it is saved. An error where the VM could not be saved, and runs on.
 pub fn end_with(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {

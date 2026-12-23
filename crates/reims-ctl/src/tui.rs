@@ -155,9 +155,9 @@ struct VmRow {
     dir: PathBuf,
     vm: Result<Vm, String>,
     pid: Option<i32>,
-    /// Whether QEMU has paused the running VM because the host's disk is full, as its QMP
-    /// socket last answered (`probe_paused`).
-    paused: Option<runtime::DiskFull>,
+    /// Why the running VM's guest stands still, as its QMP socket last answered
+    /// (`probe_paused`).
+    paused: Option<runtime::Paused>,
     /// What the running VM's device's reset waits for, as reims-vgpu's line in its QEMU log
     /// says, while it waits ([`reset_waiting`]): QEMU holds the guest meanwhile.
     reset: Option<String>,
@@ -206,9 +206,9 @@ enum Msg {
     /// Apple's catalog of IPSWs, read as the interface starts on an arm64 host, and as the first
     /// arm64 VM's form opens on another (ask_ipsws).
     Ipsws(Result<Vec<reims_restore::catalog::Entry>, String>),
-    /// Whether QEMU has paused a running VM, by its name and QEMU's pid, because the host's disk
-    /// is full, as its QMP socket answered, or why it did not answer (probe_paused).
-    Paused(String, i32, Result<Option<runtime::DiskFull>, String>),
+    /// Why the guest of a running VM, by its name and QEMU's pid, stands still, as its QMP socket
+    /// answered, or why it did not answer (probe_paused).
+    Paused(String, i32, Result<Option<runtime::Paused>, String>),
     /// A line of the wait on an arm64 VM's first boot (watch_first_boot), which leaves the VM
     /// free for other work, its stop among it.
     FirstBoot(Level, String),
@@ -675,8 +675,8 @@ impl App {
         }
     }
 
-    /// Asks each running VM's QMP socket, on a thread of its own, whether QEMU has paused it
-    /// because the host's disk is full (Msg::Paused): one ask at a time for a VM, and one whose
+    /// Asks each running VM's QMP socket, on a thread of its own, whether its guest stands still,
+    /// and why (Msg::Paused): one ask at a time for a VM, and one whose
     /// socket does not answer, as while another program's client is connected to it (qmp.rs),
     /// keeps what it last answered.
     fn probe_paused(&mut self) {
@@ -690,7 +690,7 @@ impl App {
             let (vm, name, tx) = (vm.clone(), r.name.clone(), self.tx.clone());
             std::thread::spawn(move || {
                 let answer =
-                    runtime::disk_full(&vm, runtime::PAUSE_WAIT).map_err(|e| format!("{e:#}"));
+                    runtime::paused(&vm, runtime::PAUSE_WAIT).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(Msg::Paused(name, pid, answer));
             });
         }
@@ -1056,13 +1056,13 @@ impl App {
         match m {
             Msg::Paused(vm, pid, answer) => {
                 self.probing.remove(&vm);
-                if let Ok(full) = answer
+                if let Ok(paused) = answer
                     && let Some(r) = self
                         .rows
                         .iter_mut()
                         .find(|r| r.name == vm && r.pid == Some(pid))
                 {
-                    r.paused = full;
+                    r.paused = paused;
                 }
             }
             Msg::FirstBoot(level, line) => {
@@ -1640,7 +1640,12 @@ impl App {
     fn start(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         if let Some(p) = runtime::pid(&vm) {
-            let s = format!("{} is already running", vm.name());
+            let paused = self.selected().is_some_and(|r| r.paused.is_some());
+            let s = if paused {
+                format!("{} is paused: R resumes it", vm.name())
+            } else {
+                format!("{} is already running", vm.name())
+            };
             return self.say_state(&s, Level::Info, vm.name(), Some(p));
         }
         if self.offer_restart() {
@@ -1712,8 +1717,7 @@ impl App {
         });
     }
 
-    /// Resumes the VM QEMU paused because the host's disk is full (runtime::resume), which
-    /// says why where it does not.
+    /// Resumes the paused VM (runtime::resume), which says why where it does not.
     fn resume(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         self.spawn(&vm.config.name.clone(), "resuming", move |_| {
@@ -3078,12 +3082,14 @@ impl App {
             .rows
             .iter()
             .map(|r| {
+                let paused = r.paused.as_ref().map(runtime::Paused::short);
                 let (state, style) = match (self.activity.get(&r.name), r.pid, &r.vm) {
                     (Some(a), _, _) => (a.clone(), Style::new().fg(Color::Yellow)),
                     (None, _, Err(_)) => ("broken".into(), Style::new().fg(Color::Red)),
-                    (None, Some(_), _) if r.paused.is_some() => {
-                        ("paused: disk full".into(), Style::new().fg(Color::Red))
-                    }
+                    (None, Some(_), _) if paused.is_some() => (
+                        paused.unwrap_or_default().into(),
+                        Style::new().fg(Color::Red),
+                    ),
                     (None, Some(_), _) if r.reset.is_some() => (
                         "reset: waits for GPU".into(),
                         Style::new().fg(Color::Yellow),
@@ -3829,9 +3835,8 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   z           suspend it (an x86-64 VM on a Linux host): save it to disk as it is, its open
               apps with it, and end it; s brings it back where it was. Start it again before
               you update this computer's graphics driver
-  R           resume it, where QEMU paused it because this host's disk is full (its state
-              says so): free space on that disk first; its guest carries on from where it
-              stopped
+  R           resume it, where its state says it is paused, and why: where this host's disk
+              is full, free space on it first; its guest carries on from where it stopped
   K           kill it: power it off at once
   e           edit its settings: CPUs, memory, displays, resolution, borderless, refresh
               rate, GPU, audio, network, logs, extra QEMU arguments (they apply at its next
@@ -5254,10 +5259,10 @@ mod tests {
         ]
         .concat();
         assert_eq!(commands(&running), running_menu);
-        // One QEMU paused because the host's disk is full can be resumed.
+        // A paused one can be resumed.
         let mut paused = vm_row("t");
         paused.pid = Some(1);
-        paused.paused = Some(runtime::DiskFull { file: None });
+        paused.paused = Some(runtime::Paused::CutOff);
         let paused_menu = [
             &[
                 View, Stop, Suspend, Resume, PowerOff, Edit, Usb, Disks, Snapshots,

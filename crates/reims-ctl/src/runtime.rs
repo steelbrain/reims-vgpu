@@ -160,23 +160,75 @@ impl DiskFull {
     }
 }
 
+/// Why a running VM's guest stands still ([`paused`]), which a resume ends ([`resume`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Paused {
+    DiskFull(DiskFull),
+    /// A suspend of it, or a start that brought it back from one, was cut off
+    /// ([`crate::suspend::cut_off`]).
+    CutOff,
+    /// Something else paused it, over QMP.
+    Asked,
+}
+
+impl Paused {
+    /// The VM's state in the interface's list.
+    pub fn short(&self) -> &'static str {
+        match self {
+            Paused::DiskFull(_) => "paused: disk full",
+            Paused::CutOff | Paused::Asked => "paused",
+        }
+    }
+
+    /// What the VM's state says of it: why it is paused, and what to do.
+    pub fn explain(&self, vm: &Vm) -> String {
+        let why = match self {
+            Paused::DiskFull(full) => return full.explain(vm),
+            Paused::CutOff => "a suspend of it, or its start after one, was cut off part way",
+            Paused::Asked => "something paused it through QEMU's control socket",
+        };
+        format!(
+            "{why}. To go on, resume the VM (reims-ctl resume {}, or R in the interface): its \
+             guest carries on from where it stopped",
+            vm.name()
+        )
+    }
+}
+
 /// How long reims-ctl waits for a running VM's QMP socket to say whether QEMU paused it
-/// ([`disk_full`]).
+/// ([`paused`]).
 pub const PAUSE_WAIT: Duration = Duration::from_secs(2);
 
 /// How often a stop with no timeout asks whether QEMU paused the VM while it waits for the
 /// guest to shut down ([`stop`]).
 const PAUSE_LOOK: Duration = Duration::from_secs(2);
 
-/// Whether QEMU has paused the running `vm` because the host's disk is full ([`DiskFull`]), as
-/// its QMP socket answers within `wait`: an error where it does not answer, as while another
-/// program's client is connected to it (qmp.rs).
-pub fn disk_full(vm: &Vm, wait: Duration) -> Result<Option<DiskFull>> {
+/// Why the guest of the running `vm` stands still, None where it runs, as its QMP socket answers
+/// within `wait`: an error where it does not answer, as while another program's client is
+/// connected to it (qmp.rs), a suspend's or a start's among them. QEMU's own state is `paused` for
+/// a VM stopped over QMP, as a suspend stops it, and `postmigrate` once a suspend's state is
+/// written; a Mac that sleeps, and one still starting, are in others, and not paused.
+pub fn paused(vm: &Vm, wait: Duration) -> Result<Option<Paused>> {
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), wait)?;
-    if q.execute("query-status", None)?["status"] != "io-error" {
-        return Ok(None);
+    let status = q.execute("query-status", None)?;
+    Ok(match status["status"].as_str() {
+        Some("io-error") => full_disk(&q.execute("query-block", None)?).map(Paused::DiskFull),
+        Some("paused" | "finish-migrate" | "postmigrate") if crate::suspend::cut_off(vm) => {
+            Some(Paused::CutOff)
+        }
+        Some("paused" | "postmigrate") => Some(Paused::Asked),
+        _ => None,
+    })
+}
+
+/// The refusal of a start of `vm`, which runs already as pid `p`, with the way on where its guest
+/// stands still ([`paused`]).
+fn already_runs(vm: &Vm, p: i32) -> String {
+    let name = vm.name();
+    match paused(vm, PAUSE_WAIT) {
+        Ok(Some(why)) => format!("{name} already runs (pid {p}), paused: {}", why.explain(vm)),
+        _ => format!("{name} already runs (pid {p})"),
     }
-    Ok(full_disk(&q.execute("query-block", None)?))
 }
 
 /// The disk `query-block`'s answer, `blocks`, says found the host's disk full, if any.
@@ -205,7 +257,9 @@ const RESUME_WATCH: Duration = Duration::from_secs(2);
 ///
 /// A suspended VM whose start was cut off as it brought it back stands still in its QEMU, its
 /// state there still. Its guest runs on from that state only once it is out of the next start's
-/// reach ([`crate::suspend::Saved::finish_load`]). The VM is held meanwhile ([`crate::hold`]), so
+/// reach ([`crate::suspend::Saved::finish_load`]). One whose suspend was cut off first has what is
+/// left of it ended, and then has the host's USB devices the suspend took out of it back. The VM
+/// is held meanwhile ([`crate::hold`]), so
 /// one whose start still brings it back is refused.
 pub fn resume(vm: &Vm) -> Result<String> {
     let name = vm.name();
@@ -235,7 +289,14 @@ pub fn resume(vm: &Vm) -> Result<String> {
             })?;
         return Ok(format!("{name}: back where it was when it was suspended"));
     }
+    let cut_off = crate::suspend::cut_off(vm);
+    if cut_off {
+        crate::suspend::end_cut_off(&mut q)?;
+    }
     q.execute("cont", None)?;
+    if cut_off {
+        crate::suspend::clear_cut_off(vm, &mut q);
+    }
     let until = Instant::now() + RESUME_WATCH;
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(200));
@@ -345,13 +406,13 @@ fn displays_line(name: &str, mask: u32) -> String {
 }
 
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
-/// start was ([`started_headless`]), with the command that shows its screen; or paused because
-/// the host's disk is full (`full`); or stopped, with why where its QEMU log tells
+/// start was ([`started_headless`]), with the command that shows its screen; or paused, and why
+/// (`paused`); or stopped, with why where its QEMU log tells
 /// ([`stopped_why`]), or, for an arm64 VM whose first boot is left, that its start finishes it; or
 /// suspended ([`crate::suspend`]).
-pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String {
-    match (pid, full) {
-        (Some(p), Some(f)) => format!("paused (pid {p}): {}", f.explain(vm)),
+pub fn state_line(vm: &Vm, pid: Option<i32>, paused: Option<&Paused>) -> String {
+    match (pid, paused) {
+        (Some(p), Some(why)) => format!("paused (pid {p}): {}", why.explain(vm)),
         (Some(p), None) if started_headless(vm) => format!(
             "running headless (pid {p}), with no window: reims-ctl view {} shows its screen",
             vm.name()
@@ -2538,7 +2599,7 @@ fn ready_to_run(
         if crate::first_boot::left(vm) {
             bail!("{}", first_boot_runs(vm, p));
         }
-        bail!("{} already runs (pid {p})", vm.name());
+        bail!("{}", already_runs(vm, p));
     }
     crate::snapshot::refuse_waiting(vm)?;
     refuse_shared_files(vm)?;
@@ -2897,6 +2958,10 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// whatever its `timeout` ([`crate::suspend::end_with`]); with `force` it gives the save up and ends
 /// the VM, saying that the save was not finished.
 ///
+/// A VM whose suspend was cut off stands still, and could not shut down: it runs on first
+/// ([`resume`]), and is then asked to. Where its state was already whole it is powered off, and
+/// stays suspended.
+///
 /// Stopped or not, the markers that keep the host's usbmuxd off the VM's iOS devices go where no
 /// running VM has them ([`crate::usb::hold_ios`]).
 pub fn stop(
@@ -2950,13 +3015,25 @@ fn stop_qemu(
             vm.name()
         );
     }
+    if !force && crate::suspend::cut_off(vm) && matches!(paused(vm, PAUSE_WAIT), Ok(Some(_))) {
+        if crate::suspend::saved(vm) {
+            progress("it is suspended, its state whole: ending its QEMU");
+            return power_off(vm, p, &mut progress);
+        }
+        progress("a suspend of it was cut off, and its guest stands still: resuming it first");
+        if let Err(e) = resume(vm) {
+            progress(&format!("{e:#}"));
+        }
+    }
     // Whether neither the keys nor the button reached the guest.
     let mut unasked = false;
     // A stop with no timeout ends where QEMU paused the VM for a full disk, as it would wait
     // for good: no guest runs to shut down, and it powers nothing off. A QMP socket that does
     // not answer says nothing of a pause.
-    let unpaused = || match disk_full(vm, PAUSE_WAIT) {
-        Ok(Some(f)) if timeout.is_none() => Err(anyhow::Error::msg(f.unstopped(vm))),
+    let unpaused = || match paused(vm, PAUSE_WAIT) {
+        Ok(Some(Paused::DiskFull(f))) if timeout.is_none() => {
+            Err(anyhow::Error::msg(f.unstopped(vm)))
+        }
         _ => Ok(()),
     };
     if !force && !first_boot && timeout.is_none() {
@@ -3026,8 +3103,8 @@ fn stop_qemu(
         }
     }
     // A VM QEMU paused does not shut down: its guest does not run.
-    match disk_full(vm, PAUSE_WAIT) {
-        Ok(Some(f)) => progress(&f.lost(vm)),
+    match paused(vm, PAUSE_WAIT) {
+        Ok(Some(Paused::DiskFull(f))) => progress(&f.lost(vm)),
         _ if first_boot => progress(&format!(
             "{}. Powering it off; reims-ctl start {} then finishes what that boot did",
             first_boot_stop(vm),
@@ -3707,6 +3784,7 @@ impl Drop for TestQemu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     /// The line a plug the guest cannot take reads: one line, naming update-opencore
     #[test]
@@ -5479,6 +5557,8 @@ mod tests {
         status: std::sync::Arc<std::sync::Mutex<&'static str>>,
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         qemu: std::sync::Arc<std::sync::Mutex<Option<TestQemuOf>>>,
+        /// Whether QEMU still writes a suspend's state, until `migrate_cancel`.
+        migrating: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     #[cfg(unix)]
@@ -5531,6 +5611,8 @@ mod tests {
             let status = std::sync::Arc::new(std::sync::Mutex::new(status));
             let qemu = std::sync::Arc::new(std::sync::Mutex::new(None::<TestQemuOf>));
             let (now, running) = (status.clone(), qemu.clone());
+            let migrating = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let writes = migrating.clone();
             let asked = fake_qmp_replying(&vm.qmp_socket(), move |command| {
                 if refused.contains(&command) {
                     let desc = format!("The command {command} has not been found");
@@ -5546,7 +5628,15 @@ mod tests {
                           "io-status": if *now == "io-error" { "nospace" } else { "ok" },
                           "inserted": { "file": FULL_FILE } },
                     ]),
+                    "qom-list" => json!([{ "name": "xhci", "type": "child<qemu-xhci>" }]),
+                    "query-migrate" if writes.load(Ordering::SeqCst) => {
+                        json!({ "status": "active" })
+                    }
                     "query-migrate" => json!({ "status": "completed" }),
+                    "migrate_cancel" => {
+                        writes.store(false, Ordering::SeqCst);
+                        json!({})
+                    }
                     // QEMU runs the failed writes again, which pause the VM again at once where
                     // the disk is still full.
                     "cont" if !full => {
@@ -5570,6 +5660,7 @@ mod tests {
                 status,
                 asked,
                 qemu,
+                migrating,
             }
         }
 
@@ -5757,9 +5848,9 @@ mod tests {
     fn a_vm_paused_on_a_full_host_disk_says_so() {
         let f = FakeQemu::new("full", "io-error", false);
         let p = pid(&f.vm);
-        let paused = state_line(&f.vm, p, disk_full(&f.vm, PAUSE_WAIT).unwrap().as_ref());
+        let paused = state_line(&f.vm, p, super::paused(&f.vm, PAUSE_WAIT).unwrap().as_ref());
         *f.status.lock().unwrap() = "running";
-        let resumed = state_line(&f.vm, p, disk_full(&f.vm, PAUSE_WAIT).unwrap().as_ref());
+        let resumed = state_line(&f.vm, p, super::paused(&f.vm, PAUSE_WAIT).unwrap().as_ref());
 
         let p = p.expect("the test QEMU's pid");
         assert_eq!(
@@ -5785,7 +5876,7 @@ mod tests {
     fn a_resume_resumes_a_vm_paused_on_a_full_disk() {
         let f = FakeQemu::new("resume", "io-error", false);
         let said = resume(&f.vm).unwrap();
-        let after = disk_full(&f.vm, PAUSE_WAIT).unwrap();
+        let after = paused(&f.vm, PAUSE_WAIT).unwrap();
         let commands = f.commands();
 
         assert_eq!(
@@ -5855,6 +5946,65 @@ mod tests {
         );
         assert!(!crate::suspend::saved(&f.vm));
         assert_eq!(*f.status.lock().unwrap(), "running");
+    }
+
+    /// A suspend that was killed part way leaves the VM's guest standing still, its state not whole:
+    /// the VM is paused, and its state and another start's refusal say why and name the way on. A
+    /// resume ends what is left of the save before it lets the guest run, gives it its USB
+    /// devices back and removes the part, and one paused by something else is not said to be cut off.
+    #[test]
+    fn a_vm_whose_suspend_was_cut_off_is_paused_and_a_resume_goes_on() {
+        let mut f = FakeQemu::new("cut-off", "postmigrate", false);
+        f.vm.config.usb = vec![toml::from_str("id = \"1234:5678\"").unwrap()];
+        let asked = paused(&f.vm, PAUSE_WAIT).unwrap();
+        assert_eq!(asked, Some(Paused::Asked));
+        let part = crate::suspend::tests::leave_part(&f.vm);
+        let (name, p) = (f.vm.name(), pid(&f.vm).expect("the test QEMU's pid"));
+        let why = format!(
+            "a suspend of it, or its start after one, was cut off part way. To go on, resume the \
+             VM (reims-ctl resume {name}, or R in the interface): its guest carries on from where \
+             it stopped"
+        );
+        let stands = paused(&f.vm, PAUSE_WAIT).unwrap();
+        assert_eq!(stands, Some(Paused::CutOff));
+        let line = state_line(&f.vm, Some(p), stands.as_ref());
+        assert_eq!(line, format!("paused (pid {p}): {why}"));
+        assert_eq!(
+            already_runs(&f.vm, p),
+            format!("{name} already runs (pid {p}), paused: {why}")
+        );
+
+        f.migrating.store(true, Ordering::SeqCst);
+        let before = f.commands().len();
+        resume(&f.vm).unwrap();
+        let commands = &f.commands()[before..];
+        let at = |c: &str| commands.iter().position(|a| a == c);
+        assert!(at("migrate_cancel") < at("cont"), "{commands:?}");
+        assert!(at("migrate_cancel").is_some(), "{commands:?}");
+        assert!(at("cont") < at("device_add"), "{commands:?}");
+        assert!(!part.exists());
+        assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), None);
+    }
+
+    /// A stop of a VM whose suspend was cut off lets its guest run on first, as one that stands
+    /// still reads no request to shut down and would lose its open apps' work at the timeout. One
+    /// whose state was already whole loses nothing: its QEMU ends, and it stays suspended.
+    #[test]
+    fn a_stop_of_a_vm_whose_suspend_was_cut_off_resumes_it_first() {
+        let timeout = Some(Duration::from_millis(400));
+        let f = FakeQemu::new("cut-off-stop", "paused", false);
+        crate::suspend::tests::leave_part(&f.vm);
+        stop(&f.vm, false, timeout, |_| {}).unwrap();
+        let commands = f.commands();
+        let at = |c: &str| commands.iter().position(|a| a == c);
+        assert!(at("cont").is_some(), "{commands:?}");
+        assert!(at("cont") < at("send-key"), "{commands:?}");
+
+        let f = FakeQemu::new("cut-off-saved", "postmigrate", false);
+        crate::suspend::tests::leave_suspended(&f.vm);
+        stop(&f.vm, false, timeout, |_| {}).unwrap();
+        assert_eq!(f.commands(), ["query-status", "quit"]);
+        assert!(crate::suspend::saved(&f.vm));
     }
 
     /// An audio backend the VM's QEMU was not built with is refused, naming those it has; where

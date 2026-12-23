@@ -36,6 +36,14 @@ pub(crate) fn leave_suspended(vm: &Vm) {
     std::fs::write(dir.join(RECORD), toml::to_string(&record(vm)).unwrap()).unwrap();
 }
 
+/// Leaves `vm` with a suspend that was cut off as it wrote its state: the directory of that.
+pub(crate) fn leave_part(vm: &Vm) -> PathBuf {
+    let part = vm.dir.join(PART);
+    std::fs::create_dir_all(&part).unwrap();
+    std::fs::write(part.join(STATE), "").unwrap();
+    part
+}
+
 fn record(vm: &Vm) -> Record {
     Record {
         version: RECORD_VERSION,
