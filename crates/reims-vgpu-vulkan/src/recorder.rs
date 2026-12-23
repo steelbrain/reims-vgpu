@@ -661,7 +661,8 @@ fn cmd_args_text(text: &str) -> Vec<Value> {
     cmd_args_of(parse_text(text))
 }
 
-/// An encoder command's arguments from the value its text reads as.
+/// An encoder command's arguments from the value its text reads as. The stage of a bind
+/// (`RenderStage`) is none of them: the selector names it.
 fn cmd_args_of(v: Value) -> Vec<Value> {
     match v {
         Value::Map(fields) => match fields.len() {
@@ -676,7 +677,11 @@ fn cmd_args_of(v: Value) -> Vec<Value> {
                     None => vec![],
                 }
             }
-            _ => fields.into_iter().map(|(_, v)| v).collect(),
+            _ => fields
+                .into_iter()
+                .filter(|(k, _)| k != "stage")
+                .map(|(_, v)| v)
+                .collect(),
         },
         Value::Str(_) => vec![],
         other => vec![other],
@@ -3708,10 +3713,13 @@ mod tests {
         assert_eq!(desc_size_pin(&d, "size"), (0, None));
     }
 
-    /// An encoder command's arguments are its variant's fields in order; a tuple variant's its
-    /// values; a unit variant has none
+    /// An encoder command's arguments are its variant's fields in order, but for a bind's stage; a
+    /// tuple variant's its values; a unit variant has none
     #[test]
     fn command_arguments() {
+        use crate::core::platform::render::{RenderCmd, RenderStage};
+        use crate::core::platform::types::NsRange;
+        use crate::core::testkit::FakePlatform;
         #[derive(Debug)]
         #[allow(dead_code)]
         enum Cmd {
@@ -3734,6 +3742,27 @@ mod tests {
         );
         assert_eq!(args(&Cmd::One(7)), [Value::Uint(7)]);
         assert!(args(&Cmd::End).is_empty());
+
+        // The stage of a bind is in its selector, and no argument, whichever stage it is.
+        for stage in [RenderStage::Vertex, RenderStage::Object, RenderStage::Tile] {
+            let bind = RenderCmd::<FakePlatform>::SetBufferOffset {
+                stage,
+                offset: 256,
+                index: 1,
+            };
+            assert_eq!(
+                cmd_args_text(&debug_text(&bind)),
+                [Value::Uint(256), Value::Uint(1)]
+            );
+        }
+        let bind = RenderCmd::<FakePlatform>::SetSamplerStatesLodClamps {
+            stage: RenderStage::Fragment,
+            samplers: &[],
+            lod_min_clamps: &[],
+            lod_max_clamps: &[],
+            range: NsRange::new(3, 0),
+        };
+        assert_eq!(cmd_args_text(&debug_text(&bind)).len(), 4);
     }
 
     /// A call record of `args`, as the stream writes it.
