@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn a_view_past_its_textures_levels_or_slices_is_nil() {
         use crate::core::platform::types::NsRange;
-        const SEL: &str = "newTextureViewWithPixelFormat:textureType:levels:slices:";
+        const SEL: &str = "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:";
         let p = FakePlatform::new();
         let d = p.device();
         let array = p.texture_descriptor(&TextureDesc {
@@ -1092,7 +1092,7 @@ mod tests {
         let view = |t: &Tex, levels: (u64, u64), slices: (u64, u64)| {
             let levels = NsRange::new(levels.0, levels.1);
             let slices = NsRange::new(slices.0, slices.1);
-            t.new_texture_subview(70, 3, levels, slices)
+            t.new_texture_subview_at_index(70, 3, levels, slices, 9)
                 .unwrap()
                 .is_some()
         };

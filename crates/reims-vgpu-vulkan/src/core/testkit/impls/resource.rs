@@ -603,67 +603,6 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         )
     }
 
-    fn new_texture_subview(
-        &self,
-        pixel_format: u64,
-        texture_type: u64,
-        level_range: NsRange,
-        slice_range: NsRange,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        let outside = self.view_outside(level_range, slice_range);
-        let mut desc = self.view_desc();
-        desc.pixel_format = pixel_format;
-        desc.texture_type = texture_type;
-        desc.mipmap_level_count = level_range.length;
-        desc.array_length = slice_range.length;
-        desc.resource_index = None;
-        desc.force_resource_index = false;
-        let parent = self.erase();
-        self.make(
-            Policy::Caught,
-            "newTextureViewWithPixelFormat:textureType:levels:slices:",
-            vec![
-                Arg::U64(pixel_format),
-                Arg::U64(texture_type),
-                Arg::val(&level_range),
-                Arg::val(&slice_range),
-            ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
-        )
-    }
-
-    fn new_swizzled_texture_subview(
-        &self,
-        pixel_format: u64,
-        texture_type: u64,
-        level_range: NsRange,
-        slice_range: NsRange,
-        swizzle: Swizzle,
-    ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
-        let outside = self.view_outside(level_range, slice_range);
-        let mut desc = self.view_desc();
-        desc.pixel_format = pixel_format;
-        desc.texture_type = texture_type;
-        desc.mipmap_level_count = level_range.length;
-        desc.array_length = slice_range.length;
-        desc.swizzle = swizzle;
-        desc.resource_index = None;
-        desc.force_resource_index = false;
-        let parent = self.erase();
-        self.make(
-            Policy::Caught,
-            "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",
-            vec![
-                Arg::U64(pixel_format),
-                Arg::U64(texture_type),
-                Arg::val(&level_range),
-                Arg::val(&slice_range),
-                Arg::val(&swizzle),
-            ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
-        )
-    }
-
     fn new_swizzled_texture_subview_at_index(
         &self,
         pixel_format: u64,

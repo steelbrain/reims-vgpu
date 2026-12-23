@@ -416,23 +416,6 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         pixel_format: u64,
         resource_index: u64,
     ) -> RaiseResult<Option<P::Texture>>;
-    /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:
-    fn new_texture_subview(
-        &self,
-        pixel_format: u64,
-        texture_type: u64,
-        level_range: NsRange,
-        slice_range: NsRange,
-    ) -> RaiseResult<Option<P::Texture>>;
-    /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:
-    fn new_swizzled_texture_subview(
-        &self,
-        pixel_format: u64,
-        texture_type: u64,
-        level_range: NsRange,
-        slice_range: NsRange,
-        swizzle: Swizzle,
-    ) -> RaiseResult<Option<P::Texture>>;
     /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex: SPI
     fn new_swizzled_texture_subview_at_index(
         &self,

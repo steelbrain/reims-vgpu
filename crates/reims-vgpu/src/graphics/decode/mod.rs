@@ -16156,7 +16156,8 @@ lacks {part}"
                     location: 0,
                     length: 1,
                 };
-                (t.new_texture_subview(80, 2, levels, slices).unwrap()).expect("no view")
+                (t.new_texture_subview_at_index(80, 2, levels, slices, 0).unwrap())
+                    .expect("no view")
             })
             .collect();
         let out = (device

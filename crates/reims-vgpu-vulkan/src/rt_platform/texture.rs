@@ -1697,52 +1697,6 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         })
     }
 
-    fn new_texture_subview(
-        &self,
-        pixel_format: u64,
-        texture_type: u64,
-        level_range: NsRange,
-        slice_range: NsRange,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:", self, pixel_format, texture_type, level_range, slice_range), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:";
-            let (levels, slices) = (Some(level_range), Some(slice_range));
-            Ok(self.view(
-                sel,
-                pixel_format,
-                Some(texture_type),
-                levels,
-                slices,
-                None,
-                0,
-            ))
-        })
-    }
-
-    fn new_swizzled_texture_subview(
-        &self,
-        pixel_format: u64,
-        texture_type: u64,
-        level_range: NsRange,
-        slice_range: NsRange,
-        swizzle: Swizzle,
-    ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:", self, pixel_format, texture_type, level_range, slice_range, swizzle), || -> RaiseResult<Option<RtObj<RtTexture>>> {
-            let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:";
-            let (levels, slices) = (Some(level_range), Some(slice_range));
-            let texture_type = Some(texture_type);
-            Ok(self.view(
-                sel,
-                pixel_format,
-                texture_type,
-                levels,
-                slices,
-                Some(swizzle),
-                0,
-            ))
-        })
-    }
-
     fn new_swizzled_texture_subview_at_index(
         &self,
         pixel_format: u64,
@@ -2531,7 +2485,7 @@ mod tests {
         assert_eq!(at.as_ref().map(index), Some(8));
         let (level, slice) = (NsRange::new(0, 1), NsRange::new(2, 1));
         let one = array
-            .new_texture_subview(70, 2, level, slice)
+            .new_texture_subview_at_index(70, 2, level, slice, 0)
             .expect("never a raise");
         let one = one.expect("a slice's 2D view");
         assert_eq!((one.texture_type(), one.array_length()), (2, 1));
@@ -2540,7 +2494,8 @@ mod tests {
             ..DEFAULT_SWIZZLE
         };
         let every = NsRange::new(0, 4);
-        let swizzled = array.new_swizzled_texture_subview(70, 3, level, every, swizzle);
+        let swizzled =
+            array.new_swizzled_texture_subview_at_index(70, 3, level, every, swizzle, 0);
         let swizzled = swizzled.expect("never a raise").expect("a swizzled view");
         assert_eq!(swizzled.usage(), 0x11);
 
@@ -2596,7 +2551,8 @@ mod tests {
             .is_none()
         );
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 2);
-        let refused = alone.new_swizzled_texture_subview(70, 2, level, level, swizzle);
+        let refused =
+            alone.new_swizzled_texture_subview_at_index(70, 2, level, level, swizzle, 0);
         assert!(refused.expect("never a raise").is_none());
         assert_eq!(counted(RtRefusal::Refused.code()), metal + 3);
     }
