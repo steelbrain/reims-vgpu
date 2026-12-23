@@ -48,26 +48,28 @@ pub fn create(from: &File, dst: &Path) -> io::Result<(File, bool)> {
     Ok((f, true))
 }
 
-/// Makes `dst` a reflink of `src`, or returns the file system's refusal.
+/// Makes `dst` a reflink of `src`, on the disk before this returns, so that a record written
+/// after it names no empty file once the power was cut; or returns the file system's refusal.
 #[cfg(target_os = "linux")]
 pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     let from = File::open(src)?;
     let (to, _) = create(&from, dst)?;
     // SAFETY: FICLONE takes the source's descriptor; both are open for the call.
     if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
-        Ok(())
+        super::written(&to)
     } else {
         Err(io::Error::last_os_error())
     }
 }
 
-/// Makes `dst` a clone of `src`, or returns the file system's refusal.
+/// Makes `dst` a clone of `src`, on the disk before this returns, so that a record written
+/// after it names no empty file once the power was cut; or returns the file system's refusal.
 #[cfg(target_os = "macos")]
 pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     let (s, d) = (c_path(src)?, c_path(dst)?);
     // SAFETY: both are NUL-terminated paths, alive for the call.
     if unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) } == 0 {
-        Ok(())
+        super::written(&File::open(dst)?)
     } else {
         Err(io::Error::last_os_error())
     }

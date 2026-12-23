@@ -196,7 +196,8 @@ fn cluster_size(p: &Path) -> io::Result<u64> {
 /// Makes `dst` a block clone of `src`, or returns why not: the two are on different volumes
 /// (ERROR_NOT_SAME_DEVICE), the volume makes no clones (ERROR_NOT_SUPPORTED), or the clone's
 /// own error. A clone is of whole clusters, the last one past the file's end, which the file's
-/// length leaves out.
+/// length leaves out. It is on the disk before this returns, so that a record written after it
+/// names no empty file once the power was cut.
 pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     let from = File::open(src)?;
     let (to, _) = create(&from, dst)?;
@@ -222,5 +223,5 @@ pub fn clone(src: &Path, dst: &Path) -> io::Result<()> {
         control::<_, u8>(&to, FSCTL_DUPLICATE_EXTENTS_TO_FILE, Some(&data), &mut [])?;
         at += count;
     }
-    Ok(())
+    super::written(&to)
 }

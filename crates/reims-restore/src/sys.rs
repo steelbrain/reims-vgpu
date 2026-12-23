@@ -4,6 +4,7 @@
 //! sparse only when asked ([`set_sparse`]). reims-ctl's copies of an image use the clones and the
 //! sparse files too. Positioned reads and writes are reims-apfs's [`reims_apfs::file_at::FileAt`].
 
+use std::fs::File;
 use std::io;
 
 #[cfg(unix)]
@@ -15,6 +16,15 @@ pub use unix::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+/// Writes `clone`, a file [`clone()`] made, to the disk: its list of blocks and its length, which a
+/// file system else keeps in memory for a while.
+fn written(clone: &File) -> io::Result<()> {
+    clone.sync_all()?;
+    #[cfg(test)]
+    tests::WRITTEN.with(|w| w.set(w.get() + 1));
+    Ok(())
+}
 
 /// Whether a new file asked to be sparse is, from the ask's answer, `asked`: yes where it took.
 /// Where it was refused, no where `keeps` says the file's volume keeps no sparse files, whose
@@ -41,6 +51,28 @@ fn sparse_or_plain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many clones [`written`] wrote to the disk on this thread.
+        pub(super) static WRITTEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Each clone made is written to the disk before it is used, and a refused one is not: the
+    /// file system the test runs on takes one arm or the other, and a Mac's always clones.
+    #[test]
+    fn a_clone_is_on_the_disk_once_made() {
+        let d = std::env::temp_dir().join(format!("reims-restore-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), b"a file").unwrap();
+        let made = clone(&d.join("a"), &d.join("b")).is_ok();
+        assert!(made || !cfg!(target_os = "macos"));
+        assert_eq!(WRITTEN.with(std::cell::Cell::get), u32::from(made));
+        if made {
+            assert_eq!(std::fs::read(d.join("b")).unwrap(), b"a file");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// A sparse file asked for is one where the ask took, whatever the volume says, which is
     /// not asked. A refused ask goes on with a plain file where the volume keeps no sparse files,

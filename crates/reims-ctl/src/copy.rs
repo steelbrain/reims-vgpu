@@ -47,9 +47,9 @@ pub fn file_system_of(dir: &Path) -> Option<String> {
 
 /// Copies `src` to `dst`, a file that does not exist yet, with `src`'s permissions: a reflink or
 /// clone where the file system makes one, else a full copy, which `progress` hears of first where
-/// it is long, with its size and why it is no reflink, and then how far it is. A full copy is on
-/// the disk once made: a record written after it and synced is not kept by a power cut that loses
-/// the copy's bytes, which ext4 and XFS else write up to half a minute later.
+/// it is long, with its size and why it is no reflink, and then how far it is. Either is on the
+/// disk once made: a record written after it and synced is not kept by a power cut that loses the
+/// copy's bytes, which ext4 and XFS else write up to half a minute later.
 pub fn file(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
     copy(src, dst, LONG, progress)
 }
