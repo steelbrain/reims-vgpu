@@ -757,6 +757,41 @@ fn a_load_gives_qemu_the_state_as_it_wrote_it() {
     assert_eq!(fake.loaded(), MEMORY);
 }
 
+/// A start killed before it connected to its QEMU leaves that waiting for the state on its socket:
+/// the next one gives it the state, and where there is no socket to give it on, says so in the end
+#[test]
+fn a_start_killed_before_it_connects_is_finished_by_the_next() {
+    let env = Env::new("suspend-unconnected");
+    let (vm, _, answer) = suspended(&env, "sus-unconnected", json!({ "status": "completed" }));
+    answer.unwrap();
+    let mut asked = 0;
+    let fake = Fake::new("sus-unconnected-load", move |command, _| {
+        (command == "query-migrate").then(|| {
+            asked += 1;
+            let status = if asked > 5 { "completed" } else { "setup" };
+            Ok(json!({ "status": status }))
+        })
+    });
+    let mut q = fake.connect();
+    let uri = json!({ "uri": socket_uri(&vm).unwrap() });
+    state_socket(&vm).unwrap();
+    q.execute("migrate-incoming", Some(uri)).unwrap();
+    let s = open(&vm).unwrap();
+    s.finish_load(&vm, &mut q).unwrap();
+    assert!(!vm.state_socket().exists(), "nobody connected");
+    assert_eq!(fake.loaded(), MEMORY);
+    assert!(!saved(&vm));
+
+    leave_suspended(&vm);
+    let fake = Fake::new("sus-unconnected-none", |command, _| {
+        (command == "query-migrate").then(|| Ok(json!({ "status": "setup" })))
+    });
+    let s = open(&vm).unwrap();
+    let e = s.finish_load(&vm, &mut fake.connect()).unwrap_err();
+    assert!(format!("{e:#}").starts_with("connect to QEMU: "), "{e:#}");
+    assert!(saved(&vm));
+}
+
 /// A state that changed on the disk is never given to a guest: its load fails, saying that it is
 /// damaged, though QEMU tells only of a state that broke off, and one that was cut short is refused
 /// before QEMU runs. Both are kept, with the way to boot the VM fresh, which then boots

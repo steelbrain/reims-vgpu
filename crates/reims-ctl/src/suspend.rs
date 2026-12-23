@@ -106,6 +106,9 @@ const QMP_WAIT: Duration = Duration::from_secs(900);
 /// How often a save or a load asks QEMU how it stands.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// How long QEMU has to tell of a connection that a killed start made and left.
+const CONNECTED_WAIT: Duration = Duration::from_secs(1);
+
 /// How long a forced stop waits for a suspend to give its save up.
 const GIVE_UP_WAIT: Duration = Duration::from_secs(5);
 
@@ -1430,6 +1433,19 @@ impl Saved {
         let none = AtomicBool::new(false);
         match q.execute("query-migrate", None)?["status"].as_str() {
             None | Some("none") => self.load_on(q, vm, &none)?,
+            // It waits for a packed state on its socket, or that reims-ctl went as it connected.
+            Some("setup") if self.record.version != RECORD_UNPACKED => {
+                match Unpacking::start(vm, &self.dir.join(STATE)) {
+                    Ok(unpacking) => self.run_loaded(q, vm, &none, Some(unpacking))?,
+                    Err(nobody) => {
+                        std::thread::sleep(CONNECTED_WAIT);
+                        if q.execute("query-migrate", None)?["status"] == "setup" {
+                            return Err(nobody);
+                        }
+                        self.run_loaded(q, vm, &none, None)?;
+                    }
+                }
+            }
             // It has it all, or tells that its state broke off as that reims-ctl went.
             Some(_) => self.run_loaded(q, vm, &none, None)?,
         }
