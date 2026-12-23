@@ -1,6 +1,6 @@
 // RgfxKeptPosts: a post of ring 0's that may not wait and must not be lost where the ring is full
-// (ReimsGraphics::presentOrKeep and postCursor). Header-only and free of the kernel's headers, so its native test
-// (tests/kept_posts_test.cpp) builds it as the kext does.
+// (ReimsGraphics::presentOrKeep, postCursor and setDisplayRate). Header-only and free of the
+// kernel's headers, so its native test (tests/kept_posts_test.cpp) builds it as the kext does.
 //
 // Ring 0 carries every process's creates, so a burst of them can leave it full as a display's state
 // is posted. The poster of such state often holds what the ring's drain needs, or may be on the

@@ -1,10 +1,15 @@
 // The native test of RgfxKeptPosts.hpp: a post that finds ring 0 full is kept, the newest of its
 // kind alone, and posted by a later pass once there is room, and a pass that finds none asks the
-// host for word of it and looks once more.
+// host for word of it and looks once more. Also the source of the display's rate, which is owed
+// until the host has it: a rate kept goes before a newer one is sent, one not answered is posted
+// again or kept, and the work loop posts what is kept.
 #include "RgfxKeptPosts.hpp"
 #include "check.hpp"
 
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <vector>
 
 namespace {
@@ -23,6 +28,36 @@ struct Ring {
 };
 
 constexpr uint32_t kDid = 1, kNoRoom = 2;
+
+// The body of the kext's function whose definition starts `head`.
+std::string bodyOf(const std::string &src, const char *head)
+{
+	const size_t at = src.find(head);
+	check(at != std::string::npos, "the function is defined", head);
+	const size_t end = src.find("\n}\n", at);
+	check(end != std::string::npos, "the function ends", head);
+	return src.substr(at, end - at);
+}
+
+void rateSource()
+{
+	std::ifstream in("src/ReimsGraphics.cpp");
+	check(in.good(), "the kext's source can be read");
+	const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	const std::string rate = bodyOf(src, "void ReimsGraphics::setDisplayRate(");
+	const size_t dropped = rate.find("keptRate = {};");
+	const size_t sent = rate.find("command(RGFX_CMD_SET_DISPLAY_RATE");
+	const size_t kept = rate.find("rgfxPostOrKeep(keptRate, rate,");
+	check(dropped != std::string::npos && sent != std::string::npos && dropped < sent,
+	      "a rate kept of an older mode goes before a newer one is sent");
+	check(kept != std::string::npos && sent < kept, "a rate not answered is posted again or kept");
+	check(bodyOf(src, "UInt32 ReimsGraphics::postKept(").find("rgfxPostKept(fb->keptRate,") !=
+	          std::string::npos,
+	      "the work loop posts a rate kept");
+	check(bodyOf(src, "IOReturn ReimsGraphics::setScanout(")
+	              .find("setDisplayRate(mode.refreshMhz)") != std::string::npos,
+	      "a mode set tells its rate");
+}
 } // namespace
 
 int main()
@@ -96,6 +131,8 @@ int main()
 		          last == kDid && tries == 2,
 		      "room made before the ask is found by the second try");
 	}
+
+	rateSource();
 
 	std::printf("kept_posts_test: OK (%d checks)\n", checks);
 	return 0;

@@ -2105,7 +2105,8 @@ only where no negotiation can carry it.
   not sleep (an arm64 swap's `PRESENT_SURFACE`, posted in the display class's
   gate, and each `MOVE_CURSOR`) waits so without a thread: the kext keeps the
   newest one of each display that found ring 0 full, and its work loop posts it
-  at the record (`RgfxKeptPosts.hpp`).
+  at the record (`RgfxKeptPosts.hpp`). So waits a mode's `SET_DISPLAY_RATE` the
+  host never answered, which the kext sends again.
 - Bit 18, `COMMIT_ORDER`: "Commit order", below.
 - Bit 19, `SURFACE_DEFERRED`: Decided 14, *Deferred pages*.
 - Bit 20, `HOST_TIME`: "Refresh times", below. The kext measures the two

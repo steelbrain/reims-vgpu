@@ -946,6 +946,9 @@ UInt32 ReimsGraphics::postKept(ReimsGraphics *fb)
 	did |= served(rgfxPostKept(fb->keptCursor, [fb](const RgfxMoveCursor &m) {
 		return fb->tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
 	}));
+	did |= served(rgfxPostKept(fb->keptRate, [fb](const RgfxSetDisplayRate &m) {
+		return fb->tryPost(RGFX_CMD_SET_DISPLAY_RATE, &m, sizeof(m), nullptr);
+	}));
 #if defined(__arm64e__)
 	did |= served(rgfxPostKept(fb->keptPresent, [fb](const Present &p) {
 		return fb->sendPresent(p, &fb->mobilePresentSeqno);
@@ -1864,6 +1867,39 @@ bool ReimsGraphics::zeroScanoutRoom()
 	return true;
 }
 
+// Tells the host the rate of the mode set, `refreshMhz`. One the host never answered, the ring or
+// the waiters full, is still owed: it is posted again, or kept for the work loop to post once there
+// is room (postKept), as the display would refresh at the rate before until the next mode. The host
+// keeps the last rate it takes, so one it did take and answered late is the same twice.
+void ReimsGraphics::setDisplayRate(UInt32 refreshMhz)
+{
+	RgfxSetDisplayRate rate = {};
+	rate.display = displayId;
+	rate.refresh_mhz = refreshMhz;
+	// One kept is of a mode before this one: it goes before this one is sent, never after.
+	IOSimpleLockLock(device->keptLock);
+	keptRate = {};
+	IOSimpleLockUnlock(device->keptLock);
+	const IOReturn r = command(RGFX_CMD_SET_DISPLAY_RATE, &rate, sizeof(rate));
+	if (r == kIOReturnSuccess)
+		return;
+	// A device that stopped takes none, and a rate the host refused (kIOReturnError) it refuses
+	// again.
+	const bool owed = r != kIOReturnError && r != kIOReturnNotReady;
+	IOLog("ReimsGraphics: display %u: the rate %u.%03u Hz not set (0x%x): %s\n", displayId,
+	      refreshMhz / 1000, refreshMhz % 1000, r,
+	      owed ? "it is sent again" : "its refreshes keep the rate before");
+	if (!owed)
+		return;
+	IOSimpleLockLock(device->keptLock);
+	const bool posted = rgfxPostOrKeep(keptRate, rate, [this](const RgfxSetDisplayRate &m) {
+		return tryPost(RGFX_CMD_SET_DISPLAY_RATE, &m, sizeof(m), nullptr);
+	});
+	IOSimpleLockUnlock(device->keptLock);
+	if (!posted)
+		kickWorkLoop();
+}
+
 IOReturn ReimsGraphics::setScanout(const Mode &mode)
 {
 	UInt32 stride = strideFor(mode.width);
@@ -1881,16 +1917,8 @@ IOReturn ReimsGraphics::setScanout(const Mode &mode)
 		return r;
 	// Where the host took DISPLAY_RATE, it lists each size again at its screen's other rates, and
 	// runs the display's refreshes at the rate of the mode set; a host that did not lists one rate.
-	if (displayRateTaken) {
-		RgfxSetDisplayRate rate = {};
-		rate.display = displayId;
-		rate.refresh_mhz = mode.refreshMhz;
-		const IOReturn rr = command(RGFX_CMD_SET_DISPLAY_RATE, &rate, sizeof(rate));
-		if (rr != kIOReturnSuccess)
-			IOLog("ReimsGraphics: display %u: the rate %u.%03u Hz not set (0x%x): its refreshes "
-			      "keep the rate before\n",
-			      displayId, mode.refreshMhz / 1000, mode.refreshMhz % 1000, rr);
-	}
+	if (displayRateTaken)
+		setDisplayRate(mode.refreshMhz);
 	const UInt64 span = static_cast<UInt64>(stride) * mode.height;
 	IOLockLock(stateLock);
 	modeSet.set(mode);
@@ -2086,6 +2114,7 @@ bool ReimsGraphics::start(IOService *provider)
 	displayBoundsTaken = false;
 	boundsTold = {};
 	keptCursor = {};
+	keptRate = {};
 	displayCount = 0;
 	refreshes = {};
 	wranglerNotifier = nullptr;
@@ -2780,6 +2809,7 @@ bool ReimsGraphics::startHead(IOService *provider)
 	displayPowerTaken = device->displayPowerTaken;
 	assignedLength = device->assignedLength;
 	keptCursor = {};
+	keptRate = {};
 	started = false;
 	modeSet.reset();
 	largestScanout = 0;

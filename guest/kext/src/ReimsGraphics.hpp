@@ -615,6 +615,7 @@ private:
 	IODeviceMemory *roomMemory(UInt64 offset, UInt64 length) const;
 	IOMemoryMap *mapRoom(UInt64 offset, UInt64 length) const;
 	IOReturn setScanout(const Mode &mode);
+	void setDisplayRate(UInt32 refreshMhz);
 	// The boot screen in the scanout, black, once the display first shows a surface (handleEvent).
 	void clearBootScreen();
 	// The scanout's room, zeroed for a task that is not its last owner (newUserClient): false
@@ -765,6 +766,8 @@ private:
 	IOSimpleLock *keptLock;
 	// Under it: this display's MOVE_CURSOR that found no room (postCursor).
 	RgfxKeptPost<RgfxMoveCursor> keptCursor;
+	// And the rate of the mode set, which the host did not answer (setDisplayRate).
+	RgfxKeptPost<RgfxSetDisplayRate> keptRate;
 #if defined(__arm64e__)
 	// And its present (presentOrKeep).
 	RgfxKeptPost<Present> keptPresent;
