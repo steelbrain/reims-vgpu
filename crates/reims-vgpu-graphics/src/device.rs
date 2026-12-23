@@ -1429,13 +1429,17 @@ pub(crate) struct Shared {
     /// it: called with the count it moves to.
     #[cfg(test)]
     before_count: Mutex<Option<Stop>>,
+    /// Where the tests stop a thread that posts a queue's records handed over once one found no
+    /// room, before it puts the record back: called with the queue's id.
+    #[cfg(test)]
+    before_put_back: Mutex<Option<Stop>>,
     /// How long a quiesce waits for the device's work under way: [`QUIESCE_WITHIN`], but where a
     /// test sets another ([`Device::set_quiesce_within`]).
     #[cfg(test)]
     quiesce_within: Mutex<Duration>,
 }
 
-/// What [`Shared::before_count`] holds.
+/// What [`Shared::before_count`] and [`Shared::before_put_back`] hold.
 #[cfg(test)]
 type Stop = Arc<dyn Fn(u64) + Send + Sync>;
 
@@ -2759,6 +2763,8 @@ impl Device {
             guest_times: Mutex::new(guest_times::Window::default()),
             #[cfg(test)]
             before_count: Mutex::new(None),
+            #[cfg(test)]
+            before_put_back: Mutex::new(None),
             #[cfg(test)]
             quiesce_within: Mutex::new(QUIESCE_WITHIN),
         });
@@ -8023,15 +8029,16 @@ impl Shared {
     }
 
     /// `queue`'s service thread has ended: no record handed over from now on is posted
-    /// ([`Handed::closed`]), and those left are dropped, what follows each run here, in their
-    /// order. A thread posting them still runs what follows those it took.
+    /// ([`Handed::closed`]), and those left are dropped, what follows each run in their order:
+    /// here, or by the thread posting them, where one is, which drops them behind the one it took.
     fn close_handed(&self, queue: &QueueShared) {
         let left = {
             let mut handed = queue.handed.lock();
             handed.closed = true;
-            if !handed.posting {
-                queue.handing.store(false, Ordering::Release);
+            if handed.posting {
+                return;
             }
+            queue.handing.store(false, Ordering::Release);
             std::mem::take(&mut handed.records)
         };
         for record in left {
@@ -8068,7 +8075,8 @@ impl Shared {
     /// Posts the records handed over on `queue`'s ring, oldest first, as far as the ring has room
     /// now, waiting for no room, with no lock held across a post, and runs what follows each
     /// right after it ([`Then`]); one posted after a reset since it was handed over is dropped as a
-    /// post drops it. True where none is left; false where one found no room (it is kept, first,
+    /// post drops it, and so is each once the queue's service thread has ended
+    /// ([`Self::close_handed`]). True where none is left; false where one found no room (it is kept, first,
     /// for a later look) or another thread is posting them (which posts any handed over meanwhile
     /// in its turn). A record that found no room, and its spell of the ring, are noted for the
     /// service thread to tell ([`Self::tell_queue_ring`]). Timed for the host's trace where it
@@ -8100,10 +8108,10 @@ impl Shared {
             handed.posting = true;
         }
         loop {
-            let mut record = {
+            let (mut record, closed) = {
                 let mut handed = queue.handed.lock();
                 match handed.records.pop_front() {
-                    Some(next) => next,
+                    Some(next) => (next, handed.closed),
                     None => {
                         handed.posting = false;
                         queue.handing.store(false, Ordering::Release);
@@ -8111,16 +8119,30 @@ impl Shared {
                     }
                 }
             };
-            let post = self.post_queue(queue, &record.message, record.epoch);
+            let post = if closed {
+                Post::Dropped
+            } else {
+                self.post_queue(queue, &record.message, record.epoch)
+            };
             if post == Post::NoRoom {
                 if record.no_room_since == 0 {
                     record.no_room_since = now_ns();
                     self.note_no_room(queue);
                 }
+                #[cfg(test)]
+                {
+                    let stop = self.before_put_back.lock().clone();
+                    if let Some(stop) = stop {
+                        stop(queue.obj_id);
+                    }
+                }
                 let mut handed = queue.handed.lock();
-                handed.records.push_front(record);
-                handed.posting = false;
-                return (false, posted);
+                // Closed meanwhile, no thread looks at the records again: this one is dropped.
+                if !handed.closed {
+                    handed.records.push_front(record);
+                    handed.posting = false;
+                    return (false, posted);
+                }
             }
             posted += 1;
             if post == Post::Done && record.trip_from != 0 {

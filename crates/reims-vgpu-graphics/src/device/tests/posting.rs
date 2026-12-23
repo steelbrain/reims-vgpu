@@ -840,6 +840,60 @@ fn a_queue_s_destroy_drops_its_handed_records_and_runs_what_follows_them() {
     assert_eq!(produced(&rig), HOLDS * 48, "posted after the destroy");
 }
 
+/// A queue that ends while another thread, having found no room for a record handed over, is about
+/// to put it back loses none: what follows that record runs on that thread, then what follows the
+/// one behind it, once each, with nothing posted
+#[test]
+fn a_record_about_to_be_put_back_as_its_queue_ends_is_dropped_and_what_follows_it_runs() {
+    let host = PostingHost::default();
+    let mut rig = queue_rig(&host);
+    // The service thread looks again only when woken.
+    rig.device
+        .shared
+        .room_poll_ns
+        .store(60_000_000_000, Ordering::Relaxed);
+    let poster = host.poster();
+    for cb in 0..HOLDS {
+        poster.post(&record(cb));
+    }
+    let ran = Ran::default();
+    poster.post_unwaiting(&record(HOLDS), noting(&rig, &ran, 1));
+    poster.post_unwaiting(&record(HOLDS + 1), noting(&rig, &ran, 2));
+    wait_service_thread_parked(&rig);
+
+    let (at, stopped) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (at, wait) = (Mutex::new(at), Mutex::new(wait));
+    *rig.device.shared.before_put_back.lock() = Some(Arc::new(move |_| {
+        at.lock().send(()).unwrap();
+        // Ends as `go` is dropped too, should the test fail first.
+        let _ = wait.lock().recv();
+    }));
+    let queue = rig.device.shared.queues.lock().by_obj[&QUEUE].clone();
+    let shared = Arc::clone(&rig.device.shared);
+    let handler = std::thread::Builder::new()
+        .name("platform-handler".into())
+        .spawn(move || shared.post_handed(&queue))
+        .unwrap();
+    stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
+    assert!(
+        eventually(|| rig.device.queues_serving() == 0),
+        "the queue's service thread did not end"
+    );
+    go.send(()).unwrap();
+    handler.join().unwrap();
+
+    let ran = ran.lock().clone();
+    assert_eq!(ran.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2]);
+    assert!(
+        ran.iter()
+            .all(|(_, thread, _)| thread.as_deref() == Some("platform-handler")),
+        "{ran:?}"
+    );
+    assert_eq!(produced(&rig), HOLDS * 48, "posted after the queue's end");
+}
+
 /// A host that keeps each present's answer for the test to give, and records what the device
 /// told it of its completion rings.
 #[derive(Clone, Default)]
