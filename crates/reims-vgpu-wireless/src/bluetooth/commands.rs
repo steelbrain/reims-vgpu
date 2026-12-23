@@ -1,6 +1,13 @@
-//! The commands the controller answers, and how. Every command gets a Command Complete event
-//! (volume 4, part E, 7.7.14): its opcode, then its return parameters, a status byte first.
+//! The commands the controller answers, and how. Every command but Inquiry gets a Command
+//! Complete event (volume 4, part E, 7.7.14): its opcode, then its return parameters, a status
+//! byte first.
 //!
+//! - Inquiry gets Command Status (7.7.15), and an accepted one ends with Inquiry Complete once
+//!   its length has passed, with no device found, as an adapter's does with nothing near it.
+//!   Refused, it would come again at once for as long as the guest looks for devices: macOS
+//!   26.7.2 repeated a refused one 22,863 times in half a minute, and its Bluetooth daemon,
+//!   turned off meanwhile, did not stop but started anew 10 s later (measured). Inquiry Cancel
+//!   ends one early, with no Inquiry Complete, and is disallowed where none runs.
 //! - A standard command in [`KNOWN`] gets a status of success and return parameters of the
 //!   length the specification gives it: the controller's identity and fixed values for the reads,
 //!   what the host last wrote for the reads of a setting it writes, zeros for the rest. Set
@@ -21,11 +28,17 @@ pub const SUCCESS: u8 = 0x00;
 /// The status of a command the controller does not know.
 pub const UNKNOWN_COMMAND: u8 = 0x01;
 
+/// The status Command Disallowed.
+pub const DISALLOWED: u8 = 0x0c;
+
 /// The status Unsupported Feature or Parameter Value.
 pub const UNSUPPORTED_VALUE: u8 = 0x11;
 
 /// The status Invalid HCI Command Parameters.
 pub const INVALID_PARAMETERS: u8 = 0x12;
+
+/// The code of the Inquiry Complete event.
+pub const INQUIRY_COMPLETE: u8 = 0x01;
 
 /// The code of the Command Complete event.
 pub const COMMAND_COMPLETE: u8 = 0x0e;
@@ -36,6 +49,12 @@ pub const COMMAND_STATUS: u8 = 0x0f;
 /// Hardware Error: the controller failed, and its stack is to reset it (volume 4, part E,
 /// 7.7.16).
 pub const HARDWARE_ERROR: u8 = 0x10;
+
+/// Inquiry.
+pub const INQUIRY: u16 = 0x0401;
+
+/// Inquiry Cancel.
+pub const INQUIRY_CANCEL: u16 = 0x0402;
 
 /// HCI Reset.
 pub const RESET: u16 = 0x0c03;
@@ -48,7 +67,8 @@ pub struct Known {
     pub opcode: u16,
     /// Its bit in the supported commands' map, or None for a command the map has no bit for.
     pub bit: Option<u16>,
-    /// The length of its return parameters, status included.
+    /// The length of its return parameters, status included; for Inquiry, which has none, its
+    /// status alone.
     pub returns: usize,
 }
 
@@ -73,6 +93,8 @@ const fn unlisted(opcode: u16, returns: usize) -> Known {
 /// The standard commands the model answers, by opcode: their bits and the lengths of their
 /// return parameters are the Core specification's (volume 4, part E, 6.27 and 7).
 pub const KNOWN: &[Known] = &[
+    known(0x0401, 0, 1),     // Inquiry
+    known(0x0402, 1, 1),     // Inquiry Cancel
     known(0x080e, 43, 3),    // Read Default Link Policy Settings
     known(0x080f, 44, 1),    // Write Default Link Policy Settings
     known(0x0c01, 46, 1),    // Set Event Mask
@@ -177,6 +199,8 @@ pub enum Effect {
     None,
     /// The controller went back to its state after a reset (HCI Reset).
     Reset,
+    /// An inquiry runs, of this length, in units of 1.28 s.
+    Inquiry(u8),
     /// A command the model does not know.
     Unknown,
 }
@@ -186,6 +210,8 @@ pub enum Effect {
 pub struct Controller {
     /// The address it answers.
     pub address: [u8; 6],
+    /// Whether an inquiry runs.
+    pub inquiring: bool,
     name: Vec<u8>,
     scan_enable: u8,
     class: [u8; 3],
@@ -215,6 +241,7 @@ impl Controller {
     pub fn new(address: [u8; 6]) -> Controller {
         Controller {
             address,
+            inquiring: false,
             name: vec![0; 248],
             scan_enable: 0,
             class: [0; 3],
@@ -243,7 +270,7 @@ impl Controller {
     }
 
     /// The answer to the command `opcode` with `params`: the Command Complete event's return
-    /// parameters, status first, and what answering it did.
+    /// parameters, status first, or Inquiry's status, and what answering it did.
     pub fn command(&mut self, opcode: u16, params: &[u8]) -> (Vec<u8>, Effect) {
         let Some(known) = lookup(opcode) else {
             return (vec![UNKNOWN_COMMAND], Effect::Unknown);
@@ -269,6 +296,24 @@ impl Controller {
             RESET => {
                 self.reset();
                 return Effect::Reset;
+            }
+            INQUIRY => {
+                // The LAPs of the inquiry access codes are 0x9e8b00 to 0x9e8b3f, and an inquiry
+                // is 1 to 0x30 units long.
+                let valid = p(0) <= 0x3f && [p(1), p(2)] == [0x8b, 0x9e];
+                if !valid || !(1..=0x30).contains(&p(3)) {
+                    put(0, &[INVALID_PARAMETERS]);
+                } else if self.inquiring {
+                    put(0, &[DISALLOWED]);
+                } else {
+                    self.inquiring = true;
+                    return Effect::Inquiry(p(3));
+                }
+            }
+            INQUIRY_CANCEL => {
+                if !std::mem::take(&mut self.inquiring) {
+                    put(0, &[DISALLOWED]);
+                }
             }
             0x080e => put(1, &self.link_policy),
             0x080f => self.link_policy = [p(0), p(1)],
@@ -403,6 +448,22 @@ impl Controller {
         }
         f
     }
+}
+
+/// The H4 bytes of the event that answers `opcode` with `returns`: Command Status for Inquiry,
+/// Command Complete for any other.
+pub fn answer(opcode: u16, returns: &[u8]) -> Vec<u8> {
+    if opcode != INQUIRY {
+        return complete(opcode, returns);
+    }
+    let status = returns.first().copied().unwrap_or(SUCCESS);
+    let [lo, hi] = opcode.to_le_bytes();
+    super::h4::event(COMMAND_STATUS, &[status, 1, lo, hi])
+}
+
+/// The H4 bytes of the Inquiry Complete event.
+pub fn inquiry_complete() -> Vec<u8> {
+    super::h4::event(INQUIRY_COMPLETE, &[SUCCESS])
 }
 
 /// The H4 bytes of the Command Complete event that answers `opcode` with `returns`.

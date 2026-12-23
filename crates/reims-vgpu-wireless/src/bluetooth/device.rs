@@ -1,6 +1,6 @@
 //! The device: the H4 splitter, the controller and the bytes waiting for the guest, behind one
-//! lock, with the counts the host has the device log; and, where it shares the host's adapter,
-//! its link to the arbiter ([`super::sharing`]).
+//! lock, with the counts the host has the device log; the thread that ends the guest's inquiries;
+//! and, where it shares the host's adapter, its link to the arbiter ([`super::sharing`]).
 
 use std::collections::{BTreeSet, VecDeque};
 #[cfg(unix)]
@@ -10,20 +10,16 @@ use std::net::Shutdown;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-#[cfg(unix)]
 use std::thread::{self, JoinHandle};
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
-#[cfg(unix)]
-use parking_lot::MutexGuard;
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use super::commands::{self, Controller, Effect};
 use super::h4::{self, Limits, Split, Splitter};
-use super::sharing::Sharing;
 #[cfg(unix)]
-use super::sharing::{self, Host};
+use super::sharing;
+use super::sharing::{Host, Sharing};
 use crate::requests::Requests;
 
 /// The most bytes the controller keeps waiting for the guest. Past it, a new answer is dropped
@@ -50,9 +46,14 @@ pub(super) const FAILURES_MOST: usize = 3;
 #[cfg(unix)]
 const FAILURES_WITHIN: Duration = Duration::from_secs(60);
 
+/// The unit of an inquiry's length.
+const INQUIRY_UNIT: Duration = Duration::from_millis(1280);
+
 /// The device.
 pub struct Device {
     inner: Arc<Mutex<Inner>>,
+    /// Wakes the thread that ends inquiries ([`end_inquiries`]): one started, or the device goes.
+    inquiry: Arc<Condvar>,
 }
 
 impl std::fmt::Debug for Device {
@@ -76,7 +77,6 @@ struct Counts {
 }
 
 /// The device's state.
-#[derive(Debug)]
 struct Inner {
     config: Config,
     /// The guest's packets, each split whole, a data packet's payload with it.
@@ -87,6 +87,14 @@ struct Inner {
     counts: Counts,
     /// The commands the model does not know, asked so far, each logged at its first.
     asked: BTreeSet<u16>,
+    /// The host, told of bytes that come on their own, where it can be.
+    host: Option<Arc<dyn Host>>,
+    /// When the controller's inquiry ends, while one runs ([`Controller::inquiring`]).
+    inquiry_ends: Option<Instant>,
+    /// The thread that ends inquiries, from the first on.
+    inquiries: Option<JoinHandle<()>>,
+    /// Whether the device is being released.
+    released: bool,
     /// Where the device shares the host's adapter: its link to the arbiter.
     #[cfg(unix)]
     shared: Option<Shared>,
@@ -114,6 +122,8 @@ struct Shared {
     asked: Option<(u16, Vec<u8>)>,
     /// Whether the guest had anything from the arbiter on this link.
     served: bool,
+    /// Whether an inquiry of the guest's runs on this link.
+    inquiring: bool,
     /// When the guest was last told that its controller failed, the latest [`FAILURES_MOST`].
     failures: VecDeque<Instant>,
     /// The last link's thread: one at a time, as a new link waits for the last one's thread
@@ -121,12 +131,20 @@ struct Shared {
     reader: Option<JoinHandle<()>>,
 }
 
+/// The time.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the crate has no Clock; the device only paces by it"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
 #[cfg(unix)]
 impl Shared {
     /// Whether the guest may be told now that its controller failed, noted where it may.
-    #[expect(clippy::disallowed_methods, reason = "the crate has no Clock; this only paces")]
     fn may_fail(&mut self) -> bool {
-        let now = Instant::now();
+        let now = now();
         self.failures
             .retain(|at| now.saturating_duration_since(*at) < FAILURES_WITHIN);
         let may = self.failures.len() < FAILURES_MOST;
@@ -148,9 +166,14 @@ impl Device {
                 pending: VecDeque::new(),
                 counts: Counts::default(),
                 asked: BTreeSet::new(),
+                host: None,
+                inquiry_ends: None,
+                inquiries: None,
+                released: false,
                 #[cfg(unix)]
                 shared: None,
             })),
+            inquiry: Arc::new(Condvar::new()),
         }
     }
 
@@ -160,6 +183,7 @@ impl Device {
     /// answers alone.
     pub fn sharing(config: Config, sharing: Sharing) -> Device {
         let device = Device::new(config);
+        device.inner.lock().host = Some(Arc::clone(&sharing.host));
         #[cfg(unix)]
         {
             device.inner.lock().shared = Some(Shared {
@@ -170,6 +194,7 @@ impl Device {
                 merging: None,
                 asked: None,
                 served: false,
+                inquiring: false,
                 failures: VecDeque::new(),
                 reader: None,
             });
@@ -193,9 +218,35 @@ impl Device {
                 self.link(&mut inner);
             }
         }
+        let running = inner.inquiry_ends;
         for split in splits {
             inner.split(split);
         }
+        if inner.controller.inquiring && inner.inquiry_ends != running {
+            self.time_inquiry(&mut inner);
+        }
+    }
+
+    /// Has the inquiry that runs ended on time: the thread that ends inquiries is told of it,
+    /// the first one starting that thread. Where no thread starts, the inquiry ends now.
+    fn time_inquiry(&self, inner: &mut Inner) {
+        if inner.inquiries.is_none() {
+            let device = Arc::clone(&self.inner);
+            let wake = Arc::clone(&self.inquiry);
+            let host = inner.host.clone();
+            #[expect(
+                clippy::disallowed_types,
+                reason = "no driver runs on it: it waits for an inquiry's end"
+            )]
+            let spawned = thread::Builder::new()
+                .name("reims-vgpu.bluetooth-inquiry".into())
+                .spawn(move || end_inquiries(&device, &wake, host.as_deref()));
+            match spawned {
+                Ok(thread) => inner.inquiries = Some(thread),
+                Err(_) => return inner.end_inquiry(),
+            }
+        }
+        self.inquiry.notify_one();
     }
 
     /// Takes up to `buf.len()` of the controller's bytes for the guest, oldest first; how many.
@@ -313,6 +364,7 @@ impl Device {
         shared.merging = None;
         shared.asked = None;
         shared.served = false;
+        shared.inquiring = false;
         let hello = sharing::hello(shared.sharing.identity);
         if inner.send_to_arbiter(&hello) {
             inner.counts.sharing.note("linked", 0);
@@ -320,10 +372,19 @@ impl Device {
     }
 }
 
-/// Lets the arbiter's link go, and waits for its thread: nothing is handed on, and the host is
-/// not called, after the device is released.
+/// Lets the arbiter's link go, and waits for its thread and the one that ends inquiries: nothing
+/// is handed on, and the host is not called, after the device is released.
 impl Drop for Device {
     fn drop(&mut self) {
+        let inquiries = {
+            let mut inner = self.inner.lock();
+            inner.released = true;
+            inner.inquiries.take()
+        };
+        self.inquiry.notify_one();
+        if let Some(inquiries) = inquiries {
+            let _ = inquiries.join();
+        }
         #[cfg(unix)]
         {
             let reader = {
@@ -333,6 +394,28 @@ impl Drop for Device {
             };
             if let Some(reader) = reader {
                 let _ = reader.join();
+            }
+        }
+    }
+}
+
+/// The thread that ends the controller's inquiries, each once its length has passed, and tells the
+/// host. It waits, with the device's lock let go, for the running inquiry's end, or for one to
+/// run. One that was cancelled or reset is left to its time, which then finds nothing to end.
+fn end_inquiries(device: &Mutex<Inner>, wake: &Condvar, host: Option<&dyn Host>) {
+    let mut inner = device.lock();
+    while !inner.released {
+        let running = inner.controller.inquiring;
+        match inner.inquiry_ends.filter(|_| running) {
+            None => wake.wait(&mut inner),
+            Some(at) if now() < at => {
+                let _ = wake.wait_until(&mut inner, at);
+            }
+            Some(_) => {
+                inner.end_inquiry();
+                if let Some(host) = host {
+                    MutexGuard::unlocked(&mut inner, || host.bytes_waiting());
+                }
             }
         }
     }
@@ -422,9 +505,12 @@ impl Inner {
             .commands
             .note(&format!("command 0x{opcode:04x}"), params.len());
         let (returns, effect) = self.controller.command(opcode, params);
-        self.answer(&commands::complete(opcode, &returns));
+        self.answer(&commands::answer(opcode, &returns));
         match effect {
             Effect::None => {}
+            Effect::Inquiry(length) => {
+                self.inquiry_ends = Some(now() + INQUIRY_UNIT * u32::from(length));
+            }
             Effect::Unknown => {
                 if self.asked.insert(opcode) {
                     log::info!(target: "reims_vgpu_wireless", "{}", unknown_line(opcode, params));
@@ -432,6 +518,13 @@ impl Inner {
             }
             Effect::Reset => self.counts.resets.note("HCI Reset", 0),
         }
+    }
+
+    /// Ends the controller's inquiry, which found nothing, and tells the guest so.
+    fn end_inquiry(&mut self) {
+        self.controller.inquiring = false;
+        self.inquiry_ends = None;
+        self.answer(&commands::inquiry_complete());
     }
 
     /// Queues `bytes` for the guest, or drops them whole where they do not fit: whether they
@@ -566,8 +659,8 @@ impl Inner {
     }
 
     /// The link to the arbiter goes, counted as `why` where one was up; the model answers alone
-    /// until it links again, and where the link failed or ended (`why`), first the command the
-    /// arbiter left unanswered. Where the arbiter had served the guest on it, the guest's links
+    /// until it links again, and where the link failed or ended (`why`), first the inquiry that ran
+    /// on it ends, and the command the arbiter left unanswered is answered. Where the arbiter had served the guest on it, the guest's links
     /// went with it, and the guest is told that its controller failed, with Hardware Error, once
     /// for the link and at most [`FAILURES_MOST`] times in [`FAILURES_WITHIN`].
     fn unlink(&mut self, why: Option<&str>) {
@@ -581,15 +674,23 @@ impl Inner {
         shared.generation = shared.generation.wrapping_add(1);
         shared.merging = None;
         let asked = shared.asked.take();
+        let inquiring = std::mem::take(&mut shared.inquiring);
         let told = why.is_some() && shared.served && shared.may_fail();
         let Some(why) = why else {
             return;
         };
         self.counts.sharing.note(why, 0);
+        if inquiring {
+            self.end_inquiry();
+        }
         if let Some((opcode, params)) = asked {
             // Counted as it went to the arbiter.
-            let (returns, _) = self.controller.command(opcode, &params);
-            self.answer(&commands::complete(opcode, &returns));
+            let (returns, effect) = self.controller.command(opcode, &params);
+            self.answer(&commands::answer(opcode, &returns));
+            if matches!(effect, Effect::Inquiry(_)) {
+                // One of a link that is gone is not timed.
+                self.end_inquiry();
+            }
         }
         if told {
             self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]));
@@ -649,6 +750,15 @@ impl Inner {
         let at = if status { 4 } else { 3 };
         let opcode = u16::from_le_bytes([byte(&bytes, at), byte(&bytes, at + 1)]);
         if let Some(shared) = self.shared.as_mut() {
+            let ok = byte(&bytes, if status { 2 } else { 5 }) == commands::SUCCESS;
+            match opcode {
+                commands::INQUIRY if status && ok => shared.inquiring = true,
+                commands::INQUIRY_CANCEL | commands::RESET if complete && ok => {
+                    shared.inquiring = false;
+                }
+                _ if code == commands::INQUIRY_COMPLETE => shared.inquiring = false,
+                _ => {}
+            }
             let answered = |asked: &mut (u16, Vec<u8>)| (complete || status) && asked.0 == opcode;
             let _ = shared.asked.take_if(answered);
         }

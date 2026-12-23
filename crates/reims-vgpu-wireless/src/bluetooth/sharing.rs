@@ -28,7 +28,7 @@
 //! features the arbiter's, as the guest's links are the host adapter's ([`merge`]): the guest's
 //! reads of them go to the arbiter, and its answer is merged with the model's on the way back.
 //! A command the arbiter leaves unanswered as the link ends, as it does another guest's while it
-//! has one, the model answers.
+//! has one, the model answers, and an inquiry that ran on the link it ends.
 //!
 //! Where a link ends that the arbiter had served the guest on, its process having died say, the
 //! guest's devices are gone and no one told the guest. The model then sends it Hardware Error,
@@ -64,10 +64,10 @@ pub const WRITE_WAIT_MS: u64 = 1000;
 
 /// What the device asks of its host while linked.
 pub trait Host: Send + Sync {
-    /// Bytes for the guest came from the arbiter on their own: the host reads them
-    /// ([`super::Device::read`]) when it can. Called on the link's thread, with no lock of the
-    /// device's held. It calls none of the device's functions: the write that links again and the
-    /// device's release wait for the link's thread.
+    /// Bytes for the guest came on their own, from the arbiter or as an inquiry of the model's
+    /// ended: the host reads them ([`super::Device::read`]) when it can. Called on the link's
+    /// thread or the inquiries', with no lock of the device's held. It calls none of the device's
+    /// functions: the write that links again and the device's release wait for those threads.
     fn bytes_waiting(&self);
 }
 

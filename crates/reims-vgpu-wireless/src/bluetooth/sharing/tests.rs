@@ -381,6 +381,61 @@ fn a_command_a_closed_link_left_is_answered_by_the_model() {
     }
 }
 
+/// A link that ends while the guest's inquiry runs on it, or before the arbiter answered one: the
+/// guest is told that the inquiry ended, before anything else, as a stack that waits for its end
+/// does nothing else meanwhile. An inquiry that ended before the link is not ended twice. With no
+/// link the model runs the guest's inquiries itself, and tells the host at the end of each; the
+/// release waits for none.
+#[test]
+fn an_inquiry_ends_with_its_link() {
+    let a = Arbiter::new();
+    let told = Arc::new(Told::default());
+    let d = a.silent_device(&told);
+    let accepted = h4::event(commands::COMMAND_STATUS, &[0, 1, 0x01, 0x04]);
+    let over = commands::inquiry_complete();
+    let failed = h4::event(commands::HARDWARE_ERROR, &[0]);
+    let general = [0x33, 0x8b, 0x9e, 1, 0];
+    let inquiry = command(commands::INQUIRY, &general);
+    for (sent, then) in [
+        (vec![&accepted], vec![&over, &failed]),
+        (vec![&accepted, &over], vec![&failed]),
+        (vec![], vec![&accepted, &over]),
+    ] {
+        d.write(&inquiry);
+        let mut link = a.take();
+        assert_eq!(link.command().0, HELLO);
+        assert_eq!(link.command(), (commands::INQUIRY, general.to_vec()));
+        for event in sent {
+            link.send(event);
+            assert_eq!(&take(&d, event.len()), event);
+        }
+        drop(link);
+        for event in then {
+            assert_eq!(&take(&d, event.len()), event);
+        }
+        assert_eq!(d.pending(), 0);
+        d.reset();
+    }
+    let alone = Arbiter::absent();
+    let told = Arc::new(Told::default());
+    let d = alone.device(&told);
+    d.write(&inquiry);
+    assert_eq!(take(&d, accepted.len()), accepted);
+    assert_eq!(told.0.load(Ordering::Relaxed), 0);
+    assert_eq!(take(&d, over.len()), over);
+    let deadline = Instant::now() + PATIENCE;
+    while told.0.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < deadline, "the host was not told");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    d.write(&command(commands::INQUIRY, &[0x33, 0x8b, 0x9e, 0x30, 0]));
+    assert_eq!(take(&d, accepted.len()), accepted);
+    let releasing = Instant::now();
+    drop(d);
+    assert!(releasing.elapsed() < PATIENCE, "the release waited");
+    assert_eq!(Arc::strong_count(&told), 1, "the release let the host go");
+}
+
 /// A service that dies again after each return: the guest is told that its controller failed a
 /// few times, and then no more, though each of its own resets still links.
 #[test]

@@ -96,6 +96,8 @@ fn events_are_framed() {
 /// bit), as the Core specification's table gives it (Vol 4, Part E, 6.27), or None where the
 /// table has no bit for the command. Kept apart from [`KNOWN`], which the tests check against it.
 const SPEC_BITS: &[(u16, Option<u16>)] = &[
+    (0x0401, Some(0)),   // HCI_Inquiry
+    (0x0402, Some(1)),   // HCI_Inquiry_Cancel
     (0x080e, Some(43)),  // HCI_Read_Default_Link_Policy_Settings
     (0x080f, Some(44)),  // HCI_Write_Default_Link_Policy_Settings
     (0x0c01, Some(46)),  // HCI_Set_Event_Mask
@@ -472,7 +474,7 @@ fn unknown_commands_are_logged_at_their_first_ask() {
     crate::test_log::start();
     ask(&d, 0xf007, &[0x01]);
     ask(&d, 0xf007, &[0x01]);
-    ask(&d, 0x0401, &[0x33, 0x8b, 0x9e, 8, 0]);
+    ask(&d, 0x0419, &[0x33; 10]);
     ask(&d, commands::RESET, &[]);
     let lines: Vec<String> = crate::test_log::lines()
         .into_iter()
@@ -482,7 +484,7 @@ fn unknown_commands_are_logged_at_their_first_ask() {
         lines,
         [
             "wireless: bluetooth command 0xf007 is not known: sent 01",
-            "wireless: bluetooth command 0x0401 is not known: sent 5 bytes, not shown",
+            "wireless: bluetooth command 0x0419 is not known: sent 10 bytes, not shown",
         ]
     );
     assert_eq!(
@@ -494,11 +496,13 @@ fn unknown_commands_are_logged_at_their_first_ask() {
     );
 }
 
-/// Every known command's answer has the specification's length, its status success
+/// Every known command's answer has the specification's length, its status success; the
+/// inquiry's commands have a test of their own
 #[test]
 fn known_commands_answer_their_lengths() {
     let d = device();
-    for k in KNOWN {
+    let inquiry = [commands::INQUIRY, commands::INQUIRY_CANCEL];
+    for k in KNOWN.iter().filter(|k| !inquiry.contains(&k.opcode)) {
         let r = ask(&d, k.opcode, &[0; 8]);
         assert_eq!(r.len(), k.returns, "{k:?}");
         assert_eq!(r[0], 0, "{k:?}");
@@ -510,17 +514,63 @@ fn known_commands_answer_their_lengths() {
 #[test]
 fn unknown_commands_are_refused_and_counted() {
     let d = device();
-    assert!(lookup(0x0401).is_none());
-    assert_eq!(
-        ask(&d, 0x0401, &[0x33, 0x8b, 0x9e, 8, 0]),
-        vec![UNKNOWN_COMMAND]
-    );
-    assert_eq!(count(&d, "commands", "command 0x0401"), (1, 5));
+    assert!(lookup(0x0419).is_none());
+    assert_eq!(ask(&d, 0x0419, &[0x33; 10]), vec![UNKNOWN_COMMAND]);
+    assert_eq!(count(&d, "commands", "command 0x0419"), (1, 10));
     for opcode in [0xfc01, 0xfc18, 0xfc79, 0xfcfe] {
         assert_eq!(ask(&d, opcode, &[1; 6]), vec![UNKNOWN_COMMAND]);
     }
     assert_eq!(d.address(), ADDRESS);
     assert_eq!(count(&d, "commands", "command 0xfc18"), (1, 6));
+}
+
+/// An inquiry is accepted with Command Status and ends by itself with Inquiry Complete, once its
+/// length has passed and not before, with nothing found. A second one while it runs is
+/// disallowed; Inquiry Cancel ends it with no Inquiry Complete, and is disallowed where none
+/// runs; HCI Reset and the adapter's reset end it silently too; and one of a reserved access code
+/// or length is refused.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an inquiry's length is real time"
+)]
+fn an_inquiry_runs_its_length_and_finds_nothing() {
+    use std::time::{Duration, Instant};
+    let d = device();
+    let inquire = |params: &[u8]| {
+        d.write(&command(commands::INQUIRY, params));
+        drain(&d)
+    };
+    let status = |status: u8| h4::event(commands::COMMAND_STATUS, &[status, 1, 0x01, 0x04]);
+    // The general inquiry's access code, for 1.28 s, and for the longest an inquiry may be.
+    let shortest = [0x33, 0x8b, 0x9e, 1, 0];
+    let longest = [0x33, 0x8b, 0x9e, 0x30, 0];
+    for bad in [
+        [0x40, 0x8b, 0x9e, 1, 0],
+        [0x33, 0x8b, 0x9e, 0, 0],
+        [0x33, 0x8b, 0x9e, 0x31, 0],
+    ] {
+        assert_eq!(inquire(&bad), status(commands::INVALID_PARAMETERS));
+    }
+    let cancel = |d: &Device| ask(d, commands::INQUIRY_CANCEL, &[]);
+    assert_eq!(cancel(&d), [commands::DISALLOWED]);
+    assert_eq!(inquire(&longest), status(0));
+    assert_eq!(inquire(&longest), status(commands::DISALLOWED));
+    assert_eq!(cancel(&d), [0]);
+    assert_eq!(inquire(&longest), status(0));
+    assert_eq!(ask(&d, commands::RESET, &[]), [0]);
+    assert_eq!(cancel(&d), [commands::DISALLOWED], "the reset ended it");
+    assert_eq!(inquire(&longest), status(0));
+    d.reset();
+    let started = Instant::now();
+    assert_eq!(inquire(&shortest), status(0), "the reset ended the last");
+    while d.pending() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(30), "no end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(started.elapsed() >= Duration::from_millis(1280));
+    assert_eq!(drain(&d), commands::inquiry_complete());
+    assert_eq!(cancel(&d), [commands::DISALLOWED], "it ended");
 }
 
 /// What the host writes, the reads of it answer back

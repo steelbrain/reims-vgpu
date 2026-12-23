@@ -212,11 +212,13 @@ typedef struct RvgStation RvgStation;
 typedef uint32_t RvgStatus;
 
 // `bytes_waiting(ctx)`: bytes for the guest came on their own, from the Bluetooth sharing
-// arbiter, and wait for rvg_bluetooth_device_read. Thread: the device's link thread,
-// `reims-vgpu.bluetooth-arbiter`, never inside a call of the host's, and with no lock of the
-// library's held that a function of the device takes. It calls none of the device's
-// functions, and waits for no lock the host holds while it calls them: the write that links
-// again (rvg_bluetooth_device_write) and the device's release wait for the link's thread.
+// arbiter or at the end of an inquiry the device ran itself, and wait for
+// rvg_bluetooth_device_read. Thread: the device's link thread, `reims-vgpu.bluetooth-arbiter`,
+// for the first, and its inquiries' thread, `reims-vgpu.bluetooth-inquiry`, for the second;
+// both can call at once. Never inside a call of the host's, and with no lock of the library's
+// held that a function of the device takes. It calls none of the device's functions, and waits
+// for no lock the host holds while it calls them: the write that links again
+// (rvg_bluetooth_device_write) waits for the link's thread, and the device's release for both.
 // QEMU's schedules a bottom half, which reads the bytes on QEMU's main loop, and calls nothing
 // else.
 typedef void (*RvgBluetoothBytesWaitingFn)(void *ctx);
@@ -228,8 +230,9 @@ typedef struct {
   // The host's own pointer, which bytes_waiting gets as its `ctx`: no call of it comes once the
   // device's release has returned.
   void *ctx;
-  // Tells the host the arbiter's bytes wait (RvgBluetoothBytesWaitingFn); NULL leaves the
-  // device unlinked, answering alone.
+  // Tells the host that bytes that came on their own wait (RvgBluetoothBytesWaitingFn); NULL
+  // leaves the device unlinked, answering alone, and the end of its inquiries waiting for the
+  // host's next read.
   RvgBluetoothBytesWaitingFn bytes_waiting;
 } RvgBluetoothCallbacks;
 
@@ -876,7 +879,7 @@ const char *rvg_status_message(RvgStatus status);
 RvgStatus rvg_bluetooth_device_create(const RvgBluetoothDeviceConfig *config,
                                       RvgBluetoothDevice **device);
 
-// Releases the device: its link to the arbiter goes, and its thread ends, before this returns.
+// Releases the device: its link to the arbiter goes, and its threads end, before this returns.
 // NULL does nothing. Calls back: never.
 //
 // # Safety

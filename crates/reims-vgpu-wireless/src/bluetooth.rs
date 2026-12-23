@@ -8,7 +8,8 @@
 //! - it acts on its resets (HCI Reset, and the adapter's own), and answers the reads of its
 //!   identity ([`identity`]) the same way each time;
 //! - it answers the standard commands a host's bring-up sends ([`commands`]) with fixed values or
-//!   what the host last wrote, and refuses any other as unknown, every vendor command among them.
+//!   what the host last wrote, and refuses any other as unknown, every vendor command among them;
+//! - it runs an inquiry for its length, with nothing found.
 //!
 //! Every command is counted by its opcode. The first ask of each command the model does not know
 //! is logged, where a guest's stack can part from the model: with the parameter bytes, at most
@@ -22,9 +23,11 @@
 //! commands itself.
 //!
 //! The model runs on the caller's thread, inside each call, under the device's one lock, and
-//! the host reads the controller's bytes after each call that can make some. While linked, the
-//! arbiter's bytes come on their own: the link's thread takes them under the same lock, and then
-//! tells the host ([`sharing::Host`]). The model calls nothing else back.
+//! the host reads the controller's bytes after each call that can make some. Two kinds of bytes
+//! come on their own, each from a thread that takes them under the same lock and then tells the
+//! host ([`sharing::Host`]): the arbiter's while linked, from the link's thread, and an inquiry's
+//! end, from the inquiries' thread, which the first inquiry the model runs itself starts. The
+//! model calls nothing else back.
 
 pub mod commands;
 mod device;

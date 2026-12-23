@@ -39,7 +39,7 @@ types, dispatch queues or blocks, and takes no Metal object from the host.
 | window | `reims-vgpu-window` | a display's own window (AppKit's on macOS, SDL3's on Linux and Windows), its input and the host's screens; it knows nothing of devices |
 | device | `reims-vgpu-graphics` | the wire: the records, rings and registers the guest and the host share, and the C header the guest's kexts and the option ROM compile |
 | Wi-Fi station | `reims-vgpu-wireless`'s `station` | the host side of the reims-wlan device: its wire, and the C headers its guest driver and QEMU compile, what the guest and the host's radio agree on, and the radio; one thread of the station's waits for the end of a leave's hold ("The guest's Wi-Fi and the host's"), the made-up radio has one, and the host's (`station::network_manager`, Linux) two, one of which reads the system bus; it has no Rust API layer, and the C API wraps it directly |
-| Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the framing of the guest's H4 packets and the controller's answers to the commands among them, and its link to the Bluetooth sharing arbiter, whose thread is its one thread and calls its one callback, `bytes_waiting`; it has no Rust API layer, and the C API wraps it directly |
+| Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the framing of the guest's H4 packets and the controller's answers to the commands among them, and its link to the Bluetooth sharing arbiter; its threads are the link's and the one that ends the inquiries it runs itself, and each calls its one callback, `bytes_waiting`; it has no Rust API layer, and the C API wraps it directly |
 | Rust API | `reims-vgpu` | the graphics device over the platform: its rings, decoder, display and window, and owned Rust types for its config and callbacks |
 | C API | `reims-vgpu-c` | a thin FFI layer over the Rust API; cbindgen writes `include/reims_vgpu.h` from it |
 
@@ -55,7 +55,7 @@ every call to the host are the device's, and a window's are the window's.
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
 | `RvgDisplayFrame` | `rvg_graphics_device_display_frame_at` | `rvg_display_frame_release` | its pixels' memory goes to the display's next frame, or is freed where the device is gone. It may outlive its device, but it holds the GPU device, so the host releases it before the release of the process's last graphics device, which waits for it as for that device's objects |
 | `RvgStation` | `rvg_station_create` | `rvg_station_release` | the release waits for a `wake` under way; its own thread and its radio's end by themselves, and call nothing of the host's again |
-| `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for the link's thread, which ends at once |
+| `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for its threads, which end at once |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
 - **NULL.** A release of NULL does nothing. Elsewhere a NULL handle is `RVG_ERR_INVALID_ARGUMENT`
