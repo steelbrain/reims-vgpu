@@ -18,11 +18,12 @@
 //!
 //! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX
 //! where the surface offers it, with at least four images, so that taking an image rarely waits
-//! for the compositor to give one back; else FIFO, with at least three ([`present_mode`]). Either
-//! way a frame faster than the screen replaces or queues behind the one before: the window shows
-//! up to the screen's rate. FIFO_LATEST_READY (`VK_EXT_present_mode_fifo_latest_ready`) is not
-//! asked for: it would serve only a surface without MAILBOX, and every surface measured offers
-//! MAILBOX (an RTX 5080 Laptop GPU's NVIDIA driver under KWin).
+//! for the compositor to give one back; else FIFO ([`present_mode`]), with at least three, or on
+//! Windows two ([`images_for`]). Either way a frame faster than the screen replaces or queues
+//! behind the one before: the window shows up to the screen's rate. FIFO_LATEST_READY
+//! (`VK_EXT_present_mode_fifo_latest_ready`) is not asked for: it would serve only a surface
+//! without MAILBOX, and every surface measured offers MAILBOX (an RTX 5080 Laptop GPU's NVIDIA
+//! driver under KWin).
 //!
 //! **A compositor on another GPU (measured).** The swapchain is made on the runtime's device.
 //! Where the compositor composites on another GPU (a GPU in an eGPU enclosure or an x4 slot beside
@@ -133,10 +134,12 @@ pub(crate) const END_WAIT_NS: u64 = 1_000_000_000;
 /// queue is waited idle (the module doc): each keeps its images until it is destroyed.
 pub(crate) const RETIRED: usize = 4;
 
-/// The images a swapchain asks for at least, by present mode.
-pub(crate) const MAILBOX_IMAGES: u32 = 4;
+/// The images a swapchain asks for at least, by present mode ([`images_for`]).
+const MAILBOX_IMAGES: u32 = 4;
 /// With FIFO.
-pub(crate) const FIFO_IMAGES: u32 = 3;
+const FIFO_IMAGES: u32 = 3;
+/// With FIFO on Windows.
+const WINDOWS_FIFO_IMAGES: u32 = 2;
 
 /// The format the display draws into, and its colour space.
 pub(crate) const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
@@ -499,6 +502,36 @@ pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
     }
 }
 
+/// The images to ask for of a surface of `caps`: one past the fewest it takes, so that a take
+/// waits for no image the window system still shows, and at least the present mode's own number.
+///
+/// In FIFO on Windows two, or the fewest the surface takes. A window there presents through the
+/// desktop's compositor, which shows its frames in order, so a third image is a frame more in
+/// front of each new one. **Measured** by desktop duplication on a UHD 630 with a 60 Hz screen
+/// (medians of four runs, 2026-12-23), from the guest's present to the desktop's frame that
+/// shows it:
+///
+/// | the guest presents | three images | two images |
+/// |---|---|---|
+/// | 60 times a second | 38.1 ms | 28.4 ms |
+/// | 120 times a second | 40.4 ms | 23.8 ms |
+/// | 60 times, each behind 15 ms of the GPU's work | 49.1 ms | 32.2 ms |
+///
+/// The last case is the one where a spare image could keep a late frame's refresh: 29 of 600
+/// refreshes showed no new frame with three images (27 to 33) and 35 with two (32 to 37), ranges
+/// that overlap. Without such work it is one or none with either.
+pub(crate) fn images_for(caps: &vk::SurfaceCapabilitiesKHR, mailbox: bool, windows: bool) -> u32 {
+    let count = match (mailbox, windows) {
+        (true, _) => (caps.min_image_count.saturating_add(1)).max(MAILBOX_IMAGES),
+        (false, true) => (caps.min_image_count).max(WINDOWS_FIFO_IMAGES),
+        (false, false) => (caps.min_image_count.saturating_add(1)).max(FIFO_IMAGES),
+    };
+    match caps.max_image_count {
+        0 => count,
+        most => count.min(most),
+    }
+}
+
 /// The usage of the images of a swapchain over a surface of `caps`: those of [`USAGE`] the
 /// surface lists, the input attachment usage among them where it does (the module doc, "Making
 /// it").
@@ -628,6 +661,27 @@ mod tests {
         assert!(!p.done(later));
         p.idle();
         assert!(p.done(later), "the queue waited idle");
+    }
+
+    #[test]
+    fn a_fifo_window_on_windows_asks_for_two_images_and_others_for_a_spare() {
+        let asked = |min, max, mailbox, windows| {
+            let caps = vk::SurfaceCapabilitiesKHR {
+                min_image_count: min,
+                max_image_count: max,
+                ..vk::SurfaceCapabilitiesKHR::default()
+            };
+            images_for(&caps, mailbox, windows)
+        };
+        assert_eq!(asked(2, 64, false, true), 2, "FIFO on Windows");
+        assert_eq!(asked(1, 0, false, true), 2, "one image would tear or stall");
+        assert_eq!(asked(3, 0, false, true), 3, "the fewest the surface takes");
+        assert_eq!(asked(2, 0, false, false), 3, "FIFO elsewhere");
+        assert_eq!(asked(3, 0, false, false), 4, "a spare past the fewest");
+        for windows in [false, true] {
+            assert_eq!(asked(2, 0, true, windows), 4, "MAILBOX");
+        }
+        assert_eq!(asked(2, 3, true, false), 3, "the most the surface takes");
     }
 
     /// A surface with a size of its own (X11's) gives the swapchain that size, whatever the

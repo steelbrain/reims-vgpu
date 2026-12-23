@@ -8,12 +8,12 @@
 //! **What it shares with the Vulkan platform's swapchain** (`crate::swapchain`, whose module doc
 //! has the reasons and the measurements): the surface's checks (`B8G8R8A8_UNORM` in
 //! `SRGB_NONLINEAR`), the present mode (MAILBOX where offered, else FIFO) and the images asked
-//! for, their usage ([`image_usage`]), the size ([`extent_for`]), the take of an image in calls of
-//! 1 ms for up to 33 ms ([`take_image`]), the wait for its fence, the remake that hands the old
-//! swapchain over as `oldSwapchain` ([`remake`]), the retired swapchains destroyed once their
-//! presents are known complete, from present fences or Vulkan's rules ([`Presents`], [`Fences`]),
-//! and the one lock every call into the window system runs under ([`WSI`]), which the two
-//! platforms' windows share.
+//! for ([`images_for`]), their usage ([`image_usage`]), the size ([`extent_for`]), the take of an
+//! image in calls of 1 ms for up to 33 ms ([`take_image`]), the wait for its fence, the remake that
+//! hands the old swapchain over as `oldSwapchain` ([`remake`]), the retired swapchains destroyed
+//! once their presents are known complete, from present fences or Vulkan's rules ([`Presents`],
+//! [`Fences`]), and the one lock every call into the window system runs under ([`WSI`]), which the
+//! two platforms' windows share.
 //!
 //! **Which window systems the device presents to** is asked before a display's window opens, of a
 //! window the asker makes for the question and never shows ([`RtSwapchain::presents_to`]): a
@@ -137,9 +137,9 @@ use crate::core::present_call;
 use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
-    Acquired, COLOR_SPACE, END_WAIT_NS, Early, FIFO_IMAGES, FORMAT, Fences, Frame, MAILBOX_IMAGES,
-    Present, Presents, RETIRED, Refused, Refusing, Remaking, TAKE_NS, Unmade, WAIT_NS, WSI,
-    WindowSystem, extent_for, image_usage, present_mode, refused, remake, take_image,
+    Acquired, COLOR_SPACE, END_WAIT_NS, Early, FORMAT, Fences, Frame, Present, Presents, RETIRED,
+    Refused, Refusing, Remaking, TAKE_NS, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
+    image_usage, images_for, present_mode, refused, remake, take_image,
 };
 
 use super::RtObj;
@@ -1397,15 +1397,7 @@ impl RtSwapchain {
                 "the window's surface has no pixels for now".to_owned(),
             ))
         })?;
-        let wanted = if self.is_mailbox() {
-            MAILBOX_IMAGES
-        } else {
-            FIFO_IMAGES
-        };
-        let mut count = caps.min_image_count.saturating_add(1).max(wanted);
-        if caps.max_image_count != 0 {
-            count = count.min(caps.max_image_count);
-        }
+        let count = images_for(&caps, self.is_mailbox(), cfg!(windows));
         let usage = image_usage(&caps);
         let alpha = if (caps.supported_composite_alpha).contains(vk::CompositeAlphaFlagsKHR::OPAQUE)
         {
