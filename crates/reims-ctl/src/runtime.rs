@@ -32,6 +32,7 @@
 //! never appears, its entry in the task bar alone showing.
 
 use crate::host::{Host, Os, Profile};
+use crate::paths::real;
 use crate::qemu::{self, Ctx, Invocation};
 use crate::qmp;
 use crate::vm::{DEFAULT_STOP_TIMEOUT, DiskController, Graphics, ImageFormat, Q35, Vm};
@@ -1762,11 +1763,6 @@ fn running_on_disk(vm: &Vm) -> Result<Option<String>> {
     other_using(Some(vm.name()), &whether, |other| {
         real(&other.disk()) == disk && pid(other).is_some()
     })
-}
-
-/// `p` with its links resolved, or as it is where it can't be.
-fn real(p: &Path) -> std::path::PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// Refuses a start of `vm` where another VM runs on its disk, or is suspended on its disk, its

@@ -73,7 +73,7 @@ impl HostUse {
         if let Some(d) = stat(f) {
             return Some(d);
         }
-        let f = std::fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+        let f = crate::paths::real(f);
         self.mounts
             .iter()
             .filter(|(_, point)| f.starts_with(point))

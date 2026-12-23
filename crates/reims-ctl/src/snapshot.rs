@@ -371,13 +371,12 @@ fn stopped(vm: &Vm, what: &str) -> Result<()> {
              {what}"
         );
     }
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let p = parts(vm);
     let ours: Vec<PathBuf> = (p.disks.iter().map(|(f, _)| f))
         .chain(&p.files)
-        .map(|f| real(&vm.dir.join(f)))
+        .map(|f| paths::real(&vm.dir.join(f)))
         .collect();
-    let on_ours = |other: &Vm| other.files().iter().any(|f| ours.contains(&real(f)));
+    let on_ours = |other: &Vm| other.files().iter().any(|f| ours.contains(&paths::real(f)));
     let whether = format!("another VM runs on {name}'s files");
     if let Some(other) = runtime::other_using(Some(name), &whether, |other| {
         runtime::pid(other).is_some() && on_ours(other)
@@ -385,7 +384,9 @@ fn stopped(vm: &Vm, what: &str) -> Result<()> {
         bail!("{other} is running on {name}'s files: shut it down first, then {what}");
     }
     let whether = format!("another VM is suspended on {name}'s files");
-    if let Some(other) = runtime::other_suspended(vm, &whether, |f| ours.contains(&real(f)))? {
+    if let Some(other) =
+        runtime::other_suspended(vm, &whether, |f| ours.contains(&paths::real(f)))?
+    {
         bail!(
             "{} is suspended on {name}'s files, and can't be brought back once they change: {}; \
              then {what}",

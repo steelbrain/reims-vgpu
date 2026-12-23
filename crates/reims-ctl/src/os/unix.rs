@@ -379,8 +379,7 @@ pub fn any_running(programs: &[std::path::PathBuf]) -> bool {
     let run: Vec<_> = pids
         .filter_map(|e| exe(e.file_name().to_str()?.parse().ok()?))
         .collect();
-    let real = |p: &std::path::PathBuf| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-    programs.iter().any(|p| run.contains(&real(p)) || busy(p))
+    programs.iter().any(|p| run.contains(&crate::paths::real(p)) || busy(p))
 }
 
 /// Whether a process runs one of `programs`, by the path macOS gives for each process, of any
@@ -396,8 +395,7 @@ pub fn any_running(programs: &[std::path::PathBuf]) -> bool {
         return true;
     }
     pids.truncate(n as usize);
-    let real = |p: &std::path::PathBuf| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-    let programs: Vec<_> = programs.iter().map(real).collect();
+    let programs: Vec<_> = programs.iter().map(|p| crate::paths::real(p)).collect();
     let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     pids.into_iter().any(|pid| {
         // SAFETY: the buffer is as long as it says.

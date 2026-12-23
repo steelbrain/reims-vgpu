@@ -1144,7 +1144,7 @@ fn runs_on(kept: &Path, exe: &Path, args: &[String]) -> bool {
 /// names, whose file system its guest holds in memory too. One it only reads is left out, and so
 /// is a device of the host's, whose file tells no change.
 fn files_of(vm: &Vm, args: &[String]) -> Vec<PathBuf> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    use crate::paths::real;
     let on = |a: &str, key: &str| option_value(a, key).is_some_and(|(_, v)| v == "on");
     let mut files = vm.files();
     for a in args {

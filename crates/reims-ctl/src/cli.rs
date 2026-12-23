@@ -1976,9 +1976,8 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
 /// place, say): the VM, and its directory or that file. An error where it finds none and another
 /// VM's settings don't read, whose files could be there.
 fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String, PathBuf)>> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let shown = paths::tilde(dir);
-    let dir = real(dir);
+    let dir = paths::real(dir);
     let mut unread = None;
     for e in reg.vms.iter().filter(|e| e.name != name) {
         let files = match Vm::load(&e.dir) {
@@ -1989,7 +1988,7 @@ fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String,
             }
         };
         let mut files = std::iter::once(e.dir.clone()).chain(files);
-        if let Some(p) = files.find(|p| real(p).starts_with(&dir)) {
+        if let Some(p) = files.find(|p| paths::real(p).starts_with(&dir)) {
             return Ok(Some((e.name.clone(), p)));
         }
     }

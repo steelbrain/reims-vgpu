@@ -186,7 +186,7 @@ impl Hold {
 /// names the disk meets there. In the data directory, not beside the disk, whose folder is the
 /// user's.
 fn disk_dir(disk: &Path) -> PathBuf {
-    let disk = std::fs::canonicalize(disk).unwrap_or_else(|_| disk.to_path_buf());
+    let disk = crate::paths::real(disk);
     crate::paths::data_dir()
         .join("disk-locks")
         .join(crate::vm::path_hash(&disk))
@@ -214,7 +214,7 @@ pub fn waiting(vm: &Vm, doing: &str, progress: &mut dyn FnMut(&str)) -> Result<H
 
 /// The hold of the VM in `dir`, or who has it.
 fn take(dir: &Path, doing: &str) -> std::result::Result<Hold, Refused> {
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dir = crate::paths::real(dir);
     let thread = std::thread::current().id();
     {
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());

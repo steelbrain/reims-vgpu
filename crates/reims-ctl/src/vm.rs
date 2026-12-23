@@ -1716,8 +1716,7 @@ pub fn qmp_socket_in(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
 /// ([`Registry::load`]), and `status` and `stop` find it from the registry; and on Windows a
 /// path in another case, the drive letter's among them, is the same directory.
 pub fn qmp_socket_outside(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
-    let spelled = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let name = format!("{}.qmp", path_hash(&spelled));
+    let name = format!("{}.qmp", path_hash(&paths::real(dir)));
     let hashed = runtime.join(&name);
     if hashed.as_os_str().len() <= SOCKET_PATH_MAX {
         return hashed;

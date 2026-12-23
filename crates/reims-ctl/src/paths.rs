@@ -169,6 +169,11 @@ pub fn absolute(p: &str) -> PathBuf {
     }
 }
 
+/// `p` with its links resolved, or as it is where it can't be.
+pub fn real(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
 /// `p` with the home shown as `~`, for display, in the host's own form ([`native`]): `~/a/b`, and
 /// on Windows `~\a\b`.
 pub fn tilde(p: &Path) -> String {
