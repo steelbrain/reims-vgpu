@@ -480,11 +480,12 @@ restart it for you.";
 const UPDATE_MIGRATIONS: &str = "\
 After an update, the new reims-ctl's first run (its restart from the interface, or the next \
 command) updates the settings of the VMs an older reims-ctl made, once, with a line for each VM \
-it changes. One that another reims-ctl is using then is updated at its next start. One that can't \
-be updated stays as it was, and its line says why. A VM's OpenCore image gets the new macOS \
-drivers at the VM's next start, presenting the same Mac, and the old image is kept (reims-ctl \
-update-opencore --help). A VM whose settings name no graphics, or apple-gfx, Apple's \
-paravirtualized GPU, which reims-vgpu no longer has, runs reims-vgpu's own GPU device.";
+it changes. One that another reims-ctl is using then, or that is suspended, is updated at its \
+next start. One that can't be updated stays as it was, and its line says why. A VM's OpenCore \
+image gets the new macOS drivers at the VM's next start, presenting the same Mac, and the old \
+image is kept (reims-ctl update-opencore --help). A VM whose settings name no graphics, or \
+apple-gfx, Apple's paravirtualized GPU, which reims-vgpu no longer has, runs reims-vgpu's own GPU \
+device.";
 
 const UPDATE_OPENCORE_HELP: &str = "\
 The new image is made for the VM's graphics. On reims-vgpu it holds the macOS drivers of \

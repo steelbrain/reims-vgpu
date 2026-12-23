@@ -1,9 +1,10 @@
 //! What an update of reims-ctl changes in the VMs an older one made: each migration runs once, at
 //! the first run of the new reims-ctl (the restart after `update`, or any later command), on every
 //! VM it is for, a running one too, as QEMU reads a VM's settings at its start. A VM another
-//! reims-ctl is using then, or whose settings can't be read, as one on a drive that is not plugged
-//! in, gets it at its next start ([`at_start`]). Each change is told in one line a VM, and a VM it
-//! can't change stays as it was, told why and how to change it by hand.
+//! reims-ctl is using then, one that is suspended, whose settings can't change until it is back, and
+//! one whose settings can't be read, as on a drive that is not plugged in, get it at their next
+//! start ([`at_start`]). Each change is told in one line a VM, and a VM it can't change stays as it
+//! was, told why and how to change it by hand.
 //!
 //! The record is `migrations.toml` in the config directory: `done`, the last migration run, and
 //! `deferred`, the directories of the VMs that wait for their next start. A lock beside it,
@@ -49,7 +50,7 @@ struct State {
     #[serde(default)]
     done: u32,
     /// The VMs that wait for their next start, by their directories: those another reims-ctl was
-    /// using then, or whose settings could not be read, and those whose snapshot from before a
+    /// using then, that were suspended, or whose settings could not be read, and those whose snapshot from before a
     /// migration was restored ([`defer`]).
     #[serde(default)]
     deferred: Vec<PathBuf>,
@@ -98,7 +99,7 @@ fn lock() -> Option<File> {
 enum Plan {
     /// Nothing: a VM the migration is not for.
     Skip,
-    /// It runs: at its next start.
+    /// It is in use, or suspended: at its next start.
     Defer,
     /// Migrations 5 and 6: its GPU's settings replaced by these.
     Gpu(crate::vm::Gpu),
@@ -255,12 +256,14 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         // A VM that waited for its start since an earlier update still has every migration to run.
         let waited = state.deferred.iter().any(|d| same_dir(d, &vm.dir));
         let first = if waited { 1 } else { state.done + 1 };
-        // One another command holds waits: it may be starting it, or changing its settings.
+        // One another command holds waits: it may be starting it, or changing its settings. So
+        // does a suspended one, whose settings can't change.
         let held = crate::hold::of(&vm, "updating it");
+        let waits = held.is_err() || crate::suspend::saved(&vm);
         let mut defer = false;
         for n in first..=CURRENT {
             let p = match plan_of(n, &vm) {
-                p if p != Plan::Skip && held.is_err() => Plan::Defer,
+                p if p != Plan::Skip && waits => Plan::Defer,
                 p => p,
             };
             defer = p == Plan::Defer;
@@ -351,6 +354,9 @@ fn carry_out(vm: &mut Vm, plan: Plan, n: u32) -> Option<String> {
     let name = vm.name().to_string();
     match plan {
         Plan::Skip => None,
+        Plan::Defer if crate::suspend::saved(vm) => Some(format!(
+            "{name} is suspended: it is updated at its first start after it is back"
+        )),
         Plan::Defer => Some(format!(
             "{name} is in use by another reims-ctl: it is updated at its next start"
         )),
@@ -833,9 +839,9 @@ mod tests {
     }
 
     /// The first run records the migrations, and later ones do nothing; a VM another reims-ctl is
-    /// using then waits for its next start, which migrates it once.
+    /// using then, or that is suspended, waits for its next start, which migrates it once.
     #[test]
-    fn migrations_run_once_and_a_vm_in_use_waits_for_its_start() {
+    fn migrations_run_once_and_a_vm_in_use_or_suspended_waits_for_its_start() {
         let env = crate::testenv::Env::new("migrate-run");
         // No VMs: recorded, nothing said.
         let said = ran();
@@ -843,9 +849,10 @@ mod tests {
         assert_eq!(load().unwrap().done, CURRENT);
         let _ = std::fs::remove_file(state_file());
 
-        // Three VMs: two for a migration to change, one of them in use, and one for none.
+        // Four VMs: three for a migration to change, one of them in use and one suspended, and one
+        // for none.
         let mut reg = Registry::default();
-        for name in ["idle", "busy", "plain"] {
+        for name in ["idle", "busy", "saved", "plain"] {
             let dir = env.root.join(name);
             match name {
                 "plain" => vm(&dir),
@@ -854,36 +861,45 @@ mod tests {
             reg.add(name, &dir).unwrap();
         }
         reg.save().unwrap();
-        let busy = env.root.join("busy");
-        let another = crate::hold::tests::by_another(&Vm::load(&busy).unwrap(), "starting it");
+        let waiting = ["busy", "saved"].map(|name| env.root.join(name));
+        let load_vm = |dir: &PathBuf| Vm::load(dir).unwrap();
+        crate::suspend::suspended_on(&waiting[1], &[]);
+        let another = crate::hold::tests::by_another(&load_vm(&waiting[0]), "starting it");
         let said = ran();
         assert!(said[0].starts_with("reims-ctl is updated"), "{said:?}");
-        let waits = "busy is in use by another reims-ctl: it is updated at its next start";
-        assert!(said.iter().any(|s| s == waits), "{said:?}");
-        let idle = "idle: its settings named qemu, ";
-        assert!(said.iter().any(|s| s.starts_with(idle)), "{said:?}");
-        assert_eq!(said.len(), 3, "{said:?}");
+        for line in [
+            "idle: its settings named qemu, ",
+            "busy is in use by another reims-ctl: it is updated at its next start",
+            "saved is suspended: it is updated at its first start after it is back",
+        ] {
+            assert!(said.iter().any(|s| s.starts_with(line)), "{said:?}");
+        }
+        assert_eq!(said.len(), 4, "{said:?}");
         let state = load().unwrap();
         assert_eq!(state.done, CURRENT);
-        assert_eq!(state.deferred, vec![busy.clone()]);
+        assert_eq!(state.deferred, waiting);
         let said = ran();
         assert!(said.is_empty(), "{said:?}");
 
-        // Free again, its start migrates it, and only once.
+        // Free again, and back, each one's start migrates it, and only once.
         drop(another);
-        let mut v = Vm::load(&busy).unwrap();
-        let mut said = Vec::new();
-        at_start(&mut v, &mut |s| {
-            // A start killed here leaves the rest to the next.
-            assert_eq!(load().unwrap().deferred, [busy.clone()]);
-            said.push(s.to_string());
-        });
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].starts_with("its settings named qemu, "), "{said:?}");
-        assert!(load().unwrap().deferred.is_empty());
-        let mut said = Vec::new();
-        at_start(&mut v, &mut |s| said.push(s.to_string()));
-        assert!(said.is_empty(), "{said:?}");
+        assert!(crate::suspend::discard(&load_vm(&waiting[1])).unwrap());
+        for (n, dir) in waiting.iter().enumerate() {
+            let mut v = load_vm(dir);
+            let mut said = Vec::new();
+            at_start(&mut v, &mut |s| {
+                // A start killed here leaves the rest to the next.
+                assert_eq!(load().unwrap().deferred, waiting[n..]);
+                said.push(s.to_string());
+            });
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].starts_with("its settings named qemu, "), "{said:?}");
+            assert_eq!(load().unwrap().deferred, waiting[n + 1..]);
+            assert_eq!(plan_of(7, &load_vm(dir)), Plan::Skip);
+            let mut said = Vec::new();
+            at_start(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(said.is_empty(), "{said:?}");
+        }
     }
 
     /// VMs whose directories are not there as the migrations run, as those on a drive that is not
