@@ -18474,6 +18474,14 @@ void test_no_copy_buffers_past_max_buffer_length_are_nil()
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
 
+// `buffer`'s note that the app read its gpuAddress, which it posts once for its life
+// (RgfxEscapes), next on `ring`.
+static void expectAddressNote(TestRing &ring, RgfxBuffer *buffer)
+{
+	auto note = expectMessage<RgfxBufferEscaped>(ring, RGFX_CMD_BUFFER_ESCAPED);
+	CHECK(note.obj_id == buffer.rgfxObjId && note.kind == RGFX_BUFFER_ESCAPED_GPU_ADDRESS);
+}
+
 // newBufferWithBytesNoCopy: over writable Shared app memory where the region has pages blocks
 // (RgfxBuffer.h): the buffer lies over the app's own pages, no block or shadow of its own, its
 // create a BUFFER_OVER_PAGES over the block the kext gave for exactly the app's bytes, at the
@@ -18561,6 +18569,7 @@ void test_no_copy_buffers_in_place()
 		CHECK(create.block_offset == pages.offset && create.block_size == pages.size);
 		CHECK(create.offset == 0x123 && create.gpu_address == b.gpuAddress);
 		CHECK(b.gpuAddress % 0x1000 == 0x123 && b.gpuAddress >= RGFX_CONTEXT_VA_BASE);
+		expectAddressNote(f.control, b);
 		releasedBefore = blocks.released.size();
 	}
 	CHECK(eventually([&] { return freedState.load() == 1; }));
@@ -18975,6 +18984,7 @@ void test_no_copy_buffers_over_the_same_bytes_share_a_block()
 			CHECK(one.obj_id == shared.rgfxObjId && over.obj_id == managed.rgfxObjId &&
 			      over.cpu_buffer_obj_id == two.obj_id);
 			CHECK(one.obj_id != two.obj_id && shared.gpuAddress != managed.gpuAddress);
+			expectAddressNote(f.control, shared);
 			CHECK((two.options & MTLResourceStorageModeMask) == MTLResourceStorageModeShared);
 			// Bit 24, and fewer bytes: blocks of their own.
 			RgfxBuffer *bit24 = noCopy(p, 0x4000, MTLResourceStorageModeShared | (1u << 24));
@@ -19074,11 +19084,13 @@ void test_no_copy_buffers_lie_at_the_host_s_address()
 		auto one = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(one.obj_id == shared.rgfxObjId && one.offset == 0x123);
 		CHECK(one.gpu_address == view + 0x123 && shared.gpuAddress == view + 0x123);
+		expectAddressNote(f.control, shared);
 		RgfxBuffer *again = noCopy(p, 0x3000, MTLResourceStorageModeShared);
 		auto two = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(again != nil && pages.asked == 1 && two.block_offset == one.block_offset);
 		CHECK(two.obj_id == again.rgfxObjId && again.gpuAddress == shared.gpuAddress &&
 		      two.gpu_address == one.gpu_address);
+		expectAddressNote(f.control, again);
 		RgfxBuffer *managed = noCopy(p, 0x3000, MTLResourceStorageModeManaged);
 		auto three = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		auto over =
@@ -19221,6 +19233,7 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		host.at[again.rgfxObjId] = view + 0x123;
 		CHECK(again.gpuAddress == view + 0x123 && host.asked.size() == 3 &&
 		      host.asked[2] == again.rgfxObjId);
+		expectAddressNote(f.control, again);
 		// Managed: its copy at 0, its address asked as the Managed buffer is made there.
 		host.fallback = view + 0x123;
 		RgfxBuffer *managed = noCopy(p, 0x3000, MTLResourceStorageModeManaged);
