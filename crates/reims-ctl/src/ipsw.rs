@@ -81,7 +81,7 @@ impl Source for Apple {
         let picked =
             catalog::pick(want, &on_disk(), &listed, &table, releases::works).map_err(|e| {
                 match unread {
-                    Some(why) => e.context(format!("{why:#}")),
+                    Some(why) => e.context(format!("{:#}", crate::downloads::with_clock(why))),
                     None => e,
                 }
             })?;

@@ -55,7 +55,9 @@ pub fn image() -> Result<PathBuf> {
         "the tests download nothing: Ambrosia {VERSION} is not at {}",
         file.display()
     );
-    let zip = download().with_context(|| format!("download Ambrosia {VERSION} from {}", url()))?;
+    let zip = download()
+        .map_err(crate::downloads::with_clock)
+        .with_context(|| format!("download Ambrosia {VERSION} from {}", url()))?;
     let image = image_from_zip(&zip)?;
     write(&file, &image)?;
     Ok(file)

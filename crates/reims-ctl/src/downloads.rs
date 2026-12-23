@@ -104,6 +104,20 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// What to tell of `err`, a request's, where this computer's clock may be what is wrong
+/// ([`reims_restore::download::wrong_clock`]).
+pub fn wrong_clock(err: &anyhow::Error) -> Option<String> {
+    reims_restore::download::wrong_clock(err, &crate::os::now_stamp("%Y-%m-%d %H:%M"))
+}
+
+/// `err`, a download's, with [`wrong_clock`] after it.
+pub fn with_clock(err: anyhow::Error) -> anyhow::Error {
+    match wrong_clock(&err) {
+        Some(clock) => anyhow::anyhow!("{err:#}. {clock}"),
+        None => err,
+    }
+}
+
 /// Deletes the kept file named `name`; what it freed.
 pub fn delete(name: &str) -> Result<String> {
     let item = list()

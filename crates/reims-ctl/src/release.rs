@@ -314,6 +314,13 @@ impl std::error::Error for Refused {}
 
 /// Why GitHub could not be asked.
 fn unreachable(e: ureq::Error) -> anyhow::Error {
+    let e = anyhow::Error::from(e);
+    if let Some(clock) = crate::downloads::wrong_clock(&e) {
+        return anyhow::anyhow!(
+            "GitHub, where the releases are, answered with a certificate that isn't valid ({e}). \
+             {clock}"
+        );
+    }
     anyhow::anyhow!("can't reach GitHub, where the releases are: is this computer online? ({e})")
 }
 

@@ -573,13 +573,38 @@ fn is_outage_status(status: u16) -> bool {
 /// inside the I/O error ureq answers (rustls 0.23.46's `complete_io`, ureq 3.5.1), which
 /// [`is_outage`] takes for an outage's.
 fn is_bad_certificate(err: &anyhow::Error) -> bool {
-    err.chain().any(|c| {
+    certificate_error(err).is_some()
+}
+
+/// What the client has against the TLS certificate `err` tells of, where it tells of one.
+fn certificate_error(err: &anyhow::Error) -> Option<&rustls::CertificateError> {
+    err.chain().find_map(|c| {
         let tls: Option<&rustls::Error> = match c.downcast_ref::<ureq::Error>() {
             Some(ureq::Error::Rustls(e)) => Some(e),
             Some(ureq::Error::Io(io)) => io.get_ref().and_then(|i| i.downcast_ref()),
             _ => None,
         };
-        matches!(tls, Some(rustls::Error::InvalidCertificate(_)))
+        match tls {
+            Some(rustls::Error::InvalidCertificate(e)) => Some(e),
+            _ => None,
+        }
+    })
+}
+
+/// What to tell a person of `err`, a request's, where the certificate it met has expired or is not
+/// valid yet by this computer's clock, which says `now`: every server's seems so where the clock is
+/// wrong, as an old computer's is once its battery is empty. None for any other error.
+pub fn wrong_clock(err: &anyhow::Error, now: &str) -> Option<String> {
+    use rustls::CertificateError as E;
+    let by_its_dates = matches!(
+        certificate_error(err)?,
+        E::Expired | E::ExpiredContext { .. } | E::NotValidYet | E::NotValidYetContext { .. }
+    );
+    by_its_dates.then(|| {
+        format!(
+            "This computer's date and time are {now}: if they are wrong, set them right and try \
+             again"
+        )
     })
 }
 
@@ -1387,6 +1412,34 @@ ZeCM6uT0dnN+QlCBxKajGU8a5iVJ3Djj1Z27ICQb8NmveixxIoOzd2U2\n\
         assert!(e.contains("invalid peer certificate"), "{e}");
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A certificate refused for its dates names this computer's, whichever way ureq carries
+    /// rustls's error; one refused for anything else, and an outage, don't.
+    #[test]
+    fn a_certificate_refused_for_its_dates_names_this_computers() {
+        use rustls::CertificateError as E;
+        let said = |e: ureq::Error| {
+            let err = anyhow::Error::from(e).context("GET https://127.0.0.1/x");
+            wrong_clock(&err.context(BAD_CERTIFICATE), "2019-01-01 00:12")
+        };
+        let refused = rustls::Error::InvalidCertificate;
+        let in_io = |e: E| ureq::Error::Io(io::Error::new(io::ErrorKind::InvalidData, refused(e)));
+        let clock = "This computer's date and time are 2019-01-01 00:12: if they are wrong, set \
+                     them right and try again";
+        let time = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(1));
+        let not_before = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_secs(2));
+        for e in [
+            E::NotValidYet,
+            E::NotValidYetContext { time, not_before },
+            E::Expired,
+        ] {
+            assert_eq!(said(in_io(e)).as_deref(), Some(clock));
+        }
+        let plain = ureq::Error::Rustls(refused(E::Expired));
+        assert_eq!(said(plain).as_deref(), Some(clock));
+        assert_eq!(said(in_io(E::UnknownIssuer)), None);
+        assert_eq!(said(ureq::Error::HostNotFound), None);
     }
 
     /// Each wait for an outage to end says what failed and how long the outage has lasted, from

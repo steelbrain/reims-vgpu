@@ -741,7 +741,8 @@ fn create_vmapple(
     // The space a restore writes is checked by the restore, before it writes anything.
     // The download and the restore run by themselves.
     let _awake = crate::awake::hold();
-    let ipsw = match restorer.ipsws().find(&want, progress)? {
+    let found = restorer.ipsws().find(&want, progress);
+    let ipsw = match found.map_err(crate::downloads::with_clock)? {
         ipsw::Found::Here(p) => p,
         ipsw::Found::Download { entry, total, have } => {
             let what = format!("macOS {} ({})", entry.version, entry.build);
@@ -763,7 +764,7 @@ fn create_vmapple(
                             spec.name
                         )
                     } else {
-                        e
+                        crate::downloads::with_clock(e)
                     }
                 })?
         }
