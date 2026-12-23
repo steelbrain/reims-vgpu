@@ -45,8 +45,8 @@ docs/
   accuracy-ledger.md        where the Vulkan platform's answers can
                             differ from Metal's, and what it has not
                             built or rt refuses
-  graphics-kext/            the reims-graphics device: its design, the dGPU
-                            oracle and the benchmark
+  graphics-kext/            the reims-graphics device: its design and the
+                            dGPU oracle
   video/                    the device's host video: what it answers, its
                             arms, the video crate and the open bugs
 assets/readme/              the README's screenshots
