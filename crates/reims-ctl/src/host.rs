@@ -591,6 +591,17 @@ impl Profile {
             .and_then(whpx_problem)
     }
 
+    /// Why no VM of it starts on `host`, where that is KVM's doing: /dev/kvm doesn't open
+    /// ([`open_kvm`]), and what mends that ([`kvm_fix`]).
+    pub fn kvm_problem(self, host: Host) -> Option<String> {
+        if host.os != Os::Linux || self.accel(host) != "kvm" {
+            return None;
+        }
+        let e = open_kvm().err()?;
+        let fix = kvm_fix(host, &e);
+        Some(format!("/dev/kvm cannot be opened ({e}): {fix}"))
+    }
+
     /// QEMU's `-accel` for it on `host`: [`Profile::accel`] with its options. An arm64 guest runs
     /// with the GIC in the kernel on HVF, and on TCG a thread for each vCPU; these are the options
     /// Ambrosia's boot check runs it with (firmware/ambrosia/check-boot.sh).
@@ -627,6 +638,38 @@ impl Profile {
     /// and Windows, and on a Mac on Mesa's KosmicKrisp, over the Mac's one GPU.
     pub fn gpu_choice(self, host: Host) -> bool {
         matches!(host.os, Os::Linux | Os::Windows)
+    }
+}
+
+/// Opens /dev/kvm as QEMU does, to read and write.
+#[cfg(not(test))]
+pub fn open_kvm() -> std::io::Result<()> {
+    let mut how = std::fs::OpenOptions::new();
+    how.read(true).write(true).open("/dev/kvm").map(drop)
+}
+
+/// The tests' [`open_kvm`], which fails only where they say so ([`tests::with_no_kvm`]).
+#[cfg(test)]
+pub fn open_kvm() -> std::io::Result<()> {
+    match tests::KVM.with(|k| k.get()) {
+        Some(why) => Err(why.into()),
+        None => Ok(()),
+    }
+}
+
+/// What mends an open of /dev/kvm on `host` that failed with `e`.
+pub fn kvm_fix(host: Host, e: &std::io::Error) -> &'static str {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            "add yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again"
+        }
+        // No /dev/kvm, or no KVM behind it.
+        _ if host.arch == Arch::X86_64 => {
+            "turn on virtualization (Intel VT-x, or AMD-V, also named SVM) in this host's firmware \
+             (BIOS/UEFI) settings; where it is on, load KVM (sudo modprobe kvm_intel, or kvm_amd \
+             on an AMD CPU)"
+        }
+        _ => "use a kernel with KVM, on a host whose firmware leaves virtualization to it",
     }
 }
 
@@ -677,6 +720,20 @@ pub(crate) mod tests {
         /// [`with_arm64_features`].
         pub(crate) static CPUINFO: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// How an open of /dev/kvm fails on this test's thread, where set: [`with_no_kvm`].
+        pub(crate) static KVM: std::cell::Cell<Option<std::io::ErrorKind>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Runs `f` on a host whose /dev/kvm doesn't open, for `why`, on this thread.
+    pub(crate) fn with_no_kvm<T>(why: std::io::ErrorKind, f: impl FnOnce() -> T) -> T {
+        let old = KVM.with(|k| k.replace(Some(why)));
+        let out = f();
+        KVM.with(|k| k.set(old));
+        out
     }
 
     /// Runs `f` on a CPU to which Linux gives `features`, for [`cpu_runs_arm64`] on this thread.

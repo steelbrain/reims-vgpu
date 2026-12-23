@@ -434,7 +434,8 @@ fn create_until(
         progress(&n);
     }
     // Before the download too; the VM is made all the same.
-    if let Some(why) = profile.whpx_problem(host, crate::os::whpx_present) {
+    let whpx = || profile.whpx_problem(host, crate::os::whpx_present);
+    if let Some(why) = (profile.kvm_problem(host)).or_else(|| whpx().map(str::to_owned)) {
         progress(&format!("{} won't start here yet: {why}", spec.name));
     }
     if profile == Profile::VmappleArm64 {
@@ -3331,6 +3332,48 @@ esac
         ] {
             assert_eq!(note(os, graphics, v), None, "{os:?}, {graphics:?}, {v:?}");
         }
+    }
+
+    /// A create on a Linux host whose /dev/kvm doesn't open says so first, with what mends it,
+    /// before anything is asked for or made, and a start is refused with the same words; the VM
+    /// is made all the same.
+    #[test]
+    fn a_create_says_that_kvm_does_not_open_before_the_download() {
+        use crate::host::tests::with_no_kvm;
+        use std::io::ErrorKind;
+        let env = crate::testenv::Env::new("create-no-kvm");
+        env.set("REIMS_CTL_UTIL", env.root.join("none").join("reims-util"));
+        let created = |why, host| {
+            let mut said = Vec::new();
+            let mut spec = Spec::new("mac");
+            spec.profile = Some(Profile::Q35X86_64);
+            spec.disk = Some(DiskSource::New { size_mib: 1024 });
+            // The create ends here, at an installer that is not there.
+            spec.installer = Some(env.root.join("none.dmg"));
+            let progress = &mut |s: &str| said.push(s.to_string());
+            let r = with_no_kvm(why, || create(spec, host, progress));
+            assert!(format!("{:#}", r.unwrap_err()).contains("none.dmg does not exist"));
+            said.retain(|s| s.contains("won't start here yet"));
+            said
+        };
+        let linux = linux_x86_64();
+        for (why, mend, not) in [
+            (ErrorKind::PermissionDenied, "kvm group", "virtualization"),
+            (ErrorKind::NotFound, "turn on virtualization", "kvm group"),
+        ] {
+            let said = created(why, linux);
+            let begins = "mac won't start here yet: /dev/kvm cannot be opened (";
+            assert!(
+                said.len() == 1 && said[0].starts_with(begins),
+                "{why}: {said:?}"
+            );
+            assert!(said[0].contains(mend) && !said[0].contains(not), "{said:?}");
+            let start = with_no_kvm(why, || Profile::Q35X86_64.kvm_problem(linux)).unwrap();
+            assert!(said[0].ends_with(&start), "{start}: {said:?}");
+        }
+        let arm64_on_tcg = Profile::VmappleArm64;
+        let none = with_no_kvm(ErrorKind::NotFound, || arm64_on_tcg.kvm_problem(linux));
+        assert_eq!(none, None);
     }
 
     /// A create of a new disk says where there is little room for macOS, and, on the same file

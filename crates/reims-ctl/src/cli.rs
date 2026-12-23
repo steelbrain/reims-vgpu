@@ -3262,11 +3262,7 @@ const NO_LINUX_GPU: &str = "install your GPU's Vulkan driver and the Vulkan load
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
 fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {
-    let kvm = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm");
-    kvm_line(host, kvm.map(drop), vms)
+    kvm_line(host, crate::host::open_kvm(), vms)
 }
 
 /// doctor's /dev/udmabuf line, on any Linux host: a failure where the library can't open it
@@ -3281,18 +3277,7 @@ fn udmabuf_check() -> (bool, String) {
 /// doctor's /dev/kvm line, `opened` how its open went: a failure only where a VM this host runs
 /// needs KVM ([`needs_kvm`]). On x86-64 Linux arm64 VMs run on TCG, which needs none.
 fn kvm_line(host: Host, opened: std::io::Result<()>, vms: &[Vm]) -> (bool, String) {
-    let fix = |e: &std::io::Error| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => {
-            "add yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again"
-        }
-        // No /dev/kvm, or no KVM behind it.
-        _ if host.arch == crate::host::Arch::X86_64 => {
-            "turn on virtualization (Intel VT-x, or AMD-V, also named SVM) in this host's firmware \
-             (BIOS/UEFI) settings; where it is on, load KVM (sudo modprobe kvm_intel, or kvm_amd \
-             on an AMD CPU)"
-        }
-        _ => "use a kernel with KVM, on a host whose firmware leaves virtualization to it",
-    };
+    let fix = |e: &std::io::Error| crate::host::kvm_fix(host, e);
     match opened {
         Ok(()) => (true, "usable".into()),
         Err(e) if needs_kvm(host, vms) => (false, format!("{e}: {}", fix(&e))),

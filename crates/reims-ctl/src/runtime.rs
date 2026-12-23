@@ -882,17 +882,8 @@ fn preflight_on(
     {
         bail!("{why}");
     }
-    if host.os == Os::Linux && c.profile.accel(host) == "kvm" {
-        let kvm = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/kvm");
-        if let Err(e) = kvm {
-            bail!(
-                "/dev/kvm cannot be opened ({e}): enable virtualization in the firmware, and add \
-                 yourself to the kvm group (sudo usermod -aG kvm $USER, then log in again)"
-            );
-        }
+    if let Some(problem) = c.profile.kvm_problem(host) {
+        bail!("{problem}");
     }
     if let Some(problem) = c.profile.whpx_problem(host, whpx) {
         bail!("{problem}");
