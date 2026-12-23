@@ -1386,10 +1386,10 @@ void rvg_graphics_device_resumed(RvgGraphicsDevice *device);
 // or past the device's count; RVG_ERR_METAL where the platform refuses the draw, the copy, or its
 // texture or buffer; RVG_ERR_GPU where the draw ended with an error. `*count` is then as it was,
 // `*frame` and `*pixels` are NULL, and `*width` and `*height` 0. Waits on the calling thread for
-// the draw on the GPU, and for no lock the device's callbacks may wait on, so the host may hold its
-// own (QEMU's BQL) but need not: QEMU calls it on a thread of its pool. The frames of one display
-// are drawn one at a time. The guest sees nothing of it: no present is answered, and the mode is
-// only asked. On any thread. Calls back: never.
+// the draw on the GPU, and for no lock the device's callbacks may wait on, so the host may hold
+// its own (QEMU's BQL) but need not: QEMU calls it on a thread of its pool. The frames of one
+// display are drawn one at a time. The guest sees nothing of it: no present is answered, and the
+// mode is only asked. On any thread. Calls back: never.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle; `count`, `frame` and `pixels` are each NULL

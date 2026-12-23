@@ -1762,7 +1762,7 @@ const ANSWERED: [u32; 19] = [
 fn fuzzed_types() -> &'static [u32] {
     static TYPES: OnceLock<Vec<u32>> = OnceLock::new();
     TYPES.get_or_init(|| {
-        let mut types = arm_types(DECODE_SOURCE, "    pub fn decode(", 12);
+        let mut types = arm_types(DECODE_SOURCE, "    fn handle(", 12);
         types.extend(ANSWERED);
         types.sort_unstable();
         types.dedup();
@@ -4321,7 +4321,7 @@ fn the_known_tags_are_the_wire_s() {
 #[test]
 fn the_fuzz_s_types_are_every_one_ring_0_carries_out() {
     let fuzzed = fuzzed_types();
-    let decoded = arm_types(DECODE_SOURCE, "    pub fn decode(", 12);
+    let decoded = arm_types(DECODE_SOURCE, "    fn handle(", 12);
     let routed = arm_types(CONTROL_SOURCE, "    fn handle_stage3(", 12);
     assert!(
         decoded.contains(&RGFX_CMD_QUEUE_CREATE) && routed.contains(&RGFX_CMD_LIBRARY_LOOKUP),
