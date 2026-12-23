@@ -1036,6 +1036,10 @@ const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
 /// runs on (docs/api.md, "The window's lines").
 const WINDOW_STOPPED: &str = "reims-vgpu: window stopped: ";
 
+/// How the library's line starts that the Wayland compositor ended under the VM's windows, while
+/// the VM runs on without them.
+const DESKTOP_ENDED: &str = "reims-vgpu: no window: the desktop this VM's window was on has ended";
+
 /// What the library's guest drivers' lines in QEMU's log say of a run, and whether a window of its
 /// stopped ([`guest_drivers_in`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1044,7 +1048,7 @@ pub struct GuestDrivers {
     pub left: bool,
     /// The library's words where its last bundle line said the guest's bundle was not used.
     pub bundle: Option<String>,
-    /// A display's window draws no more, and the VM runs on.
+    /// A display's window draws no more, or went with its desktop, and the VM runs on.
     pub window_stopped: bool,
 }
 
@@ -1055,7 +1059,7 @@ impl GuestDrivers {
             *self = GuestDrivers::default();
         } else if line.contains(DRIVERS_LEFT) {
             self.left = true;
-        } else if line.contains(WINDOW_STOPPED) {
+        } else if line.contains(WINDOW_STOPPED) || line.contains(DESKTOP_ENDED) {
             self.window_stopped = true;
         } else if let Some(i) = line.find(BUNDLE_NOT_USED) {
             self.bundle = Some(line[i + BUNDLE_NOT_USED.len()..].trim_end().to_string());
@@ -1147,8 +1151,8 @@ fn guest_drivers_advice(
     let mut w = Vec::new();
     if said.window_stopped && running {
         w.push(format!(
-            "{name}'s window stopped, and its picture stands still, but macOS runs on. To get the \
-             picture back, run reims-ctl stop {name}, then start it again."
+            "{name}'s window no longer shows macOS, which runs on. To get the picture back, run \
+             reims-ctl stop {name}, then start it again."
         ));
     }
     if said.left && kexts_old {
@@ -4114,27 +4118,33 @@ mod tests {
         assert!(guest_drivers_advice("t", &GuestDrivers::default(), true, true).is_empty());
     }
 
-    /// A window that stopped, its GPU lost, is told while the VM runs, with what brings its picture
-    /// back; its start still says the window opened, and the next run's log says nothing
+    /// A window that stopped, its GPU lost or its desktop ended, is told while the VM runs, with
+    /// what brings its picture back; its start still says the window opened, and the next run's log
+    /// says nothing
     #[test]
     fn a_window_that_stopped_is_told_while_the_vm_runs() {
         let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64\n----\n";
-        let log = format!(
-            "{head}reims-vgpu: window shown: display 0\nreims-vgpu: window stopped: display 0: its \
-             GPU's device is lost; it keeps its last frame, and the VM runs on\n"
-        );
-        assert_eq!(window_said(&log, 1), Some(StartWindow::Open));
-        let said = guest_drivers_said(&log);
-        assert_eq!(
-            guest_drivers_advice("t", &said, true, false),
-            [
-                "t's window stopped, and its picture stands still, but macOS runs on. To get the \
-                 picture back, run reims-ctl stop t, then start it again."
-            ]
-        );
-        assert!(guest_drivers_advice("t", &said, false, false).is_empty());
-        let next = guest_drivers_said(&format!("{log}{head}"));
-        assert_eq!(next, GuestDrivers::default());
+        for why in [
+            "reims-vgpu: window stopped: display 0: its GPU's device is lost; it keeps its last \
+             frame, and the VM runs on",
+            "reims-vgpu: no window: the desktop this VM's window was on has ended; the VM runs on \
+             with none",
+        ] {
+            let log = format!("{head}reims-vgpu: window shown: display 0\n{why}\n");
+            assert_eq!(window_said(&log, 1), Some(StartWindow::Open));
+            let said = guest_drivers_said(&log);
+            assert_eq!(
+                guest_drivers_advice("t", &said, true, false),
+                [
+                    "t's window no longer shows macOS, which runs on. To get the picture back, run \
+                     reims-ctl stop t, then start it again."
+                ],
+                "{why}"
+            );
+            assert!(guest_drivers_advice("t", &said, false, false).is_empty());
+            let next = guest_drivers_said(&format!("{log}{head}"));
+            assert_eq!(next, GuestDrivers::default());
+        }
     }
 
     /// What a failed start shows ends at QEMU's own error, or the library's fatal line, not at the

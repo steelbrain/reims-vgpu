@@ -1518,7 +1518,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   the VM) takes the window with it, and none comes back until the VM is
   started again. The VM runs on, every key and button held goes up, the
   library's UI thread waits at no cost, and QEMU's stderr gets one line,
-  `reims-vgpu: no window: the desktop this VM's window was on has ended`.
+  `reims-vgpu: no window: the desktop this VM's window was on has ended`, which
+  reims-ctl's `show` and pane tell from.
   `test: native::sdl_thread::ui::once_the_desktop_ended_the_ui_thread_waits_for_work_not_in_sdl`,
   `manual` (sway killed under a VM)
 

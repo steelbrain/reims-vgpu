@@ -368,7 +368,7 @@ the GPU presents to the compositor, SDL picks the window system as it does on it
 XWayland where the compositor has no fifo-v1); where it does not, the windows open through X11.
 These lines are written whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's
 log, and says a VM's window is open only after the first; while the VM runs on, its `show` and its
-pane say that the window stopped, and how to shut the VM down.
+pane say where the window stopped or its desktop ended, and what brings the picture back.
 
 ### The guest drivers' lines
 
