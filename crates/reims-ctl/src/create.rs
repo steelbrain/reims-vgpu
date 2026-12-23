@@ -3247,24 +3247,27 @@ esac
             let free = |p: &Path| Some(if p == dir { at_vm } else { at_down } * 1_000_000_000);
             room_note(dir, downloads, &free, &|_, _| one)
         };
+        // As the note shows them: on Windows, with its separators.
+        let (vm, installers) = (paths::tilde(dir), paths::tilde(down));
         assert_eq!(note(None, 55, 0, true), None);
         assert_eq!(
-            note(None, 22, 0, true).as_deref(),
-            Some(
-                "an installed macOS takes about 55.0 GB, and /vms/mac has 22.0 GB free: the VM \
-                 pauses when that is full. Free some space, or put the VM on another disk (--dir)"
+            note(None, 22, 0, true).unwrap(),
+            format!(
+                "an installed macOS takes about 55.0 GB, and {vm} has 22.0 GB free: the VM pauses \
+                 when that is full. Free some space, or put the VM on another disk (--dir)"
             )
         );
         assert_eq!(note(Some(down), 75, 75, true), None);
         let one = note(Some(down), 60, 60, true).unwrap();
-        let start = "macOS and its offline installer take about 75.0 GB, and /vms/mac has 60.0 GB";
-        assert!(one.starts_with(start), "{one}");
+        let start =
+            format!("macOS and its offline installer take about 75.0 GB, and {vm} has 60.0 GB");
+        assert!(one.starts_with(&start), "{one}");
         assert_eq!(note(Some(down), 60, 20, false), None);
         assert_eq!(
-            note(Some(down), 60, 9, false).as_deref(),
-            Some(
-                "an offline installer takes up to 20.0 GB, and /down has 9.0 GB free: free some \
-                 space"
+            note(Some(down), 60, 9, false).unwrap(),
+            format!(
+                "an offline installer takes up to 20.0 GB, and {installers} has 9.0 GB free: free \
+                 some space"
             )
         );
         // A host that does not tell is no reason to warn.
