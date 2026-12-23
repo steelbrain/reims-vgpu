@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED,
+    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED,
     RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -48,7 +48,7 @@ pub(crate) struct SavedSurfaces {
 }
 
 /// The layout message of `planes`; `None` where it holds no such count of them.
-pub(crate) fn layout_of(planes: &[PagesPlane]) -> Option<RgfxSurfacePagesLayout> {
+fn layout_of(planes: &[PagesPlane]) -> Option<RgfxSurfacePagesLayout> {
     let mut layout = RgfxSurfacePagesLayout {
         plane_count: u32::try_from(planes.len()).ok()?,
         ..RgfxSurfacePagesLayout::default()
@@ -68,10 +68,10 @@ pub(crate) fn layout_of(planes: &[PagesPlane]) -> Option<RgfxSurfacePagesLayout>
 }
 
 impl<P: Platform> SurfaceCache<P> {
-    /// The block as a snapshot carries it, on a device whose deferrals ask where `asks`; `None`
+    /// The block as a snapshot carries it; `None`
     /// where a load would give it another cache than the guest's work left: one whose make no
     /// record holds, or whose wide home is a stand-in, which holds bytes the pages lack.
-    fn saved(&self, asks: bool) -> Option<(u64, SurfacePagesRecord)> {
+    fn saved(&self) -> Option<(u64, SurfacePagesRecord)> {
         let named = self.named.as_ref()?;
         if self.wide.as_ref().is_some_and(|home| !home.pages) {
             return None;
@@ -80,14 +80,9 @@ impl<P: Platform> SurfaceCache<P> {
             None => None,
             Some(planes) => Some(layout_of(planes)?),
         };
-        let flags = match (&self.pages, asks) {
-            (Some(_), _) => RGFX_SURFACE_PAGES_CACHED,
-            (None, false) => RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED,
-            (None, true) => {
-                RGFX_SURFACE_PAGES_CACHED
-                    | RGFX_SURFACE_PAGES_DEFERRED
-                    | RGFX_SURFACE_PAGES_ASK_CACHE
-            }
+        let flags = match self.pages {
+            Some(_) => RGFX_SURFACE_PAGES_CACHED,
+            None => RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED,
         };
         let record = SurfacePagesRecord {
             pages: named.pages,
@@ -121,9 +116,8 @@ impl<P: Platform> Caches<P> {
     /// The cached blocks as a snapshot carries them, those a load would not make again left out.
     pub(crate) fn saved(&self) -> SavedSurfaces {
         let state = self.lock();
-        let asks = state.deferred_asks();
         let mut saved: Vec<(u64, SurfacePagesRecord)> = (state.by_block.values())
-            .filter_map(|cache| cache.saved(asks))
+            .filter_map(SurfaceCache::saved)
             .collect();
         drop(state);
         saved.sort_unstable_by_key(|(number, _)| *number);

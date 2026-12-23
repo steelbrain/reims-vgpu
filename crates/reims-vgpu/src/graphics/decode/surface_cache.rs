@@ -6,16 +6,13 @@
 //! GPU does: one of its own memory in that memory, and an Intel GPU, which shares the CPU's, in a
 //! copy of its own too, written into the pages at a CPU lock after a GPU write (**measured** on a
 //! MacBook Pro's UHD 630 under macOS 26.7.1, jobs m3-max-37817 and 37822). A block the kext marks
-//! cached ([`RGFX_SURFACE_PAGES_CACHED`]) gets one here, on any host; on a device that answers
-//! which blocks need one (`SURFACE_CACHE_REFUSED`, which no host offers now), only a block it
-//! answered needs one, its textures unable to lie in place over its pages
-//! ([`super::surface_pages`], "Device caches where the pages cannot serve"). A cache is a Private
-//! buffer of the surface's bytes, which every `BUFFER_OVER_SURFACE_PAGES` buffer of the block is,
-//! so every texture over the surface, of any shape, plane or format, lies over the same bytes, as
-//! the textures over the pages did: in the pages' own layout, or, where the kext gave the
-//! surface's layout and its rows lie at another pitch than the GPU's, its planes' rows at the
-//! GPU's pitch (Laid out at the GPU's pitch, below). The surface's pages are the other end of each
-//! copy, through their view ([`super::surface_pages`]) or by their runs (below).
+//! cached ([`RGFX_SURFACE_PAGES_CACHED`]) gets one here, on any host. A cache is a Private buffer
+//! of the surface's bytes, which every `BUFFER_OVER_SURFACE_PAGES` buffer of the block is, so every
+//! texture over the surface, of any shape, plane or format, lies over the same bytes, as the
+//! textures over the pages did: in the pages' own layout, or, where the kext gave the surface's
+//! layout and its rows lie at another pitch than the GPU's, its planes' rows at the GPU's pitch
+//! (Laid out at the GPU's pitch, below). The surface's pages are the other end of each copy,
+//! through their view ([`super::surface_pages`]) or by their runs (below).
 //!
 //! - **Fill.** A cache is made as zeros, and owes its first fill from the pages, as of the CPU's
 //!   generation of the surface in the block's header as it is made: the kext's count of the
@@ -116,26 +113,25 @@
 //!   shadows for the bytes between their rows without the declaration; with it, none was for
 //!   those, and 1366 were for the others).
 //!   Where the kext gives the surface's layout, the platform places the surface's first plane's
-//!   first byte where its textures over the cache's memory may start in place ([`aligned_byte`],
-//!   [`CacheLayout`]), whichever way the cache is made, its exportable one among them: CoreVideo
-//!   lays a frame's planes 32 bytes into their surface, off every linear image's alignment
-//!   measured, and the textures over a decoder's planes are then images of the cache's memory,
-//!   not the runtime's shadows, where the platform binds images in that memory. On the RTX 5080
-//!   (driver 615.71) metal2vulkan makes each exportable buffer its own dedicated allocation, to
-//!   which it binds no image, so every texture over an exportable cache stays its shadow wherever
-//!   the byte lies (**measured** 2026-11-11, a macOS 26.6.1 guest's 4K60 videos in Safari: 2850
-//!   of the 4063 shadowed IOSurface textures named the exported memory, the NV12 and P010
-//!   planes' 1586 among them).
-//!   A download or a release copies nothing where, as its copy is made (at once, or in the
+//!   first byte where its textures over the cache's memory may start in place ([`aligned_byte`]),
+//!   whichever way the cache is made, its exportable one among them: CoreVideo lays a frame's
+//!   planes 32 bytes into their surface, off every linear image's alignment measured, and the
+//!   textures over a decoder's planes are then images of the cache's memory, not the runtime's
+//!   shadows, where the platform binds images in that memory. On the RTX 5080 (driver 615.71)
+//!   metal2vulkan makes each exportable buffer its own dedicated allocation, to which it binds no
+//!   image, so every texture over an exportable cache stays its shadow wherever the byte lies
+//!   (**measured** 2026-11-11, a macOS 26.6.1 guest's 4K60 videos in Safari: 2850 of the 4063
+//!   shadowed IOSurface textures named the exported memory, the NV12 and P010 planes' 1586 among
+//!   them). A download or a release copies nothing where, as its copy is made (at once, or in the
 //!   finish of a buffer begun before it), the CPU's generation in the block's header
 //!   ([`CPU_GEN_OFFSET`]) has moved past the cache's: the lock that asked gave up waiting for the
-//!   answer, moved the generation, and let the CPU write the pages, whose writes are the newer,
-//!   as at a fill. A download or a release that copies nothing is answered once a copy into the
-//!   pages still in flight lands, and a `SURFACE_PAGES` over pages a release still copies into
-//!   (the kext made a new block of the surface before the release's answer) waits for the copy
-//!   before it is carried out ([`Caches::wait_copies_into`]), and for the release itself where
-//!   its context's lane has not carried it out yet (`reims_vgpu_graphics`'s `device::lanes`).
-//! - **Laid out at the GPU's pitch.** Where the kext gives the surface's layout ([`CacheLayout`])
+//!   answer, moved the generation, and let the CPU write the pages, whose writes are the newer, as
+//!   at a fill. A download or a release that copies nothing is answered once a copy into the pages
+//!   still in flight lands, and a `SURFACE_PAGES` over pages a release still copies into (the kext
+//!   made a new block of the surface before the release's answer) waits for the copy before it is
+//!   carried out ([`Caches::wait_copies_into`]), and for the release itself where its context's
+//!   lane has not carried it out yet (`reims_vgpu_graphics`'s `device::lanes`).
+//! - **Laid out at the GPU's pitch.** Where the kext gives the surface's layout
 //!   and a plane's rows lie at another pitch than the device's own linear images lay rows of
 //!   their bytes ([`GpuDevice::linear_rows_pitch`]: RADV's at multiples of 256 bytes, where
 //!   CoreAnimation names its backing stores' rows at multiples of 64; a pitch off Metal's
@@ -282,16 +278,6 @@
 //!   of, or no buffer over, takes its cache with its pages copied the same way
 //!   ([`Caches::make_copied`], `super::surface_shapes`), where it was refused, and the kext gave
 //!   the surface a copy block whose textures are no shape's.
-//!
-//!   On a GPU that shares the CPU's memory, where the guest took
-//!   `RGFX_FEATURE_SURFACE_DEFERRED_ASK`, a deferral asks with the surface's layout
-//!   ([`RGFX_SURFACE_PAGES_ASK_CACHE`](reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_ASK_CACHE)), and
-//!   the block is deferred only where the surface would need a device cache whatever pages it
-//!   comes to have ([`GpuDevice::fresh_surface_never_in_place`]); its cache is then laid out as an
-//!   asked one's ([`super::surface_pages`], "Device caches where the pages cannot serve"). Every
-//!   other is refused with nothing made, counted, and the kext names its pages asking, as it does
-//!   for a block refused past the budget: the pages then decide, as on a device that defers
-//!   nothing.
 //!
 //! - **Within a budget.** The device bounds every cache, deferred or not, by one budget together
 //!   ([`SurfaceCaches::set_cache_budget`]), a share of the GPU's memory's budget as the platform
@@ -614,7 +600,6 @@
 //! [`GpuDevice::copies_guest_ram`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::copies_guest_ram
 //! [`GpuDevice::recoveries`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::recoveries
 //! [`GpuDevice::linear_rows_pitch`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::linear_rows_pitch
-//! [`GpuDevice::fresh_surface_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::fresh_surface_never_in_place
 //! [`GpuDevice::new_buffer_of_length_padding_unobserved`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_buffer_of_length_padding_unobserved
 //! [`GpuDevice::new_scratch_buffer_of_length`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_scratch_buffer_of_length
 //!
@@ -819,15 +804,14 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// The cache's layout at the GPU's pitch, where it lays its surface's planes out so
     /// ([`Repitched`]); `None` where it holds the surface's bytes in the pages' layout.
     repitched: Option<Arc<Repitched>>,
-    /// The surface's planes, as the kext laid it out ([`CacheLayout`]) or a decode wrote it
-    /// whole; 0 where neither named them. Diagnostics only ([`CopyTrace`]).
+    /// The surface's planes, as the kext laid it out or a decode wrote it whole; 0 where neither
+    /// named them. Diagnostics only ([`CopyTrace`]).
     planes: usize,
-    /// The bytes of the surface's texels, where the kext laid the surface out ([`CacheLayout`]:
-    /// its planes' rows, [`texel_spans`]): a copy out of the cache copies those alone, so the bytes
-    /// of the pages beside them, between rows or outside the planes, stay as the guest's CPU
-    /// wrote them, whatever the cache holds there. `None` copies all of the surface's bytes.
-    /// The rows are [`Self::layout`]'s, the coded rows a decode may write below a plane's own
-    /// among them.
+    /// The bytes of the surface's texels, where the kext laid the surface out (its planes' rows,
+    /// [`texel_spans`]): a copy out of the cache copies those alone, so the bytes of the pages
+    /// beside them, between rows or outside the planes, stay as the guest's CPU wrote them,
+    /// whatever the cache holds there. `None` copies all of the surface's bytes. The rows are
+    /// [`Self::layout`]'s, the coded rows a decode may write below a plane's own among them.
     texels: Option<Vec<Range<u64>>>,
     /// The surface's planes, where [`Self::texels`] holds their rows: as the kext laid it out, or
     /// a decode wrote it whole. Each plane's `rows` are those its copies move: its own, and the
@@ -3774,13 +3758,10 @@ pub(crate) struct CacheCounts {
     pub(crate) by_runs: u64,
     /// Copies by runs the platform refused, each of which made its cache's view.
     pub(crate) runs_refused: u64,
-    /// Deferred blocks' caches made, and refused (past the budget, or not made); of those asked
-    /// with their surface's layout, those refused as their textures might lie in place over the
-    /// pages they come to have; deferred blocks whose pages were named; and those released with
-    /// their pages never named.
+    /// Deferred blocks' caches made, and refused (past the budget, or not made); deferred blocks
+    /// whose pages were named; and those released with their pages never named.
     pub(crate) deferred: u64,
     pub(crate) deferred_refused: u64,
-    pub(crate) deferred_in_place: u64,
     pub(crate) attached: u64,
     /// Of them, pages the host made no view of, or no buffer over, copied instead.
     pub(crate) attached_copied: u64,
@@ -3968,9 +3949,6 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     cache_budget: Option<u64>,
     cache_bytes: u64,
     cache_bytes_most: u64,
-    /// The device offers `SURFACE_DEFERRED_ASK`: a deferred block asks with its surface's layout
-    /// ([`Self::set_deferred_asks`]).
-    deferred_asks: bool,
     /// Whether a deferral may carry its surface's resident pages, as the device offers
     /// `SURFACE_DEFERRED_CARRY` ([`Self::set_deferred_carries`]).
     deferred_carries: bool,
@@ -4433,7 +4411,6 @@ impl<P: Platform> SurfaceCaches<P> {
             cache_budget: None,
             cache_bytes: 0,
             cache_bytes_most: 0,
-            deferred_asks: false,
             deferred_carries: false,
             into_pages: Vec::new(),
             exportable: false,
@@ -5489,12 +5466,6 @@ impl<P: Platform> SurfaceCaches<P> {
         Some(reference)
     }
 
-    /// Has a deferred block ask with its surface's layout from now on, as the device offers
-    /// `SURFACE_DEFERRED_ASK` (a device whose GPU shares the CPU's memory).
-    pub(crate) fn set_deferred_asks(&mut self) {
-        self.deferred_asks = true;
-    }
-
     /// Has a deferral carry its surface's resident pages where it has some from now on, as the
     /// device offers `SURFACE_DEFERRED_CARRY`.
     pub(crate) fn set_deferred_carries(&mut self) {
@@ -5504,17 +5475,6 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Whether a deferral may carry pages ([`Self::set_deferred_carries`]).
     pub(crate) fn deferred_carries(&self) -> bool {
         self.deferred_carries
-    }
-
-    /// Whether a deferred block asks with its surface's layout ([`Self::set_deferred_asks`]).
-    pub(crate) fn deferred_asks(&self) -> bool {
-        self.deferred_asks
-    }
-
-    /// A deferred block's ask refused, its surface's textures possibly lying in place over the
-    /// pages it comes to have.
-    pub(crate) fn deferred_in_place(&mut self) {
-        self.counts.deferred_in_place += 1;
     }
 
     /// The cache of the block at `block`, which its buffers are.
@@ -12364,44 +12324,6 @@ impl<P: Platform> Caches<P> {
         self.lock().set_cache_budget(budget);
     }
 
-    /// Has the caches' budget read again from `read` as it comes due
-    /// ([`Self::read_cache_budget_again`]), first [`BUDGET_KEPT`] on, on `now`'s clock: set once,
-    /// at the device's make, beside [`Self::set_cache_budget`]; a second is ignored.
-    pub(crate) fn follow_cache_budget(
-        &self,
-        read: impl Fn() -> u64 + Send + Sync + 'static,
-        now: Now,
-    ) {
-        let due = now().saturating_add(BUDGET_KEPT).as_nanos();
-        let _ = self.budget_source.set(BudgetSource {
-            read: Box::new(read),
-            now,
-            due: AtomicU64::new(due),
-        });
-    }
-
-    /// Reads the caches' budget again, more or less than it was, where [`BUDGET_KEPT`] went by
-    /// since it was last read, and nowhere else: the platform is asked with no lock held, on the
-    /// age rule's timer's thread ([`AgeTimer`]), so no frame waits for its answer.
-    pub(super) fn read_cache_budget_again(&self) {
-        let Some(source) = self.budget_source.get() else {
-            return;
-        };
-        let now = (source.now)();
-        if now.as_nanos() < source.due.load(Ordering::Relaxed) {
-            return;
-        }
-        let due = now.saturating_add(BUDGET_KEPT).as_nanos();
-        source.due.store(due, Ordering::Relaxed);
-        self.set_cache_budget((source.read)());
-    }
-
-    /// Has a deferred block ask with its surface's layout from now on
-    /// ([`SurfaceCaches::set_deferred_asks`]): set once, at the device's make.
-    pub(crate) fn set_deferred_asks(&self) {
-        self.lock().set_deferred_asks();
-    }
-
     /// Has a deferral carry its surface's resident pages from now on
     /// ([`SurfaceCaches::set_deferred_carries`]): set once, at the device's make.
     pub(crate) fn set_deferred_carries(&self) {
@@ -13638,6 +13560,13 @@ impl<P: Platform> Caches<P> {
     /// command buffer for the zeros of a cache the host's video writes itself, as for no buffer:
     /// no cache holds what the GPU's memory held before.
     ///
+    /// `layout` is the surface's planes, where the block's message gave them: the cache then
+    /// places its first plane's first byte where that is past the surface's first
+    /// ([`aligned_byte`]), where the platform's textures over its memory may start in place, and
+    /// its copies into the pages take the surface's texels alone ([`SurfaceCache::texels`]).
+    /// Without, its first byte lies where the platform puts it, and the copies take the surface's
+    /// bytes whole.
+    ///
     /// A block that has a cache keeps it where its pages are the same, filled again from them as
     /// of `generation` ([`SurfaceCaches::fill_named_again`]), as the kext's generations of the
     /// surface may count anew; any other goes as at a release ([`SurfaceCaches::released`]).
@@ -13657,7 +13586,7 @@ impl<P: Platform> Caches<P> {
         view: &Arc<SurfaceView<P>>,
         host_pages: Vec<Range<u64>>,
         generation: u64,
-        layout: CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
     ) -> RaiseResult<bool> {
         let length = view.length();
         if self.staged() {
@@ -13672,10 +13601,10 @@ impl<P: Platform> Caches<P> {
     }
 
     /// [`Self::make`] of a cache of `length` bytes whose copies' other end `pages` makes, placed
-    /// and laid out as `layout` says ([`CacheLayout`]): a block that keeps its cache
-    /// has it filled again under the lock ([`SurfaceCaches::keeps`]); for any other the cache's
-    /// buffer, and then `pages`, are made with the lock let go of and taken under it, and what was
-    /// not taken is let go of once the lock is let go of again.
+    /// and laid out as `layout` says ([`Self::make`]): a block that keeps its cache has it filled
+    /// again under the lock ([`SurfaceCaches::keeps`]); for any other the cache's buffer, and then
+    /// `pages`, are made with the lock let go of and taken under it, and what was not taken is let
+    /// go of once the lock is let go of again.
     #[allow(clippy::too_many_arguments)] // make's, and what makes the pages
     fn make_with(
         &self,
@@ -13684,7 +13613,7 @@ impl<P: Platform> Caches<P> {
         length: u64,
         host_pages: Vec<Range<u64>>,
         generation: u64,
-        layout: CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
         pages: impl FnOnce() -> RaiseResult<Option<CachePages<P>>>,
     ) -> RaiseResult<bool> {
         let mut state = self.lock();
@@ -13701,7 +13630,6 @@ impl<P: Platform> Caches<P> {
         }
         let (room, maker) = (state.cache_room(block), state.maker());
         drop(state);
-        let layout = layout.into_planes();
         // None past the caches' budget, which the make under the lock counts.
         let mut made = (length <= room).then(|| {
             let made = maker.make::<P>(device, length, layout.as_deref());
@@ -13741,7 +13669,7 @@ impl<P: Platform> Caches<P> {
         block: u64,
         length: u64,
         block_size: u64,
-        layout: CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
         carried: Option<CarriedPages>,
         host_pages: Vec<Range<u64>>,
     ) -> RaiseResult<bool> {
@@ -13749,7 +13677,6 @@ impl<P: Platform> Caches<P> {
             let state = self.lock();
             (state.deferred_room(block), state.maker())
         };
-        let layout = layout.into_planes();
         let mut made = (length <= room).then(|| maker.make::<P>(device, length, layout.as_deref()));
         let mut state = self.lock();
         self.wait_copies(&mut state, block);
@@ -13791,7 +13718,7 @@ impl<P: Platform> Caches<P> {
         copied: &[(HostPtr, u64)],
         host_pages: Vec<Range<u64>>,
         generation: u64,
-        layout: CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
     ) -> RaiseResult<bool> {
         let Some(copied) = CopiedPages::new(copied, length, Some(block_size)) else {
             return Ok(false);
@@ -13814,7 +13741,7 @@ impl<P: Platform> Caches<P> {
         unmade: Arc<Unmade<P>>,
         host_pages: Vec<Range<u64>>,
         generation: u64,
-        layout: CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
     ) -> RaiseResult<bool> {
         let length = unmade.length();
         if self.staged() {
@@ -14273,34 +14200,6 @@ fn signal_after<P: Platform>(
 enum Way {
     In,
     Out,
-}
-
-/// What a new cache knows of its surface's layout ([`Caches::make`], [`Caches::make_deferred`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum CacheLayout {
-    /// Nothing: the cache's first byte where the platform puts it, and its copies into the pages
-    /// the surface's bytes whole, as of a block named cached with no layout.
-    #[default]
-    Unknown,
-    /// The planes a cached or deferred block's own `SURFACE_PAGES` carries on a device that asks
-    /// nothing (its GPU keeps its own memory): the cache places its first plane's byte, and its
-    /// copies into the pages take the surface's texels alone, as [`Self::Asked`]'s do.
-    Carried(Vec<PagesPlane>),
-    /// The planes the kext's ask gave (on a GPU that shares the CPU's memory): the cache places
-    /// its first plane's first byte where that is past the surface's first ([`aligned_byte`]),
-    /// where the platform's textures over its memory may start in place, and its copies into the
-    /// pages take the surface's texels alone ([`SurfaceCache::texels`]).
-    Asked(Vec<PagesPlane>),
-}
-
-impl CacheLayout {
-    /// The surface's planes, where a layout gave them.
-    fn into_planes(self) -> Option<Vec<PagesPlane>> {
-        match self {
-            CacheLayout::Unknown => None,
-            CacheLayout::Carried(planes) | CacheLayout::Asked(planes) => Some(planes),
-        }
-    }
 }
 
 /// The bytes of a surface laid out as `planes` that its texels are: each plane's rows'
@@ -16425,13 +16324,12 @@ pub(super) mod tests {
     };
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
-        RGFX_PAGE_RUN_ZEROS, RGFX_STATUS_CACHE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK,
+        RGFX_PAGE_RUN_ZEROS, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK,
         RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH,
         RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxObjectDestroy,
         RgfxPageRun, RgfxQueueCreate, RgfxSurfacePages, RgfxSurfacePagesLayout,
     };
     use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
-    use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::calllog::{Arg, Call};
     use reims_vgpu_vulkan::core::testkit::faults::Fault;
@@ -18674,10 +18572,7 @@ pub(super) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_recovery_keeps_a_video_caches_bytes_and_copies_its_write_out() {
-        use reims_vgpu_graphics::wire::{
-            RGFX_STATUS_CACHE, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
-        };
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
+        use reims_vgpu_graphics::wire::{RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout};
         use reims_vgpu_vulkan::core::testkit::impls::device::DMA_BUF_BUFFER;
         // NV12 as CoreVideo lays it in four pages: luma from 0x20, chroma after its rows.
         let mut layout = RgfxSurfacePagesLayout {
@@ -18700,14 +18595,9 @@ pub(super) mod tests {
         let page = r.page;
         r.dec.set_unified_memory(true);
         r.dec.set_dma_buf_caches();
-        (r.p.world()).answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
         let mark = r.p.call_log().mark();
         assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+            r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
             RGFX_STATUS_OK
         );
         assert!(
@@ -19897,96 +19787,14 @@ pub(super) mod tests {
         );
     }
 
-    /// A cache made for a block that asked with its surface's layout has the platform place its
-    /// first plane's first byte where its textures may start in place, where the plane starts
-    /// past the surface's first byte, as CoreVideo's planes start 32 bytes into their surface (or
-    /// 256 bytes in, which the platform places alike), so textures over the planes lie in the
-    /// cache rather than in copies of their own; a cache made with no layout is made as any other
-    /// buffer
-    #[test]
-    fn an_asked_cache_places_its_first_planes_byte() {
-        use reims_vgpu_graphics::wire::{
-            RGFX_STATUS_CACHE, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
-        };
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
-        use reims_vgpu_vulkan::core::testkit::impls::device::PADDING_UNOBSERVED_BUFFER;
-        const NEW_BUFFER: &str = "newBufferWithLength:options:";
-        let mut r = rig(16);
-        let page = r.page;
-        r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
-        // NV12 as CoreVideo lays it in four pages: luma from 0x20, chroma after its rows.
-        let planes = |first: u64| {
-            let mut layout = RgfxSurfacePagesLayout {
-                plane_count: 2,
-                ..Default::default()
-            };
-            layout.planes[0] = RgfxSurfacePlaneLayout {
-                offset: first,
-                bytes_per_row: 512,
-                row_bytes: 480,
-                rows: 16,
-            };
-            layout.planes[1] = RgfxSurfacePlaneLayout {
-                offset: first + 16 * 512,
-                bytes_per_row: 512,
-                row_bytes: 480,
-                rows: 8,
-            };
-            layout
-        };
-        let made = |r: &mut Rig, block: u64, first: u64, layout: Option<RgfxSurfacePagesLayout>| {
-            let mark = r.p.call_log().mark();
-            if layout.is_some() {
-                assert_eq!(
-                    r.pages_asking(block, &[(first, 4)], 4 * page, layout),
-                    RGFX_STATUS_CACHE
-                );
-            }
-            assert_eq!(
-                r.pages_cached(block, &[(first, 4)], 4 * page, true),
-                RGFX_STATUS_OK
-            );
-            let calls = r.p.call_log().since(mark);
-            let made: Vec<(&str, Vec<Arg>)> = (calls.iter())
-                .filter(|c| [NEW_BUFFER, PADDING_UNOBSERVED_BUFFER].contains(&c.sel))
-                .map(|c| (c.sel, c.args.clone()))
-                .collect();
-            assert_eq!(made.len(), 1, "one cache");
-            made.into_iter().next().unwrap()
-        };
-        let (sel, args) = made(&mut r, BLOCK, 1, Some(planes(0x20)));
-        assert_eq!(sel, PADDING_UNOBSERVED_BUFFER, "a laid-out cache");
-        assert_eq!(args.get(2), Some(&Arg::U64(0x20)), "the first plane's byte");
-        assert_eq!(args[0], Arg::U64(4 * page));
-        assert_eq!(r.dec.caches().counts().aligned, 1);
-
-        let (sel, args) = made(&mut r, BLOCK + 0x10000, 5, Some(planes(0x100)));
-        assert_eq!(sel, PADDING_UNOBSERVED_BUFFER, "a laid-out cache");
-        assert_eq!(
-            args.get(2),
-            Some(&Arg::U64(0x100)),
-            "a plane 256 bytes in: the platform's to place"
-        );
-        let (sel, args) = made(&mut r, BLOCK + 0x20000, 9, None);
-        assert_eq!(
-            (sel, args.len()),
-            (NEW_BUFFER, 2),
-            "no layout: as any other buffer"
-        );
-        assert_eq!(r.dec.caches().counts().aligned, 2);
-    }
-
-    /// A cached block's own `SURFACE_PAGES` that carries its surface's layout, on a device that
-    /// asks nothing (its GPU keeps its own memory), lays the block's cache out by it, as an
-    /// asked one is: the cache's buffer declares the bytes between a texture's rows unobserved,
+    /// A cached block's own `SURFACE_PAGES` that carries its surface's layout lays the block's
+    /// cache out by it: the cache's buffer declares the bytes between a texture's rows unobserved,
     /// with its first plane's byte placed where the platform's textures may start in place, where
     /// the plane starts past the surface's first byte (CoreVideo's 32), and its copies into the
     /// pages take the surface's texels alone, each plane's rows' bytes, a fill still copying every
-    /// byte in; a deferred block's message lays its cache out alike. A first plane at the
-    /// surface's first byte places nothing; a layout that does not lie in the surface's bytes and
-    /// a message with none make the cache as any other buffer; every one is answered as with none
+    /// byte in; a deferred block's message lays its cache out alike. A first plane at the surface's
+    /// first byte places nothing; a layout that does not lie in the surface's bytes and a message
+    /// with none make the cache as any other buffer; every one is answered as with none
     #[test]
     fn a_cached_blocks_layout_lays_its_cache_out() {
         use reims_vgpu_graphics::wire::{RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout};
@@ -20072,6 +19880,13 @@ pub(super) mod tests {
             );
         }
         assert_eq!(r.dec.caches().counts().aligned, 2);
+        let (sel, args) = made(&mut r, BLOCK + 0x60000, 17, cached, Some(planes(0x100, 16)));
+        assert_eq!(
+            (sel, args.get(2)),
+            (PADDING_UNOBSERVED_BUFFER, Some(&Arg::U64(0x100))),
+            "a plane 256 bytes in: the platform's to place"
+        );
+        assert_eq!(r.dec.caches().counts().aligned, 3);
 
         // The laid-out cache's first fill copies every byte in, and a download each plane's
         // rows' texels alone: 16 rows of luma from 0x20 and 8 of chroma after them, 480 bytes of
@@ -20098,15 +19913,12 @@ pub(super) mod tests {
     /// Only a cache whose memory was made for the host's video gives the video its identity
     /// (`VideoPlane::cache`), so that no decode takes for an import a cache the platform made as
     /// any other buffer: where the host's video decodes into caches, a laid-out cache is made a
-    /// dma-buf and gives it; a deferred block's, whose ask carries no layout, is made as any
+    /// dma-buf and gives it; a deferred block's, whose message carries no layout, is made as any
     /// other buffer and gives none, as does a laid-out cache where the video decodes into none
     #[cfg(unix)]
     #[test]
     fn only_a_cache_made_for_the_hosts_video_gives_it_its_identity() {
-        use reims_vgpu_graphics::wire::{
-            RGFX_STATUS_CACHE, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
-        };
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
+        use reims_vgpu_graphics::wire::{RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout};
         use reims_vgpu_vulkan::core::testkit::impls::device::DMA_BUF_BUFFER;
         // NV12 as CoreVideo lays it in four pages: luma from 0x20, chroma after its rows.
         let mut layout = RgfxSurfacePagesLayout {
@@ -20133,15 +19945,9 @@ pub(super) mod tests {
             if dma_buf {
                 r.dec.set_dma_buf_caches();
             }
-            let world = Arc::clone(r.p.world());
-            world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
             let mark = r.p.call_log().mark();
             assert_eq!(
-                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-                RGFX_STATUS_CACHE
-            );
-            assert_eq!(
-                r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
                 RGFX_STATUS_OK
             );
             let made = r.p.call_log().sels_since(mark).contains(&DMA_BUF_BUFFER);
@@ -20179,10 +19985,7 @@ pub(super) mod tests {
     #[test]
     fn only_a_two_plane_cache_is_made_a_dma_buf_for_the_hosts_video() {
         use super::super::surface_pages::tests::one_plane;
-        use reims_vgpu_graphics::wire::{
-            RGFX_STATUS_CACHE, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
-        };
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
+        use reims_vgpu_graphics::wire::{RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout};
         use reims_vgpu_vulkan::core::testkit::impls::device::{
             DMA_BUF_BUFFER, PADDING_UNOBSERVED_BUFFER,
         };
@@ -20213,15 +20016,9 @@ pub(super) mod tests {
             let page = r.page;
             r.dec.set_unified_memory(true);
             r.dec.set_dma_buf_caches();
-            let world = Arc::clone(r.p.world());
-            world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
             let mark = r.p.call_log().mark();
             assert_eq!(
-                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-                RGFX_STATUS_CACHE
-            );
-            assert_eq!(
-                r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
                 RGFX_STATUS_OK
             );
             let sels = r.p.call_log().sels_since(mark);
@@ -20287,21 +20084,15 @@ pub(super) mod tests {
         };
         for sample in [1, 2] {
             let pitch = 256 * sample;
-            // VA-API's, of an asked layout on a GPU that shares the CPU's memory.
+            // VA-API's, on a GPU that shares the CPU's memory.
             let mut r = rig(16);
             let page = r.page;
             r.dec.set_unified_memory(true);
             r.dec.set_dma_buf_caches();
-            let world = Arc::clone(r.p.world());
-            world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
             let mark = r.p.call_log().mark();
             let layout = Some(two_planes(sample));
             assert_eq!(
-                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, layout),
-                RGFX_STATUS_CACHE
-            );
-            assert_eq!(
-                r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, layout),
                 RGFX_STATUS_OK
             );
             assert_eq!(
@@ -20310,8 +20101,7 @@ pub(super) mod tests {
                 "a dma-buf cache of {sample}-byte samples"
             );
             assert_eq!(r.dec.caches().live().buffer_bytes, 4 * page, "its bytes");
-            // NVDEC's, of a cached block's pages that carry the layout on a GPU of its own
-            // memory.
+            // NVDEC's, on a GPU of its own memory.
             let mut r = rig(16);
             let page = r.page;
             r.dec.set_exportable_caches();
@@ -20391,15 +20181,9 @@ pub(super) mod tests {
                     false,
                 );
             }
-            let world = Arc::clone(r.p.world());
-            world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
             let mark = r.p.call_log().mark();
             assert_eq!(
-                r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-                RGFX_STATUS_CACHE
-            );
-            assert_eq!(
-                r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
                 RGFX_STATUS_OK
             );
             let calls = r.p.call_log().since(mark);
@@ -20597,31 +20381,23 @@ pub(super) mod tests {
         );
     }
 
-    /// A cache made for a block the device answered a cache with its surface's layout copies
-    /// out its texels alone: a download of a surface whose rows hold bytes between them copies
-    /// each row's texels into the pages, so the pages' bytes between rows, and those past the
-    /// last row, stay as the guest's CPU wrote them however the cache's own were scribbled; a
-    /// fill still copies all of the surface's bytes in
+    /// A cache of a block whose message carries its surface's layout copies out its texels alone: a
+    /// download of a surface whose rows hold bytes between them copies each row's texels into the
+    /// pages, so the pages' bytes between rows, and those past the last row, stay as the guest's
+    /// CPU wrote them however the cache's own were scribbled; a fill still copies all of the
+    /// surface's bytes in
     #[test]
     fn a_download_of_a_laid_out_cache_leaves_the_bytes_between_rows() {
         use super::super::surface_pages::tests::one_plane;
-        use reims_vgpu_graphics::wire::RGFX_STATUS_CACHE;
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
         let mut r = rig(16);
         let page = r.page;
         r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        world.answer_surface_pages(PagesInPlace::No("the rows end inside a line".into()));
         // Three rows a page apart of 48 bytes fewer texels, in four pages.
         let (pitch, texels) = (page, page - 48);
         let layout = one_plane(pitch, texels, 3);
-        assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
         let mark = r.p.call_log().mark();
         assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+            r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
             RGFX_STATUS_OK
         );
         assert!(
@@ -20680,24 +20456,16 @@ pub(super) mod tests {
     #[test]
     fn a_laid_out_cache_writes_nothing_past_its_surface_in_its_last_page() {
         use super::super::surface_pages::tests::one_plane;
-        use reims_vgpu_graphics::wire::RGFX_STATUS_CACHE;
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
         let mut r = rig(16);
         let page = r.page;
         r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        world.answer_surface_pages(PagesInPlace::No("the rows end inside a line".into()));
         // Five rows of half a page, no bytes between them: the surface's own bytes end half way
         // through the third page, and the block names all three.
         let (pitch, rows) = (page / 2, 5);
         let own = pitch * rows;
         let layout = one_plane(pitch, pitch, rows);
         assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 3)], 3 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 3)], 3 * page, true),
+            r.pages_cached_laid_out(BLOCK, &[(1, 3)], 3 * page, Some(layout)),
             RGFX_STATUS_OK
         );
         queues(&mut r);
@@ -20739,24 +20507,16 @@ pub(super) mod tests {
     #[test]
     fn a_laid_out_cache_by_runs_copies_its_rows_out_in_one_copy() {
         use super::super::surface_pages::tests::one_plane;
-        use reims_vgpu_graphics::wire::RGFX_STATUS_CACHE;
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
         use reims_vgpu_vulkan::core::testkit::impls::blit::BUFFER_TO_GUEST_RAM;
         let mut r = rig(16);
         let page = r.page;
         r.dec.set_unified_memory(true);
         r.p.world().copy_guest_ram(true);
-        let world = Arc::clone(r.p.world());
-        world.answer_surface_pages(PagesInPlace::No("the rows end inside a line".into()));
         // Three rows a page apart of 48 bytes fewer texels, in SCATTERED's four pages.
         let (pitch, texels) = (page, page - 48);
         let layout = one_plane(pitch, texels, 3);
         assert_eq!(
-            r.pages_asking(BLOCK, &SCATTERED, 4 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert_eq!(
-            r.pages_cached(BLOCK, &SCATTERED, 4 * page, true),
+            r.pages_cached_laid_out(BLOCK, &SCATTERED, 4 * page, Some(layout)),
             RGFX_STATUS_OK
         );
         queues(&mut r);
@@ -20785,35 +20545,27 @@ pub(super) mod tests {
         );
     }
 
-    /// A cache made for a block the device answered a cache with its surface's layout is a buffer
-    /// that declares the bytes between a texture's rows unobserved, as its copies into the pages
-    /// take the texels alone, so a texture over it whose rows lie with bytes between them lies in
-    /// place; a cache of a block named cached with no layout is made as any other buffer
+    /// A cache of a block whose message carries its surface's layout is a buffer that declares the
+    /// bytes between a texture's rows unobserved, as its copies into the pages take the texels
+    /// alone, so a texture over it whose rows lie with bytes between them lies in place; a cache of
+    /// a block named cached with no layout is made as any other buffer
     #[test]
     fn a_laid_out_caches_buffer_declares_the_bytes_between_rows_unobserved() {
         use super::super::surface_pages::tests::one_plane;
-        use reims_vgpu_graphics::wire::RGFX_STATUS_CACHE;
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
         use reims_vgpu_vulkan::core::testkit::impls::device::PADDING_UNOBSERVED_BUFFER;
         const NEW_BUFFER: &str = "newBufferWithLength:options:";
         let mut r = rig(16);
         let page = r.page;
         r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        world.answer_surface_pages(PagesInPlace::No("the rows end inside a line".into()));
         let made = |r: &Rig, mark: u64| {
             let calls = r.p.call_log().since(mark);
             let count = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
             (count(PADDING_UNOBSERVED_BUFFER), count(NEW_BUFFER))
         };
         let layout = one_plane(page, page - 48, 3);
-        assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
         let mark = r.p.call_log().mark();
         assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+            r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
             RGFX_STATUS_OK
         );
         assert_eq!(made(&r, mark), (1, 0), "laid out: declared");
@@ -21802,14 +21554,8 @@ pub(super) mod tests {
                     r.dec.set_dma_buf_caches();
                 }
                 ready(&mut r);
-                let world = Arc::clone(r.p.world());
-                world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
                 assert_eq!(
-                    r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-                    RGFX_STATUS_CACHE
-                );
-                assert_eq!(
-                    r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+                    r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
                     RGFX_STATUS_OK
                 );
                 assert_eq!(r.dec.caches().identity(BLOCK).is_some(), video);
@@ -23240,237 +22986,16 @@ pub(super) mod tests {
         assert_eq!(filled, vec![(out[0].1, cache)], "from the pages");
     }
 
-    /// A `SURFACE_PAGES` of the deferred block at `block`, of `length` bytes and no runs, that
-    /// asks with its surface's layout `layout`, as a kext does where the device answers which
-    /// surfaces need a device cache; its answer.
-    fn defer_asking(
-        r: &mut Rig,
-        block: u64,
-        length: u64,
-        layout: Option<RgfxSurfacePagesLayout>,
-    ) -> u32 {
-        let flags =
-            RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED | RGFX_SURFACE_PAGES_ASK_CACHE;
-        r.pages_laid_out(block, 0, &[], length, flags, layout)
-    }
-
-    /// A rig of [`deferring`]'s whose GPU shares the CPU's memory, its device answering which
-    /// surfaces need a device cache and deferring the fresh ones that would whatever their pages,
-    /// as `SURFACE_DEFERRED_ASK` has it.
-    fn deferring_asking(budget: u64) -> Rig {
-        let mut r = deferring(budget);
-        r.dec.set_unified_memory(true);
-        r.dec.set_deferred_asks();
-        r
-    }
-
     /// One plane of two rows of a page apart whose texels end 16 bytes short of the next row.
-    fn short_rows(page: u64) -> (RgfxSurfacePagesLayout, Vec<PagesPlane>) {
+    fn short_rows(page: u64) -> RgfxSurfacePagesLayout {
         use super::super::surface_pages::tests::one_plane;
-        let plane = PagesPlane {
-            offset: 0,
-            bytes_per_row: page,
-            row_bytes: page - 16,
-            rows: 2,
-        };
-        (one_plane(page, page - 16, 2), vec![plane])
-    }
-
-    /// On a GPU that shares the CPU's memory, a fresh block that asks to be deferred is asked of
-    /// the device with its planes and its length alone, no page named: where textures over them
-    /// would lie in place over no import of any pages, it is a cache of zeros with no view (the
-    /// platform's new buffer, which the host zeroes no further), as a deferred block of a GPU of
-    /// its own memory is. Where they may lie in place, it is refused with nothing made, counted,
-    /// and its pages then ask whether it needs a cache as any block's do
-    #[test]
-    fn a_fresh_block_asking_is_deferred_only_where_it_would_need_a_cache() {
-        let mut r = deferring_asking(8);
-        let page = r.page;
-        let world = Arc::clone(r.p.world());
-        let (layout, planes) = short_rows(page);
-        world.answer_fresh_surfaces(Some("the rows end inside a line".into()));
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            defer_asking(&mut r, BLOCK, 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        assert_eq!(world.fresh_surfaces_asked(), [planes]);
-        assert_eq!(
-            world.fresh_lengths_asked(),
-            [2 * page],
-            "the block's length"
-        );
-        let calls = r.p.call_log().since(mark);
-        assert_eq!(r.dec.caches().len(), 1, "a cache");
-        assert!(
-            !calls.iter().any(|c| c.sel == FILL),
-            "no zeros of the host's"
-        );
-        assert_eq!(r.dec.views_of_surfaces().len(), (0, 0), "no view");
-        assert!(world.surface_pages_asked().is_empty(), "no page asked of");
-        assert_eq!(r.dec.caches().unattached(BLOCK), Some(2 * page));
-        assert_eq!(r.dec.caches().counts().deferred, 1);
-
-        world.answer_fresh_surfaces(None);
-        let second = BLOCK + 0x8000;
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            defer_asking(&mut r, second, 2 * page, Some(layout)),
-            RGFX_STATUS_REFUSED
-        );
-        assert!(r.p.call_log().sels_since(mark).is_empty(), "nothing made");
-        assert!(!r.dec.caches().has(second));
-        let counts = r.dec.caches().counts();
-        assert_eq!((counts.deferred, counts.deferred_in_place), (1, 1));
-        world.answer_surface_pages(PagesInPlace::Yes);
-        assert_eq!(
-            r.pages_asking(second, &[(5, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_OK,
-            "in place"
-        );
-        assert!(r.dec.views_of_surfaces().view(second).is_some());
-        assert!(!r.dec.caches().has(second));
-    }
-
-    /// A deferral that asks fails safe at a full deferred budget: it is refused with nothing
-    /// made, as a deferral of a GPU of its own memory is, and the block's pages then ask whether
-    /// it needs a device cache as they do on a device that defers nothing: answered a cache, its
-    /// cached `SURFACE_PAGES` makes one over them. The room a deferred block gave back takes the
-    /// next
-    #[test]
-    fn a_full_deferred_budget_has_the_pages_ask_as_without_deferral() {
-        let mut r = deferring_asking(2);
-        let page = r.page;
-        let world = Arc::clone(r.p.world());
-        let (layout, _) = short_rows(page);
-        world.answer_fresh_surfaces(Some("the rows end inside a line".into()));
-        assert_eq!(
-            defer_asking(&mut r, BLOCK, 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        let second = BLOCK + 0x8000;
-        assert_eq!(
-            defer_asking(&mut r, second, 2 * page, Some(layout)),
-            RGFX_STATUS_REFUSED,
-            "past the budget"
-        );
-        assert!(!r.dec.caches().has(second));
-        assert_eq!(r.dec.caches().counts().deferred_refused, 1);
-        assert_eq!(r.dec.views_of_surfaces().len(), (0, 0), "no view");
-
-        world.answer_surface_pages(PagesInPlace::No("the rows end inside a line".into()));
-        assert_eq!(
-            r.pages_asking(second, &[(5, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert_eq!(
-            r.pages_cached(second, &[(5, 2)], 2 * page, true),
-            RGFX_STATUS_OK
-        );
-        assert!(r.dec.caches().has(second));
-        assert_eq!(r.dec.caches().unattached(second), None, "over its pages");
-
-        let released = release(&r, BLOCK);
-        assert!(released.load(Ordering::SeqCst));
-        let third = BLOCK + 0x10000;
-        assert_eq!(
-            defer_asking(&mut r, third, 2 * page, Some(layout)),
-            RGFX_STATUS_OK,
-            "the room is back"
-        );
-    }
-
-    /// Where the device answers which surfaces need a device cache, a deferral that does not
-    /// ask, or asks with no layout or one that does not lie in the surface's bytes, is an
-    /// invalid argument, and asks the device nothing; where it does not answer them, one that
-    /// asks is. Neither makes a cache
-    #[test]
-    fn a_deferral_asks_exactly_where_the_device_answers_asks() {
-        use super::super::surface_pages::tests::one_plane;
-        let mut r = deferring_asking(8);
-        let page = r.page;
-        let world = Arc::clone(r.p.world());
-        let (layout, _) = short_rows(page);
-        world.answer_fresh_surfaces(Some("the rows end inside a line".into()));
-        let invalid = RGFX_STATUS_INVALID_ARGUMENT;
-        assert_eq!(defer(&mut r, BLOCK, 2 * page), invalid, "no ask");
-        let past = one_plane(page, page, 3);
-        let empty = one_plane(page, 0, 2);
-        for bad in [Some(past), Some(empty), None] {
-            assert_eq!(defer_asking(&mut r, BLOCK, 2 * page, bad), invalid);
-        }
-        assert!(world.fresh_surfaces_asked().is_empty());
-        assert!(!r.dec.caches().has(BLOCK));
-
-        let mut r = deferring(8);
-        assert_eq!(
-            defer_asking(&mut r, BLOCK, 2 * page, Some(layout)),
-            invalid,
-            "asked of a device that answers no asks"
-        );
-        assert!(!r.dec.caches().has(BLOCK));
-    }
-
-    /// A deferred block that asked keeps the cache it was given through the CPU's first lock:
-    /// the lock's pages are taken for the cache, which keeps its bytes and its generation, and
-    /// the download that follows copies the GPU's write from the cache into the pages, the
-    /// texels of each row alone, as an asked cache's downloads do; a use after a CPU write's lock
-    /// fills the cache from them, as any cache's
-    #[test]
-    fn a_deferred_block_that_asked_is_read_and_written_through_its_pages() {
-        let mut r = deferring_asking(8);
-        let page = r.page;
-        let (layout, _) = short_rows(page);
-        r.p.world()
-            .answer_fresh_surfaces(Some("the rows end inside a line".into()));
-        assert_eq!(
-            defer_asking(&mut r, BLOCK, 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        let cache = cache_id(&r);
-        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
-        r.p.world().complete_all(CompleteOn::Caller);
-
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            attach(&mut r, BLOCK, 7, &[(1, 2)], 2 * page),
-            RGFX_STATUS_OK
-        );
-        assert!(
-            copies(&r.p.call_log().since(mark)).is_empty(),
-            "nothing copied"
-        );
-        assert_eq!(cache_id(&r), cache, "the same cache");
-        assert_eq!(r.dec.caches().unattached(BLOCK), None);
-        assert_eq!(r.dec.caches().counts().attached, 1);
-
-        let mark = r.p.call_log().mark();
-        let done = download(&r, BLOCK);
-        let out = copies(&r.p.call_log().since(mark));
-        let pages = out[0].1;
-        assert_ne!(pages, cache);
-        assert_eq!(
-            out,
-            vec![(cache, pages); 2],
-            "the GPU's write, out of the cache, each row's texels as the layout has them"
-        );
-        r.p.world().complete_all(CompleteOn::Caller);
-        assert!(done.load(Ordering::SeqCst));
-
-        let mark = r.p.call_log().mark();
-        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
-        let filled = copies(&r.p.call_log().since(mark));
-        assert!(!filled.is_empty(), "filled");
-        assert!(
-            filled.iter().all(|&c| c == (pages, cache)),
-            "from the pages: {filled:?}"
-        );
+        one_plane(page, page - 16, 2)
     }
 
     /// Pages named for a block with no deferred cache whose pages are not named (none, one
     /// with pages, or a deferred one named already) are an invalid argument, and make no view
-    /// and change no cache; so is a message with both flags, a deferred block's without `CACHED`
-    /// or with runs
+    /// and change no cache; so is a message with both flags, a deferred block's without `CACHED`,
+    /// with runs, or that asks whether it needs a cache, which no host offers to answer
     #[test]
     fn a_stray_attach_is_an_invalid_argument() {
         let mut r = deferring(8);
@@ -23510,6 +23035,9 @@ pub(super) mod tests {
             r.pages_flagged(third, 0, &[(6, 1)], page, deferred),
             invalid
         );
+        let asks = deferred | RGFX_SURFACE_PAGES_ASK_CACHE;
+        let layout = Some(short_rows(page));
+        assert_eq!(r.pages_laid_out(third, 0, &[], page, asks, layout), invalid);
         assert!(!r.dec.caches().has(third));
     }
 
@@ -23536,7 +23064,7 @@ pub(super) mod tests {
     }
 
     /// A `SURFACE_PAGES` of the deferred block at `block`, of `pages` pages, carrying `carried`
-    /// ([`carrying_runs`]), asking with `layout` where given; its answer.
+    /// ([`carrying_runs`]), with `layout` where given; its answer.
     fn defer_carrying(
         r: &mut Rig,
         block: u64,
@@ -23545,12 +23073,7 @@ pub(super) mod tests {
         layout: Option<RgfxSurfacePagesLayout>,
     ) -> u32 {
         let runs = carrying_runs(r, pages, carried);
-        let ask = if layout.is_some() {
-            RGFX_SURFACE_PAGES_ASK_CACHE
-        } else {
-            0
-        };
-        let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED | ask;
+        let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED;
         r.pages_of_runs(block, 0, &runs, pages * r.page, flags, layout)
     }
 
@@ -23760,19 +23283,15 @@ pub(super) mod tests {
         complete_staged(&r);
     }
 
-    /// A carrying deferral that asks with its surface's layout fills its carried page in whole,
-    /// as every fill copies every byte in, those beside the rows' texels among them. Its pages,
-    /// named at a CPU lock, are taken for the cache, and the download that follows copies each
-    /// row's texels alone, as an asked cache's downloads do
+    /// A carrying deferral with its surface's layout fills its carried page in whole, as every fill
+    /// copies every byte in, those beside the rows' texels among them. Its pages, named at a CPU
+    /// lock, are taken for the cache, and the download that follows copies each row's texels alone
     #[test]
-    fn a_carrying_deferral_that_asks_fills_its_pages_in_whole() {
+    fn a_laid_out_carrying_deferral_fills_its_pages_in_whole() {
         let mut r = deferring_carrying(8);
         r.dec.set_unified_memory(true);
-        r.dec.set_deferred_asks();
         let page = r.page;
-        let (layout, _) = short_rows(page);
-        r.p.world()
-            .answer_fresh_surfaces(Some("the rows end inside a line".into()));
+        let layout = short_rows(page);
         assert_eq!(
             defer_carrying(&mut r, BLOCK, 2, &[(0, 1)], Some(layout)),
             RGFX_STATUS_OK
@@ -25735,10 +25254,9 @@ pub(super) mod tests {
                     let free = made.reached(std::time::Duration::from_secs(5))
                         && caches.try_lock().is_some();
                     let pages = [(other, length)];
-                    let layout = CacheLayout::Unknown;
                     let named = free
                         && (caches
-                            .make_copied(&device, BLOCK, length, 0x2000, &pages, runs, 0, layout))
+                            .make_copied(&device, BLOCK, length, 0x2000, &pages, runs, 0, None))
                         .unwrap_or(false);
                     made.open();
                     assert!(named, "named again while the make was held");

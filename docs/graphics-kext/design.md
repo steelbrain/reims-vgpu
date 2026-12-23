@@ -647,8 +647,7 @@ Stages:
       plane or format, lies over the same bytes. The
       block's `SURFACE_PAGES` carries the surface's `RgfxSurfacePagesLayout`
       where the bundle gave it, a deferred block's too, and the host lays
-      the cache out by it as by an ask's layout (below, *Device caches on a
-      GPU that shares the CPU's memory*): its first plane's first byte where
+      the cache out by it: its first plane's first byte where
       the host's GPU's textures over the cache may start in place, as
       CoreVideo lays a frame's planes 32 bytes into their surface, past every
       linear image's alignment measured (128 bytes on an RTX 5080 Laptop
@@ -779,9 +778,8 @@ Stages:
         pages: their textures ask under `RgfxAskUncachedScope`. A host
         whose hardware video lands pictures in device caches says the flag
         wherever the kext makes them, of every surface (`SURFACE_CACHE`, on
-        every host) or of those the host answers need one
-        (`SURFACE_CACHE_REFUSED`), where the outputs then ask with their
-        layout as any other surface does. Correctness
+        every host), where the outputs then ask with their layout as any
+        other surface does. Correctness
         does not rest on that choice:
         a surface a host-side device writes (the M2 scaler, the VideoToolbox
         decoder) may be cached all the same, and the host invalidates the
@@ -986,90 +984,14 @@ Stages:
       its caches counts the blocks past the budget and the most bytes the
       caches held.
 
-      Before 2026-11-16 such a host offered the mode below instead, which
-      the kext and the host still carry out and no host offers now:
-      `SURFACE_CACHE_REFUSED`, a cache only of the surfaces whose pages its
-      textures could not use in place. There a
-      surface's textures use its pages in place, but not every surface's
-      can. The runtime makes a texture over pages it cannot place one over
-      (rows that end inside the line of memory the GPU writes back whole, on
-      an Intel GPU; more pieces than one dma-buf takes, on RADV) its own copy,
-      a shadow, which every command buffer copies in before its first use
-      and merges back after a write. Such a surface takes a device cache
-      instead, copied only at CPU locks and unlocks, as on a GPU of its own
-      memory: IOSurface's own protocol, with no tracking of its own, while
-      every other surface stays in place. The host offers
-      `RGFX_FEATURE_SURFACE_CACHE_REFUSED` and not `SURFACE_CACHE`, and
-      decides surface by surface: the kext asks at a new cacheable block in
-      place (`RGFX_SURFACE_PAGES_ASK_CACHE`), with the surface's planes as
-      the bundle gives them (each plane's offset, rows, row pitch and the
-      bytes of a row's texels), and the host maps the pages and asks its
-      platform whether textures over them, for any access (a read, a render,
-      a shader's write), lie in place (`GpuDevice::surface_pages_in_place`,
-      in which the Vulkan platform asks the runtime
-      where a texture over each plane lies, as its making decides: the
-      device's check of the pages, the rows' pitch and place, the texels'
-      reach). Where they do, where the runtime's verdict is not known yet,
-      or where a texture over a cache would be the runtime's copy too, it
-      answers OK, the block in place. Where they do not, it answers
-      `RGFX_STATUS_CACHE`, its view of
-      the pages left in its cache of views, and the kext makes the surface's
-      device cache and posts the block again cached, which takes that view
-      and the host's cache, kept from then on as above. It answers
-      `RGFX_STATUS_CACHE` too, with no view made, where the platform has no
-      room for the view's kernel mappings (`HostVm::view_room`; on Linux the
-      views' budget short of its headroom, which a device whose dma-buf of
-      a view's pages rt refused reaches at a stock `vm.max_map_count`: its
-      views are then mapped from their files, a mapping a run
-      (`views_need_files`; NVIDIA's driver). On a device that imports the
-      view's dma-buf, RADV and Intel's ANV from metal2vulkan d122da6ae3, a view one
-      udmabuf holds, within 1,024 runs (and 64 MiB on Linux 7.2, no byte
-      limit from 7.3) at its defaults, takes one mapping): past that room
-      the view's buffers would be copied rather than imported. Such a
-      cache's copies
-      into the pages copy the surface's texels alone, each plane's rows from
-      the layout the ask gave, so the bytes between rows stay as the guest's
-      CPU wrote them, whatever a render over the cache leaves in its own
-      (`decode/surface_cache.rs`, "Download"). So the cache's buffer
-      declares the bytes between a texture's rows unobserved
-      (`GpuDevice::new_buffer_of_length_padding_unobserved`; metal2vulkan's
-      `BufferDescriptor::padding_unobserved`), and a texture over it whose
-      rows lie with bytes between them, the desktop's among them, is an
-      image over the cache's own memory that holds them, not another copy
-      of the texels. A block asked with no
-      layout (an older bundle's) stays in place, as every block of such a
-      host did before (`reims-vgpu`'s `graphics/decode/surface_pages.rs`,
-      "Device caches where the pages cannot serve").
-      Such a surface's pages are the CPU's copy alone, so where it is fresh
-      they wait for a CPU lock that needs them, as *Deferred pages* above
-      has them on a GPU of its own memory. The host offers
-      `RGFX_FEATURE_SURFACE_DEFERRED_ASK` beside `SURFACE_CACHE_REFUSED`,
-      with a budget as `SURFACE_DEFERRED`'s, and the kext's deferral then
-      asks with the surface's layout (`DEFERRED` with `ASK_CACHE` and no
-      runs). The host defers the block only where textures over the layout
-      would lie in place over no import of any pages the surface may come
-      to have (`GpuDevice::fresh_surface_never_in_place`, the runtime's
-      answer before any import of the pages, which makes no image): rows
-      that end inside the GPU's lines, which no pages change, or, on RADV, a
-      plane of more pages than one dma-buf takes pieces, each counted a piece
-      of its own, as a fresh surface's come (**measured** on the 780M: Safari's
-      WebKit tiles of 1,824 pages came in 1,379 to 1,824 runs). It refuses
-      every other with nothing made, as it refuses one past its budget, and
-      the kext then names the block's pages asking as above: answered a
-      cache, it posts them again cached; answered OK, the surface is not
-      cached, and the device cache's entry the deferral made goes. So no
-      surface whose pages could serve in place takes a cache for being
-      deferred, and a full budget leaves a surface as it was without the
-      feature. A deferred block is the deferred block above from then on:
-      its pages wired, named (`ATTACH`) and copied into the cache only at a
-      CPU lock that needs them. Before it, Safari's WebKit tiles, which the
-      GPU alone draws, wired each its 7 MiB of the guest's memory at its
-      first use, with the host copying the zeros into the cache, and the
-      wired pages counted in the owner's footprint though WebKit marked the
-      tiles volatile: about 400 of them took a WebContent past its 2 GB
-      footprint limit (**measured** on the 780M and the Iris, an 8 GiB
-      macOS 26.7.2 guest scrolling a long page), whose corpse and memory
-      pressure stalled it for 100 to 800 ms.
+      Before 2026-11-16 such a host offered another mode instead, a cache
+      only of the surfaces whose pages its textures could not use in place,
+      which the kext asked surface by surface (`SURFACE_CACHE_REFUSED`, and
+      `SURFACE_DEFERRED_ASK` for the fresh ones). No host offers it or
+      carries it out any more. The two bits, the ask's flag
+      (`RGFX_SURFACE_PAGES_ASK_CACHE`) and the answer `RGFX_STATUS_CACHE` stay
+      taken in the wire, and a host answers an ask
+      `RGFX_STATUS_INVALID_ARGUMENT`.
       The guest lays its surfaces' rows out as the GPU's images take them
       in place: where the host's GPU aligns a linear image's rows to more
       than IOSurface's 64 bytes (256 on RADV), the host says so in the
@@ -2368,7 +2290,7 @@ sit in BAR0 from 0x800.
 | 0x024 | `DRIVER_FEATURES_LO` | RW | feature bits 0-31 the guest's driver takes; reads back the ones the host took ("Negotiated features", below) |
 | 0x028 | `DRIVER_FEATURES_HI` | RW | feature bits 32-63, likewise |
 | 0x02c | `CONSUMED` | WO | writing a completion ring's offset wakes its producer waiting for room, under `CONSUMED_DOORBELL`; no host handles it yet, so it reads 0 and a write is ignored |
-| 0x030 | `DEFERRED_BUDGET_LO` | RO | under `SURFACE_DEFERRED` or `SURFACE_DEFERRED_ASK`, the bytes of the host GPU's memory deferred blocks' device caches may hold, low 32 bits: a quarter of the device-local heap's budget, the same for the device's life; 0 without either feature |
+| 0x030 | `DEFERRED_BUDGET_LO` | RO | under `SURFACE_DEFERRED`, the bytes of the host GPU's memory deferred blocks' device caches may hold, low 32 bits: a quarter of the device-local heap's budget, the same for the device's life; 0 without the feature |
 | 0x034 | `DEFERRED_BUDGET_HI` | RO | its high 32 bits |
 | 0x038 | `HOST_TIME_LO` | RO | under `HOST_TIME`, the host's monotonic clock at the read in ns, low 32 bits, at the rate the guest's clock runs ("Refresh times"): the clock `VBLANK`s are stamped on; nothing is latched, so the guest reads `HI`, `LO`, `HI` and takes the second `HI` where `LO` is below 2^31, else the first; 0 where the guest did not take the feature |
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
@@ -2751,72 +2673,155 @@ only where no negotiation can carry it.
   (gl_cases' logicop case in arm64 27.0.1 on the M3 Max). x86 guests draw the
   case right on the 780M (RADV), the 3090 (NVIDIA) and the Iris Xe (ANV),
   whose devices have `logicOp`.
-- Bit 29, `SURFACE_CACHE_REFUSED`, and bit 30, `SURFACE_DEFERRED_ASK`: Decided
-  14, "Device caches on a GPU that shares the CPU's memory". No host offers
-  either now, and a host never offers them beside `SURFACE_CACHE` and
-  `SURFACE_DEFERRED`.
-- Bit 31, `UNCHANGING_PAGES`: "Unchanging pages", under "No-copy buffers". The
-  kext carries it to the bundle, which names such blocks to the kext
-  (`PagesBlock`'s third input: `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite`,
-  and the why from bit 8, where the kext sets `UnchangingPages`, and
-  `kRgfxPagesSoleHolder` where it sets `SoleHolderPages`).
-- Bit 32, `SURFACE_DEFERRED_CARRY`: Decided 14, *Deferred pages*. The bundle
-  lists the resident pages after the layout of its 0x109 call, and the kext
-  proves them under its read of the surface.
-- Bit 33, `SCHEDULED_ASK`: "Scheduled", below. The bundle posts it from
-  `waitUntilScheduled` on the rings it writes itself, so the kext takes the bit
-  with nothing of its own to do.
-- Bit 34, `PAGES_16K`: a Mac host can map guest RAM for its GPU only in whole
-  pages of its own, 16 KiB. The arm64 kext writes `DRIVER_FEATURES_HI` with
-  `PAGES_16K` first, reads the offer again, and then writes both halves as
-  before; until the take, `DEFERRED_BUDGET_LO` and `_HI` read 0 as the features
-  over guest RAM do, and a write that lets the bit go lets them go. An x86-64
-  kext never takes it, so on a Mac an x86-64 guest's surfaces are copied into
-  the region. The device info's `features_lo` and `linear_row_alignment` stay
-  as a host that maps no guest RAM writes them, as the info is written before
-  any guest takes the bit.
-- Bit 35, `DISPLAY_SCALE`: "The display's density", below. The scale is in
-  120ths of a pixel a point (120 at 1x, 240 at 2x, 252 at KDE's 2.1; 0 while no
-  window has drawn the display), and a change of it alone is a change of the
-  display's mode, told with `DISPLAY_CHANGED`.
-- Bit 36, `TEXTURE_DID_MODIFY_DATA`: a tiled texture (the platform's tiled
-  form, bit 71 below) is a copy of the buffer's bytes, taken at its first use,
-  as the x86 Macs' (dgpu-oracle.md, Q11): a CPU write of the bytes with no call
-  reaches none of it, and a GPU write into it stays in it, so the bundle's
-  `getBytes:` of level 0, which reads the buffer, does not show it. The bundle
-  makes one over a Shared buffer, and over a Managed one where its device
-  answers `hasUnifiedMemory`, as the Intel 630 does, and the platform makes it
-  over those buffers alone. The runtime's tiled form makes the levels past the
-  first at each take: a filterable format's by its blits' linear filter, an
-  integer format's each the bottom-right texel of the 2x2 above it and
-  `RGB9E5Float`'s zero, where the two x86 Macs make those their own ways
-  (counted under rt's `Buffer::TILED_LEVELS_NOTE`). A block-compressed, depth
-  or stencil format is nil at any level count, as Metal's validation ends the
-  make (counted, `rt-tiled-refused-compressed`, `rt-tiled-refused-depth` and
-  `rt-tiled-refused-stencil`). A format whose levels the runtime's blits do not
-  make on the host's GPU, or a shape it makes none over a buffer of, is the
-  platform's own take of level 0 alone, taken at its first use and again after
-  the message, its later levels not made, where both x86 Macs make every level,
-  counted (`rt-tiled-levels-gap`). Its `getBytes:` of a level past the first is
-  a blit from the platform's level (`rt-tiled-level-reads` bounds how often), as
-  the 630's reads its copy. The host carries the message out as a range message
-  ("Range messages", below).
-- Bit 37, `DISPLAY_POWER`: "The display's sleep", below. The x86-64 kext takes
-  it.
-- Bit 38, `RATE_MAPS`: the platform compiles each map, so its answers and its
-  parameter data are the platform's, and it writes a copy of the data where the
-  buffer's contents lie before it answers. A host offers it where the device
-  info's `largest_rasterization_rate_map_layer_count` is one or more
-  (`device_info::makes_rate_maps`); a bundle on a host that did not offer it
-  makes no map and supports no layer count. rt makes no rate map and answers 0,
-  so a host on rt does not offer it.
-- Bit 39, `FUNCTION_POINTERS`: a message naming a state still being compiled
-  waits for it. A set is carried out before any command buffer the process
-  posts after it, so a dispatch encoded before a set and committed after it
-  calls the entry set. An argument buffer holds a table by its
-  `gpuResourceID`, which the kernel reads with or without `useResource:`.
-  Render stages carry no function pointers. A bundle on a host that did not
-  offer it makes no handle or table, and answers NO to
+- Bits 29 and 30 are `SURFACE_CACHE_REFUSED` and `SURFACE_DEFERRED_ASK`, a
+  device cache only of the surfaces whose pages the host's textures cannot
+  use in place, asked surface by surface. No host offers them (Decided 14,
+  "Device caches on a GPU that shares the CPU's memory"), and neither number
+  is given again.
+- Bit 31 is `UNCHANGING_PAGES`, which means nothing without
+  `READ_ONLY_PAGES`: a read-only pages block may be of pages its process can
+  never write and no one else writes, a file's on a volume mounted read-only,
+  anonymous memory with a copy pending, or anonymous memory its process's
+  mapping alone holds, and its `SURFACE_PAGES` then
+  carries `RGFX_SURFACE_PAGES_UNCHANGING` (1 << 6), with
+  `RGFX_SURFACE_PAGES_COPY_ON_WRITE` (1 << 7) where the process maps them
+  private and copy-on-write. The host reads such a block's pages once, as its
+  view is imported ("Unchanging pages", under "No-copy buffers"). A read-only
+  block not so marked may carry why not in its flags' bits 8 to 11
+  (`RGFX_SURFACE_PAGES_WHY_SHIFT`, the `RGFX_PAGES_WHY_*` values), a
+  diagnostic the host counts by. The kext takes it and carries it to the
+  bundle, which names such blocks to the kext (`PagesBlock`'s third input:
+  `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite`, and the why from bit 8,
+  where the kext sets `UnchangingPages`, and `kRgfxPagesSoleHolder` where it
+  sets `SoleHolderPages`). A host offers it where it offers
+  `READ_ONLY_PAGES`.
+- Bit 32, `FEATURES_HI`'s bit 0, is `SURFACE_DEFERRED_CARRY`, which means
+  nothing without `SURFACE_DEFERRED`: a deferral may carry the few resident
+  pages of a surface no CPU lock touched, its runs the surface's bytes in
+  order, each run of pages not resident `RGFX_PAGE_RUN_ZEROS` (Decided 14,
+  *Deferred pages*). The bundle lists them after the layout of its 0x109 call,
+  the kext proves them under its read of the surface, and the host fills the
+  cache from them as a new cache's first fill. A host offers it where it
+  offers the deferral.
+- Bit 33, `FEATURES_HI`'s bit 1, is `SCHEDULED_ASK`: a queue's ring carries
+  `SCHEDULED_ASK` (0x303), a thread's ask of a command buffer's scheduling
+  ("Scheduled", below). The bundle posts it from `waitUntilScheduled` on the
+  rings it writes itself, so the kext takes the bit with nothing of its own
+  to do. Every host offers it.
+- Bit 34, `FEATURES_HI`'s bit 2, is `PAGES_16K`: every run of guest RAM the
+  guest names, and a `SURFACE_PAGES`' length, is whole 16 KiB pages from a
+  16 KiB page's first byte, as an arm64 guest's pages are. A host whose page
+  is 16 KiB (a Mac) can map guest RAM for its GPU only in whole pages of its
+  own, so it offers its features over guest RAM (`SURFACE_PAGES`,
+  `PAGES_BUFFERS`, `HEAP_OVER_PAGES`, and with them `SURFACE_CACHE`,
+  `SURFACE_DEFERRED` and `SURFACE_DEFERRED_CARRY`) only to a guest that
+  took `PAGES_16K`, where it maps the guest's RAM at all:
+  - until the driver takes it, `FEATURES_LO` and `_HI` read the host's
+    other bits and `PAGES_16K`, and `DEFERRED_BUDGET_LO` and `_HI` read 0,
+    exactly as from a host that maps no guest RAM, and a write cannot take
+    the features over guest RAM;
+  - the `DRIVER_FEATURES_HI` write that takes it shows them in `FEATURES_LO`
+    and `_HI` (and the budget), and that write and later ones may take them;
+    a write that lets `PAGES_16K` go lets them go, and a reset hides them;
+  - the arm64 kext writes `DRIVER_FEATURES_HI` with `PAGES_16K` first, reads
+    the offer again, and then writes both halves as before. An x86-64 kext
+    never takes it, so an x86-64 guest on a Mac reads the features it read
+    before the bit: the guest RAM features stay hidden, and its surfaces are
+    copied into the region.
+  The device info's `features_lo` and `linear_row_alignment` stay as a host
+  that maps no guest RAM writes them, as the info is written before any
+  guest takes the bit. A host whose page is 4 KiB never offers `PAGES_16K`:
+  every guest's runs are whole pages of its own there.
+- Bit 35, `FEATURES_HI`'s bit 3, is `DISPLAY_SCALE`: each display's record in
+  `DISPLAYS` is followed by the scale of the host screen that shows it, the
+  screen's pixels a point in 120ths (120 at 1x, 240 at 2x, 252 at KDE's 2.1;
+  0 while no window has drawn the display), and a change of the scale alone
+  is a change of the display's mode, told with `DISPLAY_CHANGED` ("Display",
+  below). Every host offers it, and the kext takes it.
+- Bit 36, `FEATURES_HI`'s bit 4, is `TEXTURE_DID_MODIFY_DATA`: ring 0 carries
+  `TEXTURE_DID_MODIFY_DATA` (0x232, `RgfxTextureDidModifyData`, the texture's
+  `ObjId`), the bundle's post of a mipmapped texture over a buffer's
+  `didModifyData` (SPI). A tiled texture (the platform's tiled form, above:
+  a `TEXTURE_FROM_BUFFER` the tiled creator made, or one of more than one
+  level with no record) is a copy of the buffer's bytes with every level made
+  from them, taken at its first use, as the x86 Macs' (dgpu-oracle.md, Q11):
+  a CPU write of the bytes with no call reaches none of it, and a GPU write
+  into it stays in it, so the bundle's `getBytes:` of level 0, which reads
+  the buffer, does not show it. The platform's `didModifyData` makes it take
+  them again at its next use. The bundle makes one over a Shared buffer, and
+  over a Managed one where its device answers `hasUnifiedMemory`, as the
+  Intel 630 does, and the platform makes it over those buffers alone. The
+  runtime's tiled form makes the levels past the first at each take: a
+  filterable format's by its blits' linear filter, an integer format's each
+  the bottom-right texel of the 2x2 above it and `RGB9E5Float`'s zero, where
+  the two x86 Macs make those their own ways (counted under rt's
+  `Buffer::TILED_LEVELS_NOTE`). A block-compressed, depth or stencil format
+  is nil at any level count, as Metal's validation ends the make (counted,
+  `rt-tiled-refused-compressed`, `rt-tiled-refused-depth` and
+  `rt-tiled-refused-stencil`). A format whose levels the runtime's blits do
+  not make on the host's GPU, or a shape it makes none over a buffer of, is
+  the platform's own take of level 0 alone, taken at its first use and again
+  after the message, its later levels not made, where both x86 Macs make
+  every level, counted (`rt-tiled-levels-gap`). Its `getBytes:` of a
+  level past the first is a blit from the platform's level
+  (`rt-tiled-level-reads` bounds how often), as the 630's reads its copy.
+  The host carries it out as a range message ("Range messages", below), so a
+  command buffer of the process begun after it takes the bytes, a CPU write
+  made after the call among them. Every host offers it, and the kext takes
+  it; a guest that did not take it posts nothing, and the copy keeps what it
+  took. Where the guest also took `TEXTURE_CREATOR` (bit 71, above), the
+  bundle posts it for every texture the tiled creator made, of one level
+  too, and for a level-0 `replaceRegion:` of one; the host carries it out
+  alike, each such texture taking the bytes again. A guest's tiled texture
+  of one level with no record is the public form's, which reads the bytes as
+  they lie, and its driver posts no message for it.
+- Bit 37, `FEATURES_HI`'s bit 5, is `DISPLAY_POWER`: ring 0 carries
+  `SET_DISPLAY_POWER` (8, `RgfxSetDisplayPower`: display u32, on u32),
+  answered by `COMPLETE`, which turns the display's panel off while the
+  guest's display sleeps and on at its wake ("The display's sleep", below).
+  Every host offers it, and the x86-64 kext takes it.
+- Bit 38, `FEATURES_HI`'s bit 6, is `RATE_MAPS`: ring 0 carries
+  `RATE_MAP_CREATE` (0x233) and `RATE_MAP_RESET` (0x234), both
+  `RgfxRateMapCreate` (the map's `ObjId`, the descriptor's screen size, its
+  private mutability where set, and its layers' `RgfxRateMapLayer` records
+  with their samples after them), answered by `RATE_MAP_STATE` (0x40a,
+  `RgfxRateMapState`: the status, and the map's screen size, granularity,
+  layer count, mutability and parameter data's size and alignment), and
+  `RATE_MAP_QUERY` (0x235, `RgfxRateMapQuery`), answered by `RATE_MAP_ANSWER`
+  (0x40b, `RgfxRateMapAnswer`): a layer's physical size, a coordinate mapped
+  either way, or a copy of the parameter data into a buffer of the sender's,
+  which the platform writes where the buffer's contents lie before it
+  answers. A render pass names its map after its other records
+  (`RGFX_PASS_FLAG_RATE_MAP`, `RgfxRenderPassRateMap`). The platform compiles
+  each map, so its answers and its parameter data are the platform's, and the
+  layer counts it makes maps of are the device info's
+  (`largest_rasterization_rate_map_layer_count`). A host offers it where that
+  count is one or more (`device_info::makes_rate_maps`), and the kext takes it;
+  a bundle on a host that did not offer it makes no map and supports no layer
+  count. rt makes no rate map and answers 0, so a host on rt does not offer it.
+- Bit 39, `FEATURES_HI`'s bit 7, is `FUNCTION_POINTERS`: a compute pipeline
+  state's function handles and visible function tables. Ring 0 carries
+  `FUNCTION_HANDLE_CREATE` (0x236, `RgfxFunctionHandleCreate`: the handle's
+  `ObjId`, the pipeline state's, and its function as an `RgfxLinkedFunction`
+  record of `RGFX_LINKED_FUNCTIONS`, its strings and constants after the
+  head) and `FUNCTION_TABLE_CREATE` (0x237, `RgfxFunctionTableCreate`: the
+  table's `ObjId`, the pipeline state's and its entry count), each answered
+  by `FUNCTION_POINTER_STATE` (0x40c, `RgfxFunctionPointerState`: the status,
+  and for a table its `gpuResourceID`, `allocatedSize` and `resourceOptions`),
+  and `FUNCTION_TABLE_SET` (0x238, `RgfxFunctionTableSet`: the table's
+  `ObjId`, the first entry and the count, then that many handle `ObjId`s, 0 a
+  nil entry), which the device does not answer. The platform makes the handle
+  of the function among those the state's kernel links, and a function it
+  does not link is `RGFX_STATUS_NOT_FOUND`, Metal's nil; a message naming a
+  state still being compiled waits for it. A set is carried out before any
+  command buffer the process posts after it, so a dispatch encoded before a
+  set and committed after it calls the entry set. A compute pass binds a table
+  at a buffer index (`RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE`, 0x201e) or
+  a range of them (`RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES`, 0x201f), and
+  an argument buffer holds a table by its `gpuResourceID`, which the kernel
+  reads with or without `useResource:`. Render stages carry no function
+  pointers. Every host offers it, and the kext takes it; a bundle on a host
+  that did not offer it makes no handle or table, and answers NO to
   `supportsFunctionPointers`.
 - Bit 40, `DYNAMIC_LIBRARIES`: Metal reads the file each install name names
   when it creates the pipeline, for a library made from a file alone. The
@@ -5854,11 +5859,9 @@ ask answers `kIOReturnUnsupported`, so the process copies the surface. Where
 the device has `RGFX_FEATURE_SURFACE_CACHE`, 0x109's fifth and sixth inputs
 (the surface's IOSurfaceID, and 1 where the process asks it cached) have the
 kext mark a block it makes cached in its `SURFACE_PAGES`, and a fifth output
-answers whether the block is, whichever ask made it. Where the device has
-`RGFX_FEATURE_SURFACE_CACHE_REFUSED` instead, a struct input with the six
-(`RgfxSurfacePagesLayout`) is the surface's layout, with which the kext asks
-the device whether the block needs a cache, and marks it cached only where
-the device answers so; the surface's resident pages may follow the layout
+answers whether the block is, whichever ask made it. A struct input with the
+six (`RgfxSurfacePagesLayout`) is the surface's layout, which the kext sends
+with a cached block's pages; the surface's resident pages may follow the layout
 (`RgfxSurfaceResident`), where the kext took `RGFX_FEATURE_SURFACE_DEFERRED_CARRY`,
 for a deferral that carries them. The kext then writes the
 surface's CPU generation at offset 16 of the block, and asks `SURFACE_DOWNLOAD`
@@ -6831,8 +6834,7 @@ guest keeps it only as the fallback, counted by why.
   host lands no picture in one), is refused before anything is posted
   (`uncacheable`); one whose IOSurface device cache the kext cannot make, or
   whose deferral comes back uncached, goes back as if never made, nothing
-  posted (`no device cache`). The kext asks the device nothing
-  (`RGFX_SURFACE_PAGES_ASK_CACHE` is not sent). Its tables grow rather than
+  posted (`no device cache`). Its tables grow rather than
   refuse: a block's holders past 16 into an array of its own, doubled each
   time; the table of the surfaces' blocks by chunks of 512 entries, up to 32,
   which never move, before a dormant block gives its entry; and the table of

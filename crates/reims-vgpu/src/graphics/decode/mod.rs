@@ -138,7 +138,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_RENDER_PIPELINE_PRIVATE_STATE, RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED,
     RGFX_RENDER_PIPELINE_SUPPORT_ICB, RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE,
     RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_LIMIT, RGFX_RESOURCE_ID_SMALL_CHUNK,
-    RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SAMPLER_CREATE_EXT_OFFSET, RGFX_STATUS_CACHE,
+    RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SAMPLER_CREATE_EXT_OFFSET,
     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_FACTS_OFFSET,
     RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH,
     RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_DEFERRED,
@@ -180,7 +180,7 @@ use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
     DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
     FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, NilCause, OptionSet, PagesAccess,
-    PagesInPlace, PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc,
+    PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc,
     SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
@@ -957,28 +957,25 @@ fn slow_copy(split: &surface_cache::CopySplit) -> String {
 }
 
 /// What `layout`, the layout a cached or deferred block's `SURFACE_PAGES` carries, gives the
-/// block's device cache ([`surface_cache::CacheLayout::Carried`]): its surface's planes, which
-/// place the cache and cut its copies into the pages to the surface's texels. A layout that does
-/// not lie in the surface's `length` bytes ([`surface_pages::layout_planes`]) gives nothing
-/// ([`surface_cache::CacheLayout::Unknown`]), which is logged and changes nothing else: the
-/// message is answered as with no layout, the layout only making the cache.
+/// block's device cache ([`surface_cache::Caches::make`]): its surface's planes, which place the cache and cut its copies into the pages to the surface's texels. A layout that does
+/// not lie in the surface's `length` bytes ([`surface_pages::layout_planes`]) gives nothing,
+/// which is logged and changes nothing else: the message is answered as with no layout, the layout
+/// only making the cache.
 fn carried_layout(
     block: u64,
     layout: &RgfxSurfacePagesLayout,
     length: u64,
-) -> surface_cache::CacheLayout {
-    match surface_pages::layout_planes(layout, length) {
-        Some(planes) => surface_cache::CacheLayout::Carried(planes),
-        None => {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "the IOSurface block at {block:#x}: named cached with a layout of {} planes that \
-                 does not lie in its {length:#x} bytes: its device cache is made as with none",
-                layout.plane_count
-            );
-            surface_cache::CacheLayout::Unknown
-        }
+) -> Option<Vec<PagesPlane>> {
+    let planes = surface_pages::layout_planes(layout, length);
+    if planes.is_none() {
+        log::warn!(
+            target: "reims_vgpu::graphics",
+            "the IOSurface block at {block:#x}: named cached with a layout of {} planes that \
+             does not lie in its {length:#x} bytes: its device cache is made as with none",
+            layout.plane_count
+        );
     }
+    planes
 }
 
 /// What a heap lies over, as the trace lines of what is placed in it say it: the guest's pages
@@ -2530,12 +2527,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         past
     }
 
-    /// Has a deferred block ask with its surface's layout from now on, as the device offers
-    /// `SURFACE_DEFERRED_ASK` ([`Self::deferred_surface_pages`]): set once, at the device's make.
-    pub(crate) fn set_deferred_asks(&self) {
-        self.surface_caches.set_deferred_asks();
-    }
-
     /// Has a deferral carry its surface's resident pages where it has some from now on, as the
     /// device offers `SURFACE_DEFERRED_CARRY` ([`Self::deferred_surface_pages`]): set once, at
     /// the device's make.
@@ -2634,8 +2625,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_pages_laid_out(device, pages, runs, flags, None)
     }
 
-    /// [`Self::surface_pages`] of a message that carries its surface's `layout` (an ask whether
-    /// its block needs a device cache, [`RGFX_SURFACE_PAGES_ASK_CACHE`]).
+    /// [`Self::surface_pages`] of a message that carries its surface's `layout`.
     #[cfg(test)]
     pub(crate) fn surface_pages_laid_out(
         &self,
@@ -2859,8 +2849,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// one marked [`RGFX_SURFACE_PAGES_CACHED`] may be given a device cache, and with it one
     /// marked [`RGFX_SURFACE_PAGES_DEFERRED`] or [`RGFX_SURFACE_PAGES_ATTACH`] is a deferred
     /// block or its pages ([`Self::deferred_surface_pages`]); and one marked
-    /// [`RGFX_SURFACE_PAGES_ASK_CACHE`], with its surface's `layout`, asks whether it needs one
-    /// ([`Self::asks_cache`]). A summary of what the views did is logged at the first
+    /// [`RGFX_SURFACE_PAGES_ASK_CACHE`], which only a guest that took a feature no host offers
+    /// sends, is [`RGFX_STATUS_INVALID_ARGUMENT`]. A summary of what the views did is logged at the
+    /// first
     /// [`VIEWS_LOGGED_AFTER`] after the last ([`views_log_due`]). It returns once the device
     /// caches' reads of the pages the block had are made, the guest taking them back at the
     /// answer ([`surface_cache::Caches::wait_reads`]).
@@ -2906,8 +2897,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ", a deferred block's pages"
             } else if flags & RGFX_SURFACE_PAGES_CACHED != 0 {
                 ", cached"
-            } else if flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0 {
-                ", asking whether it needs a device cache"
             } else {
                 ""
             },
@@ -2938,12 +2927,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                  {} imports of unheld views dropped, {} made again at a take; {} pages blocks' \
                  views made, {} taken from the cache; {} \
                  named by their runs; refused: {} for bad runs, {} not mapped, {} kept unviewed \
-                 by the platform; asked whether they need a device cache: {} in place, {} in \
-                 place while the device's verdict was pending, {} answered a cache, {} of them \
-                 for want of room for their views",
+                 by the platform",
                 c.made, c.reused, c.idle_returned, c.aged, c.past_bytes, c.imports_dropped,
                 c.imports_again, c.private, c.private_reused, c.by_runs, c.bad_runs, c.not_mapped,
-                c.unviewed, c.asked_in_place, c.asked_pending, c.asked_cache, c.asked_room
+                c.unviewed
             );
             let whys = views.lock().read_only_whys();
             if let Some(line) = surface_pages::whys::line(&whys) {
@@ -2961,8 +2948,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                      them written since their last copy, dropped uncopied ({} MiB), {} copied \
                      as taken again; {} copies out not made, the CPU's generation past the \
                      cache's; {} \
-                     deferred ({} carrying pages), {} refused, {} refused as they might lie in \
-                     place, {} named their pages ({} copied), {} released unnamed; {} early copies of {} MiB ({} on the read-back queue), {} \
+                     deferred ({} carrying pages), {} refused, {} named their pages ({} copied), \
+                     {} released unnamed; {} early copies of {} MiB ({} on the read-back queue), {} \
                      downloads they answered, {} unread; {} copy by runs, {} copies by runs \
                      refused; {} downloads or releases answered {} ms or more after they were \
                      asked; {} fills made behind the command buffers they followed, {} waits on \
@@ -2987,7 +2974,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     d.downloaded_bytes >> 20, d.clean, d.refills, d.refills_kept,
                     d.unread,
                     d.unheld_released, d.unheld, d.unheld_bytes >> 20, d.retaken, d.behind,
-                    d.deferred, d.carried, d.deferred_refused, d.deferred_in_place, d.attached,
+                    d.deferred, d.carried, d.deferred_refused, d.attached,
                     d.attached_copied, d.unattached,
                     d.early, d.early_bytes >> 20, d.early_aside, d.early_read, d.early_unread,
                     d.by_runs, d.runs_refused,
@@ -3179,91 +3166,27 @@ impl<P: Platform> GraphicsDecoder<P> {
             (true, false) => PagesAccess::ReadOnly,
             (true, true) => PagesAccess::Unchanging { copy_on_write },
         };
-        // An ask whether the block needs a device cache is a block in place's, with a layout
-        // that lies in the surface's bytes.
-        let ask = flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0;
-        let planes = match (ask, layout) {
-            (false, _) => None,
-            (true, Some(layout)) if !cached && !private => {
-                match surface_pages::layout_planes(layout, pages.length) {
-                    Some(planes) => Some(planes),
-                    None => {
-                        log::warn!(
-                            target: "reims_vgpu::graphics",
-                            "the IOSurface block at {:#x}: asked whether it needs a device cache \
-                             with a layout of {} planes that does not lie in its {:#x} bytes: \
-                             refused",
-                            pages.block_offset, layout.plane_count, pages.length
-                        );
-                        return Some(RGFX_STATUS_INVALID_ARGUMENT);
-                    }
-                }
+        if flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0 {
+            log::warn!(
+                target: "reims_vgpu::graphics",
+                "the IOSurface block at {:#x}: asked whether it needs a device cache with flags \
+                 {flags:#x}, which this device did not offer: refused",
+                pages.block_offset
+            );
+            return Some(RGFX_STATUS_INVALID_ARGUMENT);
+        }
+        // A cached block's own layout lays out its cache.
+        let carried = match layout {
+            Some(layout) if cached && !private => {
+                carried_layout(pages.block_offset, layout, pages.length)
             }
-            (true, _) => {
-                log::warn!(
-                    target: "reims_vgpu::graphics",
-                    "the IOSurface block at {:#x}: asked whether it needs a device cache with \
-                     flags {flags:#x}{}: refused",
-                    pages.block_offset,
-                    if layout.is_none() { " and no layout" } else { "" }
-                );
-                return Some(RGFX_STATUS_INVALID_ARGUMENT);
-            }
-        };
-        // A cached block's own layout, on a host that answers no asks, lays out its cache alone.
-        let carried = match (cached && !ask && !private, layout) {
-            (true, Some(layout)) => carried_layout(pages.block_offset, layout, pages.length),
-            _ => surface_cache::CacheLayout::Unknown,
+            _ => None,
         };
         let views = &self.shared.surface_views;
-        // In the per-shape form every surface takes a device cache (`surface_shapes`): an ask is
-        // answered so with no view made, and a block named uncached is refused, counted.
+        // In the per-shape form every surface takes a device cache (`surface_shapes`): a block
+        // named uncached is refused, counted.
         if self.surface_caches.shaped() && !private && !cached {
-            let block = pages.block_offset;
-            let asked = planes.as_deref().map(|planes| {
-                surface_pages::SurfaceViews::cache_unmade(
-                    views,
-                    &self.platform,
-                    pages,
-                    runs,
-                    planes,
-                    settle,
-                )
-            });
-            return match asked {
-                Some(None) => None,
-                Some(Some(true)) => Some(RGFX_STATUS_CACHE),
-                Some(Some(false)) | None => Some(self.refuse_uncached(device, block)),
-            };
-        }
-        // An ask whose textures would lie in place over no buffer of its pages the device makes
-        // is answered that it needs a device cache with no view made, which the answer would let
-        // go of unused; where its runs fail a view's checks, the view's path refuses them.
-        if let Some(planes) = &planes
-            && let Some(ram) =
-                surface_pages::SurfaceViews::ram_runs(views, &self.platform, pages, runs)
-            && let Some(why) = device.surface_pages_never_in_place(planes, &ram)
-        {
-            let block = pages.block_offset;
-            match surface_pages::SurfaceViews::cache_unmade(
-                views,
-                &self.platform,
-                pages,
-                runs,
-                planes,
-                settle,
-            ) {
-                None => return None,
-                Some(true) => {
-                    log::debug!(
-                        target: "reims_vgpu::graphics::surface_pages",
-                        "the IOSurface block at {block:#x} needs a device cache, with no view \
-                         made: {why}"
-                    );
-                    return Some(RGFX_STATUS_CACHE);
-                }
-                Some(false) => {}
-            }
+            return Some(self.refuse_uncached(device, pages.block_offset));
         }
         let by_runs = cached && self.copies_by_runs(device);
         let made = if private {
@@ -3284,7 +3207,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 runs,
                 settle,
                 by_runs,
-                planes.is_some(),
             )
         };
         let status = match made {
@@ -3294,39 +3216,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.uncache_surface(device, pages.block_offset);
                 RGFX_STATUS_OK
             }
-            Ok(Some(Err(surface_pages::PagesRefusal::NoRoom))) => {
-                let mut v = views.lock();
-                v.asked(surface_pages::Asked::Room);
-                // The cache the block's cached `SURFACE_PAGES` makes copies out the texels alone.
-                if let Some(planes) = planes {
-                    v.laid_out(pages.block_offset, planes);
+            Ok(Some(Ok(()))) => {
+                self.cache_surface(device, pages.block_offset, runs, cached, carried);
+                // In the per-shape form a block the platform made no cache for is refused, as one
+                // named uncached is (`surface_shapes`).
+                if self.surface_caches.shaped() && !self.surface_caches.has(pages.block_offset) {
+                    self.refuse_uncached(device, pages.block_offset)
+                } else {
+                    RGFX_STATUS_OK
                 }
-                drop(v);
-                log::debug!(
-                    target: "reims_vgpu::graphics::surface_pages",
-                    "the IOSurface block at {:#x} needs a device cache: no room for its view's \
-                     {} runs",
-                    pages.block_offset,
-                    runs.len()
-                );
-                RGFX_STATUS_CACHE
             }
-            Ok(Some(Ok(()))) => match planes {
-                Some(planes) if !self.asks_cache(device, pages.block_offset, &planes) => {
-                    RGFX_STATUS_CACHE
-                }
-                _ => {
-                    self.cache_surface(device, pages.block_offset, runs, cached, carried);
-                    // In the per-shape form a block the platform made no cache for is refused,
-                    // as one named uncached is (`surface_shapes`).
-                    if self.surface_caches.shaped() && !self.surface_caches.has(pages.block_offset)
-                    {
-                        self.refuse_uncached(device, pages.block_offset)
-                    } else {
-                        RGFX_STATUS_OK
-                    }
-                }
-            },
             Ok(Some(Err(why))) => {
                 // In the per-shape form a block named cached takes its cache with its pages
                 // copied where the host has them mapped, rather than a copy block whose textures
@@ -3391,13 +3290,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     ///   going, made and its surface's first plane placed as the `layout` the message carries
     ///   gives it ([`carried_layout`]): [`RGFX_STATUS_OK`], else [`RGFX_STATUS_REFUSED`] with no
     ///   cache and no view, where the deferred caches' budget has no room or the platform made
-    ///   none, and the kext then names the block's pages as any block's. On a device that offers
-    ///   `SURFACE_DEFERRED_ASK` (its GPU shares the CPU's memory) the block asks
-    ///   ([`RGFX_SURFACE_PAGES_ASK_CACHE`]) with its surface's `layout`, and is deferred only
-    ///   where textures over the pages it comes to have would lie in place over none the device
-    ///   makes ([`GpuDevice::fresh_surface_never_in_place`]), so its pages, once named, would
-    ///   take a device cache all the same; any other is [`RGFX_STATUS_REFUSED`], counted, with
-    ///   nothing made, and the kext then names its pages asking, as any block's;
+    ///   none, and the kext then names the block's pages as any block's;
     /// - its pages, found by the block whatever context sends them (the maker's may have closed),
     ///   get a view, which the cache takes, keeping its bytes: [`RGFX_STATUS_OK`]. Where the host
     ///   makes no view of them, or no buffer over it, the cache takes them copied, through the
@@ -3415,12 +3308,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// A message with both flags, or without `CACHED`, or a deferred block's with runs where the
     /// device offers no `SURFACE_DEFERRED_CARRY`, or with runs that are not whole guest pages
     /// summing to the surface, in the guest's RAM the host maps, or that carry none, is
-    /// [`RGFX_STATUS_INVALID_ARGUMENT`], and changes nothing; so is a deferred block's that asks
-    /// where the device offers no `SURFACE_DEFERRED_ASK`, or with a layout that does not lie in
-    /// its bytes, or that does not ask where the device offers it, and pages that ask. `None`,
-    /// with nothing made, where the device was reset since `settle` began it.
-    ///
-    /// [`GpuDevice::fresh_surface_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::fresh_surface_never_in_place
+    /// [`RGFX_STATUS_INVALID_ARGUMENT`], and changes nothing; so is one that asks
+    /// ([`RGFX_SURFACE_PAGES_ASK_CACHE`]). `None`, with nothing made, where the device was reset
+    /// since `settle` began it.
     fn deferred_surface_pages(
         &self,
         device: &P::Device,
@@ -3436,16 +3326,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let cached = flags & RGFX_SURFACE_PAGES_CACHED != 0;
         let private = flags & RGFX_SURFACE_PAGES_PRIVATE != 0;
         let ask = flags & RGFX_SURFACE_PAGES_ASK_CACHE != 0;
-        let (asks, carries) = {
-            let caches = self.surface_caches.lock();
-            (caches.deferred_asks(), caches.deferred_carries())
-        };
+        let carries = self.surface_caches.lock().deferred_carries();
         if !cached
             || private
             || (deferred && attach)
             || (deferred && !runs.is_empty() && !carries)
-            || (attach && ask)
-            || (deferred && ask != asks)
+            || ask
         {
             log::warn!(
                 target: "reims_vgpu::graphics",
@@ -3457,40 +3343,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let views = &self.shared.surface_views;
         if deferred {
-            // An ask's layout, which must lie in the surface's bytes; the block is deferred only
-            // where its textures would lie in place over none of the pages it may come to have.
-            let planes = match (ask, layout) {
-                (false, _) => None,
-                (true, layout) => {
-                    let Some(planes) =
-                        layout.and_then(|l| surface_pages::layout_planes(l, pages.length))
-                    else {
-                        log::warn!(
-                            target: "reims_vgpu::graphics",
-                            "the IOSurface block at {block:#x}: asked to be deferred with no \
-                             layout, or one that does not lie in its {:#x} bytes: refused",
-                            pages.length
-                        );
-                        return Some(RGFX_STATUS_INVALID_ARGUMENT);
-                    };
-                    let Some(why) = device.fresh_surface_never_in_place(&planes, pages.length)
-                    else {
-                        self.surface_caches.lock().deferred_in_place();
-                        log::debug!(
-                            target: "reims_vgpu::graphics::surface_pages",
-                            "the IOSurface block at {block:#x}: not deferred, as its textures \
-                             may lie in place over the pages it comes to have"
-                        );
-                        return Some(RGFX_STATUS_REFUSED);
-                    };
-                    log::debug!(
-                        target: "reims_vgpu::graphics::surface_pages",
-                        "the IOSurface block at {block:#x} is deferred, as it would need a \
-                         device cache: {why}"
-                    );
-                    Some(planes)
-                }
-            };
             // The pages it carries, where it carries some.
             let (carried, host_pages) = if runs.is_empty() {
                 (None, Vec::new())
@@ -3513,12 +3365,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             if !surface_pages::SurfaceViews::deferred(views, block, settle) {
                 return None;
             }
-            // An ask's planes lay out its cache; else the layout the block carries places it.
-            let layout = match (planes, layout) {
-                (Some(planes), _) => surface_cache::CacheLayout::Asked(planes),
-                (None, Some(layout)) => carried_layout(block, layout, pages.length),
-                (None, None) => surface_cache::CacheLayout::Unknown,
-            };
+            let layout = layout.and_then(|layout| carried_layout(block, layout, pages.length));
             let made = self.surface_caches.make_deferred(
                 device,
                 block,
@@ -3557,7 +3404,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             runs,
             settle,
             self.copies_by_runs(device),
-            false,
         );
         // Runs that are not whole guest pages summing to the surface, or with no guest RAM to map,
         // are refused; pages the host made no view of, or no buffer over, are copied instead.
@@ -3687,33 +3533,26 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Gives the block at `block`, whose view of `runs` was just made, or which is named by its
     /// runs, a device cache where the kext marked it `cached` ([`surface_cache`]); else the block
     /// keeps its view alone, and its buffers lie over the pages. A block named by its runs that gets no cache takes its view now.
-    /// The cache is laid out as the kext's ask gave its surface, where it asked; else as
-    /// `carried`, what its message's layout gave ([`carried_layout`],
-    /// [`surface_cache::CacheLayout`]).
+    /// The cache is laid out as `layout`, what its message's layout gave ([`carried_layout`]).
     fn cache_surface(
         &self,
         device: &P::Device,
         block: u64,
         runs: &[RgfxPageRun],
         cached: bool,
-        carried: surface_cache::CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
     ) {
         if !cached {
             self.uncache_surface(device, block);
             return;
         }
-        let (view, by_runs, pages, layout) = {
-            let mut views = self.shared.surface_views.lock();
+        let (view, by_runs, pages) = {
+            let views = self.shared.surface_views.lock();
             (
                 views.view(block),
                 views.by_runs(block),
                 views.host_runs(runs),
-                views.take_layout(block),
             )
-        };
-        let layout = match layout {
-            Some(planes) => surface_cache::CacheLayout::Asked(planes),
-            None => carried,
         };
         // The CPU's generation the kext wrote into the block's header as it cached the block, or
         // since, which the cache's first fill is of.
@@ -3753,48 +3592,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 "the IOSurface block at {block:#x}: the platform raised at its device cache \
                  ({raise:?}); its buffers lie over its pages"
             ),
-        }
-    }
-
-    /// Whether the block at `block`, just given its view in place, stays in place, its surface's
-    /// planes laid out as `planes` ([`RGFX_SURFACE_PAGES_ASK_CACHE`]): where the device answers
-    /// that a texture over the view would not lie in place for some access, where one over a
-    /// device cache would ([`GpuDevice::surface_pages_in_place`]), the block's view is taken
-    /// back, the cache of views keeping it for the block's cached `SURFACE_PAGES` to come, and
-    /// false is returned, for the answer [`RGFX_STATUS_CACHE`]; the device's verdict not known
-    /// yet keeps it in place, counted apart.
-    ///
-    /// [`GpuDevice::surface_pages_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_in_place
-    fn asks_cache(&self, device: &P::Device, block: u64, planes: &[PagesPlane]) -> bool {
-        let views = &self.shared.surface_views;
-        let Some(import) = views.lock().import_of(block) else {
-            return true;
-        };
-        let answer = device.surface_pages_in_place(&import, planes);
-        drop(import);
-        let mut v = views.lock();
-        match answer {
-            PagesInPlace::Yes => {
-                v.asked(surface_pages::Asked::InPlace);
-                true
-            }
-            PagesInPlace::Pending => {
-                v.asked(surface_pages::Asked::Pending);
-                true
-            }
-            PagesInPlace::No(why) => {
-                v.asked(surface_pages::Asked::Cache);
-                let released = v.released(block);
-                // The cache the block's cached `SURFACE_PAGES` makes copies out the texels alone.
-                v.laid_out(block, planes.to_vec());
-                drop(v);
-                drop(released);
-                log::debug!(
-                    target: "reims_vgpu::graphics::surface_pages",
-                    "the IOSurface block at {block:#x} needs a device cache: {why}"
-                );
-                false
-            }
         }
     }
 

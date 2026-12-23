@@ -28,14 +28,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_ASK_CACHE;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::made_again::ImportCapture;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Heap as _};
 
 use super::surface_cache::saved::SavedSurfaces;
 use super::surface_pages::saved::SavedPages;
-use super::surface_pages::{SurfaceViews, layout_planes};
+use super::surface_pages::SurfaceViews;
 use super::{GraphicsDecoder, ObjHandle};
 use crate::graphics::snapshot::SurfacePagesRecord;
 
@@ -72,13 +71,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// The imports of the guest's no-copy objects as a snapshot carries them, with `blocks`, the
     /// GPU ranges of the pool's pieces and the Private blocks.
     pub(crate) fn imports(&self, mut blocks: Vec<(u64, u64)>) -> Imports {
-        let (pages, named, asks) = {
+        let (pages, named) = {
             let views = self.shared.surface_views.lock();
             let named: Vec<u64> = views.surface_blocks().collect();
-            (views.saved_pages(), named, views.saved_asks())
+            (views.saved_pages(), named)
         };
-        let mut surfaces = self.surface_caches.saved();
-        surfaces.blocks.extend(asks);
+        let surfaces = self.surface_caches.saved();
         let lost_surfaces = (named.into_iter())
             .filter(|block| !surfaces.since.contains_key(block))
             .collect();
@@ -144,13 +142,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         saved: &SurfacePagesRecord,
     ) -> Result<(), String> {
         let block = saved.pages.block_offset;
-        if saved.flags == RGFX_SURFACE_PAGES_ASK_CACHE {
-            let planes = (saved.layout.as_ref())
-                .and_then(|layout| layout_planes(layout, u64::MAX))
-                .ok_or("its layout lies in no surface")?;
-            self.shared.surface_views.lock().laid_out(block, planes);
-            return Ok(());
-        }
         self.replay_surface_pages(device, &saved.pages, &saved.runs, saved.flags, saved.layout)?;
         if !self.surface_caches.has(block) {
             return Err("it has no device cache".to_owned());

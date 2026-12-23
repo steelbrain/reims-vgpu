@@ -12907,8 +12907,7 @@ fn a_gpu_of_its_own_memory_has_the_guest_align_its_surfaces_rows_too() {
 }
 
 /// The deferred blocks' budget is a quarter of the GPU's own memory's where the device offers
-/// `SURFACE_DEFERRED`, or `SURFACE_DEFERRED_ASK` on a GPU that shares the CPU's memory, and 0
-/// where it offers neither
+/// `SURFACE_DEFERRED`, and 0 where it does not
 #[test]
 fn the_deferred_budget_is_a_quarter_of_the_gpus_own_memory() {
     let deferred = u64::from(RGFX_FEATURE_SURFACE_CACHE | RGFX_FEATURE_SURFACE_DEFERRED);
@@ -12917,12 +12916,8 @@ fn the_deferred_budget_is_a_quarter_of_the_gpus_own_memory() {
         super::deferred_budget(deferred, 0xcf5c_2c000),
         0xcf5c_2c000 / 4
     );
-    let asking = u64::from(RGFX_FEATURE_SURFACE_CACHE_REFUSED | RGFX_FEATURE_SURFACE_DEFERRED_ASK);
-    assert_eq!(super::deferred_budget(asking, 16 << 30), 4 << 30);
     let cached = u64::from(RGFX_FEATURE_SURFACE_CACHE);
     assert_eq!(super::deferred_budget(cached, 16 << 30), 0);
-    let refused = u64::from(RGFX_FEATURE_SURFACE_CACHE_REFUSED);
-    assert_eq!(super::deferred_budget(refused, 16 << 30), 0);
 }
 
 /// Every device cache fits half of the GPU's own memory's budget on a GPU that shares the CPU's
@@ -17578,23 +17573,19 @@ impl GraphicsVideo<FakePlatform> for CapsVideo {
 
 /// A video that lands pictures in device caches has the guest ask its outputs cached, with no
 /// layout in place, on a device whose kext makes caches of every surface it asks one for
-/// (`SURFACE_CACHE`) and on one whose GPU shares the CPU's memory and keeps caches of the surfaces
-/// whose textures would not lie in place (`SURFACE_CACHE_REFUSED`); a device that makes no cache,
+/// (`SURFACE_CACHE`); a device that makes no cache,
 /// or a video that lands none, answers the layout its pictures land in place at. A platform of
 /// the per-shape form caches every surface, so it has the guest ask its outputs cached whatever
 /// the features and the video. Either way the decode entry carries the codec crate's bounds
 /// beyond it, HEVC's narrowest tile column.
 #[test]
 fn outputs_are_cached_where_the_kext_makes_caches_and_the_video_lands_in_them() {
-    let refused = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE_REFUSED);
     let all = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE);
     let in_place = u64::from(RGFX_FEATURE_SURFACE_PAGES);
     for (features, shapes, lands, cached) in [
-        (refused, false, true, true),
         (all, false, true, true),
         (in_place, false, true, false),
         (0, false, true, false),
-        (refused, false, false, false),
         (all, false, false, false),
         (all, true, true, true),
         (all, true, false, true),

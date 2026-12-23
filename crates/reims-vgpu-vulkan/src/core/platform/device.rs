@@ -20,7 +20,7 @@ use super::types::{ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign};
 use super::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
     FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
-    PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
+    RenderPipelineDesc, SamplerDesc,
 };
 use super::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -394,46 +394,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// [`BlitEncoder::copy_from_guest_ram`]: super::blit::BlitEncoder::copy_from_guest_ram
     /// [`BlitEncoder::copy_to_guest_ram`]: super::blit::BlitEncoder::copy_to_guest_ram
     fn copies_guest_ram(&self) -> bool;
-    /// No Metal counterpart: whether textures over an IOSurface's own pages, which `pages`, a
-    /// no-copy buffer of this device over all of them from the surface's first byte, lies over,
-    /// its planes laid out as `planes` gives, lie in place in those pages for every access a
-    /// texture over the surface may take (sampled or read, rendered, written by a shader), as the
-    /// platform makes a texture over such a buffer; where one would be the platform's copy of
-    /// them instead (a shadow) that a texture over a device cache of the surface would not be,
-    /// why. Yes too where such a texture would be a shadow over any memory, a cache's included.
-    /// Asked only of a device whose GPU shares the CPU's memory, where the graphics lane gives a
-    /// surface a device cache only where its textures cannot lie in place. The default is yes.
-    fn surface_pages_in_place(&self, pages: &P::Buffer, planes: &[PagesPlane]) -> PagesInPlace {
-        let _ = (pages, planes);
-        PagesInPlace::Yes
-    }
-    /// No Metal counterpart: why textures over an IOSurface's own pages, laid out as `planes`
-    /// from a page's first byte, would lie in place over no buffer of them this device makes,
-    /// asked before any is made: whatever the platform imports them as,
-    /// [`Self::surface_pages_in_place`] would answer no over a buffer over a view of them.
-    /// `pages` are the surface's pages as host addresses in the host's mapping of the guest's RAM,
-    /// in the surface's order, as runs: what a view of them would map. `None` where that answer
-    /// may be other than no, and so is asked over the view. Asked only of a device whose GPU
-    /// shares the CPU's memory, as that is. The default is `None`.
-    fn surface_pages_never_in_place(
-        &self,
-        planes: &[PagesPlane],
-        pages: &[std::ops::Range<u64>],
-    ) -> Option<String> {
-        let _ = (planes, pages);
-        None
-    }
-    /// No Metal counterpart: why textures over a fresh IOSurface's pages, `length` bytes laid out
-    /// as `planes` from a page's first byte, would lie in place over no buffer of them this device
-    /// makes, whatever pages the surface comes to have, asked before it has any: as
-    /// [`Self::surface_pages_never_in_place`] answers over pages each of which is a piece of its
-    /// own, as a fresh surface's pages come in the guest. `None` where textures over some such
-    /// pages may lie in place. Asked only of a device whose GPU shares the CPU's memory, as that
-    /// is. The default is `None`.
-    fn fresh_surface_never_in_place(&self, planes: &[PagesPlane], length: u64) -> Option<String> {
-        let _ = (planes, length);
-        None
-    }
     /// No Metal counterpart: the bytes the device aligns the offset and rows of a linear BGRA8
     /// image to, to make one over host pages in place there, as the platform answers; 0 where it
     /// does not. The graphics lane has the guest align its surfaces' rows and plane offsets to

@@ -58,7 +58,7 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{NsRange, PixelFormatInfo};
-use reims_vgpu_vulkan::core::platform::values::TextureDesc;
+use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
@@ -67,7 +67,7 @@ use super::surface_cache::shapes::{
     self, DRAWN_FORMAT_STORAGE, FORMAT_STORAGE, ShapeCounts, ShapeKey, ShapeUse,
 };
 use super::surface_cache::{
-    self, CacheLayout, InPlaceAsk, InPlaceMaker, InPlaceRefusedAhead, STORAGE_PRIVATE, ShapeMaker,
+    self, InPlaceAsk, InPlaceMaker, InPlaceRefusedAhead, STORAGE_PRIVATE, ShapeMaker,
 };
 use super::{GraphicsDecoder, ObjHandle, TEXTURE_USAGE_WRITES, texture_desc};
 
@@ -239,26 +239,24 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// The block `pages` names cached in the per-shape form, whose view of its `runs` the host
     /// refused (`why`), given its device cache with its pages copied by the host's CPU (module
-    /// doc), laid out as the kext's ask gave its surface, else as `carried` (`decode`'s
-    /// `cache_surface`): [`RGFX_STATUS_OK`], counted ([`PAGES_COPIED`]) and logged the first time.
-    /// `None` where the host's mapping of the guest's RAM does not hold the pages, or no cache was
-    /// made, for the caller's refusal.
+    /// doc), laid out as `layout` (`decode`'s `cache_surface`): [`RGFX_STATUS_OK`], counted
+    /// ([`PAGES_COPIED`]) and logged the first time. `None` where the host's mapping of the guest's
+    /// RAM does not hold the pages, or no cache was made, for the caller's refusal.
     pub(super) fn cache_copied(
         &self,
         device: &P::Device,
         pages: &RgfxSurfacePages,
         runs: &[RgfxPageRun],
-        carried: CacheLayout,
+        layout: Option<Vec<PagesPlane>>,
         why: &str,
     ) -> Option<u32> {
         let block = pages.block_offset;
-        let (copied, host_pages, laid_out) = {
-            let mut views = self.shared.surface_views.lock();
+        let (copied, host_pages) = {
+            let views = self.shared.surface_views.lock();
             let copied = views.host_pages_in_order(runs);
-            (copied, views.host_runs(runs), views.take_layout(block))
+            (copied, views.host_runs(runs))
         };
         let copied = copied?;
-        let layout = laid_out.map_or(carried, CacheLayout::Asked);
         // The CPU's generation the kext wrote into the block's header as it cached the block.
         let generation = surface_cache::cpu_generation(&self.shared.region, block).unwrap_or(0);
         let made = self.surface_caches.make_copied(
@@ -618,7 +616,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
 
-    use reims_vgpu_graphics::wire::{RGFX_STATUS_CACHE, RGFX_STATUS_OK};
+    use reims_vgpu_graphics::wire::RGFX_STATUS_OK;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::calllog::{Arg, Call};
 
@@ -4086,7 +4084,6 @@ mod tests {
     /// [`video_shaped`], and the images its decoder makes ([`take_shapes`]).
     #[cfg(unix)]
     fn video_shaped_made() -> (Rig, Made) {
-        use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
         let layout = nv12_layout();
         let mut r = rig(16);
         let page = r.page;
@@ -4094,15 +4091,10 @@ mod tests {
         r.dec.set_unified_memory(true);
         r.dec.set_dma_buf_caches();
         let world = Arc::clone(r.p.world());
-        world.answer_surface_pages(PagesInPlace::No("off the device's alignment".into()));
         world.give_exported_surfaces(true);
         r.dec.hold_resource_ids(0, 1);
         assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 4)], 4 * page, true),
+            r.pages_cached_laid_out(BLOCK, &[(1, 4)], 4 * page, Some(layout)),
             RGFX_STATUS_OK
         );
         queues(&mut r);
@@ -4116,11 +4108,7 @@ mod tests {
     fn other_video_cache(r: &mut Rig, block: u64, buffer: u64) {
         let page = r.page;
         assert_eq!(
-            r.pages_asking(block, &[(5, 4)], 4 * page, Some(nv12_layout())),
-            RGFX_STATUS_CACHE
-        );
-        assert_eq!(
-            r.pages_cached(block, &[(5, 4)], 4 * page, true),
+            r.pages_cached_laid_out(block, &[(5, 4)], 4 * page, Some(nv12_layout())),
             RGFX_STATUS_OK
         );
         assert_eq!(r.buffer(buffer, block, 4 * page), Ok(()));
@@ -5611,21 +5599,13 @@ mod tests {
         assert!(asked.is_empty());
     }
 
-    /// In the per-shape form every surface takes a device cache: a block that asks whether it
-    /// needs one is answered that it does, with no view made, and takes its cache when named
-    /// cached; a block named uncached is refused, so the kext gives it a copy block, keeping no
-    /// view, counted
+    /// In the per-shape form every surface takes a device cache: a block named uncached is refused,
+    /// so the kext gives it a copy block, keeping no view, counted
     #[test]
     fn every_surface_takes_a_device_cache() {
         let mut r = rig(16);
         let page = r.page;
         take_shapes(&r);
-        let layout = one_plane(page, page - 16, 2);
-        assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert!(r.dec.views_of_surfaces().view(BLOCK).is_none());
         assert_eq!(
             r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
             RGFX_STATUS_OK

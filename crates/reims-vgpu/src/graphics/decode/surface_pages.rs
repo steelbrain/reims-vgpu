@@ -391,61 +391,6 @@
 //!
 //! [`GpuDevice::copies_guest_ram`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::copies_guest_ram
 //!
-//! **Device caches where the pages cannot serve** (`RGFX_FEATURE_SURFACE_CACHE_REFUSED`, which no
-//! device offers now: one whose GPU shares the CPU's memory offers `SURFACE_CACHE`, and caches
-//! every surface the kext caches within a budget, `super::surface_cache`, "Within a budget"). On a
-//! device whose GPU shares the CPU's memory a surface's textures lie in its pages, but not every
-//! surface's can: the platform takes its own copy of the pages instead (a shadow) where the GPU
-//! cannot place a texture over them as the guest laid them out (rows that end inside the cache
-//! line the GPU writes back by, on an Intel GPU; rows at a pitch no linear image of the GPU's
-//! takes, or more pieces than a dma-buf takes, on RADV), and that copy goes back and forth at
-//! every command buffer. Such a surface takes a device cache
-//! instead, which is copied only at the CPU's locks and unlocks, as on a GPU of its own memory. A
-//! block in place asks for it at its `SURFACE_PAGES` (`RGFX_SURFACE_PAGES_ASK_CACHE`), with its
-//! surface's planes, which must lie in its bytes ([`layout_planes`]). Where the device answers
-//! first that textures over the surface would lie in place over no buffer of its pages, whatever
-//! it imports them as ([`GpuDevice::surface_pages_never_in_place`], the runtime's answer before
-//! any import, asked of the runs' host pages a view would map: on a device that imports views as
-//! dma-bufs alone, RADV, the dma-bufs' answers and the count of each plane's pieces against one
-//! dma-buf's), the block is answered
-//! `RGFX_STATUS_CACHE` at once, with no view made ([`SurfaceViews::cache_unmade`]), where its runs
-//! pass a view's checks. Otherwise its view is made as any block's, and the device asked whether
-//! textures over it lie in place ([`GpuDevice::surface_pages_in_place`]). Where they do, or where
-//! the device's verdict is not known yet, the block keeps its view and its buffers lie over its
-//! pages, as a block that asks nothing; where they do not, the block is answered
-//! `RGFX_STATUS_CACHE` with no view, its view left in the cache of views. Either way the kext then
-//! posts the block again marked cached, which takes a device cache ([`super::surface_cache`]),
-//! and a view where it is not named by its runs, the one left in the cache where there is one.
-//! The counts keep how each ask was answered. **Measured** 2026-11-08 on the Iris Xe host,
-//! macOS 26.7.2 guest, Safari scrolling a 96,482 px page down to its end and back at 60 wheel
-//! clicks a second (jobs m3-max-8402 and m3-max-8403): each 7264 KiB WebKit tile (1,815 runs)
-//! asked and was answered a cache. With a view made for each ask and the cache's first fill
-//! committed before the cached naming was answered, the ask took 7.66 ms and the naming 2.12 ms
-//! on the kext's wait (210 tiles in 16.7 s); with the answer before any view and the fill after
-//! the naming's answer ([`super::surface_cache`]), 0.11 ms and 0.23 ms (294 tiles), the fill
-//! 1.43 ms on the surface worker, which 292 messages naming the blocks waited for, 1.2 ms on
-//! average and 9.1 ms at the 99th percentile. The surface workers' time in a second of 20 or more
-//! namings went from 223 ms to 58 ms, and the page's `requestAnimationFrame` callbacks over the 5 s
-//! of the scroll down from 80 to 199.
-//!
-//! A block that asks is answered `RGFX_STATUS_CACHE` with no view made where the platform has no
-//! room for its view's mappings ([`HostVm::view_room`]) once the cached views no block holds went
-//! where they cover it ([`PagesRefusal::NoRoom`]): past that room a view is mapped another way,
-//! and on a device that imports a view's pages only mapped from their files (one whose dma-buf of
-//! a view rt refused, `views_need_files`: NVIDIA's driver, and Intel's ANV before metal2vulkan
-//! d122da6ae3), every buffer over such a view is copied rather than imported, which costs each command
-//! buffer a compare of its bytes. **Measured** 2026-11-08 on an Iris Xe (ANV), an 8 GiB
-//! x86-64 macOS 26.7.2 guest at 3648 x 2038 with Safari playing two 4K HEVC clips at once, then
-//! three: every view's pages were imported, so the views held all they mapped, about 66,000
-//! mappings by the desktop and 273,000 to 282,000 with the clips, at the host's
-//! `vm.max_map_count` of 1,048,576, and the clips presented 52 to 56 frames a second. With the
-//! library's limit set to a stock host's 65,530 (a diagnostic build), the views stayed within the
-//! 40,954 short of the headroom, 116 buffers of 1.7 GiB were copied, and the clips presented 29
-//! to 31 frames a second two at once, and 7 to 30 three at once.
-//!
-//! [`GpuDevice::surface_pages_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_in_place
-//! [`GpuDevice::surface_pages_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_never_in_place
-//!
 //! **Off ring 0's threads.** A view costs a kernel mapping per run, and the runtime's import of
 //! them: real surfaces' runs are single 4 KiB pages, most laid right below the run before (measured
 //! on an RTX 5080 Laptop host, macOS 26 guest, Safari scrolling: every run one page, 74% of them
@@ -998,13 +943,6 @@ pub(crate) enum PagesRefusal {
     NotMapped,
     /// The platform made no buffer over the view.
     NoBuffer,
-    /// Not a refusal: the block asked whether it needs a device cache, and the platform has no
-    /// room for its view's mappings ([`HostVm::view_room`]), the cached views no block holds let
-    /// go of first where they cover it, so it takes a device cache instead (the module doc,
-    /// "Device caches where the pages cannot serve").
-    ///
-    /// [`HostVm::view_room`]: reims_vgpu_vulkan::core::platform::os::vm::HostVm::view_room
-    NoRoom,
     /// The platform keeps no view of an IOSurface's pages (`ApiPlatform::SURFACE_VIEWS`, the
     /// module doc, "Surfaces with no views"): the block's runs are good, and no view is made.
     Unviewed,
@@ -1045,35 +983,9 @@ pub(crate) struct ViewCounts {
     pub(crate) aged: u64,
     /// Cached blocks named by their runs, with no view (the module doc).
     pub(crate) by_runs: u64,
-    /// Blocks that asked whether they need a device cache and stay in place (the module doc,
-    /// "Device caches where the pages cannot serve"), the device's verdict known, which
-    /// `asked_pending` does not count.
-    pub(crate) asked_in_place: u64,
-    /// Such blocks kept in place while the device's verdict for their pages was pending.
-    pub(crate) asked_pending: u64,
-    /// Such blocks answered `RGFX_STATUS_CACHE`.
-    pub(crate) asked_cache: u64,
-    /// Of `asked_cache`, those answered so with no view made, the platform having no room for
-    /// its mappings ([`PagesRefusal::NoRoom`]).
-    pub(crate) asked_room: u64,
     /// IOSurface blocks and deferred blocks' pages given no view, the platform keeping none of a
     /// surface's pages ([`PagesRefusal::Unviewed`]).
     pub(crate) unviewed: u64,
-}
-
-/// How a block that asked whether it needs a device cache was answered, for the counts
-/// ([`SurfaceViews::asked`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Asked {
-    /// In place: the device's textures lie in place over its pages.
-    InPlace,
-    /// In place, the device's verdict for its pages pending.
-    Pending,
-    /// A device cache.
-    Cache,
-    /// A device cache, with no view made, the platform having no room for its mappings
-    /// ([`PagesRefusal::NoRoom`]).
-    Room,
 }
 
 /// The planes of the surface `layout` gives ([`RgfxSurfacePagesLayout`]), where it has 1 to
@@ -1452,9 +1364,6 @@ pub(crate) struct SurfaceViews<P: Platform> {
     by_runs: HashMap<u64, ByRuns<P>>,
     /// Each pages block's view, by block offset.
     private: HashMap<u64, Private<P>>,
-    /// The layout of each block answered that it needs a device cache, by block offset, until
-    /// the block's cached `SURFACE_PAGES` takes it for its cache ([`Self::take_layout`]).
-    laid_out: HashMap<u64, Vec<PagesPlane>>,
     /// The views made or taken last, the latest at the back.
     cache: cache::Cache<P>,
     /// The cache's bounds: [`CACHED_BYTES`], and the [`KEPT_IMPORTS`] unheld views that keep their
@@ -1550,7 +1459,6 @@ impl<P: Platform> SurfaceViews<P> {
             teardown,
             by_block: HashMap::new(),
             by_runs: HashMap::new(),
-            laid_out: HashMap::new(),
             private: HashMap::new(),
             cache: cache::Cache::default(),
             bounds: CacheBounds::default(),
@@ -1791,14 +1699,11 @@ impl<P: Platform> SurfaceViews<P> {
     /// by one `SURFACE_PAGES` of a block at a time (the surface [`Worker`]), and at a release,
     /// which names another block, and a reset, which waits for it. Two blocks' at once change
     /// only their own entries, and two views made at once over the same runs are both cached.
-    /// What leaves the views goes once the lock is let go, on this thread. A block that `ask`s
-    /// whether it needs a device cache, whose view the platform has no room for, gets none
-    /// ([`PagesRefusal::NoRoom`]); on a platform that keeps no view of a surface's pages, no
-    /// block gets one, its runs checked ([`PagesRefusal::Unviewed`]). `None` where the device was
-    /// reset since `settle` began it.
+    /// What leaves the views goes once the lock is let go, on this thread. On a platform that keeps
+    /// no view of a surface's pages, no block gets one, its runs checked
+    /// ([`PagesRefusal::Unviewed`]). `None` where the device was reset since `settle` began it.
     ///
     /// [`Worker`]: super::worker::Worker
-    #[allow(clippy::too_many_arguments)] // the block, its runs, and how its message asks
     pub(crate) fn surface_pages(
         views: &ViewsLock<P>,
         platform: &P,
@@ -1807,7 +1712,6 @@ impl<P: Platform> SurfaceViews<P> {
         runs: &[RgfxPageRun],
         settle: &Settle,
         by_runs: bool,
-        ask: bool,
     ) -> RaiseResult<Option<Result<(), PagesRefusal>>> {
         let (old, found) = {
             let mut v = views.lock();
@@ -1848,9 +1752,6 @@ impl<P: Platform> SurfaceViews<P> {
             } => {
                 let bytes = (key.iter()).map(|&(_, length)| length).sum();
                 Self::make_room_for(views, platform, key.len(), bytes);
-                if ask && !Self::room_for(platform, key.len()) {
-                    return Ok(Some(Err(PagesRefusal::NoRoom)));
-                }
                 let on = (&*memory, lease, teardown);
                 match make_view(platform, device, pages, runs, on, &key, import)? {
                     Ok((view, import)) => {
@@ -1910,67 +1811,6 @@ impl<P: Platform> SurfaceViews<P> {
             }
             Err(why) => Err(v.refused(why)),
         }))
-    }
-
-    /// The host addresses of the guest pages of `runs`, checked (the module doc), in the mapping
-    /// of the guest's RAM the memory map names, in their order, as runs: what a view of them maps,
-    /// which the device is asked of before any is made
-    /// ([`GpuDevice::surface_pages_never_in_place`]). `None` where the runs fail a view's checks
-    /// or leave the mapping, for the view's path to refuse them.
-    ///
-    /// [`GpuDevice::surface_pages_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_never_in_place
-    pub(crate) fn ram_runs(
-        views: &ViewsLock<P>,
-        platform: &P,
-        pages: &RgfxSurfacePages,
-        runs: &[RgfxPageRun],
-    ) -> Option<Vec<Range<u64>>> {
-        let v = views.lock();
-        let key = v.checked_runs(platform, pages, runs).ok()?;
-        let (memory, _) = v.memory.as_ref()?;
-        in_order(memory, &key)
-    }
-
-    /// An ask whether the block `pages` names needs a device cache
-    /// (`RGFX_SURFACE_PAGES_ASK_CACHE`), answered that it does before any view of `runs` is made,
-    /// the device's textures lying in place over no buffer of its pages
-    /// ([`GpuDevice::surface_pages_never_in_place`]), so a view made for the ask would be left at
-    /// once: where the runs pass a view's checks and lie in the guest RAM's mapping, any view or
-    /// naming the block had goes, once the lock is let go, as at such an answer over a view, the
-    /// ask is counted, and its layout `planes` kept for the block's cached `SURFACE_PAGES`
-    /// ([`Self::take_layout`]): `Some(true)`. `Some(false)`, with nothing changed, where the runs
-    /// fail them, for the view's path to refuse them as before; `None` where the device was reset
-    /// since `settle` began it.
-    ///
-    /// [`GpuDevice::surface_pages_never_in_place`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::surface_pages_never_in_place
-    pub(crate) fn cache_unmade(
-        views: &ViewsLock<P>,
-        platform: &P,
-        pages: &RgfxSurfacePages,
-        runs: &[RgfxPageRun],
-        planes: &[PagesPlane],
-        settle: &Settle,
-    ) -> Option<bool> {
-        let old = {
-            let mut v = views.lock();
-            if v.resets() != settle.resets {
-                return None;
-            }
-            let Ok(key) = v.checked_runs(platform, pages, runs) else {
-                return Some(false);
-            };
-            let in_ram =
-                (v.memory.as_ref()).is_some_and(|(memory, _)| in_order(memory, &key).is_some());
-            if !in_ram {
-                return Some(false);
-            }
-            let old = v.released(pages.block_offset);
-            v.asked(Asked::Cache);
-            v.laid_out(pages.block_offset, planes.to_vec());
-            old
-        };
-        drop(old);
-        Some(true)
     }
 
     /// `SURFACE_PAGES` of a deferred block (`RGFX_SURFACE_PAGES_DEFERRED`), which has no pages
@@ -2312,13 +2152,6 @@ impl<P: Platform> SurfaceViews<P> {
         }
     }
 
-    /// Whether `platform` has room for the mappings of a view of `runs` runs, a mapping a run and
-    /// one at each end, as [`Self::make_room_for`] weighs them; always where it counts none.
-    fn room_for(platform: &P, runs: usize) -> bool {
-        let needed = runs.to_u64().saturating_add(2);
-        platform.vm().view_room().is_none_or(|room| room >= needed)
-    }
-
     /// Views no block holds, out of the cache, until the mappings each holds (`held`) add up to
     /// `short`, for a view of `made`'s bytes that adds its mappings (the module doc, "Room"): of
     /// those that hold a mapping a run at least, each with no more bytes a mapping than that
@@ -2496,39 +2329,6 @@ impl<P: Platform> SurfaceViews<P> {
             old.runs.len(),
             old.view.length()
         );
-    }
-
-    /// The buffer over the whole of the view of the block at `block` that holds its import, one
-    /// more reference to it, where the block has a view the cache of views keeps.
-    pub(crate) fn import_of(&self, block: u64) -> Option<P::Buffer> {
-        let (view, _) = self.by_block.get(&block)?;
-        let cached = self.cache.get(self.cache.turn_of(view)?)?;
-        cached.import.as_ref().map(|import| import.clone_ref())
-    }
-
-    /// A block that asked whether it needs a device cache was answered `how`, counted.
-    pub(crate) fn asked(&mut self, how: Asked) {
-        match how {
-            Asked::InPlace => self.counts.asked_in_place += 1,
-            Asked::Pending => self.counts.asked_pending += 1,
-            Asked::Cache => self.counts.asked_cache += 1,
-            Asked::Room => {
-                self.counts.asked_cache += 1;
-                self.counts.asked_room += 1;
-            }
-        }
-    }
-
-    /// The block at `block` was answered that it needs a device cache, its surface laid out as
-    /// `planes`, which its cached `SURFACE_PAGES` takes for the cache ([`Self::take_layout`]).
-    pub(crate) fn laid_out(&mut self, block: u64, planes: Vec<PagesPlane>) {
-        self.laid_out.insert(block, planes);
-    }
-
-    /// The layout the block at `block` was answered a device cache with ([`Self::laid_out`]),
-    /// taken; `None` for a block no such answer laid out.
-    pub(crate) fn take_layout(&mut self, block: u64) -> Option<Vec<PagesPlane>> {
-        self.laid_out.remove(&block)
     }
 
     /// The device's resets so far ([`Settle`]): Acquire, as ring 0 reads it without the lock
@@ -3175,7 +2975,6 @@ impl<P: Platform> SurfaceViews<P> {
         let view = self.by_block.remove(&offset).map(|(view, _)| view);
         let mut private = self.private.remove(&offset);
         let by_runs = self.by_runs.remove(&offset);
-        self.laid_out.remove(&offset);
         let mut evicted = Vec::new();
         // The views the release may be the last hold of, for the views' let-go worker's bound.
         let mut bytes = (view.as_ref())
@@ -3306,7 +3105,6 @@ impl<P: Platform> SurfaceViews<P> {
         let private = std::mem::take(&mut self.private);
         let cache = self.cache.take();
         self.by_runs.clear();
-        self.laid_out.clear();
         let all = (views, private, cache);
         if let Err(refusal) = refusals::refusing(move || drop(all)) {
             log::warn!(
@@ -4163,7 +3961,7 @@ pub(super) mod tests {
         RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_HEAP_OVER_PAGES,
         RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SURFACE_PAGES,
         RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT,
-        RGFX_CURSOR_SPAN, RGFX_PAGES_WHY_SHADOWED, RGFX_STATUS_CACHE, RGFX_STATUS_INVALID_ARGUMENT,
+        RGFX_CURSOR_SPAN, RGFX_PAGES_WHY_SHADOWED, RGFX_STATUS_INVALID_ARGUMENT,
         RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_ASK_CACHE,
         RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_PRIVATE,
         RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_SHIFT,
@@ -4172,7 +3970,6 @@ pub(super) mod tests {
         RgfxSurfacePlaneLayout, RgfxTextureDescriptor, RgfxTextureFromBuffer,
     };
     use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
-    use reims_vgpu_vulkan::core::platform::values::PagesInPlace;
     use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform, GuestRam};
     use zerocopy::IntoBytes;
 
@@ -4287,17 +4084,15 @@ pub(super) mod tests {
             self.pages_laid_out(block, context, runs, length, flags, None)
         }
 
-        /// A `SURFACE_PAGES` for the block at `block` of `runs` (as [`Self::pages`]) over
-        /// `length` bytes that asks whether it needs a device cache, with the layout `layout`; its
-        /// answer.
-        pub(crate) fn pages_asking(
+        /// [`Self::pages_cached`] of a cached block whose message carries `layout`.
+        pub(crate) fn pages_cached_laid_out(
             &mut self,
             block: u64,
             runs: &[(u64, u64)],
             length: u64,
             layout: Option<RgfxSurfacePagesLayout>,
         ) -> u32 {
-            let flags = RGFX_SURFACE_PAGES_ASK_CACHE;
+            let flags = RGFX_SURFACE_PAGES_CACHED;
             self.pages_laid_out(block, 0, runs, length, flags, layout)
         }
 
@@ -5222,57 +5017,6 @@ pub(super) mod tests {
         assert_eq!(r.dec.views_of_surfaces().len(), (0, 0));
     }
 
-    /// A block asking whether it needs a device cache whose view the platform has no room for,
-    /// with no unheld cached view to let go of, is answered `RGFX_STATUS_CACHE` with no view
-    /// mapped and the device not asked, counted apart, and its cached `SURFACE_PAGES` then gets
-    /// a device cache; with room, a block asking takes the device's answer as before
-    #[test]
-    fn a_block_asking_with_no_room_for_its_view_is_answered_a_cache() {
-        let mut r = rig(16);
-        let page = r.page;
-        r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        let layout = one_plane(page, page - 16, 2);
-        let runs: [&[(u64, u64)]; 2] = [&[(1, 1), (3, 1)], &[(5, 1), (7, 1)]];
-
-        // Room for the four mappings a view of two runs adds: in place.
-        r.p.fake_vm().set_view_room(Some(4));
-        assert_eq!(
-            r.pages_asking(BLOCK, runs[0], 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        assert!(r.dec.views_of_surfaces().view(BLOCK).is_some());
-        assert_eq!(world.surface_pages_asked().len(), 1);
-
-        // Room for three, and the one view its block holds: a cache, nothing mapped or asked.
-        r.p.fake_vm().set_view_room(Some(3));
-        let second = BLOCK + 0x8000;
-        let made = r.dec.views_of_surfaces().counts().made;
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            r.pages_asking(second, runs[1], 2 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        let sels = r.p.call_log().sels_since(mark);
-        assert!(
-            !sels.contains(&"mach_vm_allocate"),
-            "no view mapped: {sels:?}"
-        );
-        assert!(r.dec.views_of_surfaces().view(second).is_none());
-        assert!(r.dec.views_of_surfaces().view(BLOCK).is_some());
-        assert_eq!(r.dec.views_of_surfaces().counts().made, made);
-        assert_eq!(world.surface_pages_asked().len(), 1, "the device not asked");
-        let c = r.dec.views_of_surfaces().counts();
-        assert_eq!((c.asked_in_place, c.asked_cache, c.asked_room), (1, 1, 1));
-
-        // Its cached SURFACE_PAGES gets a device cache.
-        assert_eq!(
-            r.pages_cached(second, runs[1], 2 * page, true),
-            RGFX_STATUS_OK
-        );
-        assert!(r.dec.caches().has(second));
-    }
-
     /// Where the platform has too little room for a new view's mappings, cached views no block
     /// holds, each with no more bytes a mapping than the new view, go before it is made, until
     /// the mappings they hold cover what it lacks: the fewest bytes a mapping first, then among
@@ -5443,183 +5187,22 @@ pub(super) mod tests {
         layout
     }
 
-    /// A block in place that asks whether it needs a device cache, on a host whose GPU shares the
-    /// CPU's memory, takes the device's answer for its view and its planes. Where the device
-    /// answers that every texture over them lies in place, or that its verdict is pending, the
-    /// block keeps its view in place with no cache, as a block that asks nothing does, and its
-    /// buffers lie over the pages. Where it answers no, the block is answered `RGFX_STATUS_CACHE`
-    /// and keeps no view, the view staying in the cache of views; the block's cached
-    /// `SURFACE_PAGES` that follows takes that view, mapping nothing again, and gets a device
-    /// cache, which its buffers are. A layout that does not lie in the surface's bytes, an ask
-    /// with no layout, or an ask of a cached block, is refused and makes nothing
+    /// A block that asks whether it needs a device cache, which no host offers to answer, is an
+    /// invalid argument, cached or not, and makes nothing
     #[test]
-    fn a_block_asking_for_a_device_cache_takes_the_devices_answer() {
+    fn a_block_asking_for_a_device_cache_is_refused() {
         let mut r = rig(16);
         let page = r.page;
-        r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        let layout = one_plane(page, page - 16, 2);
-        let planes = vec![PagesPlane {
-            offset: 0,
-            bytes_per_row: page,
-            row_bytes: page - 16,
-            rows: 2,
-        }];
-
-        // In place: a view, no cache, and the buffers over the pages.
-        let made = r.dec.views_of_surfaces().counts().made;
-        assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        assert_eq!(world.surface_pages_asked(), vec![planes.clone()]);
-        assert!(r.dec.views_of_surfaces().view(BLOCK).is_some());
-        assert!(!r.dec.caches().has(BLOCK));
-        assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
-        assert_eq!(r.buffer_at(10).1, r.view(BLOCK).base(), "over the pages");
-
-        // A verdict not known yet: in place too, counted apart.
-        let second = BLOCK + 0x8000;
-        world.answer_surface_pages(PagesInPlace::Pending);
-        assert_eq!(
-            r.pages_asking(second, &[(3, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        assert!(r.dec.views_of_surfaces().view(second).is_some());
-        assert!(!r.dec.caches().has(second));
-
-        // Not in place: answered a cache, with no view of its own; its cached SURFACE_PAGES
-        // takes the view made for the ask.
-        let third = BLOCK + 0x10000;
-        world.answer_surface_pages(PagesInPlace::No("the rows end inside a line".into()));
-        assert_eq!(
-            r.pages_asking(third, &[(5, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        assert!(r.dec.views_of_surfaces().view(third).is_none());
-        assert!(!r.dec.caches().has(third));
-        assert_eq!(r.dec.views_of_surfaces().counts().made, made + 3);
-        assert_eq!(
-            r.pages_cached(third, &[(5, 2)], 2 * page, true),
-            RGFX_STATUS_OK
-        );
-        assert_eq!(
-            r.dec.views_of_surfaces().counts().made,
-            made + 3,
-            "the cached block takes the ask's view"
-        );
-        assert!(r.dec.caches().has(third));
-        let mark = r.p.call_log().mark();
-        assert_eq!(r.buffer(11, third, 2 * page), Ok(()));
-        assert!(
-            r.p.call_log().sels_since(mark).is_empty(),
-            "no buffer made: it is the cache"
-        );
-        let c = r.dec.views_of_surfaces().counts();
-        assert_eq!(
-            (c.asked_in_place, c.asked_pending, c.asked_cache),
-            (1, 1, 1)
-        );
-
-        // Refused, nothing made or asked.
-        world.answer_surface_pages(PagesInPlace::Yes);
-        let asked = world.surface_pages_asked().len();
-        let fourth = BLOCK + 0x18000;
-        let past = one_plane(page, page, 3);
-        let none = one_plane(page, 0, 2);
-        for layout in [Some(past), Some(none), None] {
+        let layout = Some(one_plane(page, page - 16, 2));
+        for flags in [0, RGFX_SURFACE_PAGES_CACHED] {
+            let flags = flags | RGFX_SURFACE_PAGES_ASK_CACHE;
             assert_eq!(
-                r.pages_asking(fourth, &[(7, 2)], 2 * page, layout),
+                r.pages_laid_out(BLOCK, 0, &[(1, 2)], 2 * page, flags, layout),
                 RGFX_STATUS_INVALID_ARGUMENT
             );
         }
-        let flags = RGFX_SURFACE_PAGES_ASK_CACHE | RGFX_SURFACE_PAGES_CACHED;
-        assert_eq!(
-            r.pages_flagged(fourth, 0, &[(7, 2)], 2 * page, flags),
-            RGFX_STATUS_INVALID_ARGUMENT
-        );
-        assert!(r.dec.views_of_surfaces().view(fourth).is_none());
-        assert!(!r.dec.caches().has(fourth));
-        assert_eq!(world.surface_pages_asked().len(), asked);
-    }
-
-    /// Where the device answers, before any view of a block's pages, that textures over them
-    /// would lie in place over no buffer of them, a block that asks whether it needs a device
-    /// cache is answered `RGFX_STATUS_CACHE` with no view made and nothing asked over one,
-    /// counted as answered a cache, its layout kept for its cached `SURFACE_PAGES`, which gets a
-    /// device cache. An ask whose runs fail a view's checks is refused as before. Where the device
-    /// leaves it to the view, the block is asked over its view and kept in place where the device
-    /// answers so, as before
-    #[test]
-    #[allow(clippy::single_range_in_vec_init)] // pages of one run
-    fn a_block_in_place_over_no_buffer_is_answered_a_cache_with_no_view() {
-        let mut r = rig(16);
-        let page = r.page;
-        r.dec.set_unified_memory(true);
-        let world = Arc::clone(r.p.world());
-        let layout = one_plane(page, page - 16, 2);
-        let planes = vec![PagesPlane {
-            offset: 0,
-            bytes_per_row: page,
-            row_bytes: page - 16,
-            rows: 2,
-        }];
-        world.answer_surface_pages(PagesInPlace::Yes);
-        world.answer_surface_pages_unmade(Some("no import's rows lie on its lines".into()));
-
-        let made = r.dec.views_of_surfaces().counts().made;
-        assert_eq!(
-            r.pages_asking(BLOCK, &[(1, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_CACHE
-        );
-        {
-            let mut views = r.dec.views_of_surfaces();
-            assert_eq!(views.counts().made, made, "no view made");
-            assert_eq!(views.counts().asked_cache, 1);
-            assert!(views.view(BLOCK).is_none());
-            let kept = views.take_layout(BLOCK);
-            assert_eq!(kept.as_ref(), Some(&planes), "the layout, for the cache");
-            views.laid_out(BLOCK, planes.clone());
-        }
-        assert!(
-            world.surface_pages_asked().is_empty(),
-            "nothing asked over a view"
-        );
-        let host = r.ram.host_addr(RAM + page).unwrap().addr().to_u64();
-        assert_eq!(
-            world.surface_pages_unmade_asked(),
-            [vec![host..host + 2 * page]],
-            "asked of the pages a view would map, in the guest RAM's mapping"
-        );
+        assert!(r.dec.views_of_surfaces().view(BLOCK).is_none());
         assert!(!r.dec.caches().has(BLOCK));
-        assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
-            RGFX_STATUS_OK
-        );
-        assert!(r.dec.caches().has(BLOCK));
-        assert!(
-            r.dec.views_of_surfaces().take_layout(BLOCK).is_none(),
-            "taken by the cache"
-        );
-
-        // Runs past guest RAM: refused, as the view's path refuses them.
-        let second = BLOCK + 0x8000;
-        assert_eq!(
-            r.pages_asking(second, &[(100, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_REFUSED
-        );
-        assert_eq!(r.dec.views_of_surfaces().counts().asked_cache, 1);
-
-        // Left to the view: asked over it, and in place.
-        world.answer_surface_pages_unmade(None);
-        let third = BLOCK + 0x10000;
-        assert_eq!(
-            r.pages_asking(third, &[(5, 2)], 2 * page, Some(layout)),
-            RGFX_STATUS_OK
-        );
-        assert_eq!(world.surface_pages_asked(), vec![planes]);
-        assert!(r.dec.views_of_surfaces().view(third).is_some());
-        assert!(!r.dec.caches().has(third));
     }
 
     /// Runs that are not whole pages, that do not sum to the surface's length, or that lie

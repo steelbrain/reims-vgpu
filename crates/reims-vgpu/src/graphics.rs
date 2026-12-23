@@ -106,8 +106,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_QUEUE_BARRIER, RGFX_FEATURE_QUIET_SCHEDULED, RGFX_FEATURE_RATE_MAPS,
     RGFX_FEATURE_READ_ONLY_PAGES, RGFX_FEATURE_SCHEDULED_ASK, RGFX_FEATURE_SHARED_EVENT_NAMES,
     RGFX_FEATURE_SMALL_ID_CHUNKS, RGFX_FEATURE_SUBMIT_ROOM, RGFX_FEATURE_SURFACE_CACHE,
-    RGFX_FEATURE_SURFACE_CACHE_EVERY, RGFX_FEATURE_SURFACE_CACHE_REFUSED,
-    RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_ASK,
+    RGFX_FEATURE_SURFACE_CACHE_EVERY, RGFX_FEATURE_SURFACE_DEFERRED,
     RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES,
     RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
@@ -490,11 +489,9 @@ pub enum GuestArch {
 /// `DEFERRED_BUDGET_LO` and `_HI` read, of a device offering `features` on a GPU whose own memory's
 /// budget is `own_memory` ([`GpuDevice::own_memory_budget`]): a quarter of it, as the wire gives
 /// it (`RGFX_REG_DEFERRED_BUDGET_LO`), whether the GPU shares the CPU's memory or not; 0 without
-/// `SURFACE_DEFERRED` or `SURFACE_DEFERRED_ASK`.
+/// `SURFACE_DEFERRED`.
 fn deferred_budget(features: u64, own_memory: u64) -> u64 {
-    let deferring =
-        u64::from(RGFX_FEATURE_SURFACE_DEFERRED) | u64::from(RGFX_FEATURE_SURFACE_DEFERRED_ASK);
-    if features & deferring == 0 {
+    if features & u64::from(RGFX_FEATURE_SURFACE_DEFERRED) == 0 {
         return 0;
     }
     own_memory / 4
@@ -1318,9 +1315,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         "has of its own"
                     }
                 );
-            }
-            if offerable & u64::from(RGFX_FEATURE_SURFACE_DEFERRED_ASK) != 0 {
-                decoder.set_deferred_asks();
             }
             if offerable & RGFX_FEATURE_SURFACE_DEFERRED_CARRY != 0 {
                 decoder.set_deferred_carries();
@@ -8784,20 +8778,18 @@ fn managed_features(unified: bool) -> u32 {
 /// each with what an encode takes beyond it, and either the layout a decode lands its pictures in
 /// place in, or `RGFX_VIDEO_CAPS_OUTPUT_CACHED` and no layout, where the guest asks its outputs
 /// cached. Pictures land in device caches only where the kext makes them: of every surface it
-/// asks one for (`SURFACE_CACHE`), or of those whose textures would not lie in place in their
-/// pages, where the GPU shares the CPU's memory (`SURFACE_CACHE_REFUSED`), and where `video` lands
-/// pictures in them. The guest's decoder then asks a cache for its outputs with their layout, as
-/// for any other surface, and a picture lands in place only in a surface's pages. A platform of
-/// the per-shape form (`shapes`, [`ApiPlatform::SURFACE_SHAPES`]) caches every surface and lays
-/// no texture over its pages, so the guest asks its outputs cached wherever it offers video.
+/// asks one for (`SURFACE_CACHE`), and where `video` lands pictures in them. The guest's decoder
+/// then asks a cache for its outputs with their layout, as for any other surface, and a picture
+/// lands in place only in a surface's pages. A platform of the per-shape form (`shapes`,
+/// [`ApiPlatform::SURFACE_SHAPES`]) caches every surface and lays no texture over its pages, so the
+/// guest asks its outputs cached wherever it offers video.
 fn video_caps<P: Platform>(
     features: u64,
     shapes: bool,
     video: &dyn GraphicsVideo<P>,
 ) -> RgfxVideoCaps {
-    let caches =
-        u64::from(RGFX_FEATURE_SURFACE_CACHE) | u64::from(RGFX_FEATURE_SURFACE_CACHE_REFUSED);
-    let cached = shapes || (features & caches != 0 && video.lands_in_device_caches());
+    let caches = features & u64::from(RGFX_FEATURE_SURFACE_CACHE) != 0;
+    let cached = shapes || (caches && video.lands_in_device_caches());
     let mut caps = RgfxVideoCaps {
         version: RGFX_VIDEO_CAPS_VERSION,
         flags: if cached {

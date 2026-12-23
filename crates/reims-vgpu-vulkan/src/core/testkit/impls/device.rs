@@ -31,7 +31,7 @@ use crate::core::platform::types::{
 use crate::core::platform::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
     FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, HeapMade, IcbDesc, NilCause,
-    OptionSet, PagesInPlace, PagesPlane, RenderPipelineDesc, SamplerDesc,
+    OptionSet, RenderPipelineDesc, SamplerDesc,
 };
 use crate::core::platform::{HostRange, Platform, made_again};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -570,35 +570,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         waiting: &mut dyn FnMut(usize),
     ) -> Result<crate::core::platform::device::Settled, String> {
         self.world().settle(bounds, waiting)
-    }
-
-    /// Unlogged, as the world answers it: [`World::answer_surface_pages`].
-    ///
-    /// [`World::answer_surface_pages`]: crate::core::testkit::objects::World::answer_surface_pages
-    fn surface_pages_in_place(
-        &self,
-        _pages: &<FakePlatform as Platform>::Buffer,
-        planes: &[PagesPlane],
-    ) -> PagesInPlace {
-        self.world().surface_pages_in_place(planes)
-    }
-
-    /// Unlogged, as the world answers it: [`World::answer_surface_pages_unmade`].
-    ///
-    /// [`World::answer_surface_pages_unmade`]: crate::core::testkit::objects::World::answer_surface_pages_unmade
-    fn surface_pages_never_in_place(
-        &self,
-        planes: &[PagesPlane],
-        pages: &[std::ops::Range<u64>],
-    ) -> Option<String> {
-        self.world().surface_pages_never_in_place(planes, pages)
-    }
-
-    /// Unlogged, as the world answers it: [`World::answer_fresh_surfaces`].
-    ///
-    /// [`World::answer_fresh_surfaces`]: crate::core::testkit::objects::World::answer_fresh_surfaces
-    fn fresh_surface_never_in_place(&self, planes: &[PagesPlane], length: u64) -> Option<String> {
-        self.world().fresh_surface_never_in_place(planes, length)
     }
 
     fn new_compute_pipeline_state_for_function(

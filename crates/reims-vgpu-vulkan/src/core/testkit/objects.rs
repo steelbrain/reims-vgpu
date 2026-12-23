@@ -32,7 +32,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use crate::core::platform::values::{BufferDeallocator, PagesInPlace, PagesPlane};
+use crate::core::platform::values::BufferDeallocator;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::calllog::{Arg, CallLog};
@@ -1160,22 +1160,6 @@ pub struct World {
     ///
     /// [`GpuDevice::linear_rows_pitch`]: crate::core::platform::device::GpuDevice::linear_rows_pitch
     linear_rows: AtomicU64,
-    /// What the devices' [`GpuDevice::surface_pages_in_place`] answers
-    /// ([`World::answer_surface_pages`]), and the planes each call was asked of, in order.
-    ///
-    /// [`GpuDevice::surface_pages_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_in_place
-    surface_pages: Mutex<(PagesInPlace, Vec<Vec<PagesPlane>>)>,
-    /// What the devices' [`GpuDevice::surface_pages_never_in_place`] answers
-    /// ([`World::answer_surface_pages_unmade`]), and the pages each call was asked of, in order.
-    ///
-    /// [`GpuDevice::surface_pages_never_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_never_in_place
-    never_in_place: Mutex<(Option<String>, Vec<PagesRuns>)>,
-    /// What the devices' [`GpuDevice::fresh_surface_never_in_place`] answers
-    /// ([`World::answer_fresh_surfaces`]), and the planes and length each call was asked of, in
-    /// order.
-    ///
-    /// [`GpuDevice::fresh_surface_never_in_place`]: crate::core::platform::device::GpuDevice::fresh_surface_never_in_place
-    fresh_never_in_place: Mutex<(Option<String>, Vec<FreshAsked>)>,
     /// Whether the devices keep no pin of a buffer or heap they make ([`World::drop_pins`]).
     pins_drop: AtomicBool,
     /// Whether the memory over host pages can be taken again at its address
@@ -1263,12 +1247,6 @@ pub enum PreparedGrid {
     ThreadgroupsIndirect,
 }
 
-/// A surface's pages as host addresses, as runs, in its order.
-type PagesRuns = Vec<std::ops::Range<u64>>;
-
-/// What a fresh surface was asked of: its planes and its length.
-type FreshAsked = (Vec<PagesPlane>, u64);
-
 /// A test's model setters for the next object of kind `K` ([`World::on_new`]).
 type OnNew<K> = Box<dyn FnOnce(&Fk<K>) + Send>;
 
@@ -1316,9 +1294,6 @@ impl World {
             gpu_busy: AtomicBool::new(false),
             recoveries: AtomicU64::new(0),
             linear_rows: AtomicU64::new(0),
-            surface_pages: Mutex::new((PagesInPlace::Yes, Vec::new())),
-            never_in_place: Mutex::new((None, Vec::new())),
-            fresh_never_in_place: Mutex::new((None, Vec::new())),
             pins_drop: AtomicBool::new(false),
             captures_imports: AtomicBool::new(false),
             in_place: Mutex::new(None),
@@ -1469,107 +1444,6 @@ impl World {
     /// How many pins the devices dropped ([`World::drop_pins`]).
     pub fn dropped_pins(&self) -> u64 {
         self.pins_dropped.load(Ordering::SeqCst)
-    }
-
-    /// Has the devices answer `answer` to [`GpuDevice::surface_pages_in_place`] from now on;
-    /// [`PagesInPlace::Yes`] at first.
-    ///
-    /// [`GpuDevice::surface_pages_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_in_place
-    pub fn answer_surface_pages(&self, answer: PagesInPlace) {
-        self.surface_pages.lock().0 = answer;
-    }
-
-    /// What the devices answer to [`GpuDevice::surface_pages_in_place`] asked of `planes`, the
-    /// call recorded ([`World::surface_pages_asked`]).
-    ///
-    /// [`GpuDevice::surface_pages_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_in_place
-    pub fn surface_pages_in_place(&self, planes: &[PagesPlane]) -> PagesInPlace {
-        let mut state = self.surface_pages.lock();
-        state.1.push(planes.to_vec());
-        state.0.clone()
-    }
-
-    /// Has the devices answer `why` to [`GpuDevice::surface_pages_never_in_place`] from now on:
-    /// textures over pages no buffer of which is made yet lie in place over none, for that reason;
-    /// `None` at first, leaving it to [`GpuDevice::surface_pages_in_place`] over a buffer of them.
-    ///
-    /// [`GpuDevice::surface_pages_never_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_never_in_place
-    /// [`GpuDevice::surface_pages_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_in_place
-    pub fn answer_surface_pages_unmade(&self, why: Option<String>) {
-        self.never_in_place.lock().0 = why;
-    }
-
-    /// What the devices answer to [`GpuDevice::surface_pages_never_in_place`]
-    /// ([`World::answer_surface_pages_unmade`]), the pages asked of kept.
-    ///
-    /// [`GpuDevice::surface_pages_never_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_never_in_place
-    pub fn surface_pages_never_in_place(
-        &self,
-        _planes: &[PagesPlane],
-        pages: &[std::ops::Range<u64>],
-    ) -> Option<String> {
-        let mut state = self.never_in_place.lock();
-        state.1.push(pages.to_vec());
-        state.0.clone()
-    }
-
-    /// Has the devices answer `why` to [`GpuDevice::fresh_surface_never_in_place`] from now on:
-    /// textures over a fresh surface's pages, whatever they come to be, lie in place over none,
-    /// for that reason; `None` at first, the surface's pages deciding once it has them.
-    ///
-    /// [`GpuDevice::fresh_surface_never_in_place`]: crate::core::platform::device::GpuDevice::fresh_surface_never_in_place
-    pub fn answer_fresh_surfaces(&self, why: Option<String>) {
-        self.fresh_never_in_place.lock().0 = why;
-    }
-
-    /// What the devices answer to [`GpuDevice::fresh_surface_never_in_place`] asked of `planes`
-    /// over `length` bytes ([`World::answer_fresh_surfaces`]), the planes and length asked of
-    /// kept.
-    ///
-    /// [`GpuDevice::fresh_surface_never_in_place`]: crate::core::platform::device::GpuDevice::fresh_surface_never_in_place
-    pub fn fresh_surface_never_in_place(
-        &self,
-        planes: &[PagesPlane],
-        length: u64,
-    ) -> Option<String> {
-        let mut state = self.fresh_never_in_place.lock();
-        state.1.push((planes.to_vec(), length));
-        state.0.clone()
-    }
-
-    /// The planes each call of [`GpuDevice::fresh_surface_never_in_place`] was asked of, in
-    /// order.
-    ///
-    /// [`GpuDevice::fresh_surface_never_in_place`]: crate::core::platform::device::GpuDevice::fresh_surface_never_in_place
-    pub fn fresh_surfaces_asked(&self) -> Vec<Vec<PagesPlane>> {
-        (self.fresh_never_in_place.lock().1.iter())
-            .map(|(planes, _)| planes.clone())
-            .collect()
-    }
-
-    /// The length each call of [`GpuDevice::fresh_surface_never_in_place`] was asked of, in
-    /// order.
-    ///
-    /// [`GpuDevice::fresh_surface_never_in_place`]: crate::core::platform::device::GpuDevice::fresh_surface_never_in_place
-    pub fn fresh_lengths_asked(&self) -> Vec<u64> {
-        (self.fresh_never_in_place.lock().1.iter())
-            .map(|&(_, length)| length)
-            .collect()
-    }
-
-    /// The pages, host addresses as runs, each call of [`GpuDevice::surface_pages_never_in_place`]
-    /// was asked of, in order.
-    ///
-    /// [`GpuDevice::surface_pages_never_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_never_in_place
-    pub fn surface_pages_unmade_asked(&self) -> Vec<Vec<std::ops::Range<u64>>> {
-        self.never_in_place.lock().1.clone()
-    }
-
-    /// The planes each call of [`GpuDevice::surface_pages_in_place`] was asked of, in order.
-    ///
-    /// [`GpuDevice::surface_pages_in_place`]: crate::core::platform::device::GpuDevice::surface_pages_in_place
-    pub fn surface_pages_asked(&self) -> Vec<Vec<PagesPlane>> {
-        self.surface_pages.lock().1.clone()
     }
 
     /// From now on a command buffer's `split` commits it as a part of the command buffer, as a

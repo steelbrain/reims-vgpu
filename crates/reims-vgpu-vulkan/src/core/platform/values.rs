@@ -1032,9 +1032,8 @@ pub struct SurfaceFacts {
     pub ycbcr_matrix: Option<SurfaceMatrix>,
 }
 
-/// One plane of an IOSurface as its pages hold it, for
-/// [`crate::core::platform::device::GpuDevice::surface_pages_in_place`]: where its rows of elements lie
-/// from the surface's first byte.
+/// One plane of an IOSurface as its pages hold it: where its rows of elements lie from the
+/// surface's first byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PagesPlane {
     /// The plane's first byte, from the surface's.
@@ -1053,22 +1052,6 @@ impl PagesPlane {
         let last = self.rows.checked_sub(1)?.checked_mul(self.bytes_per_row)?;
         self.offset.checked_add(last)?.checked_add(self.row_bytes)
     }
-}
-
-/// What a device answers of textures over an IOSurface's own pages
-/// ([`crate::core::platform::device::GpuDevice::surface_pages_in_place`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PagesInPlace {
-    /// Every texture over them, for any access, lies in place in the pages, or would be the
-    /// platform's copy over a device cache too.
-    Yes,
-    /// The device's verdict for an access over such pages is not known yet: a texture made now
-    /// waits for nothing, is the platform's copy meanwhile, and lies in place once the verdict
-    /// passes (staying the copy where it does not).
-    Pending,
-    /// A texture over them would not lie in place for some access, where one over a device cache
-    /// would: why, in words.
-    No(String),
 }
 
 /// An IOSurface's `kIOSurfaceYCbCrMatrix` value: one of the strings CoreVideo names
