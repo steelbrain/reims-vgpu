@@ -1731,7 +1731,12 @@ whole unit of the file system in the range (64 KiB on NTFS with clusters of
 marked sparse. An image QEMU makes is sparse from the start; one that isn't,
 as a copy need not be, is marked at its first discard. Upstream's has no
 discard. On a file system with no sparse files (exFAT) the file keeps the
-space, and a write of zeros is written, as before. **Unknown**: how much
+space, and a write of zeros is written, as before. A copy that is not
+sparse, as another program's need not be, holds the ranges QEMU had freed
+as zeros on the drive again, and QEMU passes on no discard of a cluster the
+image has as zeros already: at the first start with such a file, before
+QEMU opens it, reims-ctl marks it sparse and frees those ranges in it
+(`crates/reims-ctl/src/compact/holes.rs`), unless the disk has snapshots. **Unknown**: how much
 comes back from a macOS guest on a Windows host, and what its disk waits
 while a range is freed, as no macOS guest has run there with it.
 

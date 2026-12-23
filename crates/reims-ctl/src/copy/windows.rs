@@ -73,6 +73,37 @@ pub(super) fn set_sparse(f: &File) -> io::Result<()> {
     control::<(), u8>(f, FSCTL_SET_SPARSE, None, &mut []).map(drop)
 }
 
+/// Whether the file at `p` is a plain one where its volume keeps sparse files: one whose holes, if
+/// what it was copied from had any, are filled.
+pub fn plain_beside_holes(p: &Path) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+    let f = File::open(p)?;
+    if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+        return Ok(false);
+    }
+    Ok(volume(&f)?.1 & FILE_SUPPORTS_SPARSE_FILES != 0)
+}
+
+/// Marks the file at `p` sparse and frees `ranges` of it, each from its first byte to the one past
+/// its last: they read as zeros from then on, the volume takes back each whole unit of its in them
+/// (64 KiB on NTFS with clusters of 4 KiB), and the file keeps its length. What was written to the
+/// file before is on the drive first, so that a power cut cannot keep the one and lose the other.
+pub fn punch(p: &Path, ranges: &[(u64, u64)]) -> io::Result<()> {
+    use windows_sys::Win32::System::Ioctl::{FILE_ZERO_DATA_INFORMATION, FSCTL_SET_ZERO_DATA};
+    let f = OpenOptions::new().read(true).write(true).open(p)?;
+    f.sync_all()?;
+    set_sparse(&f)?;
+    for &(from, to) in ranges {
+        let range = FILE_ZERO_DATA_INFORMATION {
+            FileOffset: from as i64,
+            BeyondFinalZero: to as i64,
+        };
+        control::<_, u8>(&f, FSCTL_SET_ZERO_DATA, Some(&range), &mut [])?;
+    }
+    Ok(())
+}
+
 /// The volume `f` is on: its serial number and its flags.
 fn volume(f: &File) -> io::Result<(u32, u32)> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;

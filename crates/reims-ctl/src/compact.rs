@@ -6,8 +6,9 @@
 //! QEMU punches such a cluster out of the file as the guest TRIMs it, on a drive that passes TRIMs
 //! to the image (`crate::qemu`), or as a deleted internal snapshot frees it; it stays where the
 //! host's file system has no sparse files, and on a Windows host where a QEMU whose
-//! `block/file-win32.c` punched no hole left it. Three numbers decide, read at each start, with no
-//! setting and no threshold of reims-ctl's own ([`Sizes`]):
+//! `block/file-win32.c` punched no hole left it. On a Windows host a start first frees, in place,
+//! the ranges a plain copy of the file filled again (`compact/holes.rs`). Three numbers decide, read
+//! at each start, with no setting and no threshold of reims-ctl's own ([`Sizes`]):
 //! - what the image needs: `qemu-img measure`'s `required`, the metadata of the whole disk's size
 //!   and every cluster that does not read as zeros, which a TRIMmed or unwritten cluster does;
 //! - what it holds on the host: its file's bytes no other file shares, where the file system
@@ -53,6 +54,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg(any(windows, test))]
+mod holes;
 
 /// Set to stop this process's compactions: at Ctrl-C or SIGTERM while a start looks at its disk
 /// ([`at_start`]), or as the interface quits ([`stop_all`]).
@@ -189,6 +193,8 @@ fn compact(vm: &Vm, progress: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Resu
     let Ok(img) = crate::install::qemu_img(vm.config.profile) else {
         return Ok(false);
     };
+    #[cfg(windows)]
+    holes::free(vm, &img, &disk, progress);
     let (info, sizes) = match look(&img, &disk) {
         Ok(found) => found,
         Err(e) => {
@@ -400,9 +406,9 @@ impl Info {
     }
 }
 
-/// What qemu-img at `img` answers in JSON to `args` then `path`, made absolute so that a name
-/// starting with `-` is no option; its error where it fails.
-fn answer(img: &Path, args: &[&str], path: &Path) -> Result<serde_json::Value> {
+/// What qemu-img at `img` prints for `args` then `path`, made absolute so that a name starting with
+/// `-` is no option; its error where it fails.
+fn output(img: &Path, args: &[&str], path: &Path) -> Result<Vec<u8>> {
     let path = std::path::absolute(path)?;
     let out = Command::new(img)
         .args(args)
@@ -417,7 +423,13 @@ fn answer(img: &Path, args: &[&str], path: &Path) -> Result<serde_json::Value> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    serde_json::from_slice(&out.stdout).with_context(|| format!("read qemu-img {}", args[0]))
+    Ok(out.stdout)
+}
+
+/// [`output`] in JSON.
+fn answer(img: &Path, args: &[&str], path: &Path) -> Result<serde_json::Value> {
+    serde_json::from_slice(&output(img, args, path)?)
+        .with_context(|| format!("read qemu-img {}", args[0]))
 }
 
 /// What the rule reads of the qcow2 image `disk`, with the qemu-img at `img`.

@@ -1,0 +1,192 @@
+use super::*;
+use crate::testenv::{Env, qemu_img_for, run_qemu_img};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+const MIB: usize = 1 << 20;
+
+/// A qcow2 disk of 8 MiB in `dir` whose second half was written and then zeroed by a QEMU that keeps
+/// each freed cluster in its place, as a guest's TRIM leaves it on the drive reims-ctl writes.
+fn trimmed_disk(img: &Path, dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let (disk, src) = (dir.join("disk.qcow2"), dir.join("src"));
+    let run = |args: &[&dyn AsRef<OsStr>]| {
+        let args: Vec<&OsStr> = args.iter().map(|a| (*a).as_ref()).collect();
+        run_qemu_img(img, &args);
+    };
+    run(&[&"create", &"-q", &"-f", &"qcow2", &disk, &"8M"]);
+    let mut bytes: Vec<u8> = (0..8 * MIB).map(|i| (i % 251) as u8 + 1).collect();
+    std::fs::write(&src, &bytes).unwrap();
+    run(&[
+        &"convert", &"-n", &"-f", &"raw", &"-O", &"qcow2", &src, &disk,
+    ]);
+    bytes[4 * MIB..].fill(0);
+    std::fs::write(&src, &bytes).unwrap();
+    let keeps = format!(
+        "driver=qcow2,discard=unmap,discard-no-unref=on,file.filename={}",
+        disk.display()
+    );
+    run(&[
+        &"convert",
+        &"-n",
+        &"-f",
+        &"raw",
+        &"--target-image-opts",
+        &src,
+        &keeps,
+    ]);
+    std::fs::remove_file(src).unwrap();
+    disk
+}
+
+/// The ranges `qemu-img map` gives of the image `disk`.
+fn mapped(img: &Path, disk: &Path) -> Vec<Mapped> {
+    let args = ["map", "--output=json", "-U", "-f", "qcow2"];
+    serde_json::from_slice(&super::super::output(img, &args, disk).unwrap()).unwrap()
+}
+
+/// What qemu-img's map tells of a range decides whether it is freed: only one the image itself keeps
+/// a place for and reads as zeros without reading it. Ranges side by side in the file are one.
+#[test]
+fn only_what_the_image_reads_as_zeros_unread_is_freed() {
+    let m = |length, zero, data, depth, offset| Mapped {
+        length,
+        depth,
+        zero,
+        data,
+        offset,
+    };
+    let map = [
+        m(64, true, false, 0, Some(1024)),
+        m(64, false, true, 0, Some(512)),
+        // Zeros read from the file, a cluster with no place, one of a file beneath.
+        m(64, true, true, 0, Some(640)),
+        m(64, true, false, 0, None),
+        m(64, true, false, 1, Some(768)),
+        m(128, true, false, 0, Some(256)),
+        m(32, true, false, 0, Some(384)),
+    ];
+    assert_eq!(unread(&map), [(256, 416), (1024, 1088)]);
+    let info = Info::default();
+    assert!(alone(&info));
+    for with in [
+        Info {
+            snapshots: 1,
+            ..info.clone()
+        },
+        Info {
+            backing: true,
+            ..info.clone()
+        },
+        Info {
+            encrypted: true,
+            ..info.clone()
+        },
+        Info {
+            data_file: true,
+            ..info.clone()
+        },
+        Info {
+            corrupt: true,
+            ..info.clone()
+        },
+    ] {
+        assert!(!alone(&with), "{with:?}");
+    }
+}
+
+/// The ranges found in an image a guest TRIMmed are all it TRIMmed, and whatever they hold in the
+/// file, the disk reads the same: here they are filled with other bytes than zeros.
+#[test]
+fn the_ranges_freed_are_never_read() {
+    let env = Env::new("holes-map");
+    let Some(img) = qemu_img_for(&env, "the_ranges_freed_are_never_read") else {
+        return;
+    };
+    let disk = trimmed_disk(&img, &env.root.join("t"));
+    let ranges = unread(&mapped(&img, &disk));
+    let bytes: u64 = ranges.iter().map(|(a, b)| b - a).sum();
+    assert_eq!(bytes, 4 * MIB as u64, "{ranges:?}");
+    let read = guest_bytes(&img, &disk);
+    assert!(read[4 * MIB..].iter().all(|&b| b == 0) && read[..4 * MIB].iter().all(|&b| b != 0));
+    let mut file = std::fs::read(&disk).unwrap();
+    for &(a, b) in &ranges {
+        file[a as usize..b as usize].fill(0xEE);
+    }
+    std::fs::write(&disk, file).unwrap();
+    assert!(guest_bytes(&img, &disk) == read);
+}
+
+/// The guest's bytes of the disk `disk`.
+fn guest_bytes(img: &Path, disk: &Path) -> Vec<u8> {
+    let out = disk.with_extension("read");
+    let args = ["convert", "-f", "qcow2", "-O", "raw"].map(OsStr::new);
+    let args: Vec<&OsStr> = args
+        .into_iter()
+        .chain([disk.as_ref(), out.as_ref()])
+        .collect();
+    run_qemu_img(img, &args);
+    let b = std::fs::read(&out).unwrap();
+    std::fs::remove_file(out).unwrap();
+    b
+}
+
+/// A plain copy of a TRIMmed disk, as Explorer or a backup makes one, holds its whole length; a start
+/// gives back what the guest TRIMmed, once, and the disk reads the same byte for byte. One with a
+/// snapshot, and one outside the VM's directory, stay as they are.
+#[cfg(windows)]
+#[test]
+fn a_plain_copy_of_a_trimmed_disk_gives_its_space_back() {
+    use crate::os::bytes_on_disk;
+    let env = Env::new("holes-plain");
+    let Some(img) = qemu_img_for(&env, "a_plain_copy_of_a_trimmed_disk") else {
+        return;
+    };
+    let dir = env.root.join("vms").join("t");
+    let made = trimmed_disk(&img, &env.root.join("made"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut vm = crate::vm::Vm {
+        dir,
+        config: crate::vm::tests::x86_64_config(),
+    };
+    let disk = vm.disk();
+    let plain = |to: &Path| std::fs::write(to, std::fs::read(&made).unwrap()).unwrap();
+    let start = |vm: &crate::vm::Vm| {
+        let mut said = Vec::new();
+        free(vm, &img, &vm.disk(), &mut |s| said.push(s.to_string()));
+        said
+    };
+
+    plain(&disk);
+    let (before, read) = (bytes_on_disk(&disk).unwrap(), guest_bytes(&img, &disk));
+    let length = std::fs::metadata(&disk).unwrap().len();
+    assert!(before >= length, "{before} of {length}");
+    let said = start(&vm);
+    let after = bytes_on_disk(&disk).unwrap();
+    assert!(
+        before - after >= 4 * MIB as u64,
+        "{before} to {after}: {said:?}"
+    );
+    assert!(said.len() == 1 && said[0].contains("gave back"), "{said:?}");
+    assert_eq!(std::fs::metadata(&disk).unwrap().len(), length);
+    assert!(guest_bytes(&img, &disk) == read);
+    assert!(start(&vm).is_empty(), "a sparse file is looked at once");
+
+    plain(&disk);
+    let snapshot = ["snapshot", "-c", "s"].map(OsStr::new);
+    let snapshot: Vec<&OsStr> = snapshot.into_iter().chain([disk.as_ref()]).collect();
+    run_qemu_img(&img, &snapshot);
+    let before = bytes_on_disk(&disk).unwrap();
+    let said = start(&vm);
+    assert!(
+        said.len() == 1 && said[0].contains("the disk has snapshots"),
+        "{said:?}"
+    );
+    assert_eq!(bytes_on_disk(&disk).unwrap(), before);
+
+    let outside = env.root.join("outside.qcow2");
+    plain(&outside);
+    vm.config.disk = outside.clone();
+    assert!(start(&vm).is_empty());
+    assert!(bytes_on_disk(&outside).unwrap() >= length);
+}
