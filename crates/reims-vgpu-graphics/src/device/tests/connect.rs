@@ -4,6 +4,8 @@
 //! the displays after display 0 in the scanouts' tail (BAR 5), a plug's and an unplug's
 //! `DISPLAY_CHANGED`, and the reset.
 
+use std::sync::Barrier;
+
 use super::*;
 
 /// The guest's driver takes `MULTI_DISPLAY`, before it starts the device.
@@ -278,6 +280,51 @@ fn later_displays_scan_out_in_their_rooms_of_bar_5() {
         rig.complete(),
         (s, RGFX_STATUS_INVALID_ARGUMENT),
         "display 0 in the tail"
+    );
+}
+
+/// A host whose next interrupt, once `hold` is set, holds the thread that raises it between two
+/// waits at the barrier.
+struct HoldingHost(Arc<(AtomicBool, Barrier)>);
+
+impl Host for HoldingHost {
+    fn raise_interrupt(&self, _vector: u32) {
+        let (hold, barrier) = &*self.0;
+        if hold.swap(false, Ordering::SeqCst) {
+            barrier.wait();
+            barrier.wait();
+        }
+    }
+}
+
+/// An unplug that comes as a refresh tells of the plug before it, once the guest can read that
+/// `DISPLAY_CHANGED` and before the refresh is done with it, is told at the next refresh
+#[test]
+fn an_unplug_as_the_plug_is_told_is_told_next() {
+    let held = Arc::new((AtomicBool::new(false), Barrier::new(2)));
+    let host = Box::new(HoldingHost(Arc::clone(&held)));
+    let mut rig = Rig::made(host, Lanes::default(), 4, Some(0b0001));
+    take_multi_display(&rig);
+    take_ext(&rig);
+    rig.start();
+    rig.send(get_displays());
+    rig.event().unwrap();
+    rig.arm();
+    held.0.store(true, Ordering::SeqCst);
+    assert_eq!(rig.device.set_connected(1, true), Ok(true));
+    let shared = Arc::clone(&rig.device.shared);
+    std::thread::scope(|scope| {
+        scope.spawn(|| shared.refresh(1, 99));
+        held.1.wait();
+        while rig.event_now().is_some() {}
+        assert_eq!(rig.device.set_connected(1, false), Ok(true));
+        held.1.wait();
+    });
+    shared.refresh(1, 100);
+    let changed = RgfxDisplayChanged::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(
+        (changed.header.r#type, changed.display),
+        (RGFX_EVT_DISPLAY_CHANGED, 1)
     );
 }
 

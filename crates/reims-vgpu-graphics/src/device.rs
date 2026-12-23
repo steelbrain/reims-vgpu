@@ -2579,6 +2579,9 @@ pub(crate) struct DisplayState {
     pub(crate) rate_mhz: Option<u32>,
     /// A `DISPLAY_CHANGED` is owed.
     changed: bool,
+    /// Its plugs and unplugs since the last reset: a refresh whose `DISPLAY_CHANGED` finds one
+    /// made since it looked owes the guest another.
+    plugs: u64,
     /// A present of it was made since its last refresh ([`Shared::present_answer`]): the host
     /// lets go at a refresh of what the display showed before ([`Host::refreshed`]), so the
     /// display has a refresh after each present, though the host may owe no answer by then.
@@ -2885,6 +2888,7 @@ impl Device {
             shared.tail_used.store(true, Ordering::Release);
         }
         state.changed = true;
+        state.plugs = state.plugs.wrapping_add(1);
         drop(state);
         // A plug wakes its refresh thread from its wait ([`Shared::wait_unplugged`]).
         display.woken.notify_all();
@@ -4040,6 +4044,7 @@ impl Shared {
                     told,
                     rate_mhz,
                     changed,
+                    plugs: _,
                     // The load shows what the display showed as a present of its own.
                     presented: _,
                     cursor_image,
@@ -7567,7 +7572,7 @@ impl Shared {
         let seen = id < self.displays_seen();
         // Read under the display's lock, which a plug or an unplug changes it under.
         let connected = &display.connected;
-        let (scanout, vblank, changed) = {
+        let (scanout, vblank, changed, plugs) = {
             let mut display = display.state.lock();
             display.presented = false;
             display.refreshes = display.refreshes.wrapping_add(ticks);
@@ -7580,6 +7585,7 @@ impl Shared {
                 display.scanout,
                 (display.vblank && seen && plugged).then_some(display.refreshes),
                 display.changed && seen,
+                display.plugs,
             )
         };
         if self.redraws_scanout(id, display, scanout, now) {
@@ -7619,7 +7625,11 @@ impl Shared {
             if !self.control_handing.load(Ordering::Acquire)
                 && self.post_event(&sized(&event), epoch, true) == Post::Done
             {
-                display.state.lock().changed = false;
+                let mut display = display.state.lock();
+                // The guest may have looked before a plug or an unplug made since: told next.
+                if display.plugs == plugs {
+                    display.changed = false;
+                }
             }
         }
         if id == 0 {
