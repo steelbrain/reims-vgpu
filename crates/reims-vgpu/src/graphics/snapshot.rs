@@ -221,6 +221,13 @@ impl Enc {
         self.u64(b.len() as u64);
         self.0.extend_from_slice(b);
     }
+    /// `items` behind their count, each as `each` writes it ([`Dec::read_vec`]).
+    fn list<T>(&mut self, items: &[T], mut each: impl FnMut(&mut Self, &T)) {
+        self.u32(items.len() as u32);
+        for item in items {
+            each(self, item);
+        }
+    }
     fn capture(&mut self, c: Option<BlockCapture>) {
         match c {
             None => self.u8(0),
@@ -558,15 +565,13 @@ impl VgpuSnapshot {
             Some(pool) => {
                 e.u8(1);
                 e.u64(pool.serial);
-                e.u32(pool.pieces.len() as u32);
-                for p in &pool.pieces {
+                e.list(&pool.pieces, |e, p| {
                     e.u64(p.gpa);
                     e.u64(p.len);
                     e.u64(p.gpu_address);
                     e.capture(p.capture);
-                }
-                e.u32(pool.carves.len() as u32);
-                for c in &pool.carves {
+                });
+                e.list(&pool.carves, |e, c| {
                     e.u64(c.gpa);
                     e.u32(c.context);
                     e.u64(c.len);
@@ -575,32 +580,24 @@ impl VgpuSnapshot {
                     // 1 for an address the host picked for a block with none, which no GPU's
                     // source gives.
                     e.u8(0);
-                }
+                });
             }
         }
 
         e.u64(self.private_blocks.serial);
-        e.u32(self.private_blocks.blocks.len() as u32);
-        for b in &self.private_blocks.blocks {
+        e.list(&self.private_blocks.blocks, |e, b| {
             e.u64(b.gpu_address);
             e.u32(b.context);
             e.u64(b.len);
             e.u64(b.serial);
             e.capture(b.capture);
-        }
+        });
 
-        e.u32(self.id_chunks.len() as u32);
-        for &c in &self.id_chunks {
-            e.u32(c);
-        }
+        e.list(&self.id_chunks, |e, &c| e.u32(c));
 
-        e.u32(self.surface_pages.len() as u32);
-        for sp in &self.surface_pages {
+        e.list(&self.surface_pages, |e, sp| {
             e.bytes(sp.pages.as_bytes());
-            e.u32(sp.runs.len() as u32);
-            for r in &sp.runs {
-                e.bytes(r.as_bytes());
-            }
+            e.list(&sp.runs, |e, r| e.bytes(r.as_bytes()));
             e.u32(sp.flags);
             match &sp.layout {
                 None => e.u8(0),
@@ -615,51 +612,34 @@ impl VgpuSnapshot {
                 e.u8(u8::from(view.told));
             }
             e.u8(u8::from(sp.view_elsewhere));
-        }
+        });
 
-        e.u32(self.libraries.len() as u32);
-        for library in &self.libraries {
-            e.bytes(&library.0);
-        }
-        e.u32(self.shares.len() as u32);
-        for share in &self.shares {
+        e.list(&self.libraries, |e, library| e.bytes(&library.0));
+        e.list(&self.shares, |e, share| {
             e.u64(share.value);
-            e.u32(share.holders.len() as u32);
-            for h in &share.holders {
+            e.list(&share.holders, |e, h| {
                 e.u64(h.obj_id);
                 e.u64(h.listen_queue);
                 e.u8(u8::from(h.owed));
-            }
-            e.u32(share.names.len() as u32);
-            for &name in &share.names {
-                e.u64(name);
-            }
+            });
+            e.list(&share.names, |e, &name| e.u64(name));
             e.u8(u8::from(share.released_late));
-        }
-        e.u32(self.storages.len() as u32);
-        for storage in &self.storages {
+        });
+        e.list(&self.storages, |e, storage| {
             e.bytes(storage.desc.as_bytes());
-            e.u32(storage.names.len() as u32);
-            for &name in &storage.names {
-                e.u64(name);
-            }
-        }
-        e.u32(self.live_records.len() as u32);
-        for r in &self.live_records {
+            e.list(&storage.names, |e, &name| e.u64(name));
+        });
+        e.list(&self.live_records, |e, r| {
             e.u32(r.context);
             e.u64(r.obj_id);
             e.u64(r.numbers[0]);
             e.u64(r.numbers[1]);
             e.import(r.import);
-            e.u32(r.names.len() as u32);
-            for &name in &r.names {
-                e.u64(name);
-            }
-            e.u32(r.pins.len() as u32);
-            for &(at, length) in &r.pins {
+            e.list(&r.names, |e, &name| e.u64(name));
+            e.list(&r.pins, |e, &(at, length)| {
                 e.u64(at);
                 e.u64(length);
-            }
+            });
             match &r.replay {
                 Replay::Message(message) => {
                     e.u8(0);
@@ -692,9 +672,8 @@ impl VgpuSnapshot {
                     e.u64(*resource_id);
                 }
             }
-        }
-        e.u32(self.texture_contents.len() as u32);
-        for (of, info) in &self.texture_contents {
+        });
+        e.list(&self.texture_contents, |e, (of, info)| {
             match *of {
                 Holds::Texture(id) => {
                     e.u8(0);
@@ -715,50 +694,33 @@ impl VgpuSnapshot {
                     e.u64(info.largest_piece);
                 }
             }
-        }
-        e.u32(self.object_blocks.len() as u32);
-        for one in &self.object_blocks {
+        });
+        e.list(&self.object_blocks, |e, one| {
             e.u64(one.obj_id);
             e.capture(Some(one.capture));
-        }
+        });
         e.capture(self.command_zeros);
-        e.u32(self.dropped_commands.len() as u32);
-        for one in &self.dropped_commands {
+        e.list(&self.dropped_commands, |e, one| {
             e.u64(one.obj_id);
             e.u64(one.index);
             e.u8(u8::from(one.memory));
-        }
+        });
         e.u64(self.next_identifier);
 
-        e.u32(self.displays.len() as u32);
-        for display in &self.displays {
-            e.display(display);
-        }
+        e.list(&self.displays, Enc::display);
 
-        e.u32(self.live_values.events.len() as u32);
-        for &(id, val) in &self.live_values.events {
-            e.u64(id);
-            e.u64(val);
+        let live = &self.live_values;
+        for events in [&live.events, &live.shared_events] {
+            e.list(events, |e, &(id, val)| {
+                e.u64(id);
+                e.u64(val);
+            });
         }
-        e.u32(self.live_values.shared_events.len() as u32);
-        for &(id, val) in &self.live_values.shared_events {
-            e.u64(id);
-            e.u64(val);
-        }
-        e.u32(self.live_values.buffers.len() as u32);
-        for (id, bytes) in &self.live_values.buffers {
-            e.u64(*id);
-            e.bytes(bytes);
-        }
-        e.u32(self.live_values.surface_caches.len() as u32);
-        for (block, bytes) in &self.live_values.surface_caches {
-            e.u64(*block);
-            e.bytes(bytes);
-        }
-        e.u32(self.live_values.video_sessions.len() as u32);
-        for (id, bytes) in &self.live_values.video_sessions {
-            e.u64(*id);
-            e.bytes(bytes);
+        for values in [&live.buffers, &live.surface_caches, &live.video_sessions] {
+            e.list(values, |e, (id, bytes)| {
+                e.u64(*id);
+                e.bytes(bytes);
+            });
         }
         e.0
     }
