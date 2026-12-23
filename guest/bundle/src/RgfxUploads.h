@@ -10,10 +10,10 @@
  * one the pool has no block for is none, and its command buffer fails as out of memory. The host
  * sees a Shared chunk in place, so the bytes are copied once, into the chunk, and never again. A
  * command buffer holds one RgfxUploadArena: it takes chunks from its queue's pool as its encoders
- * need room, packs each call's bytes at the next 64-byte boundary (kUploadAlign says why 64), and
- * gives the chunks back to the pool once the host has completed it, so the next command buffer
- * reuses them. A chunk is kUploadChunkSize bytes; a call larger than that takes a chunk of its own
- * size, rounded up to a page.
+ * need room, packs each call's bytes at the next 64-byte boundary (kUploadAlign says why 64) with
+ * room behind the last (kUploadSlack), and gives the chunks back to the pool once the host has
+ * completed it, so the next command buffer reuses them. A chunk is kUploadChunkSize bytes; a call
+ * larger than that takes a chunk of its own size, rounded up to a page.
  *
  * Each encoder fills a run of a chunk of its own (RgfxUploadCursor), where its puts take no lock,
  * and hands what is left of it back as it ends, so the command buffer's next encoder fills on
@@ -163,9 +163,9 @@ private:
 };
 
 /// The run of an arena's chunk one encoder fills (RgfxUploadArena::put): the chunk's buffer and
-/// bytes, its size, the next free byte, the arena's generation when it was taken, and which of
-/// the arena's chunks it is. Empty (no bytes) until the encoder's first put, and once handed
-/// back (RgfxUploadArena::release).
+/// bytes, how far a put's bytes may reach in it (its size less kUploadSlack), the next free byte,
+/// the arena's generation when it was taken, and which of the arena's chunks it is. Empty (no
+/// bytes) until the encoder's first put, and once handed back (RgfxUploadArena::release).
 struct RgfxUploadCursor {
 	__unsafe_unretained id<MTLBuffer> buffer = nil;
 	uint8_t *bytes = nullptr;
@@ -236,6 +236,13 @@ public:
 	/// byte up to a chunk's last put copied over the bus, so what lies between small calls is
 	/// copied too.
 	static const uint64_t kUploadAlign = 64;
+	/// The bytes a chunk keeps free behind each call's, so that a read of 256 bytes from the start
+	/// of any call's lies in the chunk. A shader whose struct is longer than the bytes the app
+	/// handed in reads past them. That is the app's mistake, but Metal's own memory has something
+	/// mapped there and the app draws, where a read past a chunk's end may find nothing mapped and
+	/// lose the host's device. A call that needs a chunk to itself, longer than what this leaves of
+	/// one, is put at its start all the same.
+	static const uint64_t kUploadSlack = 256 - kUploadAlign;
 	/// A chunk's size.
 	static const uint64_t kUploadChunkSize = 0x10000;
 

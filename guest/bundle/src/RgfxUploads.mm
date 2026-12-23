@@ -235,7 +235,8 @@ bool RgfxUploadArena::refill(RgfxUploadCursor &cursor, const void *bytes, uint64
 		m_chunks.push_back(chunk);
 		cursor.buffer = chunk.buffer;
 		cursor.bytes = chunk.bytes;
-		cursor.size = chunk.size;
+		// A chunk is kUploadChunkSize at least.
+		cursor.size = chunk.size - kUploadSlack;
 		cursor.generation = generation;
 		cursor.chunk = m_chunks.size() - 1;
 		at = 0;

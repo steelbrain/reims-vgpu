@@ -8,7 +8,7 @@
 //! A command buffer is one render pass of draws, or, in a compositor's frame, many ([`Shape`],
 //! [`Stream`]). In `draws.10k`'s stream
 //! each draw of 3 vertices comes after a `setVertexBuffer:` at index 0 of an upload chunk at its
-//! next 64-byte offset, as the bundle sends `setVertexBytes:` (a 64 KiB chunk, 1,024 draws a
+//! next 64-byte offset, as the bundle sends `setVertexBytes:` (a 64 KiB chunk, 1,021 draws a
 //! chunk, [`Chunks`]), under the bench's own pipeline: its vertex function reads the draw's bytes
 //! and its fragment function a colour set once a pass, each a `constant float4 &` at buffer 0
 //! (`render_small` and `render_flat` of the tests' shaders), as an app binds its bytes.
@@ -183,7 +183,7 @@ impl Shape {
 
     /// The upload chunks a command buffer's draws take.
     fn chunks_a_cb(self) -> u64 {
-        (self.draws as u64 * self.slots() * ALIGN).div_ceil(CHUNK)
+        (self.draws as u64 * self.slots()).div_ceil(SLOTS_A_CHUNK)
     }
 
     /// The chunks a repetition's command buffers take, each its own.
@@ -233,6 +233,9 @@ const WARM: usize = 2;
 /// `kUploadChunkSize` and `kUploadAlign`).
 const CHUNK: u64 = 0x1_0000;
 const ALIGN: u64 = 64;
+/// The upload slots of a chunk: each has 192 bytes of the chunk free behind it (the bundle's
+/// `kUploadSlack`).
+const SLOTS_A_CHUNK: u64 = (CHUNK - 256) / ALIGN + 1;
 /// A slab of the bundle's that holds chunks, and the chunks it holds: 2 MiB.
 const SLAB: u64 = 2 << 20;
 const CHUNKS_A_SLAB: u64 = SLAB / CHUNK;
@@ -515,8 +518,10 @@ fn op(tag: u16, body: &[u8]) -> Vec<u8> {
 /// The chunk and offset of upload slot `slot` of command buffer `cb` of a repetition of `shape`.
 fn upload_at(shape: Shape, cb: usize, slot: u64) -> (u64, u64) {
     let per_cb = shape.chunks_a_cb();
-    let at = slot * ALIGN;
-    (CHUNK_ID + cb as u64 * per_cb + at / CHUNK, at % CHUNK)
+    (
+        CHUNK_ID + cb as u64 * per_cb + slot / SLOTS_A_CHUNK,
+        slot % SLOTS_A_CHUNK * ALIGN,
+    )
 }
 
 /// One render op of a command buffer's, by the ids of the objects it names.

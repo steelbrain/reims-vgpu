@@ -357,6 +357,58 @@ void test_inline_bytes()
 	} // @autoreleasepool
 }
 
+// A call's bytes go in a chunk only where 192 bytes stay free behind them, so a shader that reads
+// 256 bytes from a call's start, past the bytes the app handed in, stays in the chunk; the next
+// call takes a chunk of its own. A call that all but fills a chunk, or fills it, lies at the start
+// of one.
+void test_inline_bytes_keep_room()
+{
+	QueueFixture fx;
+	@autoreleasepool {
+	const uint64_t kChunk = RgfxUploadArena::kUploadChunkSize;
+	const std::vector<uint8_t> bytes(kChunk, 0x5a);
+	// Each call's length, the chunk it goes in and its offset there.
+	struct {
+		uint64_t length, chunk, offset;
+	} const calls[] = {
+	    {kChunk - 256, 0, 0}, {64, 0, kChunk - 256}, {1, 1, 0},      {kChunk - 256, 1, 64},
+	    {1, 2, 0},            {kChunk - 191, 3, 0},  {kChunk, 4, 0}, {64, 5, 0},
+	};
+	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
+	id<MTLComputeCommandEncoder> cenc = [cb computeCommandEncoder];
+	NSUInteger index = 0;
+	for (const auto &call : calls)
+		[cenc setBytes:bytes.data() length:call.length atIndex:index++];
+	[cenc endEncoding];
+	std::vector<uint64_t> chunks;
+	for (int i = 0; i < 6; i++) {
+		auto chunk =
+		    expectMessage<RgfxBufferOverHostMemory>(fx.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+		CHECK(chunk.length == kChunk);
+		chunks.push_back(chunk.obj_id);
+	}
+	RgfxMsgHeader none = {};
+	std::vector<uint8_t> noneBytes;
+	CHECK(!fx.control.next(&none, &noneBytes));
+	[cb commit];
+	uint64_t seqno = 0;
+	size_t seen = 0;
+	for (const Op &op : fx.nextOps(&seqno)) {
+		if (op.tag != RGFX_OP_COMPUTE_SET_BUFFERS)
+			continue;
+		CHECK(seen < std::size(calls));
+		if (seen == std::size(calls))
+			break;
+		auto bound = op.elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
+		CHECK(bound.buffer_obj_id == chunks[calls[seen].chunk] &&
+		      bound.offset == calls[seen].offset);
+		seen++;
+	}
+	CHECK(seen == std::size(calls));
+	fx.complete(cb, seqno);
+	} // @autoreleasepool
+}
+
 // A parallel pass's sub-encoders put inline bytes from threads of their own at once, each into a
 // run of a chunk of its own: every binding holds its own bytes, at a place no other binding has,
 // in its sub-encoder's order; and the encoder after the pass fills on in a run one of them
@@ -4518,6 +4570,7 @@ void test_a_release_waits_for_the_buffers_committed_before_it()
 void rgfxProtocolTests(const char *self)
 {
 	test_inline_bytes();
+	test_inline_bytes_keep_room();
 	test_inline_bytes_parallel();
 	test_inline_bytes_managed();
 	test_inline_bytes_written();

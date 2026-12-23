@@ -10,7 +10,7 @@
 //! their sizes, so each encoder here binds what a kernel over a grid of textures with its
 //! parameters as bytes would: its pipeline state, two textures, a sampler, an output buffer and
 //! 16 bytes of `setBytes:`, which the bundle sends as a `setBuffers:` of one upload chunk at its
-//! next 64-byte offset (a 64 KiB `BUFFER_OVER_HOST_MEMORY` chunk of the region, 1,024 dispatches
+//! next 64-byte offset (a 64 KiB `BUFFER_OVER_HOST_MEMORY` chunk of the region, 1,021 dispatches
 //! a chunk), then dispatches one threadgroup of 32 threads ([`Shape`]). The command buffers of a
 //! repetition go back to back and are then waited for. Each path's figures are the thread's CPU
 //! time, instructions and cycles a dispatch, from the first command buffer's begin to the last
@@ -118,7 +118,7 @@ impl Shape {
 
     /// The upload chunks a command buffer's bytes take.
     fn chunks_a_cb(self) -> u64 {
-        (self.dispatches as u64 * ALIGN).div_ceil(CHUNK)
+        (self.dispatches as u64).div_ceil(SLOTS_A_CHUNK)
     }
 
     /// The chunks the region holds: a repetition's command buffers each take their own.
@@ -134,6 +134,9 @@ const WARM: usize = 2;
 /// `kUploadChunkSize` and `kUploadAlign`).
 const CHUNK: u64 = 0x1_0000;
 const ALIGN: u64 = 64;
+/// The dispatches whose bytes a chunk holds: each has 192 bytes of the chunk free behind it (the
+/// bundle's `kUploadSlack`).
+const SLOTS_A_CHUNK: u64 = (CHUNK - 256) / ALIGN + 1;
 /// The object ids: the queue, the pipeline, the two textures, the sampler, the output buffer,
 /// then the chunks from [`CHUNK_ID`].
 const QUEUE_ID: u64 = 1;
@@ -167,10 +170,10 @@ fn op(tag: u16, body: &[u8]) -> Vec<u8> {
 
 /// The chunk and offset of the bytes of dispatch `dispatch` of command buffer `cb`.
 fn upload_at(shape: Shape, cb: usize, dispatch: usize) -> (u64, u64) {
-    let at = dispatch as u64 * ALIGN;
+    let slot = dispatch as u64;
     (
-        CHUNK_ID + cb as u64 * shape.chunks_a_cb() + at / CHUNK,
-        at % CHUNK,
+        CHUNK_ID + cb as u64 * shape.chunks_a_cb() + slot / SLOTS_A_CHUNK,
+        slot % SLOTS_A_CHUNK * ALIGN,
     )
 }
 
@@ -722,7 +725,7 @@ fn the_fluid_shape_holds_an_encoder_a_dispatch() {
     assert_eq!(fluid[..9][0], Step::Begin);
     assert_eq!(fluid[..9][7], Step::Dispatch);
     assert_eq!(fluid[..9][6], Step::Buffer(CHUNK_ID, 0, 1));
-    assert_eq!(fluid[9 * 1025 + 6], Step::Buffer(CHUNK_ID + 1, ALIGN, 1));
+    assert_eq!(fluid[9 * 1022 + 6], Step::Buffer(CHUNK_ID + 1, ALIGN, 1));
     let one = steps(Shape::ONE, 0);
     assert_eq!(count(&one, Step::Begin), 1);
     assert_eq!(one.len(), 2600 * 7 + 2);
