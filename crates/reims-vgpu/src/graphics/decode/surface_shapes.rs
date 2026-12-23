@@ -8499,6 +8499,82 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
     }
 
+    /// A begin's move of a shape in place whose block the kext names again over other pages while
+    /// the image is made, the caches' lock let go of, leaves the block's new cache without the
+    /// import of the old pages: the next shape in place over the block lies over an import of the
+    /// new ones (`shapes`, "In place")
+    #[test]
+    fn a_move_in_place_over_a_block_named_again_meanwhile_keeps_no_import_of_it() {
+        let mut r = shaped_staged_deferred();
+        let page = r.page;
+        let (into_window, in_window) = std::sync::mpsc::channel::<()>();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let (into_window, gone) = (Mutex::new(into_window), Mutex::new(gone));
+        let imports = Arc::new(Mutex::new(Vec::new()));
+        let (p, seen) = (Arc::clone(&r.p), Arc::clone(&imports));
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |_: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      (offset, bytes_per_row): (u64, u64),
+                      _: &mut dyn RestoreFence| {
+                    let moves = seen.lock().is_empty();
+                    seen.lock().push(Arg::obj(over).as_obj().unwrap().0);
+                    if moves {
+                        into_window.lock().send(()).unwrap();
+                        gone.lock().recv().unwrap();
+                    }
+                    let descriptor = p.texture_descriptor(desc);
+                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => Ok(image),
+                        _ => Err(InPlaceRefused::of("fake")),
+                    }
+                },
+            ),
+            None,
+        );
+        written_before_its_pages(&mut r);
+        let (mut dec, device) = (r.dec.sibling(), r.device.clone_ref());
+        let begin = surfaces_message(1, 0x101, &[(BLOCK, 0, false)], false);
+        std::thread::scope(|scope| {
+            let begun = scope.spawn(move || dec.decode(&device, &begin).unwrap());
+            in_window.recv().unwrap();
+            assert_eq!(
+                r.pages_cached(BLOCK, &[(3, 2)], 2 * page, true),
+                RGFX_STATUS_OK,
+                "named again over other pages"
+            );
+            go.send(()).unwrap();
+            assert_eq!(begun.join().unwrap(), Ok(()));
+        });
+        complete_staged(&r);
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 0, "raced");
+
+        let key = ShapeKey {
+            plane: 0,
+            offset: 0,
+            bytes_per_row: 128,
+            width: 32,
+            height: 8,
+            texel_bytes: 4,
+            storage: true,
+        };
+        let ask = InPlaceAsk {
+            usage: 0x2,
+            generation: Some(0),
+        };
+        let image = shape_image_desc(80, &key);
+        let caches = &r.dec.surface_caches;
+        assert!(
+            (caches.shape(&*r.p, &r.device, BLOCK, key, (&image, ask))).is_some(),
+            "a shape over the new pages"
+        );
+        let imports = imports.lock();
+        assert_eq!(imports.len(), 2, "both made in place");
+        assert_ne!(imports[0], imports[1], "over the new pages");
+    }
+
     /// A command buffer whose video ops name a cache's buffer readies it at its begin: its
     /// memory made, and the pages taken where it lacks them (`surface_cache`'s module doc,
     /// "Straight fills"). A write through a shape in place over the pages, by a command buffer of

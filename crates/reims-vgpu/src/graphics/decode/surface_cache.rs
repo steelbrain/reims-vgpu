@@ -6831,6 +6831,16 @@ impl<P: Platform> SurfaceCaches<P> {
         !held && (self.pages_memory.is_some() || cache.is_some_and(|c| c.in_place.restores))
     }
 
+    /// Whether the block at `block`'s cache lies over the pages an image in place was made over
+    /// with the lock let go of, `pages` what made their import ([`InPlace::unmade`]): the block
+    /// may have been named again meanwhile, over others.
+    fn same_pages(&self, block: u64, pages: Option<&Arc<Unmade<P>>>) -> bool {
+        (self.by_block.get(&block)).is_some_and(|cache| match (&cache.in_place.unmade, pages) {
+            (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+            (now, then) => now.is_none() && then.is_none(),
+        })
+    }
+
     /// The import `import` an image in place over the block at `block`'s pages lies over, kept
     /// by its cache where it keeps none ([`InPlace::import`]); else let go of with the lock: the
     /// image holds its own, so one made meanwhile goes with it.
@@ -11217,12 +11227,7 @@ impl<P: Platform> Caches<P> {
         let mut st = self.lock();
         // Looked at again: the cache may have changed with the lock let go of, or the block may
         // hold another cache, of pages named since, which the image does not lie over.
-        let same_pages =
-            (st.by_block.get(&block)).is_some_and(|cache| match (&cache.in_place.unmade, &pages) {
-                (Some(now), Some(then)) => Arc::ptr_eq(now, then),
-                (now, then) => now.is_none() && then.is_none(),
-            });
-        let found = match same_pages {
+        let found = match st.same_pages(block, pages.as_ref()) {
             true => st.find_shape(block, &key),
             false => None,
         };
@@ -11380,11 +11385,15 @@ impl<P: Platform> Caches<P> {
                 Err(unmade) => Err(Arc::clone(unmade)),
             };
             let at = (block, Some(u.cpu_gen));
+            let pages = (state.by_block.get(&block)).and_then(|c| c.in_place.unmade.clone());
             let made = state
                 .unlocked(|| self.make_in_place(maker, device, at, source, &desc, &moving.key));
             let image = match made {
                 Ok((image, import)) => {
-                    state.keep_import(block, import);
+                    match state.same_pages(block, pages.as_ref()) {
+                        true => state.keep_import(block, import),
+                        false => state.let_go.push(import),
+                    }
                     image
                 }
                 // The hold found the cache in use, or a CPU lock that moved the generation: the
