@@ -19,14 +19,10 @@
 //! reference, and one for an object whose create the host refused is dropped, as any naming of
 //! one is ([`super::refused`]).
 //!
-//! Where the process records its platform's calls (`REIMS_VGPU_RECORD`), the first note is also
-//! a record on the buffer, `m2v.bufferEscaped` `[act]`, queued at the note
-//! ([`recorder::buffer_escaped`]): the stream holds it after the memory writes of each command
-//! buffer committed before it and before those of each committed after. A replay player stops
-//! there, typed, where a later write holds an address in the buffer. A later note, a note for a
-//! refused create and a bad reference write none. The rt platform's buffers, whose `gpuAddress`
-//! rt answers at their make, take their record at their make, of act 0, a read of the address
-//! (the recorder's `MADE_ESCAPE_KIND`), so a note of one writes none.
+//! A note writes nothing into a recording (`REIMS_VGPU_RECORD`). rt answers each buffer's
+//! `gpuAddress` at its make, so the recorder puts the buffer's one escape record there,
+//! `m2v.bufferEscaped` `[0]`, a read of the address (its `MADE_ESCAPE_KIND`): a replay player
+//! stops, typed, where a later write holds an address in the buffer.
 //!
 //! An escaped buffer over a copy of its pages is one the GPU may read through memory, with no
 //! binding naming it, after the guest's CPU changed its pages. Metal requires a function's reach of
@@ -47,18 +43,15 @@
 //! [`Context::escaped_copies`]: super::tables::Context::escaped_copies
 //! [`Context::escapes`]: super::tables::Context::escapes
 
-use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::RgfxBufferEscaped;
 use reims_vgpu_vulkan::answer::{Counter, count_measure};
-use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::first_time;
-use reims_vgpu_vulkan::recorder;
 
 use super::tables::Entry;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
@@ -213,16 +206,13 @@ impl Escape {
 
     /// The guest's note that buffer `obj_id`'s identity escaped by the act at `act` of
     /// [`ESCAPED_BY`]: the first marks it, puts the platform's copy under it on its context's
-    /// escaped copies where `listed` names both ([`Listed`]), records it where the process
-    /// records, on `buffer`, the platform's (`m2v.bufferEscaped`, [`recorder::buffer_escaped`]),
-    /// and counts it, a buffer over a copy of its read-only pages added to `copies`, its context's
-    /// count of those, and the first of its act in this process is logged; a later one changes
-    /// nothing.
+    /// escaped copies where `listed` names both ([`Listed`]), and counts it, a buffer over a copy
+    /// of its read-only pages added to `copies`, its context's count of those, and the first of its
+    /// act in this process is logged; a later one changes nothing.
     fn note(
         &self,
         act: usize,
         obj_id: u64,
-        buffer: &dyn Any,
         copies: Option<Arc<AtomicUsize>>,
         listed: Option<(EscapedCopies, EscapedCopy)>,
     ) {
@@ -232,7 +222,6 @@ impl Escape {
         if let Some((escapes, copy)) = listed {
             let _ = self.listed.set(Listed::new(&escapes, copy));
         }
-        recorder::buffer_escaped(buffer, act.to_u64());
         count_measure(ESCAPED_BY[act]);
         if self.over == NoCopy::ReadOnlyPages {
             count_measure(ESCAPED_COPIES);
@@ -304,7 +293,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let context = self.context_state(context_of(m.obj_id))?;
                     Some((context.escapes.clone(), copy))
                 });
-                escape.note(act, m.obj_id, buffer, copies, listed);
+                escape.note(act, m.obj_id, copies, listed);
                 Ok(())
             }
             _ => Err(DecodeError::BadReference),

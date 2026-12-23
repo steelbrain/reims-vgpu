@@ -112,12 +112,11 @@
 //!   that takes the bytes from before the merge, and the GPU's bytes there reach the stream as
 //!   writes at the next commit that reaches them. It copies none of the guest's RAM, so its
 //!   streams hold no copy out of it.
-//! - **A no-copy buffer's escape.** Where the guest notes that a no-copy buffer's identity left
-//!   its Metal with no message naming the buffer (the reims-graphics device's `BUFFER_ESCAPED`,
-//!   once in the buffer's life), a [`BUFFER_ESCAPED`] record on the buffer, `[kind]`, the act
-//!   that noted it, is queued at the note ([`buffer_escaped`]): after the `m2v.write` records of
-//!   each commit before it, and before those of each commit after. From there on the GPU may reach
-//!   the buffer by an address in memory the stream writes, where a player stops, typed.
+//! - **A buffer's escape.** Each buffer's make is followed by a [`BUFFER_ESCAPED`] record on the
+//!   buffer, `[0]`, a read of its `gpuAddress` (`MADE_ESCAPE_KIND`): from there on the GPU may
+//!   reach the buffer by an address in memory the stream writes, where a player stops, typed. The
+//!   guest's note of a no-copy buffer's escape (the reims-graphics device's `BUFFER_ESCAPED`)
+//!   writes none.
 //! - **Another API's writes.** The acquire of what another API wrote into a buffer's exported
 //!   memory (`external_write_done`: the host's video landing a picture in a surface's device
 //!   cache) is an [`EXTERNAL_WRITE_DONE`] record on the buffer, with no arguments, queued as the
@@ -1228,17 +1227,10 @@ fn adopt_shown(t: &dyn Any) -> Option<u64> {
     None
 }
 
-/// The pointer of the buffer `b`, a buffer of the rt platform's; `None` for one of a platform the
-/// recorder does not record.
-fn buffer_ptr(b: &dyn Any) -> Option<u64> {
-    if let Some(b) = b.downcast_ref::<crate::rt_platform::RtObj<crate::rt_platform::RtBuffer>>() {
-        return Some(b.rec_ptr());
-    }
-    None
-}
-
-/// The selector of a buffer's escape record ([`buffer_escaped`], and the rt platform's at each
-/// buffer's make, [`finish`]).
+/// The selector of a buffer's escape record, a call on the buffer, `[kind]`, of all of the buffer,
+/// queued once in the buffer's life, at its make ([`finish`]): from there on the GPU may reach the
+/// buffer through memory alone. A player stops, typed, where a later write holds an address in the
+/// buffer. It is counted by its selector in `<pid>.stats.txt`.
 pub const BUFFER_ESCAPED: &str = "m2v.bufferEscaped";
 
 /// The kind of the escape record the rt platform's buffers take at their make ([`finish`]): 0, a
@@ -1248,41 +1240,6 @@ pub const BUFFER_ESCAPED: &str = "m2v.bufferEscaped";
 /// `docs/REPLAY-STREAM.md`, section 5): so every buffer may be held in memory from its make on,
 /// where the guest notes only a no-copy buffer's escape.
 const MADE_ESCAPE_KIND: u64 = 0;
-
-/// The guest noted that the identity of the no-copy buffer `b` left its Metal with no message
-/// naming the buffer, by the act `kind`, an `RGFX_BUFFER_ESCAPED_*` value (0 the app's read of its
-/// `gpuAddress`, 1 an argument encoder's write, 2 the app's read of a `gpuResourceID`, 3 a
-/// residency set's add): from here on the GPU may reach the buffer through memory alone, by an
-/// address in bytes the stream writes. Its record is a [`BUFFER_ESCAPED`] call on the buffer,
-/// `[kind]`, of all of the buffer, which a player stops at, typed, where a later write holds an
-/// address in the buffer. The reims-graphics device calls it once in the buffer's life, at the
-/// guest's first note (reims-vgpu's `decode::escape`). The record is written once in the buffer's
-/// life: a buffer of the Vulkan platform's took its record at its make ([`MADE_ESCAPE_KIND`]), and
-/// a note for it writes none.
-///
-/// The record is queued here, on the calling thread, so it lies in the stream's order: after the
-/// `m2v.write` records of each commit made before the note, which the commit queued before its
-/// call returned ([`before_commit`]), and before those of each commit made after it. The guest's
-/// device carries a command buffer out only after the notes its process posted before it.
-///
-/// `b` is a buffer of any platform; the Vulkan platform's are recorded. The device makes each
-/// no-copy buffer by a recorded call (`newBufferWithDescriptor:`), so the buffer has its stream
-/// id: one with none is counted as an unrecorded receiver, with no record. The record is counted
-/// by its selector in `<pid>.stats.txt`.
-pub fn buffer_escaped(b: &dyn Any, kind: u64) {
-    if !on() {
-        return;
-    }
-    let Some(ptr) = buffer_ptr(b) else {
-        return;
-    };
-    let Some(state) = state() else { return };
-    let Some(id) = id_at(ptr) else {
-        (state.stats.unrecorded_receivers).fetch_add(1, Ordering::Relaxed);
-        return;
-    };
-    state.escape_once(id, kind);
-}
 
 /// The selector of the acquire of what another API wrote into a buffer's exported memory, the
 /// Vulkan platform's `external_write_done`: a call on the buffer, with no arguments, of all of the
@@ -5086,8 +5043,7 @@ mod tests {
     }
 
     /// An rt buffer's make record is followed at once by its escape record, of kind 0
-    /// ([`MADE_ESCAPE_KIND`]), and the guest's later note of its escape writes none: a buffer
-    /// takes one escape record in its life.
+    /// ([`MADE_ESCAPE_KIND`]), and a buffer takes one escape record in its life.
     #[test]
     fn on_vulkan_an_rt_buffer_takes_its_escape_record_at_its_make() {
         in_recording_child(
@@ -5110,7 +5066,6 @@ mod tests {
                     .unwrap()
                     .expect("a buffer");
                 let id = id_at(buffer.rec_ptr()).expect("the buffer's stream id");
-                buffer_escaped(&buffer, 1);
                 let queue = device.new_command_queue().expect("a queue");
                 let (calls, _) = recorded(streams, |calls| {
                     calls.iter().any(|c| c.selector == "newCommandQueue")

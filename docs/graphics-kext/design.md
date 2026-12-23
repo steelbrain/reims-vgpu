@@ -5584,9 +5584,9 @@ buffer through memory alone, and the host takes it as named for its life
 (`decode::escape`). The note is unwaited and changes nothing the guest
 observes: the host marks the buffer and counts the escape by its act on its
 counts line (`buffer-escaped-*`, beside `no-copy-buffers`, the no-copy
-buffers made), and a host that records its platform's calls
-(`REIMS_VGPU_RECORD`, docs/api.md) writes it into the stream as
-`m2v.bufferEscaped` on the buffer, for a replay player's typed stop.
+buffers made). A recording (`REIMS_VGPU_RECORD`, docs/api.md) holds nothing of
+it: each buffer's `m2v.bufferEscaped`, for a replay player's typed stop, stands
+at its make.
 
 The note goes ahead of any command buffer that could use the identity:
 - the bundle marks the buffer as it makes it, and each act reads the mark with
