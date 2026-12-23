@@ -120,7 +120,7 @@ pub use texture::RtTexture;
 pub use unbuilt::Unbuilt;
 pub use unmade::{Unmade, kinds};
 
-use unbuilt::{RtRefusal, refuse, count_refusal};
+use unbuilt::{RtRefusal, count_refusal, refuse};
 
 /// A reference to an object the rt platform made itself: `clone_ref` takes another, and the last
 /// one's drop frees the object. Its identity is its allocation's address.

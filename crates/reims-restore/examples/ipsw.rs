@@ -22,9 +22,7 @@ fn main() -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["inspect", ipsw] => inspect(ipsw.as_ref()),
-        ["extract", ipsw, component, out] => {
-            extract(ipsw.as_ref(), component, out.as_ref(), false)
-        }
+        ["extract", ipsw, component, out] => extract(ipsw.as_ref(), component, out.as_ref(), false),
         ["extract", ipsw, component, out, "--apfs"] => {
             extract(ipsw.as_ref(), component, out.as_ref(), true)
         }

@@ -297,8 +297,8 @@ use crate::core::platform::values::{
 use crate::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
-use crate::gpu::device::descriptor_options;
 use crate::first_time;
+use crate::gpu::device::descriptor_options;
 
 use super::copied::Kind;
 use super::descriptor::rt_texture_descriptor;

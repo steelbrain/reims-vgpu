@@ -1195,7 +1195,10 @@ impl<P: ApiPlatform> Bench<P> {
             for cb_sent in &sent {
                 let cb = queue.command_buffer(o).unwrap().unwrap();
                 for (p, pass_sent) in cb_sent.iter().enumerate() {
-                    let e = cb.render_encoder(o, &Shape::pass(target, p)).unwrap().unwrap();
+                    let e = cb
+                        .render_encoder(o, &Shape::pass(target, p))
+                        .unwrap()
+                        .unwrap();
                     e.encoding(|| {
                         for run in pass_sent {
                             e.encode_run(o, run).unwrap().go_on();

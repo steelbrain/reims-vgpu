@@ -3407,9 +3407,7 @@ mod tests {
         // SAFETY: as `bytes`'s; no command buffer uses `read` yet.
         unsafe { std::ptr::write_bytes(read.contents().as_ptr::<u8>(), 0x11, READ.to_usize()) };
 
-        let sink = device
-            .new_command_queue()
-            .expect("a queue");
+        let sink = device.new_command_queue().expect("a queue");
         let reader = made(&sink);
         let mut cmds: Vec<_> = (0..32u64)
             .map(|n| copy((&slow, n % 2 * HALF), (&slow, (n + 1) % 2 * HALF), HALF))
@@ -3424,9 +3422,7 @@ mod tests {
         signal.recv_timeout(patience).expect("the reader scheduled");
 
         let second = device.new_command_queue().expect("a queue");
-        let third = device
-            .new_command_queue()
-            .expect("a queue");
+        let third = device.new_command_queue().expect("a queue");
         let fills = [(&second, 0, 0xee), (&third, READ / 2, 0xdd)].map(|(queue, at, value)| {
             let fill = made(queue);
             let range = NsRange::new(at, READ / 2);

@@ -715,9 +715,11 @@ impl<P: Platform> RunCmd<'_, P> {
                 offset,
                 index,
             },
-            RunCmd::VertexBufferOffset { offset, index } => {
-                RenderCmd::SetBufferOffset { stage: RenderStage::Vertex, offset, index }
-            }
+            RunCmd::VertexBufferOffset { offset, index } => RenderCmd::SetBufferOffset {
+                stage: RenderStage::Vertex,
+                offset,
+                index,
+            },
             RunCmd::FragmentBuffer {
                 buffer,
                 offset,
@@ -727,9 +729,11 @@ impl<P: Platform> RunCmd<'_, P> {
                 offset,
                 index,
             },
-            RunCmd::FragmentBufferOffset { offset, index } => {
-                RenderCmd::SetBufferOffset { stage: RenderStage::Fragment, offset, index }
-            }
+            RunCmd::FragmentBufferOffset { offset, index } => RenderCmd::SetBufferOffset {
+                stage: RenderStage::Fragment,
+                offset,
+                index,
+            },
             RunCmd::FragmentTexture { texture, index } => {
                 RenderCmd::SetFragmentTexture { texture, index }
             }

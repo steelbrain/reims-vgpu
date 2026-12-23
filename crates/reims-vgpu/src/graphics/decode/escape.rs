@@ -61,8 +61,8 @@ use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::recorder;
 use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::recorder;
 
 use super::tables::Entry;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};

@@ -13117,10 +13117,7 @@ mod tests {
             assert_eq!(facts.visibility_length, Some(65536));
             assert_eq!(pass.visibility_result_buffer.map(|b| b.id()), Some(id));
             assert_eq!(pass.visibility_result_type, result_type);
-            assert_eq!(
-                pass.sample_positions.len(),
-                positions.map_or(0, |_| 2)
-            );
+            assert_eq!(pass.sample_positions.len(), positions.map_or(0, |_| 2));
         }
         let (plain, facts) = dec
             .build_render_pass(&begin_render_body(), |_| true)

@@ -219,8 +219,14 @@ fn lands_in_an_imported_device_cache<P: Platform>(
     let chroma_at = luma_at + pitch * rows;
     let len = u64::try_from(chroma_at + pitch * rows / 2).expect("a length");
     let aligned = Some(u64::try_from(luma_at).expect("a byte"));
-    let made =
-        device.new_exportable_buffer_of_length(OnFault::Return, len, STORAGE_PRIVATE, aligned, SurfaceHandle::Opaque, false);
+    let made = device.new_exportable_buffer_of_length(
+        OnFault::Return,
+        len,
+        STORAGE_PRIVATE,
+        aligned,
+        SurfaceHandle::Opaque,
+        false,
+    );
     let cache = made.expect("no raise").expect("an exportable buffer");
     let life = MemoryLife::new();
     let imported = (imports.get_or_make(

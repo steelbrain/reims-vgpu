@@ -94,7 +94,10 @@ impl FakePlatform {
 
     /// The process's one serial queue, `label`, made at the first call: another handle to it.
     pub fn serial_queue(&self, label: &'static str) -> SerialQueue {
-        (self.queue.get_or_init(|| SerialQueue::new(&self.threads, label))).clone()
+        (self
+            .queue
+            .get_or_init(|| SerialQueue::new(&self.threads, label)))
+        .clone()
     }
 
     /// The shared world (models, completion, lookups).

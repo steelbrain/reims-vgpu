@@ -653,7 +653,10 @@ mod tests {
             OnFault::Return,
             64,
             PRIVATE,
-            Some(0), SurfaceHandle::DmaBuf, false))
+            Some(0),
+            SurfaceHandle::DmaBuf,
+            false,
+        ))
         .expect("no raise")
         .expect("a buffer");
         assert!(source.contents().is_null(), "a private buffer's contents");
@@ -692,7 +695,10 @@ mod tests {
             OnFault::Return,
             64,
             PRIVATE,
-            Some(0), SurfaceHandle::DmaBuf, false))
+            Some(0),
+            SurfaceHandle::DmaBuf,
+            false,
+        ))
         .expect("no raise")
         .expect("a buffer");
         assert!(

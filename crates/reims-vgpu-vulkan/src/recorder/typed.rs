@@ -20,9 +20,7 @@ use crate::core::platform::render::{RenderCmd, RenderStage};
 use crate::core::platform::types::{
     ClearColor, MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange,
 };
-use crate::core::platform::values::{
-    AttachmentDesc, RenderPassDesc,
-};
+use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 use crate::core::platform::{Handle, Platform};
 
 /// What a read needs besides the arguments: the stream id of the object at a pointer, and the
@@ -481,15 +479,27 @@ pub fn icb_command<C: Command>(cmd: &C, cx: &mut Cx<'_>) -> Value {
 
 /// `m2v.setPass`'s set: the objects, then the values.
 pub fn pass_set<P: Platform>(s: &RenderPassDesc<'_, P>, cx: &mut Cx<'_>) -> Value {
-    let given = |v: u32| if v == 0 { Value::Nil } else { uint(u64::from(v)) };
+    let given = |v: u32| {
+        if v == 0 {
+            Value::Nil
+        } else {
+            uint(u64::from(v))
+        }
+    };
     map([
         ("visibilityResultBuffer", cx.opt(s.visibility_result_buffer)),
         ("rasterizationRateMap", cx.opt(s.rasterization_rate_map)),
         ("visibilityResultType", given(s.visibility_result_type)),
-        ("renderTargetArrayLength", given(s.render_target_array_length)),
+        (
+            "renderTargetArrayLength",
+            given(s.render_target_array_length),
+        ),
         ("renderTargetWidth", given(s.render_target_width)),
         ("renderTargetHeight", given(s.render_target_height)),
-        ("defaultRasterSampleCount", given(s.default_raster_sample_count)),
+        (
+            "defaultRasterSampleCount",
+            given(s.default_raster_sample_count),
+        ),
         ("defaultColorSampleCount", Value::Nil),
         ("imageblockSampleLength", Value::Nil),
         ("threadgroupMemoryLength", Value::Nil),
@@ -535,7 +545,10 @@ pub fn color_attachment<P: Platform>(
 /// `m2v.setDepthAttachment`'s set.
 pub fn depth_attachment<P: Platform>(s: &AttachmentDesc<'_, P, f64>, cx: &mut Cx<'_>) -> Value {
     let filter = uint(u64::from(s.resolve_filter));
-    let own = [("clearDepth", double(s.clear)), ("depthResolveFilter", filter)];
+    let own = [
+        ("clearDepth", double(s.clear)),
+        ("depthResolveFilter", filter),
+    ];
     attachment(s, own, cx)
 }
 

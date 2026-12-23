@@ -320,7 +320,10 @@ impl<P: Platform> Filler<P> {
             OnFault::Return,
             length,
             STORAGE_PRIVATE,
-            None, SurfaceHandle::Opaque, false);
+            None,
+            SurfaceHandle::Opaque,
+            false,
+        );
         let buffer = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return Err("the device makes no exportable buffer".to_owned()),

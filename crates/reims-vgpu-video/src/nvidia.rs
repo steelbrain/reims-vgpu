@@ -40,12 +40,12 @@ mod probe;
 mod wait;
 mod zero_copy;
 
+pub use crate::dl::LoadError;
 pub use annex_b::{
     AnnexBCodec, AnnexBDecoder, AnnexBPicture, Bitstreams, DevicePlane, MemoryPlane, ReadBack,
     ReadPlane, Unwritten,
 };
 pub use cuda::{DeviceInfo, Gpu, GpuSelector};
-pub use crate::dl::LoadError;
 pub use error::Error;
 pub use external::ImportedBuffer;
 pub use nvdec::{ChromaFormat, DecodeCapabilities, NvdecCodec, SurfaceFormat, decode_capabilities};

@@ -216,10 +216,7 @@ impl Step {
 
     /// Whether the call should return nil.
     pub fn is_nil(&self) -> bool {
-        matches!(
-            self,
-            Step::Nil | Step::OutOfMemory | Step::Error(_)
-        )
+        matches!(self, Step::Nil | Step::OutOfMemory | Step::Error(_))
     }
 
     /// The death this step scripts: a crash inside Metal is the platform's, at the marker

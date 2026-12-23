@@ -162,7 +162,12 @@ fn actions<C>(
 /// Attachment `a`'s resolve texture, level, slice and depth plane, as rt's attachments take them.
 fn resolve<C>(a: &AttachmentDesc<'_, RtPlatform, C>) -> (Option<rt::Texture>, u32, u32, u32) {
     a.resolve.as_ref().map_or((None, 0, 0, 0), |r| {
-        (Some(r.texture.rt().clone()), r.level, r.slice, r.depth_plane)
+        (
+            Some(r.texture.rt().clone()),
+            r.level,
+            r.slice,
+            r.depth_plane,
+        )
     })
 }
 
@@ -201,7 +206,12 @@ impl RenderPassDesc<'_, RtPlatform> {
     /// pass of: an action, resolve filter or visibility result type Metal has none of.
     pub fn rt_pass(&self) -> Result<rt::RenderPassDescriptor, String> {
         let mut out = rt::RenderPassDescriptor::default();
-        for (index, (out, a)) in out.color_attachments.iter_mut().zip(&self.colors).enumerate() {
+        for (index, (out, a)) in out
+            .color_attachments
+            .iter_mut()
+            .zip(&self.colors)
+            .enumerate()
+        {
             let Some(a) = a else { continue };
             let (load_action, store_action) =
                 actions(a, &format_args!("colour attachment {index}"))?;
@@ -326,7 +336,10 @@ impl RenderPassDesc<'_, RtPlatform> {
             return;
         }
         for a in self.attached() {
-            for texture in [Some(a.texture), a.resolve.map(|r| r.0)].into_iter().flatten() {
+            for texture in [Some(a.texture), a.resolve.map(|r| r.0)]
+                .into_iter()
+                .flatten()
+            {
                 used.texture(texture, true);
             }
         }
@@ -832,10 +845,7 @@ mod tests {
         for c in &d.color_attachments {
             assert!(c.texture.is_none() && c.resolve_texture.is_none());
             let actions = (c.load_action, c.store_action);
-            assert_eq!(
-                actions,
-                (rt::LoadAction::DontCare, rt::StoreAction::Store)
-            );
+            assert_eq!(actions, (rt::LoadAction::DontCare, rt::StoreAction::Store));
             assert_eq!(c.clear_color, black);
         }
         assert!(d.depth_attachment.texture.is_none());
@@ -890,7 +900,8 @@ mod tests {
             is(&c.resolve_texture, &into);
             let resolve = (c.resolve_level, c.resolve_slice, c.resolve_depth_plane);
             assert_eq!(resolve, (3, 4, 5));
-            for (load_action, store_action, named) in [(7, 1, "load action 7"), (0, 9, "store action 9")]
+            for (load_action, store_action, named) in
+                [(7, 1, "load action 7"), (0, 9, "store action 9")]
             {
                 pass.colors[i] = Some(AttachmentDesc {
                     load_action,

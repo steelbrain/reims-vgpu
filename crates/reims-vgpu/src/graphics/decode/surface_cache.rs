@@ -634,8 +634,8 @@ use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard,
 };
-use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use super::cmdbuf::OnQueue;
 use super::refusing;
@@ -16231,10 +16231,10 @@ pub(super) mod tests {
     };
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
-        RGFX_PAGE_RUN_ZEROS, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK,
-        RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH,
-        RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxObjectDestroy,
-        RgfxPageRun, RgfxQueueCreate, RgfxSurfacePages, RgfxSurfacePagesLayout,
+        RGFX_PAGE_RUN_ZEROS, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
+        RGFX_SURFACE_PAGES_ASK_CACHE, RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED,
+        RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun,
+        RgfxQueueCreate, RgfxSurfacePages, RgfxSurfacePagesLayout,
     };
     use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
@@ -19749,7 +19749,11 @@ pub(super) mod tests {
                 .collect();
             assert_eq!(made, [&Arg::U64(4 * page)], "{why}: one cache");
         }
-        assert_eq!(r.dec.caches().counts().aligned, 0, "none for the host's video");
+        assert_eq!(
+            r.dec.caches().counts().aligned,
+            0,
+            "none for the host's video"
+        );
 
         // The laid-out cache's first fill copies every byte in, and a download each plane's
         // rows' texels alone: 16 rows of luma from 0x20 and 8 of chroma after them, 480 bytes of
@@ -20802,9 +20806,7 @@ pub(super) mod tests {
             RGFX_STATUS_OK
         );
         let calls = r.p.call_log().since(mark);
-        let made: Vec<&Call> = (calls.iter())
-            .filter(|c| c.sel == NEW_BUFFER)
-            .collect();
+        let made: Vec<&Call> = (calls.iter()).filter(|c| c.sel == NEW_BUFFER).collect();
         assert_eq!(made.len(), 1);
         // The surface is one host page long: the plane's three rows and the rows below them
         // whose bytes end in it, 5 at 4 KiB pages and 23 at 16 KiB.

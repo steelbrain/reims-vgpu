@@ -364,11 +364,8 @@ impl Copies {
         let (allocator, list) = unsafe {
             let allocator: unsafe extern "system" fn(*mut c_void) -> Hresult =
                 self.allocator.method(ALLOCATOR_RESET);
-            let list: unsafe extern "system" fn(
-                *mut c_void,
-                *mut c_void,
-                *mut c_void,
-            ) -> Hresult = self.list.method(LIST_RESET);
+            let list: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> Hresult =
+                self.list.method(LIST_RESET);
             (allocator, list)
         };
         // SAFETY: as above.
@@ -642,12 +639,7 @@ impl Device {
     }
 
     /// The resource `desc` describes, committed on a heap of `heap_type` in `state`.
-    fn committed(
-        &self,
-        heap_type: u32,
-        desc: &ResourceDesc,
-        state: u32,
-    ) -> Result<Com, String> {
+    fn committed(&self, heap_type: u32, desc: &ResourceDesc, state: u32) -> Result<Com, String> {
         let heap = HeapProperties {
             type_: heap_type,
             cpu_page_property: 0,

@@ -485,8 +485,14 @@ fn imports_caches<P: Platform>(
         None
     };
     let start = runtime.now();
-    let made =
-        device.new_exportable_buffer_of_length(OnFault::Return, PROBE_BYTES, STORAGE_PRIVATE, None, SurfaceHandle::Opaque, false);
+    let made = device.new_exportable_buffer_of_length(
+        OnFault::Return,
+        PROBE_BYTES,
+        STORAGE_PRIVATE,
+        None,
+        SurfaceHandle::Opaque,
+        false,
+    );
     let make = runtime.elapsed_since(start);
     let buffer = match made {
         Ok(Some(buffer)) => buffer,
@@ -1305,7 +1311,10 @@ impl<P: Platform> Gathers<P> {
             OnFault::Return,
             length,
             STORAGE_PRIVATE,
-            None, SurfaceHandle::Opaque, false);
+            None,
+            SurfaceHandle::Opaque,
+            false,
+        );
         let buffer = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return Err("the device makes no exportable scratch".to_owned()),

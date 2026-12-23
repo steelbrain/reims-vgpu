@@ -1192,7 +1192,10 @@ fn a_landing_whose_gpu_copy_lost_its_wait_is_signalled_once_the_copy_ends() {
         OnFault::Return,
         16384,
         PRIVATE,
-        Some(0), SurfaceHandle::DmaBuf, false))
+        Some(0),
+        SurfaceHandle::DmaBuf,
+        false,
+    ))
     .expect("no raise")
     .expect("a cache");
     // The scratch's zero fill is waited for as any, and the copy's wait is lost.

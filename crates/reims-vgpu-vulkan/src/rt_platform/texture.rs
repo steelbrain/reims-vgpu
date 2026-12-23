@@ -134,9 +134,7 @@ use super::device::RtDevice;
 use super::diag::{Call, Made, Shape};
 use super::fault::Flights;
 use super::tiled::Tiled;
-use super::unbuilt::{
-    RtRefusal, Unbuilt, refuse, refused_as, rt_refused, rt_refused_texture,
-};
+use super::unbuilt::{RtRefusal, Unbuilt, refuse, refused_as, rt_refused, rt_refused_texture};
 use super::{RtObj, RtPlatform};
 
 /// The code of a `replaceRegion:` whose bytes the platform copied first (the module's docs),
@@ -2373,12 +2371,8 @@ mod tests {
             assert!(t.is_none() && s.is_none(), "an index taken that work reads");
         };
         // Two queues, so the second's work runs past the first's wait.
-        let first_queue = device
-            .new_command_queue()
-            .expect("a command queue");
-        let other_queue = device
-            .new_command_queue()
-            .expect("a command queue");
+        let first_queue = device.new_command_queue().expect("a command queue");
+        let other_queue = device.new_command_queue().expect("a command queue");
 
         // Committed before the two go: the first, held by the wait, and a later one on the other
         // queue, which completes.

@@ -851,14 +851,14 @@ impl<P: Platform> DeviceFiller<P> {
             chroma_at,
             length,
         } = layout;
-        let made = self
-            .pipeline
-            .device
-            .new_exportable_buffer_of_length(
-                OnFault::Return,
-                length,
-                STORAGE_PRIVATE,
-                Some(0), SurfaceHandle::DmaBuf, false);
+        let made = self.pipeline.device.new_exportable_buffer_of_length(
+            OnFault::Return,
+            length,
+            STORAGE_PRIVATE,
+            Some(0),
+            SurfaceHandle::DmaBuf,
+            false,
+        );
         let buffer = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return Err("the device makes no buffer of a dma-buf".to_owned()),

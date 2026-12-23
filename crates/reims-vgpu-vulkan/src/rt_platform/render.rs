@@ -1762,8 +1762,7 @@ mod tests {
     use crate::core::platform::values::{
         AttachmentDesc, AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
         FullMeshRenderPipelineDesc, FullRenderPipelineDesc, HeapDesc, OptionSet, RenderPassDesc,
-        ResolveDesc,
-        SamplerDesc, TessellationDesc, TextureDesc, VertexDesc,
+        ResolveDesc, SamplerDesc, TessellationDesc, TextureDesc, VertexDesc,
     };
     use crate::rt_platform::blit::REPORTED;
     use crate::rt_platform::unbuilt::RtRefusal;
@@ -6411,7 +6410,8 @@ mod tests {
             made.expect("never a raise").expect("a render target")
         };
         let target = texture(4);
-        let commands = |pass: &RenderPassDesc<'_, RtPlatform>, cmds: Vec<RenderCmd<'_, RtPlatform>>| {
+        let commands = |pass: &RenderPassDesc<'_, RtPlatform>,
+                        cmds: Vec<RenderCmd<'_, RtPlatform>>| {
             let made = queue.command_buffer(on).expect("never a raise");
             let made = made.expect("a command buffer");
             assert_eq!(run(&made, pass, cmds), CommandBufferStatus::COMPLETED);

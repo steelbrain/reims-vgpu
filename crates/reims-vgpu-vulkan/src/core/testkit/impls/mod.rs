@@ -1555,8 +1555,16 @@ mod tests {
             execution_range: NsRange::new(0, 1),
         };
         let set = |pipeline_state| RenderCmd::SetRenderPipelineState { pipeline_state };
-        let vertex_offset = |index| RenderCmd::SetBufferOffset { stage: RenderStage::Vertex, offset: 4, index };
-        let fragment_offset = |index| RenderCmd::SetBufferOffset { stage: RenderStage::Fragment, offset: 4, index };
+        let vertex_offset = |index| RenderCmd::SetBufferOffset {
+            stage: RenderStage::Vertex,
+            offset: 4,
+            index,
+        };
+        let fragment_offset = |index| RenderCmd::SetBufferOffset {
+            stage: RenderStage::Fragment,
+            offset: 4,
+            index,
+        };
         assert_eq!(send(draw()), REFUSED, "no pipeline state set");
         assert_eq!(send(execute()), REFUSED, "no pipeline state set");
         assert_eq!(send(set(Some(&state))), RECORDED);

@@ -1225,7 +1225,10 @@ impl<P: Platform> CacheTargets<P> {
             OnFault::Return,
             PROBE_BYTES,
             STORAGE_PRIVATE,
-            None, SurfaceHandle::DmaBuf, false);
+            None,
+            SurfaceHandle::DmaBuf,
+            false,
+        );
         let probe = match made {
             Ok(Some(buffer)) => buffer,
             Ok(None) => return declined("the platform makes no cache of a dma-buf"),
@@ -1447,7 +1450,10 @@ fn dma_buf_scratch<P: Platform>(
         OnFault::Return,
         length,
         STORAGE_PRIVATE,
-        Some(0), SurfaceHandle::DmaBuf, false);
+        Some(0),
+        SurfaceHandle::DmaBuf,
+        false,
+    );
     let buffer = match made {
         Ok(Some(buffer)) => buffer,
         Ok(None) => return Err("the device makes no scratch of a dma-buf".to_owned()),

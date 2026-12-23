@@ -175,13 +175,8 @@ fn attachment<C>(a: &Attached<'_, C>, point: Point, layers: u64) -> (bool, Optio
     // A depth clear outside 0 to 1, where the depth attachment clears.
     let clear =
         matches!(point, Point::Depth(to) if a.load_action == 2 && !(0.0..=1.0).contains(&to));
-    let refused = format
-        || usage
-        || view
-        || (resolves && !named)
-        || resolve
-        || a.store_action == 5
-        || clear;
+    let refused =
+        format || usage || view || (resolves && !named) || resolve || a.store_action == 5 || clear;
     (refused, Some(t))
 }
 

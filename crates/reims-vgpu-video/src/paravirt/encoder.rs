@@ -390,7 +390,8 @@ impl Worker {
                 self.shared.reply_status(&message, status::NO_ERROR)
             }
             b"emif" => {
-                self.shared.reply_frame(message.header(), status::UNIMPLEMENTED);
+                self.shared
+                    .reply_frame(message.header(), status::UNIMPLEMENTED);
                 Ok(())
             }
             b"eeps" => {
@@ -631,7 +632,8 @@ impl Worker {
         if self.running.is_none() {
             self.counts.no_encoder += 1;
             self.shared.let_go(&[surface]);
-            self.shared.reply_frame(message.header(), status::INVALID_SESSION);
+            self.shared
+                .reply_frame(message.header(), status::INVALID_SESSION);
             return Ok(());
         }
         // Each frame later than the last on the backend's clock, as its encoder takes them.
@@ -984,8 +986,6 @@ fn reply_error(bytes: &[u8]) -> OsStatus {
         Err(error) => error.status(),
     }
 }
-
-
 
 /// `time` in ticks of [`TICKS_PER_SECOND`], to the nearest; `None` for an invalid time.
 fn to_ticks(time: MediaTime) -> Option<i64> {

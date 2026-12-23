@@ -355,22 +355,33 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         | RGFX_OP_RENDER_SET_TILE_TEXTURES
         | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
         | RGFX_OP_RENDER_SET_MESH_TEXTURES => head::<RgfxOpSetVertexTextures>(payload)
-            .and_then(|m| run::<RgfxOpSetVertexTextures, RgfxTextureBinding>(payload, m.range_length))
+            .and_then(|m| {
+                run::<RgfxOpSetVertexTextures, RgfxTextureBinding>(payload, m.range_length)
+            })
             .map(|r| each(found, r.iter().map(|e| e.texture_obj_id))),
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
         | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => head::<RgfxOpSetVertexSamplerStates>(payload)
-            .and_then(|m| run::<RgfxOpSetVertexSamplerStates, RgfxSamplerBinding>(payload, m.range_length))
+            .and_then(|m| {
+                run::<RgfxOpSetVertexSamplerStates, RgfxSamplerBinding>(payload, m.range_length)
+            })
             .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id))),
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS
         | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
-        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => head::<RgfxOpSetVertexSamplerStatesLodClamps>(payload)
-            .and_then(|m| run::<RgfxOpSetVertexSamplerStatesLodClamps, RgfxSamplerLodBinding>(payload, m.range_length))
-            .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id))),
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
+            head::<RgfxOpSetVertexSamplerStatesLodClamps>(payload)
+                .and_then(|m| {
+                    run::<RgfxOpSetVertexSamplerStatesLodClamps, RgfxSamplerLodBinding>(
+                        payload,
+                        m.range_length,
+                    )
+                })
+                .map(|r| each(found, r.iter().map(|e| e.sampler_obj_id)))
+        }
         RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT => {
             head::<RgfxOpDrawMeshThreadgroupsIndirect>(payload)
                 .map(|m| each(found, [m.indirect_buffer_obj_id]))

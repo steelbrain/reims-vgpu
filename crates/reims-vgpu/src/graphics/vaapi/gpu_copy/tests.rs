@@ -990,7 +990,10 @@ fn copy_as_the_cpu(
         OnFault::Return,
         len,
         STORAGE_PRIVATE,
-        Some(luma_at), SurfaceHandle::DmaBuf, false))
+        Some(luma_at),
+        SurfaceHandle::DmaBuf,
+        false,
+    ))
     .expect("no raise")
     .expect("a dma-buf cache");
     blit_and_wait(

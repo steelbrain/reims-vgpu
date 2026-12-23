@@ -990,7 +990,10 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
                 OnFault::Return,
                 len,
                 STORAGE_PRIVATE,
-                Some(luma_at), SurfaceHandle::DmaBuf, false))
+                Some(luma_at),
+                SurfaceHandle::DmaBuf,
+                false,
+            ))
             .expect("no raise")
             .expect("a dma-buf cache");
             blit_and_wait(
@@ -1198,7 +1201,10 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
                 OnFault::Return,
                 len,
                 STORAGE_PRIVATE,
-                Some(0), SurfaceHandle::DmaBuf, false))
+                Some(0),
+                SurfaceHandle::DmaBuf,
+                false,
+            ))
             .expect("no raise")
             .expect("a dma-buf cache");
             blit_and_wait(

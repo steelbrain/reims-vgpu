@@ -50,7 +50,6 @@
 //! are not the surface's bytes in whole guest pages, or that the host maps no part of, are
 //! refused still.
 
-
 use reims_vgpu_graphics::wire::{
     RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RgfxPageRun, RgfxSurfacePages, RgfxTextureFromIOSurface,
 };
@@ -60,8 +59,8 @@ use reims_vgpu_vulkan::core::platform::types::{NsRange, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
 use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
 
 use super::surface_cache::shapes::{
     self, DRAWN_FORMAT_STORAGE, FORMAT_STORAGE, ShapeCounts, ShapeKey, ShapeUse,
@@ -327,8 +326,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             usage,
             generation: surface_cache::cpu_generation(&self.shared.region, block),
         };
-        let held =
-            plane.or_else(|| caches.shape(device, block, key, (&image, ask)));
+        let held = plane.or_else(|| caches.shape(device, block, key, (&image, ask)));
         let Some(mut held) = held else {
             return unshaped(|_| {});
         };
@@ -364,8 +362,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             let image = TextureDesc { usage: 0, ..image };
             // A storage shape serves every texture of its extent: the Unknown usage in place too.
             let ask = InPlaceAsk { usage: 0, ..ask };
-            let Some(storage) = caches.shape(device, block, key, (&image, ask))
-            else {
+            let Some(storage) = caches.shape(device, block, key, (&image, ask)) else {
                 return unshaped(|_| {});
             };
             held = storage;
@@ -4267,10 +4264,7 @@ mod tests {
         let calls = r.p.call_log().since(mark);
         assert!(fills(&calls).is_empty(), "none at the decode's begin");
         assert!(copies(&calls).is_empty(), "the decode takes the first fill");
-        assert!(
-            passes(&calls).is_empty(),
-            "no clear at the decode's begin"
-        );
+        assert!(passes(&calls).is_empty(), "no clear at the decode's begin");
         let counts = r.dec.caches().counts().shapes;
         assert_eq!((counts.plane_fills_taken, counts.plane_fills), (2, 0));
         // The decode op, on its thread.
@@ -9176,10 +9170,7 @@ mod tests {
             ),
             None,
         );
-        let (caches, device) = (
-            Arc::clone(&r.dec.surface_caches),
-            r.device.clone_ref(),
-        );
+        let (caches, device) = (Arc::clone(&r.dec.surface_caches), r.device.clone_ref());
         std::thread::scope(|scope| {
             let made = scope.spawn(move || {
                 let key = ShapeKey {
@@ -9240,10 +9231,7 @@ mod tests {
                 opened.fetch_add(1, Ordering::SeqCst);
             },
         );
-        let (caches, device) = (
-            Arc::clone(&r.dec.surface_caches),
-            r.device.clone_ref(),
-        );
+        let (caches, device) = (Arc::clone(&r.dec.surface_caches), r.device.clone_ref());
         std::thread::scope(|scope| {
             let making = scope.spawn(move || {
                 let key = ShapeKey {

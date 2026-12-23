@@ -1159,7 +1159,10 @@ impl<P: Platform> fmt::Debug for RenderPassDesc<'_, P> {
                 &id_of(self.visibility_result_buffer),
             )
             .field("visibility_result_type", &self.visibility_result_type)
-            .field("rasterization_rate_map", &id_of(self.rasterization_rate_map))
+            .field(
+                "rasterization_rate_map",
+                &id_of(self.rasterization_rate_map),
+            )
             .finish()
     }
 }

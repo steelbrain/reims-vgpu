@@ -11,9 +11,9 @@
 use std::collections::HashMap;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_SURFACE_PAGES, RGFX_SURFACE_PAGES_COPY_ON_WRITE,
-    RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING,
-    RGFX_SURFACE_PAGES_WHY_SHIFT, RgfxMsgHeader, RgfxPageRun, RgfxSurfacePages,
+    RGFX_CMD_SURFACE_PAGES, RGFX_SURFACE_PAGES_COPY_ON_WRITE, RGFX_SURFACE_PAGES_PRIVATE,
+    RGFX_SURFACE_PAGES_READ_ONLY, RGFX_SURFACE_PAGES_UNCHANGING, RGFX_SURFACE_PAGES_WHY_SHIFT,
+    RgfxMsgHeader, RgfxPageRun, RgfxSurfacePages,
 };
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;

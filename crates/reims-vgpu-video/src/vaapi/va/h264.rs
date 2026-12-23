@@ -7,7 +7,7 @@ use super::caps::{Entrypoint, Profile};
 use super::display::{Display, Error};
 use super::ffi;
 use super::frame::Frame;
-use super::session::{Largest, Session, reordering_decoder, renew};
+use super::session::{Largest, Session, renew, reordering_decoder};
 use super::surface::{Surface, SurfaceFormat};
 use super::target::TargetFor;
 use crate::codec::PictureRole;

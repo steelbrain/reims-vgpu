@@ -50,7 +50,9 @@ use super::super::target::Target;
 use super::super::wait::{self, Work};
 use super::params;
 use super::surfaces::{Lent, Pool, UploadMethod, Uploader};
-use crate::codec::encode::encoder::{Accelerator, Headers, PackedKind, PictureParams, StreamParams};
+use crate::codec::encode::encoder::{
+    Accelerator, Headers, PackedKind, PictureParams, StreamParams,
+};
 use crate::codec::encode::{FrameType, InputFrame, RateControl};
 use crate::video_delay::{self, Delay, Point};
 

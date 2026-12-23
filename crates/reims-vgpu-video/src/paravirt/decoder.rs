@@ -115,6 +115,7 @@ use crate::codec::vp9::{self, config::VpCodecConfiguration};
 use crate::core::backend::{Chroma, PixelFormat};
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
+use crate::paravirt::WireError;
 use crate::paravirt::counts::{Statuses, Timing};
 use crate::paravirt::host::Codec;
 use crate::paravirt::image_description::{
@@ -130,7 +131,6 @@ use crate::paravirt::session::{
     GuestReply, Handled, Job, Late, LentSurface, Link, Session, Shared, reply_to,
 };
 use crate::paravirt::status::{self, OsStatus};
-use crate::paravirt::WireError;
 use crate::video_delay::{self, Point};
 
 /// How long a `Dbuf` waits for the guest's buffer.
@@ -786,7 +786,9 @@ impl Worker {
         let description = ImageDescription::parse(description)?;
         if self.started {
             log::warn!("hardware video: a second dsta, refused");
-            return self.shared.reply_status(message, status::VIDEO_DECODER_BAD_DATA);
+            return self
+                .shared
+                .reply_status(message, status::VIDEO_DECODER_BAD_DATA);
         }
         self.started = true;
         let config = config_from_description(&description).filter(|c| c.codec == self.codec);
@@ -1455,7 +1457,6 @@ impl Worker {
 }
 
 const NO_ERROR: OsStatus = status::NO_ERROR;
-
 
 /// The decoder configuration of a `=fds` format description: its codec, size and configuration
 /// record.

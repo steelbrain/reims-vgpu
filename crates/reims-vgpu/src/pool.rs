@@ -117,14 +117,12 @@ use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::trace;
-use reims_vgpu_vulkan::os::OsVm;
 use reims_vgpu_vulkan::first_time;
+use reims_vgpu_vulkan::os::OsVm;
 
 pub(crate) use addresses::HostAddresses;
 #[cfg(test)]
-pub(crate) use addresses::{
-    IMPORT_BASE, IMPORT_END, PRIVATE_BASE, PRIVATE_END,
-};
+pub(crate) use addresses::{IMPORT_BASE, IMPORT_END, PRIVATE_BASE, PRIVATE_END};
 #[cfg(test)]
 pub(crate) use host_blocks::ADDRESSES as HOST_BLOCK_ADDRESSES;
 #[cfg(any(test, feature = "testkit"))]

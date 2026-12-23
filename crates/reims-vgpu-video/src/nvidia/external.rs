@@ -39,8 +39,8 @@ use crate::nvidia::cuda::ffi::{
 };
 use crate::nvidia::cuda::ffi::{
     CUDA_EXTERNAL_MEMORY_BUFFER_DESC, CUDA_EXTERNAL_MEMORY_DEDICATED,
-    CUDA_EXTERNAL_MEMORY_HANDLE_DESC, CUdeviceptr, CUexternalMemory,
-    CUexternalMemoryHandleType, CudaExternalMemoryHandle,
+    CUDA_EXTERNAL_MEMORY_HANDLE_DESC, CUdeviceptr, CUexternalMemory, CUexternalMemoryHandleType,
+    CudaExternalMemoryHandle,
 };
 use crate::nvidia::error::Error;
 

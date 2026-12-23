@@ -428,7 +428,14 @@ mod tests {
         let refusals = counted(EXPORT_REFUSED_CODE);
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
         let before = addressed();
-        let made = device.new_exportable_buffer_of_length(on, length, 0x20, Some(32), SurfaceHandle::Opaque, false);
+        let made = device.new_exportable_buffer_of_length(
+            on,
+            length,
+            0x20,
+            Some(32),
+            SurfaceHandle::Opaque,
+            false,
+        );
         let Some(buffer) = made.expect("never a raise") else {
             assert_eq!(counted(EXPORT_REFUSED_CODE), refusals + 1);
             println!("the device exports no opaque handle: refused, counted");
@@ -468,7 +475,14 @@ mod tests {
             "an export of another kind waits for nothing"
         );
         assert_eq!(buffer.external_write_done(), Ok(()));
-        let unaligned = device.new_exportable_buffer_of_length(on, 4096, 0x20, None, SurfaceHandle::Opaque, false);
+        let unaligned = device.new_exportable_buffer_of_length(
+            on,
+            4096,
+            0x20,
+            None,
+            SurfaceHandle::Opaque,
+            false,
+        );
         let unaligned = unaligned
             .expect("never a raise")
             .expect("an exportable buffer");
@@ -483,7 +497,8 @@ mod tests {
         assert!(plain.external_write_done().is_err());
         assert_eq!(plain.fault_address(), Some(plain.gpu_address()));
         assert_eq!(plain.exported_block(), None);
-        let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::Opaque, false);
+        let shared =
+            device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::Opaque, false);
         assert!(shared.expect("never a raise").is_none());
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
         assert_ne!(buffer.id(), unaligned.id());
@@ -506,8 +521,14 @@ mod tests {
         let refusals = counted(EXPORT_REFUSED_CODE);
         let addressed = || device.rt().counters().metrics().exported_blocks_addressed;
         let before = addressed();
-        let made =
-            device.new_exportable_buffer_of_length(on, length, 0x20, Some(32), SurfaceHandle::DmaBuf, false);
+        let made = device.new_exportable_buffer_of_length(
+            on,
+            length,
+            0x20,
+            Some(32),
+            SurfaceHandle::DmaBuf,
+            false,
+        );
         let Some(buffer) = made.expect("never a raise") else {
             assert_eq!(counted(EXPORT_REFUSED_CODE), refusals + 1);
             println!("the device exports no dma-buf: refused, counted");
@@ -534,13 +555,20 @@ mod tests {
         );
         assert!(buffer.export_memory().is_err());
         assert_eq!(buffer.external_write_done(), Ok(()));
-        let unaligned =
-            device.new_exportable_buffer_of_length(on, 4096, 0x20, None, SurfaceHandle::DmaBuf, false);
+        let unaligned = device.new_exportable_buffer_of_length(
+            on,
+            4096,
+            0x20,
+            None,
+            SurfaceHandle::DmaBuf,
+            false,
+        );
         let unaligned = unaligned.expect("never a raise").expect("a dma-buf buffer");
         assert_eq!(unaligned.export_dma_buf().expect("an export").offset, 0);
         assert_eq!(unaligned.fault_address(), None);
         assert_eq!(addressed() - before, 1, "no address of its block out");
-        let shared = device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::DmaBuf, false);
+        let shared =
+            device.new_exportable_buffer_of_length(on, 4096, 0, None, SurfaceHandle::DmaBuf, false);
         assert!(shared.expect("never a raise").is_none());
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
     }
@@ -618,8 +646,7 @@ mod tests {
             assert!(export(&buffer, other).is_err());
             assert_eq!(buffer.external_write_done(), Ok(()));
 
-            let used =
-                device.new_exportable_buffer_of_length(on, 4096, 0x20, None, handle, true);
+            let used = device.new_exportable_buffer_of_length(on, 4096, 0x20, None, handle, true);
             let used = (used.expect("never a raise")).expect("a deferred buffer");
             assert!(used.make_memory(MemoryFor::Command));
             assert!(used.memory_made());

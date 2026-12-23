@@ -17,7 +17,7 @@ use super::buffer::{Buffer, render_decode};
 use super::caps::{Entrypoint, Fourcc, Profile};
 use super::display::{Display, Error};
 use super::ffi;
-use super::session::{Largest, Session, reordering_decoder, renew};
+use super::session::{Largest, Session, renew, reordering_decoder};
 use super::surface::{Surface, SurfaceFormat};
 use super::target::TargetFor;
 use crate::codec::PictureRole;

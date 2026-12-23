@@ -692,8 +692,8 @@ pub mod spec {
     use crate::core::platform::Platform;
     use crate::core::platform::event::EventRef;
     use crate::core::platform::host_range::HostRange;
-    use crate::core::platform::types::NsRange;
     use crate::core::platform::types::ClearColor;
+    use crate::core::platform::types::NsRange;
     use crate::core::platform::values::{AttachmentDesc, RenderPassDesc};
 
     /// Integers, booleans and ranges, as their text reads.
@@ -5200,9 +5200,7 @@ mod tests {
                 let image = device
                     .new_texture_for_views(&desc)
                     .expect("a shape's image");
-                let queue = device
-                    .new_command_queue()
-                    .expect("a queue");
+                let queue = device.new_command_queue().expect("a queue");
                 let made = queue.command_buffer(on).expect("never a raise");
                 let made = made.expect("a command buffer");
                 let encoder = made.blit_encoder(on).expect("never a raise");

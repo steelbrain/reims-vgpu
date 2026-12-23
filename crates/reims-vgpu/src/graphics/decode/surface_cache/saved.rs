@@ -20,8 +20,8 @@
 use std::collections::HashMap;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED,
-    RgfxPageRun, RgfxSurfacePages, RgfxSurfacePagesLayout,
+    RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED, RgfxPageRun, RgfxSurfacePages,
+    RgfxSurfacePagesLayout,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::values::PagesPlane;

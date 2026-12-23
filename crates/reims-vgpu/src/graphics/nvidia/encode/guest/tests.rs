@@ -2,7 +2,6 @@
 //! of NVENC's access units; on the NVIDIA host, frames read from lent surfaces by the CPU and
 //! copied by the GPU code alike and decode back.
 
-
 use reims_vgpu_video::codec::encode::nal::{self, START_CODE};
 use reims_vgpu_video::codec::encode::{ColourDescription, EncoderSettings, FrameRate};
 use reims_vgpu_video::core::device_memory::MemoryLife;
