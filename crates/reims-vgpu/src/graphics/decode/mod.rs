@@ -5048,7 +5048,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             None => return Err("the surface order's lock"),
         };
         for timeline in timelines {
-            if let Err(raise) = refusing(|| timeline.set()) {
+            if let Err(raise) = refusing(|| timeline.signal(None, &self.shared.commit_cancel)) {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = raise;
                     "a queue's surface timeline was not set at the device's reset: {raise}"

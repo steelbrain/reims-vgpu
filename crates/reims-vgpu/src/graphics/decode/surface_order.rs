@@ -464,27 +464,23 @@ fn signal_on<P: Platform>(
     Ok(true)
 }
 
-/// A set of a queue's timeline on the CPU at the device's reset, decided under the order's lock
-/// and made after it ([`SurfaceOrder::release_at_reset`]).
-#[must_use]
-pub(crate) struct ResetRelease<P: Platform> {
-    event: P::SharedEvent,
-    marks: Arc<Marks>,
-    value: u64,
+/// Each of `waits` that names a buffer of another queue than `queue`: that queue and its seqno.
+fn others(
+    queue: u64,
+    waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
+) -> impl Iterator<Item = (u64, u64)> {
+    (waits.map(|w| (w.queue_obj_id, w.seqno)))
+        .filter(move |&(q, s)| q != queue && q != 0 && s != 0)
 }
 
-impl<P: Platform> ResetRelease<P> {
-    /// Sets the timeline to its value on the CPU at once, waiting for none of the queue's work.
-    pub(crate) fn set(self) -> RaiseResult<()> {
-        let ResetRelease {
-            event,
-            marks,
-            value,
-        } = self;
-        event.set_signaled_value(value)?;
-        marks.done.fetch_max(value, Ordering::AcqRel);
-        marks.committed.fetch_max(value, Ordering::AcqRel);
-        Ok(())
+/// Raises queue `q`'s target among `targets`, one a queue, to `target`: whether it lay below.
+fn raise_target(targets: &mut Vec<(u64, u64)>, q: u64, target: u64) -> bool {
+    match targets.iter_mut().find(|(tq, _)| *tq == q) {
+        Some((_, v)) => std::mem::replace(v, (*v).max(target)) < target,
+        None => {
+            targets.push((q, target));
+            true
+        }
     }
 }
 
@@ -834,11 +830,7 @@ impl<P: Platform> SurfaceOrder<P> {
         waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
     ) -> Vec<(u64, Arc<Marks>, u64)> {
         let mut after: Vec<(u64, Arc<Marks>, u64)> = Vec::new();
-        for w in waits {
-            let (q, s) = (w.queue_obj_id, w.seqno);
-            if q == queue || q == 0 || s == 0 {
-                continue;
-            }
+        for (q, s) in others(queue, waits) {
             let Some(named) = self.queues.get(&q).filter(|n| n.held && !n.ended) else {
                 continue;
             };
@@ -880,9 +872,8 @@ impl<P: Platform> SurfaceOrder<P> {
         waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
     ) -> Vec<(u64, Arc<Marks>, u64, bool)> {
         let mut after: Vec<(u64, Arc<Marks>, u64, bool)> = Vec::new();
-        for w in waits {
-            let (q, s) = (w.queue_obj_id, w.seqno);
-            if q == queue || q == 0 || s == 0 || after.iter().any(|a| a.0 == q && a.2 == s) {
+        for (q, s) in others(queue, waits) {
+            if after.iter().any(|a| a.0 == q && a.2 == s) {
                 continue;
             }
             let Some(named) = self.queues.get(&q).filter(|n| n.held && !n.ended) else {
@@ -1042,9 +1033,8 @@ impl<P: Platform> SurfaceOrder<P> {
         until: commit_order::Until,
     ) -> impl Iterator<Item = (&Arc<Marks>, u64)> {
         let context = queue >> RGFX_CONTEXT_OBJ_ID_SHIFT;
-        waits.filter_map(move |w| {
-            let (q, s) = (w.queue_obj_id, w.seqno);
-            if q == queue || q == 0 || s == 0 || q >> RGFX_CONTEXT_OBJ_ID_SHIFT != context {
+        others(queue, waits).filter_map(move |(q, s)| {
+            if q >> RGFX_CONTEXT_OBJ_ID_SHIFT != context {
                 return None;
             }
             let named = self.queues.get(&q)?;
@@ -1066,16 +1056,10 @@ impl<P: Platform> SurfaceOrder<P> {
     pub(crate) fn ready(
         &self,
         queue: u64,
-        mut waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
+        waits: impl Iterator<Item = RgfxSurfaceOrderWait>,
     ) -> bool {
-        waits.all(|w| {
-            if w.queue_obj_id == queue || w.queue_obj_id == 0 || w.seqno == 0 {
-                return true;
-            }
-            match self.queues.get(&w.queue_obj_id) {
-                Some(q) => q.marks.done.load(Ordering::Acquire) >= w.seqno,
-                None => true,
-            }
+        others(queue, waits).all(|(q, s)| {
+            (self.queues.get(&q)).is_none_or(|q| q.marks.done.load(Ordering::Acquire) >= s)
         })
     }
 
@@ -1133,40 +1117,19 @@ impl<P: Platform> SurfaceOrder<P> {
         }
         // One wait a queue, for the highest value of it.
         let mut targets: Vec<(u64, u64)> = Vec::new();
-        for w in waits.unwrap_or_default() {
-            let (q, s) = (w.queue_obj_id, w.seqno);
-            if q == queue || q == 0 || s == 0 {
-                continue;
-            }
+        for (q, s) in others(queue, waits.unwrap_or_default().iter().copied()) {
             self.counts.named += 1;
-            let Some(target) = self.target(device, q, s) else {
-                continue;
-            };
-            match targets.iter_mut().find(|(tq, _)| *tq == q) {
-                Some((_, v)) => *v = (*v).max(target),
-                None => targets.push((q, target)),
+            if let Some(target) = self.target(device, q, s) {
+                raise_target(&mut targets, q, target);
             }
         }
         // A decode completed ahead of its end, past what the named waits wait for of its queue,
         // holds the buffer.
-        for w in ahead {
-            let (q, s) = (w.queue_obj_id, w.seqno);
-            if q == queue || q == 0 || s == 0 {
-                continue;
-            }
-            let Some(target) = self.target(device, q, s) else {
-                continue;
-            };
-            match targets.iter_mut().find(|(tq, _)| *tq == q) {
-                Some((_, v)) if *v >= target => {}
-                Some((_, v)) => {
-                    self.counts.held += 1;
-                    *v = target;
-                }
-                None => {
-                    self.counts.held += 1;
-                    targets.push((q, target));
-                }
+        for (q, s) in others(queue, ahead.iter().copied()) {
+            if let Some(target) = self.target(device, q, s)
+                && raise_target(&mut targets, q, target)
+            {
+                self.counts.held += 1;
             }
         }
         let mut made = Vec::with_capacity(targets.len());
@@ -1349,10 +1312,10 @@ impl<P: Platform> SurfaceOrder<P> {
     /// (the module doc, "Nor across the device's reset"): each timeline of a queue the reset
     /// ended that a buffer of another queue waits for past what the queue has signalled, with
     /// the highest value waited for, to set on the CPU once the order's lock is let go of
-    /// ([`ResetRelease::set`]). Each is counted among the signals for buffers that did not run.
+    /// ([`Release::signal`], of no queue). Each is counted among the signals for buffers that did not run.
     /// A queue that the host gave no word of its reset's end, or that the reset did not end, is
     /// left as it is.
-    pub(crate) fn release_at_reset(&mut self) -> Vec<ResetRelease<P>> {
+    pub(crate) fn release_at_reset(&mut self) -> Vec<Release<P>> {
         let mut released = Vec::new();
         for q in self.queues.values() {
             if !q.reset_ended.as_ref().is_some_and(|stale| stale()) {
@@ -1366,10 +1329,12 @@ impl<P: Platform> SurfaceOrder<P> {
                 continue;
             }
             q.marks.signalled.fetch_max(waited, Ordering::AcqRel);
-            released.push(ResetRelease {
+            // After nothing: it waits for none of the queue's work.
+            released.push(Release {
                 event: event.clone_ref(),
                 marks: Arc::clone(&q.marks),
                 value: waited,
+                after: 0,
             });
         }
         let count = released.len() as u64;
