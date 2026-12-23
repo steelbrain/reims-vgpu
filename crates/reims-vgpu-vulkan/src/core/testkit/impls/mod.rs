@@ -211,26 +211,13 @@ impl<K: Kind> Fk<K> {
     pub fn set_gpu_resource_id(&self, id: u64) {
         let _ = self.with_common(|c| c.gpu_resource_id = id);
     }
-
-    /// `setPurgeableState:`: the previous state; `KeepCurrent` changes nothing.
-    pub fn purgeable_swap(&self, new: u64) -> u64 {
-        self.with_common(|c| {
-            let prev = c.purgeable;
-            if new != super::objects::PURGEABLE_KEEP_CURRENT {
-                c.purgeable = new;
-            }
-            prev
-        })
-        .unwrap_or(0)
-    }
 }
 
-/// A fresh common state: non-volatile, fresh identifiers, and an index in `space` when given. A
+/// A fresh common state: fresh identifiers, and an index in `space` when given. A
 /// texture given its index answers it as its `gpuResourceID`, so one made again at it answers the
 /// same.
 pub fn common(w: &Arc<World>, index: Option<(Space, Option<u64>)>) -> ResourceCommon {
     ResourceCommon {
-        purgeable: super::objects::PURGEABLE_NON_VOLATILE,
         index: index.map(|(s, forced)| w.alloc_index(s, forced)),
         unique_id: made_again::take_unique_identifier().unwrap_or_else(|| w.next_unique()),
         gpu_resource_id: {

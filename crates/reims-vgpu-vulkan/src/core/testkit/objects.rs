@@ -16,7 +16,6 @@
 //!   suite's `textures_placement_written` records);
 //! - resource indices are the smallest free index from 1 in a space, honouring forced indices
 //!   and reservations, freed when the object dies (Metal reuses a released texture's index);
-//! - `setPurgeableState:` returns the previous state;
 //! - ICB commands are per-index child objects recording what their commands set;
 //! - shared events wait on the virtual clock;
 //! - command buffers complete only when a test calls [`World::complete`] (or auto-complete), and
@@ -143,11 +142,6 @@ pub const GPU_VA_BASE: u64 = 0x100_0009_0000;
 /// The largest allocation the fake backs with real memory; a larger shared buffer is nil.
 pub const FAKE_MAX_BYTES: u64 = 1 << 30;
 
-/// `MTLPurgeableStateKeepCurrent`.
-pub const PURGEABLE_KEEP_CURRENT: u64 = 1;
-/// `MTLPurgeableStateNonVolatile`, every resource's initial state.
-pub const PURGEABLE_NON_VOLATILE: u64 = 2;
-
 /// Where [`World::complete`] runs a command buffer's completed handlers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompleteOn {
@@ -167,8 +161,6 @@ pub enum CompleteOn {
 /// The common part of a resource or state object.
 #[derive(Debug, Default)]
 pub struct ResourceCommon {
-    /// `setPurgeableState:`'s current state.
-    pub purgeable: u64,
     /// The object's resource index, freed with the object.
     pub index: Option<IndexGuard>,
     /// `uniqueIdentifier`.

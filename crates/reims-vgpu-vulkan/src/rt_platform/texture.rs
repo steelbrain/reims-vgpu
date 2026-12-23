@@ -273,15 +273,6 @@ impl std::fmt::Display for ViewDetail<'_> {
     }
 }
 
-/// `MTLPurgeableStateKeepCurrent`.
-const KEEP_CURRENT: u64 = 1;
-
-/// `MTLPurgeableStateNonVolatile`, a new texture's state.
-pub(super) const NON_VOLATILE: u64 = 2;
-
-/// `MTLPurgeableStateEmpty`, the last state.
-const EMPTY: u64 = 4;
-
 /// `id<MTLTexture>` on metal2vulkan-runtime: rt's texture and what the platform answers of it
 /// beyond rt's descriptor.
 pub struct RtTexture {
@@ -298,8 +289,6 @@ pub struct RtTexture {
     /// Its index where it is one of the platform's own ([`OwnIndices`]), which its drop gives
     /// back.
     own: Option<u32>,
-    /// Its purgeable state, as Metal keeps it ([`GpuResource::set_purgeable_state`]).
-    purgeable: AtomicU64,
     /// What it is, for the boot diagnostics (`super::diag`).
     made: Arc<Made>,
     /// What a tiled texture the platform takes itself takes its bytes from, and a view's of one
@@ -461,7 +450,6 @@ impl RtTexture {
             usage,
             protection_options: 0,
             own,
-            purgeable: purgeable_state(),
             made,
             tiled: OnceLock::new(),
             copied: OnceLock::new(),
@@ -1109,28 +1097,6 @@ pub(super) fn tracked(options: u64) -> u64 {
     }
 }
 
-/// A new resource's purgeable state: `NonVolatile`.
-pub(super) fn purgeable_state() -> AtomicU64 {
-    AtomicU64::new(NON_VOLATILE)
-}
-
-/// `setPurgeableState:` of a resource whose state `held` holds: the state before the change, kept
-/// as Metal keeps it. `KeepCurrent` changes nothing, and `NonVolatile`, `Volatile` and `Empty`
-/// take its place. Nothing is discarded at `Empty`, whose contents Metal leaves undefined. A raw
-/// state no `MTLPurgeableState` is is refused, as Metal's validation refuses it
-/// (`rt-refused-metal`), changing nothing.
-pub(super) fn set_purgeable(held: &AtomicU64, state: u64) -> u64 {
-    match state {
-        KEEP_CURRENT => held.load(Ordering::Relaxed),
-        NON_VOLATILE..=EMPTY => held.swap(state, Ordering::Relaxed),
-        _ => {
-            let why = format!("purgeable state {state}");
-            refused_as("setPurgeableState:", RtRefusal::Refused, &why);
-            held.load(Ordering::Relaxed)
-        }
-    }
-}
-
 /// The plane texture `plane` of a surface over Direct3D 11 textures (`super::d3d11_surface`), of
 /// `desc`, for `sel`: a texture with no index of its own, the image under the textures made as
 /// its views, as [`RtObj::new_texture_for_views`]'s is; an exported surface's plane is
@@ -1622,13 +1588,6 @@ impl GpuResource<RtPlatform> for RtObj<RtTexture> {
     fn set_label(&self, label: &str) -> RaiseResult<()> {
         let _ = label;
         Ok(())
-    }
-
-    /// [`set_purgeable`]'s.
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        recorded!(("setPurgeableState:", self, state), || -> RaiseResult<u64> {
-            Ok(set_purgeable(&self.purgeable, state))
-        })
     }
 
     /// Bits 4 to 7 of its resource options.

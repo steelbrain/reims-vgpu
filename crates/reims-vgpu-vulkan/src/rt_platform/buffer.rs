@@ -613,10 +613,6 @@ pub struct RtBuffer {
     device: RtObj<RtDevice>,
     /// The resource options it answers (the module's docs).
     options: u64,
-    /// Its purgeable state, as Metal keeps it (`super::texture::set_purgeable`).
-    purgeable: AtomicU64,
-    /// Whether a heap placed it (`super::heap`), which keeps no purgeable state of its own.
-    in_heap: bool,
     /// A no-copy buffer's deallocator that runs as the buffer goes: one over a known block's
     /// mapping (the module's docs, "A pinned address").
     deallocator: Option<Slot>,
@@ -657,8 +653,6 @@ impl RtBuffer {
             deferred: None,
             device: device.clone_ref(),
             options,
-            purgeable: texture::purgeable_state(),
-            in_heap: false,
             deallocator: None,
             exported: OnceLock::new(),
             copied: None,
@@ -1414,17 +1408,16 @@ fn made(
 
 /// The buffer's handle, of rt's buffer `rt` answering `options`.
 fn buffer(device: &RtObj<RtDevice>, rt: rt::Buffer, options: u64) -> RtObj<RtBuffer> {
-    buffer_of(device, rt, options, (false, None), None)
+    buffer_of(device, rt, options, None, None)
 }
 
-/// The buffer's handle, of rt's buffer `rt` answering `options`, placed by a heap where `in_heap`,
-/// lying over `copied` where it lies over a copy of host pages (`super::copied`), running
+/// The buffer's handle, of rt's buffer `rt` answering `options`, lying over `copied` where it lies over a copy of host pages (`super::copied`), running
 /// `deallocator` as it goes where given.
 pub(super) fn buffer_of(
     device: &RtObj<RtDevice>,
     rt: rt::Buffer,
     options: u64,
-    (in_heap, copied): (bool, Option<Arc<super::copied::Copied>>),
+    copied: Option<Arc<super::copied::Copied>>,
     deallocator: Option<Slot>,
 ) -> RtObj<RtBuffer> {
     let pending = (copied.as_ref())
@@ -1437,7 +1430,6 @@ pub(super) fn buffer_of(
             ))
         });
     let mut buffer = RtBuffer::over(device, OnceLock::from(rt), options);
-    buffer.in_heap = in_heap;
     buffer.deallocator = deallocator;
     buffer.copied = copied;
     buffer.pending = pending;
@@ -1537,8 +1529,8 @@ fn in_known(
         // In a copy's block, the buffer holds the copy and syncs it, as the copy's own buffer
         // does (the module's docs, "A copy at the refusal point").
         Ok(made) => {
-            let placed = (false, super::copied::of(block.id));
-            Some(Ok(buffer_of(device, made, o.answered, placed, None)))
+            let copied = super::copied::of(block.id);
+            Some(Ok(buffer_of(device, made, o.answered, copied, None)))
         }
         Err(error) => Some(Err(rt_refused_nil(sel, &error))),
     }
@@ -1761,8 +1753,8 @@ fn no_copy(
     if in_place {
         read_only(sel);
     }
-    let placed = (false, super::copied::of(block.id));
-    Ok(buffer_of(device, made, o.answered, placed, deallocator))
+    let copied = super::copied::of(block.id);
+    Ok(buffer_of(device, made, o.answered, copied, deallocator))
 }
 
 /// rt's no-copy buffer of `length` bytes at `bytes`, an offset in a block, of `storage`, for `sel`:
@@ -3377,18 +3369,6 @@ impl GpuResource<RtPlatform> for RtObj<RtBuffer> {
     fn set_label(&self, label: &str) -> RaiseResult<()> {
         let _ = label;
         Ok(())
-    }
-
-    /// `super::texture::set_purgeable`'s; a heap's buffer answers `NonVolatile` to every state and
-    /// changes nothing, as Metal answers where its validation stops each (the Vulkan platform's
-    /// runtime's answer).
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        recorded!(("setPurgeableState:", self, state), || -> RaiseResult<u64> {
-            if self.in_heap {
-                return Ok(texture::NON_VOLATILE);
-            }
-            Ok(texture::set_purgeable(&self.purgeable, state))
-        })
     }
 
     /// Bits 4 to 7 of its resource options.

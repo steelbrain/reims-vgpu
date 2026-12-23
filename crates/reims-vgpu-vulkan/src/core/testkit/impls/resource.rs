@@ -1,6 +1,6 @@
 //! Fake: the `platform/resource.rs` traits over the fake models (architecture 13.2).
 //!
-//! The ordered calls (creators, labels, purgeable states, backing changes, the depth-stencil
+//! The ordered calls (creators, labels, backing changes, the depth-stencil
 //! state's raising getters) log their selector and arguments and consult the script; the free
 //! getters read the models.
 
@@ -259,15 +259,6 @@ impl GpuResource<FakePlatform> for Fk<kind::Buffer> {
         Ok(())
     }
 
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        self.thr(
-            Policy::Caught,
-            "setPurgeableState:",
-            vec![Arg::U64(state)],
-            || self.purgeable_swap(state),
-        )
-    }
-
     fn storage_mode(&self) -> u64 {
         self.buffer(|m| m.options.wrapping_shr(4) & 0xf)
     }
@@ -290,15 +281,6 @@ impl GpuResource<FakePlatform> for Fk<kind::Texture> {
         )?;
         let _ = self.with_common(|c| c.label = Some(label.to_owned()));
         Ok(())
-    }
-
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        self.thr(
-            Policy::Caught,
-            "setPurgeableState:",
-            vec![Arg::U64(state)],
-            || self.purgeable_swap(state),
-        )
     }
 
     fn storage_mode(&self) -> u64 {
@@ -931,15 +913,6 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
 
     fn resource_options(&self) -> u64 {
         self.heap(|m| m.options)
-    }
-
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        self.thr(
-            Policy::Caught,
-            "setPurgeableState:",
-            vec![Arg::U64(state)],
-            || self.purgeable_swap(state),
-        )
     }
 
     fn storage_mode(&self) -> u64 {

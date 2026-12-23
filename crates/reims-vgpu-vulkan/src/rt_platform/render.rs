@@ -3100,7 +3100,7 @@ mod tests {
                 .new_buffer(block.id, offset.to_u64(), length.to_u64(), None)
                 .expect("buffer in the copy");
             let copy = copied::of(block.id).expect("a copy");
-            super::super::buffer::buffer_of(&device, rt, 0, (false, Some(copy)), None)
+            super::super::buffer::buffer_of(&device, rt, 0, Some(copy), None)
         };
         let vertex = make(0, 2 * CHUNK);
         let result = make(RESULT, CHUNK);
@@ -6889,7 +6889,7 @@ mod tests {
         let _fresh = copied::Fresh(block.id);
         let rt = (device.rt().new_buffer(block.id, 0, len, None)).expect("a buffer in the copy");
         let copy = copied::of(block.id).expect("a copy");
-        let out = super::super::buffer::buffer_of(&device, rt, 0, (false, Some(copy)), None);
+        let out = super::super::buffer::buffer_of(&device, rt, 0, Some(copy), None);
         let target = device.new_texture(
             on,
             &platform.texture_descriptor(&TextureDesc {

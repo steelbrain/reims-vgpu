@@ -34,8 +34,8 @@
 //! buffer of the heap's range at its offset, of the bytes
 //! `heapTextureSizeAndAlignWithDescriptor:` answers for it (the device's `texel_row`), in a heap
 //! of either mode: its texels are the heap's bytes there, as a texture buffer's are its buffer's.
-//! Each takes the heap's storage, CPU cache and hazard tracking modes and answers them; a heap's
-//! buffer answers `NonVolatile` to every purgeable state. A texture of `Memoryless` storage takes
+//! Each takes the heap's storage, CPU cache and hazard tracking modes and answers them.
+//! A texture of `Memoryless` storage takes
 //! none of its heap: rt makes it an image of its own, in no heap's memory and in the heap's use
 //! (rt's `new_heap_texture`), at any offset, past the heap's end too, in a heap of either mode, as
 //! Metal on an M3 Max makes one (metal2vulkan's probe `memoryless_load_heap.m`); it answers its
@@ -80,7 +80,6 @@
 //! the GPU it holds, and fails where the GPU asks more than 256 KiB.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 use metal2vulkan_runtime as rt;
 
@@ -145,8 +144,6 @@ pub struct RtHeap {
     options: u64,
     /// The device that made it.
     device: RtObj<RtDevice>,
-    /// Its purgeable state, as Metal keeps it (`super::texture::set_purgeable`).
-    purgeable: AtomicU64,
     /// The copy of host pages it lies over (`super::copied`), which a command buffer that uses it,
     /// or a resource of it, syncs; `None` for any other.
     copied: Option<Arc<super::copied::Copied>>,
@@ -406,7 +403,6 @@ fn heap(
         placement,
         options,
         device: device.clone_ref(),
-        purgeable: texture::purgeable_state(),
         copied: super::copied::of(block.id),
         block,
         deallocator: Mutex::new(deallocator),
@@ -465,12 +461,12 @@ impl RtObj<RtHeap> {
             }
             match (self.device.rt()).new_heap_buffer(self.range(), offset, length) {
                 Ok(made) => {
-                    let placed = (true, self.copied.clone());
+                    let copied = self.copied.clone();
                     Some(buffer::buffer_of(
                         &self.device,
                         made,
                         self.options,
-                        placed,
+                        copied,
                         None,
                     ))
                 }
@@ -593,13 +589,6 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         self.options
     }
 
-    /// `super::texture::set_purgeable`'s.
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        recorded!(("setPurgeableState:", self, state), || -> RaiseResult<u64> {
-            Ok(texture::set_purgeable(&self.purgeable, state))
-        })
-    }
-
     /// Bits 4 to 7 of its resource options.
     fn storage_mode(&self) -> u64 {
         (self.options >> 4) & 0xf
@@ -695,7 +684,6 @@ mod tests {
         let buffer = place(1000, 0x220, 0x100).expect("a buffer in the heap");
         assert_eq!(buffer.gpu_address(), private.gpu_address() + 0x100);
         assert_eq!((buffer.resource_options(), buffer.length()), (0x120, 1000));
-        assert_eq!(buffer.set_purgeable_state(3), Ok(2));
         let metal = RtRefusal::Refused.code();
         let before = counted(metal);
         assert!(place(64, 0x20, 100).is_none());

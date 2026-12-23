@@ -31,10 +31,6 @@ pub trait GpuResource<P: Platform>: Handle {
     fn resource_options(&self) -> u64;
     /// sel: setLabel:
     fn set_label(&self, label: &str) -> RaiseResult<()>;
-    /// sel: setPurgeableState:
-    /// Returns the PREVIOUS state; a previous `Empty` on devolatilize means the contents were lost
-    /// (guest-visible).
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64>;
     /// sel: storageMode
     fn storage_mode(&self) -> u64;
 }
@@ -519,8 +515,6 @@ pub trait Heap<P: Platform>: Handle {
     ) -> RaiseResult<Option<P::Texture>>;
     /// sel: resourceOptions
     fn resource_options(&self) -> u64;
-    /// sel: setPurgeableState:
-    fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64>;
     /// sel: storageMode
     fn storage_mode(&self) -> u64;
     /// No Metal counterpart: what [`Buffer::import_capture`] answers, for the memory the heap lies
