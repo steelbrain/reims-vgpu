@@ -19,8 +19,9 @@ pub const RVG_STATION_RADIO_MADE_UP: u32 = 1;
 /// A station's radio: the host's own, which its NetworkManager manages. Linux hosts alone have it.
 pub const RVG_STATION_RADIO_NETWORK_MANAGER: u32 = 2;
 
-/// `wake(ctx)`: events for the guest wait, and none did before; rvg_station_next_event gives
-/// them. On any thread, one call at a time: a thread of the library's, or the host's own inside
+/// `wake(ctx)`: events for the guest wait, and none did before, or a network the guest left is due
+/// to end; the host calls rvg_station_next_event until it gives none, once the VM runs. On any
+/// thread, one call at a time: a thread of the library's, or the host's own inside
 /// rvg_station_request or rvg_station_command. It calls no rvg_station_* function, and waits for
 /// no lock the host holds while it calls one: rvg_station_release waits for a call under way.
 /// QEMU's schedules a bottom half.
@@ -178,8 +179,9 @@ pub unsafe extern "C" fn rvg_station_release(station: *mut RvgStation) {
 }
 
 /// The device's reset (the machine's, or the guest's driver stopping it): the guest's Wi-Fi is
-/// off until it turns it on, its scan is ended, and the events that wait for it are dropped. The
-/// host's own connection stays. On any thread. Calls back: never.
+/// off until it turns it on, its scan and its join are ended, and the events that wait for it are
+/// dropped. The host's connection stays, one the guest left within the last 2 s too. On any
+/// thread. Calls back: never.
 ///
 /// # Safety
 /// `station` is a live station handle.
@@ -216,7 +218,9 @@ pub unsafe extern "C" fn rvg_station_request(
 
 /// Moves the next event for the guest into `buf` and answers its length, a record for one slot
 /// of the event ring; 0 where none waits, or where the next is longer than `cap`, which then
-/// stays. A `cap` of RWL_EVENT_MAX takes every event. On any thread. Calls back: never.
+/// stays. A `cap` of RWL_EVENT_MAX takes every event. The host calls it only while the VM runs, as
+/// the station takes that for the guest being there: a network the guest joined and then left ends
+/// here, 2 s after the leave. On any thread. Calls back: never.
 ///
 /// # Safety
 /// `station` is a live station handle; `buf` has `cap` writable bytes, or `cap` is 0.

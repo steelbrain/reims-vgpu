@@ -38,7 +38,7 @@ types, dispatch queues or blocks, and takes no Metal object from the host.
 | platform | `reims-vgpu-vulkan` | core's `Platform`: `RtPlatform`, over metal2vulkan-runtime, on the host's Vulkan driver on Linux and Windows, and on macOS on Mesa's KosmicKrisp |
 | window | `reims-vgpu-window` | a display's own window (AppKit's on macOS, SDL3's on Linux and Windows), its input and the host's screens; it knows nothing of devices |
 | device | `reims-vgpu-graphics` | the wire: the records, rings and registers the guest and the host share, and the C header the guest's kexts and the option ROM compile |
-| Wi-Fi station | `reims-vgpu-wireless`'s `station` | the host side of the reims-wlan device: its wire, and the C headers its guest driver and QEMU compile, what the guest and the host's radio agree on, and the radio; the made-up radio has one thread, and the host's (`station::network_manager`, Linux) two, one of which reads the system bus; it has no Rust API layer, and the C API wraps it directly |
+| Wi-Fi station | `reims-vgpu-wireless`'s `station` | the host side of the reims-wlan device: its wire, and the C headers its guest driver and QEMU compile, what the guest and the host's radio agree on, and the radio; one thread of the station's waits for the end of a leave's hold ("The guest's Wi-Fi and the host's"), the made-up radio has one, and the host's (`station::network_manager`, Linux) two, one of which reads the system bus; it has no Rust API layer, and the C API wraps it directly |
 | Bluetooth device | `reims-vgpu-wireless`'s `bluetooth` | the Bluetooth controller model: the framing of the guest's H4 packets and the controller's answers to the commands among them, and its link to the Bluetooth sharing arbiter, whose thread is its one thread and calls its one callback, `bytes_waiting`; it has no Rust API layer, and the C API wraps it directly |
 | Rust API | `reims-vgpu` | the graphics device over the platform: its rings, decoder, display and window, and owned Rust types for its config and callbacks |
 | C API | `reims-vgpu-c` | a thin FFI layer over the Rust API; cbindgen writes `include/reims_vgpu.h` from it |
@@ -54,7 +54,7 @@ every call to the host are the device's, and a window's are the window's.
 |---|---|---|---|
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
 | `RvgDisplayFrame` | `rvg_graphics_device_display_frame_at` | `rvg_display_frame_release` | its pixels' memory goes to the display's next frame, or is freed where the device is gone. It may outlive its device, but it holds the GPU device, so the host releases it before the release of the process's last graphics device, which waits for it as for that device's objects |
-| `RvgStation` | `rvg_station_create` | `rvg_station_release` | the release waits for a `wake` under way; its radio's threads end by themselves, and call nothing of the host's again |
+| `RvgStation` | `rvg_station_create` | `rvg_station_release` | the release waits for a `wake` under way; its own thread and its radio's end by themselves, and call nothing of the host's again |
 | `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for the link's thread, which ends at once |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
@@ -313,6 +313,28 @@ QEMU holds the BQL around the reset, so the guest is held meanwhile. reims-ctl's
 the lines from QEMU's log, and says while a VM's reset waits for the GPU. A reset that ends the
 process writes its fatal line in place of the second (section 1, "Deaths").
 
+### The guest's Wi-Fi and the host's
+
+The Wi-Fi station's guest shares the one connection the host's radio has. The guest is told of it as
+its Wi-Fi comes on and at each change, whoever made it, and a join of the guest's is the host's: the
+host stays on that network after the guest turned its Wi-Fi off or the VM ended.
+
+macOS leaves a network where a person disconnects from it, but may do so as it sleeps, shuts down or
+changes networks too. What `rvg_station_request` does with a leave goes by whose the connection is:
+
+- where the host made it, the guest alone loses sight of it, until its Wi-Fi comes on again, it joins
+  that network or the host's connection changes;
+- where the guest joined the network, the host's connection ends too, 2 s later: the guest's Wi-Fi
+  going off, a join or `rvg_station_reset` within that time keeps it. The host then stays off every
+  network until somebody joins one;
+- while a join of the guest's runs, that join alone ends, and the host goes back to the connection it
+  had before.
+
+The 2 s end as the host takes events: the station calls `wake` then, where no event may wait, and
+the next `rvg_station_next_event` ends the connection. So the host takes events at each `wake`, and
+only while the VM runs. A VM that was paused at that time gets the 2 s again once it runs, and in the
+10 s after a guest took no event for 30 s, as one that was paused, a leave only takes the connection
+out of its sight: macOS leaves a network by itself where it heard nothing of the link for 60 s.
 
 ### The guest's Shared pool
 
@@ -446,7 +468,10 @@ with and what it may call. Across the callbacks:
 Threads are named `reims-vgpu.<role>`: those the header names, `reims-vgpu.display` (the display
 thread), `reims-vgpu.window` (a window's drawing thread), `reims-vgpu.ui` (on Linux and Windows, the
 thread every window's events and callbacks run on), `reims-vgpu.awake` (which watches for the end of
-a video the guest plays, while a window is open), and `reims-vgpu.graphics-video-<i>`,
+a video the guest plays, while a window is open), `reims-vgpu.station-made-up` and
+`reims-vgpu.station-network-manager` (the Wi-Fi station's radio), `reims-vgpu.station-bus` (which
+reads the system bus for it), `reims-vgpu.station-hold` (which calls the station's `wake` as a
+leave's hold ends), and `reims-vgpu.graphics-video-<i>`,
 `reims-vgpu.graphics-let-go-<i>`, `reims-vgpu.graphics-event-waits` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's), and `reims-vgpu.graphics-load`, on which
 `rvg_graphics_device_snapshot_load` makes the guest's objects and compiles its pipelines while the
