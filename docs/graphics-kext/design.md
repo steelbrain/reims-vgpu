@@ -517,40 +517,35 @@ It was built in stages, which the sections are named after:
     shadow copy that is announced.
     - **Today:** the GPU works on a surface's own guest pages in place, and
       copies them only where the host cannot use them. Where the device has
-      `RGFX_FEATURE_SURFACE_PAGES` and the host's linear textures can lie
-      over every plane (the base is a page's, each plane's offset from it and
-      its rows are multiples of the host's linear texture alignment, every
-      plane lies in the allocation), the bundle asks the kext for the surface's shared
-      block in place. The kext wires the surface's whole allocation (on
-      x86-64 the kernel gives its pages in ascending runs of a clump, 16 KiB
-      at the stock clump size and 64 KiB under the `clump_size=16` that new
-      OpenCore images set, on macOS 15 and 26 through RgfxGate's free-page
-      order route: "Free-page order (x86-64)", below), writes its page runs
-      into the block past the
-      part the processes map, and
-      hands them to the host (`SURFACE_PAGES`, answered), which maps them as
-      one view. Each process's buffer lies over the view
-      (`BUFFER_OVER_SURFACE_PAGES`), and each texture over its plane's own
-      offset and rows. The block holds only the header and the writers, and
-      nothing is copied or synced: the GPU and every CPU use the same
-      pages, so such a surface has no GPU copy to keep in step. The kext
-      takes a plane in place of up to 4 GiB of whole pages, past 256 MiB as
-      below it: its block's span and the runs past it, at most 16 MiB of
-      runs, fit 512 MiB together (`guest/kext/src/RgfxSurfaceBlockShape.hpp`).
-      Where every surface is cached ("Every surface cached", below), the host
-      keeps such a plane only within its device's `maxBufferLength`, its
-      device cache being one buffer of the plane's size: on a Radeon 780M
-      (RADV, Mesa 26.2.6), whose answer is 2 GiB, a 2 GiB plane went in place
-      and the texture over each plane of 2.15 to 4 GiB was nil (measured
-      2026-12-02, potluck jobs m3-max-78442 and m3-max-78462).
-      A copy block holds a plane of at most 256 MiB, so a larger surface that
-      does not go in place takes a block of its process's own, where the
-      region has room. A surface whose layout misses the host's alignment, a
-      device
-      without the feature, or pages the host refuses (not whole pages of
-      guest RAM, or a view it cannot map) keep the copy below; so does every
-      other holder of that surface, since the kext gives a surface's blocks
-      in one mode.
+      `RGFX_FEATURE_SURFACE_PAGES` and the host's linear textures can lie over
+      every plane (the base is a page's, each plane's offset from it and its
+      rows are multiples of the host's linear texture alignment, every plane
+      lies in the allocation), the bundle asks the kext for the surface's shared
+      block in place. The kext wires the surface's whole allocation (on x86-64
+      the kernel gives its pages in ascending runs of a clump, 16 KiB at the
+      stock clump size and 64 KiB under the `clump_size=16` that new OpenCore
+      images set, on macOS 15 and 26 through RgfxGate's free-page order route:
+      "Free-page order (x86-64)", below), writes its page runs into the block
+      past the part the processes map, and hands them to the host
+      (`SURFACE_PAGES`, answered), which maps them as one view. Each process's
+      buffer lies over the view (`BUFFER_OVER_SURFACE_PAGES`), and each texture
+      over its plane's own offset and rows. The block holds only the header and
+      the writers, and nothing is copied or synced: the GPU and every CPU use
+      the same pages, so such a surface has no GPU copy to keep in step. The
+      kext takes a plane in place of up to 4 GiB of whole pages, past 256 MiB as
+      below it: its block's span and the runs past it, at most 16 MiB of runs,
+      fit 512 MiB together (`guest/kext/src/RgfxSurfaceBlockShape.hpp`). Where
+      every surface is cached ("Every surface cached", below), the host keeps
+      such a plane only within its device's `maxBufferLength`, its device cache
+      being one buffer of the plane's size: on a Radeon 780M (RADV, Mesa
+      26.2.6), whose answer is 2 GiB, a 2 GiB plane went in place and the
+      texture over each plane of 2.15 to 4 GiB was nil (measured 2026-12-02). A
+      copy block holds a plane of at most 256 MiB, so a larger surface that does
+      not go in place takes a block of its process's own, where the region has
+      room. A surface whose layout misses the host's alignment, a device without
+      the feature, or pages the host refuses (not whole pages of guest RAM, or a
+      view it cannot map) keep the copy below; so does every other holder of
+      that surface, since the kext gives a surface's blocks in one mode.
     - **The copy:** a surface's GPU copy is one region block, holding every
       plane in plane order, that every process holding the surface shares
       (the kext's, found by plane 0's pages; "Processes name only their
@@ -852,133 +847,124 @@ It was built in stages, which the sections are named after:
         pages until a CPU lock needs them, as on a GPU of its own memory (the
         AMD 5300M's footprint grew 0 KiB from a 3840x2054 surface's first GPU
         use). Where the kext took `RGFX_FEATURE_SURFACE_DEFERRED`, and no
-        IOSurface mapper device (`IOSurfaceParavirtMapperService`) is matched,
-        a cacheable ask in place of a surface that reads fresh (its seed 0,
-        none of its pages resident, compressed or paged out) defers its
-        block: the kext makes the device cache and sets its control function
-        first, then reads the seed and the pages' counts under a read-only
-        `lockSurface`, which waits out any lock calling the control
-        functions, so a read-write lock either moved the seed before the read
-        or calls the control function after it (`RgfxIOSurfaceKPI.hpp`). A
-        page a writer that takes no lock dirtied is resident, or, compressed
-        or paged out since, counted so, and holds bytes the cache's zeros
-        would lose. The kext counts only a surface whose memory is a buffer
-        the kernel allocated (`IOBufferMemoryDescriptor`, anonymous memory,
-        never a client's own, which may be a file's). It counts them on every
-        kernel the same way: it maps the memory read-only into the kernel's
-        map for the count (IOKit puts a pageable buffer's kernel mapping
-        inside one of its pageable maps, a submap of the kernel's, which the
-        kext finds through `IOIteratePageableMaps`), and `mach_vm_region`'s
-        `VM_REGION_EXTENDED_INFO` walks the mapping's regions, which count
-        each page resident or compressed or paged out (`pages_swapped_out`;
-        **measured** on 11.7.11 against each page's disposition, with the
-        pages in the compressor and on swap). `mach_vm_region` and
-        `kernel_map` are strong imports from `com.apple.kpi.unsupported`,
-        which every release kernel checked exports (x86-64 11.7.10 to 26.7.2,
-        arm64 13 to 26). The regions must be the mapping exactly, none a
-        pager's: a region past it, a gap, or one with nothing to count
-        refuses the count. A surface not counted is never fresh, so its
-        block's pages are named at its ask
-        (`guest/kext/src/RgfxAcceleratorLocks.cpp`). Found fresh, its `SURFACE_PAGES`
-        carries `DEFERRED` and no runs, the block keeping room for one run a
-        page of the whole allocation, every plane's; the host makes the cache
-        as zeros. Not fresh, or refused, the kext names the pages at once, as
-        for any block. A surface no CPU lock touched may still have a few
-        pages resident, written by a process that takes no lock:
-        **measured** on the 780M, VTDecoderXPCService writes page 0 of each
-        new decoder output before the first decode (all 208 of a 4K HEVC
-        session's in Safari, macOS 26, the other pages never resident), so a
-        test of no page resident named each one's 12 MiB at once, wired and
-        filled with zeros (5 to 7 ms of the guest's each). Where the kext
-        took `RGFX_FEATURE_SURFACE_DEFERRED_CARRY`, the bundle's cacheable
-        ask lists after the layout the surface's resident pages it finds in
-        its mapping (`mach_vm_page_range_query`), 16 at most, and the kext
-        defers a surface fresh but for them: under the same read, the fresh
-        test's own verdict on its counts with as many pages resident as listed
-        and none compressed or paged out (so where nothing is counted nothing
-        is carried), the listed runs wired with `kIODirectionPrepareNoFault`,
-        and the counts read again after the wire the same, so a listed page
-        not resident either fails the wire or, faulted in, raises the count,
-        and a page written or compressed meanwhile shows too (**measured** on
-        a macOS 26.7.2 guest: such a wire fails, `kIOReturnNoResources`,
-        faulting nothing in; `guest/kext/src/RgfxDeferCarry.hpp`). Its
-        `SURFACE_PAGES` then carries `DEFERRED` with runs: the surface's bytes
-        in order, each carried page at its guest address, every other run
-        `RGFX_PAGE_RUN_ZEROS`. The host makes the cache of zeros and copies
-        the carried pages into it as a new cache's first fill, after the
-        zeros: before what reads the cache next, or never where a decode
-        writes the planes whole first. The kext keeps the carried pages wired
-        until the block's pages are named or its release is answered, and
-        lets them go at a refusal; any other read, a wire refused or a page
-        faulted in names the pages at once, as before. A deferred block is
-        found by its surface, never by
-        pages, and its holders wire none. Its first read-write lock, or a
-        read-only one after a GPU write, wires the pages and names them
-        (`ATTACH`) before it goes on, one lock at a time, under no lock of the
-        contexts'; a read-only lock of a surface the GPU never wrote names
-        none, a fresh page reading as the zeros the cache holds. A dormant
-        deferred block stays at a client's going (op 5) while others are
-        left. Its release names its pages first where the GPU wrote it and
-        the surface is retained past the kext's own three references (the
-        table's, the device cache's, and the release thread's), so the
-        release copies the cache into them; else nothing reads them. Deferred
-        blocks fit the host's budget (`DEFERRED_BUDGET_LO` and `_HI`), held
-        and dormant, and dormant ones are let go past the smaller of half of
-        it and an eighth of the guest's memory, the cap of the other dormant
+        IOSurface mapper device (`IOSurfaceParavirtMapperService`) is matched, a
+        cacheable ask in place of a surface that reads fresh (its seed 0, none
+        of its pages resident, compressed or paged out) defers its block: the
+        kext makes the device cache and sets its control function first, then
+        reads the seed and the pages' counts under a read-only `lockSurface`,
+        which waits out any lock calling the control functions, so a read-write
+        lock either moved the seed before the read or calls the control function
+        after it (`RgfxIOSurfaceKPI.hpp`). A page a writer that takes no lock
+        dirtied is resident, or, compressed or paged out since, counted so, and
+        holds bytes the cache's zeros would lose. The kext counts only a surface
+        whose memory is a buffer the kernel allocated
+        (`IOBufferMemoryDescriptor`, anonymous memory, never a client's own,
+        which may be a file's). It counts them on every kernel the same way: it
+        maps the memory read-only into the kernel's map for the count (IOKit
+        puts a pageable buffer's kernel mapping inside one of its pageable maps,
+        a submap of the kernel's, which the kext finds through
+        `IOIteratePageableMaps`), and `mach_vm_region`'s
+        `VM_REGION_EXTENDED_INFO` walks the mapping's regions, which count each
+        page resident or compressed or paged out (`pages_swapped_out`;
+        **measured** on 11.7.11 against each page's disposition, with the pages
+        in the compressor and on swap). `mach_vm_region` and `kernel_map` are
+        strong imports from `com.apple.kpi.unsupported`, which every release
+        kernel checked exports (x86-64 11.7.10 to 26.7.2, arm64 13 to 26). The
+        regions must be the mapping exactly, none a pager's: a region past it, a
+        gap, or one with nothing to count refuses the count. A surface not
+        counted is never fresh, so its block's pages are named at its ask
+        (`guest/kext/src/RgfxAcceleratorLocks.cpp`). Found fresh, its
+        `SURFACE_PAGES` carries `DEFERRED` and no runs, the block keeping room
+        for one run a page of the whole allocation, every plane's; the host
+        makes the cache as zeros. Not fresh, or refused, the kext names the
+        pages at once, as for any block. A surface no CPU lock touched may still
+        have a few pages resident, written by a process that takes no lock:
+        **measured** on the 780M, VTDecoderXPCService writes page 0 of each new
+        decoder output before the first decode (all 208 of a 4K HEVC session's
+        in Safari, macOS 26, the other pages never resident), so a test of no
+        page resident named each one's 12 MiB at once, wired and filled with
+        zeros (5 to 7 ms of the guest's each). Where the kext took
+        `RGFX_FEATURE_SURFACE_DEFERRED_CARRY`, the bundle's cacheable ask lists
+        after the layout the surface's resident pages it finds in its mapping
+        (`mach_vm_page_range_query`), 16 at most, and the kext defers a surface
+        fresh but for them: under the same read, the fresh test's own verdict on
+        its counts with as many pages resident as listed and none compressed or
+        paged out (so where nothing is counted nothing is carried), the listed
+        runs wired with `kIODirectionPrepareNoFault`, and the counts read again
+        after the wire the same, so a listed page not resident either fails the
+        wire or, faulted in, raises the count, and a page written or compressed
+        meanwhile shows too (**measured** on a macOS 26.7.2 guest: such a wire
+        fails, `kIOReturnNoResources`, faulting nothing in;
+        `guest/kext/src/RgfxDeferCarry.hpp`). Its `SURFACE_PAGES` then carries
+        `DEFERRED` with runs: the surface's bytes in order, each carried page at
+        its guest address, every other run `RGFX_PAGE_RUN_ZEROS`. The host makes
+        the cache of zeros and copies the carried pages into it as a new cache's
+        first fill, after the zeros: before what reads the cache next, or never
+        where a decode writes the planes whole first. The kext keeps the carried
+        pages wired until the block's pages are named or its release is
+        answered, and lets them go at a refusal; any other read, a wire refused
+        or a page faulted in names the pages at once, as before. A deferred
+        block is found by its surface, never by pages, and its holders wire
+        none. Its first read-write lock, or a read-only one after a GPU write,
+        wires the pages and names them (`ATTACH`) before it goes on, one lock at
+        a time, under no lock of the contexts'; a read-only lock of a surface
+        the GPU never wrote names none, a fresh page reading as the zeros the
+        cache holds. A dormant deferred block stays at a client's going (op 5)
+        while others are left. Its release names its pages first where the GPU
+        wrote it and the surface is retained past the kext's own three
+        references (the table's, the device cache's, and the release thread's),
+        so the release copies the cache into them; else nothing reads them.
+        Deferred blocks fit the host's budget (`DEFERRED_BUDGET_LO` and `_HI`),
+        held and dormant, and dormant ones are let go past the smaller of half
+        of it and an eighth of the guest's memory, the cap of the other dormant
         blocks' wired bytes, the oldest first
-        (`guest/kext/src/RgfxSurfaceBlocks.hpp`), and once they have slept
-        10 s, as every dormant block is. Only the host's cache holds a
-        dormant deferred block's bytes, so the guest's cap and the age bound
-        what the host keeps for surfaces no process holds, and how long. Half the budget
-        alone is sized by the host GPU's memory and left the count of 1024
-        to bind: after the browser closed, the dormant blocks' caches held
-        3,862 MiB of images on the host, on an 8 GiB arm64 guest
-        (**measured**, macOS 27.0.1 on an M3 Max, walk m3-max-63600).
+        (`guest/kext/src/RgfxSurfaceBlocks.hpp`), and once they have slept 10 s,
+        as every dormant block is. Only the host's cache holds a dormant
+        deferred block's bytes, so the guest's cap and the age bound what the
+        host keeps for surfaces no process holds, and how long. Half the budget
+        alone is sized by the host GPU's memory and left the count of 1024 to
+        bind: after the browser closed, the dormant blocks' caches held 3,862
+        MiB of images on the host, on an 8 GiB arm64 guest (**measured**, macOS
+        27.0.1 on an M3 Max).
     - **Device caches on a GPU that shares the CPU's memory:** such a host
       offers `SURFACE_CACHE`, `SURFACE_DEFERRED` and `SURFACE_DEFERRED_CARRY`,
-      as a GPU of its own memory does, so the kext caches every surface it
-      asks cached and defers the fresh ones. A Mac on an Intel GPU, whose
-      GPU shares the CPU's memory, does the same: it keeps a GPU copy of
-      each IOSurface the GPU uses, in the GPU's own tiled layout, made with
-      the first texture over it, and copies it into the pages at a CPU lock
-      after a GPU write, so a surface both drawn and locked costs twice its
-      bytes (**measured** on a MacBook Pro's UHD 630 under macOS 26.7.1,
-      jobs m3-max-37817 and 37822: a 4K read-only lock after a GPU write
-      took 2.2 ms warm and 6.7 ms clocked down, and the GPU's fills of the copy ran at 1.0 to
-      1.8 times those of a Private texture, where ours over the guest's
-      pages on the Iris Xe run at 4.1 times). On the Iris, 96.5% of
+      as a GPU of its own memory does, so the kext caches every surface it asks
+      cached and defers the fresh ones. A Mac on an Intel GPU, whose GPU shares
+      the CPU's memory, does the same: it keeps a GPU copy of each IOSurface the
+      GPU uses, in the GPU's own tiled layout, made with the first texture over
+      it, and copies it into the pages at a CPU lock after a GPU write, so a
+      surface both drawn and locked costs twice its bytes (**measured** on a
+      MacBook Pro's UHD 630 under macOS 26.7.1: a 4K read-only lock after a GPU
+      write took 2.2 ms warm and 6.7 ms clocked down, and the GPU's fills of the
+      copy ran at 1.0 to 1.8 times those of a Private texture, where ours over
+      the guest's pages on the Iris Xe run at 4.1 times). On the Iris, 96.5% of
       Launchpad's GPU writes land in three compositor surfaces the CPU never
-      locks, which a cache keeps in the GPU's memory (lane tiledlock, jobs
-      m3-max-37869 and 37870). The caches fit one budget together, deferred
-      or not, on any GPU, a share of the GPU's memory budget as the platform
-      answers it, read again while the VM runs. They are host RAM beside the guest's
-      pages here, and the budget is half of it, twice the deferred blocks'
-      (a quarter held a WebGL page's surfaces in place on a Radeon 780M with
-      an 8 GiB guest, at 1385 MiB, and its frames fell from 33.0 to 24.6 a
-      second; unbounded, the caches held 1762 MiB at most, jobs m3-max-38033
-      and 38034). On a GPU of its own memory they are that memory, beside
-      everything else the runtime places there for the guest, and the
-      budget is two thirds of it: unbounded on a 4 GiB Radeon RX 550, the
-      caches were the most of what QEMU asked of the card when it asked for
-      more than the card has (a browser's 3D page and a video), and two
-      thirds lies under what they hold that no budget can trim there (jobs
-      m3-max-63976 and 64138; `reims-vgpu`'s `graphics.rs`,
-      `cache_budget`). A cached block past it gets no cache and lies in
-      place in its pages, its buffers over its view, as where the platform
-      makes no cache; a deferral past it is refused, and the kext names its
-      pages. In the per-shape form, the Vulkan platform's, every block keeps
-      its cache past it, and the budget trims the shapes no texture
-      references instead, least recently used first (`reims-vgpu`'s
-      `decode/surface_cache.rs`, "Within a budget"). The device's summary of
-      its caches counts the blocks past the budget and the most bytes the
-      caches held.
+      locks, which a cache keeps in the GPU's memory. The caches fit one budget
+      together, deferred or not, on any GPU, a share of the GPU's memory budget
+      as the platform answers it, read again while the VM runs. They are host
+      RAM beside the guest's pages here, and the budget is half of it, twice the
+      deferred blocks' (a quarter held a WebGL page's surfaces in place on a
+      Radeon 780M with an 8 GiB guest, at 1385 MiB, and its frames fell from
+      33.0 to 24.6 a second; unbounded, the caches held 1762 MiB at most). On a
+      GPU of its own memory they are that memory, beside everything else the
+      runtime places there for the guest, and the budget is two thirds of it:
+      unbounded on a 4 GiB Radeon RX 550, the caches were the most of what QEMU
+      asked of the card when it asked for more than the card has (a browser's 3D
+      page and a video), and two thirds lies under what they hold that no budget
+      can trim there (`reims-vgpu`'s `graphics.rs`, `cache_budget`). A cached
+      block past it gets no cache and lies in place in its pages, its buffers
+      over its view, as where the platform makes no cache; a deferral past it is
+      refused, and the kext names its pages. In the per-shape form, the Vulkan
+      platform's, every block keeps its cache past it, and the budget trims the
+      shapes no texture references instead, least recently used first
+      (`reims-vgpu`'s `decode/surface_cache.rs`, "Within a budget"). The
+      device's summary of its caches counts the blocks past the budget and the
+      most bytes the caches held.
 
-      Before 2026-11-16 such a host offered another mode instead, a cache
-      only of the surfaces whose pages its textures could not use in place,
-      which the kext asked surface by surface. No host offers it or carries it
-      out any more. Its feature bits, 29 and 30, the ask's flag (bit 4 of a
-      `SURFACE_PAGES`' flags) and the answer's status, 7, are not given again,
-      and a host answers an ask `RGFX_STATUS_INVALID_ARGUMENT`.
+      Feature bits 29 and 30, the ask's flag (bit 4 of a `SURFACE_PAGES`'
+      flags) and the answer's status, 7, belonged to a mode no host offers any
+      more and are not given again; a host answers an ask
+      `RGFX_STATUS_INVALID_ARGUMENT`.
       The guest lays its surfaces' rows out as the GPU's images take them
       in place: where the host's GPU aligns a linear image's rows to more
       than IOSurface's 64 bytes (256 on RADV), the host says so in the
@@ -1245,46 +1231,43 @@ It was built in stages, which the sections are named after:
       the driver writes the access unit's length into the block when the
       encode is done, before the schedule returns
       (`encodeInteractive`, `guest/bundle/src/RgfxVideoDriver.cpp`).
-    - **HEVC encode takes the plug-in's Intel route.** AppleGVA's HEVC
-      encoder plug-in (`hevc.gva`) drives no AMD driver. On an x86-64 Mac it
-      finds its GPU encoder by name: the last service named
-      `IntelAccelerator` whose `IOGVACodec` names an Intel generation, with
-      `IOGVAHEVCEncode` and `IOVARendererID` on it; VideoToolbox lists that
-      encoder with the capabilities its `IOGVAHEVCEncodeCapabilities`
-      carries. With no such service, a session requiring hardware failed
-      −12903, one naming our GPU too (**measured**, macOS 26.7.2 guest, RX
-      7900 XTX host, m3-max-77226). So where the caps list an HEVC encoder
-      of Main from NV12 and Main 10 from P010 with a constant QP among its
-      rate controls, which codes a frame in place of the last
-      (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`, below; `rgfxHevcEncode`), the
-      accelerator, once registered,
-      attaches a plain `IOService` named `IntelAccelerator` as its child
-      (`publishHevcEncoder`, `guest/kext/src/RgfxAccelerator.cpp`):
-      `IOGVACodec` "Gen9", `IOGVAHEVCEncode` "2", our `IOVARendererID`, and
-      Main and Main 10, up to the encoder's level, rated as the H.264
-      encoder. It carries no `IODVDBundleName`, which AppleGVA's own loader
-      looks for, and no Metal device or framebuffer hangs off it.
-      - **Both profiles, or no nub.** The plug-in names two profiles, Main
-        and Main 10, and reads four source formats, `420v`, `420f`, `x420`
-        and `xf20` (macOS 26.7.1's plug-in). VideoToolbox
-        hands it a session of a profile the nub does not list: a Main 10
-        session on a nub of Main alone was made on `hevc.gva`, and its first
-        frame came to the driver with a 10-bit source (Iris Xe and Radeon
-        780M hosts, m3-max-77365 and m3-max-77368). The driver's create sees
-        only the session's size, so it cannot refuse such a session, and the
-        nub stands only where the host encodes both profiles. A host of Main
-        alone gets none, and VideoToolbox encodes HEVC in software, as
-        before. A try published the nub with Main alone where the host
-        encodes no Main 10, with a driver that took such a host's encoder
-        and failed a Main 10 frame's settings, on an RX 550 host with a
-        macOS 26.7.2 guest. A Main session that required the hardware
-        encoder was made on `hevc.gva`, and the host decoded all 30 of its
-        frames. Two Main 10 sessions were made on `hevc.gva` too, one with
-        no encoder specification, as an app makes one, and one that
-        required the hardware. Each emitted none of its 30 frames and
-        reported no error (**measured**, 2026-12-03, m3-max-85941). With
-        Main alone, a Main 10 encode that VideoToolbox does in software
-        would get nothing back, so the rule stands.
+    - **HEVC encode takes the plug-in's Intel route.** AppleGVA's HEVC encoder
+      plug-in (`hevc.gva`) drives no AMD driver. On an x86-64 Mac it finds its
+      GPU encoder by name: the last service named `IntelAccelerator` whose
+      `IOGVACodec` names an Intel generation, with `IOGVAHEVCEncode` and
+      `IOVARendererID` on it; VideoToolbox lists that encoder with the
+      capabilities its `IOGVAHEVCEncodeCapabilities` carries. With no such
+      service, a session requiring hardware failed −12903, one naming our GPU
+      too (**measured**, macOS 26.7.2 guest, RX 7900 XTX host). So where the
+      caps list an HEVC encoder of Main from NV12 and Main 10 from P010 with a
+      constant QP among its rate controls, which codes a frame in place of the
+      last (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`, below; `rgfxHevcEncode`), the
+      accelerator, once registered, attaches a plain `IOService` named
+      `IntelAccelerator` as its child (`publishHevcEncoder`,
+      `guest/kext/src/RgfxAccelerator.cpp`): `IOGVACodec` "Gen9",
+      `IOGVAHEVCEncode` "2", our `IOVARendererID`, and Main and Main 10, up to
+      the encoder's level, rated as the H.264 encoder. It carries no
+      `IODVDBundleName`, which AppleGVA's own loader looks for, and no Metal
+      device or framebuffer hangs off it.
+      - **Both profiles, or no nub.** The plug-in names two profiles, Main and
+        Main 10, and reads four source formats, `420v`, `420f`, `x420` and
+        `xf20` (macOS 26.7.1's plug-in). VideoToolbox hands it a session of a
+        profile the nub does not list: a Main 10 session on a nub of Main alone
+        was made on `hevc.gva`, and its first frame came to the driver with a
+        10-bit source (Iris Xe and Radeon 780M hosts). The driver's create sees
+        only the session's size, so it cannot refuse such a session, and the nub
+        stands only where the host encodes both profiles. A host of Main alone
+        gets none, and VideoToolbox encodes HEVC in software, as before. A try
+        published the nub with Main alone where the host encodes no Main 10,
+        with a driver that took such a host's encoder and failed a Main 10
+        frame's settings, on an RX 550 host with a macOS 26.7.2 guest. A Main
+        session that required the hardware encoder was made on `hevc.gva`, and
+        the host decoded all 30 of its frames. Two Main 10 sessions were made on
+        `hevc.gva` too, one with no encoder specification, as an app makes one,
+        and one that required the hardware. Each emitted none of its 30 frames
+        and reported no error (**measured**, 2026-12-03). With Main alone, a
+        Main 10 encode that VideoToolbox does in software would get nothing
+        back, so the rule stands.
       - **The driver path is a link to the bundle.** The plug-in loads the
         driver the generation names, `AppleIntelSKLGraphicsVADriver.bundle`,
         from `/Library/GPUBundles` before `/System/Library/Extensions`, and
@@ -1371,40 +1354,37 @@ It was built in stages, which the sections are named after:
         AVAssetImageGenerator and AVAssetReader, at a mean difference of
         0.61 on VA-API (a Radeon 780M) and 0.59 on NVENC (an RTX 3090),
         where the case allows 6 (**measured**, 2026-12-06).
-      - **A frame coded again is coded in place.** Where a frame's access
-        unit comes out over the session's data rate limit
-        (`kVTCompressionPropertyKey_DataRateLimits`), the plug-in codes the
-        same frame again at a QP 3 higher, twice at most, and drops the
-        first; nothing of the limit reaches the driver. Sent as a new frame,
-        the retry was coded on the host after the dropped one and predicted
-        from it: at a limit of 1 Mbit a second at 1080p, each session's 5
-        retries, all of P pictures, left gaps in the stream's order counts,
-        and VideoToolbox decoded 134 and 149 of 300 frames back, failing the
-        rest −17694 (**measured**, Main and Main 10, RX 7900 XTX host,
-        m3-max-77530; H.264's encoder made no retry there, and its 300
-        frames decoded). The command carries no frame counter, so the driver
-        takes a command of a P picture whose order count (the whole
-        PicOrderCntVal, `+0x4`, not the slice header's least significant
-        bits) and source surface are the last frame's as the retry
-        (`hevcCodesAgain`), and sends it with `RGFX_VIDEO_ENCODE_IN_PLACE`
-        and the last frame's index; the host codes it from the references
-        the last one was coded from, with its order count
-        ([video/devices.md](../video/devices.md), "An encode"). A keyframe
-        is never sent in place: the host codes each as an IDR picture, whose
-        order count, 0, a new keyframe from the last one's surface shares,
-        and a keyframe coded again is sent as a new IDR picture, which the
-        stream decodes as well, the host's rate control counting one
-        picture more. A frame after one the host failed is never coded in
-        place. The host's sessions for the plug-in have no
-        B pictures (the driver sends none), and a host refuses a frame in
-        place in a session of B pictures, failing it. The nub stands only
-        where the host codes in place: an NVENC host whose driver refuses
-        it gets none (`checked_in_place`). Sent in place, at the same limit
-        the plug-in coded 2 to 30 frames of a session again: no gap in the
-        order counts, all 300 frames decoded back, and the most bytes in a
-        second 1.7% to 3.0% over the limit (**measured**, Main and Main 10,
-        m3-max-77611 RX 7900 XTX, m3-max-77609 RTX 3090, m3-max-77627 Iris
-        Xe; [video/bugs.md](../video/bugs.md) B100).
+      - **A frame coded again is coded in place.** Where a frame's access unit
+        comes out over the session's data rate limit
+        (`kVTCompressionPropertyKey_DataRateLimits`), the plug-in codes the same
+        frame again at a QP 3 higher, twice at most, and drops the first;
+        nothing of the limit reaches the driver. Sent as a new frame, the retry
+        was coded on the host after the dropped one and predicted from it: at a
+        limit of 1 Mbit a second at 1080p, each session's 5 retries, all of P
+        pictures, left gaps in the stream's order counts, and VideoToolbox
+        decoded 134 and 149 of 300 frames back, failing the rest −17694
+        (**measured**, Main and Main 10, RX 7900 XTX host; H.264's encoder made
+        no retry there, and its 300 frames decoded). The command carries no
+        frame counter, so the driver takes a command of a P picture whose order
+        count (the whole PicOrderCntVal, `+0x4`, not the slice header's least
+        significant bits) and source surface are the last frame's as the retry
+        (`hevcCodesAgain`), and sends it with `RGFX_VIDEO_ENCODE_IN_PLACE` and
+        the last frame's index; the host codes it from the references the last
+        one was coded from, with its order count
+        ([video/devices.md](../video/devices.md), "An encode"). A keyframe is
+        never sent in place: the host codes each as an IDR picture, whose order
+        count, 0, a new keyframe from the last one's surface shares, and a
+        keyframe coded again is sent as a new IDR picture, which the stream
+        decodes as well, the host's rate control counting one picture more. A
+        frame after one the host failed is never coded in place. The host's
+        sessions for the plug-in have no B pictures (the driver sends none), and
+        a host refuses a frame in place in a session of B pictures, failing it.
+        The nub stands only where the host codes in place: an NVENC host whose
+        driver refuses it gets none (`checked_in_place`). Sent in place, at the
+        same limit the plug-in coded 2 to 30 frames of a session again: no gap
+        in the order counts, all 300 frames decoded back, and the most bytes in
+        a second 1.7% to 3.0% over the limit (**measured**, Main and Main 10, RX
+        7900 XTX, RTX 3090, Iris Xe; [video/bugs.md](../video/bugs.md) B100).
       - **What the driver does not take.** The plug-in writes a QP for each
         32×32 CTU before each frame (pool 27, one 32-bit value a CTU, within
         a few steps of the frame's QP); the host codes the frame's QP
@@ -1416,10 +1396,10 @@ It was built in stages, which the sections are named after:
         before came to, and lands a session's average bit rate within 6% of
         the one asked on two of the three GPUs below. The record's per-CTU
         statistics steer only the QP map, which the host does not take.
-      - The route is macOS 26.7.1's plug-in's, booted on 26.7.2. On an Iris
-        Xe host (m3-max-77329), a session requiring hardware was made on
-        `hevc.gva`, and its 10 frames at 1080p were coded on iHD, with the
-        keyframes where the session asked for them.
+      - The route is macOS 26.7.1's plug-in's, booted on 26.7.2. On an Iris Xe
+        host, a session requiring hardware was made on `hevc.gva`, and its 10
+        frames at 1080p were coded on iHD, with the keyframes where the session
+        asked for them.
       - **What a session gets** (**measured**, macOS 26.7.2 guest, 1080p,
         300 frames at 8 Mbit/s, each decoded back by VideoToolbox and
         compared with its source; the host's own encoder, ffmpeg's NVENC at
@@ -1428,51 +1408,46 @@ It was built in stages, which the sections are named after:
 
         | GPU | Main: bit rate, luma | Main 10: bit rate, luma | host's own luma, Main / Main 10 |
         |---|---|---|---|
-        | RX 7900 XTX (m3-max-77475) | 105.1%, 45.02 dB | 104.8%, 45.17 dB | 45.19 / 45.63 dB |
-        | Iris Xe (m3-max-77476) | 103.5%, 48.04 dB | 98.1%, 48.86 dB | 47.92 / 49.35 dB |
-        | RTX 3090 (m3-max-77477) | 100.7%, 44.81 dB | 106.1%, 45.06 dB | 45.76 / 46.60 dB |
+        | RX 7900 XTX | 105.1%, 45.02 dB | 104.8%, 45.17 dB | 45.19 / 45.63 dB |
+        | Iris Xe | 103.5%, 48.04 dB | 98.1%, 48.86 dB | 47.92 / 49.35 dB |
+        | RTX 3090 | 100.7%, 44.81 dB | 106.1%, 45.06 dB | 45.76 / 46.60 dB |
 
-        NVENC's own Main 10 encode of the same frames at 8 Mbit/s came to
-        104.6% (the 3090's 106.1% is [video/bugs.md](../video/bugs.md)
-        B97). Main 10 sessions whose frames came from the session's pool
-        taken once and kept, or from the app's own 8-bit buffers, decoded
-        back as the pool's did (30 frames, as ffmpeg decodes them: 45.09 dB
-        of luma on the XTX, 48.97 on the Iris Xe, 45.03 on the 3090). A
-        session of a size the host does not encode, 64×64 or 128×96, was
-        made on the guest's software encoder (`hevc.vcp`), as before. With
-        frames coded in place (m3-max-77615, m3-max-77613, m3-max-77614),
-        the same sessions' streams came out byte for byte the same on the
-        XTX and the 3090, and on the Iris Xe but for 205 bytes of one.
-      - **A keyframe every frame comes to 4 to 5 times the asked rate, as
-        on a real Intel Mac** (**measured**, `MaxKeyFrameInterval` 1, 1080p,
-        30 distinct frames from one reused source buffer at 8 Mbit/s). The
-        plug-in lowers its QP frame after frame, its slices' QPs falling
-        from 20 to 13, so each frame comes out larger than the one before:
-        411.5% of the asked on the Iris Xe (m3-max-77627), 427.8% on the RTX
-        3090 (m3-max-77609) and 496.8% on the RX 7900 XTX (m3-max-77611),
-        every frame decoding back. A real Intel Mac's `hevc.gva` (a 2019
-        MacBook Pro, macOS 26.7.1) came to 571.8% in the same test, with the
-        same QPs frame for frame (m3-max-77635). The host's own encoders,
-        given the same frames with a keyframe every frame, came to 99.6% to
-        122.3%.
-      - **VideoToolbox replaces a session's pixel buffer pool.** On
-        `hevc.gva`, the pool `VTCompressionSessionGetPixelBufferPool`
-        answered before the encoder started is replaced when it starts: at
-        the third frame of a Main 10 session, by another pool of `420v`, on
-        a real Intel Mac (macOS 26.7.1, m3-max-77481) as on ours
-        (m3-max-77475), and at the first frame of a Main session on ours.
-        An app that keeps the first pool without retaining it reads freed
-        memory from then on; one that takes the pool again for each frame,
-        or retains it, does not.
-      - **Speed** (**measured**, Iris Xe, m3-max-77497, the host's whole
-        machine): at 1080p, 94 to 118 frames a second, where the guest's
-        software encoder made 3.2 to 3.3; at 8192×4320, 10.3 and 10.8, where
-        software made 0.5 (B98). Per 8K frame, of 93 to 97 ms, the host's GPU
-        wrote the encoder's input in 12.4 to 12.7 ms and the app copied into
-        its buffers in 8.5 to 10.9 ms; the rest is the host's encode and the
-        guest's round trip. Those 30 8K frames at 60 Mbit/s came to 118% of
-        the rate asked and 44.87 dB of luma, where software's came to 91%
-        and 48.12 dB (B99).
+        NVENC's own Main 10 encode of the same frames at 8 Mbit/s came to 104.6%
+        (the 3090's 106.1% is [video/bugs.md](../video/bugs.md) B97). Main 10
+        sessions whose frames came from the session's pool taken once and kept,
+        or from the app's own 8-bit buffers, decoded back as the pool's did (30
+        frames, as ffmpeg decodes them: 45.09 dB of luma on the XTX, 48.97 on
+        the Iris Xe, 45.03 on the 3090). A session of a size the host does not
+        encode, 64×64 or 128×96, was made on the guest's software encoder
+        (`hevc.vcp`), as before. With frames coded in place, the same sessions'
+        streams came out byte for byte the same on the XTX and the 3090, and on
+        the Iris Xe but for 205 bytes of one.
+      - **A keyframe every frame comes to 4 to 5 times the asked rate, as on a
+        real Intel Mac** (**measured**, `MaxKeyFrameInterval` 1, 1080p, 30
+        distinct frames from one reused source buffer at 8 Mbit/s). The plug-in
+        lowers its QP frame after frame, its slices' QPs falling from 20 to 13,
+        so each frame comes out larger than the one before: 411.5% of the asked
+        on the Iris Xe, 427.8% on the RTX 3090 and 496.8% on the RX 7900 XTX,
+        every frame decoding back. A real Intel Mac's `hevc.gva` (a 2019 MacBook
+        Pro, macOS 26.7.1) came to 571.8% in the same test, with the same QPs
+        frame for frame. The host's own encoders, given the same frames with a
+        keyframe every frame, came to 99.6% to 122.3%.
+      - **VideoToolbox replaces a session's pixel buffer pool.** On `hevc.gva`,
+        the pool `VTCompressionSessionGetPixelBufferPool` answered before the
+        encoder started is replaced when it starts: at the third frame of a Main
+        10 session, by another pool of `420v`, on a real Intel Mac (macOS
+        26.7.1) as on ours, and at the first frame of a Main session on ours. An
+        app that keeps the first pool without retaining it reads freed memory
+        from then on; one that takes the pool again for each frame, or retains
+        it, does not.
+      - **Speed** (**measured**, Iris Xe, the host's whole machine): at 1080p,
+        94 to 118 frames a second, where the guest's software encoder made 3.2
+        to 3.3; at 8192×4320, 10.3 and 10.8, where software made 0.5 (B98). Per
+        8K frame, of 93 to 97 ms, the host's GPU wrote the encoder's input in
+        12.4 to 12.7 ms and the app copied into its buffers in 8.5 to 10.9 ms;
+        the rest is the host's encode and the guest's round trip. Those 30 8K
+        frames at 60 Mbit/s came to 118% of the rate asked and 44.87 dB of luma,
+        where software's came to 91% and 48.12 dB (B99).
     - **The HEVC output surface is named in the parameters, not on the
       command.** An H.264 decode arrives as a pipeline whose transfer command
       carries the output surface; an HEVC decode is a bare decode command with
@@ -1608,56 +1583,50 @@ It was built in stages, which the sections are named after:
       into it. The notification port is type
       0. Apple's kext of that class binds only to Apple's VM device
       (106b:1a03), which no VM of ours has, so it never loads beside ours.
-    - **The wire:** `VT_MESSAGE` on ring 0 carries one message: its length,
-      the guest RAM runs of the client's message buffer that hold it, and
-      each IOSurface it lends as a record (`RgfxVtSurface`: the kext's name
-      for the lend, the surface's ID, pixel format, size and planes) and the
-      runs of its pages. A command on ring 0 is at most 16 KiB, about 1,000
-      runs: a surface whose pages make more (a large frame's, its pages
-      scattered: a 4K frame of 10-bit samples is about 1,500 pages of 16
-      KiB) sends the runs of its run table instead
-      (`RGFX_VT_SURFACE_RUN_TABLE`), wired memory of the kext's that lists
-      its runs in order, which the host reads as it takes the message and
-      the kext frees as it lets go of the lend (measured: a 4K Main 10
-      stream's hardware decode on arm64 macOS 15.6.1 under TCG on a 780M
-      host failed every frame -12902 while the kext refused such lends, and
-      matched the software decode with a run table of 1,520 runs,
-      2026-11-16, lane a64video, potluck jobs m3-max-39017 and
-      m3-max-39070). It waits for no
-      command buffer and no buffer waits for it. The host reads the message
-      from guest RAM, hands it to its session layer, and answers
+    - **The wire:** `VT_MESSAGE` on ring 0 carries one message: its length, the
+      guest RAM runs of the client's message buffer that hold it, and each
+      IOSurface it lends as a record (`RgfxVtSurface`: the kext's name for the
+      lend, the surface's ID, pixel format, size and planes) and the runs of its
+      pages. A command on ring 0 is at most 16 KiB, about 1,000 runs: a surface
+      whose pages make more (a large frame's, its pages scattered: a 4K frame of
+      10-bit samples is about 1,500 pages of 16 KiB) sends the runs of its run
+      table instead (`RGFX_VT_SURFACE_RUN_TABLE`), wired memory of the kext's
+      that lists its runs in order, which the host reads as it takes the message
+      and the kext frees as it lets go of the lend (measured: a 4K Main 10
+      stream's hardware decode on arm64 macOS 15.6.1 under TCG on a 780M host
+      failed every frame -12902 while the kext refused such lends, and matched
+      the software decode with a run table of 1,520 runs, 2026-11-16). It waits
+      for no command buffer and no buffer waits for it. The host reads the
+      message from guest RAM, hands it to its session layer, and answers
       `VT_STATUS` with the status VideoToolbox's host side would return. A
-      message from the host (a reply, a request, an emitted frame; 16 KiB
-      at most, the framework's dequeue buffer) goes into the VideoToolbox
-      ring, a 2 MiB ring of the device's at region offset 0x20000, and a
-      24-byte `VT_RING` on the control completion ring carries the ring's
-      count through it; the kext takes the ring's messages through that
-      count as it takes the event, so each keeps its place among the
-      control ring's events. Where the guest did not take `VT_RING`, or
-      the ring has no room for the message, it comes as a `VT_MESSAGE`
-      event on the control completion ring, its bytes inline. The kext
-      gives it to every client that registered its UUID, and a `Bye!` to
-      every client with each UUID written in, as Apple's kext does.
-    - **The host's messages keep off the control completion ring.** An
-      encode's frame at 1080p and 8 Mbit/s is two or more messages of 16
-      KiB, and two of them do not fit that ring's 32 KiB at once: while
-      the messages went there, an encode filled it about once a frame
-      (`control-ring-full` and `control-ring-post-waited` about 590 times
-      in a boot's encode bench, arm64 26.6.2 under TCG, lane a64video,
-      potluck job m3-max-38178), and a full ring holds back the display's
-      `VBLANK`s and the presents' answers. The VideoToolbox ring holds 127
-      such messages, and the session waits for the guest only at a frame's
-      last, so a frame of up to about 2 MiB goes in at once. The ring is
-      the device's memory, in the room between the control completion
-      ring's span and the guest's allocations, which the kexts map with the
-      control rings: the kext wires nothing of the guest's RAM for it, and
-      there is nothing to free at the service's stop or the kext's unload.
-      A message that finds it full goes onto the control completion ring
-      (`vt-ring-full`, once a spell). A deregistration of a
-      UUID the client registered sends the host `-uui` for it, and so does
-      a client's close for each UUID it holds, as Apple's kext does. The
-      host closes the session of a `-uui`, a `-dec`, `-enc` or `-mep`, each
-      session at an `-all`, and the one a create of its UUID replaces
+      message from the host (a reply, a request, an emitted frame; 16 KiB at
+      most, the framework's dequeue buffer) goes into the VideoToolbox ring, a 2
+      MiB ring of the device's at region offset 0x20000, and a 24-byte `VT_RING`
+      on the control completion ring carries the ring's count through it; the
+      kext takes the ring's messages through that count as it takes the event,
+      so each keeps its place among the control ring's events. Where the guest
+      did not take `VT_RING`, or the ring has no room for the message, it comes
+      as a `VT_MESSAGE` event on the control completion ring, its bytes inline.
+      The kext gives it to every client that registered its UUID, and a `Bye!`
+      to every client with each UUID written in, as Apple's kext does.
+    - **The host's messages keep off the control completion ring.** An encode's
+      frame at 1080p and 8 Mbit/s is two or more messages of 16 KiB, and two of
+      them do not fit that ring's 32 KiB at once: while the messages went there,
+      an encode filled it about once a frame (`control-ring-full` and
+      `control-ring-post-waited` about 590 times in a boot's encode bench, arm64
+      26.6.2 under TCG), and a full ring holds back the display's `VBLANK`s and
+      the presents' answers. The VideoToolbox ring holds 127 such messages, and
+      the session waits for the guest only at a frame's last, so a frame of up
+      to about 2 MiB goes in at once. The ring is the device's memory, in the
+      room between the control completion ring's span and the guest's
+      allocations, which the kexts map with the control rings: the kext wires
+      nothing of the guest's RAM for it, and there is nothing to free at the
+      service's stop or the kext's unload. A message that finds it full goes
+      onto the control completion ring (`vt-ring-full`, once a spell). A
+      deregistration of a UUID the client registered sends the host `-uui` for
+      it, and so does a client's close for each UUID it holds, as Apple's kext
+      does. The host closes the session of a `-uui`, a `-dec`, `-enc` or `-mep`,
+      each session at an `-all`, and the one a create of its UUID replaces
       (`paravirt::Host`): its requests waiting for the guest end at once, it
       sends nothing more but the `rels` of what it was lent, and its thread
       carries out no message past the one in hand. The device's release ends
@@ -1683,147 +1652,128 @@ It was built in stages, which the sections are named after:
       guest closed just before among them, so nothing of a session writes
       the rebooted guest's memory; one that has not ended within the
       reset's bound ends the process, as GPU work that outlives it does.
-    - **The answers are the host's arms'.** `decs` lists one decoder for
-      each codec the caps decode, `dcap` its profiles and level from the
-      caps' entry; a codec the host lacks is not listed, so VideoToolbox
-      decodes it in software as on a Mac without it. AV1 is listed with no
-      entry in the caps, which carry what an x86-64 guest's AppleGVA reads,
-      and AppleGVA decodes no AV1: where the arm's own query lists AV1's
-      Main profile, `decs` lists `av01`, `dcap` profile 0 at level 19 (6.3,
-      the top level an M3's own AV1 decoder lists), and a stream of another
-      profile is refused at its session's start, as no output format holds
-      its frames whole ([devices.md](../video/devices.md), "AV1 on arm64
-      guests"). A create of a listed
-      decoder starts a decoder session (`reims_vgpu_video::paravirt`'s
-      `decoder`), whose pictures the host's video arm decodes and lands in
-      the surface the guest lent for each (`crates/reims-vgpu/src/graphics/vt.rs`;
-      on VA-API, written there by the driver's video processing where it
-      takes the surface's layout, on NVDEC by the GPU into the surface's
-      pages registered with CUDA, else copied by the CPU). A decoder
-      session also starts a tile session (`dsts`), as CMPhoto's
-      `VTTileDecompressionSession` asks of a HEIC image's grid, where the arm
-      lands a part of a picture (on VA-API and on NVDEC: the picture's crop
-      narrowed to the tile's region, written as a whole picture is): each
-      tile (`dtil`) lands in the surface it lends, emitted (`TDem`) before
-      its reply. An arm that lands no parts answers `kVTUnimplementedErr`,
-      and VideoToolbox decodes the image in software. So does a tile session
-      on a stream whose pictures the host decodes none of, and a decoder
-      session's `dsta` on one is refused with
-      `kVTVideoDecoderUnsupportedDataFormatErr`: the arms decode 4:2:0
-      pictures, of 8 bits, or 10 in HEVC, in the profiles and tools the
-      codec's `check_supported` takes, at the coded sizes the arm's own
-      query of its decoder lists (NVDEC's caps of the codec at the
-      stream's chroma format and depth; the VA driver's decoder of the
-      stream's profile, from its surfaces' least size up to the least of
-      its config's and its surfaces' largest;
-      [devices.md](../video/devices.md), "A stream outside the host
-      decoder's sizes"), and NVDEC and VA-API also HEVC's
-      range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
-      where the arm's own query lists a decoder of the stream: NVDEC's caps
-      for its chroma format, depth and size, or the VA
-      driver's decoder of the stream's range extensions profile with the
-      render targets and surfaces it needs at that size (iHD's). Each
-      picture lands in the format the guest's own software decoder gives
-      the stream, which `TDrs` names (`PixelFormat::of`: '420v', 'x420' and
-      'tv20' at 8, 10 and 12 bits of 4:2:0, '422v', 'x422' and 'tv22' of
-      4:2:2, '444v', 'x444' and 'tv44' of 4:4:4, and their full-range
-      forms): NVDEC's 4:2:0 and 4:2:2 (NV16, P216) and VA-API's P012 by a
-      copy, as Main 10's;
-      NVDEC's three 4:4:4 planes interleaved by the runtime device's GPU at
-      8 bits where CUDA imports the device's exportable buffers, else by
-      the CPU; VA-API's XYUV split by the runtime device's GPU where the
-      display's import check passed XYUV, else by the CPU, and its other
-      packed surfaces (YUY2, Y210, Y212, Y410, Y412) split by the CPU,
-      each picture the CPU converts counted
+    - **The answers are the host's arms'.** `decs` lists one decoder for each
+      codec the caps decode, `dcap` its profiles and level from the caps' entry;
+      a codec the host lacks is not listed, so VideoToolbox decodes it in
+      software as on a Mac without it. AV1 is listed with no entry in the caps,
+      which carry what an x86-64 guest's AppleGVA reads, and AppleGVA decodes no
+      AV1: where the arm's own query lists AV1's Main profile, `decs` lists
+      `av01`, `dcap` profile 0 at level 19 (6.3, the top level an M3's own AV1
+      decoder lists), and a stream of another profile is refused at its
+      session's start, as no output format holds its frames whole
+      ([devices.md](../video/devices.md), "AV1 on arm64 guests"). A create of a
+      listed decoder starts a decoder session (`reims_vgpu_video::paravirt`'s
+      `decoder`), whose pictures the host's video arm decodes and lands in the
+      surface the guest lent for each (`crates/reims-vgpu/src/graphics/vt.rs`;
+      on VA-API, written there by the driver's video processing where it takes
+      the surface's layout, on NVDEC by the GPU into the surface's pages
+      registered with CUDA, else copied by the CPU). A decoder session also
+      starts a tile session (`dsts`), as CMPhoto's `VTTileDecompressionSession`
+      asks of a HEIC image's grid, where the arm lands a part of a picture (on
+      VA-API and on NVDEC: the picture's crop narrowed to the tile's region,
+      written as a whole picture is): each tile (`dtil`) lands in the surface it
+      lends, emitted (`TDem`) before its reply. An arm that lands no parts
+      answers `kVTUnimplementedErr`, and VideoToolbox decodes the image in
+      software. So does a tile session on a stream whose pictures the host
+      decodes none of, and a decoder session's `dsta` on one is refused with
+      `kVTVideoDecoderUnsupportedDataFormatErr`: the arms decode 4:2:0 pictures,
+      of 8 bits, or 10 in HEVC, in the profiles and tools the codec's
+      `check_supported` takes, at the coded sizes the arm's own query of its
+      decoder lists (NVDEC's caps of the codec at the stream's chroma format and
+      depth; the VA driver's decoder of the stream's profile, from its surfaces'
+      least size up to the least of its config's and its surfaces' largest;
+      [devices.md](../video/devices.md), "A stream outside the host decoder's
+      sizes"), and NVDEC and VA-API also HEVC's range extensions, 4:2:0, 4:2:2
+      and 4:4:4 at 8, 10 and 12 bits, where the arm's own query lists a decoder
+      of the stream: NVDEC's caps for its chroma format, depth and size, or the
+      VA driver's decoder of the stream's range extensions profile with the
+      render targets and surfaces it needs at that size (iHD's). Each picture
+      lands in the format the guest's own software decoder gives the stream,
+      which `TDrs` names (`PixelFormat::of`: '420v', 'x420' and 'tv20' at 8, 10
+      and 12 bits of 4:2:0, '422v', 'x422' and 'tv22' of 4:2:2, '444v', 'x444'
+      and 'tv44' of 4:4:4, and their full-range forms): NVDEC's 4:2:0 and 4:2:2
+      (NV16, P216) and VA-API's P012 by a copy, as Main 10's; NVDEC's three
+      4:4:4 planes interleaved by the runtime device's GPU at 8 bits where CUDA
+      imports the device's exportable buffers, else by the CPU; VA-API's XYUV
+      split by the runtime device's GPU where the display's import check passed
+      XYUV, else by the CPU, and its other packed surfaces (YUY2, Y210, Y212,
+      Y410, Y412) split by the CPU, each picture the CPU converts counted
       (`video-pictures-cpu-converted`; `graphics::nvidia`'s,
-      `graphics::gather`'s, `graphics::vaapi`'s and
-      `graphics::vaapi::xyuv`'s module docs, and
-      [devices.md](../video/devices.md), "HEVC's range extensions on arm64
-      guests"). A
-      stream the codec refuses (monochrome, a HEIC image's alpha item, a
-      depth past 12 bits, screen content coding), or one the arm declines
-      (a stream of a coded size outside its decoder's, as HEVC under
-      NVDEC's 144x144; a range extensions stream on a VA driver without
-      its decoder, radeonsi's, or on an NVIDIA GPU whose caps lack it,
-      as the RTX 3090's lack HEVC 4:2:2: the arm's `guest_declines`), is
-      then
-      refused at
-      the session's start, not at
-      each tile or frame, and every tile a session takes lands in the
-      format its `TDrs` names. The refusal's warning names the stream and
-      why: the codec's refusal or the arm's decline, its codec, its
-      profile (HEVC's `general_profile_idc`, H.264's `profile_idc`, AV1's
-      `seq_profile`), its
-      `chroma_format_idc`, its luma and chroma bit depths and its coded
-      size, written for the first stream of each codec, profile, chroma
-      format and depths in a boot, and counted for the rest. On arm64 macOS 26.6.2 under TCG on a 780M host
-      (2026-11-21), sips's decodes of a 356x356 4:4:4 thumbnail and of a
-      512x512 picture's monochrome alpha item each start a tile session
-      that is refused so; VideoToolbox decodes them in software, within
-      2/255 of the M3's own decode of each file, where a tile session that
-      took them left sips no picture. Measured on an M3 Max
-      on macOS 27.0.1 (oracle job m3-max-39549): CMPhoto decodes Mac Blue,
-      6016x6016, as 36 tiles of 1024x1024, each whole into a 1024x1024
-      `420f` buffer of its own, asynchronous, and Apple's hardware decoder
-      answers each synchronously. `encs` lists one
-      encoder for each codec the arm encodes the guest's frames of (on
-      VA-API and on NVENC, each codec it encodes a profile of), by the ID of Apple's
-      hardware encoder of the codec (`com.apple.videotoolbox.videoencoder.ave.avc`,
-      `.ave.hevc`): the guest's VideoToolbox registers each entry as
-      `paravirtualized:<ID>`, and its own two paravirtual encoders, the
-      hardware encoders its apps get, open the one of Apple's ID and fail
-      (`kVTInvalidSessionErr`) where the host lists none. A create of a
-      listed encoder, by that ID or by none, starts an encoder session
-      (`paravirt`'s `encoder`): the arm encodes each source frame
-      from the surface the guest lent for it, copied by the GPU from a
-      buffer over its pages into an input surface of the encoder's (on
-      NVENC, into memory CUDA imported, which NVENC registers as input;
-      else read through the host's view of the pages), and the session emits
-      the samples, asking the guest for the stream's format description
-      first (`Efds`), then lets go of the surface. `meps` lists no
-      processor; a create of an encoder not listed is answered with a
-      refusal in its reply's `,err`, as for a codec the host lacks.
-      A host with no arm offers no caps and the kext publishes no service:
-      the guest's VideoToolbox is then not a guest's.
+      `graphics::gather`'s, `graphics::vaapi`'s and `graphics::vaapi::xyuv`'s
+      module docs, and [devices.md](../video/devices.md), "HEVC's range
+      extensions on arm64 guests"). A stream the codec refuses (monochrome, a
+      HEIC image's alpha item, a depth past 12 bits, screen content coding), or
+      one the arm declines (a stream of a coded size outside its decoder's, as
+      HEVC under NVDEC's 144x144; a range extensions stream on a VA driver
+      without its decoder, radeonsi's, or on an NVIDIA GPU whose caps lack it,
+      as the RTX 3090's lack HEVC 4:2:2: the arm's `guest_declines`), is then
+      refused at the session's start, not at each tile or frame, and every tile
+      a session takes lands in the format its `TDrs` names. The refusal's
+      warning names the stream and why: the codec's refusal or the arm's
+      decline, its codec, its profile (HEVC's `general_profile_idc`, H.264's
+      `profile_idc`, AV1's `seq_profile`), its `chroma_format_idc`, its luma and
+      chroma bit depths and its coded size, written for the first stream of each
+      codec, profile, chroma format and depths in a boot, and counted for the
+      rest. On arm64 macOS 26.6.2 under TCG on a 780M host (2026-11-21), sips's
+      decodes of a 356x356 4:4:4 thumbnail and of a 512x512 picture's monochrome
+      alpha item each start a tile session that is refused so; VideoToolbox
+      decodes them in software, within 2/255 of the M3's own decode of each
+      file, where a tile session that took them left sips no picture. Measured
+      on an M3 Max on macOS 27.0.1: CMPhoto decodes Mac Blue, 6016x6016, as 36
+      tiles of 1024x1024, each whole into a 1024x1024 `420f` buffer of its own,
+      asynchronous, and Apple's hardware decoder answers each synchronously.
+      `encs` lists one encoder for each codec the arm encodes the guest's frames
+      of (on VA-API and on NVENC, each codec it encodes a profile of), by the ID
+      of Apple's hardware encoder of the codec
+      (`com.apple.videotoolbox.videoencoder.ave.avc`, `.ave.hevc`): the guest's
+      VideoToolbox registers each entry as `paravirtualized:<ID>`, and its own
+      two paravirtual encoders, the hardware encoders its apps get, open the one
+      of Apple's ID and fail (`kVTInvalidSessionErr`) where the host lists none.
+      A create of a listed encoder, by that ID or by none, starts an encoder
+      session (`paravirt`'s `encoder`): the arm encodes each source frame from
+      the surface the guest lent for it, copied by the GPU from a buffer over
+      its pages into an input surface of the encoder's (on NVENC, into memory
+      CUDA imported, which NVENC registers as input; else read through the
+      host's view of the pages), and the session emits the samples, asking the
+      guest for the stream's format description first (`Efds`), then lets go of
+      the surface. `meps` lists no processor; a create of an encoder not listed
+      is answered with a refusal in its reply's `,err`, as for a codec the host
+      lacks. A host with no arm offers no caps and the kext publishes no
+      service: the guest's VideoToolbox is then not a guest's.
     - **VP9 is this route's alone.** Its caps entry is codec 3
       (`RGFX_VIDEO_CODEC_VP9`), with `RGFX_VIDEO_VP9_PROFILE_0` (4:2:0 at 8
       bits) and `RGFX_VIDEO_VP9_PROFILE_2` (4:2:0 at 10) as the arm decodes
-      them, and its level as `vpcC` numbers it, ten times VP9's: 62, level
-      6.2, the top one, as the arms answer no level. Apple numbers its own
-      levels so: the M3's AV1 decoder answers `VTMaxDecodeLevel` 63 for
-      level 6.3, and lists no capabilities of VP9's, whose decoder is
-      supplemental (read from AppleAVD's registry on the M3, macOS 27.0.1,
-      potluck job m3-max-77311). The x86-64 kexts read no entry past
-      HEVC's, so an older guest skips it and a newer one on an older host
-      finds none, and the device makes no session of codec 3. `decs` lists
+      them, and its level as `vpcC` numbers it, ten times VP9's: 62, level 6.2,
+      the top one, as the arms answer no level. Apple numbers its own levels so:
+      the M3's AV1 decoder answers `VTMaxDecodeLevel` 63 for level 6.3, and
+      lists no capabilities of VP9's, whose decoder is supplemental (read from
+      AppleAVD's registry on the M3, macOS 27.0.1). The x86-64 kexts read no
+      entry past HEVC's, so an older guest skips it and a newer one on an older
+      host finds none, and the device makes no session of codec 3. `decs` lists
       VP9's decoder as `reims-vgpu-video.videodecoder.vp9`, `dcap` its two
-      profiles as 0 and 2; `encs` lists no VP9 encoder. A session's samples
-      come one container sample a `dfrm`, a superframe whole, hidden altref
-      frames inside it (measured: libvpx's streams on arm64 macOS 26.6.2
-      under TCG on an RX 7900 XTX host, 2026-11-27, potluck job
-      m3-max-77263), and `dsta` carries the stream's `vpcC`. The host splits
-      each superframe by its index and decodes every frame, after checking
-      each size against the bytes it holds (`reims_vgpu_video::codec::vp9`).
-      `dsta` refuses with `kVTVideoDecoderUnsupportedDataFormatErr` a
-      stream the arm declines (a profile, chroma format, depth or size its
-      driver lacks) and one of 4:4:0 or VP9's RGB colour space, and arm64
-      macOS then has no VP9 decoder for it (devices.md, "Which hardware").
-      The guest's VideoToolbox, on macOS 14.6.1 as on 26.6.2, lists the
-      decoder once a process registers VP9, and hands it every VP9 stream,
-      though `dcap` names profiles 0 and 2 alone (measured under TCG,
-      2026-11-27, potluck jobs m3-max-77373 and m3-max-77382). So a host
-      whose driver decodes profiles 1 and 3, or 12 bits, takes them with
-      no change to the wire (devices.md, "VP9's profiles 1 and 3 on arm64
-      guests").
-    - **The host offers `VT_MESSAGES` where its arm lands decodes in the
-      guest's surfaces**: on VA-API and on NVDEC, each where it decodes
-      H.264 or HEVC. The arm64e kext publishes the service on macOS 14
-      and later (`rgfxVtServesRelease`), every arm64 release it loads on:
-      macOS 14's and 15's VideoToolbox run the host's sessions as 26's does
-      (measured: arm64 macOS 14.6.1 and 15.6.1 guests under TCG on a 780M
-      host decoded and encoded H.264 and HEVC to the checks 26.6.2 passes,
-      2026-11-16, lane a64video, potluck jobs m3-max-38882 and
-      m3-max-38778).
+      profiles as 0 and 2; `encs` lists no VP9 encoder. A session's samples come
+      one container sample a `dfrm`, a superframe whole, hidden altref frames
+      inside it (measured: libvpx's streams on arm64 macOS 26.6.2 under TCG on
+      an RX 7900 XTX host, 2026-11-27), and `dsta` carries the stream's `vpcC`.
+      The host splits each superframe by its index and decodes every frame,
+      after checking each size against the bytes it holds
+      (`reims_vgpu_video::codec::vp9`). `dsta` refuses with
+      `kVTVideoDecoderUnsupportedDataFormatErr` a stream the arm declines (a
+      profile, chroma format, depth or size its driver lacks) and one of 4:4:0
+      or VP9's RGB colour space, and arm64 macOS then has no VP9 decoder for it
+      (devices.md, "Which hardware"). The guest's VideoToolbox, on macOS 14.6.1
+      as on 26.6.2, lists the decoder once a process registers VP9, and hands it
+      every VP9 stream, though `dcap` names profiles 0 and 2 alone (measured
+      under TCG, 2026-11-27). So a host whose driver decodes profiles 1 and 3,
+      or 12 bits, takes them with no change to the wire (devices.md, "VP9's
+      profiles 1 and 3 on arm64 guests").
+    - **The host offers `VT_MESSAGES` where its arm lands decodes in the guest's
+      surfaces**: on VA-API and on NVDEC, each where it decodes H.264 or HEVC.
+      The arm64e kext publishes the service on macOS 14 and later
+      (`rgfxVtServesRelease`), every arm64 release it loads on: macOS 14's and
+      15's VideoToolbox run the host's sessions as 26's does (measured: arm64
+      macOS 14.6.1 and 15.6.1 guests under TCG on a 780M host decoded and
+      encoded H.264 and HEVC to the checks 26.6.2 passes, 2026-11-16).
     - **A lend locks the surface first.** Before it lends a surface, the
       kext takes a read-write CPU lock of it and lets it go, as a process
       would: what the GPU wrote of it is in its pages, its seed moves, and
@@ -1866,8 +1816,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 4, `DISPLAY_CONNECT` ("Displays plugged in and out"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 6, `QUEUE_COUNT` ("Command buffers in flight"), taken in `DRIVER_FEATURES_EXT`; bit 7, `TEXTURE_CREATOR` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 8, `RESUMED` ("The resume"), taken in `DRIVER_FEATURES_EXT`; bit 10, `MANAGED_PLACE` ("Negotiated features"), taken in `DRIVER_FEATURES_EXT`; bit 11, `PIPELINE_AWAIT` ("When an asynchronous create's handler is called"), used with no take; bit 9 is not to be used again; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 4, `DISPLAY_CONNECT`; bit 5, `STOP_REQUEST`; bit 6, `QUEUE_COUNT`; bit 7, `TEXTURE_CREATOR`; bit 8, `RESUMED`; bit 10, `MANAGED_PLACE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken ("Negotiated features", below); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -1919,16 +1869,8 @@ never send. A version number is never used twice. The host speaks one version,
 and a host and a guest of that version from different builds meet through the
 features they negotiate (below).
 
-The versions so far:
-- 2 (2026-11-05): the region's layout settled; version 1 had read through
-  three layouts of it.
-- 3 (2026-12-02): three records had changed size under version 2, before the
-  size table held them: `RgfxVideoCaps` (776 bytes to 1552, from 11-05 to
-  11-08), `RgfxRenderPipelineCreate` (464 to 496, 11-18) and `RgfxPoolBlock`
-  (40 to 48, 11-19). The render pipeline's was misread: a bundle built before
-  11-18 puts its `RgfxRenderPipelinePrivateState` at byte 464, where a later
-  host read its sample mask, `UINT64_MAX`, as the tessellation partition mode,
-  refused WindowServer's pipelines and left it restarting at every boot.
+The size table begins at version 3 (2026-12-02): three records had changed size
+under version 2, one of them misread by WindowServer's bundle at every boot.
 
 So an updated host meets an older guest as a guest of another version. Kexts
 of an older version leave the device: macOS drives the display through the
@@ -2201,13 +2143,12 @@ only where no negotiation can carry it.
   shaders, not in this state. The Vulkan platform always takes the state,
   filling metal2vulkan's `PrivateRenderState`.
 
-  The guest's renderer sets the same properties on our device. This was
-  measured over gl_cases' 48 cases in arm64 macOS 27.0.1 (the M3 Max under
-  HVF, job m3-max-17093) and in x86-64 macOS 26.7.2 (an Iris Xe, job
-  m3-max-17106). Each case ran in a process of its own, with every setter the
-  renderer sends a render pipeline descriptor, its colour attachments and our
-  render encoder traced. At each create, the descriptor's properties that
-  differ from a new descriptor's were logged.
+  The guest's renderer sets the same properties on our device. This was measured
+  over gl_cases' 48 cases in arm64 macOS 27.0.1 (the M3 Max under HVF) and in
+  x86-64 macOS 26.7.2 (an Iris Xe). Each case ran in a process of its own, with
+  every setter the renderer sends a render pipeline descriptor, its colour
+  attachments and our render encoder traced. At each create, the descriptor's
+  properties that differ from a new descriptor's were logged.
   - On both architectures, every pipeline gets `openGLModeEnabled` 1,
     `sampleMask` `0xffffffff`, `sampleCoverage` 1, `sampleCoverageInvert` 0,
     `logicOperationEnabled` 0 with `logicOperation` 2, and
@@ -2518,34 +2459,22 @@ the device's `maxBufferLength` is more than 32 GiB, and then the least power of
 two that holds twice it (at most 32), so a buffer of `maxBufferLength` always
 fits. The kext reads `maxBufferLength` from the device info at the first open.
 A CPU device is a known limit: its device addresses are the host process's own,
-and lavapipe (Mesa 26.2.4, on GitHub's ubuntu-26.04 runner, 2026-12-03) put a
-buffer of the host's in the process's mmap area, inside the range, in each of
-three runs (at `0x7322_e400_0000`, `0x7d3a_5800_0000` and `0x788f_6400_0000`),
-where reims-vgpu's `on_vulkan_the_host_s_own_ranges_lie_outside_every_unit`
-fails; the GPUs' drivers measured place none there
+and lavapipe puts buffers of the host's inside the range
 (`reims_vgpu_vulkan::rt_platform::buffer`, "A pinned address").
 `OpenContext` answers the range's span sixth (kext feature `ContextSpan`); a
 bundle that asks for five values picks through `RGFX_CONTEXT_VA_SPAN`, 2 TiB,
-and gets an aligned run of 32 units, so an older bundle keeps working on a
-newer kext, and a newer bundle on an older kext takes the 2 TiB it hands
-out. Runs go round-robin, so a run given back is the last one the next
-contexts take, and the last 32 units free go to WindowServer alone, as the
-blocks' and queues' reserves do. The host knows none of this: it pins each
-address as given. Sized from what a desktop uses, measured on the RTX 5080 host
-(a6e722f47's host and guest, macOS 26.6.1): 17 processes held a context on an
-idle desktop and 74 with 42 apps and 7 WebGL and WebGPU pages open, where the
-32 slots of 2 TiB the kext had before refused the 33rd process and every later
-one. The most GPU addresses one process held at once was WindowServer's 204 MiB
-(in 1525 picks of `RgfxIdSpace::addressSpan`), the largest single pick 35 MiB,
-and the furthest any process's picks went into its range 1.5 GiB (they go
-forward and come round only at its end), so a 64 GiB unit holds the busiest
-process's addresses over 300 times. Past the last run, `OpenContext` answers
-`kIOReturnNoResources`, and the bundle answers no device in that process
-(`initWithAcceleratorPort:` answers nil), which every Metal client handles,
-where a device whose every create answered nil stopped the frameworks that make
-their first objects at its open (Maps, Journal and Photos aborted, Games
-faulted). The kext hands out its region blocks
-(first fit, page granular). The process hands each create and destroy of its
+and gets an aligned run of 32 units. Runs go round-robin, so a run given back is
+the last one the next contexts take, and the last 32 units free go to
+WindowServer alone, as the blocks' and queues' reserves do. The host knows none
+of this: it pins each address as given. A unit is sized from a desktop with 42
+apps and 7 WebGL and WebGPU pages (measured on the RTX 5080 host): 74 processes
+held a context, and the furthest one's picks went into its range was 1.5 GiB.
+Past the last run, `OpenContext` answers `kIOReturnNoResources`, and the bundle
+answers no device in that process (`initWithAcceleratorPort:` answers nil),
+which every Metal client handles; a device whose every create answers nil stops
+the frameworks that make their first objects at its open. The kext hands out its
+region blocks (first fit, page granular). The process hands each create and
+destroy of its
 objects (ids in its range) to the kext by a user-client call; the kext posts it
 on the control ring and, for a pipeline create, hands the reflection back once
 the host answers it. A queue's `QUEUE_CREATE` goes the same way, its rings
@@ -2560,305 +2489,92 @@ buffer is decoded once the host has carried out every control-ring message of
 its context's published before its queue's thread took it, and has taken every
 message before those.
 
-**A buffer's wait on ring 0.** A buffer names only its own context's objects
-and spans in blocks its context holds, so what it can depend on on ring 0 is
-its context's: a message about an object (every type from `QUEUE_CREATE` below
-`CONTEXT_CLOSE`, which the kext takes from a process only with an object id of
-the process's), whose id carries the context's bits, or one the kext posts for
-a context (`CONTEXT_CLOSE` to `SURFACE_PAGES`), which names it.
-Another process's surface reaches a buffer only through the share of its block
-the kext posts for the buffer's context before the process learns of the block,
-after the surface's `SURFACE_PAGES` was answered: what the buffer reads of the
-surface the host made there, and the buffer names none of the other process's
-objects, so it waits for its own context's share and for none of the other
-process's messages. A shared texture and a shared event each cross only by
-their names ("Shared textures across processes", "Shared events across
-processes"): the process that opens another's texture has the kext post its
-`SHARED_TEXTURE_IMPORT`, an object message of its context's, whose answer it
-waits for before it has the texture, so a buffer that names the texture
-follows it; the process that makes an event of another's posts its own
-`SHARED_EVENT_IMPORT`, an object message of its context's, which its buffers
-that name the event wait for; and the kext's `SHARED_TEXTURE_UNNAME` and
-`SHARED_EVENT_UNNAME` are context 0's, which no buffer is. A
-display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`, and `SET_DISPLAY_RATE`) or a `SURFACE_DOWNLOAD`
-holds up no buffer: none reads what they make. A
-present waits for the writers
-the guest's record of its surface names, whatever the host has taken, those of
-a queue created just before among them: the device tells the host of a queue
-before it answers its create, so the present knows the queue though the host has
-yet to make its handle. A
-download waits for the buffers that used the surface's device cache before it
-was taken, so a buffer posted after it that writes the surface, but taken
-before it, is among them, as one posted before it is: the guest writes a
-surface a CPU lock holds only racing the lock. Every buffer waits for a message
-of any other type, which the host refuses. The queues' threads read
-ring 0 ahead of the control thread, each message once, and keep the count
-through each context's last message (`reims_vgpu_graphics`'s `device::backlog`), so
-a buffer behind another process's backlog on ring 0 is decoded at once.
-Tested by `a_command_buffer_waits_for_no_other_process_s_creates`,
-`a_command_buffer_waits_for_no_other_process_s_later_object_messages`,
-`a_process_s_messages_go_on_while_another_s_create_is_carried_out`,
-`a_command_buffer_waits_for_its_share_of_another_process_s_surface_not_for_that_process`
-and `a_doorbell_write_answers_a_command_buffer_behind_another_process_s_create`.
+**A buffer's wait on ring 0.** A buffer names only its own context's objects and
+spans in blocks its context holds, so on ring 0 it waits for its own context's
+messages alone: a message about an object, whose id carries the context's bits
+(the kext takes no other id from a process), or one the kext posts for a context
+(`CONTEXT_CLOSE` to `SURFACE_PAGES`), which names it. What is another process's
+reaches a buffer only through a message of the buffer's own context: a surface
+through the `BLOCK_SHARE` the kext posts after the surface's `SURFACE_PAGES` was
+answered and before the process learns of the block, a texture through
+`SHARED_TEXTURE_IMPORT`, an event through `SHARED_EVENT_IMPORT`.
+
+A display command and a `SURFACE_DOWNLOAD` hold up no buffer: none reads what
+they make. A present waits for the writers the guest's record of its surface
+names, whatever the host has taken: the device tells the host of a queue before
+it answers its create, so the present knows a queue created just before. Every
+buffer waits for a message of any other type, which the host refuses. How:
+`reims_vgpu_graphics`'s `device::backlog`, and `device::gate` for how a waiting
+queue is woken.
 
 **Ring 0's lanes.** The control thread takes ring 0 in ring order and carries
-out only the display commands itself. It
-hands each context's messages, in ring
-order, to that context's lane, every `PRESENT_SURFACE` and `DISPLAY_COLOR` to
-the presents' lane, in ring order, and every `SURFACE_PAGES` and
-`SURFACE_DOWNLOAD` to the lane of the block it names, whichever process posted
-it and for whichever context, so a block's pages handed over from another
-process's CPU lock, or after its maker closed, and the download or release
-posted right after them, keep their order without waiting for the maker's lane.
-A lane carries its messages out one at a time and posts their answers, so one
-process's slow message (a heap over pages took 469 ms at the median and 4.25 s
-at most in a boot on an RTX 5080 host) holds up only that process's later
-messages and command buffers. A message
-waits for another context's lane only where it reads what that lane's earlier
-messages change, and only for messages published before it
-(`reims_vgpu_graphics`'s `device::lanes`):
-- a present waits for each lane's `TEXTURE_FROM_IOSURFACE` of its surface's
-  plane 0, its destroy of a texture the host names the surface by, and the
-  close of a context that holds one: the host shows the newest live texture
-  over the surface;
-- a shared block's `BLOCK_RELEASE` waits for each other context that held it:
-  the host refuses a release while an object of any context lies in the block.
-  Where one of those has a message not yet carried out, the release waits on
-  the block's lane, behind its own context's messages before it, and of its
-  context's later messages only the close waits for it: an app stuck in a
-  pipeline's compile may have let a surface go behind it, and WindowServer,
-  often the surface's last holder, would wait for that compile;
-- a `BLOCK_GRANT` in the scanout's span waits for the lane of each context
-  granted what it takes: a grant takes the span from whoever held it, and
-  WindowServer's contexts are granted it in turn;
-- a `RESOURCE_ID_SMALL_CHUNK` of ids another context held waits for that
-  context's close, until which the host may hold textures at those ids;
-- a context's message waits for each block's lane through the context's last
-  `SURFACE_PAGES` on it, and a command buffer for its context's messages on
-  the blocks' lanes too, as when they shared the context's lane;
-- a `BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES` or
-  `BLOCK_RELEASE` waits for its block's lane: each reads the view or device
-  cache the block's lane makes and copies;
-- a `SURFACE_PAGES` waits for its context's lane only through the last message
-  of those four kinds that names its block, and for each lane through its last
-  `BLOCK_RELEASE` of a block described cached whose runs share a page with its
-  own: the release copies that block's device cache into the pages, and the
-  kext makes a surface's new block over them only once the release is
-  answered, however long a slow message on the release's lane holds it (the
-  device's stop and the asking thread's abort end that wait); a
-  `SURFACE_DOWNLOAD` waits for no other lane, as on the control thread
-  before.
+out only the display commands itself. It hands the rest, in ring order, to lanes
+that run at once, each carrying its messages out one at a time and posting their
+answers:
+- a context's messages to that context's lane;
+- every `PRESENT_SURFACE`, with its `DISPLAY_COLOR`, to the presents' lane;
+- every `SURFACE_PAGES` and `SURFACE_DOWNLOAD` to the lane of the block it
+  names, whichever process posted it, so a block's pages handed over from
+  another process's CPU lock, and the download or release posted right after
+  them, keep their order without waiting for the maker's lane.
 
-A context's first message waits for no close: the kext gives a closed context's
-number, GPU addresses, blocks and resource ids to no one before the close is
-answered, which the host does after it has carried it out, so a close not yet
-carried out holds nothing a new context names. A close waits behind its own
-context's messages, one that waits for a pipeline's compile among them, so a
-process that ends in a long compile would otherwise hold up every process
-started before that compile ends.
+So one process's slow message (a heap over pages took up to 4.25 s in a boot on
+an RTX 5080 host) holds up only that process's later messages and command
+buffers.
 
-`reims_vgpu_graphics`'s `device::lanes` lists every message that names a block or
-its pages by offset, and what orders each against the block's lane.
+A message waits for another lane only where it reads what that lane's earlier
+messages change, and only for messages published before it: a present for the
+textures over its surface; a shared block's release for each other context that
+held it, on the block's lane, so its own context goes on; a grant in the
+scanout's span for the contexts it takes the span from; a chunk of resource ids
+for the close of the context that held them; a buffer over a block's pages, and
+the block's release, for the block's lane; a `SURFACE_PAGES` for the release of
+a cached block whose runs share a page with its own. A context's first message
+waits for no close: the kext gives a closed context's number, addresses, blocks
+and ids to no one before the close is answered. A close is answered once its
+worker (`reims-vgpu.graphics-closes-<n>`) has let go of the context's objects,
+but holds up no message that waits for it that long.
 
-A close's job on its lane is its table work: it lets go of the context's
-objects on the closes' worker (`reims-vgpu.graphics-closes-<n>`), which the
-close's answer waits for, so a message that waits for a close waits for none
-of the platform's releases (an event's took 0.4 ms on an RTX 5080 Laptop GPU,
-measured by the decoder's `close_cost`). A reset waits for the closes before it
-to have let go of theirs.
+Each wait is for a message published earlier, and every lane with a message has
+a thread, so the waits end. What the guest can tell apart from one thread:
+answers to different processes come in another order than their messages, which
+the kext matches by seqno; and two processes' messages that no answer orders are
+carried out in either order, as the processes' own posts race. A process that
+waited for an answer finds its message carried out. A reset drops the messages a
+lane has not begun, and is told to the host once those begun have returned.
 
-Each wait is for a message published earlier, and every lane with a message
-has a thread, so the waits end. What the guest can tell apart from one thread:
-answers to different processes come in another order than their messages,
-which the kext matches by seqno; and two processes' messages that no answer
-orders are carried out in either order, as the processes' own posts race. A
-process that waited for an answer finds its message carried out. A reset drops
-the messages a lane has not begun, and is told to the host once those begun
-have returned. A lane's thread is woken only for its own messages and for the
-lanes its next message waits for, and a lane with nothing to do holds no
-thread, whatever other processes do.
+A queue's thread that waits for its context's lane carries out the lane's next
+job itself where that is a `BUFFER_AT_OFFSET` or an `OBJECT_DESTROY` of no
+queue: the creates and destroys the bundle posts ahead of each commit ("Destroys
+and creates no one waits for go together").
 
-Ring 0's threads (`reims-vgpu.graphics-ring0-<i>`) serve the lanes. A lane
-handed a message while it has no thread is given the thread that went idle
-last, or one made for it where none waits, and keeps it until it has no
-message left; the thread then waits for the next lane, and goes once it has
-waited 10 s for one (`reims_vgpu_graphics`'s `keep`). So the device holds as many
-threads as it had lanes busy at once in the last 10 s, whichever contexts and
-blocks they were. With a thread of each lane's own, made as a message came to a
-lane with none and gone after 1 s with none, every new block's first
-`SURFACE_PAGES` made a thread, and so did every lane's message after a pause of
-a second: 345 threads were made in 30 s of a WindowServer probe, and a vCPU sat
-30 ms or more in a page fault while one of them unmapped its 2 MiB stack, a
-write of the process's memory map the fault waits behind (car 12's B1, RTX 5080
-host; measured). Tested by
-`a_present_waits_for_another_context_s_texture_over_its_surface`,
-`a_present_waits_for_a_destroy_or_a_close_of_a_texture_over_its_surface`,
-`a_present_waits_for_no_message_that_leaves_its_surface_s_textures`,
-`a_shared_block_s_release_waits_for_its_other_holders`,
-`a_context_goes_on_while_its_shared_block_s_release_waits_for_another_holder`,
-`an_unshared_block_s_release_waits_for_no_other_context`,
-`a_scanout_grant_waits_for_the_context_it_takes_the_span_from`,
-`a_scanout_grant_waits_for_no_context_that_held_none_of_it`,
-`a_chunk_waits_for_the_close_of_the_context_that_held_it`,
-`a_shared_block_s_release_behind_a_holder_s_close_waits_for_none_of_its_releases`,
-`a_reset_waits_for_a_close_s_slow_release`,
-`a_new_context_s_first_message_waits_for_no_close`,
-`a_new_context_s_queue_is_not_held_by_a_close_behind_a_slow_compile`,
-`a_sync_create_is_answered_before_its_context_s_later_messages_are_carried_out`,
-`a_context_s_answer_comes_before_one_published_ahead_of_it_by_another_context`,
-`a_reset_drops_what_the_lanes_have_not_begun`,
-`a_steady_load_s_lanes_are_served_by_one_thread_through_its_pauses`,
-`a_burst_s_other_threads_go_once_they_have_waited_keep` and
-`lanes_keep_every_order_over_random_interleavings`, which checks random
-interleavings of several processes' messages against an order worked out from
-the messages alone. A synchronous create's answer takes 7.2 us on average from
-its doorbell, against 4.1 us from the control thread alone
-(`a_sync_create_s_round_trip`, release build, M3 Max). After a pause of 1.2 s,
-in which the lane's thread went to wait for another lane, it took 64 to 171 us
-at the median of three runs, against 116 to 353 us where the pause ended the
-lane's thread and the create made it again (the same test, alternating runs on
-the M3 Max under other builds' load). A context's burst of 200
-messages and a synchronous create take as long beside 75 idle lanes as beside
-none: 0.1 to 1.4 ms at the median either way, on the M3 Max under other builds'
-load (`a_burst_beside_idle_lanes`, release build).
-
-A queue's thread waiting for ring 0 before it hands a command buffer on is
-woken once the control thread has taken the messages the buffer waits for, and
-once its context's lane has carried out the context's among them, and by
-nothing else but a reset, its queue's end and the device's
-(`reims_vgpu_graphics`'s `device::gate`): no other process's message wakes it.
-Tested by `the_gate_wakes_each_waiter_once_what_it_waits_for_holds`, which
-moves the count and many contexts' lanes at random beside many waiting
-threads. Beside 75 other processes' queues each waiting on a held create, a
-context's burst of 200 messages and a synchronous create took 11 to 16 ms at
-the median when every lane's message and control step woke every waiting
-queue, and take 49 to 123 us now, as beside none
-(`a_burst_beside_waiting_queues`, release build, M3 Max under other builds'
-load).
-
-A queue's thread that waits so for its context's lane carries out the lane's
-next job itself where no thread of the lane's carries one out yet, the buffer
-waits for it, and it is a `BUFFER_AT_OFFSET` or an `OBJECT_DESTROY` of no queue:
-the creates and destroys the bundle holds and posts ahead of each commit
-("Destroys and creates no one waits for go together"). The job is the lane's
-running one meanwhile, so the lane still carries its jobs out one at a time in
-ring order, and the lane's thread waits for it before its next. The buffer
-waits for the same messages as before, carried out through the same host code
-before its begin; only the thread that carries them out changes, and the
-buffer's wait ends with neither a ring-0 thread's wake before the job nor its
-own after it. A queue's destroy routes the queue's doorbell and ends a queue's
-thread, and the other kinds may wait long or for a queue's command buffers, so
-each stays with the lane's thread. Measured before the change in Geekbench
-7.1's Super Resolution on the Radeon 780M (a macOS 26.7.2 guest, development
-cee5813f2's timed pass, 19.19 s): 3480 of 6289 command buffers waited so, 30.2
-us at the median and 87.5 us at the 90th percentile from the take to the gate's
-end, 138 ms in all. Each waited only for those two kinds, 6 jobs at the median
-that ran in 17.5 us, and 8.8 us at the median went on the queue's thread's wake
-after the last of them. 56% of them found a ring-0 thread already carrying one
-out at the take, which carries the rest on as before. For the others, carried
-out on the trace's own times with the wakes taken away, the waits shrink by 42.5
-ms over the workload (45.5 ms in the warm pass), 0.2% of it: under a walk's
-run-to-run spread (about 0.5%), so the change was not walked apart. A wait
-without sleeping before the gate was measured against the same trace and
-dropped: it saves only the queue's thread's own wake, at most 17 ms over the
-workload for 34 ms of a core spinning. Tested by `a_buffer_s_thread_carries_out_the_creates_and_destroys_it_waits_for`,
-`a_buffer_s_thread_leaves_other_kinds_to_the_lane_s_thread`,
-`only_a_buffer_at_offset_and_a_destroy_of_no_queue_are_a_buffer_s_thread_s` and
-`buffers_wait_for_their_context_s_messages_over_random_interleavings`.
+How: `reims_vgpu_graphics`'s `device::lanes`, which gives each edge's reason,
+every message that names a block and what orders it, and the lanes' threads.
+`lanes_keep_every_order_over_random_interleavings` holds the orders.
 
 **The surface and ICB workers.** A lane hands what it would wait long for, and
 the guest learns of only through an answer or a later message, to a worker of
 the host's: a `SURFACE_PAGES`, whose view of a 3840x2400 layer took 9000
-mappings, made in 16 to 478 ms (an RTX 5080 Laptop host), a pages block's
+mappings (16 to 478 ms on an RTX 5080 Laptop host), a pages block's
 `BUFFER_OVER_PAGES` that makes or follows such a view, the let-go of a released
 block's views and device cache and of a buffer over a view at its destroy, and
-an `ICB_CREATE`. A worker runs the jobs of one
-key one at a time, in the order they were handed over, and different keys' at
-once, on at most four threads (`reims-vgpu.graphics-surfaces-<i>`,
-`reims-vgpu.icb-create-<i>`), each made as a job finds none waiting and gone
-after 10 s with none; a job wakes the thread that went idle last, so a steady
-load's jobs stay on the threads it runs at once. The surface worker's key is the block, the ICB
-worker's the process. So a block's slow view holds up only that block's later
-jobs, and a key that finds every thread busy waits for the next free one. A
-pages block's view made after its answer (`IMPORT_ADDRESSES_LATER`) is made
-on a worker of its own, the views worker (`reims-vgpu.graphics-views-<i>`,
-four threads, at most 256 jobs waiting), under its block's key, and the
-block's later jobs from the surface worker run behind it there: an OpenCL
-benchmark's boot on an RTX 3090 made views in up to 351 ms each, and other
-blocks' `SURFACE_PAGES` waited for a surface worker's thread behind them,
-their answers up to 133 ms. The let-go of a released block's views, of the
-views the cache's age lets go of, of a buffer over a view at its destroy and
-of a view's mapping is made on a worker of its own as well, the views' let-go
-worker (`reims-vgpu.graphics-views-let-go-<i>`, four threads), under the
-block's key, so a block's buffers go before its release's views: each may free
-a view's import and unmap its runs, a guest that releases a pass's blocks
-hands over a burst of them at once, and on the surface worker's threads other
-blocks' `SURFACE_PAGES` waited behind such bursts, their answers up to 98 ms
-on an Iris Xe under a compute benchmark. At most 256 of its jobs, holding
-views of at most 1 GiB of guest pages, the most the cache of views keeps, wait
-or run at once. A block's release on ring 0 that would pass that, or finds a
-release deferred before it, is deferred there and ring 0 goes on to its later
-messages: the deferred releases are handed over in the order they came as jobs
-let go, each one's answer held until its let-go, counted by the bound they met
-(`views-let-go-deferred-jobs`, `views-let-go-deferred-bytes`), with the
-longest a release's answer waited for its let-go
-(`views-let-go-answer-held-most-ns`) and the most held, the deferred releases'
-views included (`views-let-go-held-most-kib`). The guest bounds them: the kext
-keeps at most 256 releases unanswered, so a guest that releases without limit
-while the worker is stalled has its answers held. The age's look, on its own
-thread, hands the cache's views it lets go of over in pieces instead, at most
-32 views and 128 MiB each, an eighth of the bound, each taken out of the cache
-only as it goes: before each piece it waits until the piece before it and the
-teardowns that piece handed over are gone, and until the piece and a teardown
-a view fit within the bound beside what is held, with no release deferred
-(`views-let-go-bound-waits-jobs`, `views-let-go-bound-waits-bytes` count the
-waits at the bound). So the host's age puts one piece in flight at most and
-never fills the bound a guest's release meets by itself; the views not yet
-handed over wait in the cache. Nothing on ring 0's thread waits for the
-worker. A mapping's teardown never waits
-there, as it is handed over where a view's last hold goes, inside a release of
-the platform's or on the worker's own threads: one a view, of at most the
-kext's 16,384 blocks and the cache's views within its bound (1 GiB of guest
-pages), the age's a piece at a time, and on Linux within the views' mappings
-budget. Nor does a destroy's buffer, which holds no view's bytes of
-its own. The one order this moves: a `SURFACE_PAGES` of another block no
-longer waits behind a release's let-go, nor for ring 0 to hand a release over,
-so a new view may be mapped beside an old view of the same pages waiting to
-go, or deferred, and on Linux within the budget, which counts both. A
-`SURFACE_PAGES` of the released block itself still comes after its let-go,
-deferred or not: the release's views leave the tables under the views' lock
-before the hand-over, the release's answer waits for the let-go, and the kext
-gives the block back only at the answer. No job waits for a job of
-another key, so jobs waiting for a thread never wait for each other: a
-`BUFFER_OVER_PAGES` waits only for its own block's `SURFACE_PAGES`, done
-before it, and a `SURFACE_PAGES` for nothing, as a debug build checks; a
-surface worker's job may wait for room on the views worker, whose jobs wait
-for nothing of the surface worker's; and no worker's job waits for room on the
-views' let-go worker, whose jobs wait for nothing, as a debug build checks.
+an `ICB_CREATE`. A worker runs the jobs of one key one at a time, in the order
+they were handed over, and different keys' at once, on at most four threads. The
+surface worker's key is the block, the ICB worker's the process, so a block's
+slow view holds up only that block's later jobs. A pages block's view made after
+its answer (`IMPORT_ADDRESSES_LATER`) and the let-go of views each have a worker
+of their own, so other blocks' `SURFACE_PAGES` do not wait behind them.
+
 What the guest can tell apart from one thread: two `BUFFER_OVER_PAGES` of one
 process on different blocks are made in either order, which no answer orders,
-and the process's later messages wait for both. Tested by
-`a_key_whose_job_hangs_holds_no_other_keys_jobs`,
-`a_key_waits_for_a_free_thread_once_every_thread_is_busy`,
-`each_keys_jobs_run_one_at_a_time_in_handed_order`,
-`an_idle_thread_ends_after_keep`,
-`jobs_after_a_burst_go_to_the_thread_that_went_idle_last`,
-`a_bounded_worker_s_hand_over_waits_for_room`,
-`a_pages_job_handed_over_during_a_let_go_burst_does_not_wait_for_it`,
-`at_the_let_go_bound_a_release_is_deferred_and_later_messages_are_carried_out`,
-`a_release_past_the_bound_is_deferred_and_its_answer_held_until_room`,
-`views_past_the_cap_are_deferred_and_one_past_it_alone_is_taken`,
-`past_the_bound_releases_are_deferred_and_teardowns_still_go`,
-`the_age_past_the_bound_waits_behind_the_deferred_releases`,
-`a_job_behind_a_key_runs_after_its_jobs_or_here_where_it_has_none`,
-`a_pages_block_s_answer_waits_for_no_other_block_s_view`,
-`a_reset_ends_pages_views_made_after_their_answers_cleanly` and
-`a_device_released_while_pages_views_are_made_after_their_answers_ends_clean`.
-Beside K blocks that each run 25 ms jobs back to back, another block's job
-starts after its hand-off in 0.015 ms at the median for K of 1 or 2, 5 to 6 ms
-for 4, 22 to 23 ms for 6 and 35 to 38 ms for 8, where one thread took 24, 54
-to 56, 115 to 117, 179 to 182 and 241 ms (`another_blocks_job_beside_busy_blocks`,
-two runs of each, release build, M3 Max at load averages of 28 to 52).
+and the process's later messages wait for both; and a release's answer is held
+where the views waiting to go pass a bound (256 jobs, 1 GiB of guest pages),
+which the kext bounds in turn, as it keeps at most 256 releases unanswered. A
+`SURFACE_PAGES` of a released block's offset still comes after its let-go, as
+the kext gives the block back only at the release's answer.
+
+How: `reims-vgpu`'s `graphics::decode::worker` (the workers and their keys) and
+`graphics::decode::views_let_go` (the bound, the cache's age and the order).
 
 **WindowServer's reserve.** The blocks have no per-process cap: Metal on a Mac
 refuses an allocation only when memory runs out, never because another process
@@ -2929,18 +2645,13 @@ buffer of the guest's before the reset still held would refuse the rebooted
 WindowServer's pin of it), a library lookup that misses, and VBLANK counts
 from 0. What the guest wrote in the region stays.
 
-The display keeps its scanout across a reset, as a GPU's display engine goes
-on scanning out across a reset of its driver: the host's window shows what
-the guest writes there until the guest sets another scanout or blanks it.
-The kext's start resets the device to take it, and where the start fails
-after that (the device lists no usable display, or `IOFramebuffer`'s start
-fails) it resets it again on the way out; the OS then draws into the
-firmware's framebuffer, which the firmware's scanout, kept through both
-resets, still shows. Tested by
-`a_reset_keeps_the_scanout_and_what_the_guest_writes_there_shows`
-(`reims-vgpu-graphics`) and
-`a_failure_after_the_take_keeps_the_firmware_s_scanout_in_the_window`
-(`graphics/tests.rs`).
+The display keeps its scanout across a reset, as a GPU's display engine goes on
+scanning out across a reset of its driver: the host's window shows what the
+guest writes there until the guest sets another scanout or blanks it. The kext's
+start resets the device to take it, and where the start fails after that (the
+device lists no usable display, or `IOFramebuffer`'s start fails) it resets it
+again on the way out; the OS then draws into the firmware's framebuffer, which
+the firmware's scanout, kept through both resets, still shows.
 
 **Texture resource ids.** Every process's textures share the host's one
 device, whose texture ids end below 16381: Metal ends the process for a texture
@@ -3029,69 +2740,59 @@ library the app let go names a library the host still holds. The host makes the
 pipeline from the library before the library's destroy, and the pipeline needs
 it no more.
 
-**Destroys and creates no one waits for go together.** Each call into the
-kext costs the guest its trip through the kernel, and a post that finds the
-host's control thread asleep a doorbell's exit too: 14 us a destroy in a Vision
-request on the RTX 3090 host (9 to 10 us without the doorbell), 3415 destroys
-and 68 to 70 ms a process, in runs of about 70 an app lets go back to back,
-and 12 to 15 us a `BUFFER_AT_OFFSET`, the buffer a heap places (each small
-buffer of a slab), 3079 and 40 to 48 ms a process, between them; and on the
-RX 7900 XTX host 8 to 13 us each of a Vision process's 276
-`TEXTURE_CREATE`s, 82 `TEXTURE_VIEW`s, 46 `MANAGED_TEXTURE_CREATE`s, 204
-`MANAGED_BUFFER_CREATE`s and 204 `BUFFER_DID_MODIFY_RANGE`s, 8.8 ms a
-process; and a `BUFFER_CREATE`, a Private buffer the device makes at the GPU
-address the bundle picked, a call for each buffer. So where the kext
-carries `SubmitBatch` (selector 5), the bundle holds each of these messages,
-none of which anyone waits for or which names a block
-(`RgfxSerializer::postUnwaited`, `RgfxRingWriter::postLater`), and posts what
-it holds in one call, at most 4096 bytes (170 destroys, 85 Private buffers,
-73 heap-placed ones, 39 textures), before anything else the process posts
-or asks of the kext (every `IOConnectCall` of the device's goes through
-`rgfxKextConn`, which posts the held first) and before any command buffer it
-commits (the host reads a command buffer after the control ring's messages
-posted before it), once the held fill a call, or 1 ms after the first held.
-The kext checks each as `Submit` checks one, all before it posts any, puts
-the runs on the ring under one hold of its lock with one doorbell at most,
-ends a queue's as `Submit` does, after the messages before it, and follows a
-buffer made for a context that closed since its check with its destroy, as
-`Submit` does. What an object lay over goes to `RgfxRetireGate` as its
-destroy is held, as it did once its destroy was posted: whatever takes it
-again, a create over the bytes or with the id, or a block's free, is posted
-after the destroy, so the host has dropped the object first, and every answer
-the guest reads (a heap's `usedSize`, a new object's GPU address and resource
-id) is the one a posted destroy would give. A texture over an IOSurface goes at once, made and destroyed: a
-present of the surface, by any process, shows the newest live texture the
-host names it by, and waits for its create and its destroy. So do the creates
-that name a block (`BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES`), which the
-block's lane orders.
-Where the kext stops taking them (its ring stayed full 5 s, or the device
-stopped), the rest stay held, first: the process's next post retries them,
-under its own post's bound, and is refused only where they are refused again,
-as the full ring refuses it; a commit that finds a buffer still held fails the
-command buffer, unposted, with `MTLCommandBufferErrorInternal`, as a GPU
-recovery's victim fails, as the buffer may name it; so does any message held
-but a destroy, each of the kinds above (a create the buffer may name, a
-Managed range it may read). Two answers differ from an unbatched post's
-then, and only then: an object held when the kext stopped taking them was
-answered as made, where its refused post answered nil (as Metal makes
-objects on a GPU that is gone, and fails the work at commit), and its
-refusal reaches the app at the next post, refused in that call, or the next
-commit, failed, never later; and
-what the held destroys lay over has gone back, which a guest reading a heap's
-`usedSize` through a 5 s stall of the control ring sees lower than it did.
-A Private buffer that finds no GPU address left is still no object at its
-make (nil, as Metal answers one it cannot place): the bundle decides that
-before it holds anything. A process that ends without its control writer's
-end (killed, or exiting without running destructors) leaves what it holds
-unposted: the held creates' objects were never made on the host, the
-context's close drops the rest of its objects, and no command buffer of the
-process is left to name them.
-Tested by `serializer_tests`' `test_held_destroys`,
-`test_held_buffers`, `test_held_device_buffers` and `test_held_creates`,
-`shell_tests`' `test_held_destroys_change_nothing_seen`,
-`test_surface_texture_destroys_go_at_once` and
-`test_commit_behind_an_untaken_buffer_fails`, and the kext's by
-`submit_gate_test`, `spans_test` and `user_client_words_test`.
+**Destroys and creates no one waits for go together.** Each call into the kext
+costs the guest its trip through the kernel, and a post that finds the host's
+control thread asleep a doorbell's exit too: 14 us a destroy in a Vision request
+on the RTX 3090 host (9 to 10 us without the doorbell), 3415 destroys and 68 to
+70 ms a process, in runs of about 70 an app lets go back to back, and 12 to 15
+us a `BUFFER_AT_OFFSET`, the buffer a heap places (each small buffer of a slab),
+3079 and 40 to 48 ms a process, between them; and on the RX 7900 XTX host 8 to
+13 us each of a Vision process's 276 `TEXTURE_CREATE`s, 82 `TEXTURE_VIEW`s, 46
+`MANAGED_TEXTURE_CREATE`s, 204 `MANAGED_BUFFER_CREATE`s and 204
+`BUFFER_DID_MODIFY_RANGE`s, 8.8 ms a process; and a `BUFFER_CREATE`, a Private
+buffer the device makes at the GPU address the bundle picked, a call for each
+buffer. So where the kext carries `SubmitBatch` (selector 5), the bundle holds
+each of these messages, none of which anyone waits for or which names a block
+(`RgfxSerializer::postUnwaited`, `RgfxRingWriter::postLater`), and posts what it
+holds in one call, at most 4096 bytes (170 destroys, 85 Private buffers, 73
+heap-placed ones, 39 textures), before anything else the process posts or asks
+of the kext (every `IOConnectCall` of the device's goes through `rgfxKextConn`,
+which posts the held first) and before any command buffer it commits (the host
+reads a command buffer after the control ring's messages posted before it), once
+the held fill a call, or 1 ms after the first held. The kext checks each as
+`Submit` checks one, all before it posts any, puts the runs on the ring under
+one hold of its lock with one doorbell at most, ends a queue's as `Submit` does,
+after the messages before it, and follows a buffer made for a context that
+closed since its check with its destroy, as `Submit` does. What an object lay
+over goes to `RgfxRetireGate` as its destroy is held, as it did once its destroy
+was posted: whatever takes it again, a create over the bytes or with the id, or
+a block's free, is posted after the destroy, so the host has dropped the object
+first, and every answer the guest reads (a heap's `usedSize`, a new object's GPU
+address and resource id) is the one a posted destroy would give. A texture over
+an IOSurface goes at once, made and destroyed: a present of the surface, by any
+process, shows the newest live texture the host names it by, and waits for its
+create and its destroy. So do the creates that name a block
+(`BUFFER_OVER_PAGES`, `BUFFER_OVER_SURFACE_PAGES`), which the block's lane
+orders. Where the kext stops taking them (its ring stayed full 5 s, or the
+device stopped), the rest stay held, first: the process's next post retries
+them, under its own post's bound, and is refused only where they are refused
+again, as the full ring refuses it; a commit that finds a buffer still held
+fails the command buffer, unposted, with `MTLCommandBufferErrorInternal`, as a
+GPU recovery's victim fails, as the buffer may name it; so does any message held
+but a destroy, each of the kinds above (a create the buffer may name, a Managed
+range it may read). Two answers differ from an unbatched post's then, and only
+then: an object held when the kext stopped taking them was answered as made,
+where its refused post answered nil (as Metal makes objects on a GPU that is
+gone, and fails the work at commit), and its refusal reaches the app at the next
+post, refused in that call, or the next commit, failed, never later; and what
+the held destroys lay over has gone back, which a guest reading a heap's
+`usedSize` through a 5 s stall of the control ring sees lower than it did. A
+Private buffer that finds no GPU address left is still no object at its make
+(nil, as Metal answers one it cannot place): the bundle decides that before it
+holds anything. A process that ends without its control writer's end (killed, or
+exiting without running destructors) leaves what it holds unposted: the held
+creates' objects were never made on the host, the context's close drops the rest
+of its objects, and no command buffer of the process is left to name them.
 
 **A write the kext did not take waits.** The writes into objects the device
 has are a Managed texture's region (`replaceRegion:`, `TEXTURE_REPLACE_REGION`),
@@ -3129,76 +2830,60 @@ CPU copy's bytes as they are when it takes the message, so a note equal to one
 already waiting is not queued again.
 
 At most 4096 writes and 16 MiB wait at once (`kMaxWaitingWrites`,
-`kMaxWaitingWriteBytes`). On a stalled host each is an app's call that spent
-5 s in the kext behind the ones before it, and an `ICB_WRITE` is up to half the
+`kMaxWaitingWriteBytes`). On a stalled host each is an app's call that spent 5 s
+in the kext behind the ones before it, and an `ICB_WRITE` is up to half the
 control ring. A write past either cap is lost, and every command buffer
 committed after it fails with `MTLCommandBufferErrorInternal`; destroys still
-go. At the device's stop, which ends the completion wait, the waiting writes
-are dropped, the timer ends and nothing more is posted, and every command
-buffer committed after the stop fails the same way (as all do then, "The
-device's stop"). A write is never dropped while later work runs. Tested by
-`protocol_tests`' `test_commit_behind_an_untaken_write_fails`, and by
-`serializer_tests`' `test_refused_writes_wait_in_order`,
-`test_refused_writes_go_from_the_timer`,
-`test_refused_slots_wait_for_each_buffer`,
-`test_waiting_writes_past_the_caps_are_lost` and
-`test_the_stop_ends_the_waiting_writes`.
+go. At the device's stop, which ends the completion wait, the waiting writes are
+dropped, the timer ends and nothing more is posted, and every command buffer
+committed after the stop fails the same way (as all do then, "The device's
+stop"). A write is never dropped while later work runs.
 
-**A commit behind held messages is one call.** A command buffer committed
-while the control ring holds messages (above) made two kext calls: the held
-went in a `SubmitBatch`, and the bundle then published the buffer on its
-queue's ring and, where the host's queue thread slept, rang its doorbell
-through the kext. Where the kext takes it (1 << 11 `QueuePublish`), the
-bundle writes the buffer on its ring and fences its stores, but leaves the
-producer, and hands the queue, the new producer and the doorbell's flags
-(whether the host answers the buffer at the doorbell, and whether that
-doorbell names `RGFX_DOORBELL_ASKS`) to the `SubmitBatch` that posts the held
-(`RgfxRingWriter::tryPost`'s `via`, `RgfxSerializer::publishVia`). Once
-every held message is posted, the kext stores the producer, fences, reads
-`consumer_idle` and rings the queue's doorbell as the bundle would
-(`RgfxQueuePublish.hpp`), so the host sees what it saw before: the held on
-ring 0, then the buffer on its queue's ring. The kext keeps a kernel mapping
-of each queue's ring header for it, made at the queue's create while the
-ring's block is pinned, and let go at the queue's destroy, at the free of
-the block the ring lies in and at the context's close, before the blocks go,
-so it never writes a ring the process no longer holds; a queue past its first
-64, or a ring outside the process's own blocks, has its buffers published by
-the bundle. A commit with nothing held, or behind an encode into an indirect
-command buffer or a refused destroy waiting, goes as before. Where the kext
-leaves a held message other than a destroy unposted, it publishes nothing,
+**A commit behind held messages is one call.** A command buffer committed while
+the control ring holds messages (above) made two kext calls: the held went in a
+`SubmitBatch`, and the bundle then published the buffer on its queue's ring and,
+where the host's queue thread slept, rang its doorbell through the kext. Where
+the kext takes it (1 << 11 `QueuePublish`), the bundle writes the buffer on its
+ring and fences its stores, but leaves the producer, and hands the queue, the
+new producer and the doorbell's flags (whether the host answers the buffer at
+the doorbell, and whether that doorbell names `RGFX_DOORBELL_ASKS`) to the
+`SubmitBatch` that posts the held (`RgfxRingWriter::tryPost`'s `via`,
+`RgfxSerializer::publishVia`). Once every held message is posted, the kext
+stores the producer, fences, reads `consumer_idle` and rings the queue's
+doorbell as the bundle would (`RgfxQueuePublish.hpp`), so the host sees what it
+saw before: the held on ring 0, then the buffer on its queue's ring. The kext
+keeps a kernel mapping of each queue's ring header for it, made at the queue's
+create while the ring's block is pinned, and let go at the queue's destroy, at
+the free of the block the ring lies in and at the context's close, before the
+blocks go, so it never writes a ring the process no longer holds; a queue past
+its first 64, or a ring outside the process's own blocks, has its buffers
+published by the bundle. A commit with nothing held, or behind an encode into an
+indirect command buffer or a refused destroy waiting, goes as before. Where the
+kext leaves a held message other than a destroy unposted, it publishes nothing,
 and the bundle takes the buffer off its ring unseen (its seqno the next
-buffer's, its completion's handlers dropped) and fails it as above; with
-only destroys left, the bundle publishes the buffer itself. The buffer's
-posted time (`GUEST_TIMES`) is stamped before the call, not just before the
-producer moves. Tested by `shell_tests`'
-`test_commit_hands_its_publish_to_the_held` (the route, nothing held, a kext
-without the feature, a refused create and refused destroys) and
-`test_a_buffer_held_on_one_thread_goes_before_a_commit_on_another` (a create
-held by one thread, named by a buffer another thread commits), and the kext's
-`queue_publish_test` (the publish against the bundle's own, and the headers'
-table).
+buffer's, its completion's handlers dropped) and fails it as above; with only
+destroys left, the bundle publishes the buffer itself. The buffer's posted time
+(`GUEST_TIMES`) is stamped before the call, not just before the producer moves.
 
 **A waiter looks for its answer.** A lifecycle message the kext waits for
-(`postLifecycle`: a heap texture's size, a library's lookup, a surface's
-pages) is answered within tens of microseconds of its post, 60 to 110 us for a
-surface's pages on the RTX 3090 host; the answer then waited for the
-interrupt, the work loop's wake and the waiter's, about 25 us more. So the
-waiter looks for it for at most 150 us (`RgfxAnswerLook.hpp`) before it
-sleeps: where the control completion ring holds a record the work loop has
-not taken, it takes the ring in the work loop's gate, as the work loop does,
-and else pauses the CPU. It never waits for the gate: where another thread
-holds it, the waiter pauses and looks again, so a holder that waits for a lock
-the waiter's caller holds waits at most the look's 150 us, and the waiter then
-sleeps as before; the asks that wait with no deadline (below) are posted
-holding no lock the work loop takes. The
-rest of the work loop's service follows at the interrupt the record raised.
-A record taken before the host's look at the ring's `armed` raises none (the
-host finds every record taken and arms the ring again), so where the take
-handled a record other than the waiter's own answer, it kicks the work loop
-for that service (`rgfxTakeKicks`, `RgfxPassWanted.hpp`, `pass_wanted_test`).
-Only a thread whose call waits for an answer
-looks, and only that long; a later answer wakes it as before. Tested by the
-kext's `answer_look_test`.
+(`postLifecycle`: a heap texture's size, a library's lookup, a surface's pages)
+is answered within tens of microseconds of its post, 60 to 110 us for a
+surface's pages on the RTX 3090 host; the answer then waited for the interrupt,
+the work loop's wake and the waiter's, about 25 us more. So the waiter looks for
+it for at most 150 us (`RgfxAnswerLook.hpp`) before it sleeps: where the control
+completion ring holds a record the work loop has not taken, it takes the ring in
+the work loop's gate, as the work loop does, and else pauses the CPU. It never
+waits for the gate: where another thread holds it, the waiter pauses and looks
+again, so a holder that waits for a lock the waiter's caller holds waits at most
+the look's 150 us, and the waiter then sleeps as before; the asks that wait with
+no deadline (below) are posted holding no lock the work loop takes. The rest of
+the work loop's service follows at the interrupt the record raised. A record
+taken before the host's look at the ring's `armed` raises none (the host finds
+every record taken and arms the ring again), so where the take handled a record
+other than the waiter's own answer, it kicks the work loop for that service
+(`rgfxTakeKicks`, `RgfxPassWanted.hpp`, `pass_wanted_test`). Only a thread whose
+call waits for an answer looks, and only that long; a later answer wakes it as
+before.
 
 **How a waiter waits.** The host answers a process's asks on the asking
 context's lane, behind what the context posted before them, a pipeline's
@@ -3241,16 +2926,13 @@ own, so asks that wait with no deadline never take the waiters WindowServer's
 asks need: 32 for the pipelines' creates, and the function handle and table
 creates that wait for one, all answered behind a compile; 32 for the other
 creates and queries the processes submit and their shared events' names and
-imports, which a burst of cold pipelines in one process then never holds up
-in another; 16 for the surfaces' `SURFACE_PAGES` and
-`SURFACE_DOWNLOAD`, any process's, WindowServer's for its own surfaces and at
-its CPU locks among them; and 16 for the device's own asks, a queue's create,
-a context's close, a pool or Private take and an
-arm64 guest's video sends (`rgfxWaiterKind`). A thread that finds its kind's
-waiters taken waits for one in its ask's mode. The display's commands have 8
-waiters of their own. Tested by the kext's `answer_wait_test`, which takes
-every pipeline waiter and finds a sampler create its own, and takes every
-create waiter and finds the surface and device asks theirs.
+imports, which a burst of cold pipelines in one process then never holds up in
+another; 16 for the surfaces' `SURFACE_PAGES` and `SURFACE_DOWNLOAD`, any
+process's, WindowServer's for its own surfaces and at its CPU locks among them;
+and 16 for the device's own asks, a queue's create, a context's close, a pool or
+Private take and an arm64 guest's video sends (`rgfxWaiterKind`). A thread that
+finds its kind's waiters taken waits for one in its ask's mode. The display's
+commands have 8 waiters of their own.
 
 **Rings.** A 256-byte header, then a byte ring whose size is a power of two
 (64 KiB minus the header for the control rings). Each header field sits in its
@@ -3320,42 +3002,25 @@ own 64-byte line:
   change a ring's format in the host, the kext and the bundle, and the
   re-arm closes the race without one.
 
-**Control commands** (guest to host, ring 0). Each is answered by a
-`COMPLETE` with its `seqno` and a status (0 for success), or by the reply
-named.
-
-| type | name | payload | answer |
-|---|---|---|---|
-| 1 | `GET_DISPLAYS` | none | `DISPLAYS` |
-| 2 | `SET_SCANOUT` | display u32, width u32, height u32, stride u32, offset u64 into BAR2, the scanout inside `RGFX_SCANOUT_SPAN`'s room; width 0 blanks the display | `COMPLETE` |
-| 3 | `SET_CURSOR` | display u32, width u32, height u32, hot_x u32, hot_y u32, offset u64 of a BGRA8 premultiplied image; width 0 removes the image | `COMPLETE` |
-| 4 | `MOVE_CURSOR` | display u32, x i32, y i32, visible u32; with `visible` 0, of a display whose cursor is hidden already, a move of the hidden cursor, which reaches no screen ("A pointer for games", the hidden cursor's place) | none |
-| 5 | `SET_VBLANK` | display u32, enabled u32 | `COMPLETE` |
-| 8 | `SET_DISPLAY_POWER` | display u32, on u32; 0 turns the display's panel off (`DISPLAY_POWER`) | `COMPLETE` |
-| 9 | `DISPLAY_BOUNDS` | display u32, min_x i32, min_y i32, max_x i32, max_y i32, a reserved u32: the display's rectangle in the guest's desktop, in points (`DISPLAY_BOUNDS`) | none |
-| 10 | `CURSOR_COLOR` | display u32, on u32, then the source's curves (red, green, blue: form u32 and seven f32 parameters each), the source's matrix to XYZ and the matrix from XYZ to the blend space (nine f32 each, row by row), and the blend space's curves (`CURSOR_COLOR`) | none |
-| 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2, `_GLIDE` 4: it glides a wheel's notches, and is sent `SCROLL_STEP` in place of `SCROLL`; `_PHASES` 8: its precise device takes a gesture's phases and coasts), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
-| 12 | `HIDDEN_PLACES` | reports u32 (1 where the guest reports where its hidden cursor goes), a reserved u32; after each start ("A pointer for games", the hidden cursor's place) | none |
-| 13 | `SET_DISPLAY_RATE` | display u32, refresh_mhz u32: the rate of the mode the guest set, after each `SET_SCANOUT` of a mode (`DISPLAY_RATE`) | `COMPLETE` |
+**Control commands** (guest to host, ring 0) are the `RGFX_CMD_*` of `wire.rs`,
+each with its message's struct, which gives its fields and its answer: a
+`COMPLETE` with the command's `seqno` and a status (0 for success), the reply
+named, or nothing. The display's are `GET_DISPLAYS` (answered by `DISPLAYS`),
+`SET_SCANOUT`, `SET_DISPLAY_RATE`, `SET_VBLANK` and `SET_DISPLAY_POWER`; the
+cursor's `SET_CURSOR`, `MOVE_CURSOR` and `CURSOR_COLOR`; and `DISPLAY_BOUNDS`,
+`SCROLL_DEVICES` and `HIDDEN_PLACES` tell the host of the guest's desktop and
+its pointers.
 
 Scanout pixels are 32-bit BGRA8 (`kIO32BGRAPixelFormat`), the one format in
 stage 2.
 
-**Events** (host to guest, the control completion ring):
-
-| type | name | payload |
-|---|---|---|
-| 0x100 | `COMPLETE` | status u32 |
-| 0x101 | `DISPLAYS` | count u32, then per display: id u32, connected u32, preferred mode index u32, mode count u32, where the guest took `DISPLAY_SCALE` its host screen's scale in 120ths u32 and a reserved u32, then per mode: width u32, height u32, refresh in mHz u32 |
-| 0x102 | `DISPLAY_CHANGED` | display u32; the guest asks `GET_DISPLAYS` again |
-| 0x103 | `VBLANK` | display u32, count u64, host time in ns u64 |
-| 0x104 | `POINTER_OVER` | display u32, x i32, y i32, buttons u32 (`RGFX_POINTER_BUTTON_*`); only to a guest that took `POINTER_OVER` |
-| 0x105 | `POINTER_MOTION` | dx i32, dy i32 (right, down), wheel i32 (notches up), buttons u32 (`RGFX_POINTER_BUTTON_*`, held after it); only to a guest that took `POINTER_MOTION` |
-| 0x106 | `SCROLL` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point); only to a guest whose `SCROLL_DEVICES` named its wheel ("Scrolling") |
-| 0x107 | `POINTER_LOOK` | display u32, a reserved u32: the host's pointer moved the tablet while the guest hides its cursor; only to a guest whose `HIDDEN_PLACES` said it reports, one every 50 ms at most ("A pointer for games", the hidden cursor's place) |
-| 0x108 | `STOP_REQUEST` | none, the header alone: the host asks the guest to shut down; only to a guest that took `STOP_REQUEST` ("The stop request") |
-| 0x109 | `RESUMED` | none, the header alone: the guest's VM was suspended and has come back; only to a guest that took `RESUMED` ("The resume") |
-| 0x10a | `SCROLL_STEP` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point), flags u32 (`RGFX_SCROLL_STEP_GLIDE` 1, `_END` 2, `_COAST` 4), phase u32, momentum u32 (`RGFX_SCROLL_PHASE_*`), a reserved u32; only to a guest whose `SCROLL_DEVICES` named `_GLIDE`, with `_COAST` and phases only where it named `_PHASES` too ("Scrolling") |
+**Events** (host to guest, the control completion ring) are its `RGFX_EVT_*`,
+likewise: `COMPLETE` and `DISPLAYS` answer a command; `DISPLAY_CHANGED` has the
+guest ask `GET_DISPLAYS` again; `VBLANK` comes while the guest has it on; and
+each of the rest goes only to a guest that took its bit or named the device it
+is for: `POINTER_OVER` ("The pointer across displays"), `POINTER_MOTION` and
+`POINTER_LOOK` ("A pointer for games"), `SCROLL` and `SCROLL_STEP`
+("Scrolling"), `STOP_REQUEST` and `RESUMED`.
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -3475,67 +3140,61 @@ for, or that finds answers handed over before it, is handed to the control
 thread, which posts them in their order ahead of its own answers; a `VBLANK`
 that finds answers handed over is dropped, as one that finds no room is.
 
-**A mode's rate in an x86-64 guest.** The x86-64 framebuffer answers each
-mode's rate in its mode information and its detailed timing, and x86-64 macOS
-still lists every mode at 0 Hz (`CGDisplayModeGetRefreshRate`, and System
-Information's display with no rate) where all of them run between 57.5 and
-62.5 Hz. CoreDisplay, building a display's modes from the framebuffer's,
-takes the display as one of no rate unless one of its valid modes is
-interlaced, a television's, or at a rate that is not 0 and lies outside that
-range; it then gives every mode the rate 0, and records the display's
-`IOFB0Hz` in the framebuffer's `IOFBConfig`. So a guest on a 60 Hz
-host screen reads 0 Hz, as the rule has any display whose modes all run near
-60 Hz read, an Intel Mac's 60 Hz-only panel among them, and a guest on a screen
-of any rate outside the range reads that rate. A Mac
-whose panel also offers other rates lists each mode's: a MacBook Pro 16-inch's
-(2019, macOS 26.7.1) at 60, 59.94, 50, 48 and 47.95 Hz. Measured on an x86-64
-26.7.2 guest: at the host's 60 Hz, 0 Hz on all seven modes with the Apple
-timing ID the framebuffer gives (potluck m3-max-78005) and with none
-(m3-max-78416, whose `IOFBConfig` holds `IOFB0Hz` beside modes of 59.9996 Hz);
-with a scratch framebuffer that gave every mode 120 Hz on the same host, no
-`IOFB0Hz`, 120 Hz on all seven and System Information's "@ 120.00Hz"
-(m3-max-78544). A titled window's display lists its screen's rate alone, so
-on a 60 Hz screen the 0 stays: CVDisplayLink's nominal period still comes
-from the framebuffer's pixel clock and count (`timingFor`), at the host's
-rate, and the display pipe's refresh times from the host's `VBLANK`s
-(`RgfxVblankClock.hpp`). A borderless window's display lists its screen's
-lower rates as well (`DISPLAY_RATE`, "Display", above), and a mode's rate
-reads as listed wherever one of them lies outside the range: on a 120 Hz
-screen, no `IOFB0Hz`, and every size at 120 and at 60 Hz (potluck
-m3-max-86474). The arm64e framebuffer's modes, IOMobileFramebuffer's timing
-elements, list at the host's rate.
+**A mode's rate in an x86-64 guest.** The x86-64 framebuffer answers each mode's
+rate in its mode information and its detailed timing, and x86-64 macOS still
+lists every mode at 0 Hz (`CGDisplayModeGetRefreshRate`, and System
+Information's display with no rate) where all of them run between 57.5 and 62.5
+Hz. CoreDisplay, building a display's modes from the framebuffer's, takes the
+display as one of no rate unless one of its valid modes is interlaced, a
+television's, or at a rate that is not 0 and lies outside that range; it then
+gives every mode the rate 0, and records the display's `IOFB0Hz` in the
+framebuffer's `IOFBConfig`. So a guest on a 60 Hz host screen reads 0 Hz, as the
+rule has any display whose modes all run near 60 Hz read, an Intel Mac's 60
+Hz-only panel among them, and a guest on a screen of any rate outside the range
+reads that rate. A Mac whose panel also offers other rates lists each mode's: a
+MacBook Pro 16-inch's (2019, macOS 26.7.1) at 60, 59.94, 50, 48 and 47.95 Hz.
+Measured on an x86-64 26.7.2 guest: at the host's 60 Hz, 0 Hz on all seven modes
+with the Apple timing ID the framebuffer gives and with none (whose `IOFBConfig`
+holds `IOFB0Hz` beside modes of 59.9996 Hz); with a scratch framebuffer that
+gave every mode 120 Hz on the same host, no `IOFB0Hz`, 120 Hz on all seven and
+System Information's "@ 120.00Hz". A titled window's display lists its screen's
+rate alone, so on a 60 Hz screen the 0 stays: CVDisplayLink's nominal period
+still comes from the framebuffer's pixel clock and count (`timingFor`), at the
+host's rate, and the display pipe's refresh times from the host's `VBLANK`s
+(`RgfxVblankClock.hpp`). A borderless window's display lists its screen's lower
+rates as well (`DISPLAY_RATE`, "Display", above), and a mode's rate reads as
+listed wherever one of them lies outside the range: on a 120 Hz screen, no
+`IOFB0Hz`, and every size at 120 and at 60 Hz. The arm64e framebuffer's modes,
+IOMobileFramebuffer's timing elements, list at the host's rate.
 
-**A large fast display's first start in an x86-64 guest.** x86-64 macOS
-starts a display its disk has not seen on no mode of 3840 pixels or more
-either way at 120 Hz or more while the display offers it another to start on,
-though the kext names the screen's size and rate the default and native mode
-(measured at 120 and 180 Hz; the rates between 60 and 120 were not). With
-every mode flagged safe, a 3840 x 2160 display on a host screen at 1.5x that
-listed 180 and 60 Hz started at 60 Hz, at 2560 x 1440 HiDPI, on macOS
-11.7.11, 15.8.2 and 26.7.2 (potluck m3-max-108976, m3-max-109180,
-m3-max-109255), and one whose window's rates changed to 180, 144 and 120 Hz
-went to 3360 x 1890 at 1x on 26.7.2 and left 3840 x 2160 at 1x off macOS's
-list (m3-max-108976). A display of 2560 x 1440 that listed 180 and 60 Hz
-started at 180 (m3-max-108975). The link's speed is not what decides:
-3360 x 1890 at 180 Hz takes more pixels a second than 3840 x 2160 at 120.
+**A large fast display's first start in an x86-64 guest.** x86-64 macOS starts a
+display its disk has not seen on no mode of 3840 pixels or more either way at
+120 Hz or more while the display offers it another to start on, though the kext
+names the screen's size and rate the default and native mode (measured at 120
+and 180 Hz; the rates between 60 and 120 were not). With every mode flagged
+safe, a 3840 x 2160 display on a host screen at 1.5x that listed 180 and 60 Hz
+started at 60 Hz, at 2560 x 1440 HiDPI, on macOS 11.7.11, 15.8.2 and 26.7.2, and
+one whose window's rates changed to 180, 144 and 120 Hz went to 3360 x 1890 at
+1x on 26.7.2 and left 3840 x 2160 at 1x off macOS's list. A display of 2560 x
+1440 that listed 180 and 60 Hz started at 180. The link's speed is not what
+decides: 3360 x 1890 at 180 Hz takes more pixels a second than 3840 x 2160 at
+120.
 
 So where a mode at the preferred one's rate is 3840 pixels or more either way
 and faster than 60 Hz, the kext flags safe only the modes at that rate and at
 least the preferred one's size, and answers the others valid alone
 (`RgfxDisplayModes::starts`, `ReimsGraphics::modeFlags`). macOS then starts on
 one of those and lists every mode: the 180 and 60 Hz display above started at
-180 Hz at 2560 x 1440 HiDPI on all three releases, with its 30 modes as
-before. On 26.7.2 the 180, 144 and 120 Hz one ran 2560 x 1440 HiDPI at 180,
-and one of 120 Hz alone started at 120 with 3840 x 2160 at 1x listed. A mode
-the person sets, at 60 Hz on the three releases or a smaller size on 26.7.2,
-stays over a restart, and on 26.7.2 over the display's sleep
-(m3-max-109254, m3-max-109255).
+180 Hz at 2560 x 1440 HiDPI on all three releases, with its 30 modes as before.
+On 26.7.2 the 180, 144 and 120 Hz one ran 2560 x 1440 HiDPI at 180, and one of
+120 Hz alone started at 120 with 3840 x 2160 at 1x listed. A mode the person
+sets, at 60 Hz on the three releases or a smaller size on 26.7.2, stays over a
+restart, and on 26.7.2 over the display's sleep.
 
 Other marks do not do it (scratch kexts, macOS 26.7.2). Taking the safe flag
 from the default size's 60 Hz mode alone started the guest on the next size
-down, at 60 Hz (m3-max-86474). Marking the other modes valid for mirroring or
-for AirPlay started it at 180, but left 4 of the 30 modes listed
-(m3-max-109180).
+down, at 60 Hz. Marking the other modes valid for mirroring or for AirPlay
+started it at 180, but left 4 of the 30 modes listed.
 
 **The cursor's colour.** An arm64 WindowServer gives each layer a colour
 chain of its own (item 13): the layer's source curve and matrix to XYZ
@@ -4036,77 +3695,44 @@ pixels of its mode, and the buttons held):
   display at the event's point with its buttons
   (`reims_vgpu_graphics::PointerLink::pointer_at`, wired in
   `crates/reims-vgpu/src/window.rs`), then hands the event to the host, which
-  moves the tablet. So the event is in the completion ring before the
-  tablet's report of the same position is queued. The device sends it where
-  the guest took `POINTER_OVER` and `MULTI_DISPLAY`, the guest's cursor shows
-  on another display (the display of its latest `MOVE_CURSOR` with `visible`
-  set, display 0 from a reset), and the guest was not already told this
-  display while the cursor is on that one: once per crossing, and again only
-  after the cursor has shown on another display or the pointer has been over
-  the cursor's display again. A crossing the guest did not carry out is over
-  then: kept, it left every later crossing onto its display untold, the
-  tablet putting the cursor at the pointer's spot of the display it stayed on
-  (15.6.1 under TCG, lane a64ptr, potluck job m3-max-36608). A crossing that
-  finds the ring held, full or behind answers handed over is posted at the
-  next refresh of any display, unless the pointer is over the cursor's
-  display again by then. A reset forgets it all.
-- **The image over an edge.** On an arm64 guest a cursor near the edge
-  between two displays shows on both: WindowServer gives each display the
-  part of the image on it, and the display not holding the hot spot a part
-  whose hot spot is held to the image's column (or row) at that edge, with
-  the hot spot at the display's edge pixel (27.0.1, the 28 x 40 arrow, hot
-  spot 5,5, at 1915 of display 0: display 1 showed its last 18 columns at
-  pixel 0, hot spot 0,5, 17 ms after display 0's `MOVE_CURSOR`; lane
-  a64ptr, potluck job m3-max-35746). Taken as where the cursor is, that
-  `MOVE_CURSOR` kept the next crossing onto the display beside it from being
-  told, and the tablet then put the cursor at its mirror on the display it
-  was on. So the device takes such a `MOVE_CURSOR` (its image's hot spot on
-  the image's first or last column or row, at the scanout's first or last
-  pixel on that axis, by the display's last `SET_CURSOR`) as where the
-  cursor is only while the display the cursor is on hides it, or where that
-  display shows the image's edge too (a hot spot exactly at the edge) and a
-  crossing told the guest the pointer is over this one.
+  moves the tablet. So the event is in the completion ring before the tablet's
+  report of the same position is queued. The device sends it where the guest
+  took `POINTER_OVER` and `MULTI_DISPLAY`, the guest's cursor shows on another
+  display (the display of its latest `MOVE_CURSOR` with `visible` set, display 0
+  from a reset), and the guest was not already told this display while the
+  cursor is on that one: once per crossing, and again only after the cursor has
+  shown on another display or the pointer has been over the cursor's display
+  again. A crossing the guest did not carry out is over then: kept, it left
+  every later crossing onto its display untold, the tablet putting the cursor at
+  the pointer's spot of the display it stayed on (15.6.1 under TCG). A crossing
+  that finds the ring held, full or behind answers handed over is posted at the
+  next refresh of any display, unless the pointer is over the cursor's display
+  again by then. A reset forgets it all.
+- **The image over an edge.** On an arm64 guest a cursor near the edge between
+  two displays shows on both: WindowServer gives each display the part of the
+  image on it, and the display not holding the hot spot a part whose hot spot is
+  held to the image's column (or row) at that edge. The device takes such a
+  `MOVE_CURSOR` as where the cursor is only while the display the cursor is on
+  hides it, or where that display shows the image's edge too and a crossing told
+  the guest the pointer is over this one (`Shared::cursor_shown_on`); taken as a
+  move of the cursor, it kept the next crossing from being told.
 - **The crossing's hold.** Until the guest's cursor shows on the new display,
   the tablet would scale a position over the display the cursor left, and a
-  position sent then lands at its mirror there: a click on display 1 at x 100
-  would land on display 0 at x 100. So once a crossing is told, the window's
-  positions for that display are held (`pointer_at` answers false, and the
-  window does not hand them to the host) until the guest's `MOVE_CURSOR`
-  shows its cursor on that display, for at most `CROSSING_HOLD_NS` (a second,
-  the arm64e kext's longest crossing: under TCG a guest had not shown it
-  100 ms after the `POINTER_OVER` while the pointer went on over the new
-  display's window, and positions handed on then left the cursor at their
-  mirror on the display it was on, potluck job m3-max-37089),
-  after which they go on as before, so a guest that never moves its cursor
-  loses nothing for longer. A cursor the guest keeps hidden never shows, so
-  its crossing holds the positions the whole second; a game's lock, which
-  drives the guest's mouse instead ("A pointer for games"), is not held. A
-  position whose buttons changed always goes on:
-  no click or release is held or lost. The device logs, at debug, how long
-  each crossing took the guest.
-- **A crossing no cursor shows.** macOS hides the cursor on every display for
-  as long as it records or shares the screen, and shows it on none
-  ("A pointer for games", the hidden cursor's place): no `MOVE_CURSOR` shows
-  where a `POINTER_OVER` took it, and the guest reports no new place, as
-  WindowServer leaves the hidden cursor's place put. Kept on the display it
-  last showed on, the cursor left the crossing back onto that display untold,
-  and the tablet scaled the pointer over the display the cursor had gone to:
-  an x86-64 guest with three displays sharing its screen kept its cursor on
-  one display while the host's pointer was over another's window. So for a
-  guest that reports its hidden cursor's places (the x86-64 kext), while it
+  position sent then lands at its mirror there. So once a crossing is told, the
+  window's positions for that display are held (`pointer_at` answers false, and
+  the window does not hand them to the host) until the guest's `MOVE_CURSOR`
+  shows its cursor on that display, for at most `CROSSING_HOLD_NS`, a second. A
+  position whose buttons changed always goes on: no click or release is held or
+  lost. A game's lock, which drives the guest's mouse instead ("A pointer for
+  games"), is not held.
+- **A crossing no cursor shows.** macOS hides the cursor on every display for as
+  long as it records or shares the screen ("A pointer for games", the hidden
+  cursor's place), so no `MOVE_CURSOR` shows where a `POINTER_OVER` took it. For
+  a guest that reports its hidden cursor's places (the x86-64 kext), while it
   hides the cursor on every display in a hide that is no game's, a crossing is
-  carried out once its `POINTER_OVER` is posted (`Pointer::crossed_hidden`):
-  the cursor is taken to be on that display, the crossing's own position is
-  held as any crossing's, the next goes on, and the pointer back over the
-  display the cursor last showed on is told as any other. The x86-64 kext
-  carries out a `POINTER_OVER` with one post of IOHIDSystem's (below), and the
-  tablet's next position follows the host's next pointer event, through the
-  USB tablet; a position that reaches WindowServer before that post lands at
-  its mirror on the display the cursor left, until the post moves the cursor
-  (inferred, not seen). A game's hide, whose hidden cursor the guest reported
-  following the tablet, and a guest that reports no hidden places (the arm64e
-  kext, whose crossing takes up to four posts) keep the hold until the cursor
-  shows, or the second.
+  carried out once its `POINTER_OVER` is posted (`Pointer::crossed_hidden`). A
+  game's hide, and a guest that reports no hidden places (the arm64e kext), keep
+  the hold until the cursor shows, or the second.
 - **The x86-64 kext.** On the event, display 0's framebuffer takes the
   display's mode and its rectangle in WindowServer's global space (the
   second of the two rectangles its framebuffer's `getBoundingRect` points
@@ -4122,105 +3748,17 @@ pixels of its mode, and the buttons held):
   lives on 11 to 26.
 - **The arm64e kext.** The same move, IOHIDSystem's own post, which arm64's
   WindowServer follows as x86-64's does (A3, below). But no framebuffer holds
-  its display's rectangle on arm64, so the kext learns where WindowServer
-  placed each display from its own moves (`RgfxDisplayPlaces.hpp`): each
-  post aims at a display, and its landing, the `MOVE_CURSOR` that shows the
-  cursor's hot spot on that display, gives the cursor's pixel there, which
-  checks the rectangle the post was placed by. A post lands on the display
-  holding its point, or, where none does, is held at the edge of the display
-  the cursor was on, which is never the one aimed at; so only the display
-  aimed at learns from a landing.
-  - **What is no landing.** While a post is out the host's tablet can move
-    the cursor on the display it is on: the host passes positions on once its
-    hold is over, and an arm64 guest under TCG shows a post's landing 18 to
-    153 ms after the `POINTER_OVER` (14.6.1 at two displays, potluck job
-    m3-max-35541). Taken for a landing there, the tablet's pixel placed that
-    display over the other. So on another display only the pixel where the
-    post's point lies, or is held at its edge, counts: the cursor went there
-    and not where it was aimed. A cursor near an edge also shows on the
-    display beside it, the part of its image that reaches over, its hot spot
-    past that display's edge or at its first pixel (27.0.1, job
-    m3-max-35515): that is no landing, and a pixel at the edge where the
-    post's point lies within a cursor's reach (256 points) past it is waited
-    on for the landing aimed at as long as any post's landing is, 250 ms
-    after the post, and 50 ms after the image at the least, before the
-    crossing posts again. Under TCG that landing can come well after the
-    image: on 15.6.1 a captured drag back onto display 0 posted at its
-    right edge showed the image at display 1's first pixel 7 ms after the
-    post; after a wait of 50 ms alone the crossing posted again beside
-    display 1, and display 0's landing, 139 ms after the first post, was
-    taken for the second's (potluck job m3-max-36695). In job m3-max-36608
-    the host was then told display 0 right of display 1, by its log, and
-    sent its pointer back onto display 1.
-  - **The guess.** A display starts where WindowServer places a new one:
-    side by side in their order, tops at 0, each its mode's size at 1x on a
-    1x screen and half of it above 1x, as arm64's WindowServer runs it ("The
-    display's density", above).
-  - **A crossing.** On the event, display 0's framebuffer posts at the
-    display's pixel of the rectangle held for it. A post that shows no move
-    in 250 ms left the cursor where it was: where its display last showed
-    the cursor at the post's pixel, it was there already (the device told
-    the crossing before it saw the cursor there), and the crossing is over.
-    Where the cursor shows on another display instead, or shows no move and
-    is not there (its point held at the very pixel the cursor was at, as a
-    drag pushed past its window's edge is after the displays
-    were rearranged), it posts again at
-    that pixel of the display placed beside each other display in turn
-    (right of it, left, below, above, top or left edges aligned), until the
-    cursor lands on its display, wherever on it, as the tablet's next
-    position puts it at its pixel. At most four posts: the cursor then stays
-    where it is, counted in the framebuffer's `RgfxCrossingsMissed` and
-    logged the first time. The posts are bounded by their count, not by the
-    host's hold: a guest under TCG shows even a first post's landing after
-    the hold, and a crossing cut off there would learn nothing of a moved
-    display, so every later crossing onto it would miss too.
-  - **A post that may land late.** A post that shows no move in 250 ms with
-    no display showing the cursor where its point lies or is held at may
-    still land: on 27.0.1 the first post 2 s after the displays were
-    rearranged showed nothing in 250 ms (potluck job m3-max-35865), and its
-    move can then show with a later post's. Every post of a crossing aims
-    at the same pixel of its display, so such a landing cannot be told from
-    the later post's: the crossing ends on its display's landing, as any
-    does, and learns no place from a landing after that post.
-    Only a MOVE_CURSOR posted after the post counts as what it did: the
-    kext numbers each one, and a display whose last one came before the
-    post shows nothing of it. On 15.6.1 under TCG a captured drag had left
-    the cursor at display 1's left edge, where the post onto display 0 is
-    held, and taken for that post's outcome, the crossing's next post and
-    the first post's late landing placed display 0 right of display 1
-    (potluck job m3-max-36173).
-    A landing 100 ms or more after the `POINTER_OVER` (the kext's
-    `kRgfxCrossingHoldNs`) may come after the host passed a position on to
-    the tablet: one whose buttons changed, which goes on at once, or any on
-    a host that holds them for 100 ms alone. So it may show the tablet's
-    move: it
-    confirms the placement it was posted by where it agrees with it on both
-    axes, and otherwise teaches nothing, neither a corner nor a size. On
-    15.6.1 under TCG a captured drag back onto display 0 posted at its
-    right edge showed the cursor 130 ms later, 26 points short in the
-    drag's direction; taken for the post's landing, it sized display 0 1005
-    by 628 points, which a later landing confirmed and the host was told
-    (potluck job m3-max-36292).
-  - **Learning a place.** A landing whose pixel lies where the post's
-    placement puts the posted point, 16 pixels or more from the corner on an
-    axis, confirms that placement as the display's rectangle. One that
-    disagrees moves the placement's corner on each axis where the pixel lies
-    inside the display, off its edges, and the rectangle is learned, to be
-    confirmed by a later landing that agrees. On an axis where the landing
-    is held at the display's edge, the post's point lay past the display,
-    so the placement is not the display's there and the rectangle keeps its
-    own: in the job above, the cursor already on display 0, the post beside
-    display 1 held it at display 0's edge, and taking that placement put
-    display 0 past display 1, so each later crossing missed. Two landings 64
-    pixels apart or more size a display the guess sized wrong (a mode the
-    guest's user scaled), to within a few points.
-  - **What the host is told.** Each confirmed rectangle, in
-    `DISPLAY_BOUNDS`, as the x86-64 kext tells its own ("A drag across
-    displays", below), after each move of the cursor where it changed. A
-    display the cursor never went to has none told, so a drag
-    stays at the edge it meets; after the guest's displays are rearranged,
-    the first crossing onto a moved display lands as before, posts again,
-    and its landing beside the other display confirms the new place.
+  its display's rectangle on arm64, so the kext learns where WindowServer placed
+  each display from its own moves: it starts from a guess, WindowServer's
+  arrangement of new displays (side by side in their order, tops at 0), and each
+  post's landing, the `MOVE_CURSOR` that shows the cursor on the display aimed
+  at, confirms or corrects the rectangle the post was placed by. A crossing
+  posts at most four times, first by the rectangle held, then beside each other
+  display in turn, until the cursor lands on its display; past that the cursor
+  stays where it is, counted in `RgfxCrossingsMissed`. Each confirmed rectangle
+  is told to the host in `DISPLAY_BOUNDS`, as the x86-64 kext tells its own ("A
+  drag across displays", below). What is no landing, a landing that comes late,
+  and how a place is learned: `guest/kext/src/RgfxDisplayPlaces.hpp`.
 - **Compatibility.** The device sends `POINTER_OVER` only to a guest that
   took its own feature bit, `POINTER_OVER` (49), not to every taker of
   `MULTI_DISPLAY`: a kext built before this event, and the firmware drivers,
@@ -4254,25 +3792,23 @@ pixels of its mode, and the buttons held):
     each move where one changed ("The arm64e kext", above). The device
     keeps the latest of each display until a reset; it drops a rectangle of
     no area or of a display the guest does not see.
-  - **Leaving the image.** The window, in a drag (a button the guest was
-    told is down), with its pointer moving toward an image edge and within 32 points of it (`beyond::REACH`), asks
-    the device whether a display meets the display's edge there: a point
-    half a pixel past it lies in another display's rectangle
+  - **Leaving the image.** The window, in a drag (a button the guest was told is
+    down), with its pointer moving toward an image edge and within 32 points of
+    it (`beyond::REACH`), asks the device whether a display meets the display's
+    edge there: a point half a pixel past it lies in another display's rectangle
     (`PointerLink::adjoins`). Not at the edge alone: KWin keeps a confined
-    pointer where it was when a move would take it out of the region, so a
-    push stops short of the edge by up to a move's length (measured on KWin
-    at a scale of 1.9: a mouse pushed left at about 5 points a move stopped
-    2.6 points short of the edge and stayed there, potluck job
-    m3-max-35056, and a pointer that had to come within a point of the edge
-    never left).
-    Where one does, the pointer leaves: the window locks the host's pointer
-    where it is (SDL's relative mode: on Wayland the compositor's
-    `zwp_locked_pointer_v1`, its motion from `zwp_relative_pointer_v1`, at
-    the desktop's own acceleration, `SDL_MOUSE_RELATIVE_SYSTEM_SCALE`), and
-    each motion, scaled to the display's pixels, moves the pointer in the
-    guest's desktop from where it left (`PointerLink::away_moved`), points
-    per pixel by the display's rectangle over its scanout, so the guest's
-    cursor crosses at the edge itself.
+    pointer where it was when a move would take it out of the region, so a push
+    stops short of the edge by up to a move's length (measured on KWin at a
+    scale of 1.9: a mouse pushed left at about 5 points a move stopped 2.6
+    points short of the edge and stayed there, and a pointer that had to come
+    within a point of the edge never left). Where one does, the pointer leaves:
+    the window locks the host's pointer where it is (SDL's relative mode: on
+    Wayland the compositor's `zwp_locked_pointer_v1`, its motion from
+    `zwp_relative_pointer_v1`, at the desktop's own acceleration,
+    `SDL_MOUSE_RELATIVE_SYSTEM_SCALE`), and each motion, scaled to the display's
+    pixels, moves the pointer in the guest's desktop from where it left
+    (`PointerLink::away_moved`), points per pixel by the display's rectangle
+    over its scanout, so the guest's cursor crosses at the edge itself.
   - **Where it lands.** A point the rectangle of a display holds goes onto
     that display; one no rectangle holds slides along the edge it met where
     the move across or down alone lands on another display, else is held at
@@ -4304,16 +3840,15 @@ pixels of its mode, and the buttons held):
   - **What QEMU sees.** Nothing new: each position is window k's pointer
     callback, which QEMU scales over console k by the width and height it
     gives, and the buttons are the one tablet's.
-  - **Walked** on x86-64 macOS 26.7.2, 15.8.2 and 11.7.11 at two displays,
-    with KWin on Wayland at a scale of 2.1 (lane dragcross, potluck jobs
-    m3-max-35149 to 35151), and on 26.6.1 at a scale of 1.9 (job
-    m3-max-35092). A Finder window's title bar, pressed in display 0's
-    window and pushed with a mouse past the edge display 1 meets, went onto
-    display 1, the cursor and the window, and back again, both with display
-    1 right of display 0 and, rearranged in the guest, left of it. The
-    uncaptured crossings landed where the pointer was, and the guest's
-    cursor showed on the new display 126 to 744 us after its `POINTER_OVER`
-    (medians 267 to 358 us a walk), well inside the hold.
+  - **Walked** on x86-64 macOS 26.7.2, 15.8.2 and 11.7.11 at two displays, with
+    KWin on Wayland at a scale of 2.1, and on 26.6.1 at a scale of 1.9. A Finder
+    window's title bar, pressed in display 0's window and pushed with a mouse
+    past the edge display 1 meets, went onto display 1, the cursor and the
+    window, and back again, both with display 1 right of display 0 and,
+    rearranged in the guest, left of it. The uncaptured crossings landed where
+    the pointer was, and the guest's cursor showed on the new display 126 to 744
+    us after its `POINTER_OVER` (medians 267 to 358 us a walk), well inside the
+    hold.
 
 **The windows.** One window per display, as the window crate already makes
 them (`Window::new(config, port, title(port))`, `screens::screen_for_port`):
@@ -4379,10 +3914,10 @@ all of this lands, and the arm64e build once its own lane lands.
 class, as on x86-64, attached to the PCI device and started by display 0's
 start: an IOMobileFramebuffer service of its own on the node
 `/arm-io/reims-display<i>` the firmware placed, with its own attributes
-(`IOMFBUUID` and `DisplayAttributes` carry the display's serial), timings,
-swaps (layer 0 its surface, layer 1 its cursor, `RgfxMobileCursor.hpp`),
-`VBLANK`s and republished modes (`ReimsGraphicsMobile.cpp`). The kext takes the
-bit only where the firmware placed a node for display 1 as well as display 0
+(`IOMFBUUID` and `DisplayAttributes` carry the display's serial), timings, swaps
+(layer 0 its surface, layer 1 its cursor, `RgfxMobileCursor.hpp`), `VBLANK`s and
+republished modes (`ReimsGraphicsMobile.cpp`). The kext takes the bit only where
+the firmware placed a node for display 1 as well as display 0
 (`RgfxFeatures.hpp`), and only displays with a node get a framebuffer
 (`rgfxFramebuffersOf`), since a process expects a service for each node it
 counts and the nodes are counted before the kext loads (A2). With display 0's
@@ -4391,33 +3926,32 @@ display 0 alone. The services register together (A2): the class's start
 registers its service as it ends, so the arm64e class overrides
 `registerService` (a Graft synthesized override, `graft-arm64e.json`), and
 display 0's start holds each display's registration while it starts the heads,
-then registers them back to back, display 0's first (`RgfxRegisterHold.hpp`).
-A head that fails to start, or a hold past 10 seconds, ends the hold at once,
-so display 0's service always registers; with one display nothing is held.
-Back to back is not enough on its own: each registration matches on a thread
-of its own, so a process can read the first service and find no other before
-the second's notification comes (arm64 15.6.1 under TCG, potluck job
-m3-max-34657: its WindowServer took one of two services and gave up on the
-other after its one batch). So the release registers the services on a thread
-call and opens a window until each has matched or 5 seconds have passed. In
-the window a process's read of a key the framework reads of each service it
-takes before it asks for the next (`dfr`, `AppleTV` and `external`) waits until
-the next display's service has matched, so it is in the process's batch by
-the time the process asks for it. The arm64e class overrides
-`copyProperty(const char *)` for it, the overload a process's property read
-asks first (14.6.1 and 27.0.1). The kernel's own reads never wait, nor does a read of any
-other key; the hold and the window together end well inside the process's 30
+then registers them back to back, display 0's first (`RgfxRegisterHold.hpp`). A
+head that fails to start, or a hold past 10 seconds, ends the hold at once, so
+display 0's service always registers; with one display nothing is held. Back to
+back is not enough on its own: each registration matches on a thread of its own,
+so a process can read the first service and find no other before the second's
+notification comes (arm64 15.6.1 under TCG: its WindowServer took one of two
+services and gave up on the other after its one batch). So the release registers
+the services on a thread call and opens a window until each has matched or 5
+seconds have passed. In the window a process's read of a key the framework reads
+of each service it takes before it asks for the next (`dfr`, `AppleTV` and
+`external`) waits until the next display's service has matched, so it is in the
+process's batch by the time the process asks for it. The arm64e class overrides
+`copyProperty(const char *)` for it, the overload a process's property read asks
+first (14.6.1 and 27.0.1). The kernel's own reads never wait, nor does a read of
+any other key; the hold and the window together end well inside the process's 30
 seconds. The window opens only where heads started, at two displays or more.
 
-The window also keeps the displays' order. A process's notification hands it
-the services waiting for it last first (27.0.1), and the
-first service a process takes is its main display, the one with the menu bar
-and the Dock, at the left. With both services waiting, an arm64 15.6.1 guest
-took display 1's first in one of two boots (m3-max-34945). So the release
-registers one display at a time: the next display's service registers only
-once a process has read one of those keys of the one before, or the window's
-deadline has passed. A process waiting for the services then finds them one
-at a time, in display order, and display 0 is its main display, as on x86-64.
+The window also keeps the displays' order. A process's notification hands it the
+services waiting for it last first (27.0.1), and the first service a process
+takes is its main display, the one with the menu bar and the Dock, at the left.
+With both services waiting, an arm64 15.6.1 guest took display 1's first in one
+of two boots. So the release registers one display at a time: the next display's
+service registers only once a process has read one of those keys of the one
+before, or the window's deadline has passed. A process waiting for the services
+then finds them one at a time, in display order, and display 0 is its main
+display, as on x86-64.
 
 The window rests on the order in which WindowServer reads those keys: of each
 service it takes, before it asks for the next. That order holds for
@@ -4435,12 +3969,11 @@ display 0 is the main display.
 WindowServer's start, not from the kext's. macOS registers the kexts of the
 auxiliary collection, ours among them, only once its `kernelmanagerd` asks for
 them, after checks of its own, and under TCG those can take longer than the
-wait: in an arm64 14.6.1 boot whose log was read (m3-max-109544) they took 49
-seconds, and the collection was added 5 seconds after WindowServer had logged
-`Timeout: expect: 2 current: 0` and gone on without a display. Under HVF the
-same checks took 1.6 seconds. A WindowServer that gave up takes no display
-that comes later, so the guest ran on with its displays black. One display has
-the same limit as two.
+wait: in an arm64 14.6.1 boot whose log was read they took 49 seconds, and the
+collection was added 5 seconds after WindowServer had logged `Timeout: expect: 2
+current: 0` and gone on without a display. Under HVF the same checks took 1.6
+seconds. A WindowServer that gave up takes no display that comes later, so the
+guest ran on with its displays black. One display has the same limit as two.
 
 The kext cannot start earlier, so it gives WindowServer a second start
 (`RgfxLateDisplays.hpp`, arm64e alone). Before any display's service
@@ -4459,21 +3992,20 @@ a boot, with one line in the kernel's log. The signal is `proc_signal`, of the
 kernel's public interface.
 
 What the user gets is the login window in place of a black screen. In a 14.6.1
-boot under TCG at two displays (m3-max-109754) the kext started 72 seconds
-after QEMU and ended WindowServer about 31 seconds after its displays had
-registered; both displays drew from 156 seconds on, and pointer and keyboard
-worked once the password was typed. Under HVF, 14.6.1 at two displays and
-27.0.1 at one had their displays from the start, and nothing was ended
-(m3-max-109753).
+boot under TCG at two displays the kext started 72 seconds after QEMU and ended
+WindowServer about 31 seconds after its displays had registered; both displays
+drew from 156 seconds on, and pointer and keyboard worked once the password was
+typed. Under HVF, 14.6.1 at two displays and 27.0.1 at one had their displays
+from the start, and nothing was ended.
 
-A guest that logs in by itself asks for the password in such a boot: that
-login had begun under the first WindowServer, the second one exited by itself
-as loginwindow went on with it, and loginwindow then logged the session out
-and started afresh. Someone who used that boot through screen sharing alone in
-its first half minute loses the apps they had open: the kext has no public way
-to tell a session in use from one nobody sees. The new WindowServer takes the
+A guest that logs in by itself asks for the password in such a boot: that login
+had begun under the first WindowServer, the second one exited by itself as
+loginwindow went on with it, and loginwindow then logged the session out and
+started afresh. Someone who used that boot through screen sharing alone in its
+first half minute loses the apps they had open: the kext has no public way to
+tell a session in use from one nobody sees. The new WindowServer takes the
 services as they are, not in the window's order, so at two displays display 1
-was the main one in both such boots seen (m3-max-109636 and m3-max-109754).
+was the main one in both such boots seen.
 
 **The option ROM** drives display 0 alone, unchanged: it takes no feature, so
 it sees one display, and its GOP framebuffer lies in display 0's room. Its
@@ -4556,11 +4088,7 @@ cursor and turns its camera by the mouse's motion (a cursor disassociated
 from the mouse, `CGAssociateMouseAndMouseCursorPosition(false)`, read
 through NSEvent's or CGEvent's deltas, an event tap, or GCMouse) gets no
 motion once the tablet reaches the edge: the tablet stays where it is.
-Measured (lane gamemouse, potluck job m3-max-35167, x86-64 26.7.2 on a
-780M, a probe app of our own pushing right in ten chunks of 200 counts): all
-four sources gave +669 points over the first four chunks and exactly 0 over
-the next six, the tablet at the last column; GCMouse listed one mouse, the
-tablet. So the guest gets a mouse of its own, whose motion has no edge:
+So the guest gets a mouse of its own, whose motion has no edge:
 - **The guest's mouse.** A guest that took `POINTER_MOTION` publishes a
   mouse: the kext's `RgfxPointerDevice` (`guest/kext/src`), an IOHIDDevice
   named "Reims vGPU Mouse" by "Reims vGPU", vendor 0x1234 and product 0x5247
@@ -4574,68 +4102,50 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
   several where its motion or wheel passes a report's range, the buttons in
   each.
 - **The device.** The device tracks the guest's cursor on each display from
-  `MOVE_CURSOR`'s `visible`: the cursor is hidden while no display the guest
-  has moved it on shows it, counted from the hide that made it so
+  `MOVE_CURSOR`'s `visible`: the cursor is hidden while no display the guest has
+  moved it on shows it, counted from the hide that made it so
   (`PointerLink::cursor_hidden_for`, `None` for a guest that did not take the
-  bit), or, while a `POINTER_OVER` has yet to show the cursor on the
-  pointer's display, from a second after it at the earliest
-  (`CROSSING_HIDE_NS`): the guest hides the cursor on the display it leaves
-  before it shows it on the next, and an arm64 guest under TCG showed it
-  there up to 491 ms after the `POINTER_OVER`, so that hide, counted as a
-  game's, drove the guest's mouse in the middle of captured drags across
-  displays (potluck jobs m3-max-36283, m3-max-36434, m3-max-36435). A window's motion (`PointerLink::motion`) is owed as a
-  `POINTER_MOTION` and posted at once; while the completion ring is held,
-  full or behind answers handed over, the owed wait in order for the next
-  refresh, a motion of the same buttons joining the last owed and a change of
-  buttons owed after it, so a press or a release is never merged into a move;
-  past 64 owed, the last takes the new buttons. A reset forgets the hidden
-  cursor and the owed motion.
-- **The window.** While it has the keyboard and the pointer is over its
-  image, a hide's first move goes to the tablet, as while the guest shows its
-  cursor. Once the guest's cursor has stayed hidden for
-  50 ms past that move (`reims_vgpu_window::game::SETTLE_NS`), the window's
-  next move locks the host's pointer where it is and
-  hands its motion to the guest's mouse in the device's own counts,
-  unaccelerated, so the guest accelerates it once, as its mouse settings say:
-  SDL's relative mode with `SDL_MOUSE_RELATIVE_SYSTEM_SCALE` 0 on Linux, and
-  on macOS `CGAssociateMouseAndMouseCursorPosition(false)` with the events'
+  bit), or, while a `POINTER_OVER` has yet to show the cursor on the pointer's
+  display, from a second after it at the earliest (`CROSSING_HIDE_NS`): the
+  guest hides the cursor on the display it leaves before it shows it on the
+  next, and an arm64 guest under TCG showed it there up to 491 ms after the
+  `POINTER_OVER`, so that hide, counted as a game's, drove the guest's mouse in
+  the middle of captured drags across displays. A window's motion
+  (`PointerLink::motion`) is owed as a `POINTER_MOTION` and posted at once;
+  while the completion ring is held, full or behind answers handed over, the
+  owed wait in order for the next refresh, a motion of the same buttons joining
+  the last owed and a change of buttons owed after it, so a press or a release
+  is never merged into a move; past 64 owed, the last takes the new buttons. A
+  reset forgets the hidden cursor and the owed motion.
+- **The window.** While it has the keyboard and the pointer is over its image, a
+  hide's first move goes to the tablet, as while the guest shows its cursor.
+  Once the guest's cursor has stayed hidden for 50 ms past that move, the
+  window's next move locks the host's pointer where it is and hands its motion
+  to the guest's mouse in the device's own counts, unaccelerated, so the guest
+  accelerates it once, as its mouse settings say: SDL's relative mode with
+  `SDL_MOUSE_RELATIVE_SYSTEM_SCALE` 0 on Linux, and on macOS
+  `CGAssociateMouseAndMouseCursorPosition(false)` with the events'
   `kCGEventUnacceleratedPointerMovementX` and `Y`. A hide that outlives a move
-  is a game's: macOS hides the cursor while text is typed until the mouse
-  moves, and shows it at that move (about 1 ms after the move that reached
-  the guest: lane ptrswitch, potluck job m3-max-75911, x86-64 26.7.2), so
-  typing never drives the guest's mouse and no move after it is lost; a show,
-  or a hide that reads shorter than at its first move, starts the count over.
-  The settle is also past WindowServer's
-  dozen hides and shows as it starts, and the hide and show of the cursor
-  crossing displays, which the device counts from a second after its
-  `POINTER_OVER`. Buttons pressed meanwhile
-  and a mouse wheel's notches go to the guest's mouse too. At the guest's next
-  show of its cursor (the game's menu), the pointer is the
-  tablet's again, the host's pointer let go over the guest's cursor where it
-  shows on the window's display, else where it was held; the release chord,
-  losing the keyboard and closing let it go where it was held. The release
-  chord also leaves the rest of that hide to the tablet, with the keyboard
-  regained or not, until the guest shows its cursor: the way out
-  of a hide that is not a game's where its cursor's place does not tell it
-  (below). A button comes
-  up by the route it went down by, the tablet or the guest's mouse, so one
-  held across either switch never stays down. On a device of several
-  displays, a pointer gone past a shared edge ("A drag across displays")
-  drives the guest's mouse from there once the guest hides its cursor.
-- **The hidden cursor's place.** A hide whose cursor the tablet does not move
-  is no game's. macOS hides the hardware cursor for as long as the guest's
-  screen is recorded and draws the cursor into the recording itself: the
-  framebuffer sees one `setCursorState(x, y, false)` and no call while the
-  pointer moves, as in a game's hide (lane ptrswitch, potluck job
-  m3-max-75965). While a game hides the cursor, WindowServer keeps writing the
-  hidden cursor's place into the framebuffer's shared cursor state
-  (`StdFBShmem_t`'s `cursorLoc`), and the tablet's positions move it; while
-  the screen is recorded, it leaves that place where the recording hid the
-  cursor. Measured on x86-64 26.7.2 (lane sharecur): a game's hidden cursor,
-  disassociated from the mouse, associated, warped and on a captured display,
-  moved under the tablet (potluck jobs m3-max-78716 and m3-max-78811); a
-  system recording's stayed put while the tablet and the guest's mouse moved
-  the cursor (m3-max-78811). So:
+  is a game's: macOS hides the cursor while text is typed until the mouse moves.
+  Buttons and a mouse wheel's notches go to the guest's mouse too. At the
+  guest's next show of its cursor the pointer is the tablet's again; the release
+  chord, losing the keyboard and closing end the lock as well. A button comes up
+  by the route it went down by. How: `crates/reims-vgpu-window/src/game.rs`. On
+  a device of several displays, a pointer gone past a shared edge ("A drag
+  across displays") drives the guest's mouse from there once the guest hides its
+  cursor.
+- **The hidden cursor's place.** A hide whose cursor the tablet does not move is
+  no game's. macOS hides the hardware cursor for as long as the guest's screen
+  is recorded and draws the cursor into the recording itself: the framebuffer
+  sees one `setCursorState(x, y, false)` and no call while the pointer moves, as
+  in a game's hide. While a game hides the cursor, WindowServer keeps writing
+  the hidden cursor's place into the framebuffer's shared cursor state
+  (`StdFBShmem_t`'s `cursorLoc`), and the tablet's positions move it; while the
+  screen is recorded, it leaves that place where the recording hid the cursor.
+  Measured on x86-64 26.7.2: a game's hidden cursor, disassociated from the
+  mouse, associated, warped and on a captured display, moved under the tablet; a
+  system recording's stayed put while the tablet and the guest's mouse moved the
+  cursor. So:
   - **The guest.** Once its mouse is up after each start, the x86-64 kext sends
     `HIDDEN_PLACES` (12, `RgfxHiddenPlaces`) with `reports` 1. On each
     `POINTER_LOOK` (0x107, `RgfxPointerLook`) it looks every 10 ms, for 150 ms
@@ -4659,27 +4169,26 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
     next move begins the settle. A show and each new hide start over. A
     `MOVE_CURSOR` that leaves a hidden cursor hidden reaches no screen
     (nothing of it shows).
-  - **What it costs.** A game's hide drives the guest's mouse a move later
-    than before: the first move goes to the tablet, the guest reports the
-    hidden cursor where the tablet put it, and the settle counts from the next
-    move. A system recording's hide never drives it: the pointer stays the
-    tablet's, absolute, and crosses onto every display, each crossing carried
-    out once its `POINTER_OVER` is posted ("A crossing no cursor shows", in
-    "The pointer across displays"); until that, the pointer back over the
-    display the cursor last showed on was told nothing, and every crossing
-    held the positions the whole second. A guest that sends no
-    `HIDDEN_PLACES` (a kext built before it, or the arm64e kext, whose cursor
-    is a layer of IOMobileFramebuffer's swaps) is sent no `POINTER_LOOK`, and
-    each hide of its counts as a game's as before; a host built before it
-    answers the command `UNKNOWN_COMMAND`, which no thread of the kext waits
-    for, and asks nothing, so the kext never looks. macOS hides an arm64
-    guest's cursor for its own recording and draws it into the frame, and
-    the arm64e kext has no hidden place to report: measured on macOS 26
-    under TCG (potluck job 104297), a game's hide and the recording's
-    both come as swaps whose layer 1 has no surface, at words 0,0 (two for
-    the game, one for the recording), and no later swap carries layer 1
-    while the cursor is hidden. The recording's hide counts as a game's
-    there, and the release chord stays the way out.
+  - **What it costs.** A game's hide drives the guest's mouse a move later than
+    before: the first move goes to the tablet, the guest reports the hidden
+    cursor where the tablet put it, and the settle counts from the next move. A
+    system recording's hide never drives it: the pointer stays the tablet's,
+    absolute, and crosses onto every display, each crossing carried out once its
+    `POINTER_OVER` is posted ("A crossing no cursor shows", in "The pointer
+    across displays"); until that, the pointer back over the display the cursor
+    last showed on was told nothing, and every crossing held the positions the
+    whole second. A guest that sends no `HIDDEN_PLACES` (a kext built before it,
+    or the arm64e kext, whose cursor is a layer of IOMobileFramebuffer's swaps)
+    is sent no `POINTER_LOOK`, and each hide of its counts as a game's as
+    before; a host built before it answers the command `UNKNOWN_COMMAND`, which
+    no thread of the kext waits for, and asks nothing, so the kext never looks.
+    macOS hides an arm64 guest's cursor for its own recording and draws it into
+    the frame, and the arm64e kext has no hidden place to report: measured on
+    macOS 26 under TCG, a game's hide and the recording's both come as swaps
+    whose layer 1 has no surface, at words 0,0 (two for the game, one for the
+    recording), and no later swap carries layer 1 while the cursor is hidden.
+    The recording's hide counts as a game's there, and the release chord stays
+    the way out.
 - **Compatibility.** Nothing changes on the C API, in QEMU or in reims-ctl:
   the tablet stays the guest's pointer, and the guest's mouse rides the
   device. A guest that did not take `POINTER_MOTION` (a kext built before it,
@@ -4694,44 +4203,42 @@ QEMU's USB tablet, an x86-64 guest's pointer, has a vertical wheel and no
 sideways one: a sideways scroll of the host's never reached the guest. An
 x86-64 guest's scrolling goes to its own mouse ("A pointer for games")
 instead:
-- **The guest.** The x86-64 kext's mouse has AC Pan (consumer page 0x0C,
-  usage 0x238) after its wheel, both 8-bit relative, which IOHIDEventDriver
-  makes the scroll event's sideways axis (IOHIDFamily's
+- **The guest.** The x86-64 kext's mouse has AC Pan (consumer page 0x0C, usage
+  0x238) after its wheel, both 8-bit relative, which IOHIDEventDriver makes the
+  scroll event's sideways axis (IOHIDFamily's
   `IOHIDEventDriver::handleScrollReport`). A notch either way is the tablet's
   notch field by field: line delta 1, point delta 1, not continuous, and the
-  same acceleration, since the mouse declares the tablet's resolution, none
-  (9 notches an inch, `HIDScrollResolution`), and notches 16 ms apart scroll
-  as far through both, 585 points for ten (measured, lane scrollhid, potluck
-  job m3-max-75987, x86-64 26.7.2). Once its mouse is up, after each start,
-  the kext sends `SCROLL_DEVICES` (11) naming it (`RGFX_SCROLL_DEVICE_WHEEL`),
-  and hands each `SCROLL` (0x106, `RgfxScroll`) to it as reports of at most
-  127 notches each way, with the buttons its last `POINTER_MOTION` left
-  held. The arm64e kext sends none: vmapple's tablet scrolls smoothly and
-  sideways.
+  same acceleration, since the mouse declares the tablet's resolution, none (9
+  notches an inch, `HIDScrollResolution`), and notches 16 ms apart scroll as far
+  through both, 585 points for ten (measured, x86-64 26.7.2). Once its mouse is
+  up, after each start, the kext sends `SCROLL_DEVICES` (11) naming it
+  (`RGFX_SCROLL_DEVICE_WHEEL`), and hands each `SCROLL` (0x106, `RgfxScroll`) to
+  it as reports of at most 127 notches each way, with the buttons its last
+  `POINTER_MOTION` left held. The arm64e kext sends none: vmapple's tablet
+  scrolls smoothly and sideways.
 - **The guest's precise scroller.** Beside the mouse the x86-64 kext starts
   "Reims vGPU Scroller" (product 0x5248): the mouse's descriptor and reports,
-  with a physical range on the wheel and pan against their logical -127 to
-  127, which `IOHIDEventService::determineResolution` reads as 396 counts a
-  unit. macOS marks its events continuous and precise, in points, as a
-  touchpad's. A point of a touchpad's is one of its counts, whatever its
-  speed: its event service's scroll curve (`HIDScrollAccelCurves`) is a
-  straight line (`kRgfxScrollerGain`), which the kext sets as macOS makes the
-  service, before macOS reads it. Points came out as sent at 4 to 100 ms an
-  event, and in lumps (measured, 26.7.2, potluck job m3-max-109883). The
-  guest's scrolling speed is for wheels, and the scroller names an
-  acceleration setting of its own (`HIDScrollAccelerationType`). macOS keeps
-  two distances of an event, the one the device says and the one its curve
-  makes of it, and both are the points here, as a trackpad's are. A scroller
-  with its acceleration off (`HIDSupportsScrollAcceleration` false) scrolls a
-  count 10 points, so it has to say a tenth of the points, and Safari on
-  26.7.2 moves by what it says once the fingers have lifted: the page stood
-  still (measured there). A report holds whole counts, so whole points, and no
-  phase. The kext sends reports until macOS has made the event service, and
-  from then on the scroll events below. The rest under a point is carried on
-  within a gesture, and started afresh where the scrolling turns back; a step
-  is at most 8 x 127 points. With the scroller up, `SCROLL_DEVICES` names it
-  too (`RGFX_SCROLL_DEVICE_PRECISE`, with `RGFX_SCROLL_DEVICE_PHASES`: it
-  takes a gesture's phases and coasts).
+  with a physical range on the wheel and pan against their logical -127 to 127,
+  which `IOHIDEventService::determineResolution` reads as 396 counts a unit.
+  macOS marks its events continuous and precise, in points, as a touchpad's. A
+  point of a touchpad's is one of its counts, whatever its speed: its event
+  service's scroll curve (`HIDScrollAccelCurves`) is a straight line
+  (`kRgfxScrollerGain`), which the kext sets as macOS makes the service, before
+  macOS reads it. Points came out as sent at 4 to 100 ms an event, and in lumps
+  (measured, 26.7.2). The guest's scrolling speed is for wheels, and the
+  scroller names an acceleration setting of its own
+  (`HIDScrollAccelerationType`). macOS keeps two distances of an event, the one
+  the device says and the one its curve makes of it, and both are the points
+  here, as a trackpad's are. A scroller with its acceleration off
+  (`HIDSupportsScrollAcceleration` false) scrolls a count 10 points, so it has
+  to say a tenth of the points, and Safari on 26.7.2 moves by what it says once
+  the fingers have lifted: the page stood still (measured there). A report holds
+  whole counts, so whole points, and no phase. The kext sends reports until
+  macOS has made the event service, and from then on the scroll events below.
+  The rest under a point is carried on within a gesture, and started afresh
+  where the scrolling turns back; a step is at most 8 x 127 points. With the
+  scroller up, `SCROLL_DEVICES` names it too (`RGFX_SCROLL_DEVICE_PRECISE`, with
+  `RGFX_SCROLL_DEVICE_PHASES`: it takes a gesture's phases and coasts).
 - **Parts of a line and phases.** A report holds whole counts and no phase,
   so the x86-64 kext dispatches its scroll events itself, on the event
   service macOS made for each device, with the service's own
@@ -4784,50 +4291,46 @@ instead:
   are taken to be alike. A setting below 0, acceleration off, is a line a
   notch, and one past the fastest counts as the fastest.
 - **Whole lines.** An app scrolls by a scroll event's points, or counts its
-  whole lines, as Terminal does for `less` and `vim`. macOS works the lines
-  out of an event's distance and its device's resolution, and nothing in the
-  event can say otherwise. At the scroller's resolution and curve `less` goes
-  about a line per 10 points: 6 lines for 60 points at 2 an event, 18 for 150
-  at 5, 60 for 450 at 15 and 88 for 750 at 25 (measured, 26.7.2, potluck job
-  m3-max-109883), and as many on 11.7.11 as on 26.7.2 at each speed tried
-  (m3-max-110090 and m3-max-110089). With the acceleration off, a scroller of 40 counts a unit or
-  fewer gave a line with every event, however short, and one of 127 or more
-  gave none to events of 2 or 5 points.
-- **A touchpad's gesture.** Its steps go to the scroller with its phase and
-  its momentum's. A gesture's end with `RGFX_SCROLL_STEP_COAST` carries no
-  distance but the speed the fingers lifted at. The guest gets the gesture's
-  end at once, and then momentum, as a Mac's own trackpad sends it: a first
-  step with the end, one at each refresh after it, and its own end. The speed
-  falls to 1/e every 325 ms, to 60 points a second. Whatever ends a wheel's
-  glide ends the momentum at once, and so does any other scroll. A host's own
-  momentum goes out as momentum events too, but only a Mac host has any, and no
-  x86-64 guest runs on one.
-  Apps move on by themselves: AppKit's scroll views ran on 207 points from a
-  gesture that ended at 1500 points a second without momentum, cancelled or
-  not, and Safari 217 points past the end of a momentum cut short, as it works
-  out its own from the start of ours. Both stop at once for fingers that touch
-  the trackpad and lift (`MAY_BEGIN` and `CANCELLED`), so those follow a
-  momentum that something ended early, and a gesture's end without the coast,
-  as a press makes it (measured, 26.7.2, potluck job m3-max-110011). With them,
-  a key or a click as the fingers lift, 315 points into a swipe at 650 a
-  second, left AppKit's view, Safari and Chrome within 40 points of there, and
-  Safari's page stretched at its top and settled, on 26.7.2 and 11.7.11
-  (m3-max-110089 and m3-max-110090; Chrome on 26.7.2 alone).
-- **A sideways gesture** moves pages as far and coasts, but with no phase and
-  no momentum's (`RgfxToldGesture`), as an app that knows gestures takes it for
-  a way through its history, which could not work. Safari and Chrome ask AppKit
+  whole lines, as Terminal does for `less` and `vim`. macOS works the lines out
+  of an event's distance and its device's resolution, and nothing in the event
+  can say otherwise. At the scroller's resolution and curve `less` goes about a
+  line per 10 points: 6 lines for 60 points at 2 an event, 18 for 150 at 5, 60
+  for 450 at 15 and 88 for 750 at 25 (measured, 26.7.2), and as many on 11.7.11
+  as on 26.7.2 at each speed tried. With the acceleration off, a scroller of 40
+  counts a unit or fewer gave a line with every event, however short, and one of
+  127 or more gave none to events of 2 or 5 points.
+- **A touchpad's gesture.** Its steps go to the scroller with its phase and its
+  momentum's. A gesture's end with `RGFX_SCROLL_STEP_COAST` carries no distance
+  but the speed the fingers lifted at. The guest gets the gesture's end at once,
+  and then momentum, as a Mac's own trackpad sends it: a first step with the
+  end, one at each refresh after it, and its own end. The speed falls to 1/e
+  every 325 ms, to 60 points a second. Whatever ends a wheel's glide ends the
+  momentum at once, and so does any other scroll. A host's own momentum goes out
+  as momentum events too, but only a Mac host has any, and no x86-64 guest runs
+  on one. Apps move on by themselves: AppKit's scroll views ran on 207 points
+  from a gesture that ended at 1500 points a second without momentum, cancelled
+  or not, and Safari 217 points past the end of a momentum cut short, as it
+  works out its own from the start of ours. Both stop at once for fingers that
+  touch the trackpad and lift (`MAY_BEGIN` and `CANCELLED`), so those follow a
+  momentum that something ended early, and a gesture's end without the coast, as
+  a press makes it (measured, 26.7.2). With them, a key or a click as the
+  fingers lift, 315 points into a swipe at 650 a second, left AppKit's view,
+  Safari and Chrome within 40 points of there, and Safari's page stretched at
+  its top and settled, on 26.7.2 and 11.7.11 (Chrome on 26.7.2 alone).
+- **A sideways gesture** moves pages as far and coasts, but with no phase and no
+  momentum's (`RgfxToldGesture`), as an app that knows gestures takes it for a
+  way through its history, which could not work. Safari and Chrome ask AppKit
   how far such a swipe has come (`trackSwipeEventWithOptions`). For a real
   trackpad that follows the fingers. For the scroller it is one scroll event's
   distance, a thousandth of the way a point, and the events add up to no more:
   through scrollers of 40, 400 and 1270 counts a unit, with an event's own
   distance as its points, double and a tenth of them, and one with a trackpad's
-  properties, at 5 to 90 points an event and 4 to 33 ms (measured, 26.7.2,
-  potluck job m3-max-110011). AppKit completed a swipe of 0.06 and dropped one
-  of 0.04, so only fingers at 60 points an event went back a page, and any
-  slower swipe lifted it by a hair and let it spring back, however far it went.
-  A gesture counts as sideways while it has
-  gone further sideways than up or down, and one told already until it has gone
-  twice as far.
+  properties, at 5 to 90 points an event and 4 to 33 ms (measured, 26.7.2).
+  AppKit completed a swipe of 0.06 and dropped one of 0.04, so only fingers at
+  60 points an event went back a page, and any slower swipe lifted it by a hair
+  and let it spring back, however far it went. A gesture counts as sideways
+  while it has gone further sideways than up or down, and one told already until
+  it has gone twice as far.
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
   window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
   `SCROLL` where the guest names no `RGFX_SCROLL_DEVICE_GLIDE`, and posted
@@ -5202,8 +4705,8 @@ from the public xnu source, `IOMemoryDescriptor::doUnmap`), so only another
 mapping over it takes a span back; vm_protect is not a KPI a third-party kext
 may link.
 
-**The scanout is its owner's.** The scanout holds the display's pixels, so
-only the process that drives the display reaches it: the task that holds the
+**The scanout is its owner's.** The scanout holds the display's pixels, so only
+the process that drives the display reaches it: the task that holds the
 framebuffer's server connection (`kIOFBServerConnectType`), WindowServer. The
 kext gives out the framebuffer's VRAM range (which IOFramebuffer maps on its
 server connection, and on its shared connection into any process of the
@@ -5234,16 +4737,15 @@ zeroed only where its display was plugged in since its last zeros, as "The
 scanouts' BAR" says): up to 128 MiB of the host's RAM committed per VM from its
 first WindowServer replacement on, where the last owner's frames had touched
 only a frame or two of it. The stores took 103 ms on a Linux host under KVM
-(Radeon 780M, job m3-max-49882) and 802 ms on a Windows host under WHP (UHD 630,
-job m3-max-50087), and the room's mapping 1.2 ms and 3.8 ms. How often the pass
-comes was measured on a Linux host under KVM (RTX 3090, job m3-max-50552), with
-the guest's kernel buffer read before and after each step and each read found to
-continue the one before it. A logout, with autologin turned off, replaced
-WindowServer, and the new one made one pass over display 0's room and was given
-the VRAM range once. The login typed at the login window kept that WindowServer
-and made no pass. So a session costs one pass per logout, and a login none. The
-boot's own count was not read: its lines had left the guest's 128 KiB buffer
-before the first read.
+(Radeon 780M) and 802 ms on a Windows host under WHP (UHD 630), and the room's
+mapping 1.2 ms and 3.8 ms. How often the pass comes was measured on a Linux host
+under KVM (RTX 3090), with the guest's kernel buffer read before and after each
+step and each read found to continue the one before it. A logout, with autologin
+turned off, replaced WindowServer, and the new one made one pass over display
+0's room and was given the VRAM range once. The login typed at the login window
+kept that WindowServer and made no pass. So a session costs one pass per logout,
+and a login none. The boot's own count was not read: its lines had left the
+guest's 128 KiB buffer before the first read.
 
 Command buffers do not pass through the kext, so the host checks each
 object a message names: it must be
@@ -5595,21 +5097,19 @@ and sends each as a placement at that offset. The heap's `usedSize` and
 addresses past the guest's RAM with no RAM under it, which the host fills with
 its own memory a piece at a time as the guest's buffers need it
 (`crates/reims-vgpu/src/pool.rs`; QEMU reserves the range at realize,
-docs/qemu.md "The reims-graphics device"). The device offers it (`POOL`,
-feature bit 57) to an x86-64 or arm64 guest on a Linux, macOS or Windows host
-where it has a pool, and both kexts take it; what a pool block costs under WHP
-beside a region block is in docs/qemu.md, "Windows hosts: the Shared pool".
-An arm64 guest's processes use their blocks write-back, as an x86-64
-guest's do: the kext maps each into its process with
-`kIOMapCopybackCache`, and an unaligned access to memory left Device faults
-under TCG and on the hardware alike. arm64 boots ran on pool blocks with no
-fault: under TCG, macOS 26 and 14 with the range just past an 8 GiB guest's
-RAM, at 0x300000000 (m3-max-51507, m3-max-51493), and macOS 26 with it moved
-to 2^36 (m3-max-51364); under HVF on an M3 Max, macOS 27.0.1 at 0x300000000
-(m3-max-51499), where each 256 MiB piece maps into the VM as RAM, 16 KiB
-aligned (`hv_vm_map`). Where the guest took the bit, `POOL_BASE_LO` to
-`POOL_LENGTH_HI` read the range, the same for the device's life, and the kext
-reads it once.
+docs/qemu.md "The reims-graphics device"). The device offers it (`POOL`, feature
+bit 57) to an x86-64 or arm64 guest on a Linux, macOS or Windows host where it
+has a pool, and both kexts take it; what a pool block costs under WHP beside a
+region block is in docs/qemu.md, "Windows hosts: the Shared pool". An arm64
+guest's processes use their blocks write-back, as an x86-64 guest's do: the kext
+maps each into its process with `kIOMapCopybackCache`, and an unaligned access
+to memory left Device faults under TCG and on the hardware alike. arm64 boots
+ran on pool blocks with no fault: under TCG, macOS 26 and 14 with the range just
+past an 8 GiB guest's RAM, at 0x300000000, and macOS 26 with it moved to 2^36;
+under HVF on an M3 Max, macOS 27.0.1 at 0x300000000, where each 256 MiB piece
+maps into the VM as RAM, 16 KiB aligned (`hv_vm_map`). Where the guest took the
+bit, `POOL_BASE_LO` to `POOL_LENGTH_HI` read the range, the same for the
+device's life, and the kext reads it once.
 - **A take.** A slab asks the kext for a block of the bytes it needs
   (selector 16, `PoolTake`): the kext posts its context's `POOL_TAKE` on ring
   0 and waits for the answer, `POOL_BLOCK`. The host carves the block from a
@@ -5847,148 +5347,32 @@ bundle counts the commits that sync each kind, the bytes and the time, and logs
 the process's totals at the info level within a minute of a change.
 
 **Unchanging pages.** Read-only memory under a no-copy buffer is read from a
-copy where the host's GPU cannot import it as it is (the rt platform's
-`copied` module), so memory that provably cannot change is named so, and the
-host reads it once (`UNCHANGING_PAGES`). "Cannot change" is the guest OS's
-word, read once at the buffer's make, never a compare of the bytes. The bundle
-classifies the range (`guest/bundle/src/RgfxFilePages.hpp`) as a file's pages
-or as anonymous memory. A file's pages cannot change where:
+copy where the host's GPU cannot import it as it is, so memory that provably
+cannot change is named so, and the host reads it once (`UNCHANGING_PAGES`).
+"Cannot change" is the guest OS's word, read once at the buffer's make, never a
+compare of the bytes. The bundle names two kinds, both in one VM region whose
+maximum protection has no write:
+- a file's pages, each one the file's own, where the file's volume is mounted
+  read-only;
+- anonymous memory no one else can write: a copy pending on the region's own
+  object (`SM_COW` at shadow depth 0), or, where the kext sets
+  `SoleHolderPages`, an object the mapping alone holds.
 
-- it lies in one VM region mapped from a file: no submap, the region's object
-  has a pager of its own, and `proc_pidinfo`'s `PROC_PIDREGIONPATHINFO` names
-  a vnode for it;
-- the mapping's maximum protection has no write, so the process can never
-  write it, as no `mprotect` or `vm_protect` raises a protection past the
-  maximum: a shared mapping of a file opened read-only, or a private
-  copy-on-write one (share mode `SM_COW`) whose maximum protection was taken
-  down (`vm_protect` with `set_maximum`), since `mmap` gives a private mapping
-  write in its maximum;
-- every page the process sees there is the file's own: the region's object is
-  the file's (`mach_vm_region_recurse`'s shadow depth 0), or each page
-  resolves to the file's object below the private objects over it
-  (`mach_vm_page_range_query`, `VM_PAGE_QUERY_PAGE_EXTERNAL` on each page).
-  xnu enters every private mapping of a file over a delayed copy object
-  (`vm_object_copy_strategically`, the vnode pager's
-  `MEMORY_OBJECT_COPY_DELAY`), so such a mapping's shadow depth is 1 from its
-  make on;
-- and the file's volume is mounted read-only: the vnode's fsid, matched among
-  `getfsstat`'s volumes, has `MNT_RDONLY`. No path is opened or looked up:
-  every Metal process loads the bundle, sandboxed ones among them, which log a
-  refused file operation (`guest/bundle/tests/bundle_files_check.sh`).
+The clauses, the kernel source each rests on and what they leave out:
+`guest/bundle/src/RgfxFilePages.hpp`. `guest/bundle/tools/sole_holder_probe.c`,
+which a guest's boot check runs, checks them on a new macOS.
 
-Anonymous memory, in one region with no submap and no pager behind it
-(`mach_vm_region_recurse`'s `external_pager` 0), cannot change where its
-maximum protection has no write and the kernel answers it `SM_COW` at shadow
-depth 0 (xnu's `vm_map_region_walk`, `osfmk/vm/vm_map.c:16088-16098` of its
-main as read on 2026-11-20): a copy pending on the region's own object. Such a
-copy is `vm_object_copy_quickly`'s of an object whose copy strategy is still
-symmetric (`osfmk/vm/vm_object.c:3586-3605`; the source's entry marked at
-`vm_map.c:12727`, `14046` and `18604`), which leaves both sides' entries over
-the one object, each with its copy pending, and the object was not wired
-before it, as a wire makes its object's copy strategy a delayed one
-(`vm_object_iopl_request`, `osfmk/vm/vm_pageout.c:8404-8423`). The other
-side's write goes to a copy of its own: a write through an entry whose copy is
-pending shadows it first (`vm_map_lookup_and_lock_object`,
-`vm_map.c:14866-14897`), and so do a wire (`vm_map_create_upl`,
-`vm_pageout.c:7140-7188`) and a share of it (`vm_map_remap_extract`,
-`vm_map.c:18314-18396`). A share of the region takes no protection its maximum
-lacks (`vm_map.c:18037-18058` and `18733-18734`).
+The block is of the app's own memory, as every pages block is. The kext wires it
+for reading and marks its `SURFACE_PAGES` `RGFX_SURFACE_PAGES_UNCHANGING` (and
+`_COPY_ON_WRITE`); it refuses a sole holder's block where one of its own
+writable wires covers a page (`guest/kext/src/RgfxPagesBlock.hpp`), and the
+bundle then asks for a read-only block. The host copies an unchanging block's
+pages into its copy once and never compares them; it writes them again only
+after a command buffer that can write the copy, as Metal drops the GPU's writes
+there (`crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`).
 
-Anonymous memory is unchanging too where its maximum protection has no
-write, the kernel answers it `SM_PRIVATE` at shadow depth 0, and the region's
-object has one reference, the mapping's own, where the kext sets
-`SoleHolderPages`: a sole holder's, named `kRgfxPagesSoleHolder`. The share
-mode alone leaves the count in doubt, as the walk takes one from it while
-paging on the object is in progress (`vm_map.c:16002-16005`), so an object
-another mapping holds then reads private. `mach_vm_page_info`'s
-`VM_PAGE_INFO_BASIC` answers the count as the kernel keeps it, read before the
-query takes a reference of its own, with the object's id, whose low 32 bits
-are the region's object id, and the depth it found the page at
-(`vm_map_page_range_info_internal`, at xnu-12377.121.6's
-`osfmk/vm/vm_map.c:18686-18692` and `18802-18805`). The ids must match: a
-process that asked for its regions' footprint (`task_self_region_footprint`)
-is answered a count of 1 at depth 0 for every page, with an id of none of its
-objects (that file's `18644-18676`). With one reference no other mapping and
-no memory entry holds the object, and none made after takes a protection the
-maximum lacks, so nothing maps the pages for writing; a copy of them,
-`mach_vm_remap`'s or `VM_PROT_COPY`'s, writes pages of its own. What the count
-leaves out is a wire, which holds no reference (`vm_object_iopl_request`,
-`vm_pageout.c:8331`; `upl_destroy`, `5683-5685`). A wire for writing is
-refused once the maximum protection has no write (`vm_map_create_upl`, at
-xnu-12377.121.6's `osfmk/vm/vm_pageout.c:7659-7661`, and
-`vme_allows_upl_write`, `7408-7415`), but one taken while the memory was
-writable may write its pages still, under a count of one. The kext knows its
-own: it makes a sole holder's block only where, once its pages are wired, no
-writable block of its own in its table and no in-place surface block covers a
-page of them, and no block of writable memory is being made, and refuses it
-otherwise (`kIOReturnNotPermitted`; `guest/kext/src/RgfxPagesBlock.hpp`), and
-the bundle then asks for a read-only block, why `RGFX_PAGES_WHY_REFUSED`. A
-write another driver started before the app removed write for good, still
-landing after the make, is the clause's residual. The rules it rests on were
-read in the published kernel source of every release from macOS 11.0.1 to 26.5
-(xnu-7195.50.7.100.1 to xnu-12377.121.6); later releases are checked by test:
-`guest/bundle/tools/sole_holder_probe.c`, which Ambrosia's `check-boot.sh`
-runs at each boot, reads the
-count as 2 with a second holder and 1 once it goes, and sees the kext's
-writable wire of memory with no write in its maximum protection refused.
-
-Every other share mode is neither, why not a file, and so is memory whose
-maximum protection has write. At a shadow depth of 1 or more another mapping
-may share the region's top object with write, and `SM_PRIVATE` leaves in doubt
-that no one else writes the object's pages where the kext does not set
-`SoleHolderPages` or the count is more than one.
-
-The block is of the app's own memory, as every pages block is, named
-`kRgfxPagesUnchanging` (and `kRgfxPagesCopyOnWrite`). The kext wires it for
-reading as any read-only block and marks its `SURFACE_PAGES`
-`RGFX_SURFACE_PAGES_UNCHANGING` (and `_COPY_ON_WRITE`). A shared mapping's
-wired pages are the file's own. A private mapping's entry still needs its
-copy, and the wire makes it: `vm_map_create_upl` resolves the entry's copy and
-`vm_object_iopl_request` faults each page into the process's own object, so
-the wired pages are the process's copy of the file's bytes, as a Mac's
-driver's wire of an app's memory makes it (read from xnu's
-`osfmk/vm/vm_pageout.c`, which holds both). Anonymous memory's wire takes the
-region's pending copy the same way (`vm_pageout.c:7140-7188`) and faults each
-page into the region's own new object (`vm_pageout.c:8584-8592`), which no one
-else holds. A sole holder's wire takes its object's own pages, as only the
-mapping holds the object. The process can write none of them. Where the kext
-refuses the block, the bundle asks again for a read-only block, why
-`RGFX_PAGES_WHY_REFUSED`.
-
-Where the host's GPU cannot import the pages as they are, the rt platform
-copies an unchanging block's pages into its copy once, as the view is made,
-and never compares them: it writes the whole copy again from the pages only at
-the completion of a command buffer that can write it, which drops the GPU's
-writes (`crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`), whatever bytes
-its uses reach. A copy of any other read-only block has no base either, and is
-written from its pages with no compare: whole at a commit whose uses can write
-it, at each commit that uses it while such a command buffer is in flight, and
-at the first one after the last of them completed; at any other commit, only
-the 4 KiB chunks its uses reach (`copied.rs`, "Writes dropped" and "By the
-bytes each use reaches"): the bytes a blit reads, every byte of a buffer read
-as indices, indirect arguments or tessellation factors or declared for reading
-alone, and the bytes a texture over a buffer lies over where nothing writes
-it. Either way the GPU's writes there are dropped: the chunks a command buffer
-reaches hold the pages' bytes.
-
-Memory that is neither takes a read-only block, as before, with why not in
-`PagesBlock`'s third input from bit 8 (`kRgfxPagesWhyShift`), which the kext
-carries on in the block's flags' bits 8 to 11 (`RGFX_SURFACE_PAGES_WHY_SHIFT`):
-not a file or unchanging anonymous memory (1), spans regions (2), a shared
-mapping with write in its maximum protection (3, writable mapping), a private
-one with write in its maximum protection (4, writable max protection), a page
-not the file's (5, shadowed), a writable volume (6), a call that failed (7),
-and the kext's refusal of the unchanging block (8). The host takes any value
-and only counts by it: the
-read-only blocks that are not unchanging, with their bytes and page runs, in
-the views' summary line, and the textures made over them
-(`read-only-pages-textures` on the counts line), each pixel
-format, size and why logged once with the bytes and page runs of its range.
-
-The bundle counts its classifications (makes, bytes by clause and by why for
-memory that is neither, the time the classification took, and blocks the kext
-refused) and logs the process's totals at the info level within a minute of a
-change.
+Memory that is neither takes a read-only block, with why not in the block's
+flags (`RGFX_PAGES_WHY_*`), a diagnostic the host counts its copies by.
 
 **Import addresses.** Where the guest took `IMPORT_ADDRESSES` (feature bit
 61), a no-copy buffer over a pages block lies at the GPU address the host
@@ -6545,69 +5929,58 @@ the presents waiting for the buffer, and the answers waiting for its
 context's drain. So the guest sees them in the order it would had the
 handler waited, and every later post onto the ring goes behind them.
 
-**Scheduled** (per-queue completion ring). A `CB_SCHEDULED` record (the command-buffer
-`ObjId`, at the buffer's seqno; 24 bytes, and the guest reads a record of at least that size)
-goes on the queue's completion ring once, ahead of its `CB_COMPLETE`. A buffer that gets its
-`CB_SUBMITTED` at its take (it asks for one and waits for nothing, below) gets it there too,
-right after its `CB_SUBMITTED`, where no buffer begun before it on its queue owes its own, so a
-queue's records keep their order; one answered on its doorbell's thread gets it there, with its
-`CB_SUBMITTED`, where the same holds there. A buffer that does not ask keeps it to its
-scheduling, or to a waiting thread's ask ("Scheduled at an ask", below): posted at its take, it would need the buffer's ticket in its process's commit order
-there, as the `CB_SUBMITTED` does, and a walk held on one of the process's queues would then hold
-up the commits of its others (`a_walk_held_in_a_draw_holds_up_no_other_queue`). Metal makes such
-a buffer `Scheduled` within a
-fraction of a millisecond of its commit, whatever its queue runs on the GPU before it (below);
-waiting for the platform's submission instead put the scheduled handler of a tiny buffer on an
-idle queue 0.39 ms after the commit on the RTX 5080 host (car 12, `submit_probe`), against
-0.20 ms on an AMD 5300M Mac and 0.05 ms on Apple's paravirtualized device. Such a buffer gets
-no submission handler where it holds nothing. Any other buffer gets it at its commit, behind an
-order on the GPU ("Surface order", below), or once the host's platform has taken the buffer's
-work for the GPU: the buffer's submission handler posts it. On
-metal2vulkan it runs on the runtime's submit thread, once
-every wait of the buffer is satisfied, before the buffer reads `Scheduled`, and nothing
-committed later on the queue runs before the buffer. The handler waits for no room on the ring:
-what finds none goes to the queue's service thread, which posts it and raises, and every later post
-onto that ring goes after it
-(`a_seen_handler_and_a_submission_handler_facing_a_full_completion_ring_return_at_once`). A buffer the platform fails before it takes its work runs no submission
-handler, and its completion handler posts its `CB_SCHEDULED` first
-(`a_buffer_never_submitted_is_scheduled_ahead_of_its_completion`). The guest's
-buffer is then submitted (`commitAndWaitUntilSubmitted` returns, before the scheduled handlers
-run), becomes `Scheduled`, runs its scheduled handlers, then lets `waitUntilScheduled` return,
-as Metal's does (measured on the M3 Max, macOS 27: on an idle queue
-`commitAndWaitUntilSubmitted` returns in 0.05-0.1 ms with the buffer `Committed` and its
-scheduled handler about 10 us from running; behind a 120 ms buffer it and `waitUntilScheduled`
-return in 0.1 ms, `Scheduled`; a buffer that waits for an event nothing has signalled is
-neither submitted nor scheduled until the event is signalled, or Metal's timeout fails it after
-5 s). A CPU lock of a surface the buffer writes waits for the GPU's writes from the commit on
-(§14, "CPU locks"), so a reader handed the surface at submission reads the GPU's results. A
-buffer the host could not
-carry out has no `CB_SCHEDULED`, and its `CB_COMPLETE` stands for both; so does every
-`CB_COMPLETE` from a host that posts none.
+**Scheduled** (per-queue completion ring). A `CB_SCHEDULED` record (the
+command-buffer `ObjId`, at the buffer's seqno; 24 bytes, and the guest reads a
+record of at least that size) goes on the queue's completion ring once, ahead of
+its `CB_COMPLETE`:
+- of a buffer that gets its `CB_SUBMITTED` at its take or at its doorbell
+  (below), right after that record, where no buffer begun before it on its queue
+  owes its own, so a queue's records keep their order;
+- of a buffer that a waiting thread asks for, at the ask ("Scheduled at an ask",
+  below);
+- of any other, at its commit, behind an order on the GPU ("Surface order",
+  below), or once the host's platform has taken its work for the GPU: the
+  buffer's submission handler posts it, itself or through its queue's service
+  thread, once every wait of the buffer is satisfied. It is not posted at the
+  take of a buffer that does not ask: it would need a ticket in its process's
+  commit order there, and a walk held on one of the process's queues would then
+  hold up the commits of its others.
 
-**Scheduled at an ask.** A thread that waits for a buffer that does not ask for its
-`CB_SUBMITTED` to be scheduled (`waitUntilScheduled`) asks for it, where the device's word holds
-`SCHEDULED_ASK`: the bundle posts `SCHEDULED_ASK` (`RgfxScheduledAsk`, the buffer's `ObjId` and
-the seqno of its message; 32 bytes) on the buffer's queue's ring, after the buffer's message,
-once, unless the buffer is held as far as the process knows or is scheduled already. The queue's
-service thread takes the ask after its begin of the buffer. Where the buffer waits for no event,
-follows no deferred copy of a device cache and is behind no buffer of its queue that does and is
-not yet scheduled, the host posts the `CB_SCHEDULED` of each buffer before it on its queue that
-owes its own, in their order, and then the buffer's, whether or not their walks are done
-(`an_ask_schedules_the_buffers_before_it_on_its_queue_too`). Ahead of each record it issues that
-buffer's ticket in the commit order, given back at its commit; for a buffer already committed, or
-answered its `CB_SUBMITTED` at its take, the record goes with no ticket of its own. Any other ask
-changes nothing (`an_ask_behind_a_buffer_that_waits_changes_nothing`). Before it posted those of
-the buffers before it, a buffer sent behind one with a long walk got its record only once that
-walk was done: WebKit's GPU process sends a small buffer that signals an event behind each frame's
-and waits for the small one. So a walk held on one of a process's queues holds up the commits of
-its other queues only for buffers sent once a thread has asked to wait for it, as after a
-`CB_SUBMITTED` at its take
-(`a_held_walk_holds_up_its_process_s_other_queues_only_once_waited_for`). Without the ask,
-during a window's live resize on a 780M host (macOS 26.7.2, 11-09), the guest's GPU process
-waited in `waitUntilScheduled` 349 times for 291.5 ms over 50 s, 288 ms of it before the host
-posted the buffer's record at the platform's submission, 1.3 to 1.5 ms after the buffer's begin
-on average; 192 of the waits, 205 ms, came in the busiest second. The ask is posted for blocking
-waits alone: a scheduled handler, which no thread waits on, runs at the buffer's scheduling.
+A buffer the platform fails before it takes its work posts its `CB_SCHEDULED`
+from its completion handler, first. A buffer the host could not carry out has
+none, and its `CB_COMPLETE` stands for both; so does every `CB_COMPLETE` from a
+host that posts none.
+
+The guest's buffer is then submitted (`commitAndWaitUntilSubmitted` returns,
+before the scheduled handlers run), becomes `Scheduled`, runs its scheduled
+handlers, then lets `waitUntilScheduled` return, as Metal's does (measured on
+the M3 Max, macOS 27: on an idle queue `commitAndWaitUntilSubmitted` returns in
+0.05-0.1 ms with the buffer `Committed` and its scheduled handler about 10 us
+from running; behind a 120 ms buffer it and `waitUntilScheduled` return in 0.1
+ms, `Scheduled`; a buffer that waits for an event nothing has signalled is
+neither submitted nor scheduled until the event is signalled, or Metal's timeout
+fails it after 5 s). A CPU lock of a surface the buffer writes waits for the
+GPU's writes from the commit on (§14, "CPU locks"), so a reader handed the
+surface at submission reads the GPU's results.
+
+**Scheduled at an ask.** A thread that waits for a buffer that does not ask for
+its `CB_SUBMITTED` to be scheduled (`waitUntilScheduled`) asks for it, where the
+device's word holds `SCHEDULED_ASK`: the bundle posts `SCHEDULED_ASK`
+(`RgfxScheduledAsk`, the buffer's `ObjId` and the seqno of its message; 32
+bytes) on the buffer's queue's ring, after the buffer's message, once, unless
+the buffer is held as far as the process knows or is scheduled already. The
+queue's service thread takes the ask after its begin of the buffer. Where the
+buffer waits for no event, follows no deferred copy of a device cache and is
+behind no buffer of its queue that does and is not yet scheduled, the host posts
+the `CB_SCHEDULED` of each buffer before it on its queue that owes its own, in
+their order, and then the buffer's, whether or not their walks are done, each
+with its ticket in the commit order issued ahead of it. Any other ask changes
+nothing. So a walk held on one of a process's queues holds up the commits of its
+other queues only for buffers sent once a thread has asked to wait for it, as
+after a `CB_SUBMITTED` at its take. The ask is posted for blocking waits alone:
+a scheduled handler, which no thread waits on, runs at the buffer's scheduling.
+Without it a guest's GPU process waited 1.3 to 1.5 ms a time through a window's
+live resize (a 780M host, macOS 26.7.2; measured).
 
 **Submitted** (per-queue completion ring), where the device has `CB_SUBMITTED` (`FEATURES_LO`
 bit 2; every host sets it). A command buffer committed by `commitAndWaitUntilSubmitted` carries a
@@ -6636,19 +6009,20 @@ A guest whose bundle sends no such op never sees the event,
 and a bundle sends it only where the bit is set, which it reads in the device info's
 `features_lo`. What Metal does, on the M3, the 5300M and the 630
 (docs/graphics-kext/dgpu-oracle.md, Q6 and Q7), and the class of each choice:
-- Contract (all three agree): the call returns once the buffer is submitted, about 0.1 to 0.4 ms
-  behind a long buffer, and not before the signal where the buffer, or one before it on its
-  queue, waits for an event. A buffer committed on any queue once the call returned is ordered
-  after it for a tracked resource. The host answers as it takes the buffer, once its ticket in
-  the commit order is issued, and commits every command buffer the buffer's process sends after
-  the answer, on any of its queues, after that buffer's commit; a range message the process
-  sends after it waits for that commit too ("What a walk sees", below). Another process's
-  buffers do not wait for it: a tracked resource is one process's, and what processes share, an
-  IOSurface, is ordered on the GPU by the order of IOSurface accesses ("Surface order", below),
-  as a Mac orders it (Q16). metal2vulkan orders by commit across
-  queues, and Metal orders behind what it has submitted, which a held queue's buffers are not,
-  hence the rule for a queue held by a wait. Tested through the decoder on the platform
-  (`on_vulkan_a_later_commit_on_another_queue_sees_a_submitted_buffer_s_writes`).
+- Contract (all three agree): the call returns once the buffer is submitted,
+  about 0.1 to 0.4 ms behind a long buffer, and not before the signal where the
+  buffer, or one before it on its queue, waits for an event. A buffer committed
+  on any queue once the call returned is ordered after it for a tracked
+  resource. The host answers as it takes the buffer, once its ticket in the
+  commit order is issued, and commits every command buffer the buffer's process
+  sends after the answer, on any of its queues, after that buffer's commit; a
+  range message the process sends after it waits for that commit too ("What a
+  walk sees", below). Another process's buffers do not wait for it: a tracked
+  resource is one process's, and what processes share, an IOSurface, is ordered
+  on the GPU by the order of IOSurface accesses ("Surface order", below), as a
+  Mac orders it (Q16). metal2vulkan orders by commit across queues, and Metal
+  orders behind what it has submitted, which a held queue's buffers are not,
+  hence the rule for a queue held by a wait.
 - Loose (they race): whether the buffer is `Scheduled`, and its scheduled handlers have run, by
   the time the call returns. Ours is the cheapest: still `Committed`, the handlers at its
   `CB_SCHEDULED`, as on an idle queue on all three.
@@ -6920,91 +6294,85 @@ said):
   at a resource index the caller picks: unsupported, nil. The device picks
   every resource id itself.
 
-**Who takes the completions.** Every queue raises the device's one vector,
-the control ring's. The accelerator kext maps each queue's completion-ring
-header into the kernel at its `QUEUE_CREATE`. The vector's interrupt source is
-a filter source: its filter, at primary interrupt context as the interrupt
-arrives, has the accelerator scan the watched rings, and a ring whose `producer`
-moved since the last scan, and still holds records its process has not taken,
-wakes that process. So a completion thread is woken as the interrupt arrives,
-not after the work loop's thread is scheduled and has taken the control ring.
-Then the filter answers whether the framebuffer's work loop runs its pass
+**Who takes the completions.** Every queue raises the device's one vector, the
+control ring's. The accelerator kext maps each queue's completion-ring header
+into the kernel at its `QUEUE_CREATE`. The vector's interrupt source is a filter
+source: its filter, at primary interrupt context as the interrupt arrives, has
+the accelerator scan the watched rings, and a ring whose `producer` moved since
+the last scan, and still holds records its process has not taken, wakes that
+process. So a completion thread is woken as the interrupt arrives, not after the
+work loop's thread is scheduled and has taken the control ring. Then the filter
+answers whether the framebuffer's work loop runs its pass
 (`RgfxPassWanted.hpp`): only where the control ring holds records no pass has
 followed up, a post waits for the control ring's room, a CPU lock waits on the
-GPU's writes or a hold word, or the last pass left a post of its own undone.
-So a queue's completion with nothing else owed wakes no thread but its
-process's. Each waiter counts itself before it looks at what it waits for, and
-the filter counts the interrupt before it reads them, so either the waiter
-sees what came or the filter sees the waiter. A pass's own post that finds no
-room has the work loop pass again where an interrupt was counted since the
-pass's mark, which it takes before its posts, and the work loop's kick (a vblank or connect registration, the panel, a pipe's
-vblank or removal, a waiter's take of others' records) runs the pass whatever
-the filter answers. A pass that runs scans the rings again, waking a
-process only for a `producer` the filter's scan has not looked at
-(`RgfxQueueWakes.hpp`). The filter's scan takes only the watch table's spin
-lock and each woken client's wake-count lock, spin locks every holder takes
+GPU's writes or a hold word, or the last pass left a post of its own undone. So
+a queue's completion with nothing else owed wakes no thread but its process's.
+Each waiter counts itself before it looks at what it waits for, and the filter
+counts the interrupt before it reads them, so either the waiter sees what came
+or the filter sees the waiter. A pass's own post that finds no room has the work
+loop pass again where an interrupt was counted since the pass's mark, which it
+takes before its posts, and the work loop's kick (a vblank or connect
+registration, the panel, a pipe's vblank or removal, a waiter's take of others'
+records) runs the pass whatever the filter answers. A pass that runs scans the
+rings again, waking a process only for a `producer` the filter's scan has not
+looked at (`RgfxQueueWakes.hpp`). The filter's scan takes only the watch table's
+spin lock and each woken client's wake-count lock, spin locks every holder takes
 with interrupts disabled; the work loop's scan takes the watch table's lock,
-which no submit path takes. Tested by the kext's `queue_wakes_test` and
-`pass_wanted_test`. The kext counts what the vector and the pass do: interrupts,
-those reasons, passes by source, passes that did nothing, the clients each scan
-woke, and the rings watched; and the sleeps of CPU locks waiting on the GPU's
-writes, with the time they slept. The accelerator publishes the counts, with the
-uptime they were read at, as its registry property `RgfxVectorCounts`, at most
-once a second, from the pass and from each completion thread's wait. A
-diagnostic: nothing decides on it. Each process has one
-completion thread in the bundle.
-It sleeps in the kext (user-client selector `0x107`, an interruptible wait on a
-per-client wake count it passes back), and each pass it drains every queue's
-ring, arms it, fences and looks again. A completion posted while it works shows
-in the count or in its last look, so none is missed and nothing polls. The
-thread takes each command buffer's records whether or not anything waits, and
-runs no handler. At a `CB_SUBMITTED` or `CB_SCHEDULED` the buffer is submitted
-there, and at its `CB_COMPLETE` what the host is done with goes back: the
-queue's slot, the message's block and the inline bytes' chunks. The rest runs
-on the queue's completion queue, in ring order: the dispatch queue
-`setCompletionQueue:` gave (WindowServer sets one), or a serial queue of the
-queue's own, labelled `com.Metal.CompletionQueueDispatch` at user-interactive
-QoS. That is where Metal runs a queue's handlers: one queue's one at a time,
-two queues' at once (measured on the M3 Max, an AMD 5300M and an Intel 630).
-The scheduling makes the buffer `Scheduled` and runs its scheduled handlers,
-and the completion runs its write-backs, its status, its completed handlers
-and its waiters. `waitUntilScheduled` and `waitUntilCompleted` return once
-the handlers have run, as Metal's do. A buffer with no scheduled or completed
-handler and nothing to write back (every surface it writes in place, no copy of
-app memory) behind none of its queue's records still to run has its records run
-by the completion thread itself, which wakes its waiters: one wake where the
-queue's would be two, as Metal's waiter for a buffer with no completed handler
-is woken by the thread that saw it complete. So does the scheduling of a buffer
-with no scheduled handler, behind none of its queue's records still to run,
-whatever its completion runs: it flips the status and lets
-`waitUntilScheduled` go there, so a buffer with only a completed handler pays
-the completion queue's wake once, for its completion. A wait for a buffer of a queue
-from that queue's completion queue, a handler's for its own buffer or a later
-buffer of its queue, waits for good, as Metal's does on all three GPUs; a wait
-for another queue's buffer is released. `commitAndWaitUntilSubmitted` returns at
-the submission, whatever handlers run. Waiters take the ring themselves only
-where no thread drives it (none could be made, or it was destroyed), and then
-run the records too.
+which no submit path takes. The kext counts what the vector and the pass do:
+interrupts, those reasons, passes by source, passes that did nothing, the
+clients each scan woke, and the rings watched; and the sleeps of CPU locks
+waiting on the GPU's writes, with the time they slept. The accelerator publishes
+the counts, with the uptime they were read at, as its registry property
+`RgfxVectorCounts`, at most once a second, from the pass and from each
+completion thread's wait. A diagnostic: nothing decides on it. Each process has
+one completion thread in the bundle. It sleeps in the kext (user-client selector
+`0x107`, an interruptible wait on a per-client wake count it passes back), and
+each pass it drains every queue's ring, arms it, fences and looks again. A
+completion posted while it works shows in the count or in its last look, so none
+is missed and nothing polls. The thread takes each command buffer's records
+whether or not anything waits, and runs no handler. At a `CB_SUBMITTED` or
+`CB_SCHEDULED` the buffer is submitted there, and at its `CB_COMPLETE` what the
+host is done with goes back: the queue's slot, the message's block and the
+inline bytes' chunks. The rest runs on the queue's completion queue, in ring
+order: the dispatch queue `setCompletionQueue:` gave (WindowServer sets one), or
+a serial queue of the queue's own, labelled `com.Metal.CompletionQueueDispatch`
+at user-interactive QoS. That is where Metal runs a queue's handlers: one
+queue's one at a time, two queues' at once (measured on the M3 Max, an AMD 5300M
+and an Intel 630). The scheduling makes the buffer `Scheduled` and runs its
+scheduled handlers, and the completion runs its write-backs, its status, its
+completed handlers and its waiters. `waitUntilScheduled` and
+`waitUntilCompleted` return once the handlers have run, as Metal's do. A buffer
+with no scheduled or completed handler and nothing to write back (every surface
+it writes in place, no copy of app memory) behind none of its queue's records
+still to run has its records run by the completion thread itself, which wakes
+its waiters: one wake where the queue's would be two, as Metal's waiter for a
+buffer with no completed handler is woken by the thread that saw it complete. So
+does the scheduling of a buffer with no scheduled handler, behind none of its
+queue's records still to run, whatever its completion runs: it flips the status
+and lets `waitUntilScheduled` go there, so a buffer with only a completed
+handler pays the completion queue's wake once, for its completion. A wait for a
+buffer of a queue from that queue's completion queue, a handler's for its own
+buffer or a later buffer of its queue, waits for good, as Metal's does on all
+three GPUs; a wait for another queue's buffer is released.
+`commitAndWaitUntilSubmitted` returns at the submission, whatever handlers run.
+Waiters take the ring themselves only where no thread drives it (none could be
+made, or it was destroyed), and then run the records too.
 
 **The device's stop.** Where the thread's wait ends because the kext closed the
-process's completions (the device's stop, or the context's release), no
-record comes any more, and the kext takes the context's window, the rings
-among it, out of the process. So the thread stops every queue's reader
+process's completions (the device's stop, or the context's release), no record
+comes any more, and the kext takes the context's window, the rings among it, out
+of the process. So the thread stops every queue's reader
 (`RgfxReplyReader::stop`): the ring is read no more, and each command buffer
 still awaited fails as a GPU recovery's victim does, with
-`MTLCommandBufferStatusError` and `MTLCommandBufferErrorInternal`, the
-bundle's answer for work the stopped device never took. Its scheduled and
-completed handlers run, nothing of its surfaces or copies is touched (no
-write-back, no naming), and every wait for it returns: `waitUntilCompleted`,
-`waitUntilScheduled`, `commitAndWaitUntilSubmitted`, the queue's `finish`,
-and its `commandBuffer` waiting for the slot the buffer held. A buffer
-committed after the stop fails at its commit the same way, with nothing put
-on its ring. So does one whose commit waits for room on its queue's full
-ring: the reader stops the ring's room events, which end the wait
-(`RgfxRingRoomEvents`). Tested by `queue_tests`'
-`test_the_device_s_stop_ends_the_waits_for_its_buffers` and
-`test_the_device_s_stop_ends_a_commit_s_wait_for_room`, `serializer_tests`'
-`test_ring_post_ends_at_the_stop` and `shell_tests`' `test_completion_thread_stops`.
+`MTLCommandBufferStatusError` and `MTLCommandBufferErrorInternal`, the bundle's
+answer for work the stopped device never took. Its scheduled and completed
+handlers run, nothing of its surfaces or copies is touched (no write-back, no
+naming), and every wait for it returns: `waitUntilCompleted`,
+`waitUntilScheduled`, `commitAndWaitUntilSubmitted`, the queue's `finish`, and
+its `commandBuffer` waiting for the slot the buffer held. A buffer committed
+after the stop fails at its commit the same way, with nothing put on its ring.
+So does one whose commit waits for room on its queue's full ring: the reader
+stops the ring's room events, which end the wait (`RgfxRingRoomEvents`).
 
 **Enqueue order.** A queue's command buffers go on its submission ring in the
 order they were enqueued, whatever order they are committed in, as Metal runs
@@ -7018,37 +6386,18 @@ as Metal's does.
 
 **Present hold.** A buffer that presents drawables (`presentDrawable:` and its
 variants) holds back its queue's later buffers until each of those drawables
-reports its present scheduled, as Metal's queue does. Metal's base command
-buffer asks the drawable for that report (`addPresentScheduledHandler:`,
-CoreAnimation's), and its queue submits up to and including the presenting
-buffer, then waits for one report a present before it submits more (macOS
-27). On the MBP16's AMD 5300M and Intel 630 (macOS 26.7.1), with a
-drawable that reported 200 ms after its present, a buffer committed right
-behind the presenting one was scheduled and ran at 200.7 to 210.5 ms, against
-0.3 to 1.3 ms with an immediate report, and both commits returned in 0.03 ms.
-So the bundle asks every drawable for the report as Metal does (a drawable that
-cannot report ends the process there, as on the MBP), the queue counts the
-presents each posted buffer owes and the reports that came, and posts nothing
-past a buffer while they fall short: the later buffers stay `Committed` and
-unposted, as behind a buffer not yet committed, and the report posts them, on
-a thread of its own. A report that came first counts, so a drawable with no
-layer on screen, which CoreAnimation reports at once, holds nothing. A
-CAMetalDrawable reports once its layer's image queue has taken the present,
-which WindowServer paces (its collectable signal: the
-layer's next drawable or flush, or after 1.1 s), so a GPU-bound
-app's frames reach the GPU paced by what WindowServer takes. The report comes
-after the presenting buffer is scheduled, where its present is made, and the
-next frame waits for it. Metal schedules a buffer that waits for nothing within
-a fraction of a millisecond of its commit, whatever its queue runs before it
-("Scheduled", above); the host schedules a buffer that does not ask for its
-`CB_SUBMITTED` at its platform's submission, which can wait for the queue's
-earlier work on the GPU. On the RTX 3090 host, the Modern Rendering sample's
-presenting buffer behind its frame's 89 ms pass was scheduled at the pass's
-end, 88.6 ms after its commit, and the GPU stood idle 19 to 22 ms a frame
-until the next frame came. So once a buffer of a queue presents, it and every
-buffer the queue commits after it ask for their `CB_SUBMITTED` (`SUBMITTED`),
-and the host schedules each at its take where it waits for nothing and no
-buffer before it on its queue owes its scheduling.
+reports its present scheduled (`addPresentScheduledHandler:`), as Metal's queue
+does (macOS 27; on the MBP16, with a drawable that reported 200 ms after its
+present, a buffer committed right behind the presenting one ran at 200.7 to
+210.5 ms, against 0.3 to 1.3 ms with an immediate report). WindowServer paces a
+CAMetalDrawable's report, so a GPU-bound app's frames reach the GPU paced by
+what WindowServer takes. The report comes after the presenting buffer is
+scheduled, and the next frame waits for it: once a buffer of a queue presents,
+it and every buffer the queue commits after it ask for their `CB_SUBMITTED`, and
+the host schedules each at its take where it waits for nothing. Scheduled at the
+platform's submission instead, behind its frame's 89 ms pass, a sample's
+presenting buffer left the RTX 3090 idle 19 to 22 ms a frame. How the bundle
+counts the reports: `guest/bundle/src/RgfxCommandObjects.mm`, "PRESENT HOLD".
 
 **Surface order**, where the guest took `SURFACE_ORDER` (`FEATURES_LO` bit 11).
 On a Mac, a GPU access to an IOSurface committed after another process's
@@ -7254,95 +6603,51 @@ writes named from the commit on, which is inside that.
 
 **Commit order**, where the guest took `COMMIT_ORDER` (`FEATURES_LO` bit 18).
 Metal orders a tracked resource across a process's queues by the order the
-command buffers were committed in: a copy committed on a second queue right
-after the first queue's `commit` of a 30 ms kernel that writes its source read
-what the kernel wrote in every run on the AMD 5300M, the Intel 630 and the M3
-(dgpu-oracle.md, Q6). The platform orders a tracked resource across its queues
-by the order the host commits to it, so the host has to commit in the guest's
-order. A plain `commit` returns once the buffer is on its queue's ring, and
-each queue's ring is taken on a thread of its own, so a buffer the guest
-committed later on another queue could reach the platform first (before this
-op, the oracle's two-queue row raced in 4 of 15 runs on the lane, each with
-every word stale). The bundle names the order as it posts each buffer:
+command buffers were committed in (dgpu-oracle.md, Q6). The platform orders it
+by the order the host commits to it, and each queue's ring is taken on a thread
+of its own, so the bundle names the order as it posts each buffer:
 - The process keeps its command queues in a list, each with the seqno of its
   latest buffer on its ring (`posted`), raised once the buffer is there.
 - Before a buffer goes on its ring, it names each other queue of the process
   whose `posted` rose since this queue last named it, at that `posted`, in one
   `COMMIT_ORDER` op before its first encoder; then it goes on its ring, and its
-  queue's `posted` rises.
-- So each buffer named was on its ring before the post that names it read
-  `posted`: the names run from later posts to earlier ones and cannot meet in a
-  cycle. A buffer committed but held behind an uncommitted one on its queue is
-  not on its ring, and is not named, as Metal does not submit it either.
-- The host keeps two marks for each queue: the highest seqno whose buffer took
-  its place among the commit order's tickets (its begin), and the highest whose
-  buffer was committed, stood in for or failed, raised in the queue's order as
-  each buffer's job ends. A buffer that holds the op takes its own place among
-  the tickets only once each buffer it names has begun, and is committed only
-  once each named queue's commit mark reaches the seqno named, after its turn
-  in its queue and the tickets. The first wait keeps the tickets from crossing
-  the names. Without it, a queue's service thread could take a buffer that
-  names another queue's buffer, then a later buffer that asks for its
-  `CB_SUBMITTED` and takes a ticket, all before the named buffer's begin. The
-  named buffer would then wait for that ticket, the ticket's buffer for its
-  turn, and the naming buffer for the named one. With it, every wait of a
-  commit is for a buffer begun before it. An answer on a doorbell's thread,
-  which waits for nothing, is left to the service thread where a named buffer
-  has not begun.
-- A name of its own queue, of another process's queue, of a queue the host
-  does not hold, or past every seqno the queue's ring has published, waits for
-  nothing. The waits hold no lock. A queue's destroy, its context's close and
-  a reset of the device end them, and while a reset is under way none waits,
-  so a process that names a cycle holds up only its own queues, until it
-  closes.
-- Nothing else changes: no GPU wait is added, the buffer's records go as they
-  did, and the platform orders what the buffers share by the commit order.
+  queue's `posted` rises. So each buffer named was on its ring before, and the
+  names cannot meet in a cycle. A buffer committed but held behind an
+  uncommitted one on its queue is not on its ring, and is not named, as Metal
+  does not submit it either.
+- The host commits a buffer that holds the op only once each named queue has
+  committed through the seqno named. A name of its own queue, of another
+  process's queue, of a queue the host does not hold, or past every seqno the
+  queue's ring has published, waits for nothing. A queue's destroy, its
+  context's close and a reset of the device end the waits, so a process that
+  names a cycle holds up only its own queues, until it closes.
+- Nothing else changes: no GPU wait is added, and the buffer's records go as
+  they did.
+
+How the host waits, and why its waits end: `reims-vgpu`'s
+`graphics::decode::commit_order`.
 
 **Guest times**, where the guest took `GUEST_TIMES` (`FEATURES_HI` bit 12), a
-diagnostic. The host sees a command buffer only once its queue's thread takes
-it off the ring, so the time before that, the app's encode and the buffer's
-way to the host, shows as one span with nothing pending on the host. The guest
-stamps each buffer so the host can split it:
+diagnostic. The host sees a command buffer only once its queue's thread takes it
+off the ring, so the guest stamps each buffer for the host to split the time
+before that:
 - The bundle reads its clock (`mach_absolute_time` in nanoseconds, the kext's
   clock) as the buffer is made (`commandBuffer`), as its `commit` is entered,
-  and as its message goes on its ring: under the ring's lock, after the copy
-  and before `producer` is published, written in the ring's copy at
-  `RGFX_GUEST_TIMES_POSTED_OFFSET` (64), as the seqno is stamped; for a buffer
-  in a block, into the block, under the ring's lock as its reference goes on
-  the ring. The op, 32 bytes, goes first, the last op put before the stream.
+  and as its message goes on its ring: under the ring's lock, before `producer`
+  is published, at `RGFX_GUEST_TIMES_POSTED_OFFSET` (64) of the message, or of
+  the block the ring's reference names. The op, 32 bytes, goes first.
 - At each `VBLANK`'s reading of `HOST_TIME` the framebuffer writes ring 0's
   `guest_clock_offset_ns`, the held reading's offset, then
   `guest_clock_bound_ns`, its bound (half the reading's round trip, widened by
   50 ppm of its age), with release. The host zeroes both at a reset.
-- The queue's thread stamps the host's clock as it takes the buffer, before
-  the gate, and as it comes back to the ring after the buffer before it
-  (`ring_free`, 0 for the first of a take). It reads the bound with acquire,
-  then the offset, and gives each buffer `encode` (committed − made),
-  `post_wait` (posted − committed: the ring's room, the queue's buffers
-  committed before it, its commit order's naming), and where the bound is not
-  0, `queued` (`ring_free` − posted, where the thread came back after the
-  post: behind the queue's buffer before it, the host's) and `transport` (the
-  take less the later of posted and `ring_free`: the doorbell, the thread's
-  wake and the ring), posted mapped to the host's clock by the offset.
-- The host writes them to its trace (`REIMS_VGPU_TRACE`) as `cbguest queue
-  seqno encode post_wait queued transport bound held` (`cbguest queue seqno
-  encode post_wait held` with no offset held), `held` the time from the take
-  to the event (the buffer's wait at the gate, the read of a block), so a
-  reader places the take at the event less it. Once a second a debug line of
-  target `reims_vgpu_graphics::guest_times` gives the buffers' count, each
-  span's sum and median and the longest transport.
-- The offset is off by at most its bound, microseconds, under the millisecond
-  spans it splits, as the host's clock runs at the guest's clock's rate
-  ("Refresh times"), though the kext reads it only at a `VBLANK`, seconds
-  apart while the display's `VBLANK`s are off. On `CLOCK_MONOTONIC`, which
-  NTP disciplines, the offset drifted between readings: one Ryzen 7 7840HS host's
-  +45 ppm showed in Geekbench 7.1's compute as a transport that climbed from
-  about 10 us to 230 us between readings 5 s apart (p50 128 us over 20,597
-  buffers), where a host trace of the same run placed each doorbell's write
-  13 us p50 before the take, and another's -30 ppm as a transport of
-  0. The stamps cost three clock reads a buffer. Nothing else
-  the guest or the host observes changes: a guest that did not take the bit
-  stamps nothing, and the host ignores the op.
+
+The host gives each buffer's spans to its trace (`REIMS_VGPU_TRACE`) as a
+`cbguest` line and sums them in a debug line once a second
+(`reims_vgpu_graphics`'s `device::guest_times`). The `transport` span is off by
+the clocks' drift since the kext's last reading, up to 230 us with 5 s between
+two on one host whose `CLOCK_MONOTONIC` NTP steered by 45 ppm (measured). The
+stamps cost three clock reads a buffer. Nothing else the guest or the host
+observes changes.
 
 **Left for later** (extends the same op families, not the transport):
 a status from the host for each encoder of a failed buffer (`errorOptions`:
@@ -7358,488 +6663,172 @@ walk and commit. Each context's objects are in a table of their own, each
 message is carried out on a decoder of its own, and every lock is held for a
 short section (the list is in `crates/reims-vgpu/src/graphics/decode/mod.rs`).
 Ring 0 goes on while a queue walks, and so does every other queue, and the
-queue's own later buffers are walked beside it. Under the single lock this
-replaces, the decoder's lock was held from a command buffer's take to its
-commit, so each other message came wholly before the take or wholly after the
-commit. Each outcome the new design allows is one of those two:
+queue's own later buffers are walked beside it. What the guest observes is what
+one lock held from each buffer's take to its commit would give, each other
+message coming wholly before the take or wholly after the commit:
 - **Objects.** A command buffer names objects as its context's table was when
   its first lookup (its queue, at its begin) took its view of the table. A
-  create, destroy or close carried out on another thread after that is not
-  seen, and each such change began after the buffer's take, so under the lock
-  it would have waited for the commit. An object destroyed during the walk is
-  named whole, and let go of once the walk's view closes, after the commit, as
-  one destroyed after the buffer. An object made during the walk is not named:
-  the op naming it faults, as it would before the create. An id destroyed, made
-  again and destroyed again during the walk is named as the object it was at
-  the begin. A close during the walk empties the table at once and the walk
-  keeps naming its objects; the buffer took its context's drain before its
-  view, so the close is answered after the buffer's completion handler. The
-  begin comes after ring 0 has carried out every message of its context's
-  published before the buffer was taken (`reims_vgpu_graphics`'s queue gate, "A
-  buffer's wait on ring 0"), so a buffer finds every create its process sent
-  before it. Tested by
-  `a_walk_names_what_its_table_held_at_its_begin`,
-  `a_walk_names_nothing_made_after_its_begin` and
-  `a_close_during_a_walk_leaves_it_its_objects` (the decoder's `cmdbuf`
-  tests), and through the device by `ring_0_is_carried_out_while_a_walk_is_in_flight`,
-  `a_close_during_a_walk_is_answered_after_the_buffer` and
-  `a_queue_s_buffer_runs_beside_another_queue_s_walk` (`graphics/tests.rs`).
-- **The commit order.** A buffer answered `CB_SUBMITTED` at its take holds a
-  ticket, issued before the answer is posted, until it is committed (or its
-  stand-in is); one answered at its doorbell holds the answer's. Every command
-  buffer notes the tickets issued at its begin and is committed only once each
-  of its own context's is given back. A buffer its process sends after an
-  answer is begun after its ticket, so it is committed after the answered
-  buffer, as under the lock the answered buffer held through its commit. A
-  buffer begun before the answer does not wait: the guest sent it with no
-  answer in hand, so under the lock it could have been taken first. Another
-  context's buffer waits for no ticket of this one, though the lock held it
-  too: it names none of the context's objects, and what it shares with it, an
-  IOSurface, is ordered on the GPU (`SURFACE_ORDER`) and by the device cache's
-  users, not by commit, as a Mac orders tracked resources by commit only
-  within a process (dgpu-oracle.md, Q6 and Q16). So one process's answered
-  buffer whose walk is long (a cold make in a draw) holds up only its own
-  process's commits, where under a device-wide order every process's buffer
-  begun meanwhile, the compositor's among them, waited for it. A ticket
-  is issued after its buffer's begin, and a buffer waits only for older
-  tickets, so the waits end. A reset of the device ends them too: a buffer
-  answered at its doorbell whose queue the reset ended before the host took it
-  is never begun, and its ticket is given back only as the reset drops its
-  queue, after the walks begun before the reset. Tested by
-  `a_buffer_sent_after_an_answer_is_committed_after_it`,
-  `a_held_walk_answered_its_submitted_holds_only_its_process_s_later_commits`
-  (`graphics/tests.rs`),
-  `a_reset_ends_a_walk_s_wait_for_a_buffer_answered_at_its_doorbell`
-  (`graphics/tests/reset_walks.rs`), and the sequencer's
-  `a_commit_waits_only_for_the_tickets_issued_before_its_begin`,
-  `a_commit_waits_for_its_own_context_s_tickets_alone`,
-  `tickets_given_back_out_of_order_hold_through_the_oldest` and
-  `a_reset_ends_a_commit_s_wait_for_tickets_and_range_messages`.
-- **Range messages.** `BUFFER_DID_MODIFY_RANGE`, `TEXTURE_REPLACE_REGION`
-  and `TEXTURE_DID_MODIFY_DATA` reach the platform's next submission. One is carried out once every ticket
-  its context held when it came is given back, so a buffer answered before the
-  message was sent does not see its bytes, as under the lock, where the message
-  waited for that buffer's commit. Another context's tickets are not waited
-  for: its buffers cannot name the object, which is its own process's. A buffer
-  of the same context not answered at its take is not waited for either: the
-  guest sent the message with no answer from it, so under the lock the message
-  could have come before its take, and the buffer may see the bytes, as it may
-  on Metal. Ring 0 does not wait for those tickets: the message is checked
-  there (a bad reference or a range past its object is found at once), and its
-  platform call is made where the last ticket is given back,
-  after that buffer's commit, a context's range messages one at a time in the
-  order they came. Every command buffer of the context begun after it came is
-  committed after it, as one begun after ring 0 carried it out was, and it
-  holds its context's drain, so the context's close and its blocks' releases
-  are answered after it. It reads the block when it runs, not when it came: a
-  CPU write made after the message and before the next commit may reach the
-  GPU with it, as Metal's copy of a `Managed` resource is made at the next
-  submission. Tested by `a_buffer_sent_after_an_answer_is_committed_after_it`
-  (its range messages), `a_texture_s_modified_data_is_carried_out_before_a_later_command_buffer`
-  (`graphics/tests.rs`) and the sequencer's
-  `a_range_message_is_carried_out_once_its_context_s_tickets_are_given_back`.
+  create, destroy or close carried out on another thread after that is not seen:
+  an object destroyed during the walk is named whole, and let go of after the
+  commit; one made during the walk is not named, and the op naming it faults.
+  The begin comes after ring 0 has carried out every message of its context's
+  published before the buffer was taken ("A buffer's wait on ring 0"), so a
+  buffer finds every create its process sent before it. A close during the walk
+  empties the table at once, and is answered after the buffer's completion
+  handler.
+- **The commit order.** A buffer answered `CB_SUBMITTED` at its take or its
+  doorbell holds a ticket until it is committed (or its stand-in is), and a
+  buffer of its context begun after the ticket is committed after it. A buffer
+  begun before the answer does not wait: the guest sent it with no answer in
+  hand. Another context's buffer waits for no ticket of this one: it names none
+  of the context's objects, and what the two share, an IOSurface, is ordered on
+  the GPU ("Surface order"), as a Mac orders tracked resources by commit only
+  within a process (dgpu-oracle.md, Q6 and Q16). So one process's long walk (a
+  cold make in a draw) holds up only its own process's commits. How:
+  `decode/sequencer.rs`.
+- **Range messages.** `BUFFER_DID_MODIFY_RANGE`, `TEXTURE_REPLACE_REGION` and
+  `TEXTURE_DID_MODIFY_DATA` reach the platform's next submission. One is carried
+  out once every ticket its context held when it came is given back, so a buffer
+  answered before the message was sent does not see its bytes. A buffer of the
+  context not answered at its take is not waited for, and may see the bytes, as
+  it may on Metal. Ring 0 does not wait: the message is checked there, and its
+  platform call is made where the last ticket is given back, a context's range
+  messages one at a time in the order they came. Every command buffer of the
+  context begun after it came is committed after it, and its context's close and
+  its blocks' releases are answered after it. It reads the block when it runs,
+  not when it came: a CPU write made after the message and before the next
+  commit may reach the GPU with it, as Metal's copy of a `Managed` resource is
+  made at the next submission.
 - **Device caches.** A command buffer counts among the users of each cached
-  block it uses from its begin to its commit, each use under a number of its own
-  in the order they are counted. A fill follows every user counted before it was
-  asked, and a copy out of a cache (a download, a release, the block named
-  again) every such user that may write it, so each copy comes before a user's
-  begin or after its commit, as under the lock. No thread that asks a copy waits
-  for those users: a copy none holds up, and no copy asked before it, is made at
-  once; any other is made in the finish of the last of them, after its commit,
-  in the order the copies were asked, a download and a release answered once
-  their copy is done, as before. So a fill at a begin waits for no other queue's
-  walk, nor does a present's fill on the control thread: on a GPU of its own
-  memory, a WindowServer buffer whose surface a page's long buffer used waited
-  on its queue's thread for that walk (13.5 s behind a WebGPU page's buffer on
-  the RTX 5080 Laptop GPU host; measured). A buffer counted after a copy was
-  asked is ordered after it on the GPU instead: it waits for the cache's own
-  event, which the copy's command buffer signals to the copy's number, where it
-  reads what the copy writes (a fill) or may write what the copy reads (any
-  copy), and it holds its queue, as a buffer that waits for an event does; its
-  marks of the cache and its end value are kept apart until the copy is made, so
-  the copy follows none of them. A buffer finished before a copy it follows is
-  made stays counted among the users of every cache it used until it is: the
-  copies run on one queue in the order they are made, and one made behind the
-  buffer would wait there for its end, and so for the copy it follows, behind it
-  on that queue. A buffer that only reads follows no copy out, which leaves the
-  cache as it is. A copy that copies nothing signals from a command buffer of
-  its own, after the copy before it; where the platform makes no event, the
-  begin waits for the copy on the CPU, as it did for the users. Nothing of ring
-  0's names the block meanwhile that a copy changes: a download leaves the
-  block's buffers as they are, and the kext names a released block again only
-  once its release is answered. The block named again still waits there, for the
-  writers and the copies asked, as the buffers ring 0 makes over the block after
-  it lie over what it leaves. A buffer's uses are counted together, after those
-  of the buffers begun before it; a copy follows only buffers begun before it
-  was asked, and a buffer waits only for copies asked before it was begun, so
-  the waits end, on the CPU and on the GPU. Tested by
-  `a_fill_follows_the_buffers_using_the_cache`,
-  `a_begin_waits_on_the_cpu_for_no_other_queue_s_long_walk`,
-  `a_present_s_fill_behind_a_walk_is_made_in_its_finish`,
-  `a_begin_behind_a_download_waits_on_the_gpu_only_where_it_writes`,
-  `a_copy_behind_a_buffer_waiting_for_a_copy_is_made_after_that_copy`,
-  `two_queues_take_one_fill_and_a_download_waits_for_both` and
-  `a_copy_out_of_a_cache_is_made_as_its_writers_finish` (`surface_cache`).
-- **The device's reset.** A reset ends every queue at once and is passed to
-  the host on the control thread, before anything the guest publishes after
-  it. Under the lock, the host's reset waited for the message holding the lock,
-  and each message after it found its queue's poster stale and was not carried
-  out. Here each message carried out off the control thread (a queue's command
-  buffer, create or destroy) holds a gate shared, from before it asks whether
-  its poster is stale to its end, and so does each compile's and library
-  make's store. The host's reset holds the gate alone. So the reset waits for
-  every message that passed its check, each of which could have run whole
-  before the reset under the lock. A walk in flight names its objects and
-  commits, and then every object goes, none outliving the reset; a message
-  after the gate finds its poster stale. Only the reset makes ring 0's thread
-  wait for a walk, as the lock did. Tested by `a_reset_during_a_walk_comes_after_it`
-  and `a_reset_drops_every_object_the_guest_made` (`graphics/tests.rs`), and
-  by the decoder's fuzz (`decode/fuzz.rs`).
-- **A queue's own order.** A queue's service thread begins each of its
-  command buffers in the order the guest published them and hands
-  the walk and the commit to the queue's lane (`decode/lane.rs`), whose threads
-  walk several at once, so one process's busy queue is not bound to one
-  thread. Under the lock a queue's next buffer was taken after the commit of
-  the one before it. Here each buffer gets its turn in its queue's lane at its
-  begin, before anything of it can fail, and its commit, its stand-in's commit
-  and the failure posted at once for it wait for every turn before its own, so
-  they come in the order the buffers were taken, as under the lock. A walk
-  encodes into its own command buffer, which the platform runs in commit order:
-  Apple's Metal guide lets a queue's buffers be encoded on several threads and
-  run in the order they are committed, and metal2vulkan resolves barriers,
-  layouts and fences at submit, in commit order. Four things a buffer does
-  before its commit are seen beyond it, and each keeps the lock's order:
+  block it uses from its begin to its commit. A fill follows every user counted
+  before it was asked, and a copy out of a cache (a download, a release, the
+  block named again) every such user that may write it. No thread that asks a
+  copy waits for those users: a copy none holds up is made at once, and any
+  other in the finish of the last of them. A buffer counted after a copy was
+  asked waits for it on the GPU where it reads what the copy writes or may write
+  what the copy reads, and holds its queue meanwhile, as a buffer that waits for
+  an event does. A block named again waits on ring 0, for its writers and the
+  copies asked. How: `decode/surface_cache.rs`.
+- **The device's reset.** A reset ends every queue at once and is passed to the
+  host on the control thread, before anything the guest publishes after it. Each
+  message carried out off the control thread holds a gate shared, from before it
+  asks whether its poster is stale to its end, and so does each compile's and
+  library make's store; the host's reset holds the gate alone. So a walk in
+  flight names its objects and commits, and then every object goes; a message
+  after the gate finds its poster stale.
+- **A queue's own order.** A queue's service thread begins each of its command
+  buffers in the order the guest published them and hands the walk and the
+  commit to the queue's lane, whose threads walk several at once. Each buffer
+  gets its turn at its begin, and its commit, its stand-in's commit and the
+  failure posted at once for it wait for every turn before its own, so they come
+  in the order the buffers were taken. A walk encodes into its own command
+  buffer, which the platform runs in commit order: Apple's Metal guide lets a
+  queue's buffers be encoded on several threads and run in the order they are
+  committed. Four things a buffer does before its commit are seen beyond it, and
+  each keeps the queue's order:
   - its hold of its queue: a buffer that waits for an event, or for a deferred
-    copy of a device cache it follows, holds its queue from its
-    begin, not its commit, so a buffer after it that asks for its `CB_SUBMITTED`
-    is answered at its scheduling, as behind one already committed;
+    copy of a device cache it follows, holds its queue from its begin, so a
+    buffer after it that asks for its `CB_SUBMITTED` is answered at its
+    scheduling;
   - a video encoder's work, which its session starts as it is walked: a buffer
-    that holds one is walked only in its turn, and one whose turn is next at
-    its begin is walked and committed on the service thread itself, where it
-    waits for no buffer of its queue, rather than handed to a lane thread that
-    would first be woken or made for it (so is a short buffer, its message of
-    2 KiB at most, whose commit would wait for nothing at its begin: its turn
-    next, and no buffer of its process it is committed after still to commit;
-    on the lane, each buffer of a drain paid a thread's wake for its walk and
-    another for the turn its commit waited on; and so is one of 8 KiB at most
-    whose commit would wait for nothing and behind which the guest had
-    published nothing on its ring as it was taken: no buffer of its queue was
-    there to be taken beside a lane thread's walk, and the thread's wake, 74 µs
-    at the mean on an RTX 5080 Laptop host, was about the walk's own time).
-    Such a buffer lets go of its
-    queue's claim on its ring's messages once it is begun, and the service
-    thread offers the queue's next buffer to the host there, as a doorbell's
-    thread does, so a buffer that asks for its `CB_SUBMITTED` behind it is
-    answered before the walk, or at its own doorbell during it, as behind a
-    walk on a lane thread. Through the walk the thread marks the ring
-    walking (`consumer_idle` 2), for which the guest rings a queue's doorbell
-    only for a buffer that asks for its `CB_SUBMITTED`; it clears the mark
-    when it takes the claim back, and takes what the guest published meanwhile.
-    With the ring marked as before a sleep (1), the guest would ring for each
-    buffer it publishes during a walk, a VM exit that answers nothing for a
-    buffer that does not ask (measured on a 26.7.2 guest of a 780M host:
-    11.9 µs a doorbell, in two of three commits of a back-to-back run). Held
-    through the walk, the claim kept the doorbell from answering, and with
-    the ring marked busy the guest rang none, so a
-    guest's `commitAndWaitUntilSubmitted` behind a buffer of fills waited for
-    that walk and its commit (tested by
-    `a_buffer_that_asks_behind_a_walk_on_its_service_thread_is_answered_before_the_walk_ends`);
+    that holds one is walked only in its turn;
   - its signal of its queue's surface timeline ("Surface order"), and the
     release that stands in for one of a buffer that does not run: each is
-    decided in the buffer's turn, after its walk, since the order reads a
-    queue's buffer taken past a seqno as every buffer up to it taken, and a
-    waiter that saw a later buffer taken while an earlier one still walked
-    would wait for nothing;
-  - its answer at its take, posted at its begin, before the buffers before it
-    on its queue commit: everything its process sends after the answer is
-    committed after the buffer (its ticket), which commits after them, so
-    nothing sent later sees the difference, and those buffers are `Committed`
-    or `Scheduled` at the answer by a race, as Metal's are.
+    decided in the buffer's turn, after its walk;
+  - its answer at its take, posted at its begin, before the buffers before it on
+    its queue commit: everything its process sends after the answer is committed
+    after the buffer, so nothing sent later sees the difference.
 
-  A turn passes as its buffer's work ends, and a buffer waits only for turns
-  and tickets of buffers begun before it. A lane's threads take its jobs in
-  the order they came, and every lane with work has a thread of its own, so
-  the oldest unfinished buffer of each lane is on a thread, and so is the
-  oldest of the device: the waits end, by induction on the begin order. A
-  buffer carried out on its service thread is its lane's oldest unfinished
-  one, and the lane gets no job while it runs. A
-  job that comes while every thread of the lane is busy gets another, only
-  where the device-wide budget has one free, which a lane never waits for. At
-  most eight of a lane's jobs walk at once; a job that waits for what is
-  committed before its buffer (its turn, its tickets, the buffers its
-  `COMMIT_ORDER` names, a split of its context) is not among them while it
-  waits, so the lane starts its next job meanwhile, up to as many threads a
-  lane as the guest's queue holds command buffers uncompleted, 64 where its
-  create carries no count ("Command buffers in flight"). The budget is
-  twice the host's cores and 64 more, for a busy queue's buffers walked ahead
-  of their turns. So 2048 busy queues hold one thread each and the budget's at
-  most. The waits are the same and where they were, so the commits, records
-  and interrupts are too; only how far the walks run ahead changed. A job
-  held back by the eight is later than every job started, so it holds none of
-  their waits. A job goes to the thread that went idle last,
-  and a thread goes after 10 s with no job, the budget's before the lane's
-  own: the threads a burst made go 10 s after it, while a steady load's stay
-  through its pauses and jobs that come one at a time stay on one thread
-  (`a_lane_keeps_its_thread_through_a_steady_load_s_pauses`,
-  `a_burst_s_other_threads_go_after_keep_while_one_takes_the_jobs`). Each lane
-  thread gives itself the walk hints as it starts (on Linux, a utilization
-  floor; no thread is bound to a CPU). A buffer longer than its service
-  thread walks itself has the lane's idle thread woken as its turn is taken,
-  before the rest of its begin, and that thread spins for the job for 50 µs
-  at most, so its wake is made while the buffer is begun: no job, turn or
-  order changes, only when the thread wakes
-  (`a_long_buffer_wakes_its_idle_lane_s_thread_as_it_is_begun`). Tested
-  through the device by
-  `a_queue_s_buffers_are_walked_at_once_and_committed_in_order`,
-  `every_buffer_behind_a_held_walk_is_walked_beside_it_and_committed_in_turn`,
-  `a_queue_s_buffers_past_its_lane_s_most_threads_wait_to_start_and_commit_in_turn`,
-  `a_process_s_buffers_behind_its_held_answered_one_are_walked_and_committed_after_it`,
-  `a_buffer_behind_one_that_waits_and_is_still_walked_is_answered_at_its_scheduling`,
-  `a_video_buffer_is_walked_in_its_turn` and
-  `a_lone_video_buffer_is_walked_on_its_queue_s_service_thread`
-  (`graphics/tests.rs`), and by the lane's
-  `a_turn_waits_for_every_turn_before_it`,
-  `a_turn_is_next_once_every_turn_before_it_has_passed`,
-  `many_waiting_turns_each_go_in_their_turn`,
-  `a_lane_runs_its_jobs_at_once_on_the_budget_s_threads`,
-  `a_lane_starts_its_next_jobs_while_its_jobs_wait`,
-  `a_lane_of_waiting_jobs_holds_its_queue_s_count_of_threads_at_most`,
-  `a_wait_off_the_lane_s_threads_or_inside_another_is_the_wait_alone`,
-  `a_lane_with_no_budget_left_runs_its_jobs_on_its_own_thread_in_order`,
-  `busy_lanes_hold_one_thread_each_and_the_budget_s`,
-  `a_burst_s_other_threads_go_after_keep_while_one_takes_the_jobs`,
-  `a_burst_after_the_threads_went_grows_the_lane_to_its_limit_again`,
-  `each_thread_gives_itself_the_walk_hints_before_its_first_job`,
-  `an_expected_job_starts_on_the_thread_woken_for_it`,
-  `an_expected_job_that_comes_after_the_spin_wakes_its_thread_as_it_comes`,
-  `a_withdrawn_expectation_or_the_close_ends_the_spin_at_once` and
-  `an_expectation_wakes_only_an_idle_thread_and_one_at_a_time`.
-- **A command buffer in parts.** Where the platform starts a command buffer's
-  GPU work only at its commit (the Vulkan platform's runtime records it and
-  submits it then), a long buffer's walk and its GPU work run in series:
-  WindowServer's composite of a Liquid Glass desktop walked 2.6 to 3.5 ms and
-  then ran 1.6 to 3.3 ms on an RTX 5080 Laptop GPU, each frame, against a
-  refresh of 8.33 ms. So the walk commits such a buffer in parts
-  (`decode/split.rs`): at an encoder's end that another encoder follows, once
-  the part walked since the last took 250 µs, it hands the platform that part
-  (`CommandBuffer::split`), which
-  commits it on the buffer's queue and answers a command buffer of the queue
-  that goes on from it, and the walk goes on in that one. While a command
-  buffer its queue committed is not yet seen complete, it cuts a part only once
-  the part's estimated GPU time reaches 16 ms, from the GPU time its parts seen
-  complete took against their walk, or its walk 2 ms: each part is a job of the
-  driver's scheduler, and one behind work adds a job and the GPU's boundary
-  between jobs, about 0.1 ms on a Radeon 780M (`decode/split.rs`, "How many
-  parts").
-  Where the GPU is far slower than the walk, every queue's work shares one
-  `VkQueue` in submission order, so a buffer of another queue, a compositor's
-  frame, committed after the walk's parts waits for all of them: a walk on its
-  lane waits after a cut while two or more of its parts are out and their
-  estimated GPU time is over 16 ms. It is not paced once it waited for or
-  signalled an event by an op, nor once a buffer of its context waits for its
-  last commit (at the split's gate, in the commit order, or for its tickets and
-  range messages), which a paced walk would otherwise hold up
-  (`decode/split.rs`, "How far ahead of the GPU"). On the M3 Max (MoltenVK)
-  a frame of 60 passes then completed in 6.0 ms from its message's take, where
-  it took 9.5 ms whole (`decode/split.rs`, "What it gains"). A part is committed
-  only where the whole buffer could be committed then, waiting for nothing:
-  its turn is next, every ticket and range message before its begin is done,
-  and the buffers its `COMMIT_ORDER` names are committed. Every wait of the
-  last commit is met at the first part, so the walk waits between parts for
-  nothing but its own parts' completions where it is paced. The parts run in
-  their order on the queue, as one buffer's encoders do. The buffer's
-  handlers, records, ticket and commit marks are its last part's, and its
-  outcome is all of them: the first failed part's error, and
-  GPU times that start at the first part's start and span the parts' GPU time
-  summed, never ending after the last part's end (`decode/split.rs`, "Its GPU
-  times": the GPU's waits between parts are for the host's walk, which a
-  Mac's GPU, handed the whole buffer at its commit, never has; one buffer on
-  both x86 Macs spans its encoders' GPU time summed, and macOS's compositor
-  reads a buffer's GPU times). The record's end so falls before the last
-  part's own end by those waits (2.3 to 2.6 ms at the median in steady
-  Launchpad on a Radeon 780M, 11-16), and the guest never reads it as a time:
-  its `GPUEndTime` is when it took the record and its `GPUStartTime` the
-  record's span before that ("Completion", below), so it sees the parts' GPU
-  time summed as the run, ending after the last part's end by the record's
-  delivery, as a whole buffer's does. While a buffer's parts are
-  out, from its first part's commit to its last, no other command buffer of
-  its context is committed (each waits at its commit, never at its walk), and
-  the context's range messages that come are carried out after its last
-  commit, so each other message comes wholly before the buffer's commit or
-  wholly after it, as under the lock. A buffer splits only while no other
-  commit or range message of its context is under way, and only where it
-  waits for no event, is behind no buffer of its queue that does, is not a
-  video buffer, and its queue holds room for another command buffer. A buffer
-  whose walk faults after a part has its failure at its stand-in's
-  completion, as one whose walk faults whole; the parts committed before the
-  fault ran, as the encoders before a fault of Metal's GPU run. The Vulkan
-  platform keeps a buffer whole where a part would answer otherwise than the
-  whole (`rt_platform/command.rs`, "Parts"); a buffer of compute encoders
-  alone is cut too, and a buffer shaped like Geekbench 7's Fluid Simulation's,
-  of 2,600 one-dispatch encoders, then completed in 34.8 ms where it took
-  87.0 ms whole on the M3 Max (`decode/split.rs`, "What it gains"). Tested
-  by `a_buffer_walked_long_is_committed_in_parts_with_one_outcome`,
-  `a_buffer_is_committed_whole_where_its_parts_would_wait`,
-  `another_queue_s_commit_waits_for_a_buffer_s_last_part` and
-  `a_walk_that_faults_after_a_part_fails_at_its_stand_in`,
-  `a_split_after_a_mid_buffer_signal_keeps_the_signal_before_the_cut`,
-  `a_split_after_a_skipped_encoder_answers_as_the_whole`,
-  `a_wait_from_a_buffer_s_begin_is_in_its_first_part`,
-  `a_walk_behind_incomplete_work_cuts_its_parts_by_their_estimated_gpu_time`,
-  `a_paced_walk_waits_while_its_parts_run_far_ahead_of_the_gpu`,
-  `a_paced_walk_s_wait_ends_at_a_reset_its_queue_s_end_a_fault_or_its_bound`,
-  `a_walk_that_waits_for_or_signals_an_event_by_an_op_is_not_paced` and
-  `a_paced_walk_goes_on_unpaced_once_a_buffer_of_its_context_waits_for_it`
-  (the decoder's `cmdbuf` tests), and the gate's and the estimate's own
-  (`decode/split.rs`).
-- **What still waits on ring 0's thread:** a block named again, for that
-  block's writers; a present's fill, for that block's users begun and not
-  finished (not for the fill itself: the fill is committed there, and the
-  present waits for it in the present queue, shown at the fill's completion);
-  and the device's reset, for every message in flight. A context's close waits for no
-  walk: `reims_vgpu_graphics` fences each of its queues, which waits only for a take
-  of the queue's submission ring or a post onto its completion ring under way,
-  and the close is answered once its buffers have finished
-  (`a_close_during_a_walk_holds_up_nothing_on_ring_0`). A doorbell's take tries
-  every lock it takes, and takes nothing it would have to let go of.
+How the lane's threads are made, bounded and woken, and why the waits end:
+`decode/lane.rs`. A buffer that need wait for nothing is walked on the service
+thread itself where it is short (2 KiB of message, or 8 KiB with nothing
+published behind it); the thread then marks its ring walking (`consumer_idle`
+2), for which the guest rings only for a buffer that asks for its `CB_SUBMITTED`
+(`graphics.rs`, `carry_out`).
+- **A command buffer in parts.** The Vulkan platform starts a command buffer's
+  GPU work only at its commit, so a long buffer's walk and its GPU work would
+  run in series: WindowServer's composite of a Liquid Glass desktop walked 2.6
+  to 3.5 ms and then ran 1.6 to 3.3 ms on an RTX 5080 Laptop GPU. So the walk
+  commits such a buffer in parts, each cut between two encoders and committed on
+  the buffer's queue in order. The guest sees one buffer: its handlers, records,
+  ticket and commit marks are its last part's, its error the first failed
+  part's, and its GPU times start at the first part's start and span the parts'
+  GPU time summed. While its parts are out no other command buffer of its
+  context is committed, so each other message comes wholly before its commit or
+  wholly after it. A buffer splits only where the whole of it could be committed
+  then, waiting for nothing, and is kept whole where a part would answer
+  otherwise (`rt_platform/command.rs`, "Parts"). A buffer whose walk faults
+  after a part fails at its stand-in's completion; the parts committed before
+  the fault ran, as the encoders before a fault of Metal's GPU run. When it
+  cuts, how many parts, and how far a walk runs ahead of the GPU:
+  `decode/split.rs`.
+- **What still waits on ring 0's thread:** a block named again, for that block's
+  writers; a present's fill, for that block's users begun and not finished; and
+  the device's reset, for every message in flight. A context's close waits for
+  no walk: it is answered once its buffers have finished.
 - **A landed download at ring 0's doorbell.** A write of ring 0's doorbell
-  through `Device::mmio_write_taking` takes ring 0's next message on the
-  writing thread and answers it there where it is a `SURFACE_DOWNLOAD` the
-  host has carried out already (`Host::surface_downloaded`: the block has no
-  device cache, or one nothing wrote since its last copy, whose early copy has
-  landed), the control thread sleeps with every answer of what it took posted,
-  the block's lane has nothing left, and the control completion ring has room;
-  each lock is tried, and nothing is allocated or freed. The `COMPLETE` is
-  posted and the control vector raised before the write returns, so a CPU
-  lock of a decoder's output whose copy has landed no longer waits for the
-  control thread's wake. QEMU takes ring 0's doorbell with an ioeventfd,
-  whose file the control thread polls, so under QEMU this applies only once
+  through `Device::mmio_write_taking` answers ring 0's next message on the
+  writing thread where it is a `SURFACE_DOWNLOAD` the host has carried out
+  already (`Host::surface_downloaded`), so a CPU lock of a decoder's output
+  whose copy has landed does not wait for the control thread's wake. QEMU takes
+  ring 0's doorbell with an ioeventfd, so under QEMU this applies only once
   `reims-graphics-pci` sends that write through `_mmio_write_taking` too.
-- **The answer at the doorbell.** A queue's doorbell write, on the guest's
-  vCPU, may answer `CB_SUBMITTED` to the buffer at the head of the queue's ring
-  before the queue's thread wakes to take it (`reims_vgpu_graphics`'s
-  `Device::mmio_write_taking`), where the buffer would get it at its take and
-  nothing need be waited for or allocated: the vCPU copies the message onto its
-  stack, reads its ops where they lie, and tries every lock it takes. It reads
-  the ops only where the stream's last op is the buffer's `SUBMITTED`, where the
-  bundle appends it at the commit, so a buffer that does not ask costs the vCPU
-  no scan of its ops. A buffer that does not ask, or whose ask is not its last
-  op, or that waits for a copy of a device cache it uses (a fill it needs or
-  one not yet done, or a copy asked before it that it follows), waits for an
-  event or another queue's buffer, sits behind a held buffer, or finds a lock
-  busy is left to the queue's thread, as before. One that uses a device cache
-  and waits for none of its copies is answered there: it was left to the
-  queue's thread for using one at all. A copy asked between the answer and the
-  buffer's begin (a fill a write of the host's devices over the pages asks, a
-  present's fill, a download or a release) is followed at the begin all the
-  same where the buffer must follow it ("Device caches" above), the buffer
-  waiting for it on the GPU with its answer given: the two were concurrent,
-  and the buffer is ordered after the copy, as one begun after it is.
-  The answer takes the buffer's turn in its queue's lane and its ticket
-  in the commit order together, with its mark (every ticket issued before its
-  own), keeps them on the queue (`cmdbuf`'s `Answered`), and posts the record.
-  The queue's thread then takes the buffer without waiting for ring 0 again
-  (the vCPU found ring 0 carried out as far as the buffer waits for), and its
-  begin takes the turn, the mark and the ticket in place of its own, so its
-  commit and every commit it orders come where they would had it been answered
-  at its begin. Its later messages on ring 0 wait for nothing more of it than
-  before. A buffer never begun after its answer (its queue gone, the device
-  reset) lets them go with its queue's entry, and a buffer the platform refuses
-  at its begin fails in its turn. The vCPU neither allocates nor frees, as
-  the library's allocator may purge pages in either call: the platform's
-  command buffer and every other allocation are made on the queue's thread.
-  The answer is on the queue's completion ring before the doorbell write
-  returns, so the bundle's post looks for it there as the write returns
-  (`RgfxReplyReader::holdsSubmitted`, which takes no record): a buffer
-  answered at its doorbell is submitted there, and
-  `commitAndWaitUntilSubmitted` returns with no interrupt and no wake of the
-  completion thread on its way. That thread takes the record later, in ring
-  order, and finds the buffer submitted already. Tested by the bundle's
-  `test_submitted_at_the_doorbell_wakes_no_thread` and
-  `test_reply_reader_holds_submitted` (`tests/shell_tests.mm`).
-  A buffer the doorbell leaves to the queue's thread because ring 0 is behind
-  (a create of its process's not yet carried out) is offered the same way on
-  the lane's thread whose carrying out ends the queue's thread's wait, before
-  that thread is woken (`reims_vgpu_graphics`'s queue gate, its offers), so its
-  `CB_SUBMITTED` no longer waits for the queue's thread's wake
-  (`a_buffer_behind_its_process_s_create_is_answered_on_the_lane_s_thread`).
-  Tested by `a_doorbell_s_answer_allocates_nothing` and
-  `a_doorbell_write_answers_a_command_buffer_on_its_thread`
-  (`graphics/tests.rs`), the `cmdbuf` tests
-  `a_buffer_is_answered_at_the_doorbell_only_where_it_need_wait_for_nothing`,
-  `a_buffer_answered_at_the_doorbell_is_carried_out_as_one_decoded`,
-  `a_buffer_begun_after_an_answer_is_committed_after_the_answered_buffer`,
-  `a_reset_between_an_answer_and_its_begin_lets_the_answer_go` and
-  `a_refused_make_after_an_answer_fails_in_turn`, the `surface_cache` test
-  `a_buffer_using_a_cache_is_answered_at_its_doorbell_where_it_waits_for_no_copy`,
-  the decoder's fuzz (`an_answer_at_the_doorbell_keeps_the_order_of_a_take`),
-  and the device's `an_answered_command_buffer_waits_for_no_later_ring_0_message`.
-  Under `DOORBELL_ASKS` only a write that carries `RGFX_DOORBELL_ASKS` is
-  answered there; a plain write wakes the queue's thread alone
-  (`only_an_asking_doorbell_write_is_answered_at_the_doorbell`,
-  `a_guest_without_doorbell_asks_is_answered_at_any_doorbell_and_not_routed`).
-- **Routed doorbells.** A plain doorbell write needs nothing of the host but
-  the wake of the queue's thread, so where the guest took `DOORBELL_ASKS` each
-  queue's thread sleeps on an eventfd of its own as well as on its wake, and
-  the device hands the host that eventfd with the ring's id at the queue's
-  create (the C API's `route_doorbell`). QEMU registers it with KVM as an
-  ioeventfd on `DOORBELL` matching the ring's id exactly, so KVM signals it
-  inside the guest's write and the vCPU returns to the guest with no exit to
-  QEMU; the asking write, the id with bit 0, matches no route and goes to
-  QEMU and the library as before. Measured on the Radeon 780M host before
-  the routes: a write QEMU takes as an ioeventfd (ring 0's) costs the guest
-  8.9 us, one it runs through the library 13.4 us. The thread drains the
-  eventfd and walks the ring on each wake, so writes that coalesce into one
-  wake are all taken, in ring order
-  (`a_routed_doorbell_wakes_its_queue_which_takes_every_buffer_published`).
-  The device routes at most 128 queues' doorbells (KVM holds 1000 devices on
-  its MMIO bus, and QEMU ends the VM where KVM refuses one); a queue past them,
-  or one whose route the host refuses, keeps its doorbell on the write, logged
-  once per kind (`full`, `refused`) and then counted
-  (`a_queue_past_the_routes_or_refused_keeps_its_doorbell_on_the_write`). A
-  queue's route goes at its destroy, its context's close and the device's
-  reset (`a_reset_drops_the_queues_routes`), and QEMU drops every route at its
-  teardown. QEMU adds and drops a route under the BQL before the callback
-  returns, so the device calls it holding no lock of its own but the queue's
-  `routing`, which no function a host calls takes: the route on the queue's
-  own thread once it has handed the host the queue's create, so neither the
-  create's answer nor its lane waits for the BQL
-  (`a_queue_s_create_is_answered_while_its_route_waits_for_the_host_s_lock`);
-  a drop on the lane's thread after the queues' table is let go, holding the
-  queue's `routing`, so it comes after a route under way and before the
-  lane's next job
-  (`a_queue_destroyed_while_its_route_waits_loses_the_route_within_the_destroy`),
-  and in a reset after its rings and table are. A route that lands after a
-  reset ended its queue is dropped on the queue's thread, which then wakes
-  the queue the guest made again over the ring, so a doorbell the late route
-  took is not lost
-  (`a_route_that_lands_after_a_reset_loses_no_doorbell_of_the_ring_s_new_queue`).
-  No device function a host calls under the BQL waits for a route but a
-  quiesce, through a lane's drop, within its 5 s bound
-  (`the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_nothing`).
-  A route changes no order: the ring's records, its completions and
-  interrupts are the thread's, as for a doorbell the host takes in the write.
-  Where the guest took `DOORBELL_PAGES`, a queue of a context with a doorbell
-  page is routed at the page's doorbell in BAR4 instead, and the page's
-  routes count among the 128 ("BAR4: the doorbell pages").
-- **A process rings at its doorbell page.** Where the kext mapped the
-  context's doorbell page (`OpenContext`'s seventh output), the bundle rings
-  a queue with one 32-bit store of the ring's id at the page's first byte, a
-  DMB OSHST before it on arm64 and the store one STR of a W register, the one
-  form a hypervisor decodes from its abort's syndrome
-  (`guest/bundle/src/RgfxDoorbellPage.hpp`). The store exits to the
-  hypervisor as the kext's register write does, so what it saves is the call
-  into the kext: the Mach trap and IOUserClient's dispatch. The control
-  ring's held messages still go first, as before any call of the process's
-  into the kext. With no page the bundle calls `Doorbell`, as before.
-- **Ring 0's doorbell rings out of its lock.** The framebuffer publishes a
-  post on ring 0 under its submit lock and reads whether the host's consumer
-  sleeps there, and writes `DOORBELL` once it has let the lock go
-  (`rgfxControlPublishWantsBell`, `guest/kext/src/RgfxControlRing.hpp`): the
-  write exits to the host, and another CPU's post would wait that exit out
-  under the lock. The ring's order is its producer's, which the lock keeps; a
-  doorbell is a wake, and two posts that both find the consumer asleep ring
-  twice, as they did under the lock.
+- **The answer at the doorbell.** A queue's doorbell write, on the guest's vCPU,
+  may answer `CB_SUBMITTED` to the buffer at the head of the queue's ring before
+  the queue's thread wakes to take it (`Device::mmio_write_taking`), where the
+  buffer would get it at its take and nothing need be waited for or allocated.
+  The stream's last op must be the buffer's `SUBMITTED`, where the bundle
+  appends it at the commit, so a buffer that does not ask costs the vCPU no scan
+  of its ops. One that waits for a copy of a device cache, an event or another
+  queue's buffer, sits behind a held buffer, or finds a lock busy is left to the
+  queue's thread. The answer takes the buffer's turn and its ticket together, so
+  its commit and every commit it orders come where they would had it been
+  answered at its begin. The record is on the queue's completion ring before the
+  doorbell write returns, so `commitAndWaitUntilSubmitted` returns with no
+  interrupt and no wake of the completion thread on its way
+  (`RgfxReplyReader::holdsSubmitted`). Where ring 0 is behind (a create of its
+  process's not yet carried out), the lane's thread that carries out the last of
+  it offers the buffer the same way. Under `DOORBELL_ASKS` only a write that
+  carries `RGFX_DOORBELL_ASKS` is answered; a plain write wakes the queue's
+  thread alone.
+- **Routed doorbells.** A plain doorbell write needs nothing of the host but the
+  wake of the queue's thread, so where the guest took `DOORBELL_ASKS` each
+  queue's thread sleeps on an eventfd of its own as well as on its wake, and the
+  device hands the host that eventfd with the ring's id at the queue's create
+  (the C API's `route_doorbell`). QEMU registers it with KVM as an ioeventfd on
+  `DOORBELL` matching the ring's id exactly, so KVM signals it inside the
+  guest's write with no exit to QEMU; the asking write, the id with bit 0,
+  matches no route. (Measured on the Radeon 780M host: a write QEMU takes as an
+  ioeventfd costs the guest 8.9 us, one it runs through the library 13.4 us.)
+  The device routes at most 128 queues' doorbells: KVM holds 1000 devices on its
+  MMIO bus, and QEMU ends the VM where KVM refuses one. A queue past them, or
+  one whose route the host refuses, keeps its doorbell on the write, logged once
+  per kind and then counted. A queue's route goes at its destroy, its context's
+  close and the device's reset, and QEMU drops every route at its teardown. QEMU
+  adds and drops a route under the BQL before the callback returns, so the
+  device calls it holding no lock of its own but the queue's `routing`, which no
+  function a host calls takes, and on a thread no create's answer waits for. A
+  route that lands after a reset ended its queue is dropped, and the queue the
+  guest made again over the ring is woken. A route changes no order: the ring's
+  records, its completions and interrupts are the thread's. Where the guest took
+  `DOORBELL_PAGES`, a queue of a context with a doorbell page is routed at the
+  page's doorbell in BAR4 instead, and the page's routes count among the 128
+  ("BAR4: the doorbell pages").
+- **A process rings at its doorbell page.** Where the kext mapped the context's
+  doorbell page (`OpenContext`'s seventh output), the bundle rings a queue with
+  one 32-bit store of the ring's id at the page's first byte, a DMB OSHST before
+  it on arm64 and the store one STR of a W register, the one form a hypervisor
+  decodes from its abort's syndrome (`guest/bundle/src/RgfxDoorbellPage.hpp`).
+  The store exits to the hypervisor as the kext's register write does, so what
+  it saves is the call into the kext. The control ring's held messages still go
+  first. With no page the bundle calls `Doorbell`.
+- **Ring 0's doorbell rings out of its lock.** The framebuffer publishes a post
+  on ring 0 under its submit lock and reads whether the host's consumer sleeps
+  there, and writes `DOORBELL` once it has let the lock go
+  (`rgfxControlPublishWantsBell`, `guest/kext/src/RgfxControlRing.hpp`), as
+  another CPU's post would otherwise wait the write's exit out under the lock. A
+  doorbell is a wake: two posts that both find the consumer asleep ring twice.
+
 
 ## Stage 3 guest stack
 
@@ -7896,46 +6885,44 @@ How a Metal bundle plugs into macOS, in Apple's own terms:
     release's kernel before shipping it, and confirm `_csfg_get_cdhash` and
     `_csblob_get_cdhash` still resolve (a miss on either now logs loudly and
     leaves the gate inert rather than bricking silently).
-  - *Free-page order (x86-64).* An x86-64 kernel keeps its free pages on
-    queues a clump at a time (4 pages unless the `clump_size` boot-arg says
-    otherwise), each clump's pages in ascending order. macOS 15 and 26 refill
-    a CPU's list of free pages through `vm_page_free_queue_grab`, which
-    pushes each page it takes onto the head of the list it returns, so a
-    CPU's pages come out each clump backwards and a range faulted from its
-    first page up lands a page a run of guest RAM (**measured** on the 15.8.2
-    and 26.7.2 kernels' code, and on 26.7.2's views: an app's no-copy buffers
-    0.91 runs a page, walk m3-max-99017). macOS 11 to 14 have no such
-    function and build the list head to tail, so their pages come out
-    ascending (**measured** on the 11.7.11, 12.7.6, 13.7.8 and 14.8.9
+  - *Free-page order (x86-64).* An x86-64 kernel keeps its free pages on queues
+    a clump at a time (4 pages unless the `clump_size` boot-arg says otherwise),
+    each clump's pages in ascending order. macOS 15 and 26 refill a CPU's list
+    of free pages through `vm_page_free_queue_grab`, which pushes each page it
+    takes onto the head of the list it returns, so a CPU's pages come out each
+    clump backwards and a range faulted from its first page up lands a page a
+    run of guest RAM (**measured** on the 15.8.2 and 26.7.2 kernels' code, and
+    on 26.7.2's views: an app's no-copy buffers 0.91 runs a page). macOS 11 to
+    14 have no such function and build the list head to tail, so their pages
+    come out ascending (**measured** on the 11.7.11, 12.7.6, 13.7.8 and 14.8.9
     kernels' `vm_page_grab_options`). Where the kernel has
     `_vm_page_free_queue_grab` and `_vm_page_get_next`, RgfxGate routes the
-    first, in a request of its own that leaves the client's published state
-    as it was, and reverses each list it returns, so the pages come out in
-    the order it took them (`RgfxGateFreeOrder.cpp`, `rgfx_free_order.h`).
-    The route runs under the free-page lock with preemption off and only
-    moves pointers. Before its first reversal it checks once that word 0 is
-    the link (against `vm_page_get_next`) and that the first list of two or
-    more pages ends after the count the function returned, following a link
-    only where it is 0 or an 8-byte-aligned kernel-half address (a vm_page's
-    word 0 is a union with two packed 32-bit links); where either fails,
-    every list passes through for the rest of the boot. Such a
-    release's views would come out descending, as the kext no longer faults
-    a range from its last page down, so a boot of a new release checks that
-    RgfxGate's `RgfxFreeOrder` reads `link` `checked` (`ioreg -l -w0 -c
-    RgfxGate`, with `calls`, `reversed` and `pages`). Nothing reads a setting
-    or a boot-arg. Known gap: Graft routes vm_page_free_queue_grab by
-    replacing its first whole instructions, at least 14 bytes (17 on
-    26.7.2), with a 14-byte absolute jump padded with NOPs; the original
-    instructions move to a trampoline. It writes them inside
-    mp_rendezvous_no_intrs: every CPU is held in the rendezvous with
-    interrupts off while one CPU writes, and all of them serialize instruction
-    fetch before resuming. Graft cannot rule out a CPU that was interrupted
-    part-way through those first instructions and held in the rendezvous: on
-    resuming, it would execute from the middle of the new bytes. This function
-    runs with preemption disabled but interrupts on, so only an interrupt can
-    stop a CPU there. Graft installs before BSD starts; the gap is not closed,
-    and no boot has shown it. No branch inside the function lands in those
-    bytes on 26.7.2 (read from the 26.7.2 kernelcache).
+    first, in a request of its own that leaves the client's published state as
+    it was, and reverses each list it returns, so the pages come out in the
+    order it took them (`RgfxGateFreeOrder.cpp`, `rgfx_free_order.h`). The route
+    runs under the free-page lock with preemption off and only moves pointers.
+    Before its first reversal it checks once that word 0 is the link (against
+    `vm_page_get_next`) and that the first list of two or more pages ends after
+    the count the function returned, following a link only where it is 0 or an
+    8-byte-aligned kernel-half address (a vm_page's word 0 is a union with two
+    packed 32-bit links); where either fails, every list passes through for the
+    rest of the boot. Such a release's views would come out descending, as the
+    kext no longer faults a range from its last page down, so a boot of a new
+    release checks that RgfxGate's `RgfxFreeOrder` reads `link` `checked`
+    (`ioreg -l -w0 -c RgfxGate`, with `calls`, `reversed` and `pages`). Nothing
+    reads a setting or a boot-arg. Known gap: Graft routes
+    vm_page_free_queue_grab by replacing its first whole instructions, at least
+    14 bytes (17 on 26.7.2), with a 14-byte absolute jump padded with NOPs; the
+    original instructions move to a trampoline. It writes them inside
+    mp_rendezvous_no_intrs: every CPU is held in the rendezvous with interrupts
+    off while one CPU writes, and all of them serialize instruction fetch before
+    resuming. Graft cannot rule out a CPU that was interrupted part-way through
+    those first instructions and held in the rendezvous: on resuming, it would
+    execute from the middle of the new bytes. This function runs with preemption
+    disabled but interrupts on, so only an interrupt can stop a CPU there. Graft
+    installs before BSD starts; the gap is not closed, and no boot has shown it.
+    No branch inside the function lands in those bytes on 26.7.2 (read from the
+    26.7.2 kernelcache).
   - *Free-page order and the clump size.* Every OpenCore image reims-ctl makes
     boots with `clump_size=16`; an image made before keeps its boot-args until
     it is made again. The two are independent: the route sets the order in which
@@ -8117,25 +7104,24 @@ NVIDIA's otherwise), "NVIDIA" or "Intel"; for any other vendor by
 `supportsFamily:` of Apple7, then Apple5; and it ends the process on a device
 that answers none ("Unknown GPU!!"). Among what the settings decide:
 - Whether the renderer sends GL's provoking vertex to the encoder
-  (`setProvokingVertexMode:`, 1 for GL's default last-vertex convention, 0
-  for the first). The Apple and AMD settings do. Under NVIDIA's and Intel's,
-  the renderer reorders each triangle's vertices itself, and a line keeps its
-  first vertex's flat value: gl_cases' provoking-line-last fails. Measured:
-  the M3 Max sends 1 and 0 to its encoder and passes every provoking case
-  (macOS 27.0.1, job m3-max-26643); the Intel 630's Metal GL renderer fails
-  that one case (macOS 26.7.1, commit 17b468160's measurement). The AMD
-  Radeon Pro 5300M's Metal device is not of the older driver's class, so it
-  takes NVIDIA's settings (its class read on macOS 26.7.1, job m3-max-26630).
+  (`setProvokingVertexMode:`, 1 for GL's default last-vertex convention, 0 for
+  the first). The Apple and AMD settings do. Under NVIDIA's and Intel's, the
+  renderer reorders each triangle's vertices itself, and a line keeps its first
+  vertex's flat value: gl_cases' provoking-line-last fails. Measured: the M3 Max
+  sends 1 and 0 to its encoder and passes every provoking case (macOS 27.0.1);
+  the Intel 630's Metal GL renderer fails that one case (macOS 26.7.1, commit
+  17b468160's measurement). The AMD Radeon Pro 5300M's Metal device is not of
+  the older driver's class, so it takes NVIDIA's settings (its class read on
+  macOS 26.7.1).
 - Whether GL's `GL_POINT` polygon mode goes to the encoder as
   `setTriangleFillMode:` 2, which no public `MTLTriangleFillMode` names. The
-  Apple, AMD and Intel settings send it. Measured with a triangle at mode 2:
-  the M3 Max and the Intel 630 draw its three vertices' pixels, the 5300M
-  fills it (jobs m3-max-26654 and m3-max-26650).
-  The Vulkan platform draws them as the M3 Max does, as points of one pixel
-  (the runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where
-  the device has `fillModeNonSolid`, and `pointPolygons` on a
-  portability-subset device; elsewhere the runtime refuses the mode. A guest given Intel's
-  settings sends it.
+  Apple, AMD and Intel settings send it. Measured with a triangle at mode 2: the
+  M3 Max and the Intel 630 draw its three vertices' pixels, the 5300M fills it.
+  The Vulkan platform draws them as the M3 Max does, as points of one pixel (the
+  runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where the
+  device has `fillModeNonSolid`, and `pointPolygons` on a portability-subset
+  device; elsewhere the runtime refuses the mode. A guest given Intel's settings
+  sends it.
 - Whether texture uploads and mipmap generation take the renderer's other
   path (`gldModifyTexSubImage`, `gldGenerateTexMipmaps`): the Apple settings
   alone.
@@ -8188,45 +7174,33 @@ WindowServer up with a console session and the desktop drawn, the framebuffer
 still naming it in `IOAccelTypes`; a registered accelerator still aborts it,
 the framebuffer naming it or not. So the accelerator starts as before but
 registers only once its bundle is on disk:
-- From its start, a thread call checks every 100 ms for the bundle's
-  executable, `/Library/GPUBundles/NAME.bundle/Contents/MacOS/NAME`, NAME its
+- From its start, a thread call checks for the bundle's executable,
+  `/Library/GPUBundles/NAME.bundle/Contents/MacOS/NAME`, NAME its
   `MetalPluginName`, and for the marker of the kext's wire version beside it,
-  `Contents/Resources/wire-version-N` ("The wire's version"): nothing before
-  the root file system is mounted (`vfs_rootvnode`), then a `vnode_lookup` of
-  each. An executable without that marker is a bundle of another version, and
-  counts as none. `/Library/GPUBundles` is on the
-  data volume, which launchd mounts early in boot, well before it starts
-  WindowServer, so with the bundle installed the accelerator is registered
-  before WindowServer looks for a GPU.
-- WindowServer's first server connection to the framebuffer settles it.
-  `ReimsGraphics::newUserClient` has the accelerator check once more before
-  IOFramebuffer makes the connection, with no lock held, and register at once
-  where the bundle is there; WindowServer opens that connection before any of
-  the accelerator's user clients. No check runs after it.
-- **RgfxGate's install pass comes first.** Where RgfxGate installs the
-  bundle, nothing on disk counts while its install pass is under way: an update
-  that keeps the wire version would find the old bundle and its marker before
-  the pass drops the marker and rewrites the files, and WindowServer could
-  then load a bundle mid-rewrite. RgfxGate publishes `RgfxGateInstallDone` on
-  IOResources, false from the pass's start and true once the pass has ended,
-  on every path (the installer and Recovery, a failed write). Where no Data
-  volume has mounted after 60 s it says that the pass has ended without one, so
-  a system that never mounts one makes nothing wait, and goes on looking: a
-  volume that mounts later, on a slow host, in an update's long first boot or as
-  single-user mode is left, still gets its pass before launchd starts
-  WindowServer (`rgfx_data_wait`). The check looks again while it is false. The
-  settling connection waits up to 5 s for it, and leaves the accelerator
-  unregistered for the boot where the pass is still under way.
+  `Contents/Resources/wire-version-N` ("The wire's version"). An executable
+  without that marker is a bundle of another version, and counts as none.
+- WindowServer's first server connection to the framebuffer, which comes before
+  any of the accelerator's user clients, settles it: the accelerator checks once
+  more and registers at once where the bundle is there. No check runs after it.
+- **RgfxGate's install pass comes first.** Where RgfxGate installs the bundle,
+  nothing on disk counts while its install pass is under way, as WindowServer
+  could then load a bundle mid-rewrite. RgfxGate publishes `RgfxGateInstallDone`
+  on IOResources, false from the pass's start and true once the pass has ended,
+  on every path. Where no Data volume has mounted after 60 s it says that the
+  pass has ended without one, so nothing waits, and goes on looking: a volume
+  that mounts later still gets its pass before launchd starts WindowServer
+  (`rgfx_data_wait`). The check looks again while it is false. The settling
+  connection waits up to 5 s for it, and leaves the accelerator unregistered for
+  the boot where the pass is still under way.
 - **Only RgfxGate's own bundle counts.** RgfxGate's hooks admit the executable
   it carries alone, by its code directory's hash. An older build's of the same
-  wire version has the kext's marker and is refused, so registering for it
-  would leave WindowServer aborting at every boot, and nobody could log in to
-  free the space the pass lacked. So the accelerator registers only where the
-  pass's result (next) is `RGFX_GATE_INSTALLED`, `_TAGGED` or `_PRESENT`
-  (`rgfxGateAdmits`). Where there is no result, as where Graft or a hook of
-  RgfxGate's was refused, nothing is admitted and it stays unregistered too.
-  Not covered: an arm64 guest with FileVault, whose accelerator the
-  BaseSystem's pass registered before the full system's pass fails.
+  wire version has the kext's marker and is refused, and WindowServer would
+  abort at every boot under an accelerator registered for it. So the accelerator
+  registers only where the pass's result (next) is `RGFX_GATE_INSTALLED`,
+  `_TAGGED` or `_PRESENT` (`rgfxGateAdmits`), and where there is no result, as
+  where Graft or a hook of RgfxGate's was refused, it stays unregistered. Not
+  covered: an arm64 guest with FileVault, whose accelerator the BaseSystem's
+  pass registered before the full system's pass fails.
 - **A pass that leaves another build's bundle in place** leaves the desktop
   drawn in software for the boot, which the host is told. It does so for one
   of three reasons, each of which it publishes as its result
@@ -8242,18 +7216,13 @@ registers only once its bundle is on disk:
   tree it has open, and WindowServer's connection waits for the pass (above).
   The pass runs again at every boot, so the next boot replaces the bundle
   where the cause has passed: after a full disk, once space is freed.
-- **The framebuffer comes first too.** A process's context reaches the
-  device only through the framebuffer's rings, so the check registers the
-  accelerator only once the framebuffer has started as well: its start has
-  taken the device and brought its rings up (`ReimsGraphics::hasStarted`).
-  The check says once in the kernel log when the bundle waits for it. A
+- **The framebuffer comes first too.** A process's context reaches the device
+  only through the framebuffer's rings, so the check registers the accelerator
+  only once the framebuffer has started as well (`ReimsGraphics::hasStarted`). A
   context opens only while the framebuffer is started (`kIOReturnNotReady`
-  otherwise, taking no units), and a close that finds none started gives its
-  context's units back at once: none has carried a message of the context
-  since the device's last reset (a failed start's or the stop's), which
-  dropped every context's objects ("Reset"). Seen on arm64 27.0.1, where an
-  accelerator registered after ReimsGraphics' start failed had its contexts'
-  messages and closes refused, and their units kept from use for good.
+  otherwise), and a close that finds none started gives its context's units back
+  at once: the device's last reset dropped every context's objects ("Reset").
+
 - **A bundle installed later takes effect at the next boot**: a running
   WindowServer never sees a GPU appear under it. The guest's install puts the
   bundle in place and reboots.
@@ -8317,18 +7286,18 @@ registers only once its bundle is on disk:
     through `mac_syscall(2)` call 2, whether writing the path is rootless
     protected for the storage class `KernelExtensionManagement`. 14, 15 and 26
     answer yes for the tagged bundle on the tmpfs; 27 answers no (measured on
-    27.2.1, m3-max-35795: the bundle written and tagged, the accelerator
-    registered, WindowServer reading `MetalPluginName`, then aborting every
-    30 s with the unlock screen black). RgfxGate's arm64e build routes the
-    Sandbox policy's `policy_syscall` through Graft (0.4.0 and later) and,
-    while the root is the BaseSystem, answers yes for exactly that query on a
-    path under the bundle; every other call, and every call on a full system,
-    goes to the Sandbox policy's own handler (`wrapSandboxPolicySyscall`,
+    27.2.1: the bundle written and tagged, the accelerator registered,
+    WindowServer reading `MetalPluginName`, then aborting every 30 s with the
+    unlock screen black). RgfxGate's arm64e build routes the Sandbox policy's
+    `policy_syscall` through Graft (0.4.0 and later) and, while the root is the
+    BaseSystem, answers yes for exactly that query on a path under the bundle;
+    every other call, and every call on a full system, goes to the Sandbox
+    policy's own handler (`wrapSandboxPolicySyscall`,
     `rgfx_rootless_trust_ours`). Each install pass clears the answer and only
     the BaseSystem's pass sets it, so the full system's pass after the unlock
     hands the query back to the Sandbox policy. With it, on Graft 0.4.0, the
-    unlock screen draws on 27.0.1 and 27.2.1 and the password reaches a
-    desktop drawn with Metal 3 on our device (m3-max-37114 and m3-max-37206).
+    unlock screen draws on 27.0.1 and 27.2.1 and the password reaches a desktop
+    drawn with Metal 3 on our device.
   - After that pass RgfxGate watches the Data volume (the file system of
     `/Library/Preferences`, every 100 ms) and passes again on each one the boot
     moves to without restarting the kernel: the full system's, once the
@@ -8349,21 +7318,20 @@ registers only once its bundle is on disk:
     root has ended, up to 10 s (`rgfxMetalNameWaits`). A read in the kernel,
     and every read on a boot that starts in its full system, goes on at once.
   - Measured on clones of FileVault guests whose Data volume held an older
-    build's bundle. On 26.6.2 (m3-max-35539) the unlock screen draws, the
-    password unlocks, and the full system's pass replaces the bundle, ending
-    0.35 s after launchd commits the full system's boot; WindowServer starts
-    after it, and the desktop comes up on our GPU. A second unlock cycle in
-    the same VM finds the bundle current. On 15.6.1 (m3-max-35462, before the
-    hold) the pass ends 0.42 s after that commit. With the full system's pass
-    held back 8 s by a probe build (26.6.2, m3-max-35615), WindowServer read
-    `MetalPluginName` before the pass ended, was held 5.1 s until it had, and
-    then loaded the new bundle, with no abort.
+    build's bundle. On 26.6.2 the unlock screen draws, the password unlocks, and
+    the full system's pass replaces the bundle, ending 0.35 s after launchd
+    commits the full system's boot; WindowServer starts after it, and the
+    desktop comes up on our GPU. A second unlock cycle in the same VM finds the
+    bundle current. On 15.6.1 (before the hold) the pass ends 0.42 s after that
+    commit. With the full system's pass held back 8 s by a probe build (26.6.2),
+    WindowServer read `MetalPluginName` before the pass ended, was held 5.1 s
+    until it had, and then loaded the new bundle, with no abort.
   - Of the boots that stay in the BaseSystem, an arm64 guest on Ambrosia meets
     FileVault's unlock and the obliteration boot, not Recovery: Ambrosia boots
     no recoveryOS (its README and `docs/internals/replacing-iboot.md`), and the
-    guest's `nvram recovery-boot-mode=unused` sets nothing (measured on
-    26.6.2, m3-max-35539: the variable reads back as absent, and the restart
-    is FileVault's unlock again).
+    guest's `nvram recovery-boot-mode=unused` sets nothing (measured on 26.6.2:
+    the variable reads back as absent, and the restart is FileVault's unlock
+    again).
   - x86-64 is unchanged: its RgfxGate and ReimsGraphics binaries are
     byte-identical to the build without these.
 - Unregistered, the accelerator refuses every user client
@@ -8383,81 +7351,36 @@ which the kext and the bundle both include;
 the bundle's wire handshake opens them with `IOServiceOpen` /
 `IOConnectCallStructMethod` / `IOConnectCallScalarMethod`.
 
-**The accelerator's user client: its numbers.** This table gives out every
-number of the 'RGFX' user client. A new selector
-takes the next free number here first, among the numbers below. A selector or
-a flag that a kext may lack gets a kext feature bit, which the kext sets in
-the second word `Features` answers once it carries it out, and the bundle uses
-it only where that word holds the bit. The numbers and the kext feature bits
-are in `guest/kext/src/RgfxUserClientABI.hpp`, which the kext and the bundle
-include.
+**The accelerator's user client: its numbers.** The selectors of the 'RGFX' user
+client, each with its inputs, its outputs, its refusals and the kext feature bit
+a bundle needs to use it, are in `guest/kext/src/RgfxUserClientABI.hpp`, which
+the kext and the bundle include. A new selector takes the next free number
+there, among the numbers below, and one that a kext may lack gets a kext feature
+bit, which the kext sets in the second word `Features` answers once it carries
+it out.
 
-Every number is one that every WebKit web-content sandbox lets its process
-call on an IOAccelerator connection, on every release from 11 to 26. WebKit's
+Every number is one that every WebKit web-content sandbox lets its process call
+on an IOAccelerator connection, on every release from 11 to 26. WebKit's
 web-content profile (`com.apple.WebProcess.sb`, its
 `IOAcceleratorMessageFilter`) lists numbers on macOS 12 alone and refuses any
-other there before the kext sees it: from Safari 15.1 to 17.6 (WebKit 612.2 to
-7618.3) every list holds 0-13, 15-18, 22-24, 28-31, 40, 42, 48, 256-265, 267,
-268 and 512, the numbers Apple's own drivers take (17.6's adds 41, 43, 46, 49,
-266, 269 and 513). On macOS 11 and from 13 on it lists none, and allows every
-number; its asynchronous methods (0 and 47 on 12) and traps the bundle makes
-none of. Read from WebKit's source at each release branch, and on 11.7.11,
-12.7.6 and 13.7.8 guests. `user_client_words_test` holds the set, checks every
-number here against it, and checks that every `IOConnectCall*Method` in the
-bundle's sources names one of these selectors.
+other there before the kext sees it: from Safari 15.1 to 17.6 every list holds
+0-13, 15-18, 22-24, 28-31, 40, 42, 48, 256-265, 267, 268 and 512, the numbers
+Apple's own drivers take. On macOS 11 and from 13 on it allows every number; its
+asynchronous methods (0 and 47 on 12) and traps the bundle makes none of.
+`user_client_words_test` holds the set, checks every number against it, and
+checks that every `IOConnectCall*Method` in the bundle's sources names one of
+these selectors.
+
+Free of these are 30, 31, 40, 42, 48 and 0x200. Kept from use: 1 and 6, which no
+kext ever answered, 2, which is the IOGPU base's device-info call on its own
+client type, and 10, 11, 15 and 0x108, which kexts before gave to calls now
+gone.
 
 The numbers move only with the set: the bundle and the kext ship together. A
 move takes the next selector map number (`kRgfxSelectorMap`), which `Features`
-answers third, at a number it keeps in every map. A bundle whose map is not
-the kext's has no Metal device in its process, logged, rather than call a
-number that means another call there. Map 0, before the number, had
-`SurfaceBlockRelease` at 0x10a, `SurfaceRetire` at 0x10d, `PagesBlock` at
-0x10e, `Features` at 0x10f, `TakeAnswers` at 0x112 and a shared event's calls at
-0x113 and 0x114, outside the numbers above: macOS 12's web content process
-could not call `Features`, took 64-id chunks where the kext granted 16, and had
-its textures past each chunk's first 16 ids refused (`BadResourceId`). A kext of map 1 gives
-none of those numbers a meaning, so a bundle of map 0 is refused at each.
-
-Map 1:
-
-| number | name | kext feature bit | what |
-|---|---|---|---|
-| 0 | `Doorbell` | | writes a ring's id to `DOORBELL` |
-| 1 | | 1 << 3 | given to none: kept for a call no kext ever answered |
-| 2 | | | given to none: the IOGPU base's device-info call on its own client type, so a trace names one call per number |
-| 3 | `Features` | | the device's feature word, the kext's and the selector map; at 3 in every map |
-| 4 | `PagesBlock` | 1 << 0 `PagesBlock`, 1 << 18 `ImportAddresses` (its third output, the GPU address the device gave the block's view, 0 for none), 1 << 19 `UnchangingPages` (its third input's `kRgfxPagesUnchanging`, `kRgfxPagesCopyOnWrite` and why), 1 << 20 `SoleHolderPages` (its third input's `kRgfxPagesSoleHolder`) | a block of the runs of a process's own pages, wired, for its no-copy buffers; three inputs, the address, the length and how the memory is (`kRgfxPagesWritable` 1 << 0, `kRgfxPagesUnchanging` 1 << 1, `kRgfxPagesCopyOnWrite` 1 << 2, `kRgfxPagesSoleHolder` 1 << 3, and for read-only memory not unchanging why not in bits 8 to 11, `kRgfxPagesWhyShift`; none for read-only memory); two outputs, or three with its view's GPU address ("Import addresses") |
-| 5 | `SubmitBatch` | 1 << 1 `SubmitBatch`, 1 << 11 `QueuePublish` (three inputs and a second output: a queue's publish after them) | a process's destroys, and its creates and writes no one waits for that name no block, onto ring 0 in one call ("Destroys and creates no one waits for go together"), and with three inputs a command buffer's publish on its queue's ring after them ("A commit behind held messages is one call") |
-| 6 | | 1 << 2 | given to none: kept for a call no kext ever answered |
-| 7 | `TakeAnswers` | 1 << 4 `DeferredAnswers`, 1 << 29 `PipelineAwait` (a wait for any answer) | hands a process its held pipeline-create answers ("Known pipeline creates") and its awaits' ("When an asynchronous create's handler is called") |
-| 8 | `SurfaceBlockRelease` | | lets go of a shared block |
-| 9 | `SurfaceRetire` | | a queue's writes up to a seqno retire |
-| 10 | | 1 << 6 | given to none: a shared event's export on a connection of its own, retired |
-| 11 | | 1 << 6 | given to none: its import there, retired |
-| 12 | `PagesChunked` | 1 << 8 `PagesChunked` | a block of the runs of 64 KiB chunks of the kext's own, mapped into the process, for its indirect command buffers' slots |
-| 13 | `SurfaceSeeds` | 1 << 10 `SurfaceSeeds` | an IOSurface's lock and unlock seeds, for a copy synced while a CPU held the surface locked for writing |
-| 15 | | 1 << 13 | given to none: the read of every CPU's PAT, retired |
-| 16 | `PoolTake` | 1 << 15 `Pool`, 1 << 16 `PoolAddresses` (its fourth output, the block's GPU address, 0 for none) | a block of the Shared pool for the process's context, mapped into the process write-back once the host answers its `POOL_TAKE`, however long that takes ("The Shared pool"); three outputs, or four with its GPU address; `kIOReturnUnsupported` where the device offers no pool |
-| 17 | `PoolGive` | 1 << 15 `Pool` | gives a pool block back: out of the process, then its `POOL_GIVE` |
-| 18 | `PrivateTake` | 1 << 17 `PrivateBlocks` | a block of GPU addresses for the Private objects of the process's context, once the host answers its `PRIVATE_TAKE`, however long that takes ("Private blocks"); one input, the bytes, and two outputs, the block's GPU address and length |
-| 22 | `PrivateGive` | 1 << 17 `PrivateBlocks` | gives a Private block back: its `PRIVATE_GIVE`, with the block's GPU address and length; 22 rather than 19, as macOS 12's web-content sandbox refuses 19 to 21 |
-| 23 | `SharedTextureExport` | 1 << 21 `SharedTextures` | names the caller's shared texture device-wide by its token IOSurface, which the caller holds; three inputs, the context, the texture's id and the token's IOSurfaceID, and one output, the device's status ("Shared textures across processes") |
-| 24 | `SharedTextureImport` | 1 << 21 `SharedTextures` | opens the texture a token the caller holds names as the caller's new texture; four inputs, the context, the new texture's id and resource id and the token's IOSurfaceID, one output, the device's status, and the texture's descriptor (`RgfxTextureDescriptor`, 48 bytes) out |
-| 28 | `SharedEventTokenExport` | 1 << 26 `SharedEventTokens` | names the caller's shared event device-wide by its token IOSurface, which the caller holds, and whose Mach port is the event's `eventPort`; four inputs, the context, the event's id, its listen queue's and the token's IOSurfaceID, and one output, the device's status ("Shared events across processes"); 28 rather than 25, as macOS 12's web-content sandbox refuses 25 to 27 |
-| 29 | `SharedEventTokenImport` | 1 << 26 `SharedEventTokens` | makes the caller's new shared event of the one a token the caller holds names; four inputs, the context, the new event's id, its listen queue's and the token's IOSurfaceID, and two outputs, the device's status and the event's value |
-| 0x100 | `OpenContext` | 1 << 5 `ContextSpan` (its sixth output), 1 << 12 `DoorbellPage` (its seventh) | the context and its window; five outputs, six with its GPU addresses' span, or seven with its doorbell page's address in the process, 0 for none ("BAR4: the doorbell pages") |
-| 0x101 | `Alloc` | 1 << 7 `WriteCombined` (its third input), 1 << 14 `ZeroedBlocks` (the block reads zero) | a region block; 2 inputs, or 3 with the byte its write-combined part starts at |
-| 0x102 | `Free` | | frees a block |
-| 0x103 | `QueueCreate` | 1 << 24 `QueueCount` (its eighth input) | a command queue; 6 inputs, 7 with the flags wanted, or 8 with the queue's `maxCommandBufferCount` after them ("Command buffers in flight") |
-| 0x104 | `QueueDestroy` | | closes a queue |
-| 0x105 | `Submit` | 1 << 4 `DeferredAnswers` (its deferred flag), 1 << 9 `SharedPipelines` (its shared flag: the pipeline key in four more inputs, and a second output), 1 << 25 `TextureCreator` (a `TEXTURE_FROM_BUFFER` with its creator, and a `TEXTURE_DID_MODIFY_DATA` with its cause for every tiled texture, set where the kext took `TEXTURE_CREATOR`: "Negotiated features"), 1 << 28 `ManagedPlace` (a `MANAGED_TEXTURE_PLACE`, answered with its `COMPLETE`, set where the kext took `MANAGED_PLACE`: "Managed storage"), 1 << 29 `PipelineAwait` (a `PIPELINE_AWAIT`, deferred alone, set where the device offers it: "When an asynchronous create's handler is called") | one lifecycle message onto ring 0 |
-| 0x106 | `ResourceIds` | | a chunk of texture resource ids; one output, its first id, or two with how many ids it holds, which the bundles released before the chunks had one size ask |
-| 0x107 | `WaitCompletions` | | waits for the client's completions |
-| 0x109 | `SurfaceBlock` | | an IOSurface plane's shared block |
-| 0x10b | `DeviceInfo` | | the device info and video caps |
-| 0x10c | `SurfaceWrites` | | the surfaces a command buffer writes |
-
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures`, 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), 1 << 23 `GpuTime`, 1 << 24 `QueueCount`, 1 << 25 `TextureCreator`, 1 << 26 `SharedEventTokens`, 1 << 28 `ManagedPlace` and 1 << 29 `PipelineAwait`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"), `TextureCreator` only where `DRIVER_FEATURES_EXT` holds `TEXTURE_CREATOR`, `ManagedPlace` only where it holds `MANAGED_PLACE`, and `PipelineAwait` only where `FEATURES_EXT` offers `PIPELINE_AWAIT`; no other bit yet.
+answers third, at a number it keeps in every map. A bundle whose map is not the
+kext's has no Metal device in its process, logged, rather than call a number
+that means another call there.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the
