@@ -237,8 +237,28 @@ impl Tree {
         self.add(path, Node::File(data), mode, ROOT);
     }
 
-    fn bytes(&mut self, path: &str, b: &Arc<[u8]>, mode: u16) {
-        self.file(path, Data::Bytes(b.clone()), mode);
+    /// The directory `path`, to add to by the names its entries have in it.
+    fn at<'t>(&'t mut self, path: &'t str) -> Directory<'t> {
+        Directory { tree: self, path }
+    }
+}
+
+/// A directory of a [`Tree`].
+struct Directory<'t> {
+    tree: &'t mut Tree,
+    path: &'t str,
+}
+
+impl Directory<'_> {
+    fn dirs(self, name: &str, mode: u16) -> Self {
+        self.tree.dirs(&format!("{}/{name}", self.path), mode);
+        self
+    }
+
+    fn file(self, name: &str, data: Data, mode: u16) -> Self {
+        let path = format!("{}/{name}", self.path);
+        self.tree.file(&path, data, mode);
+        self
     }
 }
 
@@ -292,12 +312,10 @@ impl Inputs<'_> {
         manifest: &Arc<[u8]>,
         (dir_mode, mode): (u16, u16),
     ) -> Result<()> {
-        t.dirs(&format!("{dir}/System/Library/Caches"), dir_mode);
-        t.bytes(
-            &format!("{dir}/System/Library/Caches/apticket.der"),
-            manifest,
-            mode,
-        );
+        let ticket = Data::Bytes(manifest.clone());
+        t.at(dir)
+            .dirs("System/Library/Caches", dir_mode)
+            .file("System/Library/Caches/apticket.der", ticket, mode);
         for (component, at) in BOOT_OBJECTS {
             let member = self.path(id, component)?;
             let path = format!("{dir}/{at}");
@@ -378,59 +396,46 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     let sfr_dir = hash_name(&i.sfr_manifest);
     let os = i.path(&i.install, "OS")?;
     let base_system = i.path(&i.install, "BaseSystem")?;
-    for m in ["SystemVersion.plist", "usr/standalone/bootcaches.plist"] {
-        ensure!((i.has)(m), "the IPSW has no {m}");
-    }
+    let system_version = "SystemVersion.plist";
     let restore_version =
         "BootabilityBundle/Restore/Bootability/System/Library/CoreServices/RestoreVersion.plist";
-    ensure!(
-        (i.has)(restore_version),
-        "the IPSW has no {restore_version}"
-    );
+    let bootcaches = "usr/standalone/bootcaches.plist";
+    let restore_ticket = "Firmware/Manifests/restore/macOS Customer/apticket.vma2macosap.im4m";
+    let cryptex1_ticket =
+        "Firmware/Manifests/restore/cryptex1/macOS Customer/apticket.vma2macosap.im4m";
+    for m in [
+        system_version,
+        restore_version,
+        bootcaches,
+        restore_ticket,
+        cryptex1_ticket,
+    ] {
+        ensure!((i.has)(m), "the IPSW has no {m}");
+    }
     let member = |m: &str| Data::Member(m.to_owned());
+    let bytes = |b: &Arc<[u8]>| Data::Bytes(b.clone());
 
     // The iBoot system container.
     let mut isc = Tree::default();
-    isc.dirs(&format!("{g}/LocalPolicy"), 0o777);
-    isc.bytes(
-        &format!("{g}/LocalPolicy/{}", i.policy.0),
-        &i.policy.1,
-        0o666,
-    );
-    isc.bytes(
-        &format!("{g}/LocalPolicy/{}", i.policy_recovery.0),
-        &i.policy_recovery.1,
-        0o666,
-    );
-    isc.dirs(&format!("{r}/LocalPolicy"), 0o777);
-    isc.bytes(
-        &format!("{r}/LocalPolicy/{}.recovery.img4", i.ronh),
-        &i.recovery_os_policy,
-        0o666,
-    );
+    let policies = format!("{g}/LocalPolicy");
+    isc.dirs(&policies, 0o777);
+    for (name, policy) in [&i.policy, &i.policy_recovery] {
+        isc.at(&policies).file(name, bytes(policy), 0o666);
+    }
+    let policies = format!("{r}/LocalPolicy");
+    isc.dirs(&policies, 0o777);
+    let name = format!("{}.recovery.img4", i.ronh);
+    isc.at(&policies)
+        .file(&name, bytes(&i.recovery_os_policy), 0o666);
+    let saved = format!("SystemRecovery/{sfr_dir}");
     isc.dirs("SFR/current", 0o755);
-    isc.dirs(&format!("SystemRecovery/{sfr_dir}"), 0o755);
-    for dir in [
-        "SFR/current".to_owned(),
-        format!("SystemRecovery/{sfr_dir}"),
-    ] {
-        isc.file(
-            &format!("{dir}/RestoreVersion.plist"),
-            member(restore_version),
-            0o666,
-        );
-        isc.file(
-            &format!("{dir}/SystemVersion.plist"),
-            member("SystemVersion.plist"),
-            0o666,
-        );
-        let ticket_mode = if dir == "SFR/current" { 0o644 } else { 0o666 };
-        isc.bytes(&format!("{dir}/apticket.der"), &i.sfr_manifest, ticket_mode);
-        isc.file(
-            &format!("{dir}/bootcaches.plist"),
-            member("usr/standalone/bootcaches.plist"),
-            0o644,
-        );
+    isc.dirs(&saved, 0o755);
+    for (dir, ticket_mode) in [("SFR/current", 0o644), (saved.as_str(), 0o666)] {
+        isc.at(dir)
+            .file("RestoreVersion.plist", member(restore_version), 0o666)
+            .file("SystemVersion.plist", member(system_version), 0o666)
+            .file("apticket.der", bytes(&i.sfr_manifest), ticket_mode)
+            .file("bootcaches.plist", member(bootcaches), 0o644);
     }
     isc.add(
         &format!("SystemRecovery/{}", i.ronh),
@@ -449,27 +454,21 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
 
     // The main container's Preboot.
     let mut pb = Tree::default();
-    pb.dirs(
-        &format!("{g}/Library/Preferences/SystemConfiguration"),
-        0o777,
-    );
-    for d in ["CoreServices", "KernelCollections", "PrelinkedKernels"] {
-        pb.dirs(&format!("{g}/System/Library/{d}"), 0o777);
-    }
-    pb.file(
-        &format!("{g}/System/Library/CoreServices/boot.efi"),
-        Data::Bytes(Arc::from(&[][..])),
-        0o666,
-    );
-    pb.dirs(&format!("{g}/boot/System/Library/KernelCollections"), 0o777);
-    pb.dirs(&format!("{g}/boot/{boot_dir}"), 0o755);
-    i.boot_dir(
-        &mut pb,
-        &format!("{g}/boot/{boot_dir}"),
-        &i.install,
-        &i.boot_manifest,
-        (0o755, 0o644),
-    )?;
+    pb.at(&g)
+        .dirs("Library/Preferences/SystemConfiguration", 0o777)
+        .dirs("System/Library/CoreServices", 0o777)
+        .dirs("System/Library/KernelCollections", 0o777)
+        .dirs("System/Library/PrelinkedKernels", 0o777)
+        .file(
+            "System/Library/CoreServices/boot.efi",
+            Data::Bytes(Arc::from(&[][..])),
+            0o666,
+        )
+        .dirs("boot/System/Library/KernelCollections", 0o777);
+    let boot = format!("{g}/boot/{boot_dir}");
+    pb.dirs(&boot, 0o755);
+    let modes = (0o755, 0o644);
+    i.boot_dir(&mut pb, &boot, &i.install, &i.boot_manifest, modes)?;
     pb.file(
         &format!("{g}/boot/active"),
         Data::Bytes(boot_dir.clone().into_bytes().into()),
@@ -478,31 +477,17 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     let cx = format!("{g}/cryptex1/current");
     pb.dirs(&cx, 0o777);
     let install_manifest = i.install_manifest();
-    pb.bytes(
-        &format!("{cx}/BuildManifest.plist"),
-        &install_manifest,
-        0o666,
-    );
-    pb.file(
-        &format!("{cx}/RestoreVersion.plist"),
-        member(restore_version),
-        0o644,
-    );
-    pb.file(
-        &format!("{cx}/SystemVersion.plist"),
-        member("SystemVersion.plist"),
-        0o444,
-    );
+    pb.at(&cx)
+        .file("BuildManifest.plist", bytes(&install_manifest), 0o666)
+        .file("RestoreVersion.plist", member(restore_version), 0o644)
+        .file("SystemVersion.plist", member(system_version), 0o444);
     for (component, name) in CRYPTEXES {
         let image = format!("Cryptex1,{component}OS");
         if i.install.component(&image).is_err() {
             continue;
         }
-        pb.file(
-            &format!("{cx}/{name}.dmg"),
-            Data::Plain(i.path(&i.install, &image)?),
-            0o666,
-        );
+        let plain = Data::Plain(i.path(&i.install, &image)?);
+        pb.at(&cx).file(&format!("{name}.dmg"), plain, 0o666);
         if *name == "os" {
             pb.add(
                 &format!("{cx}/os.clone.dmg"),
@@ -513,72 +498,39 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
         }
         for (part, ext) in [("Volume", "root_hash"), ("TrustCache", "trustcache")] {
             let m = i.path(&i.install, &format!("Cryptex1,{component}{part}"))?;
-            pb.file(&format!("{cx}/{name}.dmg.{ext}"), member(&m), 0o666);
+            pb.at(&cx)
+                .file(&format!("{name}.dmg.{ext}"), member(&m), 0o666);
         }
     }
-    pb.bytes(
-        &format!("{cx}/{}", personalized_ticket(i.ecid)),
-        &i.cryptex1_ticket,
-        0o666,
-    );
-    let global = "Firmware/Manifests/restore/cryptex1/macOS Customer/apticket.vma2macosap.im4m";
-    ensure!((i.has)(global), "the IPSW has no {global}");
-    pb.file(
-        &format!("{cx}/apticket.vma2macosap.im4m"),
-        member(global),
-        0o666,
-    );
+    let ticket = "apticket.vma2macosap.im4m";
+    let personalized = personalized_ticket(i.ecid);
+    pb.at(&cx)
+        .file(&personalized, bytes(&i.cryptex1_ticket), 0o666)
+        .file(ticket, member(cryptex1_ticket), 0o666);
 
     let rs = format!("{g}/restore");
-    pb.dirs(&format!("{rs}/Firmware/all_flash"), 0o777);
-    pb.dirs(&format!("{rs}/usr/standalone"), 0o777);
-    pb.bytes(
-        &format!("{rs}/BuildManifest.plist"),
-        &install_manifest,
-        0o666,
-    );
-    pb.file(
-        &format!("{rs}/RestoreVersion.plist"),
-        member(restore_version),
-        0o666,
-    );
-    pb.file(
-        &format!("{rs}/SystemVersion.plist"),
-        member("SystemVersion.plist"),
-        0o666,
-    );
-    pb.bytes(
-        &format!("{rs}/{}", personalized_ticket(i.ecid)),
-        &i.boot_manifest,
-        0o666,
-    );
-    let restore_ticket = "Firmware/Manifests/restore/macOS Customer/apticket.vma2macosap.im4m";
-    ensure!((i.has)(restore_ticket), "the IPSW has no {restore_ticket}");
-    pb.file(
-        &format!("{rs}/apticket.vma2macosap.im4m"),
-        member(restore_ticket),
-        0o666,
-    );
-    let kernel = i.path(&i.install, "KernelCache")?;
-    pb.file(&format!("{rs}/{kernel}"), member(&kernel), 0o666);
-    for c in ["DeviceTree", "iBoot"] {
-        let m = i.path(&i.install, c)?;
-        pb.file(&format!("{rs}/{m}"), member(&m), 0o666);
-    }
-    for c in [
+    pb.at(&rs)
+        .dirs("Firmware/all_flash", 0o777)
+        .dirs("usr/standalone", 0o777)
+        .file("BuildManifest.plist", bytes(&install_manifest), 0o666)
+        .file("RestoreVersion.plist", member(restore_version), 0o666)
+        .file("SystemVersion.plist", member(system_version), 0o666)
+        .file(&personalized, bytes(&i.boot_manifest), 0o666)
+        .file(ticket, member(restore_ticket), 0o666);
+    // Each by the name the IPSW has it under.
+    for component in [
+        "KernelCache",
+        "DeviceTree",
+        "iBoot",
         "BaseSystemVolume",
         "Ap,BaseSystemTrustCache",
         "SystemVolume",
         "StaticTrustCache",
     ] {
-        let m = i.path(&i.install, c)?;
-        pb.file(&format!("{rs}/{m}"), member(&m), 0o666);
+        let m = i.path(&i.install, component)?;
+        pb.at(&rs).file(&m, member(&m), 0o666);
     }
-    pb.file(
-        &format!("{rs}/usr/standalone/bootcaches.plist"),
-        member("usr/standalone/bootcaches.plist"),
-        0o644,
-    );
+    pb.at(&rs).file(bootcaches, member(bootcaches), 0o644);
     bootability(&mut pb, &format!("{rs}/Bootability"), i.names);
     for d in [
         "App",
@@ -590,37 +542,29 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     ] {
         pb.dirs(&format!("Cryptexes/{d}"), 0o777);
     }
-    pb.dirs(&format!("staging/{g}/boot/{boot_dir}"), 0o755);
-    pb.dirs(&format!("{g}/var/db"), 0o755);
-    pb.bytes(
-        &format!("{g}/{EACS_COOKIE}"),
-        &eacs_cookie(i.group, i.eacs_store),
-        0o644,
-    );
+    let staging = format!("staging/{boot}");
+    pb.dirs(&staging, 0o755);
+    let cookie = Data::Bytes(eacs_cookie(i.group, i.eacs_store));
+    pb.at(&g)
+        .dirs("var/db", 0o755)
+        .file(EACS_COOKIE, cookie, 0o644);
 
     // The main container's Recovery.
     let mut rec = Tree::default();
-    rec.dirs(&format!("{g}/boot/{boot_dir}"), 0o755);
-    i.boot_dir(
-        &mut rec,
-        &format!("{g}/boot/{boot_dir}"),
-        &i.install,
-        &i.boot_manifest,
-        (0o755, 0o644),
-    )?;
+    rec.dirs(&boot, 0o755);
+    i.boot_dir(&mut rec, &boot, &i.install, &i.boot_manifest, modes)?;
+    let arm64e_base_system = "usr/standalone/firmware/arm64eBaseSystem.dmg";
     rec.add(
-        &format!("{g}/boot/{boot_dir}/usr/standalone/firmware/arm64eBaseSystem.dmg"),
-        Node::Symlink("../../../../../usr/standalone/firmware/arm64eBaseSystem.dmg".into()),
+        &format!("{boot}/{arm64e_base_system}"),
+        Node::Symlink(format!("../../../../../{arm64e_base_system}")),
         0o777,
         ROOT,
     );
-    rec.dirs(&format!("{g}/usr/standalone/firmware"), 0o777);
-    rec.file(
-        &format!("{g}/usr/standalone/firmware/arm64eBaseSystem.dmg"),
-        Data::Plain(base_system.clone()),
-        0o666,
-    );
-    rec.dirs(&format!("staging/{g}/boot/{boot_dir}"), 0o755);
+    let plain = Data::Plain(base_system);
+    rec.at(&g)
+        .dirs("usr/standalone/firmware", 0o777)
+        .file(arm64e_base_system, plain.clone(), 0o666);
+    rec.dirs(&staging, 0o755);
 
     let mut update = Tree::default();
     for (d, mode) in [
@@ -638,17 +582,12 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     let mut recos = Tree::default();
     let dir = format!("{r}/boot/{sfr_dir}");
     recos.dirs(&dir, 0o777);
-    recos.bytes(
-        &format!("{dir}/BuildManifest.plist"),
-        &i.erase_manifest(),
-        0o666,
-    );
+    let erase_manifest = Data::Bytes(i.erase_manifest());
+    recos
+        .at(&dir)
+        .file("BuildManifest.plist", erase_manifest, 0o666);
     i.boot_dir(&mut recos, &dir, &i.erase, &i.sfr_manifest, (0o777, 0o666))?;
-    recos.file(
-        &format!("{dir}/usr/standalone/firmware/arm64eBaseSystem.dmg"),
-        Data::Plain(base_system),
-        0o666,
-    );
+    recos.at(&dir).file(arm64e_base_system, plain, 0o666);
 
     let entries = |t: Tree| Content::Entries(t.entries);
     let vol = |name, role, group, content| Volume {
@@ -676,14 +615,9 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     Ok(Plan {
         isc: vec![
             vol("iSCPreboot", Role::Preboot, None, entries(isc)),
-            vol("xART", Role::Xart, None, Content::Entries(Vec::new())),
+            vol("xART", Role::Xart, None, entries(Tree::default())),
             vol("Hardware", Role::Hardware, None, entries(hardware)),
-            vol(
-                "Recovery",
-                Role::Recovery,
-                None,
-                Content::Entries(Vec::new()),
-            ),
+            vol("Recovery", Role::Recovery, None, entries(Tree::default())),
         ],
         main,
         recovery: vec![vol("Recovery", Role::Recovery, None, entries(recos))],
