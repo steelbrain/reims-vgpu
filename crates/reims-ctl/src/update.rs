@@ -1,4 +1,9 @@
-//! Self-update: the checkout reims-ctl was installed from pulls, and scripts/install-ctl.sh
+//! `reims-ctl update`, which has as many ways as reims-ctl is installed ([`Source`]). Built from a
+//! checkout, it builds ([`from_checkout`], below). Unpacked from a release archive, or a package
+//! of a system that follows the releases, it takes the newest prebuilt release and never builds
+//! (release.rs, whose channels are the weekly releases and the nightly ones).
+//!
+//! From a checkout: the checkout pulls, and scripts/install-ctl.sh
 //! builds and installs the new reims-ctl and QEMU. The new QEMU goes beside the old one, so
 //! running VMs keep theirs; the new reims-ctl replaces this binary, so restart it afterwards.
 //!
@@ -13,46 +18,65 @@
 //! script that builds is that branch's own, and later updates stay on it.
 //!
 //! A reims-ctl that an operating system's package installed (`packaged.toml` beside its tree,
-//! [`crate::install::packaged`]) builds no update: the system's updates replace it, and `update`
-//! names the command that runs them ([`refuse_packaged`]).
+//! [`crate::install::packaged`]) with no program that follows the releases updates nothing: the
+//! system's updates replace it, and `update` names the command that runs them.
 
 use crate::install::Install;
+use crate::install::Packaged;
 use crate::paths;
+use crate::release::{self, Kind, Site, archive, system};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-/// The branches an update can follow.
+/// What an update can follow: a checkout one of two branches, another install the weekly or the
+/// nightly releases ([`Channel::releases`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Channel {
-    /// The master branch
+    /// The weekly releases; for a reims-ctl built from a checkout, the master branch
     Stable,
-    /// The development branch, which gets changes before stable
+    /// The nightly releases
+    Nightly,
+    /// For a reims-ctl built from a checkout, the development branch, which gets changes before
+    /// stable; for any other, the same as nightly
     Development,
 }
 
 impl Channel {
-    pub const ALL: [Channel; 2] = [Channel::Stable, Channel::Development];
+    /// The channels a checkout follows, each a branch.
+    pub const BRANCHES: [Channel; 2] = [Channel::Stable, Channel::Development];
+
+    /// The releases an install that built nothing follows on this channel.
+    pub fn releases(self) -> Kind {
+        match self {
+            Channel::Stable => Kind::Weekly,
+            Channel::Nightly | Channel::Development => Kind::Nightly,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Channel::Stable => "stable",
+            Channel::Nightly => "nightly",
             Channel::Development => "development",
         }
     }
 
-    pub fn branch(self) -> &'static str {
+    /// The branch a checkout follows on this channel; None for the nightly releases, which are
+    /// built from master and are no branch.
+    pub fn branch(self) -> Option<&'static str> {
         match self {
-            Channel::Stable => "master",
-            Channel::Development => "development",
+            Channel::Stable => Some("master"),
+            Channel::Nightly => None,
+            Channel::Development => Some("development"),
         }
     }
 
     /// The channel that follows `branch`, if one does.
     pub fn of(branch: &str) -> Option<Channel> {
-        Channel::ALL.into_iter().find(|c| c.branch() == branch)
+        (Channel::BRANCHES.into_iter()).find(|c| c.branch() == Some(branch))
     }
 }
 
@@ -76,19 +100,86 @@ pub fn following(repo: &Path) -> String {
 /// What an update did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// It built and installed the checkout's commit.
+    /// It installed another build.
     Updated,
-    /// The install was already the latest commit of the branch the checkout follows: it built
-    /// nothing ([`current`]).
+    /// The install was already the latest, and stays: the latest commit of the branch the checkout
+    /// follows ([`current`]), or as new as the newest release.
     Current,
+}
+
+/// How this reims-ctl was installed, which decides what an update of it is.
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// Built from a checkout by scripts/install-ctl.sh; so is one that nothing says otherwise of.
+    Checkout,
+    /// Unpacked from a release archive.
+    Archive(archive::Tree),
+    /// A package of the operating system, which follows the releases by the program named.
+    System(Packaged, PathBuf),
+    /// A package of the operating system, whose updates alone replace it.
+    Package(Packaged),
+}
+
+impl Source {
+    /// How the running reims-ctl was installed. An error where a package's file can't be read.
+    pub fn here() -> Result<Source> {
+        match crate::install::this_exe() {
+            Some(exe) => Source::of(&exe),
+            None => Ok(Source::Checkout),
+        }
+    }
+
+    fn of(exe: &Path) -> Result<Source> {
+        Ok(match crate::install::packaged(exe)? {
+            Some(p) => match p.channels.clone() {
+                Some(program) => Source::System(p, program),
+                None => Source::Package(p),
+            },
+            None => match archive::Tree::of(exe, release::VERSION) {
+                Some(tree) => Source::Archive(tree),
+                None => Source::Checkout,
+            },
+        })
+    }
+
+    /// The releases this install follows; None for one that follows none. An error where it can't
+    /// tell which.
+    pub fn follows(&self) -> Result<Option<Kind>> {
+        match self {
+            Source::Archive(tree) => tree.follows().map(Some),
+            Source::System(_, program) => system::follows(program).map(Some),
+            Source::Checkout | Source::Package(_) => Ok(None),
+        }
+    }
+}
+
+/// Updates this reims-ctl and its QEMU in the way it was installed ([`Source`]), first switching to
+/// `channel` where one is given. A package that follows no releases is refused, with the system's
+/// own update command: `reims-ctl update` exits with 1 on it, as on any error, so a script tells
+/// "nothing was updated" from an update.
+pub fn update(channel: Option<Channel>) -> Result<Outcome> {
+    let kind = channel.map(Channel::releases);
+    match Source::here()? {
+        Source::Checkout => from_checkout(channel),
+        Source::Archive(tree) => {
+            let host = archive::Host {
+                free: &|p| reims_restore::pipeline::free_space(p),
+                runs: &archive::runs,
+            };
+            archive::update(&tree, &Site::new(), kind, &host)
+        }
+        Source::System(p, program) => {
+            let exe = restart_path(std::env::current_exe()?);
+            system::update(&p, &program, &exe, &Site::new(), kind)
+        }
+        Source::Package(p) => bail!("{}", p.note()),
+    }
 }
 
 /// Updates from the checkout, first switching it to `channel`'s branch where one is given. Where
 /// the install is already the latest commit of that branch ([`current`]), it says so and builds
-/// nothing; scripts/install-ctl.sh run by hand builds it again. A system's package is refused
-/// ([`refuse_packaged`]).
-pub fn update(channel: Option<Channel>) -> Result<Outcome> {
-    refuse_packaged(crate::install::packaged_here())?;
+/// nothing; scripts/install-ctl.sh run by hand builds it again.
+fn from_checkout(channel: Option<Channel>) -> Result<Outcome> {
     let i = Install::load()?.with_context(|| {
         format!(
             "no install record: run {} in your reims-vgpu checkout once, and reims-ctl update \
@@ -122,18 +213,6 @@ pub fn update(channel: Option<Channel>) -> Result<Outcome> {
         bail!("the update failed (exit {})", status.code().unwrap_or(-1));
     }
     Ok(Outcome::Updated)
-}
-
-/// An error naming the system's own update command where `packaged`, [`crate::install::packaged`]
-/// of this reims-ctl, says an operating system's package installed it: that system's updates
-/// replace it, and a build of its own would put another reims-ctl and QEMU beside the package's,
-/// which the package's reims-ctl would not run. `reims-ctl update` exits with 1 on it, as on any
-/// error, so a script tells "nothing was built" from an update. An error reading it is passed on.
-pub fn refuse_packaged(packaged: Result<Option<crate::install::Packaged>>) -> Result<()> {
-    match packaged? {
-        Some(p) => bail!("{}", p.note()),
-        None => Ok(()),
-    }
 }
 
 /// Runs `cmd`, which an update runs on the console (the install script's bash, git), to its end,
@@ -198,7 +277,13 @@ fn current(i: &Install) -> Option<String> {
 /// added to them there. The committed Cargo.lock goes back first: the build writes it again, and
 /// git refuses to switch over a changed file the branches differ in.
 fn switch(repo: &Path, c: Channel) -> Result<()> {
-    let branch = c.branch();
+    let Some(branch) = c.branch() else {
+        bail!(
+            "this reims-ctl was built from {}, whose channels are its branches: stable (master) \
+             and development. The nightly releases are for one unpacked from a release",
+            paths::tilde(repo)
+        );
+    };
     if !repo.join(".git").exists() {
         bail!("{} is not a git checkout: was it moved?", repo.display());
     }
@@ -411,18 +496,45 @@ pub fn restart_path(exe: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// A reims-ctl that a system's package installed builds no update and names the system's
-    /// command, as an error, which reims-ctl exits with 1 for (main.rs), so a script tells it
-    /// from an update; one with no package's file goes on to its install's record.
+    /// The way of an update is told from what is beside reims-ctl's `bin`: a system's package, with
+    /// a program that follows the releases or without, whose note then names the system's own
+    /// command; an unpacked release archive; and else a checkout's install, as cargo's bin is.
+    /// packaged.toml wins over the archive's files, which the package has too, and one that can't
+    /// be read is an error.
     #[test]
-    fn a_packaged_reims_ctl_names_the_system_s_update_instead() {
-        let p = crate::install::Packaged {
-            update: "sudo pacman -Syu".into(),
+    fn an_update_follows_how_reims_ctl_was_installed() {
+        let env = crate::testenv::Env::new("update-source");
+        let root = env.root.join("reims");
+        let exe = root.join("bin").join("reims-ctl");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        assert!(matches!(Source::of(&exe).unwrap(), Source::Checkout));
+        assert_eq!(Source::Checkout.follows().unwrap(), None);
+        std::fs::write(
+            root.join("VERSION"),
+            "reims-vgpu 2026-12-05.c5bc54c\ncommit c5bc54c0\nplatform linux-x86_64\n",
+        )
+        .unwrap();
+        // A checkout's own files are not an archive: it has no QEMU there.
+        assert!(matches!(Source::of(&exe).unwrap(), Source::Checkout));
+        std::fs::create_dir_all(root.join("qemu")).unwrap();
+        let archive = Source::of(&exe).unwrap();
+        assert!(matches!(&archive, Source::Archive(t) if t.platform == "linux-x86_64"));
+        assert_eq!(archive.follows().unwrap(), Some(Kind::Weekly));
+        let packaged = |text: &str| {
+            std::fs::write(root.join(crate::install::PACKAGED_FILE), text).unwrap();
+            Source::of(&exe)
         };
-        let e = refuse_packaged(Ok(Some(p))).unwrap_err();
-        assert!(format!("{e:#}").contains("run sudo pacman -Syu"), "{e:#}");
-        assert!(refuse_packaged(Ok(None)).is_ok());
-        assert!(refuse_packaged(Err(anyhow::anyhow!("parse packaged.toml"))).is_err());
+        let Source::Package(p) = packaged("update = \"sudo pacman -Syu\"\n").unwrap() else {
+            panic!("not a package");
+        };
+        assert!(p.note().contains("run sudo pacman -Syu"), "{}", p.note());
+        let follows = "update = \"sudo pacman -Syu\"\nchannels = \"/usr/lib/x/channel\"\n";
+        let Source::System(_, program) = packaged(follows).unwrap() else {
+            panic!("not a system that follows the releases");
+        };
+        assert_eq!(program, Path::new("/usr/lib/x/channel"));
+        assert!(packaged("update = 1\n").is_err());
     }
 
     /// A binary replaced since this process started is run from its path again, which holds the
@@ -657,6 +769,22 @@ mod tests {
         assert_eq!(Channel::of("master"), Some(Channel::Stable));
         assert_eq!(Channel::of("development"), Some(Channel::Development));
         assert_eq!(Channel::of("steelbrain/feature"), None);
+        // The nightly releases are no branch, and a checkout says which channels it has.
+        assert_eq!(Channel::Nightly.branch(), None);
+        let e = switch(Path::new("/checkout"), Channel::Nightly).unwrap_err();
+        assert!(
+            e.to_string().contains("stable (master) and development"),
+            "{e}"
+        );
+    }
+
+    /// Where nothing is built, development is the nightly releases, and stable the weekly.
+    #[test]
+    fn channels_follow_the_releases_where_nothing_is_built() {
+        let of = |c: Channel| c.releases();
+        assert_eq!(of(Channel::Stable), Kind::Weekly);
+        assert_eq!(of(Channel::Nightly), Kind::Nightly);
+        assert_eq!(of(Channel::Development), Kind::Nightly);
     }
 
     /// An update builds nothing only where the checkout's HEAD, the remote branch it tracks, the

@@ -6,7 +6,7 @@
 mod ambrosia;
 #[cfg(test)]
 mod build_stamp;
-#[cfg(test)]
+#[cfg_attr(not(test), allow(dead_code))]
 mod build_version;
 mod cli;
 mod compact;
@@ -33,6 +33,7 @@ mod qemu;
 mod qmp;
 mod record;
 mod reims_util;
+mod release;
 mod restore;
 mod runtime;
 mod snapshot;

@@ -331,6 +331,50 @@ pub fn exe(_pid: i32) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Whether a process runs one of `programs`. One this can't tell of counts as run.
+///
+/// Linux refuses to open the file of a running program for writing (ETXTBSY), whoever runs it,
+/// and the open changes nothing. /proc names the programs of this user's processes, and those
+/// whose files were renamed since.
+#[cfg(target_os = "linux")]
+pub fn any_running(programs: &[std::path::PathBuf]) -> bool {
+    let busy = |p: &std::path::PathBuf| match std::fs::OpenOptions::new().write(true).open(p) {
+        Ok(_) => false,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    };
+    let pids = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let run: Vec<_> = pids
+        .filter_map(|e| exe(e.file_name().to_str()?.parse().ok()?))
+        .collect();
+    let real = |p: &std::path::PathBuf| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+    programs.iter().any(|p| run.contains(&real(p)) || busy(p))
+}
+
+/// Whether a process runs one of `programs`, by the path macOS gives for each process, of any
+/// user. Where it lists none, one counts as run.
+#[cfg(target_os = "macos")]
+pub fn any_running(programs: &[std::path::PathBuf]) -> bool {
+    use std::os::unix::ffi::OsStringExt;
+    let mut pids = vec![0i32; 1 << 16];
+    let bytes = std::mem::size_of_val(&pids[..]) as libc::c_int;
+    // SAFETY: the buffer is `bytes` long.
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if n <= 0 {
+        return true;
+    }
+    pids.truncate(n as usize);
+    let real = |p: &std::path::PathBuf| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+    let programs: Vec<_> = programs.iter().map(real).collect();
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    pids.into_iter().any(|pid| {
+        // SAFETY: the buffer is as long as it says.
+        let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        let n = usize::try_from(n).unwrap_or(0);
+        let run = std::path::PathBuf::from(std::ffi::OsString::from_vec(path[..n].to_vec()));
+        n > 0 && programs.contains(&run)
+    })
+}
+
 /// When process `pid` started: on Linux, `/proc/PID/stat`'s start time, in clock ticks after the
 /// boot, after `/proc/stat`'s boot time; None off Linux.
 #[cfg(target_os = "linux")]

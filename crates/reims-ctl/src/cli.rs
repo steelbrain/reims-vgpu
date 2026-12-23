@@ -245,10 +245,11 @@ pub enum Cmd {
     /// Zip a VM's logs, settings and the host's details into Downloads, for a bug report
     #[command(after_help = report_help())]
     Report { name: String },
-    /// Update reims-ctl and its QEMU from the checkout it was installed from
-    #[command(after_help = update_help())]
+    /// Update reims-ctl and its QEMU: to the newest release, or from the checkout they were built
+    /// from
+    #[command(visible_alias = "upgrade", after_help = update_help())]
     Update {
-        /// Switch the checkout to this channel first; later updates stay on it
+        /// Switch to this channel first; later updates stay on it
         #[arg(long, value_enum)]
         channel: Option<update::Channel>,
     },
@@ -403,24 +404,30 @@ fn report_help() -> String {
     )
 }
 
-/// What `reims-ctl update --help` ends with: when it builds, [`UPDATE_PACKAGED`],
+/// What `reims-ctl update --help` ends with: [`UPDATE_RELEASES`], when it builds,
 /// [`UPDATE_STALE`], then [`UPDATE_MIGRATIONS`].
 fn update_help() -> String {
     format!(
-        "Where the checkout is already at the latest commit of the branch it follows, and \
-         reims-ctl and its QEMU were installed from that commit, update builds nothing and says \
-         so; {} in the checkout builds them again anyway.\n\n{UPDATE_PACKAGED}\n\n\
+        "{UPDATE_RELEASES}\n\n\
+         A reims-ctl built from a checkout pulls it and builds again. Where the checkout is \
+         already at the latest commit of the branch it follows, and reims-ctl and its QEMU were \
+         installed from that commit, update builds nothing and says so; {} in the checkout \
+         builds them again anyway.\n\n\
          {UPDATE_STALE}\n\n{UPDATE_MIGRATIONS}",
         install::INSTALL_SCRIPT
     )
 }
 
-/// Where a system's package installed reims-ctl ([`crate::update::refuse_packaged`]).
-const UPDATE_PACKAGED: &str = "\
-Where reims-ctl and its QEMU are packages of the operating system, as Reims OS installs them, \
-the system's updates replace them: update builds nothing, names the command that updates the \
-system, which packaged.toml beside the package's bin directory gives, and exits with 1, so a \
-script can tell it from an update.";
+/// How a reims-ctl that built nothing updates (release.rs).
+const UPDATE_RELEASES: &str = "\
+A reims-ctl unpacked from a release archive downloads the newest release from GitHub, checks it \
+against the release's SHA256SUMS and puts it in place, in the same directory; it never builds. On \
+Reims OS, update updates the whole system, reims-ctl with it, as sudo pacman -Syu does. Both \
+follow the weekly releases, or after --channel nightly the nightly ones, until --channel stable. \
+An older build never replaces a newer one: after a switch back to the weekly releases, the nightly \
+stays until a newer weekly is out. A VM that is running keeps its QEMU until it is turned off. \
+Where another system's package installed reims-ctl, update names the command that updates that \
+system and exits with 1.";
 
 /// What a reims-ctl open since before an update refuses until it restarts
 /// ([`crate::update::refuse_replaced`]).
@@ -2778,6 +2785,30 @@ fn usb_line(
     line
 }
 
+/// doctor's line of the checkout reims-ctl was built from: whether its install is recorded, and
+/// what an update of it follows.
+fn checkout_line() -> (bool, String) {
+    match install::Install::load() {
+        Ok(Some(i)) => (
+            true,
+            format!(
+                "{} at {}, following {}",
+                i.repo.display(),
+                i.commit,
+                update::following(&i.repo)
+            ),
+        ),
+        Ok(None) => (
+            false,
+            format!(
+                "no install record: reims-ctl update needs {} to have run",
+                install::INSTALL_SCRIPT
+            ),
+        ),
+        Err(e) => (false, format!("{e:#}")),
+    }
+}
+
 fn doctor(host: Host) -> Result<i32> {
     doctor_on(host, &runtime::host_kernel, &gpu::list, &mut |l| {
         println!("{l}")
@@ -2900,26 +2931,29 @@ fn doctor_on(
             },
         );
     }
-    match install::Install::load() {
-        Ok(Some(i)) => line(
+    let source = update::Source::here();
+    match source.and_then(|s| Ok((s.follows()?, s))) {
+        Ok((Some(kind), _)) => line(
             true,
-            "checkout",
+            "release",
             format!(
-                "{} at {}, following {}",
-                i.repo.display(),
-                i.commit,
-                update::following(&i.repo)
+                "{}, following the {} releases",
+                crate::release::VERSION,
+                kind.noun()
             ),
         ),
-        Ok(None) => line(
-            false,
-            "checkout",
-            format!(
-                "no install record: reims-ctl update needs {} to have run",
-                install::INSTALL_SCRIPT
-            ),
-        ),
-        Err(e) => line(false, "checkout", format!("{e:#}")),
+        Ok((None, update::Source::Package(p))) => {
+            line(
+                true,
+                "release",
+                format!("{}, updated by {}", crate::release::VERSION, p.update),
+            );
+        }
+        Ok((None, _)) => {
+            let (ok, detail) = checkout_line();
+            line(ok, "checkout", detail);
+        }
+        Err(e) => line(false, "release", format!("{e:#}")),
     }
     // The kernel a VM on reims-vgpu's GPU needs, under any accelerator; then KVM and the
     // library's needs, for the x86-64 VMs Linux runs; KVM and the GPU for the arm64 VMs arm64

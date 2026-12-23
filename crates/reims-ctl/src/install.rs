@@ -15,11 +15,13 @@
 //! `build/qemu/qemu-system-x86_64`); `qemu-img` is taken from beside it. A reims-ctl unpacked from
 //! a release archive (`.github/workflows/release.yml`), whose `bin/` is beside the archive's
 //! `qemu/`, runs that QEMU ([`packed_qemu`]); an install's reims-ctl, in cargo's bin, has none
-//! beside it.
+//! beside it. An update of such an archive puts the new QEMU there as `qemu-<version>/`, beside the
+//! one that running VMs run on, and each reims-ctl runs its own version's first (release.rs).
 //!
 //! An operating system's package that installs that tree, as Reims OS's does, adds
 //! `packaged.toml` to its root, naming the command that updates the system's packages: such a
-//! reims-ctl builds no update of its own, and `update` names that command ([`packaged`]).
+//! reims-ctl builds no update of its own, and `update` names that command ([`packaged`]), or runs
+//! the system's program that follows the releases, where the file names one.
 
 use crate::host::Profile;
 use crate::paths;
@@ -141,16 +143,29 @@ pub fn qemu_binary(profile: Profile) -> Result<PathBuf> {
     Ok(bin)
 }
 
-/// `binary` in the release archive the reims-ctl at `exe` was unpacked from, `qemu/bin/<binary>`
-/// beside the archive's `bin/reims-ctl`, where it is there.
+/// `binary` in the release archive the reims-ctl at `exe` was unpacked from: in `qemu-<version>/bin`
+/// of this reims-ctl's version, where an update put it, else in `qemu/bin`, beside the archive's
+/// `bin/reims-ctl`, where it is there.
 pub fn packed_qemu(exe: &Path, binary: &str) -> Option<PathBuf> {
     let root = exe.parent()?.parent()?;
-    Some(root.join("qemu").join("bin").join(binary)).filter(|p| p.is_file())
+    let own = crate::release::archive::qemu_name(crate::release::VERSION);
+    ([own.as_str(), "qemu"].iter())
+        .map(|d| root.join(d).join("bin").join(binary))
+        .find(|p| p.is_file())
 }
 
 /// [`packed_qemu`] of the running reims-ctl, for `profile`.
 fn packed_qemu_here(profile: Profile) -> Option<PathBuf> {
-    packed_qemu(&std::env::current_exe().ok()?, profile.qemu_binary())
+    packed_qemu(&this_exe()?, profile.qemu_binary())
+}
+
+/// The running reims-ctl's file, as it is: macOS names a link it was run by, which is not beside
+/// what the file is.
+pub fn this_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(unix)]
+    let exe = exe.canonicalize().unwrap_or(exe);
+    Some(exe)
 }
 
 /// The file an operating system's package adds at the root of the tree it installs, the release
@@ -158,13 +173,17 @@ fn packed_qemu_here(profile: Profile) -> Option<PathBuf> {
 /// its QEMU.
 pub const PACKAGED_FILE: &str = "packaged.toml";
 
-/// What [`PACKAGED_FILE`] holds: the update command, and nothing else, which it refuses.
+/// What [`PACKAGED_FILE`] holds, and nothing else, which it refuses.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Packaged {
     /// The command that updates the system's packages, reims-ctl's among them, as a person runs
     /// it: `sudo pacman -Syu`.
     pub update: String,
+    /// The system's program that has its packages follow reims-vgpu's releases, where it has one
+    /// (release/system.rs): `update` runs it.
+    #[serde(default)]
+    pub channels: Option<PathBuf>,
 }
 
 impl Packaged {
@@ -192,14 +211,6 @@ pub fn packaged(exe: &Path) -> Result<Option<Packaged>> {
             .with_context(|| format!("parse {}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
-    }
-}
-
-/// [`packaged`] of the running reims-ctl; None where its path can't be read.
-pub fn packaged_here() -> Result<Option<Packaged>> {
-    match std::env::current_exe() {
-        Ok(exe) => packaged(&exe),
-        Err(_) => Ok(None),
     }
 }
 
@@ -545,6 +556,17 @@ mod tests {
             assert_eq!(packed_qemu(&exe, binary), None, "{binary} is not there yet");
             std::fs::write(qemu.join(binary), "").unwrap();
             assert_eq!(packed_qemu(&exe, binary), Some(qemu.join(binary)));
+        }
+        // One an update put there for this version comes first, and another version's never.
+        for (version, runs) in [
+            ("2026-01-01.0000000", false),
+            (crate::release::VERSION, true),
+        ] {
+            let bin = root.join(format!("qemu-{version}")).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("qemu-system-x86_64"), "").unwrap();
+            let found = packed_qemu(&exe, "qemu-system-x86_64").unwrap();
+            assert_eq!(found.starts_with(&bin), runs, "{}", found.display());
         }
     }
 

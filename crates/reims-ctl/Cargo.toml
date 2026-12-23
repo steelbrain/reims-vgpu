@@ -30,7 +30,8 @@ ratatui = "0.30.2"
 reims-restore = { path = "../reims-restore" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.153"
-# Checks the Ambrosia release an arm64 VM boots on against its pin (ambrosia.rs).
+# Checks the Ambrosia release an arm64 VM boots on against its pin (ambrosia.rs), and a release of
+# reims-vgpu against its SHA256SUMS (release.rs).
 sha2 = "0.11.1"
 shlex = "2.0.1"
 toml = "1.1.2"
@@ -39,13 +40,15 @@ toml = "1.1.2"
 # its place and form (record.rs).
 toml_edit = "0.25.17"
 # Downloads that release's zip from its release page (ambrosia.rs), with rustls, as reims-restore
-# downloads from Apple.
+# downloads from Apple; and an update from a release (release.rs).
 ureq = "3.5.1"
-# Reads the image out of the release's zip (ambrosia.rs), whose files are stored.
+# Reads the image out of the release's zip (ambrosia.rs), whose files are stored, and what a
+# release's zip takes unpacked (release.rs).
 zip = { version = "9.5.1", default-features = false }
 
 [dev-dependencies]
-# Its tests' restored arm64 VMs (reims-restore's pipeline::testkit).
+# Its tests' restored arm64 VMs (reims-restore's pipeline::testkit) and local HTTP server
+# (test_server).
 reims-restore = { path = "../reims-restore", features = ["testkit"] }
 
 [build-dependencies]

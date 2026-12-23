@@ -15,6 +15,7 @@ use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::form::{self, Field, Form, opts};
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os, Profile};
+use crate::release::Kind;
 use crate::runtime::StartWindow;
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
@@ -1794,10 +1795,25 @@ impl App {
     }
 
     fn ask_update(&mut self) {
-        // A system's package: its updates replace reims-ctl (update::refuse_packaged).
-        if let Err(e) = update::refuse_packaged(install::packaged_here()) {
-            self.say(&format!("{e:#}"), Level::Info);
-            return;
+        let source = match update::Source::here() {
+            Ok(update::Source::Package(p)) => return self.say(&p.note(), Level::Info),
+            Ok(s) => s,
+            Err(e) => return self.say(&format!("{e:#}"), Level::Error),
+        };
+        let running = self.rows.iter().filter(|r| r.pid.is_some()).count();
+        let mut note = if running > 0 {
+            format!("\n\n{running} VM(s) running keep their current QEMU until they restart.")
+        } else {
+            String::new()
+        };
+        note.push_str(&self.restart_stops_work());
+        match source.follows() {
+            Ok(Some(kind)) => {
+                self.overlay = Some(release_offer(&source, kind, &note));
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => return self.say(&format!("{e:#}"), Level::Error),
         }
         let i = match install::Install::load() {
             Ok(Some(i)) => i,
@@ -1816,13 +1832,6 @@ impl App {
                 return;
             }
         };
-        let running = self.rows.iter().filter(|r| r.pid.is_some()).count();
-        let mut note = if running > 0 {
-            format!("\n\n{running} VM(s) running keep their current QEMU until they restart.")
-        } else {
-            String::new()
-        };
-        note.push_str(&self.restart_stops_work());
         let current = update::current_branch(&i.repo)
             .as_deref()
             .and_then(Channel::of);
@@ -1836,10 +1845,13 @@ impl App {
             "reims-ctl, the library and QEMU"
         };
         let mut options = vec![("Cancel", Action::None), ("Update", Action::Update(None))];
-        for c in Channel::ALL.into_iter().filter(|&c| Some(c) != current) {
+        for c in Channel::BRANCHES
+            .into_iter()
+            .filter(|&c| Some(c) != current)
+        {
             let label = match c {
                 Channel::Stable => "Switch to stable",
-                Channel::Development => "Switch to development",
+                _ => "Switch to development",
             };
             options.push((label, Action::Update(Some(c))));
         }
@@ -3168,6 +3180,42 @@ impl App {
     }
 }
 
+/// The question before an update of an install that follows the releases of `kind`, with `note`,
+/// what the update does to what runs now.
+fn release_offer(source: &update::Source, kind: Kind, note: &str) -> Overlay {
+    let (switch, other) = match kind {
+        Kind::Weekly => ("Switch to nightly", Channel::Nightly),
+        Kind::Nightly => ("Switch to weekly", Channel::Stable),
+    };
+    let what = match source {
+        update::Source::System(p, _) => format!(
+            "This updates this system and reims-ctl with it, as {} does: it asks before it \
+             changes anything. Then it restarts reims-ctl",
+            p.update
+        ),
+        _ => "This downloads the newest release, checks it and puts it in place of this one, then \
+              restarts reims-ctl"
+            .into(),
+    };
+    Overlay::Confirm {
+        title: "Update reims-ctl?".into(),
+        body: format!(
+            "This is reims-ctl {}, which follows the {} releases. {what}.\n\nA switch changes \
+             which releases it follows from now on: a nightly one is made each day reims-vgpu \
+             changes, and a weekly one each Monday. Neither puts back an older build than this \
+             one.{note}",
+            crate::release::VERSION,
+            kind.noun()
+        ),
+        options: vec![
+            ("Cancel", Action::None),
+            ("Update", Action::Update(None)),
+            (switch, Action::Update(Some(other))),
+        ],
+        choice: 1,
+    }
+}
+
 /// The main screen's key hints: the everyday keys, the VM's menu, and the help, which lists
 /// the rest.
 fn key_hints() -> Line<'static> {
@@ -3755,10 +3803,10 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   D           downloads: the macOS installers and IPSWs kept for new VMs, and the space
               each takes; d deletes the selected one (a later VM of its macOS downloads it
               again). Also reims-ctl downloads
-  u           update reims-ctl and QEMU from your reims-vgpu checkout. If you update it from
-              another terminal while this one is open, s, n, c and U offer to restart it
-              first: until it restarts, it would give VMs macOS drivers that don't match the
-              new QEMU
+  u           update reims-ctl and QEMU: to the newest release, or from your reims-vgpu
+              checkout where you built it from one. If you update it from another terminal
+              while this one is open, s, n, c and U offer to restart it first: until it
+              restarts, it would give VMs macOS drivers that don't match the new QEMU
   r           reload the list
   ?           this help
   q           quit; running VMs keep running
@@ -4699,6 +4747,57 @@ mod tests {
         mac.ipsws_asked = true;
         press(&mut mac, [KeyCode::Char('n')]);
         assert_eq!(created(&mac).map(|c| c.0), Some(Profile::VmappleArm64));
+    }
+
+    /// The question before an update to a release names the releases followed, offers the others,
+    /// and says what the update does: a download, or the system's own update, which is what a
+    /// package gets.
+    #[test]
+    fn the_update_of_a_release_offers_the_other_releases() {
+        let tree = crate::release::archive::Tree {
+            root: "/r".into(),
+            version: "2026-12-05.c5bc54c".into(),
+            platform: "linux-x86_64".into(),
+            committed: None,
+        };
+        let system = install::Packaged {
+            update: "sudo pacman -Syu".into(),
+            channels: Some("/c".into()),
+        };
+        let archive = update::Source::Archive(tree);
+        let system = update::Source::System(system, "/c".into());
+        for (source, kind, says, switch, to) in [
+            (
+                &archive,
+                Kind::Weekly,
+                "downloads the newest",
+                "Switch to nightly",
+                Channel::Nightly,
+            ),
+            (
+                &system,
+                Kind::Nightly,
+                "as sudo pacman -Syu does",
+                "Switch to weekly",
+                Channel::Stable,
+            ),
+        ] {
+            let Overlay::Confirm {
+                body,
+                options,
+                choice,
+                ..
+            } = release_offer(source, kind, "!")
+            else {
+                panic!("no question");
+            };
+            let follows = format!("follows the {} releases", kind.noun());
+            assert!(body.contains(&follows) && body.contains(says), "{body}");
+            assert!(body.ends_with('!'), "{body}");
+            assert!(matches!(options[choice], ("Update", Action::Update(None))));
+            assert_eq!(options[2].0, switch);
+            assert!(matches!(options[2].1, Action::Update(Some(c)) if c == to));
+        }
     }
 
     /// Where reims-ctl was updated from elsewhere since this one started, the offer to restart

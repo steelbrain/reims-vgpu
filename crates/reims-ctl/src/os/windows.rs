@@ -1317,6 +1317,16 @@ pub fn held_against_delete(p: &Path) -> bool {
     matches!(open, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
 }
 
+/// Whether a process runs one of `programs`, whoever runs it: Windows refuses to open the file of
+/// a running program for writing. One this can't tell of counts as run.
+pub fn any_running(programs: &[std::path::PathBuf]) -> bool {
+    let busy = |p: &std::path::PathBuf| match std::fs::OpenOptions::new().write(true).open(p) {
+        Ok(_) => false,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    };
+    programs.iter().any(busy)
+}
+
 /// The flag [`set_at_interrupt`] gave, for its console handler.
 static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBool> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
