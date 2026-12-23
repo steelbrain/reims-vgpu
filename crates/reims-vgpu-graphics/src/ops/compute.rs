@@ -595,7 +595,6 @@ pub struct RgfxComputeOpEncodeStartWhile {
     pub reserved_1c: u32,
 }
 
-// The compute ops' layout.
 /// `setVisibleFunctionTable:atBufferIndex:`. The table may be nil (`0`), which unbinds the index.
 #[repr(C)]
 #[derive(
@@ -631,6 +630,7 @@ pub struct RgfxComputeVisibleFunctionTableBinding {
     pub table_obj_id: u64,
 }
 
+// The compute ops' layout.
 const _: () = {
     use core::mem::size_of;
     assert!(size_of::<RgfxComputeOpSetComputePipelineState>() == 8);

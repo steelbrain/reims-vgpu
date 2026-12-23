@@ -10,10 +10,9 @@
 //! `f64`/`f32`, so the schema stays all-integer and comparable, as the sampler's
 //! LOD clamps do in [`crate::wire`].
 //!
-//! This first slice carries the reference subset the host decoder implements —
-//! enough to prove the pattern end to end; the rest of the ~70 render selectors
-//! extend this module, one tag and one body struct each, their tags staying in
-//! the `0x1xxx` range.
+//! Each tag here has its arm in that decoder but [`RGFX_OP_RENDER_RESET_STATE`],
+//! which no host offers yet. A new selector takes a new tag in the `0x1xxx` range
+//! and, where it has arguments, a body struct of its own.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
