@@ -2385,15 +2385,19 @@ A VM that `reims-ctl create` (or the create form) gets no count for has
 `vm.toml` at create; an explicit count (`--cpus`, `reims-ctl set`) is kept
 as given.
 
-- **A Linux host whose kernel lists efficiency cores**, a hybrid Intel CPU
-  (`/sys/devices/cpu_atom/cpus`): its performance cores plus half its
-  efficiency cores, at least 2 and at most 16. Cores are read from each
-  online CPU's `topology/physical_package_id` and `core_id`, one per pair,
-  so a performance core's two threads count once; a core is an efficiency
-  core where its CPUs are in the `cpu_atom` list.
-- **Every other host**, and a Linux host whose topology does not read:
-  half its logical CPUs, at least 2 and at most 8. Windows and Mac hosts
-  take this rule.
+- **A host whose cores are of one kind**: one for each core, at least 2 and
+  at most 8. With SMT that is half the logical CPUs. On Linux the cores are
+  the pairs of `topology/physical_package_id` and `core_id` of the online
+  CPUs; on Windows, `GetLogicalProcessorInformationEx`'s cores, where all
+  have one efficiency class.
+- **A Linux host whose kernel lists efficiency cores beside others**, a
+  hybrid Intel CPU (`/sys/devices/cpu_atom/cpus`): its performance cores
+  plus half its efficiency cores, at least 2 and at most 16. A performance
+  core's two threads count once; a core is an efficiency core where its CPUs
+  are in the `cpu_atom` list.
+- **Every other host**: half its logical CPUs, at least 2 and at most 8.
+  That is a hybrid CPU under Windows, a Mac, an arm64 Linux host, and one
+  whose cores do not read.
 
 Whatever its count, a VM gets at most as many vCPUs as there are CPUs
 reims-ctl may run on (`vm_cpus` and `host_cpus`, `create.rs`): on Linux
@@ -2413,6 +2417,26 @@ count has `cpus = 16` in its `vm.toml`, and QEMU runs it with `-smp
 16,sockets=1,cores=16,threads=1` (measured 2026-12-14, m3-max-100966). Its
 About This Mac names the processor "16-Core Intel Xeon W" ("x86-64 macOS
 guests: About This Mac").
+
+Measured 2026-12-23 on a Ryzen 9 7940HS (8 cores) under its Radeon 780M,
+macOS 26.7.2, three boots at each count, the first of them cold, with QEMU
+and the host's compositor kept to one thread of 4 or of 6 cores. The work is
+that of every guest CPU busy, in units a second, alone and beside a page
+that scrolls for 10 s at 60 a second; the late frames are the host's gaps
+over 25 ms during that scroll. Medians, and each boot's time to the Dock:
+
+| cores | vCPUs | work | work beside the scroll | Dock, s | late frames |
+|---|---|---|---|---|---|
+| 4 | 2 | 533 | 463 | 27.5, 28.8, 34.5 | 36 |
+| 4 | 3 | 762 | 682 | 16.9, 24.9, 21.1 | 11 |
+| 4 | 4 | 1,043 | 937 | 20.0, 20.4, 20.4 | 20 |
+| 6 | 3 | 805 | 719 | 19.0, 21.2, 26.8 | 8 |
+| 6 | 4 | 1,073 | 977 | 18.0, 19.8, 19.9 | 23 |
+| 6 | 6 | 1,533 | 1,412 | 18.8, 17.4, 17.9 | 7 |
+
+One CPU's work (262 to 276) and the scroll alone were the same at each count.
+A CPU of 4 or 6 cores has less cache and power than those cores of a larger
+one, and 8 cores without SMT are extrapolated.
 
 Measured 2026-12-14 on a Core Ultra 9 275HX (8 performance and 16
 efficiency cores, no SMT) under an RTX 5080 Laptop GPU, macOS 26.7.2, cold

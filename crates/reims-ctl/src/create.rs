@@ -198,61 +198,79 @@ pub fn host_memory_mib() -> u64 {
     crate::os::memory_mib().unwrap_or(16 * 1024)
 }
 
-/// A new VM's vCPUs, where its create names none: on a Linux host whose kernel lists efficiency
-/// cores (a hybrid Intel CPU, [`crate::os::hybrid_cores`]), its performance cores and half its
-/// efficiency cores, each core counted once whatever its threads, at least 2 and at most 16;
-/// on any other host, and on one whose topology cannot be read, half its logical CPUs, at least 2
-/// and at most 8 ([`cpus_for`]). Windows and Mac hosts take the second.
+/// A new VM's vCPUs, where its create names none ([`cpus_for`], of [`crate::os::host_cores`]):
+/// - on a CPU whose cores are of one kind, one for each core, whatever its threads, at least 2 and
+///   at most 8;
+/// - on a Linux host whose kernel lists efficiency cores beside others (a hybrid Intel CPU), its
+///   performance cores and half its efficiency cores, at least 2 and at most 16;
+/// - on any other host, half its logical CPUs, at least 2 and at most 8: a hybrid CPU under
+///   Windows, a Mac, an arm64 Linux host, and one whose cores cannot be read.
 ///
-/// Measured on a Core Ultra 9 275HX (8 performance and 16 efficiency cores, no SMT) under an RTX
-/// 5080 Laptop GPU, macOS 26.7.2, two cold boots at each count (docs/qemu.md, "x86-64 macOS
-/// guests: the default vCPU count"): Geekbench 7.1.0's multi-core workloads ran 1.14 times as
-/// fast in wall time at 16 vCPUs as at 8, and 1.10 times at 12, the single-core ones the same,
-/// and Unigine Heaven's present intervals no worse at 16. Text Processing (0.985) and Photo
+/// One for each core was measured with 4 and with 6 cores, one thread of each, of a Ryzen 9 7940HS
+/// under its Radeon 780M, macOS 26.7.2, three boots at each count, the host's compositor on the
+/// same cores: the guest did 1.96 and 1.90 times the work on all its CPUs that it did at half the
+/// count, the same on one, and a page scrolled at 60 a second as before, alone or beside that
+/// work. A CPU of 8 cores without SMT is extrapolated, and one with SMT gets the count its half
+/// of the logical CPUs gave.
+///
+/// The hybrid count was measured on a Core Ultra 9 275HX (8 performance and 16 efficiency cores,
+/// no SMT) under an RTX 5080 Laptop GPU, macOS 26.7.2, two cold boots at each count (docs/qemu.md,
+/// "x86-64 macOS guests: the default vCPU count"): Geekbench 7.1.0's multi-core workloads ran 1.14
+/// times as fast in wall time at 16 vCPUs as at 8, and 1.10 times at 12, the single-core ones the
+/// same, and Unigine Heaven's present intervals no worse at 16. Text Processing (0.985) and Photo
 /// Editor (0.963 to 0.980) ran slower at 16, where a third of the vCPUs' time fell on efficiency
 /// cores; 12 missed only by 1 ms of Heaven's p99 interval, the log's resolution. The half weight
 /// comes from that one host's shape: another hybrid shape's count is extrapolated (6 performance
-/// and 8 efficiency cores give 10, 2 and 8 give 6), and a non-hybrid host above 8 cores keeps 8,
+/// and 8 efficiency cores give 10, 2 and 8 give 6), and a host of one kind above 8 cores keeps 8,
 /// unmeasured.
 pub fn default_cpus() -> u32 {
-    cpus_for(host_cpus(), crate::os::hybrid_cores())
+    cpus_for(host_cpus(), crate::os::host_cores())
 }
 
-/// [`default_cpus`]'s count for a host of `logical` CPUs, whose kernel lists `hybrid` cores where
-/// it is a hybrid one.
-pub fn cpus_for(logical: u32, hybrid: Option<HybridCores>) -> u32 {
-    match hybrid {
-        Some(h) => (h.performance + h.efficiency / 2).clamp(2, 16),
+/// [`default_cpus`]'s count for a host whose process may run on `logical` CPUs and whose `cores`
+/// are known, or not. Cores of one kind count for no more than `logical`.
+pub fn cpus_for(logical: u32, cores: Option<HostCores>) -> u32 {
+    match cores {
+        Some(HostCores {
+            performance: n,
+            efficiency: 0,
+        })
+        | Some(HostCores {
+            performance: 0,
+            efficiency: n,
+        }) => n.min(logical).clamp(2, 8),
+        Some(c) => (c.performance + c.efficiency / 2).clamp(2, 16),
         None => (logical / 2).clamp(2, 8),
     }
 }
 
-/// A hybrid CPU's physical cores by kind, each core once however many threads it runs.
+/// The host's physical cores by kind, each core once however many threads it runs. A CPU of one
+/// kind has performance cores alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HybridCores {
+pub struct HostCores {
     pub performance: u32,
     pub efficiency: u32,
 }
 
-impl HybridCores {
-    /// The hybrid cores Linux's sysfs states, from its text: `online`, the online CPUs'
+impl HostCores {
+    /// The cores Linux's sysfs states, from its text: `online`, the online CPUs'
     /// list (`/sys/devices/system/cpu/online`); `atom`, the efficiency cores' CPUs
     /// (`/sys/devices/cpu_atom/cpus`, the hybrid PMU's list, which only a hybrid Intel CPU has);
     /// and `topology`, each online CPU's `physical_package_id` and `core_id` (its
     /// `/sys/devices/system/cpu/cpuN/topology/` files). A core is one (package, core) pair, so
     /// a performance core's two threads count once; a core is an efficiency one where its CPUs
-    /// are in `atom`. None where `atom` is absent or empty (not a hybrid CPU), where any text does
-    /// not parse or a CPU's topology is missing, where `atom` names a CPU that is not online, or
-    /// where one core is listed as both kinds. Linux's alone, and the tests'.
+    /// are in `atom`, and none is where `atom` is absent or empty (not a hybrid CPU). None where
+    /// any text does not parse or a CPU's topology is missing, where `atom` names a CPU that is not
+    /// online, or where one core is listed as both kinds. Linux's alone, and the tests'.
     #[cfg(any(target_os = "linux", test))]
     pub fn of_sysfs(
         online: &str,
         atom: Option<&str>,
         topology: impl Fn(u32) -> Option<(String, String)>,
-    ) -> Option<HybridCores> {
+    ) -> Option<HostCores> {
         let online = cpu_list(online)?;
-        let atom = cpu_list(atom?)?;
-        if atom.is_empty() || atom.iter().any(|c| !online.contains(c)) {
+        let atom = cpu_list(atom.unwrap_or_default())?;
+        if atom.iter().any(|c| !online.contains(c)) {
             return None;
         }
         let mut performance = std::collections::BTreeSet::new();
@@ -272,9 +290,29 @@ impl HybridCores {
         if performance.intersection(&efficiency).next().is_some() {
             return None;
         }
-        Some(HybridCores {
+        Some(HostCores {
             performance: performance.len() as u32,
             efficiency: efficiency.len() as u32,
+        })
+    }
+
+    /// The cores of a CPU of one kind, from the records Windows' `GetLogicalProcessorInformationEx`
+    /// writes of its cores: each a 32-bit relationship, its own size in 32 bits, a byte of flags and
+    /// the core's efficiency class. None for cores of two classes, a hybrid CPU, and where the bytes
+    /// hold no whole record. Windows' alone, and the tests'.
+    #[cfg(any(windows, test))]
+    pub fn of_records(mut records: &[u8]) -> Option<HostCores> {
+        let (mut cores, mut classes) = (0, std::collections::BTreeSet::new());
+        while !records.is_empty() {
+            let size = u32::from_ne_bytes(records.get(4..8)?.try_into().ok()?);
+            let record = records.get(..size as usize)?;
+            classes.insert(*record.get(9)?);
+            cores += 1;
+            records = &records[record.len()..];
+        }
+        (classes.len() == 1).then_some(HostCores {
+            performance: cores,
+            efficiency: 0,
         })
     }
 }
@@ -2190,7 +2228,7 @@ mod tests {
     #[cfg(unix)]
     use std::time::Instant;
 
-    /// A sysfs topology for [`HybridCores::of_sysfs`]: each online CPU's package and core id,
+    /// A sysfs topology for [`HostCores::of_sysfs`]: each online CPU's package and core id,
     /// as their files hold them (with the newline).
     fn topology(cores: Vec<u32>) -> impl Fn(u32) -> Option<(String, String)> {
         move |cpu| {
@@ -2206,8 +2244,8 @@ mod tests {
         let cores = (0..24)
             .map(|c| if c < 8 { c * 4 } else { 32 + c })
             .collect();
-        let hybrid = HybridCores::of_sysfs("0-23\n", Some("8-23\n"), topology(cores));
-        let want = HybridCores {
+        let hybrid = HostCores::of_sysfs("0-23\n", Some("8-23\n"), topology(cores));
+        let want = HostCores {
             performance: 8,
             efficiency: 16,
         };
@@ -2223,30 +2261,73 @@ mod tests {
         let cores = (0..20)
             .map(|c| if c < 12 { c / 2 * 4 } else { 24 + c })
             .collect();
-        let hybrid = HybridCores::of_sysfs("0-19", Some("12-19"), topology(cores));
-        let want = HybridCores {
+        let hybrid = HostCores::of_sysfs("0-19", Some("12-19"), topology(cores));
+        let want = HostCores {
             performance: 6,
             efficiency: 8,
         };
         assert_eq!(hybrid, Some(want));
         assert_eq!(cpus_for(20, hybrid), 10);
         let cores = (0..12).map(|c| if c < 4 { c / 2 } else { 8 + c }).collect();
-        let hybrid = HybridCores::of_sysfs("0-11", Some("4-11"), topology(cores));
+        let hybrid = HostCores::of_sysfs("0-11", Some("4-11"), topology(cores));
         assert_eq!(cpus_for(12, hybrid), 6);
     }
 
-    /// An 8-core SMT AMD CPU (CPUs n and n + 8 one core) has no cpu_atom list: not hybrid, so
-    /// today's rule, half its 16 logical CPUs, 8, unchanged. A 32-thread one stays at 8 too, and a
-    /// 6-core one without SMT gets 3.
+    /// A CPU of one kind has no cpu_atom list, or an empty one, and gets a vCPU for each core: 4 and
+    /// 6 cores without SMT all of them, an 8-core SMT one (CPUs n and n + 8 one core) 8 of its 16
+    /// logical CPUs, and one of 16 cores 8 too. A process that may run on fewer CPUs than there are
+    /// cores counts those. Cores that all are efficiency ones are of one kind.
     #[test]
-    fn default_cpus_without_cpu_atom_is_half_the_logical_cpus_at_most_8() {
-        let cores = (0..16).map(|c| c % 8).collect();
-        let hybrid = HybridCores::of_sysfs("0-15", None, topology(cores));
-        assert_eq!(hybrid, None);
-        assert_eq!(cpus_for(16, hybrid), 8);
-        assert_eq!(cpus_for(32, None), 8);
-        assert_eq!(cpus_for(6, None), 3);
-        assert_eq!(cpus_for(2, None), 2);
+    fn default_cpus_of_one_kind_of_core_is_one_for_each_up_to_8() {
+        let read = |online, atom, cores| HostCores::of_sysfs(online, atom, topology(cores));
+        let one_kind = |performance| {
+            Some(HostCores {
+                performance,
+                efficiency: 0,
+            })
+        };
+        let four = read("0-3\n", None, (0..4).collect());
+        assert_eq!(four, one_kind(4));
+        assert_eq!(cpus_for(4, four), 4);
+        assert_eq!(cpus_for(3, four), 3);
+        let six = read("0-5", Some("\n"), (0..6).collect());
+        assert_eq!(cpus_for(6, six), 6);
+        let smt = read("0-15", None, (0..16).map(|c| c % 8).collect());
+        assert_eq!(smt, one_kind(8));
+        assert_eq!(cpus_for(16, smt), 8);
+        let sixteen = read("0-31", None, (0..32).map(|c| c % 16).collect());
+        assert_eq!(cpus_for(32, sixteen), 8);
+        let small = read("0-3", Some("0-3"), (0..4).collect());
+        assert_eq!(cpus_for(4, small), 4);
+        assert_eq!(cpus_for(1, one_kind(1)), 2);
+    }
+
+    /// Cores that are not known give half the logical CPUs, at least 2 and at most 8.
+    #[test]
+    fn default_cpus_of_unknown_cores_is_half_the_logical_cpus() {
+        let counts = [2, 4, 6, 12, 16, 32].map(|logical| cpus_for(logical, None));
+        assert_eq!(counts, [2, 2, 3, 6, 8, 8]);
+    }
+
+    /// Windows' records of a CPU's cores: six of one class are six cores, whatever each record's
+    /// size; cores of two classes, no record, a record cut short and one of no size are none.
+    #[test]
+    fn windows_records_count_the_cores_of_one_class() {
+        let record = |class: u8, size: u32| {
+            let mut record = vec![0u8; size as usize];
+            record[4..8].copy_from_slice(&size.to_ne_bytes());
+            record[9] = class;
+            record
+        };
+        let six: Vec<u8> = (0..6).flat_map(|n| record(0, 48 + 16 * (n % 2))).collect();
+        let cores = HostCores::of_records(&six);
+        assert_eq!(cores.map(|c| (c.performance, c.efficiency)), Some((6, 0)));
+        assert_eq!(cpus_for(6, cores), 6);
+        let two_kinds = [record(1, 48), record(0, 48)].concat();
+        assert_eq!(HostCores::of_records(&two_kinds), None);
+        assert_eq!(HostCores::of_records(&[]), None);
+        assert_eq!(HostCores::of_records(&six[..six.len() - 1]), None);
+        assert_eq!(HostCores::of_records(&[0; 48]), None);
     }
 
     /// A VM asking for more vCPUs than the host's process may run on gets the host's count, and
@@ -2284,7 +2365,7 @@ mod tests {
 
     /// A topology that cannot be read takes today's rule: a CPU whose files are missing, a core
     /// id that is not a number, a list that does not parse, an efficiency list naming a CPU that
-    /// is not online or naming none, and one core listed as both kinds.
+    /// is not online, and one core listed as both kinds.
     #[test]
     fn default_cpus_of_an_unreadable_topology_is_todays_rule() {
         let msi = || {
@@ -2292,9 +2373,9 @@ mod tests {
                 .map(|c| if c < 8 { c * 4 } else { 32 + c })
                 .collect::<Vec<u32>>()
         };
-        let short = HybridCores::of_sysfs("0-23", Some("8-23"), topology(msi()[..20].to_vec()));
+        let short = HostCores::of_sysfs("0-23", Some("8-23"), topology(msi()[..20].to_vec()));
         assert_eq!(short, None);
-        let garbled = HybridCores::of_sysfs("0-23", Some("8-23"), |cpu| {
+        let garbled = HostCores::of_sysfs("0-23", Some("8-23"), |cpu| {
             Some((
                 "0".into(),
                 if cpu == 3 {
@@ -2306,24 +2387,20 @@ mod tests {
         });
         assert_eq!(garbled, None);
         assert_eq!(
-            HybridCores::of_sysfs("0-a", Some("8-23"), topology(msi())),
+            HostCores::of_sysfs("0-a", Some("8-23"), topology(msi())),
             None
         );
         assert_eq!(
-            HybridCores::of_sysfs("23-0", Some("8-23"), topology(msi())),
+            HostCores::of_sysfs("23-0", Some("8-23"), topology(msi())),
             None
         );
         assert_eq!(
-            HybridCores::of_sysfs("0-23", Some("8-31"), topology(msi())),
-            None
-        );
-        assert_eq!(
-            HybridCores::of_sysfs("0-23", Some("\n"), topology(msi())),
+            HostCores::of_sysfs("0-23", Some("8-31"), topology(msi())),
             None
         );
         let shared = (0..24).map(|c| c % 8).collect();
         assert_eq!(
-            HybridCores::of_sysfs("0-23", Some("8-23"), topology(shared)),
+            HostCores::of_sysfs("0-23", Some("8-23"), topology(shared)),
             None
         );
         assert_eq!(cpus_for(24, None), 8);
@@ -2332,12 +2409,12 @@ mod tests {
     /// The hybrid count's bounds: at least 2 (1 + 1 / 2 = 1), at most 16 (16 + 16 / 2 = 24).
     #[test]
     fn default_cpus_of_hybrid_cores_is_between_2_and_16() {
-        let small = HybridCores {
+        let small = HostCores {
             performance: 1,
             efficiency: 1,
         };
         assert_eq!(cpus_for(2, Some(small)), 2);
-        let large = HybridCores {
+        let large = HostCores {
             performance: 16,
             efficiency: 16,
         };

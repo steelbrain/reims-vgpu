@@ -109,10 +109,30 @@ fn stamp(fmt: &str, t: &super::LocalTime, offset: i64) -> String {
     out
 }
 
-/// The host's hybrid cores: Windows' are not read, so its VMs take the default of a CPU of one
-/// kind ([`crate::create::cpus_for`]).
-pub fn hybrid_cores() -> Option<crate::create::HybridCores> {
-    None
+/// The host's cores, where they are of one kind ([`crate::create::HostCores::of_records`]); None on
+/// a hybrid CPU, and where Windows does not say.
+pub fn host_cores() -> Option<crate::create::HostCores> {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+    };
+    let mut size = 0u32;
+    // SAFETY: with no buffer the call writes only the size it needs, and fails.
+    unsafe {
+        GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut size)
+    };
+    // Of 64-bit words, for the records' alignment.
+    let mut records = vec![0u64; (size as usize).div_ceil(8)];
+    let mut size = (records.len() * 8) as u32;
+    // SAFETY: the buffer holds `size` bytes, and the call writes no more, and into `size` how many.
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            records.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let records: Vec<u8> = records.iter().flat_map(|w| w.to_ne_bytes()).collect();
+    crate::create::HostCores::of_records(records.get(..size as usize).filter(|_| ok != 0)?)
 }
 
 /// The logical CPUs this process may run on: the CPUs of its affinity mask
