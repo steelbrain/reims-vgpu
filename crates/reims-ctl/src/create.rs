@@ -534,8 +534,12 @@ pub fn old_kernel_note(
     let min = crate::runtime::MIN_LINUX;
     Some(format!(
         "this host runs Linux {}.{}, and VMs on reims-vgpu's GPU need Linux {}.{} or later: {name} \
-         won't start here until you install a newer kernel",
-        v.0, v.1, min.0, min.1
+         won't start here until you install a newer kernel{}",
+        v.0,
+        v.1,
+        min.0,
+        min.1,
+        crate::runtime::newer_kernel_here()
     ))
 }
 

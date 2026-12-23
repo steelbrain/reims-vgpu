@@ -867,7 +867,7 @@ mod tests {
             .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
         let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
         let text = std::fs::read_to_string(&script).unwrap();
-        assert!(text.contains("note=\"$(old_kernel_note \"$(uname -r)\")\""));
+        assert!(text.contains("kernel_note=\"$(old_kernel_note \"$(uname -r)\")\""));
         let function = script_function(&text, "old_kernel_note");
         let note = |release: &str| {
             let out = bash()
@@ -891,6 +891,53 @@ mod tests {
         }
         for release in ["7.2.0-1-default", "7.10.3", "8.0.1", "odd"] {
             assert_eq!(note(release), "", "{release}");
+        }
+    }
+
+    /// The installer says how the distributions whose releases have no such kernel give one, in
+    /// reims-ctl's words, and nothing on another.
+    #[test]
+    fn the_installer_names_a_distributions_newer_kernel() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let script = Path::new(&dir).join("../../scripts/install-ctl.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let function = script_function(&text, "newer_kernel");
+        let env = crate::testenv::Env::new("newer-kernel");
+        let file = env.root.join("os-release");
+        for (os_release, named) in [
+            (
+                "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nVERSION_ID=\"13\"\nID=debian\n",
+                Some("-t trixie-backports linux-image-"),
+            ),
+            (
+                "NAME=\"Ubuntu\"\nVERSION_ID=\"26.04\"\nID=ubuntu\nID_LIKE=debian\n",
+                Some("from 26.10 on"),
+            ),
+            (
+                "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"23\"\n",
+                None,
+            ),
+            ("NAME=\"Arch Linux\"\nID=arch\n", None),
+            ("ID=fedora\nVERSION_ID=44\n", None),
+            ("", None),
+        ] {
+            std::fs::write(&file, os_release).unwrap();
+            let ours = crate::runtime::newer_kernel(os_release);
+            assert_eq!(ours.is_some(), named.is_some(), "{os_release}");
+            if let (Some(way), Some(named)) = (&ours, named) {
+                assert!(way.contains(named), "{way}");
+            }
+            let out = bash()
+                .arg("-c")
+                .arg(format!("set -euo pipefail\n{function}newer_kernel \"$1\""))
+                .arg("way")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{os_release}");
+            let said = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(said.trim_end(), ours.unwrap_or_default(), "{os_release}");
         }
     }
 

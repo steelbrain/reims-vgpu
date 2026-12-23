@@ -886,6 +886,47 @@ fn kernel_version(release: &str) -> Option<(u32, u32)> {
     Some((v.next()?.parse().ok()?, v.next()?.parse().ok()?))
 }
 
+/// How the distribution that `os_release` names, an /etc/os-release, gives a kernel of
+/// [`MIN_LINUX`] or later, for one whose release doesn't have it by an ordinary update. Read from
+/// their package lists on 2026-12-23: Debian 13 has 6.12, and 7.3 in its backports; Ubuntu 24.04
+/// and 26.04 have 7.0 at the most, and 26.10 has 7.3. scripts/install-ctl.sh's `newer_kernel` says
+/// the same.
+pub fn newer_kernel(os_release: &str) -> Option<String> {
+    let field = |name: &str| {
+        let value = |l: &str| Some(l.strip_prefix(name)?.strip_prefix('=')?.to_owned());
+        let value = os_release.lines().find_map(value)?;
+        Some(value.trim_matches(['"', '\'']).to_owned())
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    match (field("ID")?.as_str(), field("VERSION_ID")?.as_str()) {
+        ("debian", "13") => Some(format!(
+            "Debian 13 has one in its backports: add trixie-backports to apt's sources \
+             (https://backports.debian.org/Instructions/), then sudo apt install -t \
+             trixie-backports linux-image-{arch}, and restart"
+        )),
+        ("ubuntu", _) => Some(
+            "Ubuntu has one from 26.10 on: upgrade to that release (sudo do-release-upgrade; on \
+             an LTS, first set Prompt=normal in /etc/update-manager/release-upgrades)"
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+/// [`newer_kernel`] of this host, after a space, for the end of a line that asks for one; empty
+/// where there is nothing to add, as in a test, which must not hang on the machine's.
+pub fn newer_kernel_here() -> String {
+    if cfg!(test) {
+        return String::new();
+    }
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    newer_kernel(&release).map_or(String::new(), |way| format!(". {way}"))
+}
+
 /// Why a kernel of version `v` runs no VM on reims-vgpu's GPU, if it does not ([`MIN_LINUX`]).
 pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
     (v < MIN_LINUX).then(|| {
@@ -893,8 +934,10 @@ pub fn kernel_problem(v: (u32, u32)) -> Option<String> {
         format!(
             "this host runs Linux {}.{}, and a VM on reims-vgpu's GPU needs Linux {min} or later: \
              before {min} a udmabuf over large pages is malformed, and an AMD GPU is bound to the \
-             wrong pages of the guest's memory. Install a newer kernel, then start the VM again",
-            v.0, v.1
+             wrong pages of the guest's memory. Install a newer kernel, then start the VM again{}",
+            v.0,
+            v.1,
+            newer_kernel_here()
         )
     })
 }

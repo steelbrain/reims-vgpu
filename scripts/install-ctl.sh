@@ -616,12 +616,30 @@ old_kernel_note() {
     echo "VMs on this host will not start: it runs Linux ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, and VMs on reims-vgpu's GPU need Linux 7.2 or later. Install a newer kernel before you start one; reims-ctl and QEMU install anyway."
   fi
 }
+# newer_kernel FILE: how the distribution FILE names, an /etc/os-release, gives a kernel of 7.2 or
+# later, for one whose release has none by an ordinary update (reims-ctl's runtime::newer_kernel).
+newer_kernel() {
+  local id version arch=amd64
+  [[ -r $1 ]] || return 0
+  id="$(sed -n 's/^ID=//p' "$1" | tr -d "\"'")"
+  version="$(sed -n 's/^VERSION_ID=//p' "$1" | tr -d "\"'")"
+  [[ $(uname -m) != aarch64 && $(uname -m) != arm64 ]] || arch=arm64
+  case $id:$version in
+    debian:13) echo "Debian 13 has one in its backports: add trixie-backports to apt's sources (https://backports.debian.org/Instructions/), then sudo apt install -t trixie-backports linux-image-$arch, and restart" ;;
+    ubuntu:?*) echo "Ubuntu has one from 26.10 on: upgrade to that release (sudo do-release-upgrade; on an LTS, first set Prompt=normal in /etc/update-manager/release-upgrades)" ;;
+  esac
+}
 # Linux's checks are for the VMs it runs: the kernel, KVM, the library's GPU access to the
 # guest's memory, and USB passthrough. KVM runs x86-64 VMs on x86-64 and arm64
 # VMs on arm64; arm64 VMs on x86-64 are emulated by TCG.
 if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
-  note="$(old_kernel_note "$(uname -r)")"
-  [[ -z $note ]] || warn "$note"
+  # Said again as the last line, below: the build's own lines push it off the screen.
+  kernel_note="$(old_kernel_note "$(uname -r)")"
+  if [[ -n $kernel_note ]]; then
+    way="$(newer_kernel /etc/os-release)"
+    kernel_note="$kernel_note${way:+ $way.}"
+    warn "$kernel_note"
+  fi
   if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
     vms="VMs will not start"
     [[ $ARCH == x86_64 ]] && vms="x86-64 VMs will not start (arm64 VMs, which TCG emulates here, start without it)"
@@ -1264,3 +1282,4 @@ echo "  reims-ctl help       the same from a shell"
 echo
 [[ $WINDOWS == 1 ]] || mac_gpu_note
 check_note "$BIN"
+[[ -z ${kernel_note:-} ]] || warn "$kernel_note"
