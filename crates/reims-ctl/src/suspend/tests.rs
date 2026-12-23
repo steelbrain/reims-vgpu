@@ -267,6 +267,53 @@ fn a_suspend_that_fails_lets_the_guest_run_on() {
     }
 }
 
+/// A suspend of a paused VM says that a resume lets it run on, but where the hypervisor failed on
+/// it, which no resume ends: there it says what a resume's refusal does.
+#[test]
+fn a_suspend_of_a_vm_that_stands_still_says_the_way_on() {
+    let env = Env::new("suspend-still");
+    let vm = vm(&env);
+    let name = vm.name();
+    let resume = format!("reims-ctl resume {name}");
+    assert!(not_running(&vm, "paused").contains(&resume));
+    let failed = not_running(&vm, "internal-error");
+    let why = runtime::Paused::Failed.explain(&vm);
+    assert_eq!(failed, format!("{name} cannot be suspended: {why}"));
+}
+
+/// A failed save whose guest does not run on names the resume that tries again, but where the
+/// hypervisor failed on the VM since the suspend looked: there it says to turn the VM off.
+#[test]
+fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
+    let failed = runtime::Paused::Failed;
+    for (tag, status) in [("sus-still", "paused"), ("sus-dead", "internal-error")] {
+        let env = Env::new(tag);
+        let vm = vm(&env);
+        let fake = Fake::new(tag, move |command, _| match command {
+            "query-migrate" => Some(Ok(json!({ "status": "failed", "error-desc": "No space" }))),
+            "query-status" => Some(Ok(json!({ "running": false, "status": status }))),
+            "cont" => Some(Err("refused".into())),
+            _ => None,
+        });
+        let answer = save(
+            &mut fake.connect(),
+            &vm,
+            record(&vm),
+            &mut |_| {},
+            &GO,
+            &|| false,
+        );
+        let way_on = match status {
+            "paused" => "It is paused, and did not run on (QMP cont: refused): reims-ctl resume t \
+                         tries again"
+                .into(),
+            _ => format!("It did not run on: {}", failed.explain(&vm)),
+        };
+        let said = format!("{:#}", answer.unwrap_err());
+        assert_eq!(said, format!("t was not suspended: No space. {way_on}"));
+    }
+}
+
 /// What QEMU or its graphics device would refuse as a save begins is refused before anything of
 /// it: no command changes the VM, and a QEMU without the device's property goes on to the save
 #[test]

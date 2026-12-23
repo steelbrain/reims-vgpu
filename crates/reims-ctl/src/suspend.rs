@@ -574,11 +574,10 @@ pub fn suspend(
     if migrating(&mut q)? {
         bail!("{name} is being suspended already");
     }
-    if q.execute("query-status", None)?["running"] != true {
-        bail!(
-            "{name} is paused, and only a running VM can be suspended: reims-ctl resume {name} \
-             lets it run on"
-        );
+    let status = q.execute("query-status", None)?;
+    if status["running"] != true {
+        let status = status["status"].as_str().unwrap_or_default();
+        return Err(anyhow::Error::msg(not_running(vm, status)));
     }
     let mut until = None;
     while_it_passes(&mut until, cancel, progress, |_| refuse_now(&mut q, name))?;
@@ -629,6 +628,25 @@ pub fn suspend(
         "{name} is suspended: reims-ctl start {name} brings it back where it was. {}.",
         before_an_update(vm)
     ))
+}
+
+/// Whether the hypervisor failed on `vm`, as its QEMU, at `q`, answers.
+fn failed(q: &mut Qmp, vm: &Vm) -> bool {
+    let status = q.execute("query-status", None).unwrap_or_default();
+    runtime::hypervisor_failed(vm, status["status"].as_str().unwrap_or_default())
+}
+
+/// The refusal of a suspend of `vm`, whose guest stands still in QEMU's state `status`.
+fn not_running(vm: &Vm, status: &str) -> String {
+    let name = vm.name();
+    if runtime::hypervisor_failed(vm, status) {
+        let why = runtime::Paused::Failed.explain(vm);
+        return format!("{name} cannot be suspended: {why}");
+    }
+    format!(
+        "{name} is paused, and only a running VM can be suspended: reims-ctl resume {name} lets \
+         it run on"
+    )
 }
 
 /// Refuses a VM this version does not suspend.
@@ -899,6 +917,11 @@ fn save(
             "{name} is off, and its save was not finished: QEMU ended while it wrote it{}. What was \
              unsaved in its open apps is lost; reims-ctl start {name} boots it",
             runtime::stopped_why(vm).map_or(String::new(), |s| format!(" ({s})"))
+        )),
+        // It ran as the suspend looked, and may have failed since.
+        Err(_) if failed(q, vm) => Err(anyhow!(
+            "{name} was not suspended: {why:#}. It did not run on: {}",
+            runtime::Paused::Failed.explain(vm)
         )),
         Err(e) => Err(anyhow!(
             "{name} was not suspended: {why:#}. It is paused, and did not run on ({e:#}): \
