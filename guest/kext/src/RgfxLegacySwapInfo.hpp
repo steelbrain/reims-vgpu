@@ -76,6 +76,14 @@ constexpr uint32_t kRgfxNotifyRequestLast = 0x80;
 // The notification type set_notify_tag_mask_gated takes a mask for (IOMFB_NotificationType).
 constexpr uint32_t kRgfxSwapInfoNotification = 3;
 
+// Whether set_notify_tag_mask_gated writes its mask into a request: for that notification, and
+// only on a release whose swap queue is known (rgfxLegacySwapLayoutOf), as the request's fields
+// are known on those releases alone. On another no swap is begun, so no record would go either.
+inline bool rgfxNotifyTagMaskWrites(uint32_t type, bool knownRelease)
+{
+	return knownRelease && type == kRgfxSwapInfoNotification;
+}
+
 // The most words a record carries here, and the records the paravirtual display keeps while the
 // class holds them.
 constexpr uint32_t kRgfxSwapInfoMaxArgs = 12;

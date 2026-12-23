@@ -590,9 +590,23 @@ void imports()
 
 } // namespace
 
+// A tag mask is written for the swap-info notification alone, and never on a release whose class
+// is not one of the listed ones.
+static void tagMasks()
+{
+	for (const auto &r : kReleases)
+		check(rgfxNotifyTagMaskWrites(kRgfxSwapInfoNotification,
+		                              rgfxLegacySwapLayoutOf(r.classSize)),
+		      "a listed release takes the mask", r.name);
+	check(!rgfxNotifyTagMaskWrites(kRgfxSwapInfoNotification, rgfxLegacySwapLayoutOf(0x23a8)),
+	      "a release not listed takes none", "tag masks");
+	check(!rgfxNotifyTagMaskWrites(2, true), "another notification takes none", "tag masks");
+}
+
 int main()
 {
 	layouts();
+	tagMasks();
 	record();
 	args();
 	frameInfo();

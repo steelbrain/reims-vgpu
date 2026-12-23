@@ -883,9 +883,13 @@ void setElementId(OSObject *element, uint32_t id, uint32_t score)
 // publishes its own (RgfxMobileModes.hpp): ColorElements, the one colour mode, and TimingElements,
 // a timing for each mode the device lists, with the reduced blanking the x86-64 framebuffer's
 // detailed timing gives it (timingFor) at the device's rate, and the colour mode as its ColorModes.
-// WindowServer sets one of them with set_digital_out_mode where it has two to pick from.
+// WindowServer sets one of them with set_digital_out_mode where it has two to pick from. None on a
+// release whose class is not known (rgfxLegacySwapLayoutOf), which begins no swap: an element's ID
+// and score are written at offsets known on the listed releases alone (RgfxMobileModes.hpp).
 void ReimsGraphics::publishMobileModes()
 {
+	if (!mobileSwapLayout)
+		return;
 	Mode modes[kMaxModes];
 	IOLockLock(stateLock);
 	const UInt32 n = modeSet.modeCount;
@@ -1307,12 +1311,12 @@ void ReimsGraphics::mobileSwapAnswered(OSObject *owner, IOInterruptEventSource *
 
 // A notify request's tag mask, for the swap-info notification alone, as the paravirtual display
 // sets it; any other type is answered kIOReturnBadArgument, as the paravirtual display answers it
-// (RgfxLegacySwapInfo.hpp).
+// (RgfxLegacySwapInfo.hpp), and so is every type on a release whose class is not known.
 RgfxIOMFBWord ReimsGraphics::set_notify_tag_mask_gated(IOMFB_NotificationType type,
                                                        IOMFBNotifyRequest *request, uint32_t mask)
 {
 	IOReturn r = kIOReturnBadArgument;
-	if (static_cast<uint32_t>(type) == kRgfxSwapInfoNotification && request) {
+	if (rgfxNotifyTagMaskWrites(static_cast<uint32_t>(type), mobileSwapLayout) && request) {
 		*reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(request) +
 		                              kRgfxNotifyRequestMask) = mask;
 		r = kIOReturnSuccess;
