@@ -2654,9 +2654,10 @@ only where no negotiation can carry it.
     which is what one walk showed, not a limit. The host also keeps its own
     writers of the pages out of the span: a make refuses (`busy`) where a
     command buffer that uses the cache is begun and not finished or committed
-    and not ended, a copy into the pages or a fill out of them is in flight, or
-    the pages lack a write the cache holds (one that ended since the make was
-    decided, which a download inside the span would copy into them). A begin
+    and not ended, a copy into the pages or a fill out of them is in flight, the
+    pages lack a write the cache holds (one that ended since the make was
+    decided, which a download inside the span would copy into them), or the
+    block was named again over other pages since the make was decided. A begin
     that uses the block, the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` that
     names its pages again wait for the span's end: at the answer of either of
     the last two the guest takes the pages back.

@@ -10324,6 +10324,9 @@ struct HoldFence<'a, P: Platform> {
     word: Option<u64>,
     /// The surface's CPU generation the make was decided at.
     generation: Option<u64>,
+    /// What made the import the make lies over, as its block's cache held it when the make was
+    /// decided ([`InPlace::unmade`]): the pages the platform copies out and back.
+    pages: Option<&'a Arc<Unmade<P>>>,
     /// The shapes' clock, where it runs (`SurfaceCaches::shape_now`).
     now: Option<Now>,
     /// When the hold was raised, on that clock.
@@ -10359,9 +10362,12 @@ impl<P: Platform> HoldFence<'_, P> {
 
 impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// The pages' bytes are about to be copied out: refused where the guest's driver did not
-    /// take the hold or the block has no hold word (`no-lock-hold`), where the cache is in use or a copy of its pages is in
-    /// flight (`busy`; [`SurfaceCaches::hold_busy`]), or where a CPU lock moved the surface's
-    /// generation once the hold word was raised (`unsettled`), the word lowered again. Else the
+    /// take the hold or the block has no hold word (`no-lock-hold`), where the cache is in use or a
+    /// copy of its pages is in flight (`busy`; [`SurfaceCaches::hold_busy`]), where the block no
+    /// longer has the pages the make was decided over (`busy` too: named again since, over others,
+    /// so the guest has the old ones back, and no hold of the new ones keeps a write to those from
+    /// the copy back), or where a CPU lock moved the surface's generation once the hold word was
+    /// raised (`unsettled`), the word lowered again. Else the
     /// block is marked made, so no begin counts a use of it and no copy of its pages starts
     /// until [`Self::after`], and the word stays raised, so a read-write CPU lock waits.
     fn before(&mut self) -> Result<(), &'static str> {
@@ -10377,7 +10383,8 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
             return Err(NO_LOCK_HOLD);
         };
         self.word = Some(word);
-        if st.making.contains(&self.block) || st.hold_busy(self.block) {
+        let named_again = !st.same_pages(self.block, self.pages);
+        if named_again || st.making.contains(&self.block) || st.hold_busy(self.block) {
             st.counts.shapes.hold_busy += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BUSY);
             return Err("busy");
@@ -11212,12 +11219,18 @@ impl<P: Platform> Caches<P> {
             }
             (source, pages)
         };
-        let made = (block, ask.generation);
+        let made = (block, ask.generation, pages.as_ref());
         let (image, import) = match self.make_in_place(maker, device, made, source, &narrowed, &key)
         {
             Ok(made) => made,
             Err(why) => {
-                self.lock().refuse_in_place(block, &narrowed, why);
+                let mut st = self.lock();
+                // Refused as the block was named again: the texture is over the old pages, and
+                // lies in no cache, as one whose image was made meanwhile (below).
+                if !st.same_pages(block, pages.as_ref()) {
+                    return Some(Ok(None));
+                }
+                st.refuse_in_place(block, &narrowed, why);
                 return Some(Err(why));
             }
         };
@@ -11266,13 +11279,13 @@ impl<P: Platform> Caches<P> {
     /// the import then let go of, and the refusal kept where it holds for every buffer of its
     /// kind of memory ([`SurfaceCaches::keep_refusal`]). A make that copies the pages' bytes out
     /// and back does so under the block's hold ([`HoldFence`]), the surface's CPU generation
-    /// `generation` as the make was decided at, and is refused for the fence's why where it
-    /// refuses.
+    /// `generation` and the block's `pages` ([`InPlace::unmade`]) as the make was decided at, and
+    /// is refused for the fence's why where it refuses.
     fn make_in_place(
         &self,
         maker: &InPlaceMaker<P>,
         device: &P::Device,
-        (block, generation): (u64, Option<u64>),
+        (block, generation, pages): (u64, Option<u64>, Option<&Arc<Unmade<P>>>),
         source: Result<P::Buffer, Arc<Unmade<P>>>,
         desc: &TextureDesc,
         key: &ShapeKey,
@@ -11306,6 +11319,7 @@ impl<P: Platform> Caches<P> {
             block,
             word: None,
             generation,
+            pages,
             now: now.clone(),
             raised_at: None,
             before_ns: 0,
@@ -11381,8 +11395,8 @@ impl<P: Platform> Caches<P> {
                 Ok(import) => Ok(import.clone_ref()),
                 Err(unmade) => Err(Arc::clone(unmade)),
             };
-            let at = (block, Some(u.cpu_gen));
             let pages = (state.by_block.get(&block)).and_then(|c| c.in_place.unmade.clone());
+            let at = (block, Some(u.cpu_gen), pages.as_ref());
             let made = state
                 .unlocked(|| self.make_in_place(maker, device, at, source, &desc, &moving.key));
             let image = match made {
@@ -24043,6 +24057,7 @@ pub(super) mod tests {
                     block: BLOCK,
                     word: None,
                     generation: None,
+                    pages: None,
                     now: None,
                     raised_at: None,
                     before_ns: 0,

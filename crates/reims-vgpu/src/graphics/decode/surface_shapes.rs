@@ -8499,6 +8499,74 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
     }
 
+    /// The kext names a block again over other pages after a make in place was decided and before
+    /// its hold: the guest has the old pages back, so the make's copy of them out and back would
+    /// undo what the CPU writes there meanwhile, and a hold raised on the block's new surface keeps
+    /// no such write out, though its CPU generation is the one the make was decided at. The make is
+    /// refused as `busy`, nothing copied out or back, and the texture lies in no cache (`shapes`,
+    /// "The hold")
+    #[test]
+    fn a_make_in_place_over_a_block_named_again_ahead_of_its_hold_copies_nothing() {
+        let mut r = shaped_staged();
+        let page = r.page;
+        let (into_ahead, in_ahead) = std::sync::mpsc::channel::<()>();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let (into_ahead, gone) = (Mutex::new(into_ahead), Mutex::new(gone));
+        let windows = Arc::new(AtomicU64::new(0));
+        let opened = Arc::clone(&windows);
+        let made = in_place_restoring_with(
+            &r,
+            move || {
+                into_ahead.lock().send(()).unwrap();
+                gone.lock().recv().unwrap();
+            },
+            move || {
+                opened.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        let (caches, p, device) = (
+            Arc::clone(&r.dec.surface_caches),
+            Arc::clone(&r.p),
+            r.device.clone_ref(),
+        );
+        std::thread::scope(|scope| {
+            let making = scope.spawn(move || {
+                let key = ShapeKey {
+                    plane: 0,
+                    offset: 0,
+                    bytes_per_row: 128,
+                    width: 32,
+                    height: 8,
+                    texel_bytes: 4,
+                    storage: true,
+                };
+                let image = shape_image_desc(80, &key);
+                let ask = InPlaceAsk {
+                    usage: 0x2,
+                    generation: Some(0),
+                };
+                let held = caches.shape(&*p, &device, BLOCK, key, (&image, ask));
+                held.is_some()
+            });
+            in_ahead.recv().unwrap();
+            assert_eq!(
+                r.pages_cached(BLOCK, &[(3, 2)], 2 * page, true),
+                RGFX_STATUS_OK,
+                "named again over other pages"
+            );
+            go.send(()).unwrap();
+            assert!(!making.join().unwrap(), "in no cache");
+        });
+        assert_eq!(made.lock().len(), 1, "asked");
+        assert_eq!(windows.load(Ordering::SeqCst), 0, "nothing copied out");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.in_place, shapes.hold_busy, shapes.hold_spans),
+            (0, 1, 0)
+        );
+        assert_eq!(hold_word(&r), 0, "never raised");
+    }
+
     /// A begin's move of a shape in place whose block the kext names again over other pages while
     /// the image is made, the caches' lock let go of, leaves the block's new cache without the
     /// import of the old pages: the next shape in place over the block lies over an import of the

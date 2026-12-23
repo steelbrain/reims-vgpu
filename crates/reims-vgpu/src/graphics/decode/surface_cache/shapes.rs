@@ -291,8 +291,10 @@
 //! - the device's own writers and readers of the pages: the fence refuses the make as `busy`
 //!   where a command buffer begun and not finished uses the cache, a committed one has not ended
 //!   on the GPU, a copy of the cache waits for command buffers, a copy into its pages or a fill
-//!   out of them is in flight, or the pages lack a byte the cache holds (a write that ended since
-//!   the make was decided), which a download inside the span would copy into them ([`HOLD_BUSY`]).
+//!   out of them is in flight, the pages lack a byte the cache holds (a write that ended since
+//!   the make was decided), which a download inside the span would copy into them, or the block was
+//!   named again over other pages since the make was decided, so the guest has the old ones back
+//!   and the word raised is another surface's ([`HOLD_BUSY`]).
 //!   Else the block is marked made until the span ends, and a begin that uses it (a use it
 //!   names, a block its work reaches, a present's fill) waits for that before it counts the use
 //!   or fills the cache, as do the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` naming it again
