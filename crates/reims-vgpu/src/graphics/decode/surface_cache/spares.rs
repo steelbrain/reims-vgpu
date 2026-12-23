@@ -17,7 +17,7 @@
 //! playback with its pictures held: in a pass whose asks outran the spares' thread, 78 makes on
 //! the ring took 29.2 ms each and the spares' thread's 162 took 21.0 ms, where the same pass
 //! made all of its surfaces on the ring at 9.8 ms each before the spares). The wait is bounded
-//! ([`TAKE_WAIT_SLICES`] slices of [`TAKE_WAIT_SLICE`]), past which the ask makes its own.
+//! ([`TAKE_WAIT_NS`]), past which the ask makes its own.
 //!
 //! Each make runs under the device's reset gate held shared, so none runs while the device resets,
 //! and in a refusal scope: a death there makes no spare, is logged once, and ends the makes handed
@@ -33,8 +33,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use parking_lot::RwLock;
+use reims_vgpu_graphics::trip::now_ns;
 use reims_vgpu_vulkan::core::raise::refusals;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 use reims_vgpu_vulkan::first_time;
@@ -46,13 +48,10 @@ use super::Now;
 /// on the memory they hold, past any decodes in flight a player keeps.
 pub(super) const MOST_SPARES: usize = 8;
 
-/// A slice of an ask's wait for the make of its spare running (the module doc), woken at once
-/// as the make ends.
-const TAKE_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// The most slices an ask waits for the make of its spare running before it makes its own: a
-/// bound past any one make measured, so an ask never hangs on a make.
-const TAKE_WAIT_SLICES: u32 = 10;
+/// How long an ask waits at most, in nanoseconds, for the make of its spare running (the module
+/// doc), woken at once as the make ends, before it makes its own: a bound past any one make
+/// measured, so an ask never hangs on a make.
+const TAKE_WAIT_NS: u64 = 100_000_000;
 
 /// The kinds a [`Spares`] counts (`reims_vgpu_vulkan::answer::count_measure`): the asks that used a
 /// spare and those that found none, those that waited for a make running, the nanoseconds they
@@ -166,21 +165,23 @@ where
     /// make made none or ran past the wait. Counted either way, and the wait.
     pub(super) fn take(&self, ask: &K) -> Option<T> {
         let mut state = self.kept.state.lock();
-        let (mut waited, mut slices) = (None, 0);
+        let (mut waited, mut by) = (None, u64::MAX);
         let taken = loop {
             if let Some(at) = state.ready.iter().position(|(k, _)| k == ask) {
                 break state.ready.remove(at).map(|(_, spare)| spare);
             }
-            if state.running.as_ref() != Some(ask) || slices == TAKE_WAIT_SLICES {
+            if state.running.as_ref() != Some(ask) {
                 break None;
             }
-            waited.get_or_insert_with(|| (self.now)());
-            if (self.kept.ended)
-                .wait_for(&mut state, TAKE_WAIT_SLICE)
-                .timed_out()
-            {
-                slices += 1;
+            if waited.is_none() {
+                waited = Some((self.now)());
+                by = now_ns().saturating_add(TAKE_WAIT_NS);
             }
+            let left = by.saturating_sub(now_ns());
+            if left == 0 {
+                break None;
+            }
+            (self.kept.ended).wait_for(&mut state, Duration::from_nanos(left));
         };
         drop(state);
         if let Some(begun) = waited {
@@ -555,8 +556,7 @@ mod tests {
         let (spares, go) = making(codes);
         assert!(spares.take(&1).is_none());
         assert_eq!(counted(codes.waited), 1);
-        let bound = (TAKE_WAIT_SLICE * TAKE_WAIT_SLICES).as_nanos();
-        assert!(u128::from(counted(codes.wait_ns)) >= bound);
+        assert!(counted(codes.wait_ns) >= TAKE_WAIT_NS);
         assert_eq!(counted(codes.wait_max_ns), counted(codes.wait_ns));
         go.send(()).expect("the make running");
         spares.settle();
@@ -576,7 +576,7 @@ mod tests {
             m.store(true, Ordering::SeqCst);
             Some(1)
         });
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
         assert!(!made.load(Ordering::SeqCst));
         drop(resetting);
         spares.settle();

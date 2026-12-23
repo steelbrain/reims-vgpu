@@ -611,6 +611,7 @@ use reims_vgpu_graphics::ops::{
     RGFX_SURFACE_USE_REFILL, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
 };
 use reims_vgpu_graphics::region::Region;
+use reims_vgpu_graphics::trip::now_ns;
 use reims_vgpu_graphics::wire::{
     RGFX_BLOCK_RELEASE_NO_CLIENT, RGFX_BLOCK_RELEASE_UNHELD, RGFX_SURFACE_HOLD_RAISED,
     RGFX_SURFACE_HOLD_ROOM, RGFX_SURFACE_HOLD_WAITED, RgfxBufferOverSurfacePages, RgfxSurfacePages,
@@ -3276,17 +3277,14 @@ const FILL_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10
 /// What ends a CPU wait for the host's own work on a cache before the work is done: asked, with
 /// no lock of the wait's held, after each slice of [`FILL_WAIT_SLICE`] the work did not end in,
 /// and true to end the wait. A video op's wait goes on until a reset of the device
-/// (`super::video`), a timed wait until its slices are spent ([`after`]).
+/// (`super::video`), a timed wait until its time is over ([`after`]).
 pub(crate) type Over<'a> = &'a mut dyn FnMut() -> bool;
 
-/// An end ([`Over`]) for a wait of about `timeout`, counted in slices of [`FILL_WAIT_SLICE`] with
-/// no clock read.
+/// An end ([`Over`]) for a wait of `timeout` from now, by the clock: the wait ends with the first
+/// slice of [`FILL_WAIT_SLICE`] that ends past it.
 fn after(timeout: std::time::Duration) -> impl FnMut() -> bool {
-    let mut left = (timeout.as_micros() / FILL_WAIT_SLICE.as_micros()).max(1);
-    move || {
-        left = left.saturating_sub(1);
-        left == 0
-    }
+    let by = now_ns().saturating_add(u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX));
+    move || now_ns() >= by
 }
 
 /// `MTLCommandBufferErrorOutOfMemory`.

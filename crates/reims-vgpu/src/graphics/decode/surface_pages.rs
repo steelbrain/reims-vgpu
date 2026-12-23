@@ -126,7 +126,7 @@
 //! ([`Cached::let_go_now`]): on the surface
 //! worker where nothing else holds them, else on the runtime's thread that frees their import or
 //! the thread that drops a device's import of them, and the view waits for that room,
-//! [`ROOM_WAIT_STEPS`] steps of [`ROOM_WAIT_STEP`] at most, before it is mapped; a pages block's
+//! [`ROOM_WAIT`] at most, before it is mapped; a pages block's
 //! view alike. So a view a block needs is not mapped another way while an unheld one that the room
 //! holds no better holds the room. **Measured** 2026-11-07 on an RTX 5080 Laptop
 //! (`vm.max_map_count` 65,530), an 8 GiB x86-64 macOS 26 guest decoding 1080p H.264, 4K HEVC and
@@ -443,6 +443,7 @@ use reims_vgpu_vulkan::core::raise::{RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 
 use crate::platform::{KnownSwitch, ViewImports};
+use crate::polled::polled;
 use crate::pool::HostAddresses;
 use crate::trail;
 
@@ -1107,12 +1108,12 @@ impl<P: Platform> Cached<P> {
     }
 }
 
-/// How many steps a view being made waits at most for the room the cached views let go of for it
-/// give back ([`SurfaceViews::make_room_for`]): 20 ms in all, four times the longest such wait
-/// that gave the room back (the module doc).
-const ROOM_WAIT_STEPS: u32 = 100;
+/// How long a view being made waits at most for the room the cached views let go of for it give
+/// back ([`SurfaceViews::make_room_for`]): four times the longest such wait that gave the room
+/// back (the module doc).
+const ROOM_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
 
-/// One step of that wait.
+/// How long it sleeps between two looks at the room.
 const ROOM_WAIT_STEP: std::time::Duration = std::time::Duration::from_micros(200);
 
 /// A pages block (the module doc): its runs, and the view its `BUFFER_OVER_PAGES` buffers lie
@@ -2115,12 +2116,13 @@ impl<P: Platform> SurfaceViews<P> {
             cached.let_go_now();
         }
         // Their mappings go here, or a little later on the threads that hold them last.
-        for _ in 0..ROOM_WAIT_STEPS {
-            if vm.view_room().is_none_or(|room| room >= needed) {
-                break;
+        // Mapped with the room there is where the wait ends first.
+        let _ = polled(ROOM_WAIT, ROOM_WAIT_STEP, || {
+            match vm.view_room().is_none_or(|room| room >= needed) {
+                true => Ok(()),
+                false => Err(()),
             }
-            std::thread::sleep(ROOM_WAIT_STEP);
-        }
+        });
     }
 
     /// Views no block holds, out of the cache, until the mappings each holds (`held`) add up to
