@@ -1,8 +1,8 @@
 //! `BlockEnv`: what every callout of core's sees, whichever thread runs it.
 //!
-//! A queue's block, a source's handler, a once's block and a Metal completion handler are callouts
-//! an exception never unwinds out of: a raise in one with no handler of its own dies at the raise,
-//! whatever handlers the thread had (measured for `dispatch_sync` on macOS 26.7). Its code holds
+//! A queue's block, a once's block and a Metal completion handler are callouts an exception never
+//! unwinds out of: a raise in one with no handler of its own dies at the raise, whatever handlers
+//! the thread had (measured for `dispatch_sync` on macOS 26.7). Its code holds
 //! under [`Hold::NONE`](crate::core::rt::Hold::NONE), with no holder: a callout is `Send` and its
 //! caller's hold is not, so none reaches it. While a queue's block runs, the thread owns the queue,
 //! and a `sync` onto a queue it owns runs its block at once, as a nested call (`rt::queue`'s

@@ -126,10 +126,10 @@ pub(crate) mod test_threads {
 
     use std::sync::Arc;
 
-    use crate::core::platform::os::{Threads, TimerClock};
+    use crate::core::platform::os::Threads;
 
     /// Spawns detached std threads: named ones with the requested stack, and unnamed queue
-    /// workers. It makes no timers.
+    /// workers.
     #[derive(Debug, Default)]
     pub(crate) struct StdThreads;
 
@@ -151,10 +151,6 @@ pub(crate) mod test_threads {
 
         fn handle(&self) -> Arc<dyn Threads> {
             Arc::new(StdThreads)
-        }
-
-        fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
-            None
         }
     }
 }

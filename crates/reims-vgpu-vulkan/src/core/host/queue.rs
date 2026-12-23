@@ -1,15 +1,13 @@
 //! The queue a display's calls into the host run on: a real seam. The public API gives every
 //! display its display thread (`reims-vgpu.display`, one serial queue for the process), a core
-//! `SerialQueue`, and the testkit gives its fakes. Core models every display's newFrame source on
-//! it (`rt::CoalescingSignal`).
+//! `SerialQueue`, and the testkit gives its fakes.
 
 use std::sync::Arc;
 
 use crate::core::rt::queue::Executor;
 
 /// The queue a display's calls into the host run on (the display descriptor's `queue`): each
-/// call of a display handler is submitted to it, and the newFrame source targets it. Jobs run one
-/// at a time, in submission order.
+/// call of a display handler is submitted to it. Jobs run one at a time, in submission order.
 pub trait HostQueue: Executor {
     /// A reference of the caller's own to the same queue: jobs submitted through either run in one
     /// order.
@@ -21,7 +19,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// A HostQueue is an Executor (upcast for dispatch-source targets)
+    /// A HostQueue is an Executor (upcast)
     #[test]
     fn host_queue_upcasts() {
         struct Inline;

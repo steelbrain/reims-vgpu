@@ -14,10 +14,8 @@ use std::ffi::{CString, c_void};
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 
-use crate::core::platform::os::{Threads, TimerClock};
+use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
-
-use super::clock::MacClock;
 
 unsafe extern "C" {
     /// `pthread_create`, with a start routine that may unwind (a foreign exception's search
@@ -82,7 +80,7 @@ fn spawn_pthread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() +
     }
 }
 
-/// The process's threads, and its clock for timers.
+/// The process's threads.
 #[derive(Debug, Default)]
 pub struct MacThreads;
 
@@ -111,10 +109,6 @@ impl Threads for MacThreads {
 
     fn handle(&self) -> Arc<dyn Threads> {
         Arc::new(MacThreads)
-    }
-
-    fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
-        Some(Arc::new(MacClock::new()))
     }
 }
 
@@ -188,10 +182,10 @@ mod tests {
     /// An exception out of a block of core's, which has no frame that catches: the search phase
     /// finds no handler, so nothing unwinds (a capture's drop never
     /// runs) and the process dies through the host's uncaught-exception handler. On a named
-    /// thread, a queue's worker and a timer's handler.
+    /// thread and a queue's worker.
     mod a_raising_block_dies_uncaught {
         use super::*;
-        use crate::core::rt::{SerialQueue, Timer};
+        use crate::core::rt::SerialQueue;
 
         /// Prints `DROPPED` when dropped: a block's capture.
         struct Tracer;
@@ -286,28 +280,6 @@ mod tests {
             eprintln!("SURVIVED");
         }
 
-        #[test]
-        #[ignore = "run by timer_handler in a child process"]
-        fn child_timer() {
-            // SAFETY: as above.
-            unsafe { NSSetUncaughtExceptionHandler(Some(uncaught)) };
-            let q = SerialQueue::new(&MacThreads::new(), "dev.reims.vgpu.t.raise");
-            let tracer = Tracer;
-            use crate::core::platform::os::{Clock as _, Deadline};
-            let _t = Timer::start(
-                &q,
-                Deadline::Wall(MacClock::new().now_wall()),
-                Duration::from_millis(20),
-                Duration::ZERO,
-                move |_| {
-                    let _held = &tracer;
-                    host_raises()
-                },
-            );
-            std::thread::sleep(WAIT);
-            eprintln!("SURVIVED");
-        }
-
         /// A named thread's body.
         #[test]
         fn named_thread() {
@@ -318,12 +290,6 @@ mod tests {
         #[test]
         fn async_block() {
             dies_uncaught("child_async");
-        }
-
-        /// A timer's handler.
-        #[test]
-        fn timer_handler() {
-            dies_uncaught("child_timer");
         }
     }
 }

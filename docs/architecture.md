@@ -234,12 +234,12 @@ keeps, each naming its test.
 
 | module | what it owns |
 |---|---|
-| `raise`, `raise/{on_fault,death,kept,refusals}` | the raise channel, `OnFault`, deaths, values kept for good, refusal scopes (6) |
+| `raise`, `raise/{on_fault,death,refusals}` | the raise channel, `OnFault`, deaths, refusal scopes (6) |
 | `logging` | the library's `log` logger: silent by default, stderr with `REIMS_VGPU_LOG` (14) |
 | `trace` | the Vulkan platform's timeline of the device's work, with `REIMS_VGPU_TRACE` |
 | `num` | integer operations std has no single spelling for (17.4) |
 | `collections` | the containers, named by the order they give (8) |
-| `rt` | `SerialQueue`, `BlockEnv`, `Pool`, `Held` and `Hold`, `CoalescingSignal`, `Timer`, named threads (7) |
+| `rt` | `SerialQueue`, `BlockEnv`, `Pool`, `Held` and `Hold`, named threads (7) |
 | `sync` | `parking_lot` re-exports, `WriterPrefRwLock` (7) |
 | `platform`, `platform/*` | the `Platform` trait, handle traits, the command enums, descriptor values, device caps, `HostRange`, the OS services (4) |
 | `host` | the executor the device's display jobs run on (`HostQueue`) and the host's opaque values |
@@ -322,9 +322,9 @@ calls it.
 ### 4.5 OS services
 
 `platform/os/`: `clock` (monotonic and wall time, `wait_until`), `threads` (the threads the library
-runs on and the timers' clock), `autorelease` (the real pool), `vm` (allocate, remap, protect,
-deallocate). The Vulkan crate implements
-each over the system: macOS's on macOS, Linux's on Linux; the testkit models each (13.2).
+runs on), `autorelease` (the real pool), `vm` (allocate, remap, protect, deallocate). The Vulkan
+crate implements each over the system: macOS's on macOS, Linux's on Linux; the testkit models each
+(13.2).
 
 ### 4.6 The answer layer and the macOS message layer
 
@@ -444,11 +444,13 @@ to the host's hook (D9). Every C export is `extern "C"` and runs its body in `ff
 (`reims-vgpu-c/src/ffi.rs`), which installs the hook and marks the thread first. `panic = "unwind"`
 stays because objc2's `exception::catch` needs it.
 
-### 6.6 Values kept for good
+### 6.6 Values left undropped
 
-`raise/kept.rs`: `keep_forever(x, Kept::…)` is `mem::forget` with the rule that names what the
-guest or host sees because the value's release never comes. A value is kept only where that shows:
-a release nothing sees is a plain drop. Each call has a doc comment and a test.
+The Vulkan platform's drop leaves the device and the instances of a let-go that ran past its bound
+undropped, kept to the exit: their drops would wait with no deadline, or come ahead of the teardown
+(`RtPlatform`'s `Drop`). The guest's Shared pool leaves a source of blocks undropped where a hold or
+a keep of a block outlasted the release's bound (`Pool::give_all_back`), so the source gives back no
+block still held or imported.
 
 ### 6.7 Host calls
 
@@ -470,8 +472,6 @@ need.
 | primitive | what it is | kept |
 |---|---|---|
 | serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks and sync turns under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn_worker`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. `sync` runs the block directly on the caller's thread once the blocks ahead have run ([lessons.md](lessons.md)); no exception leaves it, since every call it makes catches its own (D35). The worker is woken only when it has work, and after the lock is released |
-| add and or signals | `rt::CoalescingSignal` | merges before the handler runs give one call; a release without a cancel drops pending data |
-| timers | `rt::Timer`: a thread of its own on the platform's clock merging fires into a `CoalescingSignal` | missed fires coalesce |
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
 | reader-writer locks | `sync::WriterPrefRwLock` (`parking_lot::RwLock`) | writer preference: a thread's first read waits behind a queued writer; a nested read on a thread that already holds one goes through at once |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
@@ -557,8 +557,6 @@ values. Two things remain, each for what crosses the API.
   its unit's pool pops. Under a hold with no holder (a queue's block, a thread's body, a completion
   handler, a drop), a value held deep goes to the thread's last-resort holder on a thread of the
   library's, and on any other thread drops at once.
-- A value whose release the guest or host would see, and which is never released, is kept under a
-  named rule (6.6).
 
 ### 7.5 Clocks
 
@@ -890,7 +888,7 @@ the Windows the library is being brought up on, which type-checks every Windows 
   reference until completion.
 - **Memory**: `GuestRam`, a VM model with remap aliasing and maximum protection, `VirtualClock`
   with both deadlines.
-- **Threads**: `FakeThreads` (std threads, recorded; timers on the virtual clock).
+- **Threads**: `FakeThreads` (std threads, recorded).
 - **Harnesses**: `capture` (`catch_death`, `expect_death`, `expect_hang`), and `death`, which re-runs
   one test in a child process to see what a real death leaves behind; `logs`, a capture of the `log`
   crate's lines.

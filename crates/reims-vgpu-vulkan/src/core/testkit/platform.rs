@@ -82,7 +82,7 @@ impl FakePlatform {
         let world = World::new();
         let device = world.new_obj(Model::Device(DeviceModel::default()));
         FakePlatform {
-            threads: FakeThreads::for_world(world.clone()),
+            threads: FakeThreads::default(),
             registry_id: FAKE_REGISTRY_ID,
             device,
             world,

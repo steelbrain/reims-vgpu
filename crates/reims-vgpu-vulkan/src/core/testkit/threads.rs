@@ -2,22 +2,21 @@
 
 use std::sync::Arc;
 
-use crate::core::platform::os::{Threads, TimerClock};
-use crate::core::sync::{Condvar, Mutex, MutexGuard};
-use crate::core::testkit::objects::World;
+use crate::core::platform::os::Threads;
+use crate::core::sync::Mutex;
 
 /// `Threads` over `std::thread`: no Objective-C runs on a fake thread, so a Rust thread base is
 /// harmless here (4.5). Named spawns are recorded `(name, stack size)`, and each queue worker's
-/// start by its queue's label. Workers are unnamed. Timers wait on the clock it was made with.
-#[derive(Clone)]
+/// start by its queue's label. Workers are unnamed.
+#[derive(Clone, Default)]
 pub struct FakeThreads {
     inner: Arc<Inner>,
 }
 
+#[derive(Default)]
 struct Inner {
     spawned: Mutex<Vec<(&'static str, usize)>>,
     queues: Mutex<Vec<&'static str>>,
-    clock: Option<Arc<dyn TimerClock>>,
 }
 
 impl std::fmt::Debug for FakeThreads {
@@ -29,52 +28,7 @@ impl std::fmt::Debug for FakeThreads {
     }
 }
 
-impl Default for FakeThreads {
-    /// Threads that make no timers.
-    fn default() -> Self {
-        FakeThreads::on(None)
-    }
-}
-
-/// A fake process's virtual clock, as a timer's clock.
-struct WorldClock(Arc<World>);
-
-impl TimerClock for WorldClock {
-    fn now_on(&self, d: crate::core::platform::os::Deadline) -> u64 {
-        TimerClock::now_on(&self.0.clock, d)
-    }
-
-    fn wait_until(
-        &self,
-        cv: &Condvar,
-        g: &mut MutexGuard<'_, bool>,
-        d: crate::core::platform::os::Deadline,
-    ) {
-        TimerClock::wait_until(&self.0.clock, cv, g, d)
-    }
-}
-
 impl FakeThreads {
-    fn on(clock: Option<Arc<dyn TimerClock>>) -> FakeThreads {
-        FakeThreads {
-            inner: Arc::new(Inner {
-                spawned: Mutex::new(Vec::new()),
-                queues: Mutex::new(Vec::new()),
-                clock,
-            }),
-        }
-    }
-
-    /// Threads whose timers wait on `clock`.
-    pub fn with_clock(clock: Arc<dyn TimerClock>) -> FakeThreads {
-        FakeThreads::on(Some(clock))
-    }
-
-    /// Threads whose timers wait on `world`'s virtual clock.
-    pub fn for_world(world: Arc<World>) -> FakeThreads {
-        FakeThreads::with_clock(Arc::new(WorldClock(world)))
-    }
-
     /// Every named spawn so far.
     pub fn spawned(&self) -> Vec<(&'static str, usize)> {
         self.inner.spawned.lock().clone()
@@ -117,10 +71,6 @@ impl Threads for FakeThreads {
 
     fn handle(&self) -> Arc<dyn Threads> {
         Arc::new(self.clone())
-    }
-
-    fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
-        self.inner.clock.clone()
     }
 }
 

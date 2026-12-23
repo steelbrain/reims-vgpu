@@ -10,4 +10,4 @@ pub mod vm;
 
 pub use autorelease::Autorelease;
 pub use clock::{Clock, Deadline, MonoTime, TimedOut, WallTime};
-pub use threads::{Threads, TimerClock};
+pub use threads::Threads;

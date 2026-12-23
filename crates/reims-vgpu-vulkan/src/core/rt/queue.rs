@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::core::platform::os::{Threads, TimerClock};
+use crate::core::platform::os::Threads;
 #[cfg(test)]
 pub(crate) use crate::core::rt::block_env::current_label;
 use crate::core::rt::block_env::{Owned, Submitted, owned_chain};
@@ -48,16 +48,10 @@ use crate::core::sync::{Condvar, Mutex, MutexGuard};
 pub type Job = Box<dyn FnOnce() + Send + 'static>;
 
 /// Something that runs jobs asynchronously in submission order: a `SerialQueue`, or the host's
-/// queue (`host::HostQueue`). A source's target (`CoalescingSignal`, `Timer`).
+/// queue (`host::HostQueue`).
 pub trait Executor: Send + Sync {
     /// Runs `job` after every job submitted before it.
     fn exec_async(&self, job: Job);
-
-    /// A source's own block on this target (a handler invocation, the cancel callout). The
-    /// host's dispatch queue runs it at the queue's QoS; the default is [`Executor::exec_async`].
-    fn exec_source(&self, job: Job) {
-        self.exec_async(job)
-    }
 }
 
 /// How long a worker waits with nothing to do before it ends.
@@ -136,7 +130,6 @@ struct Shared {
     id: u64,
     label: &'static str,
     threads: Arc<dyn Threads>,
-    clock: Option<Arc<dyn TimerClock>>,
     state: Mutex<State>,
     /// Wakes the worker: a block queued, the queue given back, the last handle gone.
     work: Condvar,
@@ -178,7 +171,6 @@ impl SerialQueue {
             id: NEXT_QUEUE_ID.fetch_add(1, Ordering::Relaxed),
             label,
             threads: threads.handle(),
-            clock: threads.timer_clock(),
             state: Mutex::new(State {
                 items: VecDeque::new(),
                 owner: Owner::Idle,
@@ -206,11 +198,6 @@ impl SerialQueue {
         (self.shared().id, self.shared().label)
     }
 
-    /// The clock the queue's timers wait on (`rt::Timer`).
-    pub(crate) fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
-        self.shared().clock.clone()
-    }
-
     /// Runs `f` after every block submitted before it, on the queue's worker, with no handler (a
     /// raise in it with no handler of its own dies at the raise) and no holder
     /// ([`Hold::NONE`](crate::core::rt::Hold::NONE)), owning only this queue.
@@ -231,26 +218,6 @@ impl SerialQueue {
     pub fn is_current(&self) -> bool {
         let id = self.shared().id;
         owned_chain().iter().any(|&(i, _)| i == id)
-    }
-
-    /// The queue, held by the caller from now, when it is idle with nothing queued: no worker
-    /// runs a block of it and no sync caller holds or waits for it. A block or turn submitted from
-    /// now on waits behind the caller's, which [`HeldTurn::run`] runs on the caller's thread as a
-    /// sync block. `None`, holding nothing, when the queue is busy, and on a thread that owns it
-    /// already. Nothing waits and no thread is woken to take it.
-    pub fn hold_if_idle(&self) -> Option<HeldTurn<'_>> {
-        if self.is_current() {
-            return None;
-        }
-        let mut st = self.shared().state.lock();
-        if st.owner != Owner::Idle || !st.items.is_empty() {
-            return None;
-        }
-        st.owner = Owner::Caller;
-        Some(HeldTurn {
-            queue: self,
-            _not_send: std::marker::PhantomData,
-        })
     }
 
     /// Runs `f` on the caller's thread once every block submitted before it has run, and holds
@@ -279,28 +246,6 @@ impl SerialQueue {
         let out = block.run(f);
         drop(release);
         out
-    }
-}
-
-/// A queue its caller holds ([`SerialQueue::hold_if_idle`]) until it runs its block or drops.
-/// Thread-bound (`!Send`): the caller gives the queue up.
-pub struct HeldTurn<'a> {
-    queue: &'a SerialQueue,
-    _not_send: std::marker::PhantomData<*const ()>,
-}
-
-impl HeldTurn<'_> {
-    /// Runs `f` as the queue's `sync` runs its block (module doc), then gives the queue up.
-    pub fn run<R>(self, f: impl FnOnce() -> R + Send) -> R {
-        let mut owned = owned_chain();
-        owned.push(self.queue.me());
-        Submitted::new(owned, false).run(f)
-    }
-}
-
-impl Drop for HeldTurn<'_> {
-    fn drop(&mut self) {
-        self.queue.shared().give_up();
     }
 }
 
@@ -492,7 +437,6 @@ mod tests {
     use crate::core::raise::OnFault;
     use crate::core::raise::RaiseResult;
     use crate::core::raise::death::DeathSite;
-    use crate::core::rt::signal::CoalescingSignal;
     use crate::core::rt::thread::is_our_thread;
     use crate::core::rt::thread::test_threads::StdThreads;
     use crate::core::testkit::capture::{expect_death, raise};
@@ -521,51 +465,6 @@ mod tests {
             label: current_label(),
             ours: is_our_thread(),
         }
-    }
-
-    /// An idle queue is held at once: its block runs on the caller's thread with the queue
-    /// current, and a block submitted meanwhile runs after it
-    #[test]
-    fn hold_if_idle_runs_on_the_callers_thread_ahead_of_later_blocks() {
-        let queue = q("q");
-        queue.sync(|| ());
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let turn = queue.hold_if_idle().expect("an idle queue");
-        let l = log.clone();
-        queue.exec_async(move || l.lock().push(("later", seen())));
-        std::thread::sleep(Duration::from_millis(20));
-        let l = log.clone();
-        turn.run(move || l.lock().push(("held", seen())));
-        queue.sync(|| ());
-        let log = log.lock().clone();
-        assert_eq!(log.len(), 2);
-        assert_eq!(log[0].0, "held");
-        assert_eq!(log[0].1.thread, std::thread::current().id());
-        assert_eq!(log[0].1.label, Some("q"));
-        assert_eq!(log[1].0, "later");
-        assert_ne!(log[1].1.thread, std::thread::current().id());
-    }
-
-    /// A busy queue, or one the thread owns, is not held, and nothing waits
-    #[test]
-    fn hold_if_idle_hands_a_busy_queue_back() {
-        let queue = q("q");
-        let (started, running) = mpsc::channel();
-        let (release, held) = mpsc::channel::<()>();
-        queue.exec_async(move || {
-            let _ = started.send(());
-            let _ = held.recv();
-        });
-        running.recv_timeout(WAIT).unwrap();
-        assert!(queue.hold_if_idle().is_none());
-        queue.exec_async(|| ());
-        drop(release);
-        queue.sync(|| ());
-        let q2 = queue.clone();
-        assert!(queue.sync(move || q2.hold_if_idle().is_none()));
-        // A turn dropped unrun gives the queue up.
-        drop(queue.hold_if_idle().expect("an idle queue"));
-        queue.sync(|| ());
     }
 
     /// Async blocks run in FIFO order
@@ -635,24 +534,6 @@ mod tests {
             )
         );
         assert_eq!(current_label(), None);
-    }
-
-    /// A DATA_OR source on `reims-vgpu.iosurface`: its handler runs as a block of the queue
-    #[test]
-    fn a_source_handler_runs_as_a_block_of_its_queue() {
-        let hw_queue = q("reims-vgpu.iosurface");
-        let (tx, rx) = mpsc::channel();
-        let tx = Mutex::new(tx);
-        let source = CoalescingSignal::new_or(Arc::new(hw_queue.clone()), move |_| {
-            let _ = tx.lock().send(seen());
-        });
-        source.merge(1);
-        let got = rx.recv_timeout(WAIT).ok();
-        assert_eq!(
-            got.as_ref().map(|s| (s.label, s.ours)),
-            Some((Some("reims-vgpu.iosurface"), true))
-        );
-        source.cancel();
     }
 
     /// The worker ends once the last reference is gone and what was queued has run

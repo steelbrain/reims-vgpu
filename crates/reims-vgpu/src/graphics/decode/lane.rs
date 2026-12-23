@@ -1331,12 +1331,6 @@ mod tests {
         fn handle(&self) -> Arc<dyn Threads> {
             Arc::new(HintLog(Arc::clone(&self.0)))
         }
-
-        fn timer_clock(
-            &self,
-        ) -> Option<Arc<dyn reims_vgpu_vulkan::core::platform::os::TimerClock>> {
-            None
-        }
     }
 
     /// Each of a lane's threads, its own and the budget's, gives itself the walk hints before it

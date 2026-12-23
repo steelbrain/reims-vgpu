@@ -11,10 +11,8 @@
 
 use std::sync::Arc;
 
-use crate::core::platform::os::{Threads, TimerClock};
+use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
-
-use super::clock::LinuxClock;
 
 /// The bytes of a thread's name Linux keeps (`TASK_COMM_LEN` less its NUL).
 const NAME_BYTES: usize = 15;
@@ -47,7 +45,7 @@ fn spawn_thread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + 
     }
 }
 
-/// The process's threads, and its clock for timers.
+/// The process's threads.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LinuxThreads;
 
@@ -94,10 +92,6 @@ impl Threads for LinuxThreads {
 
     fn handle(&self) -> Arc<dyn Threads> {
         Arc::new(*self)
-    }
-
-    fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
-        Some(Arc::new(LinuxClock::new()))
     }
 }
 

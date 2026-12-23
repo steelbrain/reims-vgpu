@@ -11,10 +11,8 @@
 
 use std::sync::Arc;
 
-use crate::core::platform::os::{Threads, TimerClock};
+use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
-
-use super::clock::WindowsClock;
 
 /// A detached thread named `name` with `stack_size` bytes of stack that runs `body`. A refused
 /// thread ends the process.
@@ -31,7 +29,7 @@ fn spawn_thread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + 
     }
 }
 
-/// The process's threads, and its clock for timers.
+/// The process's threads.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsThreads;
 
@@ -61,10 +59,6 @@ impl Threads for WindowsThreads {
 
     fn handle(&self) -> Arc<dyn Threads> {
         Arc::new(*self)
-    }
-
-    fn timer_clock(&self) -> Option<Arc<dyn TimerClock>> {
-        Some(Arc::new(WindowsClock::new()))
     }
 }
 
