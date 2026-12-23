@@ -12725,7 +12725,7 @@ impl<P: Platform> Caches<P> {
                 }
             }
         };
-        let bytes: u64 = pages.runs.iter().map(|&(_, bytes)| bytes).sum();
+        let bytes = pages.prefix_ends.last().map_or(0, |&end| end);
         if span.is_empty() || span.end > bytes {
             return Ok(Err(format!(
                 "the bytes {span:?} of the block at {block:#x}, whose pages hold {bytes}"
