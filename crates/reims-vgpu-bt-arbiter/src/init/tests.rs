@@ -97,7 +97,8 @@ fn stacks_reads_are_answered_from_r_without_reaching_it() {
 /// Neither stack is told of the stored link keys' commands, which the arbiter never sends R;
 /// the guest is told only of the commands it may send, where R has them: its event mask,
 /// random address, creates and advertising sets, legacy advertising, scanning, its entries in
-/// the accept and resolving lists with address resolution, its links' commands, BR/EDR's
+/// the accept and resolving lists with address resolution, the reads and sums that change
+/// nothing in R, its default PHY, its links' commands, BR/EDR's
 /// settings it keeps in a view of its own, its classic links' creates, accepts, pairing
 /// replies and commands, and its inquiries and remote name requests, where their bits are
 /// known; no periodic advertising, periodic advertiser list or host-owned command.
@@ -116,7 +117,8 @@ fn each_stack_is_told_only_what_it_may_send() {
         0x1408, 0x2013, 0x2015, 0x2016, 0x2019, 0x201a, 0x201b, 0x2030, 0x2032, 0x2006, 0x2008,
         0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d,
         0x200b, 0x200c, 0x2041, 0x2042, 0x2010, 0x2011, 0x2012, 0x2027, 0x2028, 0x2029, 0x202b,
-        0x202c, 0x202d, 0x204e,
+        0x202c, 0x202d, 0x204e, 0x2017, 0x2018, 0x201c, 0x202f, 0x2031, 0x204b, 0x2020, 0x2021,
+        0x2022,
     ] {
         bits::set(&mut want, op);
     }

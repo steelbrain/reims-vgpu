@@ -13,11 +13,11 @@
 /// 0x2013 and 0x2016 (octet 27: 0x04, 0x20).
 const RUN_1: (u16, u16, usize) = (0x2001, 0x201f, 200);
 
-/// The second run: LE Read Local P-256 Public Key (0x2025) to LE Set Privacy Mode (0x204e), from
-/// bit 273 (octet 34, bit 1). The stack tests 0x2025 and 0x2026 (octet 34: 0x02, 0x04), 0x2029
-/// and 0x202a (octet 34: 0x20, 0x40), 0x202e (octet 35: 0x04), 0x2041 to 0x2043 (octet 37:
-/// 0x20, 0x40, 0x80), 0x204b (octet 38: 0x80) and 0x204e (octet 39: 0x04).
-const RUN_2: (u16, u16, usize) = (0x2025, 0x204e, 273);
+/// The second run: LE Remote Connection Parameter Request Reply (0x2020) to LE Set Privacy Mode
+/// (0x204e), from bit 268 (octet 33, bit 4). The stack tests 0x2025 and 0x2026 (octet 34: 0x02,
+/// 0x04), 0x2029 and 0x202a (octet 34: 0x20, 0x40), 0x202e (octet 35: 0x04), 0x2041 to 0x2043
+/// (octet 37: 0x20, 0x40, 0x80), 0x204b (octet 38: 0x80) and 0x204e (octet 39: 0x04).
+const RUN_2: (u16, u16, usize) = (0x2020, 0x204e, 268);
 
 /// Single commands, at the octet and bit the stack tests.
 const SINGLE: &[(u16, usize, u8)] = &[
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn unknown_positions_are_none() {
         for op in [
-            0x0c03_u16, 0x0c21, 0x0c22, 0x0c7c, 0x1001, 0x2020, 0x2024, 0x204f, 0xfc01,
+            0x0c03_u16, 0x0c21, 0x0c22, 0x0c7c, 0x1001, 0x204f, 0xfc01,
         ] {
             assert_eq!(position(op), None, "{op:#06x}");
         }

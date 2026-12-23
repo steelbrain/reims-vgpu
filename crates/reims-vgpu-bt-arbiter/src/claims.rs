@@ -159,9 +159,11 @@ const READS: [u16; 12] = [
 /// The commands the guest is told R has, where R has them and their bits are known
 /// ([`bits`]): the reads answered here, its LE event mask and random address, its connections'
 /// creation, scanning, its entries in the filter accept list and the resolving list with
-/// address resolution, and the commands on a link of its own. Each later share of LE state with
-/// the guest adds its commands here.
-const GUEST_COMMANDS: [u16; 34] = [
+/// address resolution, the reads and sums that change nothing in R, and the commands on a link
+/// of its own. A macOS guest leaves its adapter off where LE Read Supported States is not among
+/// them (measured on macOS 26.7.2). Each later share of LE state with the guest adds its
+/// commands here.
+const GUEST_COMMANDS: [u16; 43] = [
     0x2001, // LE Set Event Mask
     0x2005, // LE Set Random Address
     0x200d, // LE Create Connection
@@ -185,6 +187,12 @@ const GUEST_COMMANDS: [u16; 34] = [
     0x2003, // LE Read Local Supported Features
     0x200f, // LE Read Filter Accept List Size
     0x202a, // LE Read Resolving List Size
+    0x2017, // LE Encrypt
+    0x2018, // LE Rand
+    0x201c, // LE Read Supported States
+    0x202f, // LE Read Maximum Data Length
+    0x2031, // LE Set Default PHY
+    0x204b, // LE Read Transmit Power
     0x0406, // Disconnect
     0x041d, // Read Remote Version Information
     0x1408, // Read Encryption Key Size
@@ -194,6 +202,9 @@ const GUEST_COMMANDS: [u16; 34] = [
     0x2019, // LE Enable Encryption
     0x201a, // LE Long Term Key Request Reply
     0x201b, // LE Long Term Key Request Negative Reply
+    0x2020, // LE Remote Connection Parameter Request Reply
+    0x2021, // LE Remote Connection Parameter Request Negative Reply
+    0x2022, // LE Set Data Length
     0x2030, // LE Read PHY
     0x2032, // LE Set PHY
 ];

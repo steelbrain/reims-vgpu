@@ -66,6 +66,8 @@ const LEGACY_SCAN_RESPONSE: u16 = 0x2009;
 const LEGACY_ENABLE: u16 = 0x200a;
 /// LE Create Connection Cancel.
 pub(super) const CREATE_CANCEL: u16 = 0x200e;
+/// LE Set Default PHY.
+const DEFAULT_PHY: u16 = 0x2031;
 /// LE Set Advertising Set Random Address.
 const SET_ADDRESS: u16 = 0x2035;
 /// LE Set Extended Advertising Parameters.
@@ -123,8 +125,9 @@ pub(super) const SCAN_TIMEOUT: &str =
 
 /// Whether the guest may send `opcode`, an LE command without a handle: its event mask, its
 /// random address, its creates, advertising (which the arbiter refuses later on an R that
-/// cannot share it), scanning, and its entries in the filter accept list and the resolving
-/// list with address resolution.
+/// cannot share it), scanning, its entries in the filter accept list and the resolving list
+/// with address resolution, its default PHY, and what changes nothing in R (LE Encrypt, LE
+/// Rand, and the reads of its states, data length and transmit power).
 pub(super) fn guest_may(opcode: u16) -> bool {
     matches!(
         opcode,
@@ -146,6 +149,12 @@ pub(super) fn guest_may(opcode: u16) -> bool {
             | 0x2027..=0x2029
             | 0x202b..=0x202d
             | 0x204e
+            | DEFAULT_PHY
+            | 0x2017
+            | 0x2018
+            | 0x201c
+            | 0x202f
+            | 0x204b
     )
 }
 
@@ -267,6 +276,8 @@ impl Arbiter {
                 self.host_adv = on.then(|| c.clone());
                 self.reply(stack, op, hci::SUCCESS);
             }
+            // A preference for links to come, which R has one of: the host's.
+            DEFAULT_PHY if !host => self.reply(stack, op, hci::SUCCESS),
             CREATE | EXT_CREATE => self.create(stack, c),
             CREATE_CANCEL => self.cancel(stack),
             LEGACY_PARAMS | LEGACY_DATA | LEGACY_SCAN_RESPONSE | LEGACY_ENABLE if !host => {

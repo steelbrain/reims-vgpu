@@ -118,8 +118,11 @@ pub fn named(params: &[u8]) -> Option<[u8; 6]> {
 /// - The flow control the guest sets toward its controller (Set Controller To Host Flow Control,
 ///   Host Buffer Size), which is between the guest and the model, and the guest's LE
 ///   host support, which the model's page 1 of the extended features answers back ([`merge`]):
-///   the host adapter's own are the host's.
-pub const KEPT: [u16; 8] = [
+///   the host adapter's own are the host's. So is the data length the guest suggests for links
+///   to come.
+/// - LE Read Advertising Physical Channel Tx Power, which an adapter whose advertising sets the
+///   arbiter shares refuses, as a command of legacy advertising's (volume 4, part E, 3.1.1).
+pub const KEPT: [u16; 11] = [
     0x1001, // Read Local Version Information
     0x0c0d, // Read Stored Link Key
     0x0c11, // Write Stored Link Key
@@ -128,6 +131,9 @@ pub const KEPT: [u16; 8] = [
     0x0c33, // Host Buffer Size
     0x0c6c, // Read LE Host Support
     0x0c6d, // Write LE Host Support
+    0x2007, // LE Read Advertising Physical Channel Tx Power
+    0x2023, // LE Read Suggested Default Data Length
+    0x2024, // LE Write Suggested Default Data Length
 ];
 
 /// Whether `opcode` is a standard command's: of groups 1 to 8 (volume 4, part E, 7), neither the

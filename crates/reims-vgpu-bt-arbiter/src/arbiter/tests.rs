@@ -8,7 +8,7 @@ use crate::hci;
 use crate::rig::{Rig, acl, command, drain, event, opcode};
 use crate::scan::SEEN;
 use crate::virt::Caps;
-use reims_vgpu_wireless::bluetooth::h4;
+use reims_vgpu_wireless::bluetooth::{h4, sharing};
 
 const GUEST_HANDLE: u16 = 0x0001;
 const HOST_HANDLE: u16 = 0x0002;
@@ -566,4 +566,68 @@ fn acl_data_on_no_link_never_reaches_r() {
     assert!(a.next_packet(End::Real).is_none());
     assert_eq!(a.count("ACL data from G on no link of R's, dropped"), 1);
     assert_eq!(a.count("ACL data from H on no link of R's, dropped"), 1);
+}
+
+/// The commands macOS sends its adapter from its start until it scans, in order and each once,
+/// as captured on 13.7.8 to 26.7.2, the same on each, and the two more that 11.7.11 sends; an
+/// inquiry response's parameters are left zeros.
+const MACOS_START: [(u16, &[u8]); 32] = [
+    (0x0c03, &[]),
+    (0x1001, &[]),
+    (0x1002, &[]),
+    (0x1009, &[]),
+    (0x1003, &[]),
+    (0x1004, &[2]),
+    (0x2003, &[]),
+    (0x0c01, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f]),
+    (0x2001, &[0x1f, 0, 0, 0, 0, 0, 0, 0]),
+    (0x0c56, &[1]),
+    (0x0c6d, &[1, 1]),
+    (0x2002, &[]),
+    (0x202f, &[]),
+    (0x2024, &[0xfb, 0, 0x48, 0x08]),
+    (0x201c, &[]),
+    (0x200f, &[]),
+    (0x1005, &[]),
+    (0x0c33, &[0x01, 0x04, 0xff, 0x01, 0x00, 0x01, 0x00]),
+    (0x0c31, &[0]),
+    (0x080f, &[5, 0]),
+    (0x0c16, &[0xa0, 0x1f]),
+    (0x0c18, &[0, 0x20]),
+    (0x0c1c, &[0, 0x08, 0x12, 0]),
+    (0x0c1e, &[0, 0x08, 0x12, 0]),
+    (0x0c47, &[0]),
+    (0x2010, &[]),
+    (0x0c26, &[0x60, 0]),
+    (0x0c45, &[2]),
+    (0x0c52, &[0; 241]),
+    (0x0c24, &[0x04, 0x01, 0x38]),
+    (0x200b, &[0, 0xe0, 0x01, 0x30, 0, 1, 0]),
+    (0x200c, &[1, 1]),
+];
+
+/// Every command of macOS's start that the model sends the arbiter succeeds there, and is named
+/// among the guest's where the model takes its name from the arbiter: macOS 26.7.2 leaves the
+/// adapter off where one it needs is not named (LE Read Supported States).
+#[test]
+fn every_command_of_macos_start_is_named_and_succeeds() {
+    let mut rig = Rig::new(Caps {
+        kernel: true,
+        ..Caps::default()
+    });
+    rig.settle();
+    let named: [u8; 64] = rig.send(Stack::Guest, 0x1002, &[])[1..].try_into().unwrap();
+    for (op, params) in MACOS_START {
+        if !sharing::forwards(op) {
+            continue;
+        }
+        assert!(
+            !sharing::shared(op) || bits::has(&named, op),
+            "{op:#06x} is not named"
+        );
+        let answer = rig.send(Stack::Guest, op, params);
+        assert_eq!(answer.first(), Some(&hci::SUCCESS), "{op:#06x}");
+    }
+    assert!(rig.r.scanning());
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
