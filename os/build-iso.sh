@@ -22,7 +22,10 @@
 #      plymouth theme, the boot splash, into it;
 #   3a. checks that the repositories below have every package the installer's packages step
 #      installs from them (airootfs/etc/calamares/modules/reimsos-packages-online.conf);
-#   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
+#   3b. where the repositories' cachyos-calamares, the installer, needs an older kpmcore than
+#      theirs (Arch Linux moves to a new one before CachyOS builds the installer against it), puts
+#      that one, which os/kpmcore-pins names, in a repository of the build's own, ahead of them;
+#   3c. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
 #      the live system at /usr/share/reimsos/repo, with the closure of their dependencies from
 #      the repositories below, in a repository the live system's pacman.conf names as
 #      [reimsos], for the installer, which installs reimsos from it alone, with no network, into
@@ -30,7 +33,9 @@
 #      ISO carries none, and its installer stops at that step, saying so;
 #   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
 #      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
-#      reproducible, and its package list, written beside it, records what it holds;
+#      reproducible, and its package list, written beside it, records what it holds; then checks
+#      in the live system's tree that the installer and each of its modules load, every library
+#      they name found, and fails the build where one is not;
 #   5. writes into the out directory the ISO, reimsos-<version>-x86_64.iso (<version> is
 #      --version's, a release's version such as 2026-12-06.37a1d7a, else the build's day in UTC,
 #      2026.12.06), its package list (.pkgs.txt: the live system's, then the repository's),
@@ -39,7 +44,8 @@
 #   6. fails where the ISO is 2 GiB or more, the most a GitHub release takes in one file.
 #
 # What it reaches: Arch Linux's mirrors (the container's mirrorlist), CachyOS's mirror (the
-# profile's pacman.conf) and keyserver.ubuntu.com, for CachyOS's key.
+# profile's pacman.conf), keyserver.ubuntu.com, for CachyOS's key, and archive.archlinux.org,
+# where step 3b takes an older kpmcore.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -136,6 +142,36 @@ pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Sp --print-format 
     die "the repositories lack a package of $online_conf (pacman's error above)"
 echo "build-iso: the repositories have the ${#online[@]} packages the installer's packages step names"
 
+# The installer's partitioning library, kpmcore: cachyos-calamares is linked to one version of it,
+# libkpmcore.so.N, and names only `kpmcore` as its dependency, so pacman installs the two together
+# whether or not they fit, and an installer whose library is missing never starts. From Arch
+# Linux's kpmcore 26.12.0 (libkpmcore.so.14, 2026-12-04) on, the installer needed .so.13.
+fit=$work/kpmcore-fit
+mkdir -p "$fit/packages" "$fit/calamares"
+pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Swdd --noconfirm \
+    --cachedir "$fit/packages" cachyos-calamares kpmcore > /dev/null
+bsdtar -xf "$fit"/packages/cachyos-calamares-*.pkg.tar.zst -C "$fit/calamares" usr/bin usr/lib
+needed=$({ find "$fit/calamares" -type f -exec readelf -d {} + 2> /dev/null || true; } |
+    sed -n 's/.*(NEEDED).*\[\(libkpmcore\.so\.[0-9]*\)\].*/\1/p' | sort -u)
+[[ $needed =~ ^libkpmcore\.so\.[0-9]+$ ]] ||
+    die "cachyos-calamares needs one libkpmcore.so.N, and this one needs: ${needed:-none}"
+if bsdtar -tf "$fit"/packages/kpmcore-*.pkg.tar.zst | grep -xF "usr/lib/$needed" > /dev/null; then
+    echo "build-iso: the repositories' kpmcore has the installer's $needed"
+else
+    read -r _ package sum < <(grep "^$needed " "$here/kpmcore-pins") ||
+        die "the installer needs $needed, which the repositories' kpmcore lacks and $here/kpmcore-pins does not name"
+    echo "build-iso: the repositories' kpmcore lacks the installer's $needed: taking $package"
+    older=$work/kpmcore-repo
+    mkdir -p "$older"
+    curl -fsSL --retry 3 -o "$older/$package" "https://archive.archlinux.org/packages/k/kpmcore/$package"
+    echo "$sum  $older/$package" | sha256sum -c - > /dev/null || die "$package is not the file $here/kpmcore-pins names"
+    (cd "$older" && repo-add -q kpmcore-fit.db.tar.zst "./$package")
+    # Ahead of [cachyos]: pacman takes a package from the first repository that has it. SigLevel =
+    # Never: the checksum above has checked the package.
+    sed -i "0,/^\[cachyos\]/s||[kpmcore-fit]\nSigLevel = Never\nServer = file://$older\n\n[cachyos]|" \
+        "$work/profile/pacman.conf"
+fi
+
 # Reims OS's own packages, for the installer, where --repo gives them, with every package they
 # depend on: the repository inside the live system's image, which its pacman.conf names. The
 # installer installs reimsos from this repository alone, with no network
@@ -172,6 +208,19 @@ fi
 echo "build-iso: running mkarchiso"
 mkdir -p "$out"
 mkarchiso -v -w "$work/mkarchiso" -o "$work/iso-out" "$work/profile"
+
+# The installer loads: every library that it, its own libraries and its modules name is in the
+# live system. A module that does not load ends the installer as it starts.
+live=$work/mkarchiso/x86_64/airootfs
+mapfile -t installer < <(cd "$live" && find usr/bin/calamares usr/lib/libcalamares*.so* \
+    usr/lib/calamares -type f \( -name calamares -o -name '*.so*' \) | sort)
+((${#installer[@]} > 1)) || die "found no installer in $live"
+missing=$({ chroot "$live" ldd "${installer[@]/#//}" 2>&1 || true; } | awk '
+    /^\/.*:$/ { file = $0 }
+    /not found/ { print file $0 }')
+[[ -z $missing ]] || die "the live system's installer does not load:
+$missing"
+echo "build-iso: the installer and its libraries and modules, ${#installer[@]} files, find every library"
 
 shopt -s nullglob
 isos=("$work"/iso-out/*.iso)

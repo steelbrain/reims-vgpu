@@ -44,7 +44,9 @@
 #   3. the command line has vga=0x318 and module_blacklist=nouveau; nouveau is not loaded, and
 #      the kernel refuses to load it; each DRM card is driven by simpledrm, on the mode the
 #      video BIOS set;
-#   each: the session reaches sway; and, once the reads are done, the guest powers itself off.
+#   each: the session reaches sway; the installer's window shows within 120 s of that (its REIMSOS
+#   line), and where it does not, the installer's last log lines are printed; and, once the reads
+#   are done, the guest powers itself off.
 # The power-off: liveuser's shell runs `sudo -n systemctl poweroff`, and QMP's SHUTDOWN event with
 # the reason guest-shutdown must come on the waiter's connection within 60 s, after which QEMU
 # exits. Under -no-reboot a reboot is a SHUTDOWN with the reason guest-reset, which fails, as do
@@ -163,6 +165,8 @@ entry, qemu_pid = int(sys.argv[4]), int(sys.argv[5])
 restarts, test_disk = int(sys.argv[6]), sys.argv[7] != "0"
 start = time.monotonic()
 SESSION_TIMEOUT = 240
+# The installer's window, after the session is up: reimsos-live-installer starts it at once.
+INSTALLER_TIMEOUT = 120
 LOGIN_TIMEOUT = 90
 READ_TIMEOUT = 120
 # A UEFI boot's first attempt whose serial log (QEMU's) holds nothing past OVMF's first line for
@@ -502,6 +506,7 @@ if up is None:
         f"{'' if qemu_alive() else ' (QEMU ended)'}")
     qmp("screendump", {"filename": os.path.join(out, f"{name}-end.ppm")})
     sys.exit(1)
+installer = wait(rb"REIMSOS installer-window-shown", INSTALLER_TIMEOUT)
 qmp("screendump", {"filename": os.path.join(out, f"{name}-session.ppm")})
 
 # liveuser on the serial console's getty, then the reads, each line prefixed with its tag.
@@ -540,6 +545,7 @@ reads = [
     ("sway", "pgrep -ax sway"),
     ("outputs", 'SWAYSOCK=$(ls /run/user/"$(id -u)"/sway-ipc.*.sock | head -n 1) '
                 "swaymsg -p -t get_outputs | head -n 4"),
+    ("installer", "pgrep -ax calamares || echo 'not running'; tail -n 5 /tmp/calamares.log"),
     ("state", "systemctl is-system-running; systemctl --failed --no-legend --plain"),
     ("errors", "sudo -n journalctl -b -p err --no-pager -o short-monotonic | tail -n 40"),
 ]
@@ -571,7 +577,10 @@ drivers = [line.split()[1] for line in got["drm"] if len(line.split()) == 2]
 refused = (any(line.startswith("exit=") and line != "exit=0" for line in got["modprobe"])
            and got["lsmod-after"] == ["none"]
            and any(re.search(r"nouveau.*blacklisted", line, re.I) for line in got["dmesg"]))
-checks = [("session reaches sway", True)]
+checks = [("session reaches sway", True), ("the installer's window shows", installer is not None)]
+if installer is None:
+    for line in got["installer"]:
+        say(f"installer: {line}")
 if entry == 1:
     checks += [
         ("cmdline has module_blacklist=nouveau", "module_blacklist=nouveau" in args),

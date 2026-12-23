@@ -1,0 +1,4 @@
+# The kpmcore packages that os/build-iso.sh takes from Arch Linux's archive while the installer,
+# cachyos-calamares, needs a library that the repositories' kpmcore no longer has. Each line: the
+# library, the last package that has it, and that package's SHA-256.
+libkpmcore.so.13 kpmcore-26.08.3-1-x86_64.pkg.tar.zst 1316a7049e3f722e4d5108a9908d1bea1acd1e4574612ffcf57c756d2970c057
