@@ -1,6 +1,6 @@
 //! The radio on two real hosts, by hand (the ignored tests here): one host's idle Wi-Fi is the
 //! access point of a made-up network, and another's joins it. Each needs NetworkManager's network
-//! control, and so runs as root where no session at the host has it.
+//! control: the user has it where they are at the host's own seat, and else root runs it.
 //!
 //! What they make takes no routes and no IPv4 address, is never on disk or connected by itself,
 //! and is bound to this process's own connection to the bus: NetworkManager ends it and drops it
@@ -91,6 +91,11 @@ fn sweep(uuid: &str) {
     if let Ok(kept) = kept {
         caller.call(kept[0].text().unwrap(), PROFILE, "Delete", &[]);
     }
+}
+
+/// Whom the trial's own profiles belong to: nobody where root runs it.
+fn owner() -> Option<String> {
+    user().map(|user| format!("user:{user}:"))
 }
 
 /// [`sweep`], however the test ends.
@@ -200,12 +205,15 @@ fn an_access_point() {
         let text = std::fs::read_to_string(&counter).unwrap();
         text.trim().parse().unwrap()
     };
+    let owner = owner();
+    let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
     let settings = [
         (
             "connection",
             vec![
                 ("type", Arg::Text("802-11-wireless")),
                 ("autoconnect", Arg::Bool(false)),
+                ("permissions", Arg::Texts(&owner)),
             ],
         ),
         (
@@ -424,10 +432,13 @@ fn a_station_goes_back() {
     let mut caller = Caller::new();
     let (_, profiles) = caller.idle();
     let swept = Swept(uuid.clone());
+    let owner = owner();
+    let owner: Vec<&str> = owner.iter().map(String::as_str).collect();
     let settings = [
         (
             "connection",
             vec![
+                ("permissions", Arg::Texts(&owner)),
                 ("type", Arg::Text("802-11-wireless")),
                 ("id", Arg::Text(first)),
                 ("uuid", Arg::Text(&uuid)),
