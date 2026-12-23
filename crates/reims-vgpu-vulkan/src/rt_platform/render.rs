@@ -2381,8 +2381,9 @@ mod tests {
                         drop(of);
                         cb = next;
                     }
-                    // Each draw's depth, nearer or farther than those before it.
-                    let depth = 0.9 - (n * 37 % 60) as f64 * 0.01 - n as f64 * 0.003;
+                    // Each draw's depth: about half of them hidden by those before, and some of
+                    // the counted ones in front of all the first pass drew.
+                    let depth = 0.9 - (n * 37 % 60) as f64 * 0.003 - n as f64 * 0.012;
                     encode(RenderCmd::SetViewport {
                         viewport: MtlViewport {
                             origin_x: (n % 7) as f64,
