@@ -1446,8 +1446,8 @@ Shared pool, as on Linux and macOS
 
 All three kinds of memory are 4 KiB pages that WHPX maps Read, Write and
 Execute: the guest's RAM is QEMU's view of a section, the region the library's
-own section viewed into QEMU, and a pool piece the library's memory, committed
-and touched whole before the piece goes out.
+private memory, committed as it is made, and a pool piece the library's memory,
+committed and touched whole before the piece goes out.
 
 **Measured** on a Windows host (a UHD 630, macOS 26.7.2 with 8 vCPUs and
 16 GiB, 2026-11-19), the pool costs nothing that shows: with it and without,
