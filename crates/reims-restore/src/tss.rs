@@ -258,18 +258,16 @@ impl TssClient {
         self.ticket(id, &req).context("the Cryptex1 ticket")
     }
 
-    /// A LocalPolicy's manifest for `ecid`, as IM4M DER, for the restore OS's
-    /// `RecoveryOSLocalPolicy` request: `args` are the request's `Arguments`, whose
-    /// `Ap,NextStageIM4MHash`, `Ap,RecoveryOSPolicyNonceHash` and `Ap,VolumeUUID` (and
-    /// `Ap,LocalBoot`, `ApNonce`, where present) go into the request. The LocalPolicy itself is
+    /// The manifest of a recoveryOS's LocalPolicy for `ecid`, as IM4M DER
+    /// ([`local_policy_request`]). The LocalPolicy itself is
     /// `img4::stitch_img4(&img4::LPOL_IM4P, &ticket)`.
     pub fn local_policy_ticket(
         &self,
         id: &Identity,
-        args: &Dictionary,
         ecid: u64,
+        args: &LocalPolicyArgs,
     ) -> Result<Vec<u8>> {
-        let req = local_policy_request(id, args, ecid)?;
+        let req = local_policy_request(id, ecid, args)?;
         self.ticket(id, &req).context("the LocalPolicy's manifest")
     }
 
@@ -594,38 +592,48 @@ pub fn cryptex1_request(id: &Identity, ecid: u64, nonce: &[u8; 32]) -> Result<Re
     })
 }
 
-/// The request for a LocalPolicy's manifest (the restore OS's `RecoveryOSLocalPolicy`), from the
-/// request's `Arguments`.
-pub fn local_policy_request(id: &Identity, args: &Dictionary, ecid: u64) -> Result<Request> {
-    let mut params = Dictionary::new();
-    params.insert("ApECID".into(), Value::Integer(ecid.into()));
-    for key in ["ApChipID", "ApBoardID", "ApSecurityDomain"] {
-        params.insert(key.into(), Value::Integer(id.int(key)?.into()));
-    }
-    params.insert(
-        "Ap,LocalBoot".into(),
-        args.get("Ap,LocalBoot")
-            .cloned()
-            .unwrap_or(Value::Boolean(true)),
-    );
-    params.insert("Ap,LocalPolicy".into(), local_policy_entry());
-    for key in [
-        "Ap,NextStageIM4MHash",
-        "Ap,RecoveryOSPolicyNonceHash",
-        "ApNonce",
-    ] {
-        if let Some(v) = args.get(key) {
-            params.insert(key.into(), v.clone());
-        }
-    }
-    if let Some(v) = args.get("Ap,VolumeUUID") {
-        params.insert(
-            "Ap,VolumeUUID".into(),
-            Value::Data(volume_uuid(v)?.as_bytes().to_vec()),
-        );
-    }
+/// What a recoveryOS's LocalPolicy is bound to besides its VM: the arguments of the restore OS's
+/// `RecoveryOSLocalPolicy` request.
+pub struct LocalPolicyArgs {
+    /// The SHA-384 of the manifest of the stage it lets boot, `Ap,NextStageIM4MHash`.
+    pub next_stage: [u8; 48],
+    /// The SHA-384 of recoveryOS's policy nonce, `Ap,RecoveryOSPolicyNonceHash`.
+    pub policy_nonce: [u8; 48],
+    /// The volume group it is for, `Ap,VolumeUUID`.
+    pub volume: uuid::Uuid,
+}
+
+/// The request for a LocalPolicy's manifest, as the restore OS's `RecoveryOSLocalPolicy` asks for
+/// it. It names no build: it covers the LocalPolicy IM4P alone, by its digest, trusted.
+pub fn local_policy_request(id: &Identity, ecid: u64, args: &LocalPolicyArgs) -> Result<Request> {
+    let mut lpol = Dictionary::new();
+    let digest = img4::sha384(&img4::LPOL_IM4P);
+    lpol.insert("Digest".into(), Value::Data(digest.to_vec()));
+    lpol.insert("Trusted".into(), Value::Boolean(true));
     let mut body = client_tags();
-    local_policy_tags(&mut body, &params)?;
+    for (key, v) in [
+        ("@ApImg4Ticket", Value::Boolean(true)),
+        ("Ap,LocalBoot", Value::Boolean(true)),
+        ("Ap,LocalPolicy", Value::Dictionary(lpol)),
+        ("Ap,NextStageIM4MHash", Value::Data(args.next_stage.into())),
+        (
+            "Ap,RecoveryOSPolicyNonceHash",
+            Value::Data(args.policy_nonce.into()),
+        ),
+        (
+            "Ap,VolumeUUID",
+            Value::Data(args.volume.as_bytes().to_vec()),
+        ),
+        ("ApECID", Value::Integer(ecid.into())),
+    ] {
+        body.insert(key.into(), v);
+    }
+    for key in ["ApChipID", "ApBoardID", "ApSecurityDomain"] {
+        body.insert(key.into(), Value::Integer(id.int(key)?.into()));
+    }
+    for key in ["ApSecurityMode", "ApProductionMode"] {
+        body.insert(key.into(), Value::Boolean(true));
+    }
     let expected = Expected::of(&body);
     Ok(Request {
         body,
@@ -662,48 +670,6 @@ fn common_tags(body: &mut Dictionary, id: &Identity, ecid: u64) -> Result<()> {
     body.insert("ApProductionMode".into(), Value::Boolean(true));
     body.insert("ApSecurityMode".into(), Value::Boolean(true));
     Ok(())
-}
-
-/// A LocalPolicy's tags, from `params`, and production and security mode on.
-fn local_policy_tags(body: &mut Dictionary, params: &Dictionary) -> Result<()> {
-    body.insert("@ApImg4Ticket".into(), Value::Boolean(true));
-    for key in ["Ap,LocalBoot", "Ap,LocalPolicy", "Ap,NextStageIM4MHash"] {
-        let v = params
-            .get(key)
-            .with_context(|| format!("a LocalPolicy request needs {key}"))?;
-        body.insert(key.into(), v.clone());
-    }
-    for key in ["Ap,RecoveryOSPolicyNonceHash", "Ap,VolumeUUID", "ApNonce"] {
-        if let Some(v) = params.get(key) {
-            body.insert(key.into(), v.clone());
-        }
-    }
-    for key in ["ApECID", "ApChipID", "ApBoardID", "ApSecurityDomain"] {
-        if let Some(v) = params.get(key) {
-            body.insert(key.into(), v.clone());
-        }
-    }
-    for key in ["ApSecurityMode", "ApProductionMode"] {
-        body.insert(key.into(), Value::Boolean(true));
-    }
-    Ok(())
-}
-
-/// The `Ap,LocalPolicy` entry: the LocalPolicy IM4P's digest, trusted.
-fn local_policy_entry() -> Value {
-    let mut lpol = Dictionary::new();
-    lpol.insert(
-        "Digest".into(),
-        Value::Data(img4::sha384(&img4::LPOL_IM4P).to_vec()),
-    );
-    lpol.insert("Trusted".into(), Value::Boolean(true));
-    Value::Dictionary(lpol)
-}
-
-/// `Ap,VolumeUUID`'s value, a UUID's text.
-fn volume_uuid(v: &Value) -> Result<uuid::Uuid> {
-    let text = v.as_string().context("Ap,VolumeUUID is not text")?;
-    uuid::Uuid::parse_str(text).with_context(|| format!("Ap,VolumeUUID {text:?}"))
 }
 
 /// An identity's value as TSS takes it: a hex string such as `0x01` becomes an integer.
@@ -1277,27 +1243,16 @@ pub(crate) mod tests {
         );
     }
 
-    fn args(pairs: &[(&str, Value)]) -> Dictionary {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), v.clone()))
-            .collect()
-    }
-
     #[test]
     fn local_policy_requests_carry_the_restore_oss_arguments() {
         let bm = BuildManifest::parse(&manifest()).unwrap();
         let id = bm.vma2_identity(VARIANT_ERASE).unwrap();
-        let a = args(&[
-            ("Ap,NextStageIM4MHash", Value::Data(vec![1; 48])),
-            ("Ap,RecoveryOSPolicyNonceHash", Value::Data(vec![2; 48])),
-            (
-                "Ap,VolumeUUID",
-                Value::String("BF304653-4074-415B-8D52-3B779D769491".into()),
-            ),
-            ("SomethingElse", Value::Boolean(true)),
-        ]);
-        let req = local_policy_request(&id, &a, ECID).unwrap();
+        let args = LocalPolicyArgs {
+            next_stage: [1; 48],
+            policy_nonce: [2; 48],
+            volume: uuid::uuid!("BF304653-4074-415B-8D52-3B779D769491"),
+        };
+        let req = local_policy_request(&id, ECID, &args).unwrap();
         let b = &req.body;
         assert_eq!(
             keys(b),
@@ -1331,6 +1286,11 @@ pub(crate) mod tests {
             0x94, 0x91,
         ];
         assert_eq!(b["Ap,VolumeUUID"].as_data(), Some(&uuid[..]));
+        assert_eq!(b["Ap,NextStageIM4MHash"].as_data(), Some(&[1; 48][..]));
+        assert_eq!(
+            b["Ap,RecoveryOSPolicyNonceHash"].as_data(),
+            Some(&[2; 48][..])
+        );
         let expected = &req.expected;
         assert!(expected.props.contains(&("ECID", Prop::Int(ECID))));
         assert_eq!(
@@ -1340,8 +1300,6 @@ pub(crate) mod tests {
                 img4::sha384(&img4::LPOL_IM4P).to_vec()
             )]
         );
-        // The next stage's hash is required.
-        assert!(local_policy_request(&id, &Dictionary::new(), ECID).is_err());
     }
 
     /// Live: asks Apple's TSS, for a random ECID, for the tickets of a build manifest's virtual
@@ -1387,20 +1345,14 @@ pub(crate) mod tests {
             tss.cryptex1_ticket(&install, ecid, &n.ap_nonce),
         );
 
-        let mut nonce_hash = [0; 16];
-        getrandom::fill(&mut nonce_hash).unwrap();
-        let lp_args = args(&[
-            ("Ap,NextStageIM4MHash", Value::Data(next_stage.to_vec())),
-            (
-                "Ap,RecoveryOSPolicyNonceHash",
-                Value::Data(img4::sha384(&nonce_hash).to_vec()),
-            ),
-            (
-                "Ap,VolumeUUID",
-                Value::String(uuid::Uuid::new_v4().hyphenated().to_string().to_uppercase()),
-            ),
-        ]);
-        keep("lp.im4m", tss.local_policy_ticket(&erase, &lp_args, ecid));
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let lp_args = LocalPolicyArgs {
+            next_stage,
+            policy_nonce: img4::sha384(&nonce),
+            volume: uuid::Uuid::new_v4(),
+        };
+        keep("lp.im4m", tss.local_policy_ticket(&erase, ecid, &lp_args));
 
         println!(
             "{} {}: ECID {ecid:#018x}",

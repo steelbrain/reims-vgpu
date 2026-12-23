@@ -21,7 +21,7 @@ use crate::gpt::Table;
 use crate::ipsw::Ipsw;
 use crate::manifest::{BuildManifest, VARIANT_ERASE, VARIANT_INSTALL};
 use crate::sys::synced;
-use crate::tss::{self, ApNonces, ApTicket, TssClient};
+use crate::tss::{self, ApNonces, ApTicket, LocalPolicyArgs, TssClient};
 use crate::{anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce, signed};
 
 /// A restore to run.
@@ -210,23 +210,14 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         .cryptex1_ticket(&install, secrets.ecid, &secrets.nonces.ap_nonce)
         .map_err(explain)?
         .into();
-    let ronh = img4::sha384(secrets.nvram.recovery_policy_nonce());
-    let mut args = Dictionary::new();
-    args.insert(
-        "Ap,NextStageIM4MHash".into(),
-        Value::Data(img4::sha384(&sfr_manifest).to_vec()),
-    );
-    args.insert(
-        "Ap,RecoveryOSPolicyNonceHash".into(),
-        Value::Data(ronh.to_vec()),
-    );
-    args.insert(
-        "Ap,VolumeUUID".into(),
-        Value::String(plan::RECOVERY_GROUP.to_string().to_uppercase()),
-    );
+    let policy_args = LocalPolicyArgs {
+        next_stage: img4::sha384(&sfr_manifest),
+        policy_nonce: img4::sha384(secrets.nvram.recovery_policy_nonce()),
+        volume: plan::RECOVERY_GROUP,
+    };
     let recovery_os_policy = img4::stitch_img4(
         &img4::LPOL_IM4P,
-        &tss.local_policy_ticket(&erase, &args, secrets.ecid)?,
+        &tss.local_policy_ticket(&erase, secrets.ecid, &policy_args)?,
     );
     cancelled(cancel)?;
 
@@ -292,7 +283,7 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
             binding.sign(policy::Kind::Recovery, &signer).into(),
         ),
         recovery_os_policy: recovery_os_policy.into(),
-        ronh: img4::upper_hex(&ronh),
+        ronh: img4::upper_hex(&policy_args.policy_nonce),
         eacs_store: table.main().guid,
     })?;
     cancelled(cancel)?;
