@@ -82,6 +82,15 @@ pub enum State {
     Ready,
 }
 
+/// The index of the adapter the service takes of `there`, the host's real ones, each with its address
+/// where that is known: the one it wrote down, `recorded`, or else the first. The service's own rule
+/// is `crates/reims-vgpu-bt-arbiter`'s, and the tests of both read its cases, `adapter-rule.txt`.
+fn chosen(there: &[(u16, Option<Address>)], recorded: Option<Address>) -> Option<u16> {
+    let index = |a: &(u16, Option<Address>)| a.0;
+    let own = (there.iter()).filter(|(_, a)| recorded.is_some() && *a == recorded);
+    (own.map(index).min()).or_else(|| there.iter().map(index).min())
+}
+
 impl Files {
     /// The host's.
     pub fn host() -> Files {
@@ -127,12 +136,14 @@ impl Files {
     /// it, or else the first by index. What an adapter's is, `address_of` its index says. None where
     /// that does not tell, as of an adapter that says none and may be the one written down.
     pub fn shared_address(&self, address_of: &dyn Fn(u16) -> Option<Address>) -> Option<Address> {
-        let there: Vec<_> = self.adapters().into_iter().map(address_of).collect();
-        match Address::read(&self.state.join(ADAPTER)) {
-            Some(taken) if there.contains(&Some(taken)) => Some(taken),
-            Some(_) if there.contains(&None) => None,
-            _ => there.first().copied().flatten(),
-        }
+        let there: Vec<_> = (self.adapters().into_iter())
+            .map(|index| (index, address_of(index)))
+            .collect();
+        let recorded = Address::read(&self.state.join(ADAPTER));
+        let taken = chosen(&there, recorded)?;
+        let address = there.iter().find(|(index, _)| *index == taken)?.1;
+        let unsure = recorded.is_some() && there.iter().any(|(_, a)| a.is_none());
+        address.filter(|_| address == recorded || !unsure)
     }
 
     /// Whether a VM of this user's can use the service.

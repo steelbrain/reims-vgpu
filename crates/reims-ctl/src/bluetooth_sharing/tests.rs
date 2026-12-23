@@ -78,6 +78,37 @@ fn the_shared_address_is_the_adapters_the_service_takes() {
     assert_eq!(files.shared_address(&silent), None);
 }
 
+/// The adapter reims-ctl goes by is the one the service takes, in every case the service's own test
+/// reads too.
+#[test]
+fn the_rule_is_the_services() {
+    let named = |text: &str| {
+        let bytes: Vec<u8> = (text.split(':'))
+            .filter_map(|b| u8::from_str_radix(b, 16).ok())
+            .collect();
+        Address::new(bytes.try_into().ok()?)
+    };
+    let cases = include_str!("../../../reims-vgpu-bt-arbiter/adapter-rule.txt");
+    let mut read = 0;
+    for case in cases.lines().filter(|l| !l.starts_with('#')) {
+        let parts: Vec<&str> = case.split('|').map(str::trim).collect();
+        let [there, recorded, taken] = parts[..] else {
+            panic!("{case}");
+        };
+        let there: Vec<_> = (there.split_whitespace())
+            .map(|one| {
+                let (index, address) = one.split_once('=').unwrap();
+                assert!(address == "-" || named(address).is_some(), "{case}");
+                (index.parse().unwrap(), named(address))
+            })
+            .collect();
+        assert!(recorded == "-" || named(recorded).is_some(), "{case}");
+        assert_eq!(chosen(&there, named(recorded)), taken.parse().ok(), "{case}");
+        read += 1;
+    }
+    assert!(read >= 10, "{read}");
+}
+
 /// The service is the user's by its socket: installed with its unit, and there while something
 /// listens on its path, not by a file a failed unit left, nor a connection to it.
 #[test]
