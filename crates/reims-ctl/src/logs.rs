@@ -1202,7 +1202,9 @@ mod tests {
                             break;
                         }
                     }
-                    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let mut v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    // The client's own count of its commands says nothing of what it asked.
+                    v.as_object_mut().unwrap().remove("id");
                     note(format!("connection {n}: read {}", v["execute"]));
                     let reply = if v["execute"] == "qmp_capabilities" {
                         "{\"return\": {}}"
