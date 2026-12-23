@@ -14068,7 +14068,10 @@ struct QueueFixture {
 	{
 		RgfxMsgHeader h = {};
 		std::vector<uint8_t> bytes;
-		CHECK(submit.next(&h, &bytes));
+		// Past the asks of the threads that waited for a buffer's scheduling.
+		do {
+			CHECK(submit.next(&h, &bytes));
+		} while (h.type == RGFX_CMD_SCHEDULED_ASK);
 		CHECK(h.type == RGFX_CMD_COMMAND_BUFFER);
 		return h.seqno;
 	}
@@ -15345,8 +15348,6 @@ void test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits()
 		QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quiet ? quietOpener : nullptr,
 		               nullptr);
 		CHECK(f.queue.quiet == (quiet == 1));
-		f.queue.asksScheduled = YES;
-		f.queue.asksSubmitted = YES;
 
 		id<MTLCommandBuffer> plain = [f.queue commandBuffer];
 		[plain commit];
@@ -15362,8 +15363,6 @@ void test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits()
 	}
 
 	QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quietOpener, nullptr);
-	f.queue.asksScheduled = YES;
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext();
 	RgfxCompletionThread thread(&FakeKext::wait, kext);
 	CHECK(thread.start());
@@ -15443,8 +15442,6 @@ void test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion()
 	for (int raisesAtTheAsk = 1; raisesAtTheAsk >= 0; raisesAtTheAsk--) {
 		QueueFixture f(0x8000, 0, TestRing::doorbell, nullptr, quietOpener, nullptr);
 		CHECK(f.queue.quiet);
-		f.queue.asksScheduled = YES;
-		f.queue.asksSubmitted = YES;
 		FakeKext *kext = new FakeKext();
 		RgfxCompletionThread thread(&FakeKext::wait, kext);
 		CHECK(thread.start());
@@ -15533,60 +15530,56 @@ void test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion()
 }
 
 // Once a buffer of a queue presents a drawable, that buffer and every buffer the queue commits
-// after it ask for their submission (RGFX_OP_SUBMITTED, once each) where the device answers it,
-// so the host schedules them at their take where they wait for nothing, as Metal schedules such a
-// buffer at its commit (PRESENT HOLD, RgfxCommandObjects.mm). A buffer the queue committed before
-// asks nothing, and no buffer of a queue whose device does not answer it asks. One that asks and
-// gets no CB_SUBMITTED is submitted at its CB_SCHEDULED, which runs its present.
+// after it ask for their submission (RGFX_OP_SUBMITTED, once each), so the host schedules them at
+// their take where they wait for nothing, as Metal schedules such a buffer at its commit (PRESENT
+// HOLD, RgfxCommandObjects.mm). A buffer the queue committed before asks nothing. One that asks
+// and gets no CB_SUBMITTED is submitted at its CB_SCHEDULED, which runs its present.
 void test_a_queue_that_presents_asks_for_its_buffers_submission()
 {
 	@autoreleasepool {
-	for (int answers = 0; answers < 2; answers++) {
-		QueueFixture f;
-		f.queue.asksSubmitted = answers == 1;
-		FakeKext *kext = new FakeKext();
-		RgfxCompletionThread thread(&FakeKext::wait, kext);
-		CHECK(thread.start());
-		thread.add([f.queue sharedReplyReader]);
-		auto finish = [&](uint64_t seqno, id<MTLCommandBuffer> cb) {
-			uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
-			RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
-			hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
-			[cb waitUntilScheduled];
-			CHECK(cb.status == MTLCommandBufferStatusScheduled);
-			RgfxCbComplete done = cbComplete(seqno, cbObjId);
-			hostPost(f.completion, *kext, &done, sizeof(done));
-			[cb waitUntilCompleted];
-			CHECK(cb.status == MTLCommandBufferStatusCompleted);
-		};
+	QueueFixture f;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
+	auto finish = [&](uint64_t seqno, id<MTLCommandBuffer> cb) {
+		uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+		RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
+		hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+		[cb waitUntilScheduled];
+		CHECK(cb.status == MTLCommandBufferStatusScheduled);
+		RgfxCbComplete done = cbComplete(seqno, cbObjId);
+		hostPost(f.completion, *kext, &done, sizeof(done));
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	};
 
-		id<MTLCommandBuffer> before = [f.queue commandBuffer];
-		[before commit];
-		std::pair<uint64_t, int> first = postedAsks(f, 1000);
-		CHECK(first.first != 0 && first.second == 0);
-		finish(first.first, before);
+	id<MTLCommandBuffer> before = [f.queue commandBuffer];
+	[before commit];
+	std::pair<uint64_t, int> first = postedAsks(f, 1000);
+	CHECK(first.first != 0 && first.second == 0);
+	finish(first.first, before);
 
-		TestDrawable *d = [TestDrawable new];
-		d.reports = TestDrawableReportsAtAdd; // reported before the post: holds nothing
-		id<MTLCommandBuffer> presenting = [f.queue commandBuffer];
-		[presenting presentDrawable:d];
-		[presenting commit];
-		std::pair<uint64_t, int> posted = postedAsks(f, 1000);
-		CHECK(posted.first > first.first && posted.second == answers);
-		finish(posted.first, presenting);
-		CHECK(d.seen.count == 1);
+	TestDrawable *d = [TestDrawable new];
+	d.reports = TestDrawableReportsAtAdd; // reported before the post: holds nothing
+	id<MTLCommandBuffer> presenting = [f.queue commandBuffer];
+	[presenting presentDrawable:d];
+	[presenting commit];
+	std::pair<uint64_t, int> posted = postedAsks(f, 1000);
+	CHECK(posted.first > first.first && posted.second == 1);
+	finish(posted.first, presenting);
+	CHECK(d.seen.count == 1);
 
-		for (int i = 0; i < 2; i++) {
-			id<MTLCommandBuffer> later = [f.queue commandBuffer];
-			[later commit];
-			std::pair<uint64_t, int> next = postedAsks(f, 1000);
-			CHECK(next.first > posted.first && next.second == answers);
-			finish(next.first, later);
-			posted = next;
-		}
-		kext->close();
-		CHECK(eventually([&] { return !thread.running(); }));
+	for (int i = 0; i < 2; i++) {
+		id<MTLCommandBuffer> later = [f.queue commandBuffer];
+		[later commit];
+		std::pair<uint64_t, int> next = postedAsks(f, 1000);
+		CHECK(next.first > posted.first && next.second == 1);
+		finish(next.first, later);
+		posted = next;
 	}
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
 	}
 }
 
@@ -15614,17 +15607,15 @@ std::thread hostAnswers(TestRing *ring, TestRing *completion, FakeKext *kext, ui
 	});
 }
 
-// A queue whose device answers CB_SUBMITTED: a buffer commitAndWaitUntilSubmitted commits asks
-// for its submission once, and the call returns at its CB_SUBMITTED, the buffer still Committed
-// and its scheduled handlers not run, which its CB_SCHEDULED then runs. A buffer committed
-// otherwise asks nothing. One the host posts no CB_SUBMITTED for is submitted at its
-// CB_SCHEDULED, which drops the reader's registration. A queue whose device does not answer it
-// asks nothing.
+// A buffer commitAndWaitUntilSubmitted commits asks for its submission once, and the call returns
+// at its CB_SUBMITTED, the buffer still Committed and its scheduled handlers not run, which its
+// CB_SCHEDULED then runs. A buffer committed otherwise asks nothing. One the host posts no
+// CB_SUBMITTED for is submitted at its CB_SCHEDULED, which drops the reader's registration; so
+// is one whose waiting thread takes the ring itself, no completion thread driving it.
 void test_submitted_before_scheduled()
 {
 	@autoreleasepool {
 	QueueFixture f;
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext();
 	RgfxCompletionThread thread(&FakeKext::wait, kext);
 	CHECK(thread.start());
@@ -15669,7 +15660,7 @@ void test_submitted_before_scheduled()
 	[cb waitUntilCompleted];
 	CHECK(cb.status == MTLCommandBufferStatusCompleted);
 
-	// A plain commit asks nothing, though the device answers it.
+	// A plain commit asks nothing.
 	id<MTLCommandBuffer> plain = [f.queue commandBuffer];
 	[plain commit];
 	RgfxMsgHeader h = {};
@@ -15705,8 +15696,8 @@ void test_submitted_before_scheduled()
 	CHECK(eventually([&] { return !thread.running(); }));
 	}
 
-	// A queue whose device does not answer it: the call returns at the CB_SCHEDULED, the ring
-	// taken by the waiting thread itself.
+	// With no completion thread the call returns at the CB_SCHEDULED too, the ring taken by the
+	// waiting thread itself.
 	@autoreleasepool {
 	QueueFixture f;
 	FakeKext kext;
@@ -15718,7 +15709,7 @@ void test_submitted_before_scheduled()
 	    hostAnswers(&f.submit, &f.completion, &kext, cbObjId, RGFX_EVT_CB_SCHEDULED, &taken, &asked);
 	CHECK([(id<MTLCommandBufferSPI>)cb commitAndWaitUntilSubmitted]);
 	host.join();
-	CHECK(asked.load() == 0);
+	CHECK(asked.load() == 1);
 	CHECK(cb.status == MTLCommandBufferStatusScheduled);
 	CHECK(![f.queue sharedReplyReader]->awaitingSubmitted(taken.load()));
 	RgfxCbComplete done = cbComplete(taken.load(), cbObjId);
@@ -15727,80 +15718,75 @@ void test_submitted_before_scheduled()
 	}
 }
 
-// A queue whose device answers RGFX_CMD_SCHEDULED_ASK: a thread's waitUntilScheduled of a
-// committed buffer posts one ask on the queue's ring after the buffer's message, naming its id and
-// seqno, and returns at the CB_SCHEDULED the host posts for it, the buffer Scheduled. A second wait,
-// and a wait of a buffer already scheduled, ask nothing more; nor does a wait of a buffer
-// committed by commitAndWaitUntilSubmitted, whose records the host posts at its take where it
-// may. A queue whose device does not answer the ask asks nothing.
+// A thread's waitUntilScheduled of a committed buffer posts one ask (RGFX_CMD_SCHEDULED_ASK) on the
+// queue's ring after the buffer's message, naming its id and seqno, and returns at the CB_SCHEDULED
+// the host posts for it, the buffer Scheduled. A second wait, and a wait of a buffer already
+// scheduled, ask nothing more; nor does a wait of a buffer committed by
+// commitAndWaitUntilSubmitted, whose records the host posts at its take where it may.
 void test_waiting_asks_for_its_scheduling()
 {
-	for (bool answers : {true, false}) {
-		@autoreleasepool {
-		QueueFixture f;
-		f.queue.asksScheduled = answers;
-		f.queue.asksSubmitted = YES;
-		FakeKext *kext = new FakeKext();
-		RgfxCompletionThread thread(&FakeKext::wait, kext);
-		CHECK(thread.start());
-		thread.add([f.queue sharedReplyReader]);
+	@autoreleasepool {
+	QueueFixture f;
+	FakeKext *kext = new FakeKext();
+	RgfxCompletionThread thread(&FakeKext::wait, kext);
+	CHECK(thread.start());
+	thread.add([f.queue sharedReplyReader]);
 
-		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
-		const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
-		[cb commit];
-		const uint64_t seqno = f.nextSeqno();
-		// The host's side: the ask, then the record; or, with no ask, the record after 30 ms.
-		std::atomic<int> asks{0};
-		std::thread host([&] {
-			RgfxMsgHeader h = {};
-			std::vector<uint8_t> bytes;
-			for (int i = 0; i < (answers ? 5000 : 30) && !f.submit.next(&h, &bytes); i++)
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			if (h.type == RGFX_CMD_SCHEDULED_ASK) {
-				asks.fetch_add(1);
-				RgfxScheduledAsk ask = {};
-				CHECK(bytes.size() == sizeof(ask));
-				memcpy(&ask, bytes.data(), sizeof(ask));
-				CHECK(ask.cb_obj_id == cbObjId && ask.cb_seqno == seqno);
-				CHECK(h.seqno > seqno);
-			}
-			RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
-			hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
-		});
-		[cb waitUntilScheduled];
-		host.join();
-		CHECK(cb.status == MTLCommandBufferStatusScheduled);
-		CHECK(asks.load() == (answers ? 1 : 0));
-		[cb waitUntilScheduled];
+	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+	const uint64_t cbObjId = ((RgfxResource *)cb).rgfxObjId;
+	[cb commit];
+	const uint64_t seqno = f.nextSeqno();
+	// The host's side: the ask, then the record.
+	std::atomic<int> asks{0};
+	std::thread host([&] {
 		RgfxMsgHeader h = {};
 		std::vector<uint8_t> bytes;
-		CHECK(!f.submit.next(&h, &bytes));
-		RgfxCbComplete done = cbComplete(seqno, cbObjId);
-		hostPost(f.completion, *kext, &done, sizeof(done));
-		[cb waitUntilCompleted];
-		[cb waitUntilScheduled];
-		CHECK(!f.submit.next(&h, &bytes));
-
-		// One committed by commitAndWaitUntilSubmitted asks for its submission alone.
-		id<MTLCommandBuffer> asking = [f.queue commandBuffer];
-		const uint64_t askingId = ((RgfxResource *)asking).rgfxObjId;
-		std::atomic<uint64_t> taken{0};
-		std::atomic<int> asked{-1};
-		std::thread answer = hostAnswers(&f.submit, &f.completion, kext, askingId,
-		                                 RGFX_EVT_CB_SUBMITTED, &taken, &asked);
-		CHECK([(id<MTLCommandBufferSPI>)asking commitAndWaitUntilSubmitted]);
-		answer.join();
-		CHECK(asked.load() == 1);
-		RgfxCbScheduled scheduled = cbScheduled(taken.load(), askingId);
-		hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
-		[asking waitUntilScheduled];
-		CHECK(!f.submit.next(&h, &bytes));
-		RgfxCbComplete askingDone = cbComplete(taken.load(), askingId);
-		hostPost(f.completion, *kext, &askingDone, sizeof(askingDone));
-		[asking waitUntilCompleted];
-		kext->close();
-		CHECK(eventually([&] { return !thread.running(); }));
+		for (int i = 0; i < 5000 && !f.submit.next(&h, &bytes); i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		if (h.type == RGFX_CMD_SCHEDULED_ASK) {
+			asks.fetch_add(1);
+			RgfxScheduledAsk ask = {};
+			CHECK(bytes.size() == sizeof(ask));
+			memcpy(&ask, bytes.data(), sizeof(ask));
+			CHECK(ask.cb_obj_id == cbObjId && ask.cb_seqno == seqno);
+			CHECK(h.seqno > seqno);
 		}
+		RgfxCbScheduled scheduled = cbScheduled(seqno, cbObjId);
+		hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+	});
+	[cb waitUntilScheduled];
+	host.join();
+	CHECK(cb.status == MTLCommandBufferStatusScheduled);
+	CHECK(asks.load() == 1);
+	[cb waitUntilScheduled];
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	CHECK(!f.submit.next(&h, &bytes));
+	RgfxCbComplete done = cbComplete(seqno, cbObjId);
+	hostPost(f.completion, *kext, &done, sizeof(done));
+	[cb waitUntilCompleted];
+	[cb waitUntilScheduled];
+	CHECK(!f.submit.next(&h, &bytes));
+
+	// One committed by commitAndWaitUntilSubmitted asks for its submission alone.
+	id<MTLCommandBuffer> asking = [f.queue commandBuffer];
+	const uint64_t askingId = ((RgfxResource *)asking).rgfxObjId;
+	std::atomic<uint64_t> taken{0};
+	std::atomic<int> asked{-1};
+	std::thread answer = hostAnswers(&f.submit, &f.completion, kext, askingId,
+	                                 RGFX_EVT_CB_SUBMITTED, &taken, &asked);
+	CHECK([(id<MTLCommandBufferSPI>)asking commitAndWaitUntilSubmitted]);
+	answer.join();
+	CHECK(asked.load() == 1);
+	RgfxCbScheduled scheduled = cbScheduled(taken.load(), askingId);
+	hostPost(f.completion, *kext, &scheduled, sizeof(scheduled));
+	[asking waitUntilScheduled];
+	CHECK(!f.submit.next(&h, &bytes));
+	RgfxCbComplete askingDone = cbComplete(taken.load(), askingId);
+	hostPost(f.completion, *kext, &askingDone, sizeof(askingDone));
+	[asking waitUntilCompleted];
+	kext->close();
+	CHECK(eventually([&] { return !thread.running(); }));
 	}
 }
 
@@ -15862,7 +15848,6 @@ void test_submitted_at_the_doorbell_wakes_no_thread()
 	@autoreleasepool {
 	DoorbellAnswer *door = new DoorbellAnswer();
 	QueueFixture f(0x8000, 0, &DoorbellAnswer::ring, door);
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext();
 	door->completion = &f.completion;
 	door->kext = kext;
@@ -15936,7 +15921,6 @@ void test_a_submitted_wait_returns_before_the_completion_thread_runs()
 {
 	@autoreleasepool {
 	QueueFixture f;
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext();
 	RgfxCompletionThread thread(&FakeKext::wait, kext);
 	CHECK(thread.start());
@@ -15999,7 +15983,6 @@ void test_a_submitted_wait_beside_an_awake_thread_waits_for_its_take()
 {
 	@autoreleasepool {
 	QueueFixture f;
-	f.queue.asksSubmitted = YES;
 	FakeKext kext;
 	auto asleepAt = std::make_shared<std::atomic<uint64_t>>(RgfxCompletionThread::kAwake);
 	std::shared_ptr<RgfxReplyReader> reader = [f.queue sharedReplyReader];
@@ -16084,7 +16067,6 @@ void test_a_submitted_wait_returns_when_a_signal_wakes_the_thread_alone()
 {
 	@autoreleasepool {
 	QueueFixture f;
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
 	RgfxCompletionThread thread(&FakeKext::wait, kext);
 	CHECK(thread.start());
@@ -16161,7 +16143,6 @@ void test_a_submitted_wait_for_a_buffer_not_yet_on_its_ring_waits_on_its_group()
 {
 	@autoreleasepool {
 	QueueFixture f(0x1000);
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
 	RgfxCompletionThread thread(&FakeKext::wait, kext);
 	CHECK(thread.start());
@@ -16346,7 +16327,6 @@ void test_a_submitted_wait_in_the_kext_ends_at_the_device_stop()
 {
 	@autoreleasepool {
 	QueueFixture f;
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
 	RgfxCompletionThread thread(&FakeKext::wait, kext);
 	CHECK(thread.start());
@@ -16384,7 +16364,6 @@ void test_a_submitted_wait_pumps_once_its_thread_ends()
 {
 	@autoreleasepool {
 	QueueFixture f;
-	f.queue.asksSubmitted = YES;
 	FakeKext *kext = new FakeKext(); // outlives the thread, which may sleep in it
 	auto thread = std::make_unique<RgfxCompletionThread>(&FakeKext::wait, kext);
 	CHECK(thread->start());

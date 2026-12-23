@@ -94,12 +94,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (RgfxIdSpace *)ids;
 
 /// The order of the process's command buffers across its queues, which each queue takes part in
-/// where the device's word holds RGFX_FEATURE_COMMIT_ORDER (RgfxCommitOrder.hpp).
+/// (RgfxCommitOrder.hpp).
 - (std::shared_ptr<RgfxCommitOrder>)commitOrder;
 
 /// The process's uploads into textures no call waits for, which each queue's buffers run after
-/// where the device's word holds RGFX_FEATURE_SURFACE_ORDER (RgfxTextureUploads.hpp); null where
-/// it does not, and every upload is waited for.
+/// (RgfxTextureUploads.hpp).
 - (std::shared_ptr<RgfxTextureUploads>)textureUploads;
 
 /// The device's samplers and depth/stencil states, one for equal descriptors (RgfxStateCache.h).

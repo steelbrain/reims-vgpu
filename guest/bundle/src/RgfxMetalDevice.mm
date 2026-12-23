@@ -85,12 +85,6 @@ struct RgfxKextLink {
 	// Whether the kext takes the process's GPU time with the completion thread's wait
 	// (kRgfxKextFeatureGpuTime).
 	bool gpuTime = false;
-	// Whether the kext takes a queue's count with its create (kRgfxKextFeatureQueueCount).
-	bool queueCount = false;
-	// Whether each queue asks to be quiet (RGFX_QUEUE_QUIET_SCHEDULED): where the device's word
-	// holds QUIET_SCHEDULED, and SCHEDULED_ASK, by which a thread that waits for a quiet record
-	// has it raise.
-	bool quiet = false;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -678,19 +672,18 @@ bool rgfxKextPagesChunked(void *context, uint64_t length, uint8_t **bytes, uint6
 // The pool source's memory (RgfxPoolMemory): a block of the Shared pool the kext maps into the
 // process once the host answers its take, and its give; `context` is the kext link
 // (rgfxKextConn, whose held destroys, a slab's heap's among them, go before the give). The take
-// asks the kext for `outputs` answers: 3 (the block's address here, its pool offset and its
-// length), or 4, its GPU address too, where the kext answers it (kRgfxKextFeaturePoolAddresses).
-static int rgfxKextPoolTakeOf(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
-                              uint64_t *gpu_address, uint32_t outputs)
+// answers the block's address here, its pool offset, its length and its GPU address.
+int rgfxKextPoolTake(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
+                     uint64_t *gpu_address)
 {
 	io_connect_t conn = rgfxKextConn(context);
 	uint64_t out[4] = {};
-	uint32_t outCount = outputs;
+	uint32_t outCount = 4;
 	const kern_return_t kr =
 	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodPoolTake, &size, 1, out, &outCount);
 	if (kr != KERN_SUCCESS)
 		return kr;
-	if (outCount != outputs || out[0] == 0)
+	if (outCount != 4 || out[0] == 0)
 		return KERN_FAILURE;
 	if (out[2] != size) {
 		// Not the block asked for (the kext answers the take's length): back at once.
@@ -699,20 +692,8 @@ static int rgfxKextPoolTakeOf(void *context, uint64_t size, uint8_t **bytes, uin
 	}
 	*bytes = reinterpret_cast<uint8_t *>(out[0]);
 	*offset = out[1];
-	*gpu_address = out[3]; // 0 where the device gave none, or the kext was not asked
+	*gpu_address = out[3]; // 0 where the device gave none
 	return KERN_SUCCESS;
-}
-
-int rgfxKextPoolTake(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
-                     uint64_t *gpu_address)
-{
-	return rgfxKextPoolTakeOf(context, size, bytes, offset, gpu_address, 3);
-}
-
-int rgfxKextPoolTakeAddressed(void *context, uint64_t size, uint8_t **bytes, uint64_t *offset,
-                              uint64_t *gpu_address)
-{
-	return rgfxKextPoolTakeOf(context, size, bytes, offset, gpu_address, 4);
 }
 
 void rgfxKextPoolGive(void *context, uint64_t offset)
@@ -786,26 +767,26 @@ void rgfxKextQueueCloser(void *context, RgfxObjId objId)
 }
 
 // The serializer's queue opener: the kext posts the queue's create on the control ring and
-// returns once the device has its rings. The flags wanted, RGFX_QUEUE_QUIET_SCHEDULED where the
-// link's queues are quiet, go as the seventh input, and the kext answers a second output, the
-// flags granted, written to `granted`; where the kext takes it (kRgfxKextFeatureQueueCount), the
-// queue's count goes as the eighth, which it carries where the device took QUEUE_COUNT. With
-// neither, six inputs, as a kext before the flags takes them.
+// returns once the device has its rings. Each queue asks to be quiet (RGFX_QUEUE_QUIET_SCHEDULED),
+// a thread that waits for one of its quiet records having it raise (RGFX_CMD_SCHEDULED_ASK); the
+// kext answers the flags granted, written to `granted`. The queue's count goes with it.
 bool rgfxKextQueueOpener(void *context, const RgfxQueueCreate &q, uint32_t maxCommandBufferCount,
                          uint32_t *granted)
 {
 	io_connect_t conn = rgfxKextConn(context);
-	const auto *link = static_cast<RgfxKextLink *>(context);
-	const bool counted = link->queueCount;
-	const uint32_t wanted = link->quiet ? RGFX_QUEUE_QUIET_SCHEDULED : 0;
-	const bool flagged = counted || wanted != 0;
-	uint64_t in[8] = {q.obj_id, q.submit_offset, q.complete_offset, q.submit_data_size,
-	                  q.complete_data_size, q.priority, wanted, maxCommandBufferCount};
+	uint64_t in[8] = {q.obj_id,
+	                  q.submit_offset,
+	                  q.complete_offset,
+	                  q.submit_data_size,
+	                  q.complete_data_size,
+	                  q.priority,
+	                  RGFX_QUEUE_QUIET_SCHEDULED,
+	                  maxCommandBufferCount};
 	uint64_t out[2] = {~0ull, 0};
-	uint32_t outCount = flagged ? 2 : 1;
-	kern_return_t kr = IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in,
-	                                             counted ? 8 : flagged ? 7 : 6, out, &outCount);
-	*granted = flagged && kr == KERN_SUCCESS ? static_cast<uint32_t>(out[1]) : 0;
+	uint32_t outCount = 2;
+	kern_return_t kr =
+	    IOConnectCallScalarMethod(conn, kRgfxAccelMethodQueueCreate, in, 8, out, &outCount);
+	*granted = kr == KERN_SUCCESS ? static_cast<uint32_t>(out[1]) : 0;
 	return kr == KERN_SUCCESS && out[0] == RGFX_STATUS_OK;
 }
 } // namespace
@@ -1200,17 +1181,15 @@ RGFX_LOG_UNRECOGNIZED
 		             "this process's device has no video codec",
 		             (unsigned)blob.video.version, (unsigned)RGFX_VIDEO_CAPS_VERSION);
 	}
-	// Where the host orders command buffers of different queues over the surfaces they share,
-	// this process names each one's order (rgfxIOSurfaceNameOrder).
-	rgfxIOSurfaceSetOrder((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0);
-	// There, too, a texture's upload is waited for by the command buffers after it, not by the
-	// call (RgfxTextureUploads.hpp).
-	if ((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0)
-		_textureUploads = std::make_shared<RgfxTextureUploads>();
-	// Where the host commits in the order the process's queues put their buffers on their rings,
-	// each queue takes part in it (newCommandQueue; RgfxCommitOrder.hpp).
-	if ((_caps.features() & RGFX_FEATURE_COMMIT_ORDER) != 0)
-		_commitOrder = std::make_shared<RgfxCommitOrder>();
+	// The host orders command buffers of different queues over the surfaces they share by the
+	// order this process names for each one (rgfxIOSurfaceNameOrder).
+	rgfxIOSurfaceSetOrder(true);
+	// So a texture's upload is waited for by the command buffers after it, not by the call
+	// (RgfxTextureUploads.hpp).
+	_textureUploads = std::make_shared<RgfxTextureUploads>();
+	// The host commits in the order the process's queues put their buffers on their rings, which
+	// each queue takes part in (newCommandQueue; RgfxCommitOrder.hpp).
+	_commitOrder = std::make_shared<RgfxCommitOrder>();
 
 	// The process's context: its id and address ranges, its window, its blocks and its chunks
 	// of texture resource ids, from the kext, so no two processes' rings, blocks or numbers
@@ -1254,11 +1233,8 @@ RGFX_LOG_UNRECOGNIZED
 	_link.conn = _conn;
 	void *connContext = &_link;
 	_ids.setResourceIdSource(&rgfxKextResourceIds, connContext);
-	// Private objects' addresses lie in blocks the host gives where the kext and the device both
-	// took them (RgfxObjectModel.hpp).
-	if ((_caps.kextFeatures() & kRgfxKextFeaturePrivateBlocks) != 0 &&
-	    (_caps.features() & RGFX_FEATURE_PRIVATE_BLOCKS) != 0)
-		_ids.setPrivateBlockSource(&rgfxKextPrivateTake, &rgfxKextPrivateGive, connContext);
+	// Private objects' addresses lie in blocks the host gives (RgfxObjectModel.hpp).
+	_ids.setPrivateBlockSource(&rgfxKextPrivateTake, &rgfxKextPrivateGive, connContext);
 	_region = new RgfxRegion(base, mapSize);
 	_region->setBlockSource(&rgfxKextAlloc, &rgfxKextRelease, connContext);
 	// The bytes the process only writes in write-combined parts of their blocks, where the kext
@@ -1333,8 +1309,7 @@ RGFX_LOG_UNRECOGNIZED
 		_knownPipelines = std::make_shared<RgfxKnownPipelines>();
 		// An equal create of another process is posted without waiting too, where the kext keeps
 		// the answers by pipeline key and the host gives them (RgfxSharedPipelines.hpp).
-		if ((_caps.kextFeatures() & kRgfxKextFeatureSharedPipelines) != 0 &&
-		    (_caps.features() & RGFX_FEATURE_PIPELINE_KEYS) != 0)
+		if ((_caps.kextFeatures() & kRgfxKextFeatureSharedPipelines) != 0)
 			_controlRing->setShared(&rgfxKextSubmitShared);
 	}
 	// A texture over a pages buffer waits for the device's make, where the kext took the device's
@@ -1344,9 +1319,6 @@ RGFX_LOG_UNRECOGNIZED
 		_controlRing->setAnswered(&rgfxKextSubmitAnswered);
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
 	_link.serializer = _serializer;
-	_link.queueCount = (_caps.kextFeatures() & kRgfxKextFeatureQueueCount) != 0;
-	_link.quiet = (_caps.features() & RGFX_FEATURE_QUIET_SCHEDULED) != 0 &&
-	              (_caps.features() & RGFX_FEATURE_SCHEDULED_ASK) != 0;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
 	_serializer->setQueueCloser(&rgfxKextQueueCloser, connContext);
 	_serializer->setAsker(&rgfxKextAsk, connContext);
@@ -1365,15 +1337,11 @@ RGFX_LOG_UNRECOGNIZED
 	// Buffers over pages blocks at the host's address, asked where it is read, where the host
 	// answers a block before its view has one (RgfxBuffer's bufferOverPagesOf).
 	_serializer->setPagesLater((_caps.features() & RGFX_FEATURE_IMPORT_ADDRESSES_LATER) != 0);
-	// Shared events cross processes by their tokens where the kext names events by token and the
-	// host took the feature that names their events.
-	if ((_caps.kextFeatures() & kRgfxKextFeatureSharedEventTokens) != 0 &&
-	    (_caps.features() & RGFX_FEATURE_SHARED_EVENT_NAMES) != 0) {
-		_shareLink.kext = &_link;
-		_shareLink.context = ctx[0];
-		_shareLink.device = self;
-		_serializer->setEventSharer(&rgfxKextShareEvent, &rgfxKextTakeEvent, &_shareLink);
-	}
+	// Shared events cross processes by their tokens, which the kext names their events by.
+	_shareLink.kext = &_link;
+	_shareLink.context = ctx[0];
+	_shareLink.device = self;
+	_serializer->setEventSharer(&rgfxKextShareEvent, &rgfxKextTakeEvent, &_shareLink);
 	// Shared textures cross processes by their tokens through the kext, where it offers the
 	// calls (rgfxOfferedTextureShare).
 	_textureShareKext.kext = &_link;
@@ -1389,13 +1357,10 @@ RGFX_LOG_UNRECOGNIZED
 	// has no block for is nil (RgfxSlabs.hpp, THE SOURCE); else every slab is the region's.
 	if ((_caps.kextFeatures() & kRgfxKextFeaturePool) != 0 &&
 	    (_caps.features() & RGFX_FEATURE_POOL) != 0) {
-		// Its blocks' heaps lie at the GPU addresses the host gives them, where the device and
-		// the kext both took POOL_ADDRESSES; else at the process's picks.
-		const bool addressed = (_caps.kextFeatures() & kRgfxKextFeaturePoolAddresses) != 0 &&
-		                       (_caps.features() & RGFX_FEATURE_POOL_ADDRESSES) != 0;
+		// Its blocks' heaps lie at the GPU addresses the host gives them.
 		RgfxPoolMemory memory;
 		memory.context = connContext;
-		memory.take = addressed ? &rgfxKextPoolTakeAddressed : &rgfxKextPoolTake;
+		memory.take = &rgfxKextPoolTake;
 		memory.give = &rgfxKextPoolGive;
 		// Its cache of slabs is sized by the guest's RAM.
 		_poolSource = std::make_unique<RgfxPoolSlabSource>(
@@ -2024,12 +1989,10 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return _caps.identityFlag(kRgfxIdentitySupportsRaytracing);
 }
 
-// The host's answer, where it makes a compute pipeline's handles and tables (its
-// FUNCTION_POINTERS feature taken).
+// The host's answer: it makes a compute pipeline's handles and tables.
 - (BOOL)supportsFunctionPointers
 {
-	return (_caps.features() & RGFX_FEATURE_FUNCTION_POINTERS) != 0 &&
-	       _caps.identityFlag(kRgfxIdentitySupportsFunctionPointers);
+	return _caps.identityFlag(kRgfxIdentitySupportsFunctionPointers);
 }
 
 // NO: the bundle carries no render stage's handles or tables (a render pipeline's are
@@ -2244,16 +2207,16 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 	return _caps.spiFeature(kRgfxSpiDepthClipMode);
 }
 
-// Render and compute indirect command buffers, where the host makes them, as Metal's devices
-// answer YES (measured: M3 Max, AMD 5300M, Intel 630).
+// Render and compute indirect command buffers, which the host makes, as Metal's devices answer YES
+// (measured: M3 Max, AMD 5300M, Intel 630).
 - (BOOL)supportsGFXIndirectCommandBuffers
 {
-	return (_caps.features() & RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS) != 0;
+	return YES;
 }
 
 - (BOOL)supportsCMPIndirectCommandBuffers
 {
-	return (_caps.features() & RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS) != 0;
+	return YES;
 }
 
 // Whether the host makes mesh render pipelines and draws them (RgfxMeshPipelineDevice): its

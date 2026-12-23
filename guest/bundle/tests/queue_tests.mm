@@ -360,10 +360,12 @@ uint64_t nextSeqno(Queue &q)
 {
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> bytes;
-	bool got = q.submit.next(&h, &bytes);
+	// Past the asks of the threads that waited for a buffer's scheduling.
+	auto next = [&] { return q.submit.next(&h, &bytes) && h.type != RGFX_CMD_SCHEDULED_ASK; };
+	bool got = next();
 	for (int i = 0; i < 5000 && !got; i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		got = q.submit.next(&h, &bytes);
+		got = next();
 	}
 	CHECK(got && h.type == RGFX_CMD_COMMAND_BUFFER);
 	return h.seqno;
@@ -1580,7 +1582,6 @@ void test_reach_submitted_runs_once_from_both_threads()
 {
 	@autoreleasepool {
 		Queue q(true);
-		q.queue.asksSubmitted = YES;
 		Driven driven({&q});
 		auto pass = [](id<MTLCommandBuffer> cb, id<MTLTexture> target) {
 			MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];

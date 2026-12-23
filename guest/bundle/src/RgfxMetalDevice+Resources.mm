@@ -425,8 +425,8 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 
 // --- indirect command buffers ------------------------------------------------
 
-// Made on the host where it makes them (INDIRECT_COMMAND_BUFFERS, which the kext takes for the
-// bundle); nil where it does not, as before the wire carried them.
+// Made on the host, the CPU's encodes as slots: in chunked pages blocks of the process's where the
+// host takes them there, else in blocks of the process's region.
 - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:
                                     (MTLIndirectCommandBufferDescriptor *)descriptor
                                                        maxCommandCount:(NSUInteger)maxCount
@@ -436,23 +436,15 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 	char asked[96];
 	snprintf(asked, sizeof(asked), "an indirect command buffer of %lu commands, options 0x%lx",
 	         (unsigned long)maxCount, (unsigned long)options);
-	if (([self caps]->features() & RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS) == 0) {
-		RGFX_UNSUPPORTED("indirect command buffers (the host offers none)");
-		noteNil(creator, "the host offers none", asked);
-		return nil;
-	}
-	// Slots where the host takes them: in chunked pages blocks of the process's where it takes
-	// those too, else in blocks of the process's region.
-	const uint64_t features = [self caps]->features();
-	const bool slots = (features & RGFX_FEATURE_ICB_SLOTS) != 0;
+	const bool inPages = ([self caps]->features() & RGFX_FEATURE_ICB_SLOTS_IN_PAGES) != 0;
 	id<MTLIndirectCommandBuffer> icb =
 	    [RgfxIndirectCommandBuffer icbWithDescriptor:descriptor
 	                                 maxCommandCount:maxCount
 	                                         options:options
 	                                          device:self
 	                                      serializer:[self serializer]
-	                                     slotsRegion:slots ? [self region] : nullptr
-	                                    slotsInPages:(features & RGFX_FEATURE_ICB_SLOTS_IN_PAGES) != 0];
+	                                     slotsRegion:[self region]
+	                                    slotsInPages:inPages];
 	if (icb == nil)
 		noteNil(creator, "the factory made none", asked);
 	return RgfxCounted(self, icb);

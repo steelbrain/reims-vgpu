@@ -779,7 +779,6 @@ struct Process {
 	RgfxRingWriter control;
 	RgfxSerializer serializer;
 	RgfxCompletionThread completions;
-	bool asksSubmitted;
 
 	explicit Process(Kext &k)
 	    : kext(k), region(k.region(), k.regionSize()),
@@ -794,10 +793,6 @@ struct Process {
 		k.setLifecycleReader(&lifecycle);
 		serializer.setQueueOpener(&Kext::openQueue, &k);
 		serializer.setQueueCloser(&Kext::closeQueue, &k);
-		// The caps blob the host wrote, as the kext reads it for the process.
-		RgfxDeviceInfo info = {};
-		std::memcpy(&info, const_cast<uint8_t *>(k.region() + RGFX_DEVICE_INFO_OFFSET), sizeof info);
-		asksSubmitted = (info.features_lo & RGFX_FEATURE_CB_SUBMITTED) != 0;
 		if (!completions.start())
 			fail("no completion thread");
 		k.expectWaiter();
@@ -834,7 +829,6 @@ struct Process {
 		reader->setEventsTo(&lifecycle);
 		[queue adoptReplyReader:reader];
 		queue.region = &region;
-		queue.asksSubmitted = asksSubmitted;
 		completions.add([queue sharedReplyReader]);
 		return queue;
 	}

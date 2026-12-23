@@ -278,10 +278,11 @@ void RgfxUploadArena::noteWritten(const RgfxUploadCursor &cursor)
 	chunk.written = std::max(chunk.written, std::min(cursor.at, chunk.size));
 }
 
-void RgfxUploadArena::tellWritten(std::vector<RgfxUploadWritten> *stream)
+std::vector<RgfxUploadWritten> RgfxUploadArena::tellWritten()
 {
+	std::vector<RgfxUploadWritten> records;
 	if (m_pool == nullptr || !m_pool->managed())
-		return;
+		return records;
 	// Each chunk's extent is noted as its runs end (release, refill): its encoders have ended.
 	std::vector<std::pair<id<MTLBuffer>, uint64_t>> written;
 	os_unfair_lock_lock(&m_lock);
@@ -293,14 +294,15 @@ void RgfxUploadArena::tellWritten(std::vector<RgfxUploadWritten> *stream)
 	os_unfair_lock_unlock(&m_lock);
 	// The chunks are the arena's until giveBack, after the host completed the buffer.
 	for (const auto &[buffer, length] : written) {
-		const uint64_t objId = stream != nullptr && [buffer isKindOfClass:[RgfxBuffer class]]
+		const uint64_t objId = [buffer isKindOfClass:[RgfxBuffer class]]
 		                           ? [static_cast<RgfxBuffer *>(buffer) rgfxRangeObjId]
 		                           : 0;
 		if (objId != 0)
-			stream->push_back(RgfxUploadWritten{objId, length});
+			records.push_back(RgfxUploadWritten{objId, length});
 		else
 			[buffer didModifyRange:NSMakeRange(0, static_cast<NSUInteger>(length))];
 	}
+	return records;
 }
 
 void RgfxUploadArena::giveBack()

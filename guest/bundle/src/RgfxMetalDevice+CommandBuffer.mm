@@ -108,20 +108,11 @@ constexpr uint32_t kQueueCompleteDataSize = 32768;
 	// A command buffer too large for the ring puts its message in a block of the region.
 	queue.region = region;
 	queue.slabs = [self slabs];
-	// Its command buffers that commitAndWaitUntilSubmitted commits ask for their submission
-	// where the host answers it.
 	const RgfxCaps *caps = [self caps];
 	// Its set*Bytes bytes lie in Managed chunks, which the host copies into its GPU's memory at
 	// each commit, where that GPU has memory of its own, as a discrete Mac's driver copies them
 	// into its own; else in Shared chunks the GPU reads in place (RgfxUploads.h).
 	queue.uploadsManaged = caps != nullptr && caps->valid() && ![self hasUnifiedMemory];
-	// Its command buffers name those bytes in their own streams where the host takes them there.
-	queue.uploadsWritten =
-	    queue.uploadsManaged && (caps->features() & RGFX_FEATURE_UPLOADS_WRITTEN) != 0;
-	queue.asksSubmitted = caps != nullptr && (caps->features() & RGFX_FEATURE_CB_SUBMITTED) != 0;
-	// A thread that waits for one of them to be scheduled asks for its record where the host
-	// answers that.
-	queue.asksScheduled = caps != nullptr && (caps->features() & RGFX_FEATURE_SCHEDULED_ASK) != 0;
 	// Its command buffers carry the guest's times, for the host's split of the time before it
 	// takes them, where the device's word holds GUEST_TIMES.
 	queue.stampsGuestTimes = caps != nullptr && (caps->features() & RGFX_FEATURE_GUEST_TIMES) != 0;
@@ -135,9 +126,8 @@ constexpr uint32_t kQueueCompleteDataSize = 32768;
 	// host may take the rest with no exit to its process, where the device's word holds
 	// DOORBELL_ASKS.
 	submit->setDoorbellAsks(caps != nullptr && (caps->features() & RGFX_FEATURE_DOORBELL_ASKS) != 0);
-	// Where the host commits a process's command buffers in the order its queues put them on
-	// their rings, the queue takes part in the process's commit order (RgfxCommitOrder.hpp): the
-	// device made one where its word holds RGFX_FEATURE_COMMIT_ORDER.
+	// The host commits a process's command buffers in the order its queues put them on their
+	// rings, and the queue takes part in that order (RgfxCommitOrder.hpp).
 	[queue rgfxJoinCommitOrder:[self commitOrder]];
 	// Its buffers run after the uploads into textures that no call waited for.
 	[queue rgfxSetTextureUploads:[self textureUploads]];

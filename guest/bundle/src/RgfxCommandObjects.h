@@ -127,30 +127,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Null in a unit test without them: the chunks are then blocks of the region.
 @property(nonatomic, nullable) RgfxSlabs *slabs;
 
-/// Whether the queue's upload chunks are Managed buffers, whose bytes each commit tells the host
-/// (RgfxUploads.h): where the device keeps a GPU copy of a Managed buffer, which it answers
-/// hasUnifiedMemory NO for. Set before the queue's first command buffer; NO by default, Shared
-/// chunks.
+/// Whether the queue's upload chunks are Managed buffers, whose bytes each command buffer names in
+/// its own stream (RGFX_OP_UPLOADS_WRITTEN, RgfxUploads.h): where the device keeps a GPU copy of a
+/// Managed buffer, which it answers hasUnifiedMemory NO for. Set before the queue's first command
+/// buffer; NO by default, Shared chunks.
 @property(nonatomic) BOOL uploadsManaged;
-
-/// Whether its command buffers name the bytes their encoders wrote in its Managed upload chunks
-/// in their own streams (RGFX_OP_UPLOADS_WRITTEN), which the host carries out as it begins each,
-/// where the device's word holds RGFX_FEATURE_UPLOADS_WRITTEN; else each commit tells them with a
-/// didModifyRange: of each chunk, a range message on the control ring (RgfxUploads.h). Meaningful
-/// only with uploadsManaged; NO by default.
-@property(nonatomic) BOOL uploadsWritten;
-
-/// Whether a command buffer of it that commitAndWaitUntilSubmitted commits, or that it commits
-/// once one of its buffers has presented a drawable, asks the host for its submission
-/// (RGFX_OP_SUBMITTED), where the device has RGFX_FEATURE_CB_SUBMITTED: the call then returns at
-/// the host's RGFX_EVT_CB_SUBMITTED, else at the buffer's CB_SCHEDULED. NO by default.
-@property(nonatomic) BOOL asksSubmitted;
-
-/// Whether a thread that waits for a command buffer of it to be scheduled (waitUntilScheduled) asks
-/// the host for the buffer's CB_SCHEDULED (RGFX_CMD_SCHEDULED_ASK on the queue's ring), where the
-/// device's word holds RGFX_FEATURE_SCHEDULED_ASK: the host then posts it at once where the
-/// buffer waits for nothing, not at its platform's submission. NO by default.
-@property(nonatomic) BOOL asksScheduled;
 
 /// Whether the kext granted it RGFX_QUEUE_QUIET_SCHEDULED at its create: a CB_SCHEDULED of its
 /// raises the queue's vector only where its buffer asks for it (RGFX_OP_SCHEDULED_WANTED, written

@@ -514,12 +514,38 @@ void test_inline_bytes_parallel()
 	} // @autoreleasepool
 }
 
+// The records of the stream's UPLOADS_WRITTEN, which lies before its first encoder; none
+// where it holds none.
+std::vector<RgfxUploadWritten> writtenOf(const std::vector<Op> &ops)
+{
+	std::vector<RgfxUploadWritten> written;
+	bool seen = false, encoder = false;
+	for (const Op &op : ops) {
+		if (op.tag == RGFX_OP_ENCODER_BEGIN_RENDER || op.tag == RGFX_OP_ENCODER_BEGIN_COMPUTE ||
+		    op.tag == RGFX_OP_ENCODER_BEGIN_BLIT)
+			encoder = true;
+		if (op.tag != RGFX_OP_UPLOADS_WRITTEN)
+			continue;
+		CHECK(!seen && !encoder);
+		seen = true;
+		CHECK(op.body.size() % sizeof(RgfxUploadWritten) == 0);
+		for (size_t at = 0; at + sizeof(RgfxUploadWritten) <= op.body.size();
+		     at += sizeof(RgfxUploadWritten)) {
+			RgfxUploadWritten w = {};
+			std::memcpy(&w, op.body.data() + at, sizeof(w));
+			written.push_back(w);
+		}
+	}
+	return written;
+}
+
 // Where the device keeps a GPU copy of a Managed buffer (uploadsManaged), the chunks are Managed,
-// and each commit tells the host what its encoders wrote in each chunk it used: one
-// BUFFER_DID_MODIFY_RANGE a chunk, from its start to the end of the last bytes put there, on the
-// control ring before the buffer goes on its own ring. A command buffer committed while an
-// earlier one is in flight takes a chunk of its own, and a chunk the host completed is reused
-// with the extent of its new bytes alone. With Shared chunks a commit tells nothing.
+// and each commit names what its encoders wrote in each chunk it used in one
+// RGFX_OP_UPLOADS_WRITTEN before its first encoder: a record a chunk, from its start to the end of
+// the last bytes put there. It posts no range message on the control ring, and a buffer that put
+// no bytes carries no such op. A command buffer committed while an earlier one is in flight takes
+// a chunk of its own, and a chunk the host completed is reused with the extent of its new bytes
+// alone. With Shared chunks a commit tells nothing.
 void test_inline_bytes_managed()
 {
 	MTLTextureDescriptor *shape =
@@ -550,16 +576,13 @@ void test_inline_bytes_managed()
 		    expectMessage<RgfxBufferOverHostMemory>(fx.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
 		CHECK(chunk.length == RgfxUploadArena::kUploadChunkSize);
 		CHECK(chunk.options == MTLResourceStorageModeManaged);
-		// Nothing is told before the commit.
-		CHECK(!fx.control.next(&none, &noneBytes));
 		[cb commit];
-		// The range is on the control ring by the time the buffer is on its own.
-		auto range =
-		    expectMessage<RgfxBufferDidModifyRange>(fx.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		CHECK(range.obj_id == chunk.obj_id && range.location == 0 && range.length == 64 + 8);
 		CHECK(!fx.control.next(&none, &noneBytes));
 		uint64_t seqno = 0;
 		std::vector<Op> ops = fx.nextOps(&seqno);
+		std::vector<RgfxUploadWritten> written = writtenOf(ops);
+		CHECK(written.size() == 1 && written[0].buffer_obj_id == chunk.obj_id &&
+		      written[0].length == 64 + 8);
 		auto cse = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS)
 		               ->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
 		CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 64);
@@ -574,11 +597,10 @@ void test_inline_bytes_managed()
 		    expectMessage<RgfxBufferOverHostMemory>(fx.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
 		CHECK(chunk2.obj_id != chunk.obj_id && chunk2.options == MTLResourceStorageModeManaged);
 		[cb2 commit];
-		auto range2 =
-		    expectMessage<RgfxBufferDidModifyRange>(fx.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		CHECK(range2.obj_id == chunk2.obj_id && range2.location == 0 && range2.length == 12);
 		uint64_t seqno2 = 0;
-		(void)fx.nextOps(&seqno2);
+		written = writtenOf(fx.nextOps(&seqno2));
+		CHECK(written.size() == 1 && written[0].buffer_obj_id == chunk2.obj_id &&
+		      written[0].length == 12);
 		// The first chunk's bytes are still the first buffer's.
 		CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 0), a, sizeof(a)) == 0);
 
@@ -589,13 +611,13 @@ void test_inline_bytes_managed()
 		id<MTLComputeCommandEncoder> cenc3 = [cb3 computeCommandEncoder];
 		[cenc3 setBytes:t length:4 atIndex:0];
 		[cenc3 endEncoding];
-		CHECK(!fx.control.next(&none, &noneBytes));
 		[cb3 commit];
-		auto range3 =
-		    expectMessage<RgfxBufferDidModifyRange>(fx.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		CHECK(range3.obj_id == chunk.obj_id && range3.location == 0 && range3.length == 4);
+		CHECK(!fx.control.next(&none, &noneBytes));
 		uint64_t seqno3 = 0;
 		std::vector<Op> ops3 = fx.nextOps(&seqno3);
+		written = writtenOf(ops3);
+		CHECK(written.size() == 1 && written[0].buffer_obj_id == chunk.obj_id &&
+		      written[0].length == 4);
 		auto cse3 = findOp(ops3, RGFX_OP_COMPUTE_SET_BUFFERS)
 		                ->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
 		CHECK(cse3.buffer_obj_id == chunk.obj_id && cse3.offset == 0);
@@ -611,19 +633,24 @@ void test_inline_bytes_managed()
 		[cenc4 setBytes:a length:sizeof(a) atIndex:0];
 		[cenc4 setBytes:most.data() length:most.size() atIndex:1];
 		[cenc4 endEncoding];
-		CHECK(!fx.control.next(&none, &noneBytes));
 		[cb4 commit];
-		auto r4a =
-		    expectMessage<RgfxBufferDidModifyRange>(fx.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		auto r4b =
-		    expectMessage<RgfxBufferDidModifyRange>(fx.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		CHECK(r4a.obj_id != r4b.obj_id && r4a.location == 0 && r4b.location == 0);
-		CHECK((r4a.length == sizeof(a) && r4b.length == most.size()) ||
-		      (r4b.length == sizeof(a) && r4a.length == most.size()));
 		CHECK(!fx.control.next(&none, &noneBytes));
 		uint64_t seqno4 = 0;
-		(void)fx.nextOps(&seqno4);
+		written = writtenOf(fx.nextOps(&seqno4));
+		CHECK(written.size() == 2 && written[0].buffer_obj_id != written[1].buffer_obj_id);
+		if (written.size() == 2)
+			CHECK((written[0].length == sizeof(a) && written[1].length == most.size()) ||
+			      (written[1].length == sizeof(a) && written[0].length == most.size()));
 		fx.complete(cb4, seqno4);
+
+		// No bytes put: no record.
+		id<MTLCommandBuffer> cb5 = [fx.queue commandBuffer];
+		[[cb5 computeCommandEncoder] endEncoding];
+		[cb5 commit];
+		CHECK(!fx.control.next(&none, &noneBytes));
+		uint64_t seqno5 = 0;
+		CHECK(findOp(fx.nextOps(&seqno5), RGFX_OP_UPLOADS_WRITTEN) == nullptr);
+		fx.complete(cb5, seqno5);
 		} // @autoreleasepool
 	}
 	{
@@ -640,115 +667,10 @@ void test_inline_bytes_managed()
 		[cb commit];
 		CHECK(!fx.control.next(&none, &noneBytes));
 		uint64_t seqno = 0;
-		(void)fx.nextOps(&seqno);
+		CHECK(writtenOf(fx.nextOps(&seqno)).empty());
 		fx.complete(cb, seqno);
 		} // @autoreleasepool
 	}
-}
-
-// Where the device takes them in the buffer's stream too (uploadsWritten), a commit names the
-// bytes its encoders wrote in each Managed chunk in one RGFX_OP_UPLOADS_WRITTEN before its first
-// encoder, a record a chunk from its start, and posts no range message on the control ring; a
-// buffer that put no bytes carries no such op.
-void test_inline_bytes_written()
-{
-	MTLTextureDescriptor *shape =
-	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-	                                                       width:64
-	                                                      height:64
-	                                                   mipmapped:NO];
-	RgfxMsgHeader none = {};
-	std::vector<uint8_t> noneBytes;
-	const uint32_t a[4] = {0x11111111, 0x22222222, 0x33333333, 0x44444444};
-	const uint8_t t[8] = {9, 8, 7, 6, 5, 4, 3, 2};
-	// The records of the stream's UPLOADS_WRITTEN, which lies before its first encoder; none
-	// where it holds none.
-	auto writtenOf = [](const std::vector<Op> &ops) {
-		std::vector<RgfxUploadWritten> written;
-		bool seen = false, encoder = false;
-		for (const Op &op : ops) {
-			if (op.tag == RGFX_OP_ENCODER_BEGIN_RENDER || op.tag == RGFX_OP_ENCODER_BEGIN_COMPUTE ||
-			    op.tag == RGFX_OP_ENCODER_BEGIN_BLIT)
-				encoder = true;
-			if (op.tag != RGFX_OP_UPLOADS_WRITTEN)
-				continue;
-			CHECK(!seen && !encoder);
-			seen = true;
-			CHECK(op.body.size() % sizeof(RgfxUploadWritten) == 0);
-			for (size_t at = 0; at + sizeof(RgfxUploadWritten) <= op.body.size();
-			     at += sizeof(RgfxUploadWritten)) {
-				RgfxUploadWritten w = {};
-				std::memcpy(&w, op.body.data() + at, sizeof(w));
-				written.push_back(w);
-			}
-		}
-		return written;
-	};
-	QueueFixture fx;
-	@autoreleasepool {
-	fx.queue.uploadsManaged = YES;
-	fx.queue.uploadsWritten = YES;
-	RgfxTexture *target = shapeTexture(shape, 0x42);
-
-	// Two encoders fill one chunk: 16 bytes at 0, 8 at 64.
-	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
-	id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
-	[renc setVertexBytes:a length:sizeof(a) atIndex:1];
-	[renc endEncoding];
-	id<MTLComputeCommandEncoder> cenc = [cb computeCommandEncoder];
-	[cenc setBytes:t length:sizeof(t) atIndex:5];
-	[cenc endEncoding];
-	auto chunk =
-	    expectMessage<RgfxBufferOverHostMemory>(fx.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
-	CHECK(chunk.options == MTLResourceStorageModeManaged);
-	[cb commit];
-	CHECK(!fx.control.next(&none, &noneBytes));
-	uint64_t seqno = 0;
-	std::vector<Op> ops = fx.nextOps(&seqno);
-	std::vector<RgfxUploadWritten> written = writtenOf(ops);
-	CHECK(written.size() == 1);
-	if (written.size() == 1)
-		CHECK(written[0].buffer_obj_id == chunk.obj_id && written[0].length == 64 + 8);
-	auto cse = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS)
-	               ->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
-	CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 64);
-	fx.complete(cb, seqno);
-
-	// Bytes past the run's room take the next chunk: a record each, the first up to the run it
-	// left.
-	std::vector<uint8_t> most(RgfxUploadArena::kUploadChunkSize - 0x20, 0x3c);
-	id<MTLCommandBuffer> cb2 = [fx.queue commandBuffer];
-	id<MTLComputeCommandEncoder> cenc2 = [cb2 computeCommandEncoder];
-	[cenc2 setBytes:a length:sizeof(a) atIndex:0];
-	[cenc2 setBytes:most.data() length:most.size() atIndex:1];
-	[cenc2 endEncoding];
-	auto chunk2 =
-	    expectMessage<RgfxBufferOverHostMemory>(fx.control, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
-	[cb2 commit];
-	CHECK(!fx.control.next(&none, &noneBytes));
-	uint64_t seqno2 = 0;
-	written = writtenOf(fx.nextOps(&seqno2));
-	CHECK(written.size() == 2);
-	if (written.size() == 2) {
-		const bool inOrder = written[0].buffer_obj_id == chunk.obj_id;
-		const RgfxUploadWritten &first = inOrder ? written[0] : written[1];
-		const RgfxUploadWritten &second = inOrder ? written[1] : written[0];
-		CHECK(first.buffer_obj_id == chunk.obj_id && first.length == sizeof(a));
-		CHECK(second.buffer_obj_id == chunk2.obj_id && second.length == most.size());
-	}
-	fx.complete(cb2, seqno2);
-
-	// No bytes put: no record.
-	id<MTLCommandBuffer> cb3 = [fx.queue commandBuffer];
-	id<MTLComputeCommandEncoder> cenc3 = [cb3 computeCommandEncoder];
-	[cenc3 endEncoding];
-	[cb3 commit];
-	CHECK(!fx.control.next(&none, &noneBytes));
-	uint64_t seqno3 = 0;
-	std::vector<Op> ops3 = fx.nextOps(&seqno3);
-	CHECK(findOp(ops3, RGFX_OP_UPLOADS_WRITTEN) == nullptr);
-	fx.complete(cb3, seqno3);
-	} // @autoreleasepool
 }
 
 // A parallel pass's sub-encoders fill Managed chunks from threads of their own: each chunk's
@@ -803,26 +725,21 @@ void test_inline_bytes_managed_parallel()
 	}
 	CHECK(!chunkIds.empty());
 	[cb commit];
-	std::vector<std::pair<uint64_t, uint64_t>> told; // chunk, extent
-	while (fx.control.next(&h, &bytes)) {
-		CHECK(h.type == RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		RgfxBufferDidModifyRange r = {};
-		std::memcpy(&r, bytes.data(), sizeof(r));
-		CHECK(r.location == 0);
-		CHECK(std::find_if(told.begin(), told.end(),
-		                   [&](const auto &p) { return p.first == r.obj_id; }) == told.end());
-		told.emplace_back(r.obj_id, r.length);
-	}
-	CHECK(told.size() == chunkIds.size());
-	auto extentOf = [&](uint64_t objId) -> uint64_t {
-		for (const auto &p : told) {
-			if (p.first == objId)
-				return p.second;
-		}
-		return 0;
-	};
+	CHECK(!fx.control.next(&h, &bytes));
 	uint64_t seqno = 0;
 	std::vector<Op> ops = fx.nextOps(&seqno);
+	const std::vector<RgfxUploadWritten> told = writtenOf(ops);
+	CHECK(told.size() == chunkIds.size());
+	auto extentOf = [&](uint64_t objId) -> uint64_t {
+		uint64_t extent = 0;
+		for (const RgfxUploadWritten &w : told) {
+			if (w.buffer_obj_id != objId)
+				continue;
+			CHECK(extent == 0); // one record a chunk
+			extent = w.length;
+		}
+		return extent;
+	};
 	uint32_t bound = 0;
 	for (const Op &op : ops) {
 		if (op.tag == RGFX_OP_RENDER_SET_VERTEX_BUFFER) {
@@ -4679,7 +4596,6 @@ void rgfxProtocolTests(const char *self)
 	test_inline_bytes_keep_room();
 	test_inline_bytes_parallel();
 	test_inline_bytes_managed();
-	test_inline_bytes_written();
 	test_inline_bytes_managed_parallel();
 	test_inline_bytes_without_region();
 	test_commit_behind_an_untaken_buffer_fails();

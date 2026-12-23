@@ -2633,16 +2633,10 @@ enum RgfxStage : unsigned {
 	// So do the copies of app memory it uses, which take the bytes the CPU wrote since.
 	_shadowWrites = rgfxShadowsSyncIn(_encoder->takeShadowUses());
 	// Its encoders' inline bytes reach the GPU's copy of their chunks before it runs, where the
-	// chunks are Managed: named in its own stream, where its queue's device carries that out, else
-	// in range messages on the control ring ahead of it (RgfxUploads.h).
+	// chunks are Managed: named in its own stream (RgfxUploads.h).
 	if (_uploads != nullptr) {
-		if ([_queue uploadsWritten]) {
-			std::vector<RgfxUploadWritten> written;
-			_uploads->tellWritten(&written);
-			_encoder->prependUploadsWritten(written.data(), written.size());
-		} else {
-			_uploads->tellWritten();
-		}
+		const std::vector<RgfxUploadWritten> written = _uploads->tellWritten();
+		_encoder->prependUploadsWritten(written.data(), written.size());
 	}
 	// With no handler to run and nothing to write back, its records run on the thread that takes
 	// them off the ring, where nothing of the queue's waits on the completion queue: no handler
@@ -2695,12 +2689,11 @@ enum RgfxStage : unsigned {
 		dispatch_group_enter(_submitted);
 		_scheduled = dispatch_group_create();
 		dispatch_group_enter(_scheduled);
-		// One commitAndWaitUntilSubmitted commits asks for its submission where the host
-		// answers it: the call then returns as the host takes it, or at the signal it or a
+		// One commitAndWaitUntilSubmitted commits asks for its submission: the call then returns as the host takes it, or at the signal it or a
 		// buffer before it on its queue waits for, as Metal's does, not at its scheduling.
 		// So does every buffer of a queue that presents, so the host schedules it at its take
 		// where it waits for nothing, as Metal schedules it at its commit (PRESENT HOLD).
-		_asksSubmitted = (_waitsSubmitted || [queue rgfxPresents]) && queue.asksSubmitted;
+		_asksSubmitted = _waitsSubmitted || [queue rgfxPresents];
 		// Before the ask for its submission, which the host answers at the doorbell only where
 		// it is the stream's last op.
 		if (_wantsScheduled && queue.quiet)
@@ -3561,10 +3554,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	[self rgfxWaitFor:_scheduled reached:&_scheduledRan];
 }
 
-// A thread waits for the committed buffer to be scheduled: where its queue's device answers
-// RGFX_CMD_SCHEDULED_ASK (asksScheduled), and the buffer did not ask for its submission, whose
-// records the host posts at its take where it may, and is not yet scheduled, the host is asked
-// for its CB_SCHEDULED, once, after its message: here where the message is on its ring, else by
+// A thread waits for the committed buffer to be scheduled: where the buffer did not ask for its
+// submission, whose records the host posts at its take where it may, and is not yet scheduled, the
+// host is asked for its CB_SCHEDULED (RGFX_CMD_SCHEDULED_ASK), once, after its message: here where the message is on its ring, else by
 // its post (rgfxPost), whichever comes second. Metal makes a buffer that waits for nothing
 // Scheduled within a fraction of a millisecond of its commit (measured on the M3 Max, an AMD
 // 5300M and Apple's paravirtualized device: 0.05 to 0.2 ms, behind a 120 ms buffer too); the host
@@ -3577,8 +3569,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 // then raises the record once posted, or at the ask where it is posted already.
 - (void)rgfxAskScheduled
 {
-	if (_reader == nullptr || (_asksSubmitted && !_queue.quiet) || !_queue.asksScheduled ||
-	    _scheduledReached.load())
+	if (_reader == nullptr || (_asksSubmitted && !_queue.quiet) || _scheduledReached.load())
 		return;
 	const uint32_t prior = _scheduledAsk.fetch_or(kRgfxAskWanted, std::memory_order_acq_rel);
 	if ((prior & (kRgfxAskWanted | kRgfxAskPosted)) == kRgfxAskPosted)
