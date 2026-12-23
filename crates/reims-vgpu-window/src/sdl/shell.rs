@@ -619,12 +619,14 @@ impl Shell {
         self.refresh_title();
     }
 
-    /// Sets the title: the window's, then the release chord while something holds
+    /// Sets the title: the window's, then that the GPU's device is lost, where it is
+    /// ([`close::title_note`]), then the release chord while something holds
     /// ([`Input::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
         let title = c_string(&format!(
-            "{}{}",
+            "{}{}{}",
             self.window.title(),
+            close::title_note(),
             self.input.title_suffix()
         ));
         // SAFETY: the window is SDL's, on this thread; the title is copied.
@@ -874,6 +876,17 @@ fn close_asked(c: &mut impl Closing, request: impl FnOnce(bool) -> Step) {
 fn let_go_for_close(c: &mut impl Closing) {
     c.let_go();
     c.flush();
+}
+
+/// The GPU's device of window `id`, which showed frames, is lost and its picture stands still: the
+/// person is told as a close asks ([`close_asked`], `crate::close`), and the title says so.
+pub(crate) fn gpu_lost(id: u64) {
+    with_shell(id, |shell| {
+        if !shell.closed {
+            close_asked(shell, close::gpu_lost);
+            shell.refresh_title();
+        }
+    });
 }
 
 /// The person answered the question a close asked ([`close_asked`]) for windows `ids`: Turn Off

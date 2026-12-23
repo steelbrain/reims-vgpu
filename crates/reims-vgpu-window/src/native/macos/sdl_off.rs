@@ -37,6 +37,9 @@ pub(crate) mod windows {
     /// No SDL window takes the host's pointer.
     pub(crate) fn pointer_dropped(_id: u64, _at: (u16, u16), _mode: (u16, u16)) {}
 
+    /// No SDL window's GPU is lost.
+    pub(crate) fn gpu_lost(_id: u64) {}
+
     /// No SDL window closes.
     pub(crate) fn close(_id: u64) {}
 

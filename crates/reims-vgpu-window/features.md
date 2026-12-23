@@ -1497,7 +1497,19 @@ runtime's own device. The switches above apply, and `resolution=` too.
   the window stays open and keeps the last frame it showed, and draws no
   more. Its swapchain makes no Vulkan call on the lost device from then on,
   and none is made again; a window opened after the loss stays empty. Only
-  the destroys at the window's end reach the device.
+  the destroys at the window's end reach the device. The person is told, once
+  a window that showed a frame, on every host OS: the title gains " - the GPU
+  has stopped, the VM runs on"; the dialog a close asks in (never drawn in
+  the window) says "The GPU has stopped", that the VM runs on and that
+  `reims-ctl stop` shuts macOS down, and offers Turn Off
+  beside Keep Running, the default (Windows' box names that one Cancel); and
+  QEMU's stderr gets `reims-vgpu: window stopped: display N: <why>`, which
+  reims-ctl's `show` and pane tell from. The guest runs on with its input, so
+  it shuts down as it always does. A later close says the same. While the VM
+  is being saved no dialog comes.
+  `test: native::sdl_thread::ui::a_gpu_lost_under_a_window_is_told_in_the_log_the_title_and_a_dialog`,
+  `test: present::a_device_lost_after_a_frame_is_told_the_person_once`,
+  `test: close::a_lost_gpu_is_told_with_keep_running_the_default`,
   `test: present::a_lost_device_s_presenter_is_kept_and_asked_no_more`,
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_lost_device_s_swapchain_makes_no_vulkan_call_but_its_end_s_destroys_on_vulkan`,
   `test: reims-vgpu::graphics::rt_window::on_vulkan_a_lost_device_s_sink_asks_for_no_surface`,

@@ -1389,6 +1389,108 @@ mod tests {
         offscreen_child(TEST, CHILD);
     }
 
+    /// A GPU lost under a window that showed a frame is told, once however often the guest asks for
+    /// draws after it: one line for what started the VM, the title, and a dialog, whose Keep
+    /// Running tells the host nothing. In a child, on SDL's offscreen driver, as SDL's video is
+    /// the process's, with a stand-in for zenity, the one program on its path
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gpu_lost_under_a_window_is_told_in_the_log_the_title_and_a_dialog() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use crate::handle::{DrawnCursor, DrawnOverlay, ImagePlace, Window, title};
+        use crate::present::{Drawn, Presenter, VulkanTarget};
+        use crate::sdl::shell;
+
+        /// Presents a frame, then says its device is lost.
+        struct Losing(Drawn);
+        impl Presenter for Losing {
+            fn draw(
+                &mut self,
+                _drawable: (u64, u64),
+                _scale: f64,
+                _place: ImagePlace,
+                _cursor: Option<&DrawnCursor>,
+                _overlay: Option<&DrawnOverlay>,
+            ) -> Drawn {
+                std::mem::replace(&mut self.0, Drawn::Lost)
+            }
+        }
+        /// Makes that presenter.
+        struct Sink;
+        impl FrameSink for Sink {
+            fn presenter(&self, _target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>> {
+                Some(Box::new(Losing(Drawn::Presented)))
+            }
+        }
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_gpu_lost_under_a_window_is_told_in_the_log_the_title_and_a_dialog";
+        const CHILD: &str = "RVG_UI_GPU_LOST_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            serve_offscreen();
+            let config = crate::WindowConfig {
+                callbacks: crate::WindowCallbacks {
+                    close: Some(Arc::new(|| say("the host is told"))),
+                    ..crate::WindowCallbacks::default()
+                },
+                ..crate::WindowConfig::default()
+            };
+            let window = Window::new(config, 0, title(0));
+            window.give_sink(Arc::new(Sink));
+            let opening = Arc::clone(&window);
+            on_ui(move || {
+                // Made with no Vulkan surface: the presenter draws nothing.
+                let none = SDL_WindowFlags(0);
+                let opened = super::super::sdl::open_for(&opening, false, none).unwrap();
+                shell::keep(&opening, false, opened);
+            });
+            super::super::render::start(Arc::clone(&window));
+            let id = window.id();
+            let read = move || {
+                let of = |s: &mut shell::Shell| {
+                    // SAFETY: the window is SDL's, on this thread, and its title SDL's to keep.
+                    unsafe { CStr::from_ptr(SDL_GetWindowTitle(s.sdl)) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                on_ui(move || shell::with_shell(id, of).unwrap())
+            };
+            until("the title says it", || {
+                window.surface().request_draw();
+                read().contains("the GPU has stopped")
+            });
+            for _ in 0..200 {
+                window.surface().request_draw();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let dir = std::env::temp_dir().join(format!("reims-vgpu-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zenity = dir.join("zenity");
+        std::fs::write(
+            &zenity,
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 4.0.1; exit 0; fi\n\
+             echo \"asked: $8\" >&2\necho 'Keep Running'\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&zenity, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.to_str().unwrap();
+        let stderr = sdl_child(
+            TEST,
+            CHILD,
+            &[("SDL_VIDEO_DRIVER", "offscreen"), ("PATH", path)],
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        let count = |what: &str| stderr.matches(what).count();
+        assert_eq!(count(told::SHOWN), 1, "{stderr}");
+        assert_eq!(count(told::STOPPED), 1, "{stderr}");
+        assert_eq!(count("asked: The GPU has stopped"), 1, "{stderr}");
+        assert_eq!(count("the host is told"), 0, "{stderr}");
+    }
+
     /// With no window open, the host's quit (its quiesce's close of the exit gate, QEMU's at a
     /// quit) is not held by the UI thread's wait for work, which is no step of the gate: the close
     /// answers at once, and work posted after it never runs. SDL sends no quit of its own here

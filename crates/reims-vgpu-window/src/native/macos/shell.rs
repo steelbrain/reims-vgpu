@@ -1171,6 +1171,14 @@ pub(crate) fn cursor_changed(id: u64, mtm: MainThreadMarker) {
     }
 }
 
+/// The GPU's device of window `id`, which showed frames, is lost: its title and a sheet say so
+/// ([`DisplayView::gpu_lost`]).
+pub(crate) fn gpu_lost(id: u64, mtm: MainThreadMarker) {
+    if let Some(view) = view_of(id, mtm) {
+        view.gpu_lost();
+    }
+}
+
 /// A drag gone past another window's image's edge ended with the guest's cursor over window
 /// `id`'s display, at its pixel `at` of `mode`: the window puts the host's pointer over it
 /// ([`crate::Window::pointer_dropped_from_beyond`]).

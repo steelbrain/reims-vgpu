@@ -62,6 +62,12 @@ pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16)) {
     ui::post(move || shell::pointer_dropped(id, at, mode));
 }
 
+/// Posts to the UI thread that the GPU's device of window `id`, which showed frames, is lost, from
+/// its render thread.
+fn gpu_lost(id: u64) {
+    ui::post(move || shell::gpu_lost(id));
+}
+
 /// Posts the close of window `id` to the UI thread, ending first a question of its that a dialog
 /// shows on the question thread (`dialog::end_of`).
 pub(crate) fn close(id: u64) {

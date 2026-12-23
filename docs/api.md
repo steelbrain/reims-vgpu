@@ -328,12 +328,15 @@ twice, 10 s apart.
 
 ### The window's lines
 
-Each display's window writes one line on stderr, in one write, once it is known whether it shows
-(`reims-vgpu-window`'s `told`):
+Each display's window writes one line on stderr, in one write, once it is known whether it shows,
+and another where it stops after that (`reims-vgpu-window`'s `told`):
 - `reims-vgpu: window shown: display <n>` at its first frame presented. On Wayland a window is
   mapped only once a frame is presented to it, so a window without this line never appeared;
 - `reims-vgpu: no window: display <n>'s window stays empty: <why>` where it draws no more before
   a frame: its swapchain was not made, or ended again and again, or the GPU's device was lost;
+- `reims-vgpu: window stopped: display <n>: <why>; it keeps its last frame, and the VM runs on`
+  where it draws no more after its first frame: the GPU's device was lost, or its swapchain ended
+  again and again;
 - `reims-vgpu: no window: display <n>'s window has not opened yet: it opens once a screen is on;
   if a screen is on and it does not, this GPU may not show a window on this desktop` where SDL's
   opening of the window has not returned 10 s after it began: SDL waits for the window system to
@@ -362,7 +365,8 @@ compositor composites on as its dma-buf feedback names it, which can show a wind
 Where the GPU presents to the compositor, SDL picks the window system as it does on its own
 (Wayland, or XWayland where the compositor has no fifo-v1); where it does not, the windows open
 through X11. These lines are written whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads
-them from QEMU's log, and says a VM's window is open only after the first.
+them from QEMU's log, and says a VM's window is open only after the first; while the VM runs on,
+its `show` and its pane say that the window stopped, and how to shut the VM down.
 
 ### The guest drivers' lines
 

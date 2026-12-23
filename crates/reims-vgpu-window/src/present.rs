@@ -28,11 +28,14 @@
 //! surface and swapchain on the lost device. It is still looked at ([`Presenter::look`]) while its
 //! look waits on something of its own, which needs no draw: a window's direct route that waits on
 //! the compositor's release of a surface it showed lets go of that surface's hold, which the
-//! guest's release of its block waits for, before the window's end.
+//! guest's release of its block waits for, before the window's end. The guest runs on meanwhile, and
+//! its picture stands still, so the person is told, once a window that showed a frame
+//! ([`Presenting::take_loss`], `crate::close`'s module doc).
 //!
 //! **What the host is told**, once a window, on stderr (`crate::told`): that the window shows, at
 //! its first frame presented, or that it stays empty, where it draws no more before one (the sink
-//! made no presenter, its presenters ended [`RENEWALS`] times in a row, or its device was lost).
+//! made no presenter, its presenters ended [`RENEWALS`] times in a row, or its device was lost); and,
+//! once a window that showed, that it draws no more, for either of the last two.
 //! A window whose surface the GPU does not present to, on Wayland, never appears at all: the
 //! compositor maps a window only once a frame is presented to it. reims-ctl's start says its
 //! window is open only on the first line.
@@ -189,6 +192,9 @@ pub(crate) struct Presenting {
     unshown: usize,
     /// What the host was told of the window, once ([`Told`]).
     told: Option<Told>,
+    /// Its device was lost after a frame, which the person is not told of yet
+    /// ([`Presenting::take_loss`]).
+    loss: bool,
 }
 
 /// What the host is told of a window, once, on stderr (`crate::told`): the first of its first
@@ -238,13 +244,21 @@ impl Presenting {
     }
 
     /// The window stays as it is, drawing no more, for `why`: where it presented no frame, the
-    /// host is told it stays empty.
+    /// host is told it stays empty, and where it showed, that it draws no more.
     fn end(&mut self, why: &str) {
         self.ended = true;
-        if self.told.is_none() {
+        if self.shown() {
+            told::stopped(self.display, why);
+        } else if self.told.is_none() {
             self.told = Some(Told::Empty);
             told::empty(self.display, why);
         }
+    }
+
+    /// Whether its device was lost since it showed frames, answered true once: the person is to be
+    /// told (the module doc, "A lost device").
+    pub(crate) fn take_loss(&mut self) -> bool {
+        std::mem::take(&mut self.loss)
     }
 
     /// Whether the window stays as it is, drawing no more: the sink made no presenter, the
@@ -302,6 +316,7 @@ impl Presenting {
             // Kept to the window's end, asked no more, and no other made (the module doc, "A lost
             // device").
             self.end("its GPU's device is lost");
+            self.loss = self.shown();
             return None;
         }
         if drawn == Drawn::Ended {
@@ -609,6 +624,23 @@ mod tests {
         p.make(|| scripted(&[Drawn::Lost]), || None);
         p.draw((4, 4), 1.0, REGION, None, None);
         assert_eq!(p.told, Some(Told::Empty), "a lost device");
+        assert!(!p.take_loss(), "no picture stands still");
+    }
+
+    /// The person is told of a device lost after the window showed a frame, once, however often
+    /// the guest asks for draws after it
+    #[test]
+    fn a_device_lost_after_a_frame_is_told_the_person_once() {
+        let mut p = Presenting::new(0);
+        p.make(|| scripted(&[Drawn::Presented, Drawn::Lost]), || None);
+        let mut told = 0;
+        for draw in 0..100 {
+            p.draw((4, 4), 1.0, REGION, None, None);
+            let loss = p.take_loss();
+            assert!(!loss || draw == 1, "told at draw {draw}");
+            told += u32::from(loss);
+        }
+        assert_eq!(told, 1);
     }
 
     /// Presenters that end too many times in a row leave the window as it is

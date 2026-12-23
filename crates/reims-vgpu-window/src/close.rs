@@ -20,6 +20,14 @@
 //! Turn Off, and that is said instead. The host is not told either where the person chose Turn Off
 //! before the save. A save that fails lets the VM run on, and the next close asks as before.
 //!
+//! **Once the GPU's device is lost** ([`gpu_lost`]), which nothing makes again, the windows keep the
+//! frame they show while the VM runs on, which looks like a guest that hangs. So the loss is told in
+//! the same dialog, once a window and with no close asked for: that the picture stands still, what
+//! shuts the guest down properly, and Turn Off beside the default, which keeps the VM running
+//! ([`Topic::GpuLost`]). A later close says the same. The window's title says it too
+//! ([`title_note`]), and a line on stderr (`crate::told`). While the VM is being saved the loss
+//! asks nothing.
+//!
 //! Before the question shows, the window's input lets go as a close's does: every key and button
 //! held goes up, the keys going to the guest first. A cancelled close leaves it so: nothing held
 //! in the guest, as after a loss of the keyboard. A window holding the keyboard's grab (on Linux
@@ -56,6 +64,20 @@ pub(crate) const SAVING_DETAIL: &str =
 /// The one button while the VM is being saved, which answers [`Answer::Cancel`].
 pub(crate) const OK: &str = "OK";
 
+/// What the loss of the GPU's device says, the dialog's title.
+pub(crate) const GPU_LOST: &str = "The GPU has stopped";
+
+/// What the person can do then.
+pub(crate) const GPU_LOST_DETAIL: &str = "The picture stands still, but the VM runs on.\nreims-ctl stop shuts macOS down; start the VM \
+     again to get the picture back.\nTurn Off cuts its power: unsaved work in it is lost.";
+
+/// The answer that keeps the VM running then, the default.
+pub(crate) const KEEP_RUNNING: &str = "Keep Running";
+
+/// What the title says after the window's own once the GPU's device is lost, in ASCII as every
+/// suffix of it (`crate::grab::held_suffix`).
+const LOST_NOTE: &str = " - the GPU has stopped, the VM runs on";
+
 /// What a close puts to the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Topic {
@@ -63,6 +85,8 @@ pub(crate) enum Topic {
     TurnOff,
     /// That the VM is being saved: OK alone, which changes nothing.
     Saving,
+    /// That the GPU's device is lost: Keep Running, the default, or Turn Off.
+    GpuLost,
 }
 
 impl Topic {
@@ -71,6 +95,7 @@ impl Topic {
         match self {
             Topic::TurnOff => QUESTION,
             Topic::Saving => SAVING,
+            Topic::GpuLost => GPU_LOST,
         }
     }
 
@@ -79,6 +104,7 @@ impl Topic {
         match self {
             Topic::TurnOff => DETAIL,
             Topic::Saving => SAVING_DETAIL,
+            Topic::GpuLost => GPU_LOST_DETAIL,
         }
     }
 
@@ -87,12 +113,13 @@ impl Topic {
         match self {
             Topic::TurnOff => CANCEL,
             Topic::Saving => OK,
+            Topic::GpuLost => KEEP_RUNNING,
         }
     }
 
     /// Whether it has the Turn Off button.
     pub(crate) fn turns_off(self) -> bool {
-        self == Topic::TurnOff
+        self != Topic::Saving
     }
 }
 
@@ -105,10 +132,40 @@ pub fn vm_saving(saving: bool) {
     VM_SAVING.store(saving, Ordering::Release);
 }
 
+/// Whether the GPU's device is lost ([`gpu_lost`]): the process has one, which every window draws
+/// with.
+static LOST: AtomicBool = AtomicBool::new(false);
+
+/// The GPU's device of a window that showed frames is lost, on the windows' thread: what its window
+/// does, as for a close, where `host_hears` says whether the host would hear of one: the person is
+/// told ([`Step::Ask`], of [`Topic::GpuLost`]), or nothing where the host would not hear of Turn
+/// Off, a question is open already, the VM is being saved, or the person has turned it off.
+pub(crate) fn gpu_lost(host_hears: bool) -> Step {
+    LOST.store(true, Ordering::Release);
+    if topic() == Topic::Saving {
+        return Step::Nothing;
+    }
+    match request(host_hears) {
+        Step::Tell => Step::Nothing,
+        step => step,
+    }
+}
+
+/// What the title says after the window's own: nothing but once the GPU's device is lost.
+pub(crate) fn title_note() -> &'static str {
+    if LOST.load(Ordering::Acquire) {
+        LOST_NOTE
+    } else {
+        ""
+    }
+}
+
 /// What a close puts to the person now.
 pub(crate) fn topic() -> Topic {
     if VM_SAVING.load(Ordering::Acquire) {
         Topic::Saving
+    } else if LOST.load(Ordering::Acquire) {
+        Topic::GpuLost
     } else {
         Topic::TurnOff
     }
@@ -275,5 +332,29 @@ mod tests {
         );
         vm_saving(false);
         assert_eq!(topic(), Topic::TurnOff);
+    }
+
+    /// The loss of the GPU's device is told as it comes, with no close: Keep Running, the default,
+    /// tells the host nothing, and Turn Off tells it. A question open already, a host that would
+    /// not hear of it and a VM being saved are asked nothing; the title and the next close say it
+    /// whatever was asked
+    #[test]
+    fn a_lost_gpu_is_told_with_keep_running_the_default() {
+        assert_eq!(title_note(), "");
+        vm_saving(true);
+        assert_eq!(gpu_lost(true), Step::Nothing, "the save goes on");
+        vm_saving(false);
+        assert!(title_note().is_ascii() && title_note().contains("GPU has stopped"));
+        assert_eq!(gpu_lost(false), Step::Nothing);
+        assert_eq!(topic(), Topic::GpuLost);
+        assert_eq!((topic().keep(), topic().turns_off()), (KEEP_RUNNING, true));
+        assert!(topic().detail().contains("reims-ctl stop"));
+
+        assert_eq!(gpu_lost(true), Step::Ask);
+        assert_eq!(gpu_lost(true), Step::Nothing, "one question at a time");
+        assert_eq!(answered(Answer::Cancel), Step::Nothing);
+        assert_eq!(request(true), Step::Ask, "the next close");
+        assert_eq!(answered(Answer::TurnOff), Step::Tell);
+        assert_eq!(gpu_lost(true), Step::Nothing, "turned off already");
     }
 }

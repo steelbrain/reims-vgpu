@@ -751,6 +751,12 @@ impl Window {
         self.sink.lock().clone()
     }
 
+    /// Gives the window `sink`, with no opening of its own.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn give_sink(&self, sink: Arc<dyn FrameSink>) {
+        *self.sink.lock() = Some(sink);
+    }
+
     /// What the render thread draws with.
     pub(crate) fn surface(&self) -> &Surface {
         &self.surface

@@ -18,7 +18,8 @@
 //! Over the frame it draws the window's overlay where the window shows one
 //! ([`Surface::set_overlay`]: on Linux the question a close asks, `super::question`), and where
 //! the window can draw no more ([`Presenting::is_ended`]) it tells the UI thread, once an overlay,
-//! that the overlay does not show (`super::sdl::overlay_unshown`).
+//! that the overlay does not show (`super::sdl::overlay_unshown`). Where its GPU's device was lost
+//! after a frame, the UI thread is told that first, once (`super::gpu_lost`).
 //!
 //! Requests that come while it draws fold into one: it draws the latest frame once more. It
 //! copies the sink out of the window's lock before asking it, and holds no lock of the window's
@@ -477,6 +478,9 @@ fn run(window: &Window) {
         look = looked(&mut presenting, surface);
         if presenting.shown() {
             window.set_shown();
+        }
+        if presenting.take_loss() {
+            super::gpu_lost(window.id());
         }
         #[cfg(target_os = "linux")]
         if presenting.is_ended() && surface.tell_unshown() {

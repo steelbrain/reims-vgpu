@@ -377,7 +377,8 @@ impl DisplayView {
         self.ivars().window.surface().set_visible(visible);
     }
 
-    /// The window's title: its `Window`'s, then the release chord while a game's lock holds
+    /// The window's title: its `Window`'s, then that the GPU's device is lost, where it is
+    /// ([`close::title_note`]), then the release chord while a game's lock holds
     /// ([`InputState::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
         let suffix = self
@@ -385,7 +386,8 @@ impl DisplayView {
             .input
             .try_borrow()
             .map_or("", |input| input.title_suffix());
-        let title = ns_text(&format!("{}{}", self.ivars().window.title(), suffix));
+        let title = self.ivars().window.title();
+        let title = ns_text(&format!("{title}{}{suffix}", close::title_note()));
         if let Some(window) = msg::get("window", || self.window()) {
             msg::get("setTitle:", || window.setTitle(&title));
         }
@@ -610,6 +612,16 @@ impl DisplayView {
             Step::Ask => self.ask(vec![self.ivars().window.id()]),
             Step::Tell => self.tell_host(),
         }
+    }
+
+    /// The GPU's device is lost and the picture stands still: the title says so, and the person is
+    /// told as a close asks (`crate::close`), the input let go first.
+    pub(crate) fn gpu_lost(&self) {
+        self.window_closing();
+        if close::gpu_lost(self.host_hears()) == Step::Ask {
+            self.ask(vec![self.ivars().window.id()]);
+        }
+        self.refresh_title();
     }
 
     /// Whether the host would hear of a close: the window lives, and the host gave a close

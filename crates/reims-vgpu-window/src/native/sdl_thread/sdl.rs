@@ -1325,12 +1325,12 @@ pub(crate) fn ask(shell: &mut Shell, ids: Vec<u64>) {
 /// Asks the question in `shell`'s window (`super::question`): drawn over the frame by its render
 /// thread, the window's keys and clicks going to it ([`question_event`]), the host's arrow over it
 /// ([`asks`]); the window restored where it is minimized, and raised. `ids` back where the window
-/// has no drawable to draw it in yet. A render thread that can draw no more hands the question to
+/// has no drawable to draw it in yet, or the GPU's device is lost. A render thread that can draw no more hands the question to
 /// a dialog ([`overlay_unshown`]).
 #[cfg(target_os = "linux")]
 fn ask_in_the_window(shell: &mut Shell, ids: Vec<u64>) -> Result<(), Vec<u64>> {
     let layout = shell.layout;
-    if layout.drawable.0 == 0 || layout.drawable.1 == 0 {
+    if layout.drawable.0 == 0 || layout.drawable.1 == 0 || close::topic() == close::Topic::GpuLost {
         return Err(ids);
     }
     let question = super::question::Question::new(ids, &layout, close::topic());

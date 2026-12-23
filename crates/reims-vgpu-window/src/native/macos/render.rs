@@ -362,6 +362,9 @@ fn run(window: &Window) {
         if presenting.shown() {
             window.set_shown();
         }
+        if presenting.take_loss() {
+            super::gpu_lost(window.id());
+        }
     }
     // The swapchain and the surface go before the layer under them.
     drop(presenting);

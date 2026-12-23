@@ -114,6 +114,18 @@ pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16)) {
     });
 }
 
+/// Posts to the main thread that the GPU's device of window `id`, which showed frames, is lost, from
+/// its render thread.
+fn gpu_lost(id: u64) {
+    post_main(move |mtm| {
+        if sdl_windows() {
+            sdl::windows::gpu_lost(id);
+        } else {
+            shell::gpu_lost(id, mtm);
+        }
+    });
+}
+
 /// Posts the close of window `id` to the main thread.
 pub(crate) fn close(id: u64) {
     post_main(move |mtm| {
