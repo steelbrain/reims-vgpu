@@ -977,7 +977,7 @@ impl Drop for CountsRewrite {
 /// The counts' rewrite thread ([`CountsRewrite`]): a look at the counts every
 /// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] until the last hold's drop stops it.
 fn rewrite_counts(stop: &RewriteStop) {
-    let mut pace = reims_vgpu_vulkan::answer::CountsPace::default();
+    let mut looks = 0;
     let mut state = stop.state.lock();
     while !state.stop {
         let waited = stop
@@ -985,7 +985,7 @@ fn rewrite_counts(stop: &RewriteStop) {
             .wait_for(&mut state, reims_vgpu_vulkan::answer::COUNTS_REWRITE);
         if waited.timed_out() && !state.stop {
             reims_vgpu_vulkan::core::sync::MutexGuard::unlocked(&mut state, || {
-                entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts(&mut pace));
+                entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts(&mut looks));
             });
         }
     }

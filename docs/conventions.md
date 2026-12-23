@@ -183,8 +183,7 @@ repeats the ones code cites.
     process killed or crashed, which writes nothing at its end. A thread the
     process's first device starts looks every minute
     (`answer::COUNTS_REWRITE`): a line with a kind the last one lacked is
-    written then, one whose counts alone grew after twice the wait before
-    it, from a minute to ten (`answer::CountsPace`).
+    written then, one whose counts alone grew ten minutes after the last.
   - **The pacing line.** At a host's ask for the counts, after them, the
     library writes its build, `reims-vgpu: build <commit> on metal2vulkan
     <commit>`, and, where the ask before it was 2 to 60 s earlier
