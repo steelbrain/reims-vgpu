@@ -1930,19 +1930,20 @@ mod tests {
                 crate::vm_disk_full(true);
                 super::super::disk_full_changed(id);
             };
-            let (own, asked) = look();
-            assert!(!asked);
+            assert!(!look().1);
+            // The window's own, the wait's, then the release chord while the keyboard is held.
+            let waits = format!("{} - the disk is full, the VM waits", title(0));
             for times in 1..=2 {
                 stops();
                 until("the question is open", || look().1);
-                assert_eq!(look().0, format!("{own} - the disk is full, the VM waits"));
+                assert!(look().0.starts_with(&waits), "{}", look().0);
                 press(SDL_SCANCODE_RETURN);
                 until("the host resumes", || told.lock().len() == times);
                 assert!(!look().1);
             }
             crate::vm_disk_full(false);
             super::super::disk_full_changed(id);
-            until("the title is its own", || look().0 == own);
+            until("the title is its own", || !look().0.contains("disk is full"));
             assert!(!look().1, "a VM that runs asks nothing");
             stops();
             until("the question is open", || look().1);
