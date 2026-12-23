@@ -10,8 +10,8 @@
 #   scripts/internal/windows-tests.sh [-p PACKAGE]... [-- NEXTEST-ARGS...]
 #
 #   -p PACKAGE     a crate whose tests run (default: the library's crates, reims-vgpu-graphics,
-#                  reims-vgpu-vulkan, reims-vgpu-window, reims-vgpu and reims-vgpu-c), with the
-#                  features of `cargo xtask check`'s tests that are that crate's
+#                  reims-vgpu-vulkan, reims-vgpu-window, reims-vgpu, reims-vgpu-c and
+#                  reims-vgpu-video)
 #   NEXTEST-ARGS   more arguments for the tests' `cargo nextest run`, as a filter (`-E EXPR`)
 #
 # Both jobs build for x86_64-pc-windows-gnullvm in MSYS2 CLANG64, whose clang the gnullvm target
