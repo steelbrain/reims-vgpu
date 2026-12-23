@@ -8139,27 +8139,29 @@ pub(crate) fn refused_raise(refusal: &refusals::Refusal) -> Raise {
 /// buffer takes no counted reference of its own ([`Handle::clone_ref`], an atomic
 /// add and its release) to name an object.
 macro_rules! resolvers {
-    ($( ($req:ident, $get:ident, $variant:ident, $assoc:ident, $what:literal) ),* $(,)?) => {
-        // The whole object-resolution API: some resolvers are for ops the first slice does not
-        // emit yet, so they are not reached but are kept whole (project rule "Unread is not dead").
-        #[allow(dead_code)]
+    (
+        require { $( ($req:ident, $req_kind:ident, $req_assoc:ident, $req_what:literal), )* }
+        get { $( ($get:ident, $get_kind:ident, $get_assoc:ident, $get_what:literal), )* }
+    ) => {
         impl<P: Platform> GraphicsDecoder<P> {
             $(
-                #[doc = concat!("The ", $what, " `id` names; an exec fault when `id` is 0 or names no ", $what, ".")]
-                pub(crate) fn $req(&self, id: u64) -> RaiseResult<&P::$assoc> {
+                #[doc = concat!("The ", $req_what, " `id` names; an exec fault when `id` is 0 or names no ", $req_what, ".")]
+                pub(crate) fn $req(&self, id: u64) -> RaiseResult<&P::$req_assoc> {
                     match self.named(id) {
-                        Some(ObjHandle::$variant(h)) => Ok(h),
+                        Some(ObjHandle::$req_kind(h)) => Ok(h),
                         Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
                         _ => Err(bad_reference()),
                     }
                 }
-                #[doc = concat!("The ", $what, " `id` names, `None` for 0; an exec fault when a non-zero `id` names no ", $what, ".")]
-                pub(crate) fn $get(&self, id: u64) -> RaiseResult<Option<&P::$assoc>> {
+            )*
+            $(
+                #[doc = concat!("The ", $get_what, " `id` names, `None` for 0; an exec fault when a non-zero `id` names no ", $get_what, ".")]
+                pub(crate) fn $get(&self, id: u64) -> RaiseResult<Option<&P::$get_assoc>> {
                     if id == 0 {
                         return Ok(None);
                     }
                     match self.named(id) {
-                        Some(ObjHandle::$variant(h)) => Ok(Some(h)),
+                        Some(ObjHandle::$get_kind(h)) => Ok(Some(h)),
                         Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
                         _ => Err(bad_reference()),
                     }
@@ -8175,24 +8177,29 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// encoder being walked ([`Self::note_laid`]), and a view of a shape's image that the use
     /// may write among the shapes the walk saw written ([`Self::note_shape`]).
     pub(crate) fn require_texture(&self, id: u64) -> RaiseResult<&P::Texture> {
+        let (entry, texture) = self.texture_entry(id)?;
+        if let Some(used) = &entry.shape {
+            self.note_shape(used, false);
+        }
+        Ok(texture)
+    }
+
+    /// The entry of the texture `id` names, and the texture, noted as [`Self::require_texture`]
+    /// notes it but for its shape; an exec fault when `id` is 0 or names no texture.
+    fn texture_entry(&self, id: u64) -> RaiseResult<(&Entry<P>, &P::Texture)> {
         match self.entry(id) {
             Some(
                 entry @ Entry {
                     handle: ObjHandle::Texture(h),
-                    laid_use,
-                    shape,
                     ..
                 },
             ) => {
-                if let Some(used) = laid_use {
-                    self.note_laid(*used, false);
-                }
-                if let Some(used) = shape {
-                    self.note_shape(used, false);
+                if let Some(used) = entry.laid_use {
+                    self.note_laid(used, false);
                 }
                 self.note_over_cache(entry);
                 self.note_unshaped(entry, false);
-                Ok(h)
+                Ok((entry, h))
             }
             Some(Entry {
                 handle: ObjHandle::Refused(r),
@@ -8211,45 +8218,23 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.require_texture(id).map(Some)
     }
 
-    /// The texture `id` names, `None` for 0, bound at slot `index` of `stage`'s textures in the
+    /// The texture `id` names, `None` for 0, bound at `slot`, a stage's texture slot, in the
     /// encoder being walked: noted as [`Self::require_texture`] notes it, but a view of a shape's
     /// image is noted written only once a pipeline whose function may write the slot is bound
     /// with it ([`Self::note_slot_shape`]).
     pub(crate) fn slot_texture(
         &self,
-        (stage, index): (refused::Stage, u64),
+        slot: (refused::Stage, u64),
         id: u64,
     ) -> RaiseResult<Option<&P::Texture>> {
         if id == 0 {
-            self.note_slot_shape((stage, index), None);
+            self.note_slot_shape(slot, None);
             return Ok(None);
         }
-        match self.entry(id) {
-            Some(
-                entry @ Entry {
-                    handle: ObjHandle::Texture(h),
-                    laid_use,
-                    shape,
-                    ..
-                },
-            ) => {
-                if let Some(used) = laid_use {
-                    self.note_laid(*used, false);
-                }
-                self.note_slot_shape((stage, index), shape.as_ref());
-                self.note_over_cache(entry);
-                self.note_unshaped(entry, false);
-                Ok(Some(h))
-            }
-            Some(Entry {
-                handle: ObjHandle::Refused(r),
-                ..
-            }) => {
-                self.note_slot_shape((stage, index), None);
-                Err(self.refused_named(r, id))
-            }
-            _ => Err(bad_reference()),
-        }
+        let named = self.texture_entry(id);
+        let shape = (named.as_ref().ok()).and_then(|(entry, _)| entry.shape.as_ref());
+        self.note_slot_shape(slot, shape);
+        named.map(|(_, texture)| Some(texture))
     }
 
     /// The compute encoder being walked, or the render encoder where `render`, set the pipeline
@@ -8615,18 +8600,22 @@ impl<P: Platform> GraphicsDecoder<P> {
 }
 
 resolvers! {
-    (require_sampler, get_sampler, Sampler, SamplerState, "sampler"),
-    (require_depth_stencil, get_depth_stencil, DepthStencil, DepthStencilState, "depth/stencil state"),
-    (require_render_pipeline, get_render_pipeline, RenderPipeline, RenderPipeline, "render pipeline"),
-    (require_compute_pipeline, get_compute_pipeline, ComputePipeline, ComputePipeline, "compute pipeline"),
-    (require_fence, get_fence, Fence, Fence, "fence"),
-    (require_event, get_event, Event, Event, "event"),
-    (require_heap, get_heap, Heap, Heap, "heap"),
-    (require_library, get_library, Library, Library, "library"),
-    (require_indirect_command_buffer, get_indirect_command_buffer, Icb, Icb, "indirect command buffer"),
-    (require_rate_map, get_rate_map, RateMap, RateMap, "rasterization rate map"),
-    (require_function_table, get_function_table, FunctionTable, VisibleFunctionTable, "visible function table"),
-    (require_function_handle, get_function_handle, FunctionHandle, FunctionHandle, "function handle"),
+    require {
+        (require_render_pipeline, RenderPipeline, RenderPipeline, "render pipeline"),
+        (require_compute_pipeline, ComputePipeline, ComputePipeline, "compute pipeline"),
+        (require_fence, Fence, Fence, "fence"),
+        (require_heap, Heap, Heap, "heap"),
+        (require_indirect_command_buffer, Icb, Icb, "indirect command buffer"),
+        (require_rate_map, RateMap, RateMap, "rasterization rate map"),
+    }
+    get {
+        (get_sampler, Sampler, SamplerState, "sampler"),
+        (get_depth_stencil, DepthStencil, DepthStencilState, "depth/stencil state"),
+        (get_render_pipeline, RenderPipeline, RenderPipeline, "render pipeline"),
+        (get_compute_pipeline, ComputePipeline, ComputePipeline, "compute pipeline"),
+        (get_heap, Heap, Heap, "heap"),
+        (get_function_table, FunctionTable, VisibleFunctionTable, "visible function table"),
+    }
 }
 
 /// The descriptor of a heap of `size` bytes, `heap_type` ([`host_heap_type`]) and the guest's
