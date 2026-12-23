@@ -2,8 +2,8 @@
 //! guest draws it on the image, or an invisible cursor while the guest hides its own.
 //!
 //! The glyph's pixels are an `NSBitmapImageRep`'s own copy of its RGBA bytes: 8 bits a sample,
-//! four samples, alpha last, device RGB, as the guest's glyph comes. The alpha is straight, not
-//! premultiplied: a guest's cursor then looks as it does under Virtualization.framework and in
+//! four samples, alpha last, as the guest's glyph comes, tagged sRGB as the window's layer is, so
+//! a coloured cursor looks as the image under it does. The alpha is straight, not premultiplied: a guest's cursor then looks as it does under Virtualization.framework and in
 //! QEMU's own displays, which both draw the glyph's colour and alpha as they are. The
 //! representation's image is sized in points at the image's scale ([`geometry::cursor_size`]),
 //! and keeps its pixels: AppKit draws the cursor from them at the screen's scale, so on a Retina
@@ -11,7 +11,9 @@
 
 use objc2::rc::Retained;
 use objc2::{AllocAnyThread, MainThreadMarker};
-use objc2_app_kit::{NSBitmapFormat, NSBitmapImageRep, NSCursor, NSDeviceRGBColorSpace, NSImage};
+use objc2_app_kit::{
+    NSBitmapFormat, NSBitmapImageRep, NSColorSpace, NSCursor, NSDeviceRGBColorSpace, NSImage,
+};
 use objc2_foundation::{NSPoint, NSSize};
 use reims_vgpu_vulkan::os::msg;
 
@@ -178,7 +180,10 @@ fn bitmap(glyph: &Glyph) -> Option<Retained<NSBitmapImageRep>> {
         copied.copy_from_slice(src);
         rest.fill(0);
     }
-    Some(rep)
+    // The same bytes, their colours read as sRGB: device RGB is the screen's own gamut.
+    msg::get("bitmapImageRepByRetaggingWithColorSpace:", || {
+        rep.bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())
+    })
 }
 
 #[cfg(test)]
@@ -203,12 +208,14 @@ mod tests {
         }
     }
 
-    /// The cursor's one bitmap: its pixel size, its format and its bytes.
+    /// The cursor's one bitmap: its pixel size, its format and its bytes. It is sRGB, as the
+    /// window's layer is.
     fn bitmap_of(cursor: &NSCursor) -> (isize, isize, NSBitmapFormat, Vec<u8>) {
         let reps = cursor.image().representations();
         assert_eq!(reps.len(), 1);
         let rep: Retained<NSImageRep> = reps.objectAtIndex(0);
         let rep = rep.downcast::<NSBitmapImageRep>().unwrap();
+        assert_eq!(rep.colorSpace(), NSColorSpace::sRGBColorSpace());
         let (w, h) = (rep.pixelsWide(), rep.pixelsHigh());
         let stride = rep.bytesPerRow() as usize;
         // SAFETY: the bitmap's data is `bytesPerRow` bytes a row, `pixelsHigh` rows.
