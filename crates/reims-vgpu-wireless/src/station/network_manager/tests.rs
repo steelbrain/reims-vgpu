@@ -509,7 +509,9 @@ fn a_scan_is_answered_as_the_hosts_ends() {
     let mut old = point("Cellar", "02:00:00:00:0A:07", 0);
     old[0].1[0].1 = Arg::Word(1);
     played.add(wep, &old);
-    let points = [("AccessPoints", Arg::Paths(&[ATTIC, LOFT, wep]))];
+    let awaited = "/org/freedesktop/NetworkManager/AccessPoint/8";
+    played.add(awaited, &point("Shed", "00:00:00:00:00:00", WPA2));
+    let points = [("AccessPoints", Arg::Paths(&[ATTIC, LOFT, wep, awaited]))];
     played.change(RADIO, WIRELESS, &points);
 
     played
@@ -527,7 +529,7 @@ fn a_scan_is_answered_as_the_hosts_ends() {
     assert_eq!(
         played.reports(),
         ["heard Attic Loft"],
-        "and not the WEP one"
+        "and neither the WEP one nor one without an address"
     );
     played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(8000))]);
     assert_eq!(played.reports(), [""; 0], "nobody asked");
@@ -863,6 +865,67 @@ fn the_users_own_profile_comes_first_and_then_the_guests_key() {
     assert_eq!(played.named().0, ["DeactivateConnection"]);
 }
 
+/// Whether the host joins by itself what the guest joined, and at which priority, where the
+/// user has these profiles of its name.
+#[test]
+fn a_network_that_only_has_the_name_of_the_users_own_ranks_below_it() {
+    let own = |priority, way: Option<&'static str>, interface| {
+        let mut settings = saved("Loft");
+        settings[0].1[1].1 = Arg::Int(priority);
+        settings[0].1.push(("interface-name", Arg::Text(interface)));
+        match way {
+            Some(way) => settings[2].1[0].1 = Arg::Text(way),
+            None => settings.truncate(2),
+        }
+        settings
+    };
+    let joined = |security, own: &[Groups<'static>]| {
+        let mut objects = host(false);
+        let (rsn, key) = match security {
+            Security::Open => (0, Key::None),
+            Security::Wpa3 => (WPA3, Key::Password(Secret::new(b"correct horse"))),
+            _ => (WPA2, Key::Pmk(Secret::new(&[1; 32]))),
+        };
+        objects[2].1 = point("Loft", "02:00:00:00:0A:02", rsn);
+        objects.truncate(3);
+        for path in [HOME_PROFILE, LOFT_PROFILE].into_iter().take(own.len()) {
+            objects.push((path, profile()));
+        }
+        let mut played = Played::with(YES, &objects);
+        played.join("Loft", security, key);
+        let calls = played.calls();
+        for (call, own) in calls.iter().zip(own) {
+            played.reply(call.serial, &[Arg::Groups(own)]);
+        }
+        let calls = if own.is_empty() { calls } else { played.calls() };
+        let args = find(&calls, "AddAndActivateConnection2").args().unwrap();
+        let get = |name| setting(&args, "connection", name);
+        let by_itself = get("autoconnect").and_then(Value::truth);
+        let priority = get("autoconnect-priority").and_then(Value::number);
+        (priority.unwrap(), by_itself.unwrap_or(true))
+    };
+    let (open, wpa2, wpa3) = (Security::Open, Security::Wpa2, Security::Wpa3);
+    // None of these profiles fits: they are of another security, or for another radio.
+    let psk = Some("wpa-psk");
+    let far = "wlan7";
+    assert_eq!(joined(open, &[]), (0, true));
+    assert_eq!(joined(open, &[own(3, psk, "")]), (2, true));
+    assert_eq!(joined(open, &[own(0, psk, "")]), (-1, true));
+    assert_eq!(joined(open, &[own(-999, psk, "")]), (-999, false));
+    assert_eq!(joined(open, &[own(3, Some("wpa-eap"), "")]), (2, true));
+    assert_eq!(joined(wpa2, &[own(3, None, "")]), (2, true));
+    assert_eq!(joined(wpa2, &[own(3, Some("sae"), far)]), (2, true));
+    assert_eq!(joined(wpa2, &[own(3, Some("wpa-eap"), far)]), (2, true));
+    assert_eq!(joined(wpa3, &[own(3, psk, far)]), (2, true));
+    assert_eq!(joined(open, &[own(3, Some("owe"), far)]), (3, true));
+    assert_eq!(joined(wpa2, &[own(3, psk, far)]), (3, true));
+    assert_eq!(joined(wpa2, &[own(-4, psk, far)]), (-4, true));
+    let both = [own(5, psk, far), own(3, None, "")];
+    assert_eq!(joined(wpa2, &both), (2, true));
+    let both = [own(1, psk, far), own(3, None, "")];
+    assert_eq!(joined(wpa2, &both), (1, true));
+}
+
 #[test]
 fn profiles_that_do_not_fit_are_left_alone() {
     let used = |change: &dyn Fn(&mut Groups<'static>)| {
@@ -1153,7 +1216,11 @@ fn what_the_host_does_by_itself_is_told() {
     played.add(far, &point("Attic", "02:00:00:00:0A:05", WPA2));
     played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path("/"))]);
     assert_eq!(played.reports(), [""; 0], "none for a moment");
+    let address = |text| [("HwAddress", Arg::Text(text))];
+    played.change(far, POINT, &address("00:00:00:00:00:00"));
     played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path(far))]);
+    assert_eq!(played.reports(), [""; 0], "its address is not known yet");
+    played.change(far, POINT, &address("02:00:00:00:0A:05"));
     assert_eq!(played.reports(), ["up Attic"]);
     played.state(110, 39);
     assert_eq!(played.reports(), ["down"]);

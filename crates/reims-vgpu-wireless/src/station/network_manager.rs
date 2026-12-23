@@ -18,6 +18,8 @@
 //!    NetworkManager drops it by itself if the connection does not come up. Once that is up it is
 //!    saved, as a network joined on the host is, for this user alone, and at the priority of the
 //!    user's own profiles for the network: of those, NetworkManager uses the last that worked.
+//!    Below a profile for a network of the same name and another security it always ranks: a
+//!    guest's join of an open network must not have the host prefer it to the user's own.
 //!
 //! It is told as up once the network has let the host in, before the host has its own address:
 //! macOS gives a join up after 10 s, a host's DHCP can take longer, and the guest's address is the

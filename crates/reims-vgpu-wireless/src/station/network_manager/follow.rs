@@ -40,6 +40,9 @@ const JOIN_WITHIN: Duration = Duration::from_secs(28);
 const REPLACE_WITHIN: Duration = Duration::from_secs(15);
 const QUALITY_EVERY: Duration = Duration::from_secs(5);
 
+/// NetworkManager's lowest autoconnect-priority.
+const PRIORITY_MIN: i64 = -999;
+
 /// NMDeviceType's Wi-Fi.
 const WIFI: i64 = 2;
 // NMDeviceState.
@@ -128,8 +131,10 @@ struct Joining {
     id: u64,
     join: Join,
     due: Instant,
-    /// The highest priority of the user's profiles for this network, which a new one takes too.
-    priority: i64,
+    /// The highest priority of the user's profiles for a network of this name and security.
+    level: Option<i64>,
+    /// The lowest of those for one of this name and another security.
+    other: Option<i64>,
     step: Step,
     /// The connection NetworkManager tries for it.
     active: Option<String>,
@@ -137,6 +142,18 @@ struct Joining {
     made: Option<String>,
     /// NetworkManager has fetched the key of the profile it connects by.
     asked_key: bool,
+}
+
+impl Joining {
+    /// The priority of a new profile: level with the user's own for this network, of which
+    /// NetworkManager then takes the one used last; and below any for a network that only has the
+    /// same name. An open network named as the user's own must not be the one the host joins by
+    /// itself. None where there is no room below: the host is not to join it by itself at all.
+    fn priority(&self) -> Option<i64> {
+        let level = self.level.unwrap_or(0);
+        let priority = self.other.map_or(level, |other| level.min(other - 1));
+        (priority >= PRIORITY_MIN).then_some(priority)
+    }
 }
 
 /// The connection the station was told of.
@@ -907,7 +924,8 @@ impl Follower {
             id,
             join,
             due: now + within,
-            priority: 0,
+            level: None,
+            other: None,
             step: Step::Choosing {
                 left: profiles.len(),
                 best: None,
@@ -967,7 +985,12 @@ impl Follower {
         if let Some(settings) = settings
             && let Some((priority, used)) = is_for(settings, &joining.join.name)
         {
-            joining.priority = joining.priority.max(priority);
+            if key_management(settings) == way(joining.join.security) {
+                joining.level = joining.level.max(Some(priority));
+            } else {
+                let other = joining.other.map_or(priority, |other| other.min(priority));
+                joining.other = Some(other);
+            }
             let better = best
                 .as_ref()
                 .is_none_or(|best| (priority, used) > (best.priority, best.used));
@@ -1063,12 +1086,17 @@ impl Follower {
             },
             None => None,
         };
+        let priority = joining.priority();
         let mut connection = vec![
             ("type", Arg::Text("802-11-wireless")),
-            // Level with the user's own profiles for this network, so that the one that worked
-            // last is the one the host uses next.
-            ("autoconnect-priority", Arg::Int(joining.priority as i32)),
+            (
+                "autoconnect-priority",
+                Arg::Int(priority.unwrap_or(PRIORITY_MIN) as i32),
+            ),
         ];
+        if priority.is_none() || self.trial {
+            connection.push(("autoconnect", Arg::Bool(false)));
+        }
         let owners = owner.as_deref().map(|owner| [owner]);
         if let Some(owners) = &owners {
             connection.push(("permissions", Arg::Texts(owners)));
@@ -1078,11 +1106,7 @@ impl Follower {
             vec![("ssid", Arg::Bytes(join.name.bytes()))],
         )];
         if let Some(key) = key {
-            let way = if join.security == Security::Wpa3 {
-                "sae"
-            } else {
-                "wpa-psk"
-            };
+            let way = way(join.security).ok_or(JoinFailure::Security)?;
             let mut security = vec![("key-mgmt", Arg::Text(way)), ("psk", Arg::Text(key))];
             let mixed = point.is_some_and(|(_, h)| h.network.security == Security::Wpa2Wpa3);
             if mixed && matches!(join.key, Key::Pmk(_)) {
@@ -1095,7 +1119,6 @@ impl Follower {
         }
         let mut options = vec![("persist", Arg::Text("volatile"))];
         if self.trial {
-            connection.push(("autoconnect", Arg::Bool(false)));
             for (family, method) in [("ipv4", "auto"), ("ipv6", "link-local")] {
                 let ways = vec![
                     ("method", Arg::Text(method)),
@@ -1390,6 +1413,22 @@ fn is_for(settings: &Value, name: &Name) -> Option<(i64, i64)> {
     Some((number("autoconnect-priority"), number("timestamp")))
 }
 
+/// How a profile gets into its network, by NetworkManager's name for it; None for an open one,
+/// Enhanced Open among them.
+fn key_management(settings: &Value) -> Option<&str> {
+    let way = settings.at("802-11-wireless-security")?.at("key-mgmt")?;
+    way.text().filter(|way| *way != "owe")
+}
+
+/// How a new profile for a network of this security gets into it.
+fn way(security: Security) -> Option<&'static str> {
+    match security {
+        Security::Open => None,
+        Security::Wpa2 | Security::Wpa2Wpa3 => Some("wpa-psk"),
+        Security::Wpa3 => Some("sae"),
+    }
+}
+
 /// Whether a profile for the network is one this join can use on `device`, given by its
 /// interface's name and its lasting address: not one bound to another radio or to another access
 /// point than the join's, nor one with a key where the network has none or the other way round.
@@ -1403,8 +1442,7 @@ fn fits(settings: &Value, join: &Join, device: (Option<&str>, Option<&str>)) -> 
             .1
             .is_some_and(|own| own.eq_ignore_ascii_case(&text.join(":")))
     };
-    let way = get("802-11-wireless-security", "key-mgmt").and_then(Value::text);
-    let open = matches!(way, None | Some("owe"));
+    let open = key_management(settings).is_none();
     interface.is_none_or(|name| name.is_empty() || Some(name) == device.0)
         && address("mac-address").is_none_or(|bound| bound.is_empty() || ours(bound))
         && address("bssid")
