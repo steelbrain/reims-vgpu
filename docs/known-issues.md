@@ -826,6 +826,13 @@ VMs don't start: QEMU finds no GPU it can use and stops. `scripts/install-ctl.sh
 for you on macOS 26 and later, and tells you when your Mac's macOS is too old. We've booted arm64
 macOS 27.0.1 to its desktop this way on an M3 Max.
 
+### macOS may ask whether the VM can reach your local network
+
+A guest reaches the machines on your network through QEMU, so your Mac may ask whether QEMU, or the
+app you started the VM from, can find devices on your local network. If you don't allow it, the
+guest may reach the internet but not your file server or your router's page. You can change the
+answer in System Settings, under Privacy & Security, then Local Network. We haven't tried this yet.
+
 ### Opening apps copies more than on Linux
 
 On a Mac, the guest's memory reaches the GPU through its address on the host. That way of sharing

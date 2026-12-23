@@ -33,3 +33,12 @@ programs may use them.
 On Reims OS, `reims-ctl` and its QEMU are part of the system, in `/opt/reims-vgpu`, and the system's
 own terminal opens `reims-ctl`. To get your disk space back, delete your VMs and installers. To be
 rid of the rest, install another system in place of Reims OS.
+
+## Going back to an older version
+
+There's no command for it: `reims-ctl update` only goes forward. With a prebuilt archive, shut your
+VMs down, unpack an older one from the [releases](https://github.com/steelbrain/reims-vgpu/releases)
+into a folder of its own, and run the `bin/reims-ctl` in that folder. Your VMs aren't in either
+folder, so it finds them where they are. Don't leave a VM suspended: an older version may not know
+its suspended state and boot it fresh, which loses what was unsaved in its apps. We know this from
+the code, and haven't tried it with a VM.
