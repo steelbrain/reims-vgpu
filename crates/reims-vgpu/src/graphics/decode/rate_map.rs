@@ -203,8 +203,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `RATE_MAP_QUERY`: the platform's answer of the map the message names, for the query it
     /// asks; `None` for a message too short to carry its seqno. A map or buffer the sender does
     /// not hold is not found, a query the wire does not define invalid, and a copy Metal ends the
-    /// process at (into a `Private` buffer, or past the buffer's end) refused before the platform
-    /// is called.
+    /// process at (into a `Private` buffer, or past the buffer's end), or one into pages the
+    /// sender's process maps read-only, refused before the platform is called.
     pub(crate) fn rate_map_answer(&self, message: &[u8]) -> RaiseResult<Option<RgfxRateMapAnswer>> {
         let Some(header) = read::<RgfxMsgHeader>(message) else {
             return Ok(None);
@@ -249,7 +249,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let fits =
                     m.at.checked_add(size)
                         .is_some_and(|end| end <= buffer.length());
-                if !fits || buffer.storage_mode() == PRIVATE {
+                if !fits
+                    || buffer.storage_mode() == PRIVATE
+                    || !self.host_writes_admitted("RATE_MAP_QUERY", m.buffer_obj_id)
+                {
                     return Ok(Some(answer(RGFX_STATUS_REFUSED, [0; 3])));
                 }
                 map.copy_parameter_data(buffer, m.at)?;
@@ -605,6 +608,47 @@ mod tests {
         assert_eq!(copy(0x101, BUFFER), RGFX_STATUS_REFUSED);
         assert_eq!(copy(0, 0x33), RGFX_STATUS_NOT_FOUND);
         let sels = p.call_log().sels_since(m);
+        assert_eq!(sels, ["copyParameterDataToBuffer:offset:"]);
+    }
+
+    /// The host copies the parameter data by its own hand, so a copy into a buffer over pages the
+    /// sender's process maps read-only is refused, and one into its writable pages carried out.
+    #[test]
+    fn a_rate_map_copies_no_parameter_data_into_read_only_pages() {
+        use super::super::surface_pages::READ_ONLY_OPTION;
+        use super::super::surface_pages::tests::{BLOCK, rig};
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY};
+
+        let mut r = rig(8);
+        let page = r.page;
+        let made = create(RGFX_CMD_RATE_MAP_CREATE, 8, 8, None, &[(&[1.0], &[1.0])]);
+        r.dec
+            .rate_map_state(&r.device, &made, false)
+            .unwrap()
+            .unwrap();
+        let writable = BLOCK + 0x8000;
+        let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
+        for (id, block, at, flags) in [
+            (0x32, BLOCK, 0, read_only),
+            (0x33, writable, 4, RGFX_SURFACE_PAGES_PRIVATE),
+        ] {
+            assert_eq!(
+                r.pages_flagged(block, 0, &[(at, 1)], page, flags),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(
+                r.pages_buffer_of(id, 0, block, 0, page, READ_ONLY_OPTION),
+                Ok(())
+            );
+        }
+        let copy = |buffer| {
+            let query = query(RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA, 0, buffer, 0.0, 0.0);
+            r.dec.rate_map_answer(&query).unwrap().unwrap().status
+        };
+        let m = r.p.call_log().mark();
+        assert_eq!(copy(0x32), RGFX_STATUS_REFUSED);
+        assert_eq!(copy(0x33), RGFX_STATUS_OK);
+        let sels = r.p.call_log().sels_since(m);
         assert_eq!(sels, ["copyParameterDataToBuffer:offset:"]);
     }
 

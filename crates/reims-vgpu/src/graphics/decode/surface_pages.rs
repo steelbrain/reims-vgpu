@@ -233,8 +233,9 @@
 //! platform makes over a copy of their pages (docs/accuracy-ledger.md, `read-only-pages-written`;
 //! a platform that knows a view's import as a block makes that copy the view's import, which
 //! drops the GPU's writes, "Addresses the host gives" below): no buffer over such a block lies in
-//! an import of its pages. So its view is mapped,
-//! for those copies to read, with no buffer over the whole of it and no import, and it goes into
+//! an import of its pages. The contents of such a buffer are the pages themselves, so an op whose
+//! answer the host writes there by its own hand, the video's and a rate map's, is refused
+//! (`GraphicsDecoder::host_writes_admitted`). So its view is mapped, for those copies to read, with no buffer over the whole of it and no import, and it goes into
 //! the cache at the release as it is, with none. A later read-only block over the same runs takes
 //! it so; a writable block or a surface's block, whose buffers lie in its import, takes only a
 //! cached view that has one, and makes its own otherwise. Such an import served nothing, and on a
@@ -3652,6 +3653,15 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             );
         }
         admitted
+    }
+
+    /// Whether the host may write the bytes of the buffer `obj_id` names for the message or op
+    /// `name`: not where they lie in a block of pages its process maps read-only
+    /// ([`Self::read_only_pages_admit`]). The buffer's option, which drops the GPU's writes, drops
+    /// none of the host's own: its contents are the pages.
+    pub(super) fn host_writes_admitted(&self, name: &str, obj_id: u64) -> bool {
+        (self.span_of(obj_id))
+            .is_none_or(|(block, _)| self.read_only_pages_admit(name, block, None))
     }
 
     /// Counts a texture of `desc` made over the buffer `buffer_obj_id` names, whose span is

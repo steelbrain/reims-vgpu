@@ -1218,6 +1218,17 @@ fn encode_op<P: Platform>(
             m.result_offset
         )));
     }
+    // The host writes both by its own hand, through the buffers' contents.
+    for (what, id) in [
+        ("an access unit", m.bitstream_buffer_obj_id),
+        ("a result", m.result_buffer_obj_id),
+    ] {
+        if !objs.host_writes_admitted("VIDEO_ENCODE", id) {
+            return Err(fault(format_args!(
+                "{what} in buffer {id:#x}, over pages its process maps read-only"
+            )));
+        }
+    }
     let (luma, chroma) = objs.video_planes(
         tag,
         m.source_luma_texture_obj_id,
@@ -1387,7 +1398,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// (`VideoPlane::surface`, on Unix hosts; `VideoPlane::drawn`, on Windows), and the memory of
     /// the cache's buffer, which its picture does not land in, is not made for it (the cache's
     /// module doc, "Deferred memory"); a buffer a plane lies in otherwise has its memory made
-    /// first, as [`Self::require_buffer`] makes it.
+    /// first, as [`Self::require_buffer`] makes it. A `decode` whose plane lies over pages its
+    /// process maps read-only, which its picture would write, is a fault
+    /// ([`Self::host_writes_admitted`]); an encode reads such a plane as any other.
     pub(super) fn video_planes(
         &self,
         tag: u16,
@@ -1416,6 +1429,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         };
         let ((luma_place, _, luma), (chroma_place, _, chroma)) = (luma_plane, chroma_plane);
+        for id in [luma_place.buffer_obj_id, chroma_place.buffer_obj_id] {
+            if decode && !self.host_writes_admitted("VIDEO_DECODE", id) {
+                return Err(op_fault(format_args!(
+                    "video op {tag:#06x}: a picture into buffer {id:#x}, over pages its process \
+                     maps read-only"
+                )));
+            }
+        }
         // The block of a plane in its surface's device cache.
         let cache_of = |buffer_obj_id| {
             (self.span_of(buffer_obj_id))

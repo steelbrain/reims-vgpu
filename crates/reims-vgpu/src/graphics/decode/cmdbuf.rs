@@ -6454,6 +6454,118 @@ mod tests {
         );
     }
 
+    /// The host's video writes a picture, an access unit and an encode's result by its own hand,
+    /// not as the GPU's writes that a buffer over read-only pages drops, so none is taken over
+    /// pages the sender's process maps read-only: a decode into such planes and an encode of such
+    /// a bitstream or result fail their command buffer, and no session is handed them. A texture
+    /// over such pages is still made, and an encode still reads its source there; over the
+    /// process's writable pages each op is handed on.
+    #[test]
+    fn the_host_s_video_writes_no_pages_its_process_maps_read_only() {
+        use super::super::surface_pages::READ_ONLY_OPTION;
+        use super::super::surface_pages::tests::{BLOCK, rig};
+        use reims_vgpu_graphics::ops::video::{RGFX_OP_VIDEO_ENCODE_H264, RgfxVideoOpEncode};
+        use reims_vgpu_graphics::wire::{
+            RGFX_STATUS_OK, RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY,
+        };
+
+        let mut r = rig(8);
+        let page = r.page;
+        r.dec.hold_resource_ids(0, 0);
+        let seen = Arc::new(VideoSeen::default());
+        r.dec
+            .set_video(Arc::new(FakeVideo(Arc::clone(&seen), r.p.device())));
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: size_of::<RgfxQueueCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 1,
+            ..RgfxQueueCreate::default()
+        };
+        let encoder = RgfxVideoSessionCreate {
+            direction: reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE,
+            ..video_session_create(41)
+        };
+        for m in [
+            queue.as_bytes(),
+            video_session_create(40).as_bytes(),
+            encoder.as_bytes(),
+        ] {
+            assert_eq!(r.dec.decode(&r.device, m).unwrap(), Ok(()));
+        }
+        // Buffer 6 over the read-only pages with textures 7 and 8, and buffer 16 over writable
+        // ones with textures 17 and 18.
+        let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
+        for (base, block, at, flags) in [
+            (0, BLOCK, 0, read_only),
+            (10, BLOCK + 0x8000, 4, RGFX_SURFACE_PAGES_PRIVATE),
+        ] {
+            assert_eq!(
+                r.pages_flagged(block, 0, &[(at, 1)], page, flags),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(
+                r.pages_buffer_of(base + 6, 0, block, 0, page, READ_ONLY_OPTION),
+                Ok(())
+            );
+            for mut t in [
+                surface_plane_texture(base + 7, 0, 10, 0, 64, 16),
+                surface_plane_texture(base + 8, 1, 30, 64 * 16, 32, 8),
+            ] {
+                t.buffer_obj_id = base + 6;
+                assert_eq!(r.dec.decode(&r.device, t.as_bytes()).unwrap(), Ok(()));
+            }
+        }
+        let mut seqno = 0;
+        let mut taken = |session_obj_id, tag, body: &[u8]| {
+            seqno += 1;
+            let pass = RgfxOpVideoPass { session_obj_id };
+            let mut ops = op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes());
+            ops.extend(op(tag, body));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            let message = command_buffer_message(100 + seqno, seqno, &ops);
+            r.dec.decode(&r.device, &message).is_ok()
+        };
+        // The access unit is only read, so it may lie in either.
+        let mut decode = |luma, chroma| {
+            let decode = RgfxVideoOpDecodeH264 {
+                bitstream_buffer_obj_id: 6,
+                bitstream_offset: 0,
+                bitstream_size: 64,
+                luma_texture_obj_id: luma,
+                chroma_texture_obj_id: chroma,
+                ..RgfxVideoOpDecodeH264::default()
+            };
+            taken(40, RGFX_OP_VIDEO_DECODE_H264, decode.as_bytes())
+        };
+        assert!(!decode(7, 8), "both planes over read-only pages");
+        assert!(!decode(17, 8), "chroma over read-only pages");
+        assert!(!decode(7, 18), "luma over read-only pages");
+        assert!(seen.decodes.lock().is_empty());
+        assert!(decode(17, 18));
+        assert_eq!(seen.decodes.lock().len(), 1);
+        let mut encode = |bitstream, result, frame_index| {
+            let encode = RgfxVideoOpEncode {
+                source_luma_texture_obj_id: 7,
+                source_chroma_texture_obj_id: 8,
+                bitstream_buffer_obj_id: bitstream,
+                bitstream_offset: 0,
+                bitstream_capacity: 1024,
+                result_buffer_obj_id: result,
+                result_offset: 2048,
+                frame_index,
+                ..RgfxVideoOpEncode::default()
+            };
+            taken(41, RGFX_OP_VIDEO_ENCODE_H264, encode.as_bytes())
+        };
+        assert!(!encode(6, 16, 1), "its access unit into read-only pages");
+        assert!(!encode(16, 6, 2), "its result into read-only pages");
+        assert!(encode(16, 16, 3), "a source in read-only pages is read");
+        assert_eq!(*seen.encodes.lock(), [3]);
+    }
+
     /// A decode's command buffer completes as its GPU work did where its picture landed, and
     /// failed, Metal's internal error with its code and its GPU times, where it did not (its
     /// planes refused, or a decode the hardware failed once it ran), which the guest's video
