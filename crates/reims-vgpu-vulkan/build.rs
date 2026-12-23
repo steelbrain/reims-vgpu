@@ -26,14 +26,15 @@
 //! file ([`COMMITTED`]), or, on any host but a Mac, those in the directory `RVG_METALLIB_DIR`
 //! names. So a Mac needs no Metal toolchain to build the library, which Apple's Command Line Tools
 //! lack and most people's Macs with it; it compiles them itself, with its Xcode, only where the
-//! committed ones are not of this tree's sources, as after an edit of one. Each file is copied once the directory's `metallibs.toml` names it with the sha256 of the
-//! commands and sources this tree would compile it from ([`digest`]); a file it names with another
-//! fails the build off a Mac, which `cargo xtask metallibs` on a Mac mends. That command builds with
+//! committed ones are not of this tree's sources, as after an edit of one. Each file is copied once
+//! the directory's `metallibs.toml` names it with the sha256 of the commands and sources this tree
+//! would compile it from ([`digest`]); a file it names with another fails the build off a Mac,
+//! which `cargo xtask metallibs` on a Mac mends. That command builds with
 //! `RVG_METALLIB_EXPORT=<dir>` (`metallibs/` unless it is given one), which compiles every file and
 //! then copies them and the record into `<dir>`. Every build writes the record of this tree's
 //! sources into `$OUT_DIR/metallibs.toml` too, which a test holds `metallibs/`'s equal to
-//! (`gpu::shaders`), so a source changed without its metallib fails `cargo xtask check` on a Mac.
-//! A Mac ignores `RVG_METALLIB_DIR`, with a warning.
+//! (`gpu::shaders`), so a source changed without its metallib fails `cargo xtask check` on a Mac. A
+//! Mac ignores `RVG_METALLIB_DIR`, with a warning.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
