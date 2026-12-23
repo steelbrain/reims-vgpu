@@ -466,8 +466,8 @@
 //!   ([`Refill::Fill`]) at none, unless a command buffer's write its pages lack follows it: the
 //!   guest asks a refill once, so its next use asks none, nor where the host refused the command
 //!   buffer that asked it ([`SurfaceCaches::lost_refills`]); a buffer whose refill was refused
-//!   lacks the pages still, and takes no write-back and makes no copy out over them. A copy out refused, a
-//!   command of it or a later round of one that circulates its pieces ([`Rounds`]), moves no
+//!   lacks the pages still, and takes no write-back and makes no copy out over them. A copy out
+//!   refused, a command of it or a later round of one that circulates its pieces ([`Rounds`]), moves no
 //!   more of a piece's bytes into the pages, and leaves the cache written
 //!   ([`SurfaceCache::take_refused_out`]): the `SURFACE_DOWNLOAD` it answers, and each that waits
 //!   for it, is answered failed (`RGFX_STATUS_REFUSED`), where before it was answered done over
@@ -17361,7 +17361,8 @@ pub(super) mod tests {
                 .unwrap();
             let writing = if writes { RGFX_SURFACE_USE_WRITES } else { 0 };
             let mark = r.p.call_log().mark();
-            use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL | writing)]);
+            let refill = [(BLOCK, 1, RGFX_SURFACE_USE_REFILL | writing)];
+            use_flagged(&mut r, 1, 0x101, &refill);
             r.p.script().push("commandBuffer", Step::Nil);
             drop(uses);
             let calls = r.p.call_log().since(mark);
@@ -17665,7 +17666,7 @@ pub(super) mod tests {
         let count = caches.lock().hold(BLOCK, false);
         caches.lock().fill_owed(&r.device, BLOCK).unwrap();
         assert!(caches.lock().by_block[&BLOCK].first_fill.is_none(), "asked");
-        assert!(!caches.lock().owed.contains(&BLOCK));
+        assert!(!caches.lock().owed.blocks.contains(&BLOCK));
         r.p.script().push("commandBuffer", Step::Nil);
         caches.lock().unhold(&[count]);
         let state = caches.lock();
@@ -17673,7 +17674,7 @@ pub(super) mod tests {
             state.by_block[&BLOCK].first_fill.is_some(),
             "refused: owed again"
         );
-        assert!(state.owed.contains(&BLOCK));
+        assert!(state.owed.blocks.contains(&BLOCK));
         assert_eq!(state.counts.made_fills, 0);
         drop(state);
         let mark = r.p.call_log().mark();
