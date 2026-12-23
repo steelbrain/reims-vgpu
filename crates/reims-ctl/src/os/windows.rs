@@ -520,6 +520,11 @@ impl Detached {
         self.0.ended()
     }
 
+    /// Whether [`Self::ended`] can tell, as it always can here.
+    pub fn watched(&self) -> bool {
+        true
+    }
+
     /// Whether `pid` may be its pid: it is, or Windows does not tell its own.
     pub fn may_be(&self, pid: i32) -> bool {
         // SAFETY: the handle is open.

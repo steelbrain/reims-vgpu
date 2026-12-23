@@ -495,10 +495,15 @@ impl Detached {
     ///
     /// A pid that the process's new parent has collected, and that the system has given to
     /// another process since, reads as not ended: a start then waits for QEMU's pid file as long
-    /// as it did before it watched the process (`PID_FILE_WAIT`, in `crate::runtime`), and never
-    /// takes a QEMU that runs for one that exited.
+    /// as for one that runs (`START_WAIT`, in `crate::runtime`), and never takes a QEMU that runs
+    /// for one that exited.
     pub fn ended(&self) -> bool {
         self.pid.is_some_and(|p| gone(p) || zombie(p))
+    }
+
+    /// Whether [`Self::ended`] can tell: its pid came.
+    pub fn watched(&self) -> bool {
+        self.pid.is_some()
     }
 
     /// Whether `pid` may be its pid: it is, or its own did not come.
