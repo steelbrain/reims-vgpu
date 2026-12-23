@@ -441,7 +441,9 @@ fn missing(halves: Halves) -> Vec<String> {
 /// adapter. So they stay the VM's own from one start to the next, and nothing more is saved.
 pub fn address(mac: &str, n: u8) -> String {
     let split = mac.len().saturating_sub(2);
-    let last = mac.get(split..).and_then(|h| u8::from_str_radix(h, 16).ok());
+    let last = mac
+        .get(split..)
+        .and_then(|h| u8::from_str_radix(h, 16).ok());
     let first = mac.get(..split).unwrap_or_default().replace('-', ":");
     format!("{first}{:02x}", last.unwrap_or(0).wrapping_add(n))
 }

@@ -299,7 +299,9 @@ pub fn status(host: Host) -> String {
     };
     let state = match files.state() {
         State::NotInstalled => format!("not installed: {INSTALL} installs it"),
-        State::AnotherUsers => format!("installed for another user: {INSTALL} makes it yours instead"),
+        State::AnotherUsers => {
+            format!("installed for another user: {INSTALL} makes it yours instead")
+        }
         State::NotListening => format!("installed, but {NOT_LISTENING}"),
         State::Ready => match renewal() {
             Some(_) => format!("installed, from an earlier version: {INSTALL} renews it"),

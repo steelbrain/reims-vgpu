@@ -86,7 +86,10 @@ fn run(root: &Path, script: &str, input: Stdio) -> (bool, String) {
         .stdin(input)
         .status()
         .unwrap();
-    (status.success(), fs::read_to_string(&log).unwrap_or_default())
+    (
+        status.success(),
+        fs::read_to_string(&log).unwrap_or_default(),
+    )
 }
 
 /// An install puts the program and the two units there and has systemd listen; once more, the
@@ -101,12 +104,11 @@ fn the_scripts_install_renew_and_remove() {
     let labelled = [&files.program, &files.socket_unit, &files.service_unit]
         .map(|p| p.display().to_string())
         .join(" ");
-    let listens =
-        format!(
-            "restorecon {labelled}\nsystemctl daemon-reload\n\
+    let listens = format!(
+        "restorecon {labelled}\nsystemctl daemon-reload\n\
              systemctl reset-failed {NAME}.socket {NAME}.service\n\
              systemctl enable --now {NAME}.socket\n"
-        );
+    );
     fs::write(&carried, "one").unwrap();
     let script = files.install_script(1000);
     assert_eq!(run(&env.root, &script, opened()), (true, listens.clone()));
@@ -160,7 +162,10 @@ fn what_is_installed_is_what_was_said() {
         assert!(socket.contains(line), "{socket}");
     }
     let service = files.service_text();
-    assert!(service.contains(&format!("ExecStart={PROGRAM}\n")), "{service}");
+    assert!(
+        service.contains(&format!("ExecStart={PROGRAM}\n")),
+        "{service}"
+    );
     assert!(service.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
     // One that crashes is not started for ever.
     assert!(service.contains("[Unit]\n") && service.contains("StartLimitBurst=5\n"));

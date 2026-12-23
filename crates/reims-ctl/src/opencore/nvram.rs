@@ -102,7 +102,10 @@ struct Added {
 impl Added {
     /// What `config` says was added to it.
     fn of(config: &plist::Dictionary) -> Option<Added> {
-        let record = at(config, &ADD)?.as_dictionary()?.get(RECORD)?.as_string()?;
+        let record = at(config, &ADD)?
+            .as_dictionary()?
+            .get(RECORD)?
+            .as_string()?;
         let mut words = record.split_whitespace();
         let mut added = Added::default();
         for word in words.by_ref().take_while(|w| *w != "Delete:") {
@@ -167,7 +170,11 @@ impl Added {
             }
         }
         if self.boot_args {
-            append(text, &ADD, &format!("<key>{BOOT_ARGS}</key><string></string>"))?;
+            append(
+                text,
+                &ADD,
+                &format!("<key>{BOOT_ARGS}</key><string></string>"),
+            )?;
         }
         if self.transport {
             let args = boot_args(text)?;
@@ -184,7 +191,11 @@ impl Added {
             }
         }
         let record = self.record();
-        append(text, &ADD, &format!("<key>{RECORD}</key><string>{record}</string>"))?;
+        append(
+            text,
+            &ADD,
+            &format!("<key>{RECORD}</key><string>{record}</string>"),
+        )?;
         for name in &self.delete {
             append(text, &DELETE, &format!("<string>{name}</string>"))?;
         }
@@ -284,7 +295,10 @@ fn without_transport(args: &str) -> String {
     let (before, after) = (&args[..i], &args[i + TRANSPORT.len()..]);
     match before.strip_suffix(char::is_whitespace) {
         Some(before) => format!("{before}{after}"),
-        None => after.strip_prefix(char::is_whitespace).unwrap_or(after).into(),
+        None => after
+            .strip_prefix(char::is_whitespace)
+            .unwrap_or(after)
+            .into(),
     }
 }
 
@@ -368,8 +382,9 @@ fn children(text: &str, inside: Range<usize>) -> Result<Vec<Element>> {
             continue;
         }
         if tag.starts_with("</") {
-            let (name, began, first, depth) =
-                open.take().context("its config.plist closes what is not open")?;
+            let (name, began, first, depth) = open
+                .take()
+                .context("its config.plist closes what is not open")?;
             if depth > 0 {
                 open = Some((name, began, first, depth - 1));
             } else {
@@ -439,7 +454,10 @@ fn boot_args(text: &str) -> Result<Element> {
     let path = [&ADD[..], &[BOOT_ARGS]].concat();
     let args = value(text, &path)?.context("its config.plist has no boot-args")?;
     if args.name != "string" {
-        bail!("its config.plist's boot-args are a <{}>, not text", args.name);
+        bail!(
+            "its config.plist's boot-args are a <{}>, not text",
+            args.name
+        );
     }
     Ok(args)
 }
@@ -482,9 +500,8 @@ fn fit(mut text: String, length: usize) -> String {
         let spaces = after.len() - after.trim_start().len();
         let tag = &text[text[..i].rfind('<').unwrap_or(i)..=i];
         // Not the text of a <string>, <key> or <data>, which could be all whitespace.
-        let between = tag.starts_with("</")
-            || tag.ends_with("/>")
-            || matches!(tag, "<dict>" | "<array>");
+        let between =
+            tag.starts_with("</") || tag.ends_with("/>") || matches!(tag, "<dict>" | "<array>");
         if between {
             let n = spaces.min(over);
             text.replace_range(i + 1..i + 1 + n, "");

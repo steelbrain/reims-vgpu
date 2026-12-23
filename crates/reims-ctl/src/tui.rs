@@ -5967,7 +5967,11 @@ mod tests {
     /// from there: its edit form can turn it off.
     #[test]
     fn the_forms_offer_wireless_on_linux() {
-        for (os, on) in [(Os::Linux, false), (Os::Windows, false), (Os::Windows, true)] {
+        for (os, on) in [
+            (Os::Linux, false),
+            (Os::Windows, false),
+            (Os::Windows, true),
+        ] {
             let mut row = vm_row("t");
             row.vm.as_mut().unwrap().config.wireless = on;
             let mut app = test_app(vec![row]);

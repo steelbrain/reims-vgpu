@@ -2444,7 +2444,10 @@ pub(crate) mod tests {
         ];
         assert_eq!(of(&args(&vm, true, false)), wifi);
         assert_eq!(of(&args(&vm, false, true)), bluetooth);
-        assert_eq!(of(&args(&vm, true, true)), [&wifi[..], &bluetooth[..]].concat());
+        assert_eq!(
+            of(&args(&vm, true, true)),
+            [&wifi[..], &bluetooth[..]].concat()
+        );
         let gone: Vec<String> = (wired.iter())
             .filter(|x| !args(&vm, true, true).contains(x))
             .cloned()

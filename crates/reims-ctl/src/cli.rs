@@ -4848,12 +4848,17 @@ mod tests {
         std::fs::write(dir.join(vm::CONFIG_FILE), config("wireless = true")).unwrap();
         let vm = Vm::load(&dir).unwrap();
         let summary = describe(&vm, mac, None);
-        let line = ("wireless".to_string(), "this host's Wi-Fi and Bluetooth".to_string());
+        let line = (
+            "wireless".to_string(),
+            "this host's Wi-Fi and Bluetooth".to_string(),
+        );
         assert!(summary.contains(&line), "{summary:?}");
         assert_eq!(
             crate::wireless::left_out(&vm, mac),
-            ["No Wi-Fi or Bluetooth of this host's: wireless gives a VM this host's Wi-Fi and \
-              Bluetooth, and only Linux hosts have it"]
+            [
+                "No Wi-Fi or Bluetooth of this host's: wireless gives a VM this host's Wi-Fi and \
+              Bluetooth, and only Linux hosts have it"
+            ]
         );
         assert_eq!(crate::wireless::given(&vm, mac), Default::default());
         set_t("--wireless=false").unwrap();

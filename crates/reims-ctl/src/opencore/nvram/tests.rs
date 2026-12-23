@@ -88,7 +88,10 @@ fn what_the_config_lacks_is_made() {
         String::new(),
         "<key>NVRAM</key><dict/>".into(),
         "<key>NVRAM</key><dict><key>Add</key><dict/><key>Delete</key><dict></dict></dict>".into(),
-        format!("<key>NVRAM</key><dict><key>Add</key>{}</dict>", guid("<dict/>")),
+        format!(
+            "<key>NVRAM</key><dict><key>Add</key>{}</dict>",
+            guid("<dict/>")
+        ),
         format!(
             "<key>NVRAM</key><dict><key>Delete</key>{}</dict>",
             guid("<array/>")
@@ -102,7 +105,10 @@ fn what_the_config_lacks_is_made() {
         assert_eq!(on.len(), old.len(), "{nvram}");
         let off = turned(&on, false).unwrap();
         assert_eq!(args(&off), None, "{nvram}");
-        assert!(same(&parsed(&off).unwrap(), &parsed(&old).unwrap()), "{nvram}");
+        assert!(
+            same(&parsed(&off).unwrap(), &parsed(&old).unwrap()),
+            "{nvram}"
+        );
     }
     let empty = config(&made(""));
     let on = turned(&empty, true).unwrap();
@@ -115,7 +121,11 @@ fn what_the_config_lacks_is_made() {
 /// ours too, and a variable; the others go in beside it, and out again alone.
 #[test]
 fn the_users_own_names_stay() {
-    for own in ["bt-transport-override=2", TRANSPORT, "-v bt-transport-override=1 -s"] {
+    for own in [
+        "bt-transport-override=2",
+        TRANSPORT,
+        "-v bt-transport-override=1 -s",
+    ] {
         let old = config(&made(own));
         let on = turned(&old, true).unwrap();
         assert_eq!(args(&on).unwrap(), own);
@@ -140,8 +150,15 @@ fn a_change_of_the_users_since_stays() {
     let on = turned(&config(&made("-v")), true).unwrap();
     let more = on.replace(TRANSPORT, &format!("{TRANSPORT} debug=0x100"));
     // The record's own mention of it is no argument.
-    let more = more.replacen(&format!("{TRANSPORT} debug=0x100 Delete:"), &format!("{TRANSPORT} Delete:"), 1);
-    assert_eq!(args(&turned(&more, false).unwrap()).unwrap(), "-v debug=0x100");
+    let more = more.replacen(
+        &format!("{TRANSPORT} debug=0x100 Delete:"),
+        &format!("{TRANSPORT} Delete:"),
+        1,
+    );
+    assert_eq!(
+        args(&turned(&more, false).unwrap()).unwrap(),
+        "-v debug=0x100"
+    );
     let fewer = on.replacen(&format!("-v {TRANSPORT}"), "-v", 1);
     assert_eq!(args(&turned(&fewer, false).unwrap()).unwrap(), "-v");
     // And a start with the adapter puts it in again.
