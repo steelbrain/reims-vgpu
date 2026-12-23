@@ -815,6 +815,7 @@ impl Guest {
     /// Whether no completion-ring event comes for `ms` milliseconds of the clock: what a check
     /// that a message is not answered waits, a span of its own, as the device's threads may take
     /// that long to post one.
+    #[allow(clippy::disallowed_methods)] // test scaffolding: real time ends the wait
     fn quiet_for(&mut self, ms: u64) -> bool {
         let end = std::time::Instant::now() + Duration::from_millis(ms);
         while std::time::Instant::now() < end {
