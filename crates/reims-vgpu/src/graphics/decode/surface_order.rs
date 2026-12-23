@@ -321,12 +321,6 @@ impl Marks {
         signalled == seqno && self.committed.load(Ordering::Acquire) < seqno
     }
 
-    /// Whether the queue's buffers through `seqno` have finished, as far as its timeline's
-    /// signals tell (`done`).
-    pub(crate) fn finished(&self, seqno: u64) -> bool {
-        self.done.load(Ordering::Acquire) >= seqno
-    }
-
     /// How far the queue's buffers have got, for the log: the highest seqno the host took, the
     /// highest committed, stood in for or failed, and the highest signalled whose command buffer
     /// has finished.
