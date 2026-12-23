@@ -3868,7 +3868,7 @@ fn library_gone(log: &str) -> bool {
 /// Whether `log`, the tail of QEMU's log, says QEMU could not take its lock on `disk`: QEMU ends
 /// a start so where another process holds the image (`Failed to get "write" lock`, then `Is
 /// another process using the image [PATH]?`, block/file-posix.c).
-fn disk_lock_refused(log: &str, disk: &Path) -> bool {
+pub(crate) fn disk_lock_refused(log: &str, disk: &Path) -> bool {
     log.contains("Failed to get \"")
         && log
             .split("Is another process using the image [")

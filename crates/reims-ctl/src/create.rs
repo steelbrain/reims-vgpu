@@ -1689,7 +1689,8 @@ fn copy_of_a_vm(spec: &Spec) -> Result<Option<String>> {
 /// holds a part of the image's tables, and the guest of its files, in memory, and a full copy
 /// takes minutes over what they write meanwhile, so the copy would be of no one moment. Refused
 /// too where a restore of a snapshot of the VM was cut off, which may have left the disk half
-/// restored. A suspended VM's disk is whole, as after a power cut: `progress` is told so.
+/// restored. A suspended VM's disk is whole, as after a power cut: `progress` is told so. A disk
+/// another program's QEMU has open is refused by QEMU's own lock on it ([`refuse_locked`]).
 fn hold_source(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Result<Option<crate::hold::Hold>> {
     let Some(DiskSource::Existing {
         path,
@@ -1716,12 +1717,14 @@ fn hold_source(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Result<Option<cra
     };
     refuse(running()?)?;
     let Some(name) = vm_with_disk(path)? else {
+        refuse_locked(&disk)?;
         return Ok(None);
     };
     let vm = Registry::load()?.open(&name)?;
     let held = crate::hold::with_disk(&vm, "copying its disk")?;
     // One started since it was looked at, before it was held.
     refuse(running()?)?;
+    refuse_locked(&disk)?;
     crate::snapshot::refuse_cut_off(&vm)?;
     if crate::suspend::saved(&vm) {
         progress(&format!(
@@ -1730,6 +1733,29 @@ fn hold_source(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Result<Option<cra
         ));
     }
     Ok(Some(held))
+}
+
+/// Refuses to copy `disk` where a QEMU that reims-ctl did not start, as virt-manager's, has it open
+/// to write: qemu-img, asked without `-U`, says that it can't take QEMU's lock on it. Windows' QEMU
+/// takes no such lock, and any other failure of qemu-img's is the copy's to meet.
+fn refuse_locked(disk: &Path) -> Result<()> {
+    let Ok(img) = install::qemu_img(Profile::Q35X86_64) else {
+        return Ok(());
+    };
+    let mut info = Command::new(img);
+    let info = info.arg("info").arg(disk).stdin(Stdio::null()).output();
+    let locked = |o: std::process::Output| {
+        let said = String::from_utf8_lossy(&o.stderr);
+        crate::runtime::disk_lock_refused(&said, disk)
+    };
+    if info.is_ok_and(locked) {
+        bail!(
+            "{} is open in another program, such as a VM of virt-manager's, and a copy of a disk \
+             in use can be corrupt: shut that VM down first",
+            paths::tilde(disk)
+        );
+    }
+    Ok(())
 }
 
 /// The VM of those reims-ctl has whose disk `disk` is, by name: an error where that can't be
@@ -1983,7 +2009,6 @@ fn check_disk_file(path: &Path) -> Result<()> {
 /// a folder, as an app is; a package or a zip archive, by its first bytes; and a qcow2 image,
 /// which QEMU reads as the raw image an installer is.
 pub fn check_installer(path: &Path) -> Result<()> {
-    use std::io::Read;
     let p = path.display();
     if !path.exists() {
         bail!("the installer {p} does not exist");
@@ -4146,6 +4171,51 @@ esac
         drop(hold_source(&spec(), &mut |s| said.push(s.to_string())).unwrap());
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("mac is suspended: "), "{said:?}");
+    }
+
+    /// A disk another program's QEMU has open to write is not copied: the create says so before it
+    /// makes anything, and goes on once that VM is shut down. The lock held here is the one QEMU
+    /// takes to write, a read lock on the file's byte 101 that belongs to the open file
+    /// (block/file-posix.c, RAW_LOCK_PERM_BASE and BLK_PERM_WRITE).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_open_in_another_programs_qemu_is_not_copied() {
+        use std::os::fd::AsRawFd;
+        let env = crate::testenv::Env::new("create-locked");
+        let test = "a_disk_open_in_another_programs_qemu";
+        let Some(img) = crate::testenv::qemu_img_for(&env, test) else {
+            return;
+        };
+        let disk = env.root.join("theirs.qcow2");
+        let args = ["create", "-q", "-f", "qcow2"].map(std::ffi::OsStr::new);
+        let size = std::ffi::OsStr::new("64M");
+        crate::testenv::run_qemu_img(&img, &[&args[..], &[disk.as_os_str(), size]].concat());
+        let made = env.root.join("vms/t");
+        let spec = || Spec {
+            profile: Some(Profile::Q35X86_64),
+            dir: Some(made.clone()),
+            disk: Some(DiskSource::Existing {
+                path: disk.clone(),
+                mode: ImportMode::Copy,
+            }),
+            ..Spec::new("t")
+        };
+        assert!(hold_source(&spec(), &mut |_| {}).unwrap().is_none());
+        let theirs = std::fs::File::open(&disk).unwrap();
+        // SAFETY: a flock of zeroes is one, and its fields are set below.
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_RDLCK as _;
+        lock.l_whence = libc::SEEK_SET as _;
+        (lock.l_start, lock.l_len) = (101, 1);
+        // SAFETY: an open file's descriptor and a flock that outlives the call.
+        let took = unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_OFD_SETLK, &lock) };
+        assert_eq!(took, 0, "{}", std::io::Error::last_os_error());
+        let e = create(spec(), linux_x86_64(), &mut |_| {}).unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("theirs.qcow2 is open in another program"), "{e}");
+        assert!(!made.exists());
+        drop(theirs);
+        assert!(hold_source(&spec(), &mut |_| {}).unwrap().is_none());
     }
 
     #[test]
