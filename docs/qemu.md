@@ -1337,6 +1337,66 @@ on the 13900H, at 20.1 W where they drew 16.8 to 19.5 W but for one of 23.8 W.
 On the 8745H the cold costs stay: the guest's 2 ms wake took 22 µs and its
 CPUID after 2 ms 4.1 µs.
 
+### Linux hosts: beside a build
+
+A guest's frame rate beside a build is its vCPUs' share of the CPU. `reims-ctl`
+starts QEMU in a systemd user scope of its own, `reims-ctl-NAME.scope`
+(`runtime::launch`), which asks CPU weight 100
+(`runtime::SCOPE_CPU_WEIGHT`), the weight of the user's other units.
+
+- **Why a scope.** Within one cgroup nice alone divides the CPU, thread by
+  thread. On CachyOS ananicy-cpp runs `qemu-system-x86_64` at nice 9 (its
+  `Heavy_CPU` type) and `bash` at -4 (`Doc-View`), which the compilers of a
+  build typed into a terminal inherit, so each of QEMU's threads weighs 137
+  against a compiler's 2501. In the cgroup of the terminal that started it, a
+  macOS 26.7.2 guest beside 16 spinning processes at nice 0 did not finish a
+  10 s probe within 2 minutes; in a scope of its own it ran at 39.7 frames a
+  second. Two scopes weigh alike, however many threads each runs.
+- **Why a weight.** While no unit of the slice asks a weight, systemd leaves
+  its CPU controller off, and nice divides the CPU between scopes too. One ask
+  turns it on. **Measured** on a Ryzen 7 8745H with a Radeon 780M, macOS
+  26.7.2 with 8 vCPUs scrolling a page in Safari beside a cold `cargo xtask
+  dist` that weighs against QEMU as a terminal's build does, 2026-12-14:
+
+  | the scope's weight | frames a second | largest frame gap | the build |
+  |---|---|---|---|
+  | no build beside it | 60.1 | 24 ms | 137 to 138 s (no VM beside it) |
+  | none asked | 7.2, 3.4 | 15.6 to 20.8 s | 164, 166 s |
+  | 100 | 49.9, 47.5 | 633, 697 ms | 166, 167 s |
+  | 300 | 57.4, 57.4 | 184, 419 ms | 164, 177 s |
+  | 1000 | 60.0, 59.2, 46.0 | 64, 70 ms, 2.4 s | 171 to 208 s |
+
+  The higher weights cost the user's build. The third run at 1000 waited on
+  the disk 31% of the time, which no weight helps. The start logs the
+  cgroup's `cpu.weight` in the VM's `logs/qemu.log`, or a warning where the
+  user's systemd manager has no CPU controller to give it.
+- **What does not help.** The device's threads are idle in a stall. Fewer
+  vCPUs: 4 for 8 still left gaps of 365 ms and cost the guest nearly half its
+  throughput on an idle host. KVM's pause filter never acts in it, and is a
+  module's parameter. KVM polls a halted vCPU only while no other task wants
+  its CPU ("Linux hosts: KVM halt polling"). `-overcommit cpu-pm=on` keeps
+  idle vCPUs on the host's CPUs. KVM's paravirtual spinlocks and TLB flushes
+  need a guest kernel that uses them, and macOS's does not.
+- **The wake slice.** The threads on the guest's wake path ask the kernel for
+  the shortest CPU slice it grants a fair task, 100 us, so a wake preempts a
+  running compiler at once, while each thread's share of the CPU stays what
+  its weight gives it. In QEMU these are the KVM vCPU threads
+  (`kvm_vcpu_thread_fn`) and the main loop (`qemu_main_loop`, once the
+  machine is made); in the library, the device's control, ring 0, queue and
+  refresh threads and those that run a command buffer's scheduled and
+  completed handlers. Each ask sets `SCHED_FLAG_RESET_ON_FORK`, so a thread
+  an asking thread starts begins at the kernel's slice, and one that wants
+  the wake slice asks itself (`crates/reims-vgpu-vulkan/src/os/linux/hints.rs`,
+  "The wake slice", with the kernel's rules and their measurements).
+  `logs/qemu.log` says once for each class of the library's threads the slice
+  asked and the slice it runs with, or the kernel's refusal; QEMU's log only a
+  refusal there, and trace each ask (`qemu_thread_wake_slice`). After a
+  refusal a thread runs as it would have.
+
+On a Mac host QEMU starts each HVF vCPU at the user-initiated QoS, above a
+build's: an arm64 guest beside 64 spinning processes ran a probe at 59.9
+frames a second with it, and at 22.5 at the default QoS.
+
 ## Windows hosts
 
 Windows hosts are being brought up on a Mac mini 2018 (Windows 11
@@ -4070,10 +4130,8 @@ Linux member. The boot check covers four of them, macOS 14.6.1, 15.6.1,
 26.6.2 and 27.0.1, and macOS 27.2.1 (26B131) beside them: arm64 macOS 11 to 13
 are not supported for now (owner, 2026-11-09), since macOS 13.6 offers the
 device no MSI and the kexts have no INTx path, and the arm64e set is placed
-from Darwin 23. 27.2.1 boots on Ambrosia's development from its `0e6489b` on,
-not on Ambrosia 0.1.1: there its kernel is entered and no login comes (job
-`m3-max-14589`), as 27.2.1's kernel checks a memory size in its boot arguments
-that 0.1.1 leaves at 0. Our configuration is the module's early console with Graft and
+from Darwin 23. 27.2.1 does not boot on Ambrosia 0.1.1, which leaves at 0 a
+memory size its kernel checks. Our configuration is the module's early console with Graft and
 our two kexts added to the kernel collection. Its bundle is built from the
 kexts' arm64e builds, and `check-boot.sh` checks one boot of it:
 
@@ -4120,59 +4178,29 @@ lacks the patch.
   the four displays a device can have, so one bundle serves every count, and
   Ambrosia adds those of the displays the module reports, logging none past
   them.
-- **Measured at two displays and one.** On Ambrosia 0.1.3's image
-  (`ambrosia.bin` 617ac54c) with our bundle, arm64 14.6.1, 15.6.1 and 26.6.2
-  under TCG on a Radeon 780M, and 27.0.1 under HVF on the M3
-  with no window, each booted at `displays=2` to the desktop on both heads:
-  Ambrosia logged a node for display 0 and display 1, WindowServer logged
-  `FB Count = 2`, CoreGraphics listed two displays with display 0 the main
-  one at (0, 0) and display 1 at (1920, 0), and no `reims-vgpu: fatal` line
-  came (potluck jobs m3-max-35037 and m3-max-35038, 15.6.1 twice). At
-  `displays=1` each booted with one node, one display and the feature word
-  of a boot before multiple displays (m3-max-35037, 35039, 35254, 35255).
-  Before the release registered the displays in turn, 15.6.1's WindowServer
-  took one of two services in one boot (m3-max-34657, `Timeout: expect: 2
-  current: 1`) and made display 1 the main one in another (m3-max-34945).
-  `system_profiler SPDisplaysDataType` lists no display on an arm64 guest at
-  either count, so the boots count displays through CoreGraphics.
-- **Measured on Ambrosia 0.1.4.** On its release image (`ambrosia.bin`
-  07b5d0ab) with our bundle, 4 CPUs and no copied pointer authentication keys
-  (`cpu-on-copies-pauth-keys` off), these booted to the desktop, took input
-  and powered off:
+- **What passes on Ambrosia 0.1.4**, on its release image with our bundle and
+  4 CPUs: each of these booted to the desktop, took input and powered off.
 
-  | guest | host | displays | result |
-  |---|---|---|---|
-  | 26.6.2 | TCG on a Radeon 780M | 1 | passed (m3-max-109267) |
-  | 27.0.1 | HVF on an M3 | 1, and 2 | passed (m3-max-109310, m3-max-109338) |
-  | 27.3 | HVF on an M3 | 1 | passed (m3-max-109338) |
-  | 14.6.1 | HVF on an M3 | 2 | passed (m3-max-109416) |
-  | 14.6.1, 26.6.2 | HVF on an M3 | 1 | each passed on its second boot (below) |
-  | 14.6.1 | TCG on a Radeon 780M | 2 | 2 of 4 passed (m3-max-109317, m3-max-109431; below) |
-  | 27.3.1, 27.2.1, 15.6.1 | HVF on an M3 | 1 | restored from their IPSWs, then booted to Setup Assistant (m3-max-109961, m3-max-109314, m3-max-109395) |
+  | guest | host | displays |
+  |---|---|---|
+  | 14.6.1 | HVF on an M3 | 1 and 2 |
+  | 14.6.1 | TCG on a Radeon 780M | 2 (see the wait, below) |
+  | 26.6.2 | HVF on an M3, TCG on a Radeon 780M | 1 |
+  | 27.0.1 | HVF on an M3 | 1 and 2 |
+  | 27.3 | HVF on an M3 | 1 |
+  | 15.6.1, 27.2.1, 27.3.1 | HVF on an M3 | 1, restored from their IPSWs and booted to Setup Assistant |
 
-  With the keys copied 0.1.4 boots too (14.6.1 under TCG and 27.0.1 under
-  HVF, one display each, m3-max-109362 and m3-max-109338). 0.1.3 without them
-  does not: 27.0.1 under HVF reached no login. Not run: KVM, as no arm64
-  Linux host was at hand, and 15.6.1 under TCG.
-- **What failed there, and why.** Neither failure is Ambrosia's.
-  - 14.6.1 under TCG at two displays drew nothing in two of its four boots,
-    nor in a fifth on the M3 (m3-max-109544): WindowServer logged
-    `Timeout: expect: 2 current: 0` and went on without a
-    display. It waits 30 s for its displays, and macOS registers the kexts of
-    the auxiliary collection, ReimsGraphics among them, only once its
-    `kernelmanagerd` asks, after checks of its own that took about 49 s in the
-    fifth boot and 1.6 s under HVF. ReimsGraphics and Graft
-    take under a second of it. One display has the same limit. 0.1.3 with the
-    keys copied passed the three boots alternated with those (m3-max-109431),
-    but one of its earlier boots had failed in the same way (m3-max-36607).
-    ReimsGraphics now ends such a WindowServer once, and the guest shows its
-    login window (graphics-kext/design.md, "Multiple displays"). With it, one
-    of six such boots missed its displays and got them back (m3-max-109754).
-  - The first boots of 14.6.1 and 26.6.2 under HVF at one display failed the
-    script's frame checks: 14.6.1 dropped its first 465 frames within 1.5 s,
-    and 26.6.2 stood still once for 9.8 s. Each was translating hundreds of
-    shaders for the first time (211 and 482), which is the likely cause and
-    is not proved; the second boot of each passed.
+  15.6.1 under TCG and 26.6.2 at two displays passed on 0.1.3 and have not
+  been run on 0.1.4, nor has any guest under KVM.
+- **WindowServer waits 30 s for its displays**, and under TCG 14.6.1 can load
+  ReimsGraphics later than that. ReimsGraphics then ends that WindowServer
+  once, and the next one finds the displays
+  ([graphics-kext/design.md](graphics-kext/design.md), "Multiple displays").
+- **A first boot can fail the frame checks** where the host translates the
+  guest's shaders for the first time, as 14.6.1's and 26.6.2's did under HVF;
+  the second boot of each passed.
+- `system_profiler SPDisplaysDataType` lists no display on an arm64 guest, so
+  the boots count displays through CoreGraphics.
 - **The boot.** The script boots APFS clones of the guest's disks (`cp -c`;
   `cp --reflink=always` on Linux) in its log directory and removes them at
   the end, with 8 GiB, 4 CPUs, the device, `REIMS_VGPU_WINDOW=0` and
@@ -4262,19 +4290,15 @@ lacks the patch.
   `guest-shutdown` within 60 s under HVF and KVM, 300 s under TCG, after which
   QEMU exits; QEMU is stopped only after the wait. A run ended by QMP's quit
   alone would pass a guest that never powers off ([lessons.md](lessons.md)).
-  The 60 s are over 5 times the slowest power-off measured of our own guests,
-  x86-64 macOS's `shutdown -h now` in 6 to 11 s; an arm64 guest's on Ambrosia
-  has not been measured. A failure names the wait and QMP's status at its end,
+  A failure names the wait and QMP's status at its end,
   and `firmware/ambrosia/check-boot-test.py` tests the wait against a QMP
   server of its own. `screen`: QMP's screendump at the end (`screen.png`, else
   `screen.ppm`) is not one colour or nearly so: its commonest colour covers
   at most 90% of it, and it has 1024 distinct colours or more. A desktop
   that WindowServer composites empty is one colour while it still presents,
   which `metal-app` passes, as it measures presentation and not pixels. The
-  bounds are well clear of the screendumps of 69 passing boots under HVF
-  on 2026-11-11 (14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1): the commonest
-  colour on 3.7% to 21.0% of the screen, and 240,414 to 404,446 distinct
-  colours.
+  screendumps of 69 passing boots had the commonest colour on at most 21% of
+  the screen, and 240,414 distinct colours or more.
   `no-fatal`: no `reims-vgpu: fatal` line in QEMU's log or the serial log and
   no `(rt-device-lost)`, the host GPU's loss, in a QEMU's log that has lines of
   the library's. A reading in the guest that printed nothing fails its check as
@@ -4282,27 +4306,9 @@ lacks the patch.
   each command in the guest, each SSH login the boot waits on, and the wait
   for the desktop have 5 times their HVF limits.
 
-**Measured** on the M3 Max under HVF on 2026-11-08, with our QEMU at
-`bc378624` built as above on the library of `61b1aac9e`, Ambrosia 0.1.0's
-released image (`ea2987b`) and APFS clones of the 26.6.2 (25G83) guest
-`macos-26`:
-- With the module's bundle alone (`make bundle`, no `Kernel` > `Add`), six
-  checks passed: `firmware`, `console` (`reims-graphics at 00:05.0:
-  1920x1080, framebuffer 0x80400000`), `ssh` at 13.5 s, `sip`, `boot-args`
-  and `no-fatal`. Three failed, as they must with no kexts: `kexts` (none of
-  the three loaded), `windowserver-metal` (WindowServer up with no Dock or
-  Finder after 60 s, `bench -l` listing no Metal device, no IOSurface shown)
-  and `metal-app` (not run, with no Metal device). The screendump showed
-  Ambrosia's log on the early console and the kernel's progress bar. The
-  run took 76 s, 60 s of it the wait for a desktop.
-- With a bundle by hand holding `Kernel` > `Add` entries for the x86-64
-  builds of the three kexts (which `config-bundle` refuses), Ambrosia read
-  the three, then logged `boot failed: KextsNotPlaced` after reading the
-  disks, on the console too; `firmware` failed with that line, the guest's
-  checks failed as not run, and the run took 1.2 s.
-- With a login over SSH for each guest command, one boot's last login was
-  refused ("Permission denied") after about 20 had succeeded; the guest's
-  commands now share the first login's connection and retry a failed login.
+With the module's bundle alone (`make bundle`, no `Kernel` > `Add`), `kexts`,
+`windowserver-metal` and `metal-app` fail, as they need the kexts, and the
+other checks pass.
 
 Graft's arm64e build and the arm64e builds of `ReimsGraphics.kext` and
 `RgfxGate.kext`, with the Metal bundle inside RgfxGate for arm64e and arm64,
@@ -4310,151 +4316,6 @@ are `guest/prebuilt-arm64e` (`make -C guest prebuilt-arm64e`):
 `GRAFT=guest/prebuilt-arm64e/Graft-arm64e.kext`,
 `REIMS_GRAPHICS=guest/prebuilt-arm64e/ReimsGraphics.kext` and
 `RGFXGATE=guest/prebuilt-arm64e/RgfxGate.kext`.
-
-**A pass** (measured 2026-11-09 on the M3 Max under HVF, development
-`58a5bf9df`, Ambrosia `3d094f9`, jobs `m3-max-12987` and `12993`): every
-check passes on 14.6.1, 15.6.1, 26.6.2 and 27.0.1. Graft binds the arm64e
-ReimsGraphics, its display and accelerator together; the display is an
-IOMobileFramebuffer ([graphics-kext/design.md](graphics-kext/design.md),
-"Decided", item 13).
-
-**27.2.1** (measured 2026-11-11 on the M3 Max under HVF, Ambrosia development
-`8a05c40`, development `87e04846c`'s QEMU): every check passes with the arm64e
-set that knows 27.2.1's IOMobileFramebufferLegacy (job `m3-max-14598`). The
-host's display switched to an IOSurface the guest presented 879 times, and
-`metal-app` presented 601 frames, none dropped. With the set before it (job
-`m3-max-14599`), the kext begins no swap: `windowserver-metal` finds no
-desktop in 60 s and the host's log no IOSurface the guest presented. 27.0.1
-passes on Ambrosia 0.1.1 with the same set (job `m3-max-14590`).
-
-**Beside a build** (measured 2026-11-11 on the M3 Max under HVF, 27.0.1
-(26A434), each probe's 10 s beside N spinning processes started 2 s before
-it, jobs `m3-max-14119`, `14149` and `14347`): at the default QoS, before
-`5658f96c`, `metal-app` held 59.8 to 60.0 frames a second beside 16
-processes, one per core, and fell to 22.5 and 24.4 beside 64 (CVDisplayLink
-at 29.9 and 36.2 Hz) and to 13.4 beside 128 (21.4 Hz), with few drops. A
-loop in the guest sleeping 5 ms at a time woke up to 1.9 s late, while a host
-thread sleeping to a 60 Hz grid, as the device's refresh thread does, ran
-every tick, at most 12.7 ms late: the guest's vCPUs, CPU-bound threads at the
-default QoS, got a share like each spinning process. With `5658f96c`'s
-user-initiated vCPUs beside 64 the probe ran at 59.9 frames a second with
-CVDisplayLink at 60.0 Hz, gaps of at most 33 ms and the guest's sleeps at
-most 9.4 ms late; its commit-to-`presentedTime` latency was 48.7 ms at the
-median, against 32.5 ms on an idle host, a frame later, as the host's own
-threads stay at the default QoS. A gate's 27.0.1 probe ran at 39.1 frames a
-second (CVDisplayLink 45.4 Hz) beside a full-core `cargo xtask dist` on the
-same Mac for this reason.
-
-**Beside a build on Linux** (measured 2026-11-11 on a
-Ryzen 7 8745H with 16 threads on CachyOS, x86-64 macOS 26.7.2 (25G332) on
-KVM with 8 vCPUs and the Radeon 780M, `present_probe` full screen for 10 s
-beside N `yes` processes at nice 0, jobs `m3-max-14318`, `14617` and
-`14702`): ananicy-cpp runs `qemu-system-x86_64` at nice 9 (its `Heavy_CPU`
-type), and within one cgroup nice alone divides the CPU, so each of QEMU's
-threads weighs 137 against a spinning process's 1024. With QEMU and the
-processes in one cgroup, as a VM reims-ctl left in the cgroup of the
-terminal that started it shares that terminal's build, the guest ran the
-probe at 60.0 frames a second alone, and beside 16 processes it did not
-finish the probe's 10 s within 2 minutes; beside 64 it did not answer a new
-SSH login. With the 64 processes in a systemd user scope of their own and
-QEMU where it was, it ran at 29.0 and 50.2 frames a second in two boots.
-reims-ctl now starts QEMU in a systemd user scope of its own,
-`reims-ctl-NAME.scope` (`runtime::launch`); with the processes in the
-starting cgroup, the guest ran the probe at 39.7 frames a second beside 16
-(CVDisplayLink at 51.1 Hz, gaps of at most 399 ms, the guest's 5 ms sleeps
-at most 245 ms late) and at 32.2 beside 64 (53.1 Hz, 293 ms, 169 ms): its
-cgroup and the build's weigh the same, and the guest's frame rate follows
-its vCPUs' share. A host thread sleeping to a 60 Hz grid, as the device's
-refresh thread does, kept every tick in every run, at most 5.9 ms late.
-
-**Beside a terminal's build on Linux** (measured 2026-11-13 on
-the same Ryzen 7 8745H, x86-64 macOS 26.7.2 on KVM with the Radeon 780M, the boot
-harness's walk of the desktop and Safari's pages, jobs `m3-max-27804` and
-`m3-max-27882`): with a cold build of this repository running beside the VM,
-QEMU in its job's cgroup and the build in a systemd user scope of its own,
-each at CPU weight 100 as `reims-ctl-NAME.scope` and a terminal's scope are,
-the guest's pages stop for up to 2.6 s. ananicy-cpp gives every `bash` nice
--4 (its `Doc-View` type), so a build typed into a bash terminal runs its
-compilers at nice -4, against QEMU's nice 9. Beside a cold `cargo xtask
-dist` started that way, with 8 vCPUs, Safari scrolled at 38.3 frames a
-second with a largest frame gap of 1097 ms, its autoscroll ran at 23.9 with
-2582 ms and a WebGL scene at 41.4 with 116 ms, against 60 frames a second
-and gaps of at most 37 ms on an idle host. QEMU got 1.7 to 1.9 cores against
-the build's 9 to 15. In each host present gap of 100 ms or more, the vCPUs
-spent 51 to 87% of their runnable time waiting on a run queue, while the
-device's threads were idle, QEMU's memory pressure stayed at most 63 ms a
-gap and the vCPUs took no major fault. The gaps are 2.4 to 28 times what
-that lost share accounts for (the idle host's gap divided by 1 - L, L the
-vCPUs' share on a run queue); the guest's own waits across its vCPUs would
-multiply it, which no counter shows (inferred: KVM's pause-loop yields
-stayed at 0, at kvm_amd's stock `pause_filter_count` 3000 and
-`pause_filter_thresh` 128, so it is no spin-wait). A cold `cargo build` of
-the workspace at nice 0 stopped the pages for at most 167 ms. With 4 vCPUs
-beside the nice -4 build, the scroll's largest gap fell to 365 ms at 44.8
-frames a second, still 5.3 times its bound, and on the idle host 8 guest
-workers each piping 3000 MiB through `md5` took 9.67 s a round, against 5.34
-s with 8 vCPUs: reims-ctl's default on a host of one core kind stays at
-half the host's threads, at most 8 ("x86-64 macOS guests: the default vCPU
-count"). Nothing of ours moves the stall: the device's threads wait on
-nothing in it; KVM's pause filter is a module parameter, which QEMU does not
-set; KVM polls a halted vCPU only while no other task wants its CPU, as the
-build's tasks do, and QEMU leaves a VM's polling to the host ("Linux hosts:
-KVM halt polling"); QEMU's `-overcommit cpu-pm=on` keeps idle vCPUs on the
-host's CPUs; KVM's paravirtual spinlocks and TLB flushes need a guest
-kernel that uses them, and macOS's does not. A CPU weight asked for QEMU's
-scope weighs the VM as one peer of the user's other units instead of thread
-by thread by nice, which reims-ctl's scope now asks (below).
-
-**The scope's CPU weight beside a build** (measured 2026-12-14 on the same
-Ryzen 7 8745H, with root on iSCSI over a shared 1 GbE link, x86-64 macOS
-26.7.2 on KVM with 8 vCPUs and the Radeon 780M, the boot harness's walk of
-the desktop and Safari's pages, jobs `m3-max-101106` and `m3-max-101175`):
-QEMU ran at nice 13 and a cold `cargo xtask dist` at nice 0, each in a
-systemd user scope of its own in one slice: the kernel weighs nice 0 against
-13 as it weighs the nice -4 that ananicy-cpp gives bash's compilers against
-the nice 9 it gives QEMU (1024:56 and 2501:137). With no weight asked, the
-slice had no CPU controller on (`memory pids` in its
-`cgroup.subtree_control`), so nice alone divided the CPU, and Safari
-scrolled at 7.2 and 3.4 frames a second with frame gaps of 15.6 to 20.8 s,
-against 60.1 and at most 24 ms with no build. Once QEMU's scope asked a
-weight, systemd turned the controller on in the slice (`cpu memory pids`)
-and the scope's `cpu.weight` read that weight: at 100, the build's own, the
-scroll ran at 49.9 and 47.5 with gaps of 633 and 697 ms; at 300 at 57.4
-twice with 184 and 419 ms, while QEMU waited on the disk at most 3% of the
-time; at 1000 at 60.0 and 59.2 with 64 and 70 ms, and once at 46.0 with 2.4
-s while QEMU waited on the disk 31% of the time. Safari's autoscroll stopped
-for at most 192 ms at 100, 103 ms at 300 and 377 ms at 1000. Where QEMU
-waited on the disk 34 to 59% of the time, as in a WebGL scene's load at 300
-and at 1000, the host's presents stopped for up to 17.6 s. The build took
-136.8 to 138.0 s alone, 163.9 and 165.9 s beside the VM with no weight
-asked, 166.1 and 166.7 s at 100, 163.8 and 176.8 s at 300, and 170.6 to
-208.1 s at 1000. reims-ctl's scope asks 100 (`runtime::SCOPE_CPU_WEIGHT`),
-the weight of the user's other units, as the higher weights cost the user's
-build; the start logs the cgroup's `cpu.weight` in the VM's `logs/qemu.log`,
-or a warning where it has none, as where the user's systemd manager has no
-CPU controller to give it.
-
-**The wake slice** (Linux hosts): the threads on the guest's wake path ask
-the kernel for the shortest CPU slice it grants a fair task, 100 us, so a
-wake preempts a running task of a longer slice at once, the build's
-compilers among them, while each thread's share of the CPU stays what its
-weight gives it. In QEMU these are the KVM vCPU threads
-(`kvm_vcpu_thread_fn`) and the main loop (`qemu_main_loop`, which asks once
-the machine is made), and TCG's vCPU threads keep the kernel's. In the
-library they are the device's control, ring 0, queue and refresh threads
-and the threads that run a command buffer's scheduled and completed
-handlers; its other threads, the UI thread among them, keep the kernel's
-slice. Each ask sets `SCHED_FLAG_RESET_ON_FORK`, so every thread an asking
-thread starts begins at the kernel's slice: QEMU's own and a library's or
-a driver's alike, which no code of ours sees start; a thread that wants the
-wake slice asks for it itself
-(`crates/reims-vgpu-vulkan/src/os/linux/hints.rs`, "The wake slice", with
-the kernel's rules and their measurements). `logs/qemu.log` says, once for
-each class of the library's threads, the slice it asked and the slice it
-runs with, or that the kernel refused the request. QEMU's threads log only
-a refusal there, once for each class, and trace each thread's ask (the
-trace event `qemu_thread_wake_slice`: the slice asked, the slice read back
-and the error). After a refusal the thread runs as it would have.
 
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
 - **A node** with copies of the arm64 guests, each with its `vm.toml`. The
@@ -4466,24 +4327,20 @@ and the error). After a refusal the thread runs as it would have.
   on the GPU `MESA_VK_DEVICE_SELECT` names, else on the one GPU the job
   holds (`POTLUCK_GPUS`), which it then names there; it stops where neither
   names one GPU, since on a host with several GPUs the library takes its
-  own pick ([lessons.md](lessons.md)). On a node that also had an RTX
-  3090, a run with no lease (job `m3-max-17037`) put the device on it, and
-  so did three `--exclusive` runs that took the first GPU of their lease,
-  which lists every GPU of the node, the 3090 first (`m3-max-17679`, `17862`,
-  `17863`). An `--exclusive` run names its card: `--env
+  own pick ([lessons.md](lessons.md)). An `--exclusive` run's lease lists every
+  GPU of the node, so it names its card: `--env
   MESA_VK_DEVICE_SELECT=1002:1900!` for the 780M.
 - **The whole machine**, for a run that gates a change: `--exclusive
   --hold-line`, as for any boot whose timings decide its verdict ("Booting a
   guest to check a change", above). Under TCG the emulated guest gets
-  through its work at the pace of the CPU its vCPUs get. Beside a build that
-  used 34 minutes of CPU in 4 min 18 s (job `m3-max-17260`), 14.6.1's probe
-  showed no frame in its 10 s, before `metal-app` waited for its window (job
-  `m3-max-17111`). The probe's line gives the host's pressure over its run,
-  so a run beside other work shows it.
+  through its work at the pace of the CPU its vCPUs get: beside a build,
+  14.6.1's probe showed no frame in its 10 s. The probe's line gives the
+  host's pressure over its run, so a run beside other work shows it.
 - **The device's library and our QEMU, built on the node**, in one potluck
   workspace that the boots then reuse (`--workspace`): `cargo xtask dist`
   (the library on Vulkan, `target/dist-vulkan`), then our QEMU at
-  `vendor/qemu`'s commit, configured as above against that dist tree but without `--enable-hvf`, for TCG: `--target-list=aarch64-softmmu
+  `vendor/qemu`'s commit, configured as above against that dist tree but
+  without `--enable-hvf`, for TCG: `--target-list=aarch64-softmmu
   --enable-reims-vgpu --enable-gnutls --disable-docs --disable-bsd-user
   --disable-linux-user --disable-tools`, then `make qemu-system-aarch64`.
   The dispatch leaves out `vendor/qemu/roms/*` and
@@ -4493,39 +4350,9 @@ and the error). After a refusal the thread runs as it would have.
   `build/guest-tools`. The node has clang, lld, cpio and python3, so it can
   build the bundle itself.
 - **On the node's PATH**: `sshpass`, `python3`, `perl` and GNU `timeout`.
-- **RAM**: `--ram 18`. A boot with the device peaked at 11.8 GiB by `potluck
-  why`, page cache included, and at 9.4 GiB of anonymous and shared memory,
-  QEMU's own high-water mark 9.5 GiB.
+- **RAM**: `--ram 18`. A boot with the device peaked at 11.8 GiB, page cache
+  included, and QEMU's own high-water mark was 9.5 GiB.
 - **Time**: the script's limits are 450 s to SSH and 300 s more for the
-  desktop; a boot with the module's bundle alone took 5 min 20 s. The SSH
-  login of macOS 26 on a Radeon 780M comes at one of two times:
-  122-132 s (m3-max-32336, 32792) or 301-315 s (32613, 33045, and 33301,
-  which failed at the old 300 s limit with the desktop presenting), so the
-  limit sits well past the slow one.
-
-**Measured** on a Ryzen 7 8745H under TCG on 2026-11-08, with our QEMU at
-`bc378624` built there as above on the library of the same tree, Ambrosia
-0.1.0's released image (`ea2987b`), the module's bundle alone (`make
-bundle`), and reflink clones of the guests. Each boot
-gave the six checks HVF gives and failed the three that need kexts, as it
-must: `kexts` (none of the three loaded), `windowserver-metal` (WindowServer
-up with no Dock or Finder after 180 s, `bench -l` listing no Metal device, no
-IOSurface shown) and `metal-app` (not run, with no Metal device):
-- 26.6.2 (25G83), the guest's RAM plain: `ssh` at 112.1 s. WindowServer
-  restarted every 20 to 30 s while the script waited for a desktop, 7 pids
-  in 180 s.
-- 27.0.1 (26A434), the guest's RAM plain: `ssh` at 101.2 s; WindowServer
-  kept its pid.
-- 27.0.1, the guest's RAM a shared memfd (the script as it is): `ssh` at
-  114.7 s; WindowServer restarted once. Ambrosia found RAM at 4 GiB as
-  before (`RAM 0x100000000-0x300000000`), QEMU mapped the guest's RAM from
-  its `memory-backend-memfd`, and QEMU still warned that IOSurfaces are
-  copied (above). `info mtree -f` listed the address space's RAM as
-  `firmware`, `VMApple Config`, the device's region and `ram`.
-
-In each, Ambrosia logged `reims-graphics at 00:05.0: 1920x1080, framebuffer
-0x80400000` and started its console there; the screendump showed its log
-and the kernel's progress bar. QEMU logged no `reims-vgpu: fatal` line.
-Each job peaked at 11.5 to 11.8 GiB by `potluck why`, page cache included,
-and at 9.4 to 9.5 GiB of anonymous and shared memory; QEMU's own high-water
-mark was 9.5 to 9.6 GiB. Each boot took about 5 min 20 s.
+  desktop. The SSH login of macOS 26 on a Radeon 780M comes at one of two
+  times, 122 to 132 s or 301 to 315 s, so the limit sits well past the slow
+  one.
