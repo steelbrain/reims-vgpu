@@ -295,9 +295,7 @@ on Windows, ⌃⌥⌘ on a Mac.
 
 Losing focus, those keys or closing the window sends a key-up for every key still down, so
 nothing sticks. Closing a window first asks "Turn off the VM?": Turn Off powers the VM off at
-once, as if its power were cut, and Cancel keeps it running. When you restart Windows, sign out
-or shut it down with a VM's window open, Windows asks you first: go back and shut macOS down, as
-going on turns the VM off at once.
+once, as if its power were cut, and Cancel keeps it running.
 
 Fn/Globe does not reach the guest (QEMU's USB keyboard cannot carry it), and there is no HDR output.
 [`crates/reims-vgpu-window/features.md`](crates/reims-vgpu-window/features.md) lists everything the

@@ -274,6 +274,18 @@ macOS gets that 2 ms from its own driver for the VM's sound device, which report
 whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
 don't have yet. We don't know of a workaround.
 
+## Restarting Windows turns a VM off as if its power were cut
+
+When you restart Windows, sign out or shut it down with a VM's window open, the VM holds Windows
+back, and Windows' own screen says "macOS is running in this VM. Cancel, and shut macOS down
+first." Cancel there, shut macOS down in its window, then restart Windows. If you go on anyway, the
+VM turns off at once, and what was unsaved in it is lost.
+
+A VM without a window (`reims-ctl start NAME --headless`) can't hold Windows back, since Windows
+lets only a program with a window do that: it turns off with Windows. Shut it down first with
+`reims-ctl stop NAME`. We don't know whether a restart that Windows Update makes by itself waits for
+a VM's window, so shut your VMs down before you leave one to install.
+
 ## An Apple silicon VM has sound only on an arm64 Linux host
 
 On a Mac, and emulated on an x86-64 host, an Apple silicon VM has no speaker and no microphone,
