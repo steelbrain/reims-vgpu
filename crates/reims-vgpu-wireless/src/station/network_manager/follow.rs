@@ -876,6 +876,12 @@ impl Follower {
         self.scan = None;
     }
 
+    /// Answers a scan that cannot be asked for, and the one that runs, as failed.
+    pub(super) fn refuse_scan(&mut self) {
+        self.scan = None;
+        (self.reports)(Report::ScanFailed);
+    }
+
     /// The access points the radio hears, by their paths.
     fn points(&self) -> impl Iterator<Item = (&str, Heard)> {
         let points = self
@@ -1238,6 +1244,12 @@ impl Follower {
             (self.reports)(Report::JoinFailed(failure));
             self.give_up_join();
         }
+    }
+
+    /// Answers a join that cannot be asked for, and the one it was to replace, as failed.
+    pub(super) fn refuse_join(&mut self) {
+        (self.reports)(Report::JoinFailed(JoinFailure::Timeout));
+        self.give_up_join();
     }
 
     /// Ends the join that runs, and nothing else; nothing is reported of it. A connection from

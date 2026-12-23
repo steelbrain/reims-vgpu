@@ -78,6 +78,9 @@ const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
 const START_WITHIN: Duration = Duration::from_secs(5);
 /// The bus lets this process in, and takes each message, in less than this.
 const BUS_WITHIN: Duration = Duration::from_secs(2);
+/// What the guest asks waits this long at most for a NetworkManager that answers nothing: the
+/// guest's kext waits 25 s for a scan and 30 s for a join.
+const ASKED_WITHIN: Duration = Duration::from_secs(20);
 /// How long the radio waits before it looks for a bus that was lost.
 const BUS_AGAIN: Duration = Duration::from_secs(5);
 
@@ -173,13 +176,50 @@ impl Waiting {
             None => {}
         }
     }
+
+    /// Answers a scan and a join as failed. To leave or give up is no question, and is done.
+    fn refuse(self, follower: &mut Follower, now: Instant) {
+        let scans = matches!(self.look, Some(Look::For(_)));
+        let joins = matches!(self.way, Some(Way::To(_)));
+        let rest = Waiting {
+            look: self.look.filter(|_| !scans),
+            leave: self.leave,
+            way: self.way.filter(|_| !joins),
+        };
+        rest.carry_out(follower, now);
+        if scans {
+            follower.refuse_scan();
+        }
+        if joins {
+            follower.refuse_join();
+        }
+    }
 }
 
-/// Has `follower` do what waits. The lock is not held meanwhile: a report may take the
-/// station's, under which the station asks.
-fn take(waiting: &Mutex<Waiting>, follower: &mut Follower, now: Instant) {
-    let waits = std::mem::take(&mut *waiting.lock());
-    waits.carry_out(follower, now);
+/// Has `follower` do what waits, once it takes more. What waits for that too long, from the time
+/// in `stuck` on, is refused: the guest is to hear of an end. The lock is not held meanwhile: a
+/// report may take the station's, under which the station asks.
+fn serve(
+    waiting: &Mutex<Waiting>,
+    follower: &mut Follower,
+    stuck: &mut Option<Instant>,
+    now: Instant,
+) {
+    let takes = follower.takes_more();
+    let waits = {
+        let mut waiting = waiting.lock();
+        if waiting.is_empty() || takes {
+            *stuck = None;
+        } else if *stuck.get_or_insert(now + ASKED_WITHIN) > now {
+            return;
+        }
+        std::mem::take(&mut *waiting)
+    };
+    if takes {
+        waits.carry_out(follower, now);
+    } else if stuck.take().is_some() {
+        waits.refuse(follower, now);
+    }
 }
 
 /// What the radio's thread is told.
@@ -334,8 +374,11 @@ fn run(
 ) {
     // When to look for a lost bus.
     let mut again: Option<Instant> = None;
+    // Until when what the guest asked waits for NetworkManager's answers.
+    let mut stuck: Option<Instant> = None;
     loop {
-        let heard = match [follower.next(), again].into_iter().flatten().min() {
+        let due = [follower.next(), again, stuck];
+        let heard = match due.into_iter().flatten().min() {
             None => hears.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(due) => hears.recv_timeout(due.saturating_duration_since(now())),
         };
@@ -350,16 +393,15 @@ fn run(
                 again = Some(now() + BUS_AGAIN);
             }
             Ok(Told::End) | Err(RecvTimeoutError::Disconnected) => {
-                take(waiting, &mut follower, now());
+                let waits = std::mem::take(&mut *waiting.lock());
+                waits.carry_out(&mut follower, now());
                 follower.give_up_join();
                 follower.hang_up();
                 return;
             }
             Err(RecvTimeoutError::Timeout) => follower.due(now()),
         }
-        if follower.takes_more() {
-            take(waiting, &mut follower, now());
-        }
+        serve(waiting, &mut follower, &mut stuck, now());
         if again.take_if(|due| *due <= now()).is_some() {
             let found = connect(path, &mut follower)
                 .map_err(io::Error::from)

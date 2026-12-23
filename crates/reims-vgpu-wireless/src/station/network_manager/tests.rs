@@ -1286,6 +1286,7 @@ fn network_manager_goes_and_comes_back() {
 fn of_what_a_guest_asks_without_end_the_newest_waits() {
     let mut played = Played::on(false);
     let waiting = Mutex::new(Waiting::default());
+    let mut stuck = None;
     let loft = || Join {
         name: Name::new(b"Loft").unwrap(),
         bssid: None,
@@ -1296,9 +1297,7 @@ fn of_what_a_guest_asks_without_end_the_newest_waits() {
         let name = Name::new(format!("Shed {n}").as_bytes());
         waiting.lock().look = Some(Look::For(name));
         waiting.lock().way = Some(Way::To(loft()));
-        if played.follower.takes_more() {
-            take(&waiting, &mut played.follower, played.now);
-        }
+        serve(&waiting, &mut played.follower, &mut stuck, played.now);
     }
     let calls = played.calls();
     assert_eq!(calls.len(), 32, "with no answer to any");
@@ -1307,13 +1306,53 @@ fn of_what_a_guest_asks_without_end_the_newest_waits() {
     }
     assert!(played.follower.takes_more());
     assert_eq!(played.named().0, ["AddAndActivateConnection2"]);
-    take(&waiting, &mut played.follower, played.now);
+    serve(&waiting, &mut played.follower, &mut stuck, played.now);
+    assert!(stuck.is_none());
     let (names, calls) = played.named();
     assert_eq!(names, ["RequestScan", "GetSettings"]);
     let args = calls[0].args().unwrap();
     let names = args[0].at("ssids").unwrap().list();
     assert_eq!(names[0].bytes(), Some(&b"Shed 999"[..]));
     assert!(waiting.lock().is_empty());
+}
+
+#[test]
+fn what_waits_for_a_network_manager_that_never_answers_is_refused() {
+    let mut played = Played::on(true);
+    while played.follower.takes_more() {
+        played.follower.scan(None, played.now);
+    }
+    played.follower.stop_scan();
+    played.calls();
+    played.reports();
+    let mut stuck = None;
+    let waiting = Mutex::new(Waiting {
+        look: Some(Look::For(None)),
+        leave: false,
+        way: Some(Way::To(Join {
+            name: Name::new(b"Loft").unwrap(),
+            bssid: None,
+            security: Security::Open,
+            key: Key::None,
+        })),
+    });
+    serve(&waiting, &mut played.follower, &mut stuck, played.now);
+    assert_eq!(stuck, Some(played.now + Duration::from_secs(20)));
+    played.now += Duration::from_secs(19);
+    serve(&waiting, &mut played.follower, &mut stuck, played.now);
+    assert_eq!(played.reports(), [""; 0]);
+    played.now += Duration::from_secs(1);
+    serve(&waiting, &mut played.follower, &mut stuck, played.now);
+    assert_eq!(played.reports(), ["scan failed", "join failed: timeout"]);
+    assert!(stuck.is_none() && waiting.lock().is_empty());
+    assert!(played.calls().is_empty(), "and nothing more is asked");
+
+    // A leave is not lost.
+    waiting.lock().leave();
+    serve(&waiting, &mut played.follower, &mut stuck, played.now);
+    played.now += Duration::from_secs(20);
+    serve(&waiting, &mut played.follower, &mut stuck, played.now);
+    assert_eq!(played.named().0, ["Disconnect"]);
 }
 
 #[test]
@@ -1339,6 +1378,14 @@ fn a_leave_that_waits_is_carried_out_before_a_later_join() {
     waiting.leave();
     waiting.carry_out(&mut played.follower, played.now);
     assert_eq!(played.named().0, ["Disconnect"], "and the join is over");
+
+    // What the station asks as the guest gives up a join or leaves during it.
+    let waiting = Waiting {
+        way: Some(Way::GiveUp),
+        ..Waiting::default()
+    };
+    waiting.carry_out(&mut played.follower, played.now);
+    assert!(played.calls().is_empty());
 }
 
 #[test]
