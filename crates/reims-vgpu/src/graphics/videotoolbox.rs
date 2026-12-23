@@ -481,7 +481,13 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         parameter_sets: &[u8],
         au: &[u8],
         output: &GuestOutput<'_, P>,
+        region: Option<[u32; 4]>,
     ) -> Result<Decoded, VideoError> {
+        if region.is_some() {
+            return Err(VideoError::Unsupported(
+                "the arm lands no part of a picture".to_owned(),
+            ));
+        }
         let destination = Destination {
             pixel_format: output.layout.pixel_format,
             width: output.layout.width,

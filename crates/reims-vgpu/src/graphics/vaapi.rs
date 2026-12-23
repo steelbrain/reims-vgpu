@@ -1651,42 +1651,8 @@ impl<P: Platform> VaGuestDecoder<P> {
 }
 
 impl<P: Platform> GuestDecoder<P> for VaGuestDecoder<P> {
+    /// The decoded picture's crop narrows to a region, which then lands as a whole picture does.
     fn decode(
-        &mut self,
-        parameter_sets: &[u8],
-        au: &[u8],
-        output: &GuestOutput<'_, P>,
-    ) -> Result<Decoded, VideoError> {
-        self.land(parameter_sets, au, output, None)
-    }
-
-    /// Where the display's import check passed XYUV, and the route has not ended (`xyuv`).
-    #[cfg(unix)]
-    fn lands_4_4_4_by_gpu(&self) -> bool {
-        (self.gathers.as_ref()).is_ok_and(xyuv::XyuvGathers::takes_pictures)
-    }
-
-    /// The crop narrows to the region, which then lands as a whole picture does, by the driver's
-    /// video processing in place or the CPU's copy.
-    fn decodes_regions(&self) -> bool {
-        true
-    }
-
-    fn decode_region(
-        &mut self,
-        parameter_sets: &[u8],
-        au: &[u8],
-        output: &GuestOutput<'_, P>,
-        region: [u32; 4],
-    ) -> Result<Decoded, VideoError> {
-        self.land(parameter_sets, au, output, Some(region))
-    }
-}
-
-impl<P: Platform> VaGuestDecoder<P> {
-    /// Decodes `au` after `parameter_sets`, and lands its picture, or `region` of it (`x`, `y`,
-    /// `width`, `height`), in `output`.
-    fn land(
         &mut self,
         parameter_sets: &[u8],
         au: &[u8],
@@ -1785,6 +1751,18 @@ impl<P: Platform> VaGuestDecoder<P> {
         Ok(Decoded::Landed(LandedBy::Cpu))
     }
 
+    /// Where the display's import check passed XYUV, and the route has not ended (`xyuv`).
+    #[cfg(unix)]
+    fn lands_4_4_4_by_gpu(&self) -> bool {
+        (self.gathers.as_ref()).is_ok_and(xyuv::XyuvGathers::takes_pictures)
+    }
+
+    fn decodes_regions(&self) -> bool {
+        true
+    }
+}
+
+impl<P: Platform> VaGuestDecoder<P> {
     /// Copies `frame`, a 4:2:0 one the driver declined to write into `output`'s surface in
     /// place, into it by the session's GPU copier, through the buffer over the surface's pages,
     /// made now where the caller made none. The outer `Err` is the frame's, or a copy that failed

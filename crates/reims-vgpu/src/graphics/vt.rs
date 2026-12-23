@@ -393,15 +393,8 @@ impl<P: Platform> VtDecoder<P> {
             buffer_on_ask: Some(&on_ask),
         };
         let since = KeptMark::here();
-        let decoded = match region {
-            None => self.decoder.decode(parameter_sets, access_unit, &output),
-            Some(r) => self.decoder.decode_region(
-                parameter_sets,
-                access_unit,
-                &output,
-                [r.source_x, r.source_y, r.width, r.height],
-            ),
-        };
+        let region = region.map(|r| [r.source_x, r.source_y, r.width, r.height]);
+        let decoded = (self.decoder).decode(parameter_sets, access_unit, &output, region);
         let decoded = answered_once_written(&*self.clock, since, STALL_HOLD, decoded);
         match decoded {
             Ok(decoded) => Ok(decoded),
@@ -997,6 +990,7 @@ mod tests {
             _parameter_sets: &[u8],
             _au: &[u8],
             _output: &GuestOutput<'_, FakePlatform>,
+            _region: Option<[u32; 4]>,
         ) -> Result<Decoded, VideoError> {
             self.decodes.fetch_add(1, Ordering::SeqCst);
             stalled(&self.done)
@@ -1110,6 +1104,7 @@ mod tests {
             _parameter_sets: &[u8],
             _au: &[u8],
             _output: &GuestOutput<'_, FakePlatform>,
+            _region: Option<[u32; 4]>,
         ) -> Result<Decoded, VideoError> {
             Err(VideoError::MissingReference(
                 "a reference frame is missing".to_owned(),

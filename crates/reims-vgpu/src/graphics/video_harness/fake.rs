@@ -209,6 +209,7 @@ impl GuestDecoder<FakePlatform> for FakeArm {
         _parameter_sets: &[u8],
         _au: &[u8],
         output: &GuestOutput<'_, FakePlatform>,
+        _region: Option<[u32; 4]>,
     ) -> Result<Decoded, VideoError> {
         if self.stalled {
             return Err(VideoError::Malfunction(

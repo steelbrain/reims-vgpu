@@ -1238,41 +1238,8 @@ impl<P: Platform> NvGuestDecoder<P> {
 }
 
 impl<P: Platform> GuestDecoder<P> for NvGuestDecoder<P> {
+    /// The decoded picture's crop narrows to a region, which then lands as a whole picture does.
     fn decode(
-        &mut self,
-        parameter_sets: &[u8],
-        au: &[u8],
-        output: &GuestOutput<'_, P>,
-    ) -> Result<Decoded, VideoError> {
-        self.land(parameter_sets, au, output, None)
-    }
-
-    /// Where CUDA imports the device's exportable buffers, and its GPU writes have not ended.
-    fn lands_4_4_4_by_gpu(&self) -> bool {
-        (self.gathers.as_ref()).is_ok_and(|route| route.ended.is_none())
-    }
-
-    /// The picture's crop narrows to the region, which then lands as a whole picture does, by
-    /// the GPU's copy into the registered pages or the CPU's.
-    fn decodes_regions(&self) -> bool {
-        true
-    }
-
-    fn decode_region(
-        &mut self,
-        parameter_sets: &[u8],
-        au: &[u8],
-        output: &GuestOutput<'_, P>,
-        region: [u32; 4],
-    ) -> Result<Decoded, VideoError> {
-        self.land(parameter_sets, au, output, Some(region))
-    }
-}
-
-impl<P: Platform> NvGuestDecoder<P> {
-    /// Decodes `au` after `parameter_sets`, and lands its picture, or `region` of it (`x`, `y`,
-    /// `width`, `height`), in `output`.
-    fn land(
         &mut self,
         parameter_sets: &[u8],
         au: &[u8],
@@ -1357,6 +1324,17 @@ impl<P: Platform> NvGuestDecoder<P> {
         Ok(Decoded::Landed(LandedBy::Cpu))
     }
 
+    /// Where CUDA imports the device's exportable buffers, and its GPU writes have not ended.
+    fn lands_4_4_4_by_gpu(&self) -> bool {
+        (self.gathers.as_ref()).is_ok_and(|route| route.ended.is_none())
+    }
+
+    fn decodes_regions(&self) -> bool {
+        true
+    }
+}
+
+impl<P: Platform> NvGuestDecoder<P> {
     /// Writes `picture`, a 4:4:4 one, into `planes` of the surface `buffer` lies over, by the GPU
     /// (module doc): `size` of its crop copied within the GPU into the decoder's scratch, then
     /// the kernel's pass from there into the surface. The outer `Err` is the picture's:

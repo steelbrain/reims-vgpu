@@ -1601,7 +1601,7 @@ fn a_guest_decoders_picture_copied_by_the_cpu_lies_in_its_planes() {
                     buffer_on_ask: None,
                 };
                 let at = format!("{name}: picture {pictures}, {width}x{height}");
-                let decoded = guest.land(&[], unit, &output, region);
+                let decoded = guest.decode(&[], unit, &output, region);
                 assert!(
                     matches!(decoded, Ok(Decoded::Landed(LandedBy::Cpu))),
                     "{at}: {decoded:?}"

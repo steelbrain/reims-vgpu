@@ -617,7 +617,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             for (n, (units, want)) in aus.iter().zip(&want).enumerate() {
                 memory.pages.fill(UNTOUCHED);
                 let sets: &[u8] = if n == 0 { &sets } else { &[] };
-                let landed = guest.decode(sets, &annex_b(units), &output);
+                let landed = guest.decode(sets, &annex_b(units), &output, None);
                 let by = if by_gpu { LandedBy::Gpu } else { LandedBy::Cpu };
                 assert_eq!(landed, Ok(Decoded::Landed(by)), "{what}: picture {n}");
                 let mut expected = vec![UNTOUCHED; len];
@@ -741,7 +741,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
             buffer: None,
             buffer_on_ask: None,
         };
-        guest.decode(sets, &au, &output)
+        guest.decode(sets, &au, &output, None)
     };
     assert_eq!(
         land(&mut guest, b"420v", &sets),
@@ -860,7 +860,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
             reason: "the device is lost".to_owned(),
         },
     );
-    let failed = guest.decode(&sets, &annex_b(&aus[0]), &output);
+    let failed = guest.decode(&sets, &annex_b(&aus[0]), &output, None);
     assert!(
         matches!(&failed, Err(BackendError::Malfunction(why)) if why.contains("its wait")),
         "the first picture: {failed:?}"
@@ -869,7 +869,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     assert_eq!(count(CPU_COPIED), 0, "no copy of the CPU's");
     assert_eq!(count(GPU_COPIED), 0);
 
-    let landed = guest.decode(&[], &annex_b(&aus[1]), &output);
+    let landed = guest.decode(&[], &annex_b(&aus[1]), &output, None);
     assert_eq!(
         landed,
         Ok(Decoded::Landed(LandedBy::Gpu)),

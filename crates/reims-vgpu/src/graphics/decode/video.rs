@@ -270,13 +270,17 @@ pub trait GuestDecoder<P: Platform>: Send {
     /// changed; else empty), into `output`, and returns once the picture is there:
     /// [`paravirt::Decoded::Landed`] with what wrote it there, which the session counts, or
     /// [`paravirt::Decoded::Skipped`] for an access unit the stream's random access skips,
-    /// `output` left as it was.
+    /// `output` left as it was. Of a `region`, its first column and row, its width and its height
+    /// in samples of the picture, that part alone lands, at the top left of `output`, which is
+    /// laid out that size; [`VideoError::Unsupported`] where it lands no parts
+    /// ([`Self::decodes_regions`]).
     fn decode(
         &mut self,
         parameter_sets: &[u8],
         au: &[u8],
         output: &GuestOutput<'_, P>,
-    ) -> Result<paravirt::Decoded, reims_vgpu_video::core::backend::BackendError>;
+        region: Option<[u32; 4]>,
+    ) -> Result<paravirt::Decoded, VideoError>;
 
     /// Whether the device's GPU writes its 4:4:4 pictures into the surface, through a buffer of
     /// the device's over the surface's pages ([`GuestOutput::buffer`]), which its caller then
@@ -293,26 +297,10 @@ pub trait GuestDecoder<P: Platform>: Send {
         false
     }
 
-    /// Whether it lands a part of a picture ([`GuestDecoder::decode_region`]): false, the
-    /// default, where it lands only whole pictures.
+    /// Whether [`GuestDecoder::decode`] lands a part of a picture: false, the default, where it
+    /// lands only whole pictures.
     fn decodes_regions(&self) -> bool {
         false
-    }
-
-    /// Decodes `au` as [`GuestDecoder::decode`] does, and lands the `width` by `height` samples
-    /// of its picture from (`x`, `y`), `region` in that order, at `output`'s top left, `output`
-    /// laid out that size; [`VideoError::Unsupported`], the default, where it lands no parts.
-    fn decode_region(
-        &mut self,
-        parameter_sets: &[u8],
-        au: &[u8],
-        output: &GuestOutput<'_, P>,
-        region: [u32; 4],
-    ) -> Result<paravirt::Decoded, VideoError> {
-        let _ = (parameter_sets, au, output, region);
-        Err(VideoError::Unsupported(
-            "the arm lands no part of a picture".to_owned(),
-        ))
     }
 }
 

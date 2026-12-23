@@ -553,7 +553,7 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                             buffer: None,
                             buffer_on_ask: None,
                         };
-                        let refused = guest.decode(sets, &packet.data, &output);
+                        let refused = guest.decode(sets, &packet.data, &output, None);
                         let said = match &refused {
                             Err(VideoError::Unsupported(why)) => why.as_str(),
                             _ => "",
@@ -565,7 +565,7 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                         continue;
                     }
                     memory.pages.fill(UNTOUCHED);
-                    let landed = guest.decode(sets, &packet.data, &output);
+                    let landed = guest.decode(sets, &packet.data, &output, None);
                     assert!(
                         matches!(landed, Ok(HARDWARE)),
                         "{at}: picture {n}: {landed:?}"
@@ -790,7 +790,7 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
                 };
                 memory.pages.fill(UNTOUCHED);
                 let region = [0, 0, width, height];
-                let landed = guest.decode_region(sets, &packet.data, &output, region);
+                let landed = guest.decode(sets, &packet.data, &output, Some(region));
                 assert!(
                     matches!(landed, Ok(HARDWARE)),
                     "{at}: picture {n}: {landed:?}"
@@ -976,7 +976,7 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
             for (n, unit) in hevc::nal::access_units(&file).into_iter().enumerate() {
                 memory.pages.fill(UNTOUCHED);
                 let start = runtime.now();
-                let landed = guest.decode(&[], unit, &output);
+                let landed = guest.decode(&[], unit, &output, None);
                 busy += runtime.now().saturating_duration_since(start);
                 match landed {
                     Ok(Decoded::Landed(by)) => cpu_copies += u32::from(by == LandedBy::Cpu),
@@ -1130,7 +1130,7 @@ fn with_a_4_4_4_decoder(
         let mut next = |guest: &mut NvGuestDecoder<RtPlatform>| loop {
             memory.pages.fill(UNTOUCHED);
             let unit = units.next().expect("a picture more in the stream");
-            match guest.decode(&[], unit, &output) {
+            match guest.decode(&[], unit, &output, None) {
                 Ok(Decoded::Skipped) => continue,
                 landed => return landed,
             }
