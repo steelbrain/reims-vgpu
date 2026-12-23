@@ -394,6 +394,20 @@ something large, whatever else it reads from the disk can wait 1 to 4 seconds, a
 on by itself. We measured this on a VM's disk alone, without macOS, on a Linux host's NVMe SSD; a
 slower drive can take longer.
 
+## Your Wi-Fi and Bluetooth in a VM have limits
+
+With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth
+([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)):
+
+- It works on Linux hosts and for Intel Mac guests only, for now.
+- The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
+  computer moves to it too.
+- While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
+  5 seconds after the guest leaves Wi-Fi.
+- When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment
+  and comes back.
+- AirDrop doesn't work, as in a VM without wireless.
+
 ## Some disk files don't get smaller when you delete files in macOS
 
 A VM's disk file grows as macOS writes to it. Space you free in an Intel Mac VM goes back to the
@@ -653,11 +667,11 @@ and asks the guest's GPU driver what each copy holds, which the driver can't tel
 program shows on the screen isn't affected. To get those draws in the capture, encode the indirect
 commands again in the frames you capture.
 
-## Bluetooth's service restarts every 32 seconds on Intel Mac guests
+## Without wireless, Bluetooth's service restarts every 32 seconds on Intel Mac guests
 
-An Intel Mac guest without your computer's Bluetooth
-([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)) has no
-Bluetooth controller at all. macOS's Bluetooth service, bluetoothd, starts anyway. It looks for a
+An Intel Mac VM has no Bluetooth adapter unless you turn wireless on for it
+([Give a VM your Wi-Fi and Bluetooth](../README.md#give-a-vm-your-wi-fi-and-bluetooth)), which works
+on Linux hosts for now. macOS's Bluetooth service, bluetoothd, starts anyway. It looks for a
 controller for about 30 seconds, gives up and quits, and macOS starts it again right away. That
 repeats every 32 seconds for as long as the guest runs, and each round starts a process and writes
 about 1,600 lines to the guest's log, about 50 a second (seen on macOS 26.7.2). We don't know of a
