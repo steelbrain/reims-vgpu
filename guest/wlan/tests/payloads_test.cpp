@@ -54,17 +54,19 @@ void networks()
 	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
 	n.elements_length = 4;
 	check(rwlnNetworkGood(n, 4), "a network");
-	check(says(rwlnNetworkFault(n, 3, "elements"), "elements past the record's end");
+	check(says(rwlnNetworkFault(n, 3), "elements"), "elements past the record's end");
 	n.elements_length = RWL_ELEMENTS_MAX + 1;
-	check(says(rwlnNetworkFault(n, 1u << 20, "elements"), "elements past their most");
+	check(says(rwlnNetworkFault(n, 1u << 20), "elements"), "elements past their most");
 	n = network(RWL_BAND_6, 5, 7, 80);
-	check(says(rwlnNetworkFault(n, 0, "band"), "a 6 GHz network");
+	check(says(rwlnNetworkFault(n, 0), "band"), "a 6 GHz network");
 	n = network(RWL_BAND_2, 1, 1, 20);
 	n.ssid_length = 33;
-	check(says(rwlnNetworkFault(n, 0, "name"), "a name too long");
+	check(says(rwlnNetworkFault(n, 0), "name"), "a name too long");
 	n = network(RWL_BAND_2, 1, 1, 20);
 	n.bssid[0] = 1;
-	check(says(rwlnNetworkFault(n, 0, "address"), "a group's address");
+	check(says(rwlnNetworkFault(n, 0), "address"), "a group's address");
+	n = network(RWL_BAND_2, 0, 0, 20);
+	check(says(rwlnNetworkFault(n, 0), "channel"), "no channel");
 
 	n = network(RWL_BAND_5, 44, 42, 80);
 	const uint8_t elements[] = {0, 1, 'x'};
