@@ -134,7 +134,7 @@ pub(crate) struct State {
     stepped: Option<((i32, i32), (i32, i32))>,
     /// Whether SDL's warp moves the host's pointer here ([`warp_moves_the_pointer`]), answered
     /// once as the window opened: where it does not, a drag's end past the image's edge keeps
-    /// the pointer away (`input::Input`'s `stays_away`), and [`put_pointer`] moves nothing.
+    /// the pointer away (`crate::input::Guest`'s `stays_away`), and [`put_pointer`] moves nothing.
     warps: bool,
     /// How SDL's driver reports the pointer and places a warped one ([`Pixels`]), answered once
     /// as the window opened.
@@ -217,10 +217,10 @@ impl Input {
     /// ([`Window::pointer_sent`]).
     pub(crate) fn flush(&mut self, window: &Window) {
         window.send_each(self.0.take(), |callbacks, event| {
-            if matches!(event, input::ToHost::Pointer { .. }) {
+            if matches!(event, input::ToHost::Pointer(_)) {
                 window.pointer_sent();
             }
-            input::send(callbacks, event);
+            crate::input::send(callbacks, event);
         });
     }
 }
@@ -1130,7 +1130,7 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
 /// is over (the pointer lock's cursor position hint as the lock ends, or pointer-warp with the
 /// pointer's enter on that surface), and it is over the window the drag left, so the compositor
 /// leaves it where that window let it go; through XWayland the warp moves XWayland's own pointer
-/// and not the compositor's. There a drag's end keeps the pointer away (`input::Input`'s
+/// and not the compositor's. There a drag's end keeps the pointer away (`crate::input::Guest`'s
 /// `stays_away`, from the window's [`State`]'s `warps` as it opened), so no window drops one and
 /// none comes here; one that did would move nothing.
 pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
@@ -1595,6 +1595,7 @@ pub(crate) fn destroy(shell: Shell) {
 mod tests {
     use super::input::ToHost;
     use super::*;
+    use crate::input::PointerAt;
     use crate::keys::KeyEvent;
 
     /// A screen turned a quarter either way is turned, a panel that lies and one that stands alike;
@@ -1896,11 +1897,11 @@ mod tests {
         let grabbed = input.holds_keyboard();
         input.close_requested();
         assert_eq!(input.holds_keyboard(), grabbed);
-        let pointer = ToHost::Pointer {
+        let pointer = ToHost::Pointer(PointerAt {
             at: (20, 20),
             mode: (200, 100),
             buttons: 0,
-        };
+        });
         assert_eq!(
             input.0.take(),
             vec![ToHost::Key(KeyEvent::up(0x04)), pointer]

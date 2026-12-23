@@ -65,6 +65,7 @@ pub mod handle;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod host_drop;
 mod icon;
+mod input;
 pub mod keymap;
 pub mod keys;
 mod native;

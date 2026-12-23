@@ -562,7 +562,7 @@ Unset or unparsable values give the defaults below.
   held. Neither call asks the person for a permission. Where the pointer
   cannot be held still, and with a guest that does not place its displays,
   the drag stays held at the image's edge.
-  `test: native::macos::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
+  `test: input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
   `test: native::macos::input::a_drag_past_the_edge_comes_back_or_is_let_go_where_it_was_held`,
   `test: beyond::a_drag_s_end_while_away_tells_the_desktop_once_that_it_dropped`,
   `test: beyond::the_drop_s_point_is_over_the_guest_s_cursor_pixel`,
@@ -627,11 +627,11 @@ Unset or unparsable values give the defaults below.
   `test: game::a_button_comes_up_by_the_route_it_went_down_by`,
   `test: game::the_wheel_goes_to_the_driven_mouse`,
   `test: game::the_end_and_a_refused_lock_give_the_pointer_back_where_held`,
-  `test: native::macos::input::the_tablet_s_events_are_unchanged_outside_a_game`,
-  `test: native::macos::input::a_hidden_cursor_s_motion_drives_the_guest_s_mouse_until_it_shows`,
-  `test: native::macos::input::a_button_held_across_the_switch_comes_up_by_its_own_route`,
+  `test: input::the_tablet_s_events_are_unchanged_outside_a_game`,
+  `test: input::a_hidden_cursor_s_motion_drives_the_guest_s_mouse_until_it_shows`,
+  `test: input::a_button_held_across_the_switch_comes_up_by_its_own_route`,
   `test: native::macos::input::letting_go_of_a_game_gives_the_pointer_back_where_it_was_held`,
-  `test: native::macos::input::a_cursor_hidden_until_the_mouse_moves_drives_nothing`,
+  `test: input::a_cursor_hidden_until_the_mouse_moves_drives_nothing`,
   `test: native::macos::input::the_release_chord_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: reims-vgpu::graphics::tests::displays::a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse`,
   `test: reims-vgpu-graphics::device::tests::motion::a_crossing_s_hide_is_not_a_game_s`,
@@ -697,7 +697,7 @@ Unset or unparsable values give the defaults below.
   always resizes. The pointer reaches the guest over the image alone, and
   outside it only in a drag, held at the image's edge or gone on past it.
   `test: native::macos::input::the_pointer_is_sent_over_the_image_alone_and_the_chord_alone_lets_go_of_nothing`,
-  `test: native::macos::input::moves_are_sent_where_the_guest_pixel_changes`,
+  `test: input::moves_are_sent_where_the_guest_pixel_changes`,
   `test: grab::the_pointer_outside_the_image_is_sent_only_in_a_drag`
 - Pressing ⌃⌥⌘ together while a game's lock holds ends it, and while a drag
   has gone past the image's edge lets the drag go, its button still held:
@@ -1228,8 +1228,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::input::the_click_that_focuses_the_window_is_sent`,
   `test: native::sdl_thread::input::a_click_in_the_image_is_sent_and_one_outside_starts_nothing`,
   `test: native::sdl_thread::input::outside_the_image_the_pointer_is_sent_only_in_a_drag`,
-  `test: native::sdl_thread::input::before_the_guest_has_a_mode_the_pointer_sends_nothing`,
-  `test: native::sdl_thread::input::moves_are_sent_where_the_guest_pixel_changes`
+  `test: input::before_the_guest_has_a_mode_the_pointer_sends_nothing`,
+  `test: input::moves_are_sent_where_the_guest_pixel_changes`
 - With several reims-graphics displays, the pointer over a window reaches
   that window's display, as on macOS.
   `test: reims-vgpu::graphics::tests::displays::a_window_s_pointer_tells_the_guest_its_display_and_waits_for_its_cursor`,
@@ -1279,7 +1279,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: beyond::the_edge_is_within_reach_of_its_last_pixel`,
   `test: beyond::a_drag_s_end_while_away_tells_the_desktop_once_that_it_dropped`,
   `test: beyond::the_drop_s_point_is_over_the_guest_s_cursor_pixel`,
-  `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
+  `test: input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
   `test: native::sdl_thread::sdl::a_drop_places_the_pointer_only_outside_a_wayland_session`,
   `test: native::sdl_thread::input::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
   `test: native::sdl_thread::input::a_drop_over_another_display_stays_there_where_no_warp_moves_the_pointer`,
@@ -1310,11 +1310,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   past a shared edge when the guest hides its cursor, the pointer drives the
   guest's mouse from there. Where the compositor refuses the lock, the pointer
   stays the absolute one until the window has lost the keyboard.
-  `test: native::sdl_thread::input::the_tablet_s_events_are_unchanged_outside_a_game`,
-  `test: native::sdl_thread::input::a_hidden_cursor_s_motion_drives_the_guest_s_mouse_until_it_shows`,
-  `test: native::sdl_thread::input::a_button_held_across_the_switch_comes_up_by_its_own_route`,
+  `test: input::the_tablet_s_events_are_unchanged_outside_a_game`,
+  `test: input::a_hidden_cursor_s_motion_drives_the_guest_s_mouse_until_it_shows`,
+  `test: input::a_button_held_across_the_switch_comes_up_by_its_own_route`,
   `test: native::sdl_thread::input::letting_go_of_a_game_gives_the_pointer_back_where_it_was_held`,
-  `test: native::sdl_thread::input::a_cursor_hidden_until_the_mouse_moves_drives_nothing`,
+  `test: input::a_cursor_hidden_until_the_mouse_moves_drives_nothing`,
   `test: native::sdl_thread::input::the_release_chord_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: reims-vgpu-graphics::device::tests::motion::motion_reaches_a_guest_that_took_it`,
   `test: reims-vgpu-graphics::device::tests::motion::a_crossing_s_hide_is_not_a_game_s`,

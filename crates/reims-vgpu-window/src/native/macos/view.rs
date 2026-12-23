@@ -61,6 +61,7 @@ use crate::beyond;
 use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Insets, Layout, Rect};
 use crate::handle::Window;
+use crate::input::At;
 
 /// A view's state.
 pub(crate) struct ViewIvars {
@@ -477,22 +478,15 @@ impl DisplayView {
 
     /// What the view knows as `event` reaches it; the event's point when `located`.
     fn context(&self, event: &NSEvent, located: bool) -> ViewContext {
-        let point = located.then(|| {
+        let mut cx = self.context_now();
+        cx.at.point = located.then(|| {
             let location = msg::get("locationInWindow", || event.locationInWindow());
             let point = msg::get("convertPoint:fromView:", || {
                 self.convertPoint_fromView(location, None)
             });
             (point.x, point.y)
         });
-        let window_is_key = msg::get("window", || self.window())
-            .is_some_and(|w| msg::get("isKeyWindow", || w.isKeyWindow()));
-        ViewContext {
-            point,
-            image: self.ivars().layout.get().image,
-            guest: self.ivars().window.mode(),
-            window_is_key,
-            cursor: self.ivars().window.shown_cursor_at(),
-        }
+        cx
     }
 
     /// What the view knows with no event: no point.
@@ -500,11 +494,13 @@ impl DisplayView {
         let window_is_key = msg::get("window", || self.window())
             .is_some_and(|w| msg::get("isKeyWindow", || w.isKeyWindow()));
         ViewContext {
-            point: None,
-            image: self.ivars().layout.get().image,
-            guest: self.ivars().window.mode(),
+            at: At {
+                point: None,
+                image: self.ivars().layout.get().image,
+                guest: self.ivars().window.mode(),
+                cursor: self.ivars().window.shown_cursor_at(),
+            },
             window_is_key,
-            cursor: self.ivars().window.shown_cursor_at(),
         }
     }
 

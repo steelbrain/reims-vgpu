@@ -22,7 +22,7 @@
 //! through XWayland, whose warp moves XWayland's own pointer alone) the drag's end lets nothing
 //! go: the pointer stays away, its moves and buttons going on to the guest's desktop wherever the
 //! guest's cursor is, until it lands back over the window's own display, where it is let go over
-//! the cursor ([`Hold::Unlock`]; `native::sdl_thread::input`, `stays_away`). Let go where it was
+//! the cursor ([`Hold::Unlock`]; `crate::input`, `stays_away`). Let go where it was
 //! held instead, its next move was the window's, and took the guest's cursor back to the display
 //! the drag left. The release chord, the keyboard lost and the window's end let go of it too, the
 //! host's pointer where it was held; the guest's cursor stays where it is.
