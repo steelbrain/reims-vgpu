@@ -1155,14 +1155,18 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 - (NSArray<NSString *> *)functionNames
 {
 	// The .metallib's function list but its extern functions, as Metal lists it; for bytes whose
-	// list did not read, the shadow's, Metal's own over them (none where there is no shadow).
+	// list did not read, the shadow's, Metal's own over them (none where there is no shadow). A
+	// name that is no UTF-8 has no string, and is left out.
 	if (!_table->readable)
 		return [[self rgfxShadow] functionNames] ?: @[];
 	NSMutableArray<NSString *> *names =
 	    [NSMutableArray arrayWithCapacity:_table->functions.size()];
 	for (const MetallibFunction &f : _table->functions) {
-		if (f.type != kRgfxFunctionTypeExtern)
-			[names addObject:[NSString stringWithUTF8String:f.name.c_str()]];
+		NSString *name = f.type != kRgfxFunctionTypeExtern
+		                     ? [NSString stringWithUTF8String:f.name.c_str()]
+		                     : nil;
+		if (name != nil)
+			[names addObject:name];
 	}
 	return names;
 }

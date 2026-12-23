@@ -12123,6 +12123,27 @@ void test_core_image_extern_functions()
 	}
 }
 
+// A .metallib whose function list holds a name that is no UTF-8 lists the others.
+void test_function_names_leave_out_no_utf8()
+{
+	Fixture fx;
+	const std::vector<uint8_t> bytes = metallibOf({ { "first", 2, {} }, { "\xff\xfe", 2, {} }, { "last", 2, {} } });
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.data()
+	                                         length:bytes.size()
+	                                            key:nullptr
+	                                         device:nil
+	                                     serializer:&fx.ser
+	                                         status:&status];
+	CHECK(lib != nil);
+	NSArray *names = nil;
+	@try {
+		names = lib.functionNames;
+	} @catch (NSException *) {
+	}
+	CHECK([names isEqualToArray:(@[ @"first", @"last" ])]);
+}
+
 // A pipeline links a function of another library made with constant values under a specialized
 // name, as RenderBox's custom effects link theirs to the `custom_fn` their fragment calls (Metal
 // refuses one linked under its own name, "unresolved visible function reference: custom_fn";
@@ -26918,6 +26939,7 @@ int main(int argc, char **argv)
 		test_unspecialised_linked_functions_refuse_the_pipeline();
 		test_async_creators_return_before_their_handlers();
 		test_async_creates_keep_what_they_use();
+		test_function_names_leave_out_no_utf8();
 		test_linked_function_specialised_on_the_wire();
 		test_core_image_extern_functions();
 		test_function_patch_answers();
