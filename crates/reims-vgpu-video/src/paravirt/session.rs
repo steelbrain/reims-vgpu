@@ -107,6 +107,10 @@ pub(crate) struct GuestReply {
 /// sends the guest no reply.
 pub(crate) type Handled = Result<(), WireError>;
 
+/// What a session's worker does with a message: its bytes, and the surfaces it lent, of which the
+/// worker takes those it keeps.
+pub(crate) type Handle<W> = fn(&mut W, &[u8], &mut Vec<Arc<dyn LentSurface>>) -> Handled;
+
 /// A reply to the guest's message of `header`.
 pub(crate) fn reply_to(header: &MessageHeader) -> MessageWriter {
     MessageWriter::reply_to(header, MessageFlags::REPLY_TO_GUEST)
@@ -248,7 +252,7 @@ impl Shared {
         &self,
         worker: &mut W,
         jobs: &Receiver<Job>,
-        handle: fn(&mut W, &[u8], &mut Vec<Arc<dyn LentSurface>>) -> Handled,
+        handle: Handle<W>,
         ready: fn(&mut W),
     ) -> u64 {
         let mut unread = 0;
