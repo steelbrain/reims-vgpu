@@ -519,10 +519,10 @@ switch to another window and back meanwhile.
 
 On an Intel (x86-64) macOS guest at a 2x (HiDPI) display size, macOS's pointer grows to about twice
 its normal size and no further, however large you set it in macOS's Accessibility settings: past
-that it keeps the last size it had (checked on macOS 26.7.2 at 3840x2160, at one, two and four times
-the size). At a 1x size it does reach the largest. macOS's published display code takes no pointer
-image larger than 256 pixels, and at 2x the larger sizes need more. If you need a larger pointer,
-choose a 1x display size in macOS's Displays settings.
+that it keeps the last size it had. macOS's published display code takes no pointer image larger
+than 256 pixels, and at 2x the larger sizes need more. If you need a larger pointer, choose a 1x
+display size in macOS's Displays settings: there it grew to four times its size. We checked this on
+macOS 26.7.2, at 3840x2160 for 2x and at 1920x1080 for 1x.
 
 ## Touchpad gestures don't reach Intel Mac guests from an X11 or Windows host
 
