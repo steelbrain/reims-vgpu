@@ -585,6 +585,11 @@ fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
     Ok(b)
 }
 
+/// What the shell's `script` prints ([`run`]).
+fn sh(script: &str) -> String {
+    run("sh", &["-c", script])
+}
+
 fn run(cmd: &str, args: &[&str]) -> String {
     match Command::new(cmd).args(args).output() {
         Ok(o) => {
@@ -893,43 +898,25 @@ fn system_info(
             );
             section(
                 "cpu",
-                run(
-                    "sh",
-                    &[
-                        "-c",
-                        "grep -m1 'model name' /proc/cpuinfo; echo \"cpus: $(nproc)\"; grep MemTotal /proc/meminfo",
-                    ],
+                sh(
+                    "grep -m1 'model name' /proc/cpuinfo; echo \"cpus: $(nproc)\"; grep MemTotal /proc/meminfo",
                 ),
             );
             section(
                 "pci display devices",
-                run(
-                    "sh",
-                    &[
-                        "-c",
-                        "lspci -nnk 2>/dev/null | grep -A3 -iE 'vga|3d|display'",
-                    ],
-                ),
+                sh("lspci -nnk 2>/dev/null | grep -A3 -iE 'vga|3d|display'"),
             );
             section("vulkan gpus", vulkan_gpus(&gpus));
             section("vulkaninfo --summary", vulkan_summary(vulkaninfo));
             section(
                 "nvidia",
-                run(
-                    "sh",
-                    &[
-                        "-c",
-                        "command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv",
-                    ],
+                sh(
+                    "command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv",
                 ),
             );
-            let devices = run(
-                "sh",
-                &[
-                    "-c",
-                    "cat /proc/sys/vm/max_map_count; ls -l /dev/kvm /dev/udmabuf; \
+            let devices = sh(
+                "cat /proc/sys/vm/max_map_count; ls -l /dev/kvm /dev/udmabuf; \
                      grep -H . /sys/module/udmabuf/parameters/*",
-                ],
             );
             let groups = device_groups(&run("id", &["-Gn"]), &devices);
             let options =

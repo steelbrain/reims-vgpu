@@ -1509,17 +1509,20 @@ impl App {
         });
     }
 
+    /// The work under way, a line each: the VM or file it is for, and what it does.
+    fn work(&self) -> String {
+        (self.activity.iter())
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn try_quit(&mut self) {
         if self.activity.is_empty() {
             self.quit = true;
             return;
         }
-        let busy = self
-            .activity
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let busy = self.work();
         self.overlay = Some(Overlay::Confirm {
             title: "Quit while work is running?".into(),
             body: format!(
@@ -1973,12 +1976,7 @@ impl App {
         if self.activity.is_empty() {
             return String::new();
         }
-        let busy = self
-            .activity
-            .iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let busy = self.work();
         format!(
             "\n\nThe restart stops this work where it is, as quitting does (a download of macOS \
              picks up where it stopped):\n{busy}"
@@ -3053,33 +3051,26 @@ impl App {
             Some(Overlay::Usb { vm, devices, at }) => {
                 let rows = self.usb_rows(vm, devices);
                 let i = row_of(&rows, at, usb::Row::same);
-                let row = self.rows.iter().find(|r| &r.name == vm);
-                let running = row.is_some_and(|r| r.pid.is_some());
-                let profile = row
-                    .and_then(|r| r.vm.as_ref().ok())
-                    .map_or(Profile::Q35X86_64, |v| v.config.profile);
+                let running = self.runs(vm);
+                let profile = (self.vm_named(vm)).map_or(Profile::Q35X86_64, |v| v.config.profile);
                 let max = usb::devices_max(profile);
                 draw_given(f, area, usb_view(vm, max, running, &rows, devices), i);
             }
             Some(Overlay::Disks { vm, found, own, at }) => {
                 let rows = self.disks_rows(vm, found);
                 let i = row_of(&rows, at, disks::Row::same);
-                let of = self.rows.iter().find(|r| &r.name == vm);
-                let running = of.is_some_and(|r| r.pid.is_some());
-                let most = of
-                    .and_then(|r| r.vm.as_ref().ok())
-                    .and_then(|vm| vm.config.q35.as_ref())
+                let running = self.runs(vm);
+                let most = (self.vm_named(vm))
+                    .and_then(|vm| vm.config.q35)
                     .map_or(0, |q| q.host_disk_ports().len());
                 let view = disks_view(vm, running, &rows, own, most, i);
                 draw_given(f, area, view, i);
             }
             Some(Overlay::Downloads { items, choice }) => draw_downloads(f, area, items, *choice),
             Some(Overlay::Snapshots { vm, items, choice }) => {
-                let of = self.rows.iter().find(|r| &r.name == vm);
-                let running = of.is_some_and(|r| r.pid.is_some());
-                let left_out = of
-                    .and_then(|r| r.vm.as_ref().ok())
-                    .map(crate::snapshot::left_out)
+                let running = self.runs(vm);
+                let left_out = (self.vm_named(vm))
+                    .map(|vm| crate::snapshot::left_out(&vm))
                     .unwrap_or_default();
                 draw_snapshots(f, area, vm, running, items, &left_out, *choice);
             }

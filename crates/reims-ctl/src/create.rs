@@ -1629,18 +1629,16 @@ fn image_beside(disk: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The Mac macOS on an existing disk ran on, where the create is given no image: the one the
-/// image beside the disk presents ([`image_beside`]), with that image. The VM's image is made to
-/// present it, so the disk's macOS boots on the Mac it knows and opens no Setup Assistant, which
-/// would hold up its shutdowns ([`new_mac_note`]). None for a copy of the disk of a VM reims-ctl
-/// has, `copy_of` ([`copy_of_a_vm`]): that copy runs beside the VM, so it is a Mac of its own,
-/// as two VMs running as one Mac would be one Mac to Apple's services, which know a Mac by its
-/// serial number, MLB and ROM. A VM given that disk in place runs the VM's own macOS, never
-/// beside it (runtime.rs refuses a start on a disk another VM runs on), so it keeps the Mac.
-/// `progress` hears why an image beside the disk is not taken.
-/// The image beside the disk, the Mac it presents and the installer's language it sets, where it
-/// sets one: an image made for the disk keeps that Mac, and its language, as a renewal of the
-/// image does.
+/// The Mac macOS on an existing disk ran on, where the create is given no image: the image beside
+/// the disk ([`image_beside`]), the Mac it presents and the installer's language it sets, empty
+/// where it sets none. The VM's image is made to present that Mac in that language, as a renewal of
+/// the image does, so the disk's macOS boots on the Mac it knows and opens no Setup Assistant,
+/// which would hold up its shutdowns ([`new_mac_note`]). None for a copy of the disk of a VM
+/// reims-ctl has, `copy_of` ([`copy_of_a_vm`]): that copy runs beside the VM, so it is a Mac of its
+/// own, as two VMs running as one Mac would be one Mac to Apple's services, which know a Mac by its
+/// serial number, MLB and ROM. A VM given that disk in place runs the VM's own macOS, never beside
+/// it (runtime.rs refuses a start on a disk another VM runs on), so it keeps the Mac. `progress`
+/// hears why an image beside the disk is not taken.
 fn disks_mac(
     spec: &Spec,
     copy_of: Option<&str>,
@@ -1659,17 +1657,11 @@ fn disks_mac(
         ));
         return None;
     }
-    match ImageFormat::detect(&image).and_then(|f| opencore::Config::read(&image, f)) {
-        Ok(c) => match c.identity() {
-            Ok(id) => Some((image, id, c.prev_lang().unwrap_or_default())),
-            Err(e) => {
-                progress(&format!(
-                    "could not read the Mac {} presents: {e:#}",
-                    paths::tilde(&image)
-                ));
-                None
-            }
-        },
+    let read = ImageFormat::detect(&image)
+        .and_then(|f| opencore::Config::read(&image, f))
+        .and_then(|c| Ok((c.identity()?, c.prev_lang().unwrap_or_default())));
+    match read {
+        Ok((id, prev_lang)) => Some((image, id, prev_lang)),
         Err(e) => {
             progress(&format!(
                 "could not read the Mac {} presents: {e:#}",

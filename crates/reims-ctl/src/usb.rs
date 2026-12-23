@@ -1357,6 +1357,12 @@ pub fn apply(
     }
     for u in new {
         let plugged = devices.iter().find(|d| d.is(u));
+        let later = |e: &anyhow::Error| {
+            format!(
+                "{name}: {} is the guest's from its next start; attaching it now failed: {e:#}",
+                label(u)
+            )
+        };
         // On an x86-64 VM, the first controller with a free port; on an arm64 VM, the machine's
         // own, which has room for every device the VM takes.
         let bus = match now.config.profile {
@@ -1372,11 +1378,7 @@ pub fn apply(
                     continue;
                 }
                 Err(e) => {
-                    said.push(format!(
-                        "{name}: {} is the guest's from its next start; attaching it now \
-                         failed: {e:#}",
-                        label(u)
-                    ));
+                    said.push(later(&e));
                     continue;
                 }
             },
@@ -1392,10 +1394,7 @@ pub fn apply(
                     label(u)
                 ),
             }),
-            Err(e) => said.push(format!(
-                "{name}: {} is the guest's from its next start; attaching it now failed: {e:#}",
-                label(u)
-            )),
+            Err(e) => said.push(later(&e)),
         }
     }
     said.extend(kept.into_iter().map(|k| format!("{name}: {k}")));

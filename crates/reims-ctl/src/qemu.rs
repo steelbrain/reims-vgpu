@@ -421,6 +421,27 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
 /// errors.
 const LOGS_OFF: &str = "warn";
 
+/// A VM's RAM of `mem`, QEMU's size, where its library needs it shared: what the machine's
+/// options name it by, and the object that makes it. A shared memfd on Linux
+/// ([`memfd_backend`]); in reims-vgpu's QEMU on Windows a pagefile-backed section, which the
+/// library maps its views of guest pages from (the profile's `section_ram`), where QEMU leaves no
+/// memory out of a core and refuses `dump-guest-core=off`. None where QEMU's own RAM serves.
+fn ram(c: &crate::vm::VmConfig, mem: &str, ctx: &Ctx) -> Option<(&'static str, String)> {
+    if c.profile.memfd_ram(ctx.host) {
+        Some((
+            ",memory-backend=ram,dump-guest-core=off",
+            memfd_backend(mem, ctx),
+        ))
+    } else if c.profile.section_ram(ctx.host) {
+        Some((
+            ",memory-backend=ram",
+            format!("memory-backend-ram,id=ram,size={mem},share=on"),
+        ))
+    } else {
+        None
+    }
+}
+
 /// A Linux VM's RAM of `mem`, QEMU's size: a shared memfd, resident from the start, made by as many
 /// threads as the host has CPUs (the module doc).
 fn memfd_backend(mem: &str, ctx: &Ctx) -> String {
@@ -437,25 +458,17 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let mem = format!("{}M", c.memory_mib);
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     let mut machine = String::from("q35,sata=off");
-    if c.profile.memfd_ram(ctx.host) {
-        machine.push_str(",memory-backend=ram,dump-guest-core=off");
-    } else if c.profile.section_ram(ctx.host) {
-        // QEMU on Windows leaves no memory out of a core and refuses `dump-guest-core=off`.
-        machine.push_str(",memory-backend=ram");
+    let ram = ram(c, &mem, ctx);
+    if let Some((named, _)) = &ram {
+        machine.push_str(named);
     }
     // Room below 4 GiB for reims-vgpu's 1 GiB BAR 2 (the module doc).
     if graphics == Graphics::ReimsVgpu {
         machine.push_str(",max-ram-below-4g=1G");
     }
     push(&["-machine", &machine]);
-    if c.profile.memfd_ram(ctx.host) {
-        push(&["-object", &memfd_backend(&mem, ctx)]);
-    } else if c.profile.section_ram(ctx.host) {
-        // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram).
-        push(&[
-            "-object",
-            &format!("memory-backend-ram,id=ram,size={mem},share=on"),
-        ]);
+    if let Some((_, object)) = &ram {
+        push(&["-object", object]);
     }
     let accel = if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
         "whpx,nested-virt=off"
@@ -805,11 +818,9 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     push(&["-accel", c.profile.accel_arg(ctx.host)]);
     let mut machine = format!("vmapple,uuid=0x{:016x}", v.ecid);
-    if c.profile.memfd_ram(ctx.host) {
-        machine.push_str(",memory-backend=ram,dump-guest-core=off");
-    } else if c.profile.section_ram(ctx.host) {
-        // QEMU on Windows leaves no memory out of a core and refuses `dump-guest-core=off`.
-        machine.push_str(",memory-backend=ram");
+    let ram = ram(c, &mem, ctx);
+    if let Some((named, _)) = &ram {
+        machine.push_str(named);
     }
     push(&["-machine", &machine, "-m", &mem]);
     // One the extra arguments give stands alone, and with none saved macOS reads QEMU's own.
@@ -818,15 +829,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     {
         push(&["-global", &format!("vmapple-cfg.serial={serial}")]);
     }
-    if c.profile.memfd_ram(ctx.host) {
-        push(&["-object", &memfd_backend(&mem, ctx)]);
-    } else if c.profile.section_ram(ctx.host) {
-        // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram),
-        // as q35's: the library maps its views of guest pages from it.
-        push(&[
-            "-object",
-            &format!("memory-backend-ram,id=ram,size={mem},share=on"),
-        ]);
+    if let Some((_, object)) = &ram {
+        push(&["-object", object]);
     }
     let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
     push(&["-smp", &cpus.to_string()]);

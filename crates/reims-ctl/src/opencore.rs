@@ -92,12 +92,14 @@ impl Config {
         }
     }
 
+    /// The dictionary at `path`, key by key; None where a key is absent or holds no dictionary.
+    fn dict(&self, path: &[&str]) -> Option<&plist::Dictionary> {
+        path.iter()
+            .try_fold(&self.0, |d, key| d.get(key)?.as_dictionary())
+    }
+
     fn generic(&self) -> Option<&plist::Dictionary> {
-        self.0
-            .get("PlatformInfo")
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|p| p.get("Generic"))
-            .and_then(plist::Value::as_dictionary)
+        self.dict(&["PlatformInfo", "Generic"])
     }
 
     /// The text at `key` of PlatformInfo > Generic, whatever else the identity lacks.
@@ -138,9 +140,7 @@ impl Config {
     }
 
     fn kext_entries(&self) -> impl Iterator<Item = &plist::Dictionary> {
-        self.0
-            .get("Kernel")
-            .and_then(plist::Value::as_dictionary)
+        self.dict(&["Kernel"])
             .and_then(|k| k.get("Add"))
             .and_then(plist::Value::as_array)
             .into_iter()
@@ -178,11 +178,7 @@ impl Config {
     /// Whether OpenCore shows its boot picker at each start: Misc > Boot > ShowPicker. Hidden,
     /// it boots the default entry, macOS's startup disk.
     pub fn shows_picker(&self) -> bool {
-        self.0
-            .get("Misc")
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|m| m.get("Boot"))
-            .and_then(plist::Value::as_dictionary)
+        self.dict(&["Misc", "Boot"])
             .and_then(|b| b.get("ShowPicker"))
             .and_then(plist::Value::as_boolean)
             == Some(true)
@@ -192,16 +188,8 @@ impl Config {
     /// `zh-Hans:252`), which starts the installer in that language rather than asking; None
     /// where the image sets none, or sets an empty value, so the installer asks.
     pub fn prev_lang(&self) -> Option<String> {
-        let data = self
-            .0
-            .get("NVRAM")
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|n| n.get("Add"))
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|a| a.get(APPLE_NVRAM))
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|vars| vars.get("prev-lang:kbd"))
-            .and_then(plist::Value::as_data)?;
+        let vars = self.dict(&["NVRAM", "Add", APPLE_NVRAM])?;
+        let data = vars.get("prev-lang:kbd")?.as_data()?;
         std::str::from_utf8(data)
             .ok()
             .map(str::trim)
@@ -212,13 +200,7 @@ impl Config {
     /// PlatformInfo > Generic > ProcessorType, Apple's processor type OpenCore writes into the
     /// guest's SMBIOS (processor.rs), 0 for OpenCore's own pick; None where the key is absent.
     pub fn processor_type(&self) -> Option<u64> {
-        self.0
-            .get("PlatformInfo")
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|p| p.get("Generic"))
-            .and_then(plist::Value::as_dictionary)
-            .and_then(|g| g.get("ProcessorType"))
-            .and_then(plist::Value::as_unsigned_integer)
+        self.generic()?.get("ProcessorType")?.as_unsigned_integer()
     }
 }
 
@@ -922,14 +904,6 @@ fn renewal(
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
-    // The file the old image's path names, where it is in the VM's directory and not the image
-    // made: compared with links, '.' and '..' resolved, so a path given as "../x" or
-    // "sub/../opencore.qcow2" is neither taken for one in the directory nor for another file.
-    let replaced = std::fs::canonicalize(&vm.dir)
-        .ok()
-        .and_then(|dir| Some((entry(&old)?, dir)))
-        .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.qcow2"))
-        .map(|(e, _)| e);
     // An old image at the made image's path is kept before the new one replaces it, where it and
     // the file there are as they were checked: a write of the user's since is never replaced.
     if let Some(a) = aside.as_ref().filter(|a| matches!(a.keep, Keep::Linked)) {
@@ -955,48 +929,14 @@ fn renewal(
         let _ = std::fs::remove_file(&new);
         return Err(e).with_context(|| format!("replace {}", image.display()));
     }
-    // The new image is read at the next ask, whatever its stamp: a file system may keep it with
-    // the old one's length and time of last write, as one keeping times to two seconds may.
-    KEPT.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&image);
-    *vm = Vm::load(&vm.dir)?;
-    if let Some(q) = vm.config.q35.as_mut() {
-        q.opencore = "opencore.qcow2".into();
-        q.opencore_format = ImageFormat::Qcow2;
-        // An image kept already, before the new one replaced it, is recorded with it; one moved
-        // there is recorded once it is ([`keep_old`]).
-        if let Some(a) = aside
-            .as_ref()
-            .filter(|a| matches!(a.keep, Keep::There | Keep::Linked))
-        {
-            q.opencore_kept = a.digest.clone();
-        }
-    }
-    vm.save()?;
+    name_image(vm, &image, ImageFormat::Qcow2, &old, aside.as_ref())?;
     let kept = match &aside {
-        Some(a) => Some(keep_old(vm, a, &old)?),
-        None => {
-            // An image the VM was given under another name, in its directory, is replaced too,
-            // where that name is not the made image's own, as a name in another case may be.
-            if let Some(e) = replaced
-                && other_files(&e, &image)
-            {
-                let _ = std::fs::remove_file(e);
-            }
-            None
-        }
+        Some(a) => keep_old(vm, a, &old)?,
+        None => String::new(),
     };
-    let runs = reims_util::model_runs(&id.model)
-        .map(|r| format!(", which runs {r}"))
-        .unwrap_or_default();
     let mut s = format!(
-        "{name}: a new OpenCore image, presenting the same {}{runs} (serial {}), its boot \
-         selection {}{}",
-        id.model,
-        id.serial,
-        if picker { "on" } else { "off" },
-        kept.unwrap_or_default()
+        "{name}: a new OpenCore image, presenting {}{kept}",
+        the_same(&id, picker)
     );
     if guest_kexts_differ(vm) {
         s.push_str(&format!(
@@ -1011,6 +951,64 @@ fn renewal(
         s.push_str(&n);
     }
     Ok(s)
+}
+
+/// Makes `image` of `format`, just put in the VM's directory, the image its settings name, and
+/// saves them. An old image kept already, before the new one replaced it (`aside`), is recorded
+/// with it; one moved there is recorded once it is ([`keep_old`]). With no old image kept, the
+/// file `old` names is removed where it is another in the VM's directory.
+fn name_image(
+    vm: &mut Vm,
+    image: &Path,
+    format: ImageFormat,
+    old: &Path,
+    aside: Option<&OldImage>,
+) -> Result<()> {
+    // Compared with links, '.' and '..' resolved, so a path given as "../x" or
+    // "sub/../opencore.qcow2" is neither taken for one in the directory nor for another file.
+    let name = image.file_name().context("an image has a name")?;
+    let replaced = std::fs::canonicalize(&vm.dir)
+        .ok()
+        .and_then(|dir| Some((entry(old)?, dir)))
+        .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join(name))
+        .map(|(e, _)| e);
+    // The new image is read at the next ask, whatever its stamp: a file system may keep it with
+    // the old one's length and time of last write, as one keeping times to two seconds may.
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(image);
+    *vm = Vm::load(&vm.dir)?;
+    if let Some(q) = vm.config.q35.as_mut() {
+        q.opencore = name.into();
+        q.opencore_format = format;
+        if let Some(a) = aside.filter(|a| matches!(a.keep, Keep::There | Keep::Linked)) {
+            q.opencore_kept = a.digest.clone();
+        }
+    }
+    vm.save()?;
+    // An image the VM was given under another name, in its directory, is replaced too, where
+    // that name is not the new image's own, as a name in another case may be.
+    if aside.is_none()
+        && let Some(e) = replaced
+        && other_files(&e, image)
+    {
+        let _ = std::fs::remove_file(e);
+    }
+    Ok(())
+}
+
+/// What a renewed image keeps, as its line tells it: the Mac it presents, the macOS that Mac
+/// runs, and its boot selection.
+fn the_same(id: &Identity, picker: bool) -> String {
+    let runs = reims_util::model_runs(&id.model)
+        .map(|r| format!(", which runs {r}"))
+        .unwrap_or_default();
+    format!(
+        "the same {}{runs} (serial {}), its boot selection {}",
+        id.model,
+        id.serial,
+        if picker { "on" } else { "off" }
+    )
 }
 
 /// The name in a VM's directory under which a start's renewal, or a change of graphics's, keeps a
@@ -1471,38 +1469,13 @@ fn merge_guest_kexts(
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
-    // The image the old path names, where it is another file in the VM's directory, is
-    // replaced: the same rule as a made image's.
-    let replaced = std::fs::canonicalize(&vm.dir)
-        .ok()
-        .and_then(|dir| Some((entry(old)?, dir)))
-        .filter(|(e, dir)| e.starts_with(dir) && *e != dir.join("opencore.img"))
-        .map(|(e, _)| e);
-    KEPT.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&image);
-    *vm = Vm::load(&vm.dir)?;
-    if let Some(q) = vm.config.q35.as_mut() {
-        q.opencore = "opencore.img".into();
-        q.opencore_format = ImageFormat::Raw;
-    }
-    vm.save()?;
-    if let Some(e) = replaced
-        && other_files(&e, &image)
-    {
-        let _ = std::fs::remove_file(e);
-    }
+    name_image(vm, &image, ImageFormat::Raw, old, None)?;
     let bundles: Vec<&str> = set.iter().map(|k| k.bundle).collect();
-    let runs = reims_util::model_runs(&id.model)
-        .map(|r| format!(", which runs {r}"))
-        .unwrap_or_default();
     Ok(format!(
         "{name}: kept its OpenCore image, with reims-vgpu's macOS drivers ({}) replaced by this \
-         reims-ctl's; it presents the same {}{runs} (serial {}), its boot selection {}",
+         reims-ctl's; it presents {}",
         bundles.join(", "),
-        id.model,
-        id.serial,
-        if picker { "on" } else { "off" }
+        the_same(id, picker)
     ))
 }
 
@@ -1681,12 +1654,8 @@ impl Disk {
             let (reads, bytes) = tests::READS.get();
             tests::READS.set((reads + 1, bytes + buf.len() as u64));
         }
-        let size = match self {
-            Disk::Raw { size, .. } => *size,
-            Disk::Qcow2(q) => q.size,
-        };
         ensure!(
-            offset.saturating_add(buf.len() as u64) <= size,
+            offset.saturating_add(buf.len() as u64) <= self.size(),
             "a read at {offset:#x}, past the image's end"
         );
         match self {
@@ -1698,12 +1667,8 @@ impl Disk {
     /// Writes `buf` at `offset` of what the guest sees, in place: on a qcow2 image only into
     /// clusters it has, which keeps its tables as they are.
     fn write(&self, offset: u64, buf: &[u8]) -> Result<()> {
-        let size = match self {
-            Disk::Raw { size, .. } => *size,
-            Disk::Qcow2(q) => q.size,
-        };
         ensure!(
-            offset.saturating_add(buf.len() as u64) <= size,
+            offset.saturating_add(buf.len() as u64) <= self.size(),
             "a write at {offset:#x}, past the image's end"
         );
         match self {

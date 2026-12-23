@@ -2335,15 +2335,16 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     if c.wireless {
         add("wireless", "this host's Wi-Fi and Bluetooth".into());
     }
+    let named = |name: &str, id: String| match name {
+        "" => id,
+        n => format!("{n} ({id})"),
+    };
     if !c.host_disks.is_empty() {
         add(
             "host disks",
             c.host_disks
                 .iter()
-                .map(|d| match d.name.as_str() {
-                    "" => d.path.display().to_string(),
-                    n => format!("{n} ({})", d.path.display()),
-                })
+                .map(|d| named(&d.name, d.path.display().to_string()))
                 .collect::<Vec<_>>()
                 .join(", "),
         );
@@ -2353,10 +2354,7 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             "usb",
             c.usb
                 .iter()
-                .map(|u| match u.name.as_str() {
-                    "" => u.id.clone(),
-                    n => format!("{n} ({})", u.id),
-                })
+                .map(|u| named(&u.name, u.id.clone()))
                 .collect::<Vec<_>>()
                 .join(", "),
         );
