@@ -325,11 +325,14 @@ if (Test-Path (Join-Path $Checkout "scripts\install-ctl.sh")) {
 # checkout (CHERE_INVOKING). MSYS2's packages come up to date first, as MSYS2 asks before any
 # install: a new MSYS2 holds the package lists of the day its archive was made, whose packages its
 # mirrors drop. Twice: an update that replaces pacman or MSYS2's runtime ends every MSYS2 program,
-# and the second run does the rest.
+# and the second run does the rest. So only the second run's failure is one, such as a mirror that
+# doesn't answer, and the install goes on after it: what is installed may do, and install-ctl.sh
+# installs what is missing.
 $env:MSYSTEM = "CLANG64"
 $env:CHERE_INVOKING = "1"
 Step "bring MSYS2's packages up to date: pacman -Syuu, twice" {
     foreach ($i in 1, 2) { & $bash -lc "pacman -Syuu --noconfirm" }
+    if ($LASTEXITCODE -ne 0) { Warn "pacman -Syuu failed (exit $LASTEXITCODE; its own lines above say why), so MSYS2's packages are not up to date. The install goes on with them as they are. If it stops at a package, run this again: a mirror of MSYS2's can be slow or down for a while" }
 }
 $flags = if ($Yes) { " --yes" } else { "" }
 if ($update) { $flags += " --update" }
