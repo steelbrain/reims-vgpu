@@ -398,6 +398,16 @@ A disk the installer encrypts still asks for its passphrase at each start. No up
 script, so a system installed before it keeps its passwords until its owner runs
 `sudo /usr/lib/reimsos/reimsos-no-password USER`.
 
+### Reims OS beside another Linux
+
+A disk's systems share its EFI system partition, and those that start with Limine share its
+`limine.conf`, in which Limine's entry tool finds each system's entry by a machine-id comment.
+CachyOS's bootloader step writes that file anew, so the installer keeps a copy of it before
+(`limine.conf.before-reimsos`, beside it) and `reimsos-boot-entries` puts the other systems'
+entries after Reims OS's: CachyOS's, an earlier Reims OS's (named "Reims OS (installed before)")
+and those of a `limine.conf` elsewhere on the partition, which would hide Reims OS's own if it
+stayed in `EFI/limine`. An entry whose root file system is on no disk any more is left out.
+
 `os/check-session.sh`, in the release's `os-session` job, starts that session in a container, on
 sway's headless backend, from the packages the release built, and checks each of these, with a
 picture of each step.

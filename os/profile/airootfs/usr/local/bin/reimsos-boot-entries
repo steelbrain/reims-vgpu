@@ -1,20 +1,50 @@
 #!/bin/bash
-# Names Reims OS's entry in the installed system's Limine menu. CachyOS's installer writes the
-# system's entry in limine.conf under the name CachyOS, whatever the system (its bootloader
-# module's update_limine_config), and Limine's entry tool adds each kernel's entries under that
-# entry, which it finds by the machine-id comment the installer writes there, so the name it
-# is given here stays through kernel updates.
+# Writes the installed system's Limine menu: names Reims OS's entry in it, and carries over the
+# entries of the systems that shared the EFI system partition before.
 #
-# The installer runs it right after its bootloader step (shellprocess@reimsos-boot-entries,
-# /etc/calamares/settings.conf), outside the installed system, with that system's root. limine.conf
-# is in the EFI system partition, at the ESP_PATH the installer wrote into /etc/default/limine;
-# where that file is missing, the system boots another boot loader, and it changes nothing.
+# CachyOS's installer writes limine.conf anew (its bootloader module's update_limine_config), so
+# another Linux that starts from the same file, a CachyOS or an earlier Reims OS, would be gone
+# from the menu, with no other way to start it. The file is the systems' to share: Limine's entry
+# tool, which each of them runs at a kernel update, writes that one file alone and finds its own
+# system's entry by the machine-id comment under it. The installer names the entry CachyOS,
+# whatever the system, and the tool keeps the name given here.
 #
-#   reimsos-boot-entries ROOT
+#   reimsos-boot-entries keep ROOT   before the installed system's packages: copies the limine.conf
+#                                    that is there to limine.conf.before-reimsos, beside it. The
+#                                    installer mounts the EFI system partition on /boot for Limine
+#   reimsos-boot-entries ROOT        right after the installer's bootloader step: names Reims OS's
+#                                    entry, and puts the entries of that copy after it
+#
+# The second also carries over the entries of a limine.conf in the other places on the partition
+# that Limine reads one from. Those it would read before Reims OS's file, so that Reims OS would
+# not be in the menu, are renamed to limine.conf.before-reimsos; EFI/BOOT's stays, as Limine reads
+# it only when started from there. It leaves out an entry whose root file system no disk has any
+# more, as after an install in the old system's partition.
+#
+# The installer runs both (shellprocess@reimsos-keep-boot-entries and
+# shellprocess@reimsos-boot-entries, /etc/calamares/settings.conf), outside the installed system,
+# with that system's root. limine.conf is at the ESP_PATH the installer wrote into
+# /etc/default/limine; where that file is missing, the system boots another boot loader, and
+# limine.conf is left as it is.
 set -euo pipefail
-root=${1:?usage: reimsos-boot-entries ROOT}
+usage='usage: reimsos-boot-entries [keep] ROOT'
+keep=
+[[ ${1:-} != keep ]] || { keep=1; shift; }
+root=${1:?$usage}
+
+if [[ -n $keep ]]; then
+    rm -f "$root/boot/limine.conf.before-reimsos"
+    if [[ -f $root/boot/limine.conf ]]; then
+        cp -v "$root/boot/limine.conf" "$root/boot/limine.conf.before-reimsos"
+    else
+        echo "reimsos-boot-entries: no limine.conf from another system"
+    fi
+    exit 0
+fi
+
 if [[ ! -f $root/etc/default/limine ]]; then
     echo "reimsos-boot-entries: no /etc/default/limine: not Limine, nothing to name"
+    rm -f "$root/boot/limine.conf.before-reimsos"
     exit 0
 fi
 esp=$(sed -n 's/^ESP_PATH="\(.*\)"$/\1/p' "$root/etc/default/limine")
@@ -24,4 +54,71 @@ conf=$root$esp/limine.conf
     exit 1
 }
 sed -i 's|^/+CachyOS$|/+Reims OS|' "$conf"
-grep -n '^/+' "$conf"
+
+# The top-level entries of the limine.conf in $1, each with its sub-entries; before them the
+# macros the file sets. A machine-id comment above the first entry, where CachyOS's installer
+# writes it, goes under that entry.
+entries() {
+    local line id='' title='' block='' roots='' macros='' blocks=''
+    # Adds the entry read last to $blocks.
+    entry() {
+        local uuid there=
+        [[ -n $title ]] || return 0
+        for uuid in $roots; do
+            [[ -e /dev/disk/by-${uuid%%=*}/${uuid#*=} ]] && there=1
+        done
+        if [[ -n $roots && -z $there ]]; then
+            echo "reimsos-boot-entries: left out \"$title\": its root is gone ($roots)" >&2
+        elif [[ $title == 'Other systems and bootloaders' ]] && grep -qF "$title" "$conf"; then
+            echo "reimsos-boot-entries: left out \"$title\": the installer found them again" >&2
+        elif [[ $others != *"$block"* ]]; then
+            blocks+=$block
+        fi
+    }
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        if [[ $line =~ ^[[:space:]]*/(\+?)([^/+].*)$ ]]; then
+            entry
+            title=${BASH_REMATCH[2]} roots=
+            # A second Reims OS would have the same name in the menu.
+            [[ $title != 'Reims OS' ]] || title+=' (installed before)'
+            block=$'\n'/${BASH_REMATCH[1]}$title$'\n'$id
+            id=
+        elif [[ -z $title ]]; then
+            if [[ $line =~ ^[[:space:]]*comment:[[:space:]]*machine-id= ]]; then
+                id=$line$'\n'
+            elif [[ $line =~ ^[[:space:]]*\$\{ ]]; then
+                macros+=$line$'\n'
+            fi
+        else
+            block+=$line$'\n'
+            if [[ $line =~ [[:space:]]root=(PART)?UUID=([^[:space:]]+) ]]; then
+                [[ -n ${BASH_REMATCH[1]} ]] && roots+=" partuuid=" || roots+=" uuid="
+                roots+=${BASH_REMATCH[2]}
+            fi
+        fi
+    done < "$1"
+    entry
+    [[ -z $blocks ]] || printf '%s%s' "$macros" "$blocks"
+}
+
+others=
+[[ ! -f $conf.before-reimsos ]] || others+=$(entries "$conf.before-reimsos")$'\n'
+for dir in EFI/limine EFI/BOOT boot/limine boot limine; do
+    old=$root$esp/$dir/limine.conf
+    [[ -f $old ]] || continue
+    others+=$(entries "$old")$'\n'
+    [[ $dir == EFI/BOOT ]] || mv -v "$old" "$old.before-reimsos"
+done
+if [[ $others == *[^[:space:]]* ]]; then
+    { cat "$conf" && printf '%s' "$others"; } > "$conf.new"
+    mv "$conf.new" "$conf"
+    # Limine starts the entry it started last (remember_last_entry), and this computer's is one of
+    # the other systems': the first start after the installation is Reims OS's.
+    for last in /sys/firmware/efi/efivars/LimineLastBootedEntry-*; do
+        [[ -e $last ]] || continue
+        chattr -i "$last" 2> /dev/null || true
+        rm -f "$last" || echo "reimsos-boot-entries: could not forget the last entry started" >&2
+    done
+fi
+grep -nE '^[[:space:]]*/[^/]' "$conf"

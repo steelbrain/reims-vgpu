@@ -284,6 +284,55 @@ check "root's account is locked" test "$(passwd --status root | cut -d ' ' -f 2)
 check "the computer is reims-os" grep -qx reims-os "$root/etc/hostname"
 check "sudo takes the user's rule" visudo -cqf "$root/etc/sudoers.d/10-installer"
 
+# Limine's menu where other systems start from the same EFI system partition: limine.conf as
+# CachyOS's installer writes it over theirs, and the two steps of reimsos-boot-entries around it.
+entries=$here/profile/airootfs/usr/local/bin/reimsos-boot-entries
+boot=$root/boot
+mkdir -p "$boot/EFI/limine" "$boot/EFI/BOOT" "$root/etc/default" /dev/disk/by-uuid
+touch /dev/disk/by-uuid/aaaa
+cat > "$boot/limine.conf" << 'EOF'
+timeout: 5
+wallpaper: boot():/theirs.png
+${KERNELS}=boot():/theirs
+
+comment: machine-id=11111111111111111111111111111111
+/+CachyOS
+  //linux-cachyos
+  protocol: linux
+  path: ${KERNELS}/vmlinuz
+  cmdline: quiet rw root=UUID=aaaa
+
+  //Snapshots
+/+Reims OS
+comment: machine-id=22222222222222222222222222222222
+  //linux-cachyos
+  cmdline: quiet root=UUID=aaaa
+/+Replaced
+  //linux
+  cmdline: quiet root=UUID=bbbb
+/+Other systems and bootloaders
+//Windows
+	protocol: efi_chainload
+EOF
+printf '%s\n' '/Arch Linux' '  protocol: linux' '  cmdline: root=/dev/mapper/root' > "$boot/EFI/limine/limine.conf"
+"$entries" keep "$root"
+printf '%s\n' 'timeout: 5' 'default_entry: 2' '' 'comment: machine-id=33333333333333333333333333333333' \
+    '/+CachyOS' '/+Other systems and bootloaders' '//Windows' > "$boot/limine.conf"
+echo 'ESP_PATH="/boot"' > "$root/etc/default/limine"
+"$entries" "$root"
+cp "$boot/limine.conf" "$out/limine.conf"
+check "Limine's menu has Reims OS first, then the other systems, less one whose disk is gone" test \
+    "$(grep -E '^/[^/]' "$boot/limine.conf" | paste -sd ,)" == \
+    '/+Reims OS,/+Other systems and bootloaders,/+CachyOS,/+Reims OS (installed before),/Arch Linux'
+# shellcheck disable=SC2016 # a macro of limine.conf's
+check "each with its machine-id and what is under it" test \
+    "$(grep -A 5 '^/+CachyOS$' "$boot/limine.conf" | tr -s ' \n' ' ')" == \
+    '/+CachyOS comment: machine-id=11111111111111111111111111111111 //linux-cachyos protocol: linux path: ${KERNELS}/vmlinuz cmdline: quiet rw root=UUID=aaaa '
+check "with the macros they use, and none of their settings" test \
+    "$(grep -cF "\${KERNELS}=boot():/theirs" "$boot/limine.conf") $(grep -c wallpaper "$boot/limine.conf")" == '1 0'
+check "and no limine.conf is left that Limine reads before it" \
+    test ! -e "$boot/EFI/limine/limine.conf"
+
 # A system without passwords, as the installer's shellprocess@reimsos-no-password makes one, on
 # ly's and the SSH server's own configurations. The package's install alone made none.
 check "installed, the package leaves sudo asking" sudo_asks
