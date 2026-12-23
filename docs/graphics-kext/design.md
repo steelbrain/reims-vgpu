@@ -8340,8 +8340,8 @@ committed in. The bundle names the order instead, as it posts each buffer:
   and a later upload, are on the same queue, behind it. The call waits for its
   blit where an app could learn it returned, or its bytes be read, by another
   way: while a posted buffer of the process is held by an event, and for a
-  texture over an IOSurface or a buffer, or one other processes open; and past
-  32 MiB of uploads in flight (`RgfxTextureUploads.hpp`).
+  texture over a buffer; and past 32 MiB of uploads in flight
+  (`RgfxTextureUploads.hpp`).
 - A queue is known to the order from its create's answer on: the device tells
   the host of it before it answers, so a buffer of another queue that names one
   of its buffers waits for it though the host has yet to make the queue's handle.

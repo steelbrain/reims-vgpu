@@ -1133,8 +1133,8 @@ Ours:
 - **Shared:** the call is a staging blit (`RgfxTexture.mm`, rgfxUploadRegion:) that every later
   command buffer waits for on the GPU, not the call (design.md, "Surface order"). The table's 340
   to 420 us are of the call that waited for its blit, as it still does while an event holds a
-  posted command buffer, past 32 MiB in flight, and for a texture another process may read. The
-  AMD's Shared texture is an unsynchronized Managed one (Q3).
+  posted command buffer and past 32 MiB in flight. The AMD's Shared texture is an unsynchronized
+  Managed one (Q3).
 
 ## Q18: when the CPU sees a signal from the middle of a command buffer
 

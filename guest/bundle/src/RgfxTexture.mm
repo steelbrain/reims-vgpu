@@ -2722,9 +2722,10 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // after it, and so do getBytes: and the uploads after it (RgfxTextureUploads.hpp). The bytes are
 // staged before the call returns, in the blit's own command buffer's chunks, or a larger upload's
 // in a buffer it keeps, which go back as it completes. NO, with nothing written, where the call is
-// to wait: a texture whose memory something else than this device's command buffers reads, an
-// IOSurface, a shared texture's or a buffer's; where RgfxTextureUploads lets no more go; and where
-// no memory is had.
+// to wait: a texture over a buffer, whose bytes the CPU reads in the buffer; where
+// RgfxTextureUploads lets no more go; and where no memory is had. No texture another process reads
+// comes here: one over an IOSurface has CPU copies of its own (RgfxIOSurface.mm), and a shared one
+// is Private.
 - (BOOL)rgfxUploadRegion:(MTLRegion)region
              mipmapLevel:(NSUInteger)level
                    slice:(NSUInteger)slice
@@ -2735,7 +2736,7 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 {
 	id<MTLDevice> device = self.device;
 	std::shared_ptr<RgfxTextureUploads> uploads = rgfxTextureUploads(device);
-	if (uploads == nullptr || _buffer != nil || self.iosurface != nullptr || self.isShareable)
+	if (uploads == nullptr || _buffer != nil)
 		return NO;
 	const uint64_t stageImage = shape.rowBytes * shape.rows;
 	const uint64_t bytes = stageImage * shape.images;

@@ -148,17 +148,6 @@ static std::atomic<int> gQueueTestForeignKindAsks{0};
 }
 @end
 
-// A texture other processes open.
-@interface QueueTestShareableTexture : RgfxTexture
-@end
-
-@implementation QueueTestShareableTexture
-- (BOOL)isShareable
-{
-	return YES;
-}
-@end
-
 // The command-buffer SPI the guest's frameworks send (MTLCommandBufferSPI), as the AMD 5300M's and
 // the Intel 630's buffers answer it.
 @protocol QueueTestCommandBufferSPI
@@ -3632,27 +3621,21 @@ struct Uploads {
 		device.textureUploads = uploads;
 		device.region = &region;
 		device.serializer = &ser;
-		texture = made([RgfxTexture class]);
-		rgfxIOSurfaceSetOrder(true);
-	}
-	~Uploads() { rgfxIOSurfaceSetOrder(false); }
-
-	RgfxTexture *made(Class type)
-	{
 		MTLTextureDescriptor *d =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
 		                                                       width:4
 		                                                      height:4
 		                                                   mipmapped:NO];
 		d.storageMode = MTLStorageModeShared;
-		RgfxTexture *t = [type textureWithDescriptor:d
+		texture = [RgfxTexture textureWithDescriptor:d
 		                                        heap:RGFX_OBJ_NONE
 		                                  heapOffset:0
 		                                      device:(id<MTLDevice>)device
 		                                  serializer:&ser];
-		CHECK(t != nil);
-		return t;
+		CHECK(texture != nil);
+		rgfxIOSurfaceSetOrder(true);
 	}
+	~Uploads() { rgfxIOSurfaceSetOrder(false); }
 
 	void replace(RgfxTexture *t, const std::vector<uint8_t> &bytes)
 	{
@@ -3832,8 +3815,8 @@ void test_get_bytes_after_an_upload_reads_it()
 }
 
 // The uploads a call still waits for: while a posted buffer is held by an event, which the app may
-// signal once the call returned; past the bytes that may be in flight; of a texture other
-// processes read; and on a device whose host orders no queue after another.
+// signal once the call returned; past the bytes that may be in flight; and on a device whose host
+// orders no queue after another.
 void test_uploads_a_call_waits_for()
 {
 	Uploads u;
@@ -3855,7 +3838,6 @@ void test_uploads_a_call_waits_for()
 		u.uploads->finished(RgfxTextureUploads::kMostBytes);
 		CHECK(!u.waits(u.texture, in));
 
-		CHECK(u.waits(u.made([QueueTestShareableTexture class]), in));
 		[u.device setTextureUploads:nullptr];
 		CHECK(u.waits(u.texture, in));
 	}
