@@ -758,7 +758,7 @@ impl RtBuffer {
         let end = rt::host_time();
         let took = end.saturating_sub(start);
         let Some(made) = made else {
-            crate::answer::count_kind(DEFERRED_REFUSED_CODE);
+            crate::answer::count_measure(DEFERRED_REFUSED_CODE);
             return None;
         };
         let split = Split {
@@ -771,9 +771,9 @@ impl RtBuffer {
             Some(made_for) => format!("a deferred buffer's memory, made for {made_for:?},"),
             None => "a deferred buffer's memory, made for its use,".to_owned(),
         });
-        crate::answer::count_kind_by(DEFERRED_TAKE_NS_MOST_CODE, take);
-        crate::answer::count_kind_by(DEFERRED_BUFFER_NS_MOST_CODE, over);
-        crate::answer::count_kind_by(DEFERRED_TAKE_ALLOCATION_NS_CODE, split.allocation_ns());
+        crate::answer::count_measure_by(DEFERRED_TAKE_NS_MOST_CODE, take);
+        crate::answer::count_measure_by(DEFERRED_BUFFER_NS_MOST_CODE, over);
+        crate::answer::count_measure_by(DEFERRED_TAKE_ALLOCATION_NS_CODE, split.allocation_ns());
         crate::answer::count_made(DEFERRED_MADE);
         crate::answer::count_gone(DEFERRED_UNMADE);
         crate::answer::count_measure_by(DEFERRED_MADE_NS_CODE, took);
@@ -1205,12 +1205,12 @@ pub fn scratch_of_length(
         allocations,
     };
     let (take, over) = split.rise(&SCRATCH_MOST, || "a scratch buffer".to_owned());
-    crate::answer::count_kind(SCRATCH_MAKES_CODE);
-    crate::answer::count_kind_by(SCRATCH_TAKE_NS_CODE, split.take);
-    crate::answer::count_kind_by(SCRATCH_TAKE_MAX_NS_CODE, take);
-    crate::answer::count_kind_by(SCRATCH_TAKE_ALLOCATION_NS_CODE, split.allocation_ns());
-    crate::answer::count_kind_by(SCRATCH_BUFFER_NS_CODE, split.buffer);
-    crate::answer::count_kind_by(SCRATCH_BUFFER_MAX_NS_CODE, over);
+    crate::answer::count_measure(SCRATCH_MAKES_CODE);
+    crate::answer::count_measure_by(SCRATCH_TAKE_NS_CODE, split.take);
+    crate::answer::count_measure_by(SCRATCH_TAKE_MAX_NS_CODE, take);
+    crate::answer::count_measure_by(SCRATCH_TAKE_ALLOCATION_NS_CODE, split.allocation_ns());
+    crate::answer::count_measure_by(SCRATCH_BUFFER_NS_CODE, split.buffer);
+    crate::answer::count_measure_by(SCRATCH_BUFFER_MAX_NS_CODE, over);
     match made {
         Ok(made) => Some(buffer(device, made, o.answered)),
         Err(error) => {
@@ -2518,7 +2518,7 @@ fn dma_bufs(
             let first = at.as_ptr().addr().to_u64();
             let again = None;
             mapped.0.lock().insert(block.id, Mapped { first, again });
-            crate::answer::count_kind(IMPORTS_DMA_BUFS);
+            crate::answer::count_measure(IMPORTS_DMA_BUFS);
             if first_time!() {
                 log::info!(
                     target: TARGET,
