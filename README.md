@@ -223,8 +223,7 @@ To uninstall, see [docs/uninstall.md](docs/uninstall.md); your VMs are in one of
 
    Earlier versions download by number: `--ipsw 15.6.1`, or `--ipsw 15` for the newest macOS 15
    on offer. They are 14.6.1, 15.6.1, 26.6.2, 27.2.1 and 27.3.1, and the interface lists them too.
-   For any other, give an IPSW you have. `create` refuses 14.0 to 14.4.1, 15.0 to 15.5 and 26.0 to
-   26.2, which would show no picture yet. Apple decides which versions can still be installed, so
+   For any other, give an IPSW you have. Apple decides which versions can still be installed, so
    reims-ctl asks it before a download, and tells you if one no longer can. The download is kept
    for your next VM.
 
