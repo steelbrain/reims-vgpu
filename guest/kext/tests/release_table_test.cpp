@@ -2,7 +2,9 @@
 // that comes before its entry is marked posted still finds it, and one not answered in time is
 // told of once and stays in flight, holding its block, until its answer retires it. A release
 // whose block's pages are named first waits off the ring, holding its entry and its block, while
-// the others are posted, answered and retired, and is posted once named.
+// the others are posted, answered and retired, and is posted once named. A context whose releases
+// are not answered takes half the table at the most, and the others' blocks are released past its.
+#include "RgfxBlockTable.hpp"
 #include "RgfxReleaseTable.hpp"
 #include "check.hpp"
 
@@ -24,6 +26,131 @@ int32_t post(Table &x, uint64_t offset, uint64_t seqno, uint64_t now)
 	x.entries[at].seqno = seqno;
 	rgfxReleasePosted(x.t, static_cast<uint32_t>(at), now);
 	return at;
+}
+
+// A guest's freed blocks and its releases in flight, as the kext's release worker has them.
+struct Guest {
+	RgfxBlock blocks[1024] = {};
+	RgfxBlockTable t = {blocks, 0, 1024, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+	RgfxReleaseEntry entries[kRgfxMaxReleases] = {};
+	RgfxReleaseTable releases = {entries, kRgfxMaxReleases, 0};
+	uint64_t seqno = 0;
+	// The blocks made so far: the last one's offset, in pages, and its serial.
+	uint64_t made = 0;
+
+	// `n` more blocks of `context`, freed, after the ones there.
+	void freed(uint32_t context, uint32_t n)
+	{
+		for (; n; n--, t.count++) {
+			RgfxBlock &b = blocks[t.count];
+			b = {};
+			b.serial = ++made;
+			b.offset = made * 0x1000;
+			b.size = 0x1000;
+			b.context = context;
+			b.state = kRgfxBlockFreed;
+		}
+	}
+	// The worker's run: posts what the table and the shares allow.
+	void run()
+	{
+		for (;;) {
+			const int32_t at = rgfxReleaseReserve(releases);
+			if (at < 0)
+				return;
+			RgfxReleaseShares shares;
+			rgfxReleaseSharesOf(releases, static_cast<uint32_t>(at), &shares);
+			RgfxBlock block = {};
+			if (!rgfxBlockNextRelease(t, &block, &shares)) {
+				rgfxReleaseUnposted(releases, static_cast<uint32_t>(at));
+				return;
+			}
+			entries[at].offset = block.offset;
+			entries[at].serial = block.serial;
+			entries[at].context = block.context;
+			entries[at].seqno = ++seqno;
+			rgfxReleasePosted(releases, static_cast<uint32_t>(at), 1);
+		}
+	}
+	uint32_t inFlight(uint32_t context) const
+	{
+		uint32_t n = 0;
+		for (const RgfxReleaseEntry &e : entries)
+			n += e.state == kRgfxReleasePosted && e.context == context;
+		return n;
+	}
+	// The device answers `n` of `context`'s releases, and the worker runs again.
+	void answer(uint32_t context, uint32_t n)
+	{
+		for (const RgfxReleaseEntry &e : entries) {
+			if (n && e.state == kRgfxReleasePosted && e.context == context) {
+				check(rgfxReleaseAnswer(releases, e.seqno, 0), "an answer to a release");
+				n--;
+			}
+		}
+		check(n == 0, "as many were in flight");
+		RgfxReleaseEntry e;
+		bool answered = false;
+		while (rgfxReleaseTakeDone(releases, 1, 1000, &e, &answered))
+			rgfxBlockReleased(t, e.offset, e.serial, true);
+		run();
+	}
+};
+
+// One process's releases, unanswered while its command buffer waits for a compile, leave room for
+// every other's; it goes on at its own answers alone, and all its blocks go in the end.
+void one_context_leaves_the_others_room()
+{
+	Guest g;
+	g.freed(1, 300);
+	g.run();
+	check(g.inFlight(1) == 128 && g.releases.inFlight == 128, "a context alone: half the table");
+	// WindowServer's, whose offsets lie past every waiting block of the first context's.
+	g.freed(2, 1);
+	g.run();
+	check(g.inFlight(2) == 1, "another context's block is released past them");
+	g.answer(2, 1);
+	check(g.inFlight(2) == 0 && g.inFlight(1) == 128, "and answered, the first no further");
+	// A second context whose releases are not answered, then a third.
+	g.freed(3, 300);
+	g.run();
+	check(g.inFlight(3) == 64 && g.inFlight(1) == 128, "a second one: half of what is left");
+	g.freed(2, 40);
+	g.run();
+	check(g.inFlight(2) == 32, "the third has the half of the rest in flight");
+	g.answer(2, 32);
+	check(g.inFlight(2) == 8, "and the rest at its own answers");
+	g.answer(2, 8);
+	check(g.inFlight(1) == 128 && g.inFlight(3) == 64, "the two waiting hold what they held");
+	// The first context's answers come: its other blocks go, with none of another's answered.
+	for (uint32_t left = 300; left;) {
+		const uint32_t n = g.inFlight(1);
+		check(n != 0, "a context with blocks to release has releases in flight");
+		if (!n)
+			return;
+		g.answer(1, n);
+		left -= n;
+	}
+	check(g.inFlight(1) == 0 && g.t.count == 300, "every block of the first context's went");
+	while (g.inFlight(3))
+		g.answer(3, g.inFlight(3));
+	check(g.t.count == 0 && g.releases.inFlight == 0, "and of the second's");
+}
+
+// A block whose pages are being named, off the ring, counts in its context's share.
+void a_named_block_counts_as_its_contexts()
+{
+	Guest g;
+	g.freed(1, 129);
+	g.run();
+	g.answer(1, 128);
+	check(g.inFlight(1) == 1, "one left");
+	const int32_t at = rgfxReleaseReserve(g.releases);
+	g.entries[at].context = 1;
+	rgfxReleaseNaming(g.releases, static_cast<uint32_t>(at));
+	g.freed(1, 200);
+	g.run();
+	check(g.inFlight(1) == 127 && g.releases.inFlight == 128, "128 with the one being named");
 }
 } // namespace
 
@@ -188,6 +315,8 @@ int main()
 		rgfxReleaseNamed(x.t, static_cast<uint32_t>(naming), 1);
 		check(rgfxReleaseTakeNamed(x.t) < 0, "a naming done for an entry not naming is not taken");
 	}
+	one_context_leaves_the_others_room();
+	a_named_block_counts_as_its_contexts();
 	std::printf("release_table_test: OK (%d checks)\n", checks);
 	return 0;
 }

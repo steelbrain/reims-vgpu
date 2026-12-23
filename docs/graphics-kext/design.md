@@ -4753,7 +4753,13 @@ waiting. Each release has an entry of its own, which the work loop finds by
 seqno when its answer comes and then runs the worker to retire it. Answers come
 in whatever order the contexts' work finishes, so a slow context holds back
 only its own blocks, and a storm of frees waits for each context's work once,
-not once a release. A full table leaves the rest freed until entries retire.
+not once a release. A context takes an entry only while more entries are free
+than it holds: 128 alone, and 64 where another holds 128 already
+(`rgfxReleaseMayTake`). So a process whose command buffer waits for a long
+compile, with none of its releases answered, leaves entries for every other's,
+whose surfaces' CPU locks wait for those answers. Blocks past their context's
+share, or past a full table, stay freed until entries retire.
+
 The host refuses the release at once where an object it holds lies in the
 block: a buffer or heap over host memory, or a buffer, texture or heap placed
 in one, which keeps its parent's span after the parent's destroy. It also

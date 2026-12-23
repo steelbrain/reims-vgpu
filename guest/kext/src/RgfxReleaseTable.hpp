@@ -8,6 +8,13 @@
 // worker, which retires the answered entries (rgfxReleaseTakeDone). So releases posted together
 // share their contexts' drains, and one slow context holds back only its own blocks.
 //
+// The table is the whole guest's, and a context whose command buffers wait for a long compile, or
+// for an event, holds its entries until they ran. So a context takes a new entry only while more
+// entries are free than it holds (rgfxReleaseMayTake): alone it comes to half the table, the next
+// such context to a quarter, and so on, and a context with none in flight takes any free one. The
+// blocks of a context at its share wait for its own releases' answers, each of which runs the
+// worker again, and the blocks of the others are posted past them.
+//
 // An entry not answered in time is late: the worker is told of it once, to log it, and it stays in
 // flight until its answer, which retires it as any other. The device's answer is its word that it
 // is done with the block: until then it may still run a buffer over the block, or copy a cached
@@ -72,6 +79,17 @@ struct RgfxReleaseEntry {
 	RgfxReleaseState state;
 };
 
+// The most releases in flight at once: 40 bytes each on ring 0, under a third of its 32 KiB.
+constexpr uint32_t kRgfxMaxReleases = 256;
+
+// The contexts of the releases in flight, one for each, and how many entries are free: read under
+// the table's lock (rgfxReleaseSharesOf), for rgfxBlockNextRelease, which runs under the blocks'.
+struct RgfxReleaseShares {
+	uint32_t contexts[kRgfxMaxReleases];
+	uint32_t count;
+	uint32_t free;
+};
+
 struct RgfxReleaseTable {
 	RgfxReleaseEntry *entries;
 	uint32_t capacity;
@@ -91,6 +109,28 @@ inline int32_t rgfxReleaseReserve(RgfxReleaseTable &t)
 		}
 	}
 	return -1;
+}
+
+// The shares of the releases in flight, before the block of entry `reserved` is picked: that entry
+// counts as free.
+inline void rgfxReleaseSharesOf(const RgfxReleaseTable &t, uint32_t reserved,
+                                RgfxReleaseShares *shares)
+{
+	shares->count = 0;
+	for (uint32_t i = 0; i < t.capacity && shares->count < kRgfxMaxReleases; i++) {
+		if (i != reserved && t.entries[i].state != kRgfxReleaseFree)
+			shares->contexts[shares->count++] = t.entries[i].context;
+	}
+	shares->free = t.capacity - shares->count;
+}
+
+// Whether `context` may take an entry: it holds fewer than are free.
+inline bool rgfxReleaseMayTake(const RgfxReleaseShares &shares, uint32_t context)
+{
+	uint32_t held = 0;
+	for (uint32_t i = 0; i < shares.count; i++)
+		held += shares.contexts[i] == context;
+	return held < shares.free;
 }
 
 // The release of entry `i` is on the ring, at `now`: posted, unless its answer came already.

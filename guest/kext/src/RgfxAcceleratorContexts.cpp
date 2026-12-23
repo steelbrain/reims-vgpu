@@ -125,9 +125,6 @@ constexpr UInt32 kDormantRoomBlocks = 16;
 constexpr UInt32 kReleaseLogMs = 60000;
 // How often the zeroed blocks' line is logged at most (noteZeroing).
 constexpr UInt32 kZeroLogMs = 30000;
-// The most BLOCK_RELEASEs in flight at once (RgfxReleaseTable.hpp): 40 bytes each on ring 0,
-// under a third of its 32 KiB.
-constexpr UInt32 kMaxReleases = 256;
 // The releases posted under one hold of the ring's lock, with one doorbell at most.
 constexpr UInt32 kReleaseBatch = 16;
 
@@ -799,13 +796,13 @@ void nameReleases(thread_call_param_t accelerator, thread_call_param_t)
 // The release thread call, the guest's one (THREAD_CALL_OPTIONS_ONCE): lets go of the dormant
 // blocks their surfaces asked to go, and of those aged (reapDormant), for which the age timer runs
 // it; retires the releases answered; then posts each freed block's BLOCK_RELEASE on ring 0,
-// kReleaseBatch at a time with one doorbell at most, as many as the release table holds, and
-// returns without waiting for any answer. The work loop hands each answer to its entry, in whatever
-// order the contexts' command buffers finish, and runs the worker again to retire it; so releases
-// posted together wait for their contexts' drains at once, and a slow context holds back only its
-// own blocks. A deferred block whose pages are named first goes to the naming worker
-// (nameReleases), which waits for the host's answers, and is posted once named. Never on the
-// freeing thread.
+// kReleaseBatch at a time with one doorbell at most, as many as the release table holds and as each
+// context's share of it allows, and returns without waiting for any answer. The work loop hands
+// each answer to its entry, in whatever order the contexts' command buffers finish, and runs the
+// worker again to retire it; so releases posted together wait for their contexts' drains at once,
+// and a slow context holds back only its own blocks. A deferred block whose pages are named first
+// goes to the naming worker (nameReleases), which waits for the host's answers, and is posted once
+// named. Never on the freeing thread.
 void releaseFreedBlocks(thread_call_param_t accelerator, thread_call_param_t)
 {
 	RgfxAccelerator *accel = static_cast<RgfxAccelerator *>(accelerator);
@@ -827,6 +824,7 @@ void releaseFreedBlocks(thread_call_param_t accelerator, thread_call_param_t)
 		RgfxBlockRelease batch[kReleaseBatch];
 		UInt64 *seqnos[kReleaseBatch];
 		int32_t at[kReleaseBatch];
+		RgfxReleaseShares shares;
 		UInt32 n = 0;
 		while (n < kReleaseBatch) {
 			// A release whose block's pages the naming worker named goes first, its entry
@@ -844,9 +842,12 @@ void releaseFreedBlocks(thread_call_param_t accelerator, thread_call_param_t)
 				block.context = was.context;
 				block.freedAt = was.freedAt;
 				attach = static_cast<RgfxReleaseAttach>(was.attach);
+			} else if (at[n] >= 0) {
+				rgfxReleaseSharesOf(releaseTable, static_cast<uint32_t>(at[n]), &shares);
 			}
 			IOLockUnlock(releaseLock);
-			// A full table: the answers that free its entries run the worker again.
+			// A full table: the answers that free its entries run the worker again, as they do for
+			// the blocks of a context at its share of it (rgfxReleaseMayTake).
 			if (at[n] < 0) {
 				more = false;
 				break;
@@ -854,7 +855,7 @@ void releaseFreedBlocks(thread_call_param_t accelerator, thread_call_param_t)
 			RgfxReleaseEntry &e = releaseTable.entries[at[n]];
 			if (named < 0) {
 				IOLockLock(contextLock);
-				const bool any = rgfxBlockNextRelease(blockTable, &block);
+				const bool any = rgfxBlockNextRelease(blockTable, &block, &shares);
 				IOLockUnlock(contextLock);
 				if (!any) {
 					IOLockLock(releaseLock);
@@ -1016,7 +1017,7 @@ bool RgfxAccelerator::startContexts()
 	// The releases in flight, and the timer for the oldest's answer.
 	IOLock *rlock = IOLockAlloc();
 	RgfxReleaseEntry *releases =
-	    static_cast<RgfxReleaseEntry *>(IOMalloc(sizeof(RgfxReleaseEntry) * kMaxReleases));
+	    static_cast<RgfxReleaseEntry *>(IOMalloc(sizeof(RgfxReleaseEntry) * kRgfxMaxReleases));
 	thread_call_t timer = thread_call_allocate(releaseTimerFired, nullptr);
 	// The timer for the next dormant block's age, which runs the worker.
 	thread_call_t aging = thread_call_allocate(ageTimerFired, nullptr);
@@ -1036,13 +1037,13 @@ bool RgfxAccelerator::startContexts()
 	                                __ATOMIC_ACQUIRE)) {
 		bzero(table, sizeof(RgfxBlock) * kMaxBlocks);
 		bzero(rings, sizeof(RgfxWatchedRing) * kMaxWatched);
-		bzero(releases, sizeof(RgfxReleaseEntry) * kMaxReleases);
+		bzero(releases, sizeof(RgfxReleaseEntry) * kRgfxMaxReleases);
 		watched = rings;
 		filterLock = flock;
 		watchLock = wlock;
 		releaseCall = call;
 		namingCall = naming;
-		releaseTable = {releases, kMaxReleases, 0};
+		releaseTable = {releases, kRgfxMaxReleases, 0};
 		releaseTimer = timer;
 		ageTimer = aging;
 		state.combinedRegion = combined;
@@ -1146,7 +1147,7 @@ bool RgfxAccelerator::startContexts()
 	if (rlock)
 		IOLockFree(rlock);
 	if (releases)
-		IOFree(releases, sizeof(RgfxReleaseEntry) * kMaxReleases);
+		IOFree(releases, sizeof(RgfxReleaseEntry) * kRgfxMaxReleases);
 	if (timer)
 		thread_call_free(timer);
 	if (aging)
