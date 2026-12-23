@@ -739,8 +739,233 @@ impl<P: Platform> RenderCmd<'_, P> {
     }
 }
 
-/// One draw of [`RenderEncoder::encode_draws`]: [`RenderCmd::SetVertexBuffer`] of `buffer`,
-/// `offset` and `index`, then the draw of `primitive_type` that `vertices` says.
+/// One entry of a run of commands ([`RenderEncoder::encode_run`]): a [`RenderCmd`] of those a frame
+/// is mostly made of, or a vertex buffer's bind with the draw after it. Its object arguments but a
+/// binding's are never nil: a command that has nil there goes alone.
+#[derive(Debug)]
+#[allow(missing_docs)] // the fields are the commands' arguments
+pub enum RunCmd<'a, P: Platform> {
+    /// Two commands: [`RenderCmd::SetVertexBuffer`], then the draw.
+    VertexDraw(VertexDraw<'a, P>),
+    /// A draw alone: [`RenderCmd::DrawPrimitives`] or [`RenderCmd::DrawIndexedPrimitives`], or
+    /// their forms of `instances`.
+    Draw {
+        primitive_type: u64,
+        vertices: Vertices<'a, P>,
+        instances: Instances,
+    },
+    /// [`RenderCmd::SetRenderPipelineState`].
+    Pipeline(&'a P::RenderPipeline),
+    /// [`RenderCmd::SetVertexBuffer`].
+    VertexBuffer {
+        buffer: Option<&'a P::Buffer>,
+        offset: u64,
+        index: u64,
+    },
+    /// [`RenderCmd::SetVertexBufferOffset`].
+    VertexBufferOffset { offset: u64, index: u64 },
+    /// [`RenderCmd::SetFragmentBuffer`].
+    FragmentBuffer {
+        buffer: Option<&'a P::Buffer>,
+        offset: u64,
+        index: u64,
+    },
+    /// [`RenderCmd::SetFragmentBufferOffset`].
+    FragmentBufferOffset { offset: u64, index: u64 },
+    /// [`RenderCmd::SetFragmentTexture`].
+    FragmentTexture {
+        texture: Option<&'a P::Texture>,
+        index: u64,
+    },
+    /// [`RenderCmd::SetFragmentSamplerStates`] of one sampler, as the guest sends
+    /// `setFragmentSamplerState:atIndex:`.
+    FragmentSampler {
+        sampler: Option<&'a P::SamplerState>,
+        index: u64,
+    },
+    /// [`RenderCmd::SetViewport`].
+    Viewport(MtlViewport),
+    /// [`RenderCmd::SetScissorRect`].
+    ScissorRect(MtlScissorRect),
+}
+
+/// How a draw of [`RunCmd::Draw`] says its instances, by the form of the draw that does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // the fields are the draw's arguments
+pub enum Instances {
+    /// The form with no instance count, which draws one.
+    One,
+    /// The form with an instance count.
+    Count(u64),
+    /// The form with bases too. A draw of [`Vertices::Run`] has no base vertex: 0 there.
+    Based {
+        count: u64,
+        base_vertex: i64,
+        base_instance: u64,
+    },
+}
+
+impl<P: Platform> Clone for RunCmd<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Platform> Copy for RunCmd<'_, P> {}
+
+impl<P: Platform> RunCmd<'_, P> {
+    /// Its last command, or the only one.
+    pub fn command(&self) -> RenderCmd<'_, P> {
+        match *self {
+            RunCmd::VertexDraw(ref draw) => draw.primitives(),
+            RunCmd::Draw {
+                primitive_type,
+                vertices,
+                instances,
+            } => drawing(primitive_type, vertices, instances),
+            RunCmd::Pipeline(state) => RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(state),
+            },
+            RunCmd::VertexBuffer {
+                buffer,
+                offset,
+                index,
+            } => RenderCmd::SetVertexBuffer {
+                buffer,
+                offset,
+                index,
+            },
+            RunCmd::VertexBufferOffset { offset, index } => {
+                RenderCmd::SetVertexBufferOffset { offset, index }
+            }
+            RunCmd::FragmentBuffer {
+                buffer,
+                offset,
+                index,
+            } => RenderCmd::SetFragmentBuffer {
+                buffer,
+                offset,
+                index,
+            },
+            RunCmd::FragmentBufferOffset { offset, index } => {
+                RenderCmd::SetFragmentBufferOffset { offset, index }
+            }
+            RunCmd::FragmentTexture { texture, index } => {
+                RenderCmd::SetFragmentTexture { texture, index }
+            }
+            RunCmd::FragmentSampler { ref sampler, index } => RenderCmd::SetFragmentSamplerStates {
+                samplers: std::slice::from_ref(sampler),
+                range: NsRange {
+                    location: index,
+                    length: 1,
+                },
+            },
+            RunCmd::Viewport(viewport) => RenderCmd::SetViewport { viewport },
+            RunCmd::ScissorRect(rect) => RenderCmd::SetScissorRect { rect },
+        }
+    }
+
+    /// The command before [`Self::command`], where it is two.
+    pub fn first(&self) -> Option<RenderCmd<'_, P>> {
+        match self {
+            RunCmd::VertexDraw(draw) => Some(draw.vertex_buffer()),
+            _ => None,
+        }
+    }
+}
+
+/// The draw of `vertices` and `instances`, by the form that names no more than they do.
+fn drawing<P: Platform>(
+    primitive_type: u64,
+    vertices: Vertices<'_, P>,
+    instances: Instances,
+) -> RenderCmd<'_, P> {
+    match (vertices, instances) {
+        (Vertices::Run { start, count }, Instances::One) => RenderCmd::DrawPrimitives {
+            primitive_type,
+            vertex_start: start,
+            vertex_count: count,
+        },
+        (Vertices::Run { start, count }, Instances::Count(instance_count)) => {
+            RenderCmd::DrawPrimitivesInstances {
+                primitive_type,
+                vertex_start: start,
+                vertex_count: count,
+                instance_count,
+            }
+        }
+        (
+            Vertices::Run { start, count },
+            Instances::Based {
+                count: instance_count,
+                base_instance,
+                ..
+            },
+        ) => RenderCmd::DrawPrimitivesBase {
+            primitive_type,
+            vertex_start: start,
+            vertex_count: count,
+            instance_count,
+            base_instance,
+        },
+        (
+            Vertices::Indexed {
+                count,
+                index_type,
+                buffer,
+                offset,
+            },
+            Instances::One,
+        ) => RenderCmd::DrawIndexedPrimitives {
+            primitive_type,
+            index_count: count,
+            index_type,
+            index_buffer: buffer,
+            index_buffer_offset: offset,
+        },
+        (
+            Vertices::Indexed {
+                count,
+                index_type,
+                buffer,
+                offset,
+            },
+            Instances::Count(instance_count),
+        ) => RenderCmd::DrawIndexedPrimitivesInstances {
+            primitive_type,
+            index_count: count,
+            index_type,
+            index_buffer: buffer,
+            index_buffer_offset: offset,
+            instance_count,
+        },
+        (
+            Vertices::Indexed {
+                count,
+                index_type,
+                buffer,
+                offset,
+            },
+            Instances::Based {
+                count: instance_count,
+                base_vertex,
+                base_instance,
+            },
+        ) => RenderCmd::DrawIndexedPrimitivesBase {
+            primitive_type,
+            index_count: count,
+            index_type,
+            index_buffer: buffer,
+            index_buffer_offset: offset,
+            instance_count,
+            base_vertex,
+            base_instance,
+        },
+    }
+}
+
+/// A draw and the bind before it ([`RunCmd::VertexDraw`]): [`RenderCmd::SetVertexBuffer`] of
+/// `buffer`, `offset` and `index`, then the draw of `primitive_type` that `vertices` says.
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the two commands' arguments
 pub struct VertexDraw<'a, P: Platform> {
@@ -751,7 +976,7 @@ pub struct VertexDraw<'a, P: Platform> {
     pub vertices: Vertices<'a, P>,
 }
 
-/// The vertices a [`VertexDraw`] draws, by the draw that names them.
+/// The vertices a draw of a run ([`RunCmd`]) draws, by the draw that names them.
 #[derive(Debug)]
 #[allow(missing_docs)] // the fields are the draw's arguments
 pub enum Vertices<'a, P: Platform> {
@@ -795,41 +1020,22 @@ impl<'a, P: Platform> VertexDraw<'a, P> {
     /// Its `drawPrimitives:vertexStart:vertexCount:`, or its
     /// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:`.
     pub fn primitives(&self) -> RenderCmd<'a, P> {
-        let primitive_type = self.primitive_type;
-        match self.vertices {
-            Vertices::Run { start, count } => RenderCmd::DrawPrimitives {
-                primitive_type,
-                vertex_start: start,
-                vertex_count: count,
-            },
-            Vertices::Indexed {
-                count,
-                index_type,
-                buffer,
-                offset,
-            } => RenderCmd::DrawIndexedPrimitives {
-                primitive_type,
-                index_count: count,
-                index_type,
-                index_buffer: buffer,
-                index_buffer_offset: offset,
-            },
-        }
+        drawing(self.primitive_type, self.vertices, Instances::One)
     }
 }
 
-/// [`RenderEncoder::encode_draws`] as the trait's default sends them, and the Vulkan platform's
-/// where it does not take them its own way: each draw's two commands through
+/// [`RenderEncoder::encode_run`] as the trait's default sends them, and the Vulkan platform's
+/// where it does not take them its own way: each entry's commands through
 /// [`RenderEncoder::encode`], in order, up to the first that raises. Answers recorded where every
 /// command was, and refused where the platform refused any of them, the rest still sent.
 pub fn encode_each<P: Platform, E: RenderEncoder<P> + ?Sized>(
     enc: &E,
     on: OnFault,
-    draws: &[VertexDraw<'_, P>],
+    run: &[RunCmd<'_, P>],
 ) -> RaiseResult<Encoded> {
     let mut all = Encoded::RECORDED;
-    for draw in draws {
-        for cmd in [draw.vertex_buffer(), draw.primitives()] {
+    for entry in run {
+        for cmd in entry.first().into_iter().chain([entry.command()]) {
             if !enc.encode(on, cmd)?.recorded() {
                 all = Encoded::REFUSED;
             }
@@ -844,12 +1050,12 @@ pub trait RenderEncoder<P: Platform>: Handle {
     /// says what a raise in a command reached both under a handler and with none (the display's
     /// frame commands and `EndEncoding`) does; the other commands are reached one way only.
     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, P>) -> RaiseResult<Encoded>;
-    /// Sends each of `draws`, one after another, as [`encode_each`] does: each command does what
-    /// it does alone, in its order, and the first that raises ends them. Answers recorded where
-    /// the platform recorded every command, and refused where it refused any. A platform may take
-    /// them its own way, where that is all it does.
-    fn encode_draws(&self, on: OnFault, draws: &[VertexDraw<'_, P>]) -> RaiseResult<Encoded> {
-        encode_each(self, on, draws)
+    /// Sends the commands of `run`, one after another, as [`encode_each`] does: each command does
+    /// what it does alone, in its order, and the first that raises ends them. Answers recorded
+    /// where the platform recorded every command, and refused where it refused any. A platform may
+    /// take them its own way, where that is all it does.
+    fn encode_run(&self, on: OnFault, run: &[RunCmd<'_, P>]) -> RaiseResult<Encoded> {
+        encode_each(self, on, run)
     }
     /// Runs `run`, a run of [`Self::encode`]s this thread sends the encoder one after another,
     /// with nothing else sent it between them. Each command does what it does alone, in its

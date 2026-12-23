@@ -7,12 +7,11 @@
 //!   `set*Textures:withRange:`, `set*SamplerStates:withRange:` and its form with LOD clamps) is one
 //!   call per entry, in its order; the shorter draw forms are the longest one with one instance and
 //!   bases of 0.
-//! - **A run of vertex draws** (`RenderEncoder::encode_draws`: a vertex buffer's bind, then a
-//!   draw of primitives or of indexed primitives, for each) is rt's calls in their order under one
-//!   hold of the encoder, as the commands one at a time would make them, each buffer's copy noted
-//!   as it binds and each index buffer's as its draw reads it, as those commands alone note them
-//!   (`super::copied`); where the recorder records, or the encoder ended or has no pipeline state
-//!   set, the commands go one at a time.
+//! - **A run of commands** (`RenderEncoder::encode_run`: the binds, state and draws a frame is
+//!   mostly made of) is rt's calls in their order under one hold of the encoder, as the commands
+//!   one at a time would make them, each buffer's copy noted as it binds and each index buffer's
+//!   as its draw reads it, as those commands alone note them (`super::copied`); where the recorder
+//!   records or the encoder ended, the commands go one at a time.
 //! - **A pipeline state the encoder sets is kept by its command buffer** until the command buffer
 //!   completes ([`Kept`]), as the compute encoder's are (`super::compute`).
 //! - **Indirect draws** of primitives, indexed primitives and patches are rt's: the GPU reads the
@@ -155,7 +154,9 @@ use metal2vulkan::metal::{
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToUsize as _, bit32};
-use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, Vertices, encode_each};
+use crate::core::platform::render::{
+    Instances, RenderCmd, RenderEncoder, RunCmd, VertexDraw, Vertices, encode_each,
+};
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
 use crate::core::platform::{Encoded, Handle, ObjId};
 use crate::core::raise::{OnFault, RaiseResult};
@@ -327,6 +328,28 @@ impl RtRenderEncoder {
         }
     }
 
+    /// `setRenderPipelineState:` of `state` into rt's `encoder`: its command buffer keeps it, once
+    /// ([`Kept`]), where it is not the `pipeline` set.
+    #[inline]
+    fn set_pipeline(
+        &self,
+        encoder: &mut rt::RenderCommandEncoder,
+        pipeline: &mut Option<ObjId>,
+        copied_buffers: &mut CopiedBuffers,
+        seen: &mut Seen,
+        state: &RtObj<RtRenderPipeline>,
+    ) -> Result<(), Stop> {
+        encoder.set_render_pipeline_state(state.rt())?;
+        let id = state.id();
+        if *pipeline != Some(id) {
+            copied_buffers.writable = state.writable_buffers();
+            self.kept.keep(id, || Box::new(state.clone_ref()));
+            *pipeline = Some(id);
+            seen.state = Some(state.clone_ref());
+        }
+        Ok(())
+    }
+
     /// Notes `texture` bound to slot `slot` of stage `stage` (0 vertex, 1 fragment) for the boot
     /// diagnostics, and as a use of it ([`Kept::used`]), a tiled texture's take among them
     /// (`super::tiled`).
@@ -456,7 +479,11 @@ impl RtRenderEncoder {
                 vertex_count,
             } => {
                 set(*pipeline)?;
-                draw_primitives(e, primitive_type, vertex_start, vertex_count)?;
+                let vertices = Vertices::Run {
+                    start: vertex_start,
+                    count: vertex_count,
+                };
+                draw(e, primitive_type, vertices, Instances::One)?;
             }
             RenderCmd::DrawPrimitivesInstances {
                 primitive_type,
@@ -465,9 +492,11 @@ impl RtRenderEncoder {
                 instance_count,
             } => {
                 set(*pipeline)?;
-                let (start, count) = (small(vertex_start)?, small(vertex_count)?);
-                let instances = small(instance_count)?;
-                e.draw_primitives(primitive(primitive_type)?, start, count, instances, 0)?;
+                let vertices = Vertices::Run {
+                    start: vertex_start,
+                    count: vertex_count,
+                };
+                draw(e, primitive_type, vertices, Instances::Count(instance_count))?;
             }
             RenderCmd::DrawPrimitivesBase {
                 primitive_type,
@@ -477,9 +506,16 @@ impl RtRenderEncoder {
                 base_instance,
             } => {
                 set(*pipeline)?;
-                let (start, count) = (small(vertex_start)?, small(vertex_count)?);
-                let (instances, base) = (small(instance_count)?, small(base_instance)?);
-                e.draw_primitives(primitive(primitive_type)?, start, count, instances, base)?;
+                let vertices = Vertices::Run {
+                    start: vertex_start,
+                    count: vertex_count,
+                };
+                let instances = Instances::Based {
+                    count: instance_count,
+                    base_vertex: 0,
+                    base_instance,
+                };
+                draw(e, primitive_type, vertices, instances)?;
             }
             RenderCmd::DrawIndexedPrimitives {
                 primitive_type,
@@ -489,8 +525,13 @@ impl RtRenderEncoder {
                 index_buffer_offset,
             } => {
                 set(*pipeline)?;
-                let indices = (index_buffer, index_buffer_offset, index_type);
-                draw_indexed_primitives(e, primitive_type, index_count, indices)?;
+                let vertices = Vertices::Indexed {
+                    count: index_count,
+                    index_type,
+                    buffer: index_buffer,
+                    offset: index_buffer_offset,
+                };
+                draw(e, primitive_type, vertices, Instances::One)?;
             }
             RenderCmd::DrawIndexedPrimitivesInstances {
                 primitive_type,
@@ -501,10 +542,13 @@ impl RtRenderEncoder {
                 instance_count,
             } => {
                 set(*pipeline)?;
-                let indices = indices(index_buffer, index_buffer_offset, index_type)?;
-                let (kind, count) = (primitive(primitive_type)?, small(index_count)?);
-                let instances = small(instance_count)?;
-                e.draw_indexed_primitives(kind, count, indices, instances, 0, 0)?;
+                let vertices = Vertices::Indexed {
+                    count: index_count,
+                    index_type,
+                    buffer: index_buffer,
+                    offset: index_buffer_offset,
+                };
+                draw(e, primitive_type, vertices, Instances::Count(instance_count))?;
             }
             RenderCmd::DrawIndexedPrimitivesBase {
                 primitive_type,
@@ -517,14 +561,18 @@ impl RtRenderEncoder {
                 base_instance,
             } => {
                 set(*pipeline)?;
-                let indices = indices(index_buffer, index_buffer_offset, index_type)?;
-                let (kind, count) = (primitive(primitive_type)?, small(index_count)?);
-                let instances = small(instance_count)?;
-                let bases = (
-                    i32::try_from(base_vertex).map_err(|_| WIDE)?,
-                    small(base_instance)?,
-                );
-                e.draw_indexed_primitives(kind, count, indices, instances, bases.0, bases.1)?;
+                let vertices = Vertices::Indexed {
+                    count: index_count,
+                    index_type,
+                    buffer: index_buffer,
+                    offset: index_buffer_offset,
+                };
+                let instances = Instances::Based {
+                    count: instance_count,
+                    base_vertex,
+                    base_instance,
+                };
+                draw(e, primitive_type, vertices, instances)?;
             }
             RenderCmd::DrawPatches {
                 number_of_patch_control_points,
@@ -791,14 +839,7 @@ impl RtRenderEncoder {
                     seen.state = None;
                     return Ok(());
                 };
-                e.set_render_pipeline_state(state.rt())?;
-                let id = state.id();
-                if *pipeline != Some(id) {
-                    copied_buffers.writable = state.writable_buffers();
-                    self.kept.keep(id, || Box::new(state.clone_ref()));
-                    *pipeline = Some(id);
-                    seen.state = Some(state.clone_ref());
-                }
+                self.set_pipeline(e, pipeline, copied_buffers, seen, state)?;
             }
             RenderCmd::SetScissorRect { rect } => e.set_scissor_rect(scissor(rect)),
             RenderCmd::SetScissorRects { scissor_rects } => {
@@ -1056,38 +1097,6 @@ fn set(pipeline: Option<ObjId>) -> Result<(), Stop> {
         Some(_) => Ok(()),
         None => Err(Stop::Metal("a draw with no pipeline state set")),
     }
-}
-
-/// `drawPrimitives:vertexStart:vertexCount:` into rt's open `encoder`: rt's longest draw form
-/// with one instance and a base instance of 0. A start or count past rt's 32 bits and a primitive
-/// type Metal has none of stop it; whether a pipeline state is set is the caller's to check
-/// ([`set`]).
-fn draw_primitives(
-    encoder: &mut rt::RenderCommandEncoder,
-    primitive_type: u64,
-    vertex_start: u64,
-    vertex_count: u64,
-) -> Result<(), Stop> {
-    let (start, count) = (small(vertex_start)?, small(vertex_count)?);
-    encoder.draw_primitives(primitive(primitive_type)?, start, count, 1, 0)?;
-    Ok(())
-}
-
-/// `drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:` into rt's open
-/// `encoder`: rt's longest indexed draw form with one instance and bases of 0, of `indices`, the
-/// index buffer, the offset there and the `MTLIndexType`. What stops it is an index type or a
-/// primitive type Metal has none of, or a count past rt's 32 bits; whether a pipeline state is set
-/// is the caller's to check ([`set`]).
-fn draw_indexed_primitives(
-    encoder: &mut rt::RenderCommandEncoder,
-    primitive_type: u64,
-    index_count: u64,
-    (buffer, offset, index_type): (&RtObj<RtBuffer>, u64, u64),
-) -> Result<(), Stop> {
-    let indices = indices(buffer, offset, index_type)?;
-    let (kind, count) = (primitive(primitive_type)?, small(index_count)?);
-    encoder.draw_indexed_primitives(kind, count, indices, 1, 0, 0)?;
-    Ok(())
 }
 
 /// `Ok` where a setting rt has none of is at Metal's default (`at_default`); unbuilt otherwise.
@@ -1499,22 +1508,21 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
 }
 
 impl RtObj<RtRenderEncoder> {
-    /// `draws` under one hold of the encoder, each draw's bind and draw rt's call in order, as
-    /// the commands one at a time would make them ([`RenderEncoder::encode_draws`]): each bound
-    /// buffer named for the command buffers in flight (`super::fault`), and the copy each lies
-    /// over read as it binds and marked for writeback as its pipeline requires on each
-    /// draw ([`note_copies`]). A refused bind or draw is reported once, as alone, and the
-    /// draws after it go one at a time. Answers recorded where rt recorded every bind and draw,
-    /// and refused where it refused any, as the commands one at a time answer. `None`, taking
-    /// none of them, where the recorder records (its tool path, off by default, records each call
-    /// as sent alone), or the encoder ended, has no pipeline state set or its names joined the
-    /// list: the caller then sends them one at a time ([`encode_each`]).
-    fn batch_draws(
+    /// `run` under one hold of the encoder, each command rt's call in order, as the commands one at
+    /// a time would make them ([`RenderEncoder::encode_run`]): each bound buffer named for the
+    /// command buffers in flight (`super::fault`), and the copy each lies over read as it binds and
+    /// marked for writeback as its pipeline requires on each draw ([`note_copies`]). A refused
+    /// command is reported once, as alone, and the commands after it go one at a time. Answers
+    /// recorded where rt recorded every command, and refused where it refused any, as the commands
+    /// one at a time answer. `None`, taking none of them, where the recorder records (its tool
+    /// path, off by default, records each call as sent alone), or the encoder ended or its names
+    /// joined the list: the caller then sends them one at a time ([`encode_each`]).
+    fn at_once(
         &self,
         on: OnFault,
-        draws: &[VertexDraw<'_, RtPlatform>],
+        run: &[RunCmd<'_, RtPlatform>],
     ) -> Option<RaiseResult<Encoded>> {
-        if draws.is_empty() {
+        if run.is_empty() {
             return Some(Ok(Encoded::RECORDED));
         }
         if crate::recorder::on() {
@@ -1529,80 +1537,204 @@ impl RtObj<RtRenderEncoder> {
             naming,
             copied_buffers,
         } = &mut *open;
-        let (Some(encoder), Some(_), Some(names)) = (rt, pipeline, naming.names()) else {
+        let (Some(encoder), Some(names)) = (rt, naming.names()) else {
             return None;
         };
         let used = self.kept.copies();
         let has_copies = super::copied::any();
-        let mut last = None;
-        let mut buffer = None;
-        for (i, draw) in draws.iter().enumerate() {
-            if let Some(bound) = draw.buffer {
-                names.bound_buffers.add_named(bound.named());
-            }
-            let key = draw.buffer.map(std::ptr::from_ref);
-            if key != last {
-                last = key;
-                buffer = draw.buffer.map(|b| b.rt());
-            }
-            let bound = small(draw.index).and_then(|index| {
-                encoder
-                    .set_vertex_buffer(buffer, draw.offset, index)
-                    .map_err(Stop::from)?;
-                if has_copies {
-                    copied_buffers.vertex.bind(index, draw.buffer, used);
-                    copied_buffers.draw(used);
-                }
-                Ok(())
-            });
-            // A refusal is reported once. After a refused bind, the draw still sees the
-            // encoder's existing binding, and only commands that have yet to run go to encode.
-            if let Err(stop) = bound {
-                drop(open);
-                drop(held);
-                self.kept.stopped(&stop);
-                report(draw.vertex_buffer().selector(), stop);
-                if let Err(raise) = self.encode(on, draw.primitives()) {
-                    return Some(Err(raise));
-                }
-                // The bind was refused: so is the run, whatever the rest answer.
-                return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
-            }
-            let drawn = match draw.vertices {
-                Vertices::Run { start, count } => {
-                    draw_primitives(encoder, draw.primitive_type, start, count)
-                }
-                Vertices::Indexed {
-                    count,
-                    index_type,
+        // The vertex buffer a draw of the run bound last, and rt's of it.
+        let (mut last, mut last_rt) = (None, None);
+        for (i, entry) in run.iter().enumerate() {
+            // Whether what stopped is the bind before the entry's draw.
+            let mut binding = false;
+            let done = match *entry {
+                RunCmd::VertexDraw(VertexDraw {
                     buffer,
                     offset,
+                    index,
+                    primitive_type,
+                    vertices,
+                }) => {
+                    if let Some(bound) = buffer {
+                        names.bound_buffers.add_named(bound.named());
+                    }
+                    let key = buffer.map(std::ptr::from_ref);
+                    if key != last {
+                        last = key;
+                        last_rt = buffer.map(|b| b.rt());
+                    }
+                    let bound = small(index).and_then(|index| {
+                        encoder
+                            .set_vertex_buffer(last_rt, offset, index)
+                            .map_err(Stop::from)?;
+                        if has_copies {
+                            copied_buffers.vertex.bind(index, buffer, used);
+                        }
+                        Ok(())
+                    });
+                    binding = bound.is_err();
+                    bound.and_then(|()| {
+                        if has_copies {
+                            copied_buffers.draw(used);
+                            index_read(vertices, used);
+                        }
+                        set(*pipeline)?;
+                        draw(encoder, primitive_type, vertices, Instances::One)
+                    })
+                }
+                RunCmd::Draw {
+                    primitive_type,
+                    vertices,
+                    instances,
                 } => {
                     if has_copies {
-                        used.buffer_read(buffer);
+                        copied_buffers.draw(used);
+                        index_read(vertices, used);
                     }
-                    draw_indexed_primitives(
-                        encoder,
-                        draw.primitive_type,
-                        count,
-                        (buffer, offset, index_type),
-                    )
+                    set(*pipeline)
+                        .and_then(|()| draw(encoder, primitive_type, vertices, instances))
+                }
+                RunCmd::Pipeline(state) => {
+                    self.set_pipeline(encoder, pipeline, copied_buffers, seen, state)
+                }
+                RunCmd::VertexBuffer {
+                    buffer,
+                    offset,
+                    index,
+                } => {
+                    if let Some(bound) = buffer {
+                        names.bound_buffers.add_named(bound.named());
+                    }
+                    small(index).and_then(|index| {
+                        encoder.set_vertex_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                        if has_copies {
+                            copied_buffers.vertex.bind(index, buffer, used);
+                        }
+                        Ok(())
+                    })
+                }
+                RunCmd::VertexBufferOffset { offset, index } => small(index).and_then(|index| {
+                    encoder.set_vertex_buffer_offset(offset, index)?;
+                    Ok(())
+                }),
+                RunCmd::FragmentBuffer {
+                    buffer,
+                    offset,
+                    index,
+                } => {
+                    if let Some(bound) = buffer {
+                        names.bound_buffers.add_named(bound.named());
+                    }
+                    small(index).and_then(|index| {
+                        encoder.set_fragment_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                        if has_copies {
+                            copied_buffers.fragment.bind(index, buffer, used);
+                        }
+                        Ok(())
+                    })
+                }
+                RunCmd::FragmentBufferOffset { offset, index } => small(index).and_then(|index| {
+                    encoder.set_fragment_buffer_offset(offset, index)?;
+                    Ok(())
+                }),
+                RunCmd::FragmentTexture { texture, index } => {
+                    if let (Some(operands), Some(texture)) = (&mut names.operands, texture) {
+                        operands.reads.add_named(texture.named());
+                    }
+                    small(index).and_then(|index| {
+                        encoder.set_fragment_texture(texture.map(|t| t.rt()), index)?;
+                        self.bound(seen, 1, index, texture);
+                        Ok(())
+                    })
+                }
+                RunCmd::FragmentSampler { sampler, index } => small(index).and_then(|index| {
+                    encoder.set_fragment_sampler_state(sampler.map(|s| s.rt()), index)?;
+                    Ok(())
+                }),
+                RunCmd::Viewport(v) => encoder.set_viewport(viewport(v)).map_err(Stop::from),
+                RunCmd::ScissorRect(rect) => {
+                    encoder.set_scissor_rect(scissor(rect));
+                    Ok(())
                 }
             };
-            if let Err(stop) = drawn {
-                let sel = draw.primitives().selector();
-                let functions =
-                    self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None);
+            // A refusal is reported once. After a refused bind, its draw still sees the encoder's
+            // existing binding, and only commands that have yet to run go to encode.
+            if let Err(stop) = done {
+                let cmd = (entry.first())
+                    .filter(|_| binding)
+                    .unwrap_or_else(|| entry.command());
+                let (sel, functions) = self.refusal(seen, &cmd, &stop);
                 drop(open);
                 drop(held);
                 self.kept.stopped(&stop);
                 naming_functions(functions, || report(sel, stop));
-                // The draw was refused: so is the run, whatever the rest answer.
-                return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
+                if binding && let Err(raise) = self.encode(on, entry.command()) {
+                    return Some(Err(raise));
+                }
+                // The command was refused: so is the run, whatever the rest answer.
+                return Some(encode_each(self, on, &run[i + 1..]).map(|_| Encoded::REFUSED));
             }
         }
         Some(Ok(Encoded::RECORDED))
     }
+}
+
+/// The index buffer a draw of `vertices` reads, noted among the copies its command buffer `used`.
+fn index_read(vertices: Vertices<'_, RtPlatform>, used: &Used) {
+    if let Vertices::Indexed { buffer, .. } = vertices {
+        used.buffer_read(buffer);
+    }
+}
+
+/// The draw of `vertices` and `instances` into rt's open `encoder`: rt's longest draw form, with
+/// one instance and bases of 0 where they name none. What stops it is a count, a start or a base
+/// past rt's 32 bits, or a primitive or index type Metal has none of; whether a pipeline state is
+/// set is the caller's to check ([`set`]).
+#[inline]
+fn draw(
+    encoder: &mut rt::RenderCommandEncoder,
+    primitive_type: u64,
+    vertices: Vertices<'_, RtPlatform>,
+    instances: Instances,
+) -> Result<(), Stop> {
+    let (instances, base_vertex, base_instance) = match instances {
+        Instances::One => (1, 0, 0),
+        Instances::Count(count) => (small(count)?, 0, 0),
+        Instances::Based {
+            count,
+            base_vertex,
+            base_instance,
+        } => (
+            small(count)?,
+            i32::try_from(base_vertex).map_err(|_| WIDE)?,
+            small(base_instance)?,
+        ),
+    };
+    match vertices {
+        Vertices::Run { start, count } => {
+            let (start, count) = (small(start)?, small(count)?);
+            let kind = primitive(primitive_type)?;
+            encoder.draw_primitives(kind, start, count, instances, base_instance)?;
+        }
+        Vertices::Indexed {
+            count,
+            index_type,
+            buffer,
+            offset,
+        } => {
+            let indices = indices(buffer, offset, index_type)?;
+            let (kind, count) = (primitive(primitive_type)?, small(count)?);
+            encoder.draw_indexed_primitives(
+                kind,
+                count,
+                indices,
+                instances,
+                base_vertex,
+                base_instance,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
@@ -1641,17 +1773,13 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
         recorded_answer
     }
 
-    /// `batch_draws`'s, under one hold of the encoder, where it takes them; else one at a time
+    /// `at_once`'s, under one hold of the encoder, where it takes them; else one at a time
     /// ([`encode_each`]). Answers recorded where rt recorded every command, refused where it
     /// refused any.
-    fn encode_draws(
-        &self,
-        on: OnFault,
-        draws: &[VertexDraw<'_, RtPlatform>],
-    ) -> RaiseResult<Encoded> {
-        match self.batch_draws(on, draws) {
+    fn encode_run(&self, on: OnFault, run: &[RunCmd<'_, RtPlatform>]) -> RaiseResult<Encoded> {
+        match self.at_once(on, run) {
             Some(answer) => answer,
-            None => encode_each(self, on, draws),
+            None => encode_each(self, on, run),
         }
     }
 
@@ -2348,10 +2476,11 @@ mod tests {
                 );
             }
             let before = codes.map(counted);
+            let run: Vec<_> = draws.iter().copied().map(RunCmd::VertexDraw).collect();
             let answer = if batch {
-                encoder.encode_draws(on, draws)
+                encoder.encode_run(on, &run)
             } else {
-                encode_each(&encoder, on, draws)
+                encode_each(&encoder, on, &run)
             };
             let answer = answer.map_err(|_| "the draws raised")?;
             let refused = std::array::from_fn(|i| counted(codes[i]) - before[i]);
@@ -2514,6 +2643,156 @@ mod tests {
         Ok(())
     }
 
+    /// On the GPU the test holds: a run of every command it takes ([`RunCmd`]), one of them refused
+    /// (a sampler past Metal's 16 slots), leaves the pixels, the counted refusals, the names and
+    /// the answer its commands leave one at a time: green left of the middle of the target, where
+    /// an indexed draw goes, and cyan right of it, where one from a base vertex does.
+    #[test]
+    fn a_run_of_every_command_matches_the_commands_alone_on_vulkan() -> Result<(), &'static str> {
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().ok_or("no Vulkan device")?;
+        let queue = device.new_command_queue().ok_or("no command queue")?;
+        let on = OnFault::Return;
+        let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
+        let (green, cyan) = ([0, 255, 0, 255], [0, 255, 255, 255]);
+        let buffer = shared(&device, &vertices(&[green, cyan]));
+        let indices: Vec<u8> = (0u16..3).flat_map(u16::to_le_bytes).collect();
+        let indices = shared(&device, &indices);
+        let sampler = device.new_sampler_state(&SamplerDesc::default());
+        let sampler = sampler.map_err(|_| "a sampler raised")?.ok_or("no sampler")?;
+        let texture = |usage| {
+            let desc = platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                usage,
+                ..TextureDesc::default()
+            });
+            (device.new_texture(on, &desc))
+                .map_err(|_| "a texture raised")?
+                .ok_or("no texture")
+        };
+        let (target, sampled) = (texture(5)?, texture(1)?);
+        let pass = pass(&target, 2);
+        let rect = |x| {
+            RunCmd::ScissorRect(MtlScissorRect {
+                x,
+                y: 0,
+                width: 2,
+                height: 4,
+            })
+        };
+        let indexed = Vertices::Indexed {
+            count: 3,
+            index_type: 0,
+            buffer: &indices,
+            offset: 0,
+        };
+        let run = [
+            RunCmd::Pipeline(&state),
+            RunCmd::Viewport(MtlViewport {
+                origin_x: 0.0,
+                origin_y: 0.0,
+                width: 4.0,
+                height: 4.0,
+                znear: 0.0,
+                zfar: 1.0,
+            }),
+            rect(0),
+            RunCmd::FragmentBuffer {
+                buffer: Some(&buffer),
+                offset: 0,
+                index: 0,
+            },
+            RunCmd::FragmentBufferOffset {
+                offset: 16,
+                index: 0,
+            },
+            RunCmd::FragmentTexture {
+                texture: Some(&sampled),
+                index: 0,
+            },
+            RunCmd::FragmentSampler {
+                sampler: Some(&sampler),
+                index: 0,
+            },
+            RunCmd::FragmentSampler {
+                sampler: Some(&sampler),
+                index: 99,
+            },
+            RunCmd::VertexBuffer {
+                buffer: Some(&buffer),
+                offset: 36,
+                index: 0,
+            },
+            RunCmd::VertexBufferOffset {
+                offset: 0,
+                index: 0,
+            },
+            RunCmd::Draw {
+                primitive_type: TRIANGLE,
+                vertices: indexed,
+                instances: Instances::Count(2),
+            },
+            rect(2),
+            RunCmd::Draw {
+                primitive_type: TRIANGLE,
+                vertices: Vertices::Run { start: 0, count: 3 },
+                instances: Instances::One,
+            },
+            RunCmd::Draw {
+                primitive_type: TRIANGLE,
+                vertices: indexed,
+                instances: Instances::Based {
+                    count: 1,
+                    base_vertex: 3,
+                    base_instance: 0,
+                },
+            },
+        ];
+        // What `run` leaves, taken at once or a command at a time.
+        let whole = |run: &[RunCmd<'_, RtPlatform>], at_once| {
+            let cb = (queue.command_buffer(on)).map_err(|_| "a command buffer raised")?;
+            let cb = cb.ok_or("no command buffer")?;
+            let encoder = cb.render_encoder(on, &pass).map_err(|_| "a pass raised")?;
+            let encoder = encoder.ok_or("no render encoder")?;
+            let before = refusals();
+            let answer = match at_once {
+                true => encoder.at_once(on, run).ok_or("not taken at once")?,
+                false => encode_each(&encoder, on, run),
+            };
+            let refused = refusals() - before;
+            let names = encoder.open.lock().borrow_mut().naming.names().cloned();
+            let names = names.map(|n| (n.bound_buffers, n.operands));
+            assert_eq!(
+                encoder.encode(on, RenderCmd::EndEncoding),
+                Ok(Encoded::RECORDED)
+            );
+            assert_eq!(cb.commit(on), Ok(()));
+            assert_eq!(cb.wait_until_completed(on), Ok(()));
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+            let mut pixels = [0; 64];
+            target.read_pixels(&mut pixels, 16);
+            Ok::<_, &'static str>((answer, refused, names, pixels))
+        };
+        let good: Vec<_> = (run.iter().copied())
+            .filter(|c| !matches!(c, RunCmd::FragmentSampler { index: 99, .. }))
+            .collect();
+        for (run, refused, answer) in [
+            (&run[..], 1, Encoded::REFUSED),
+            (&good[..], 0, Encoded::RECORDED),
+        ] {
+            let together = whole(run, true)?;
+            assert_eq!(together, whole(run, false)?);
+            assert_eq!((together.0, together.1), (Ok(answer), refused));
+            let expected = std::array::from_fn(|i| match i / 4 % 4 {
+                0 | 1 => green[i % 4],
+                _ => cyan[i % 4],
+            });
+            assert_eq!(together.3, expected);
+        }
+        Ok(())
+    }
+
     /// On the GPU the test holds: a batch whose vertex buffer lies over a copy of host pages
     /// (`super::super::copied`) is taken as a batch, not one at a time, and its draw reads the
     /// bytes the CPU wrote into the pages before the commit, which the commit copied in.
@@ -2591,15 +2870,15 @@ mod tests {
             ),
             Ok(Encoded::RECORDED)
         );
-        let draws = [VertexDraw {
+        let run = [RunCmd::VertexDraw(VertexDraw {
             buffer: Some(&buffer),
             offset: 0,
             index: 0,
             primitive_type: TRIANGLE,
             vertices: Vertices::Run { start: 0, count: 3 },
-        }];
+        })];
         assert_eq!(
-            encoder.batch_draws(on, &draws),
+            encoder.at_once(on, &run),
             Some(Ok(Encoded::RECORDED)),
             "taken as a batch"
         );

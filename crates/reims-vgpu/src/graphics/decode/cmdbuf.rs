@@ -124,9 +124,20 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_UPDATE_FENCE, RGFX_OP_COMPUTE_WAIT_FOR_FENCE,
 };
 use reims_vgpu_graphics::ops::render::{
-    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
-    RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_WAIT_FOR_FENCE,
-    RgfxOpDrawIndexedPrimitives, RgfxOpDrawPrimitives, RgfxOpSetVertexBuffer,
+    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
+    RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
+    RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE, RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
+    RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET,
+    RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
+    RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, RGFX_OP_RENDER_SET_SCISSOR_RECT,
+    RGFX_OP_RENDER_SET_VERTEX_BUFFER, RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
+    RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_UPDATE_FENCE, RGFX_OP_RENDER_WAIT_FOR_FENCE,
+    RgfxOpDrawIndexedPrimitives, RgfxOpDrawIndexedPrimitivesBase,
+    RgfxOpDrawIndexedPrimitivesInstances, RgfxOpDrawPrimitives, RgfxOpDrawPrimitivesBase,
+    RgfxOpDrawPrimitivesInstances, RgfxOpSetFragmentBuffer, RgfxOpSetFragmentBufferOffset,
+    RgfxOpSetFragmentSamplerStates, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
+    RgfxOpSetScissorRect, RgfxOpSetVertexBuffer, RgfxOpSetVertexBufferOffset, RgfxOpSetViewport,
+    RgfxSamplerBinding,
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_COMPUTE_PASS_FLAG_DISPATCH_TYPE, RGFX_OP_BODY_OFFSET,
@@ -162,7 +173,9 @@ use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
-use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, Vertices};
+use reims_vgpu_vulkan::core::platform::render::{
+    Instances, RenderCmd, RenderEncoder, RunCmd, VertexDraw, Vertices,
+};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlSamplePosition};
 use reims_vgpu_vulkan::core::platform::values::{
@@ -4528,18 +4541,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         if pass.refused.drops_draws() {
             return self.refused_render_ops(ops, enc, pass);
         }
-        let mut draws = Draws::new();
+        let mut run = Run::new();
         while !ops.is_empty() {
-            // Draws one after another go to the encoder together; each other op, after them. While
-            // a slot holds a refused object, each op goes alone, as a bind ends its slot's mark.
+            // The common ops go to the encoder together, in their order; each other op, after
+            // them. While a slot holds a refused object, each op goes alone, as a bind ends its
+            // slot's mark.
             if !pass.refused.any()
-                && let Some((draw, len)) = self.vertex_draw(ops)
+                && let Some((entry, len)) = self.gathered(ops)
             {
-                draws.push(draw, enc)?;
+                run.push(entry, enc)?;
                 ops = &ops[len..];
                 continue;
             }
-            draws.send(enc)?;
+            run.send(enc)?;
             let Some((tag, body, len)) = next_op(ops) else {
                 return Ok(Err(DecodeError::Malformed));
             };
@@ -4552,12 +4566,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Err(raise) => contain(raise)?,
             }
             ops = &ops[len..];
-            // The draws gathered were sent before the op, so none is left behind.
+            // The ops gathered were sent before the op, so none is left behind.
             if pass.refused.drops_draws() {
                 return self.refused_render_ops(ops, enc, pass);
             }
         }
-        draws.send(enc)?;
+        run.send(enc)?;
         Ok(Ok(ops))
     }
 
@@ -4572,23 +4586,23 @@ impl<P: Platform> GraphicsDecoder<P> {
         enc: &P::RenderEncoder,
         pass: &render::PassFacts,
     ) -> RaiseResult<Result<&'o [u8], DecodeError>> {
-        let mut draws = Draws::new();
+        let mut run = Run::new();
         // Whether a slot of the encoder's state holds a refused object, read again after each op
         // that may mark one.
         let mut refused = pass.refused.drops_draws();
         while !ops.is_empty() {
-            // Draws one after another go to the encoder together; each other op, after them. While
-            // a slot holds a refused object, each op goes alone, as a bind ends its slot's mark, and
-            // while one of the encoder's state does, a draw is dropped.
+            // The common ops go to the encoder together, in their order; each other op, after
+            // them. While a slot holds a refused object, each op goes alone, as a bind ends its
+            // slot's mark, and while one of the encoder's state does, a draw is dropped.
             if !refused
                 && !pass.refused.any()
-                && let Some((draw, len)) = self.vertex_draw(ops)
+                && let Some((entry, len)) = self.gathered(ops)
             {
-                draws.push(draw, enc)?;
+                run.push(entry, enc)?;
                 ops = &ops[len..];
                 continue;
             }
-            draws.send(enc)?;
+            run.send(enc)?;
             let Some((tag, body, len)) = next_op(ops) else {
                 return Ok(Err(DecodeError::Malformed));
             };
@@ -4605,8 +4619,177 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             ops = &ops[len..];
         }
-        draws.send(enc)?;
+        run.send(enc)?;
         Ok(Ok(ops))
+    }
+
+    /// The entry of a run at the start of `ops`, and the bytes of its ops: a bind, a state or a
+    /// draw a frame is mostly made of ([`RunCmd`]), whose body reads and whose object resolves, as
+    /// [`render::decode_op`] reads each; a `SET_VERTEX_BUFFER` and the plain draw after it are one
+    /// ([`Self::vertex_draw`]). `None` for anything else, a nil pipeline and a range of samplers
+    /// but one of one among them, which the walk then carries out an op at a time, faulting where
+    /// each op does. The lookups note what the op's own do, in its order, and a miss is looked up
+    /// again by the op. Inlined at the render walk's loops: out of line, each op's look went
+    /// through a call, and its answer through memory.
+    #[inline(always)]
+    fn gathered<'s>(&'s self, ops: &[u8]) -> Option<(RunCmd<'s, P>, usize)> {
+        #[cfg(test)]
+        if GATHERS.get() != Gathers::All {
+            let (draw, len) = self.vertex_draw(ops)?;
+            return Some((RunCmd::VertexDraw(draw), len));
+        }
+        let (tag, body, len) = next_op(ops)?;
+        let entry = match tag {
+            RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
+                if let Some((draw, len)) = self.vertex_draw(ops) {
+                    return Some((RunCmd::VertexDraw(draw), len));
+                }
+                let m = read::<RgfxOpSetVertexBuffer>(body)?;
+                RunCmd::VertexBuffer {
+                    buffer: (self.slot_buffer(refused::Stage::Vertex, m.buffer_obj_id)).ok()?,
+                    offset: m.offset,
+                    index: m.index,
+                }
+            }
+            RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET => {
+                let m = read::<RgfxOpSetVertexBufferOffset>(body)?;
+                RunCmd::VertexBufferOffset {
+                    offset: m.offset,
+                    index: m.index,
+                }
+            }
+            RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
+                let m = read::<RgfxOpSetFragmentBuffer>(body)?;
+                RunCmd::FragmentBuffer {
+                    buffer: (self.slot_buffer(refused::Stage::Fragment, m.buffer_obj_id)).ok()?,
+                    offset: m.offset,
+                    index: m.index,
+                }
+            }
+            RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET => {
+                let m = read::<RgfxOpSetFragmentBufferOffset>(body)?;
+                RunCmd::FragmentBufferOffset {
+                    offset: m.offset,
+                    index: m.index,
+                }
+            }
+            RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => {
+                let m = read::<RgfxOpSetFragmentTexture>(body)?;
+                let slot = (refused::Stage::Fragment, m.index);
+                RunCmd::FragmentTexture {
+                    texture: self.slot_texture(slot, m.texture_obj_id).ok()?,
+                    index: m.index,
+                }
+            }
+            RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES => {
+                let m = read::<RgfxOpSetFragmentSamplerStates>(body)?;
+                if m.range_length != 1 {
+                    return None;
+                }
+                let bound = body.get(size_of::<RgfxOpSetFragmentSamplerStates>()..)?;
+                let bound = read::<RgfxSamplerBinding>(bound)?;
+                RunCmd::FragmentSampler {
+                    sampler: self.get_sampler(bound.sampler_obj_id).ok()?,
+                    index: m.range_location,
+                }
+            }
+            RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
+                let m = read::<RgfxOpSetRenderPipelineState>(body)?;
+                let state = self.get_render_pipeline(m.pipeline_obj_id).ok()??;
+                self.pipeline_bound(m.pipeline_obj_id);
+                self.pipeline_set(true, m.pipeline_obj_id);
+                RunCmd::Pipeline(state)
+            }
+            RGFX_OP_RENDER_SET_VIEWPORT => {
+                RunCmd::Viewport(render::viewport(&read::<RgfxOpSetViewport>(body)?))
+            }
+            RGFX_OP_RENDER_SET_SCISSOR_RECT => {
+                let m = read::<RgfxOpSetScissorRect>(body)?;
+                RunCmd::ScissorRect(render::scissor_rect(&m))
+            }
+            RGFX_OP_RENDER_DRAW_PRIMITIVES => {
+                let m = read::<RgfxOpDrawPrimitives>(body)?;
+                RunCmd::Draw {
+                    primitive_type: m.primitive_type,
+                    vertices: Vertices::Run {
+                        start: m.vertex_start,
+                        count: m.vertex_count,
+                    },
+                    instances: Instances::One,
+                }
+            }
+            RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES => {
+                let m = read::<RgfxOpDrawPrimitivesInstances>(body)?;
+                RunCmd::Draw {
+                    primitive_type: m.primitive_type,
+                    vertices: Vertices::Run {
+                        start: m.vertex_start,
+                        count: m.vertex_count,
+                    },
+                    instances: Instances::Count(m.instance_count),
+                }
+            }
+            RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE => {
+                let m = read::<RgfxOpDrawPrimitivesBase>(body)?;
+                RunCmd::Draw {
+                    primitive_type: m.primitive_type,
+                    vertices: Vertices::Run {
+                        start: m.vertex_start,
+                        count: m.vertex_count,
+                    },
+                    instances: Instances::Based {
+                        count: m.instance_count,
+                        base_vertex: 0,
+                        base_instance: m.base_instance,
+                    },
+                }
+            }
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
+                let m = read::<RgfxOpDrawIndexedPrimitives>(body)?;
+                RunCmd::Draw {
+                    primitive_type: m.primitive_type,
+                    vertices: Vertices::Indexed {
+                        count: m.index_count,
+                        index_type: m.index_type,
+                        buffer: self.require_buffer(m.index_buffer_obj_id).ok()?,
+                        offset: m.index_buffer_offset,
+                    },
+                    instances: Instances::One,
+                }
+            }
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES => {
+                let m = read::<RgfxOpDrawIndexedPrimitivesInstances>(body)?;
+                RunCmd::Draw {
+                    primitive_type: m.primitive_type,
+                    vertices: Vertices::Indexed {
+                        count: m.index_count,
+                        index_type: m.index_type,
+                        buffer: self.require_buffer(m.index_buffer_obj_id).ok()?,
+                        offset: m.index_buffer_offset,
+                    },
+                    instances: Instances::Count(m.instance_count),
+                }
+            }
+            RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
+                let m = read::<RgfxOpDrawIndexedPrimitivesBase>(body)?;
+                RunCmd::Draw {
+                    primitive_type: m.primitive_type,
+                    vertices: Vertices::Indexed {
+                        count: m.index_count,
+                        index_type: m.index_type,
+                        buffer: self.require_buffer(m.index_buffer_obj_id).ok()?,
+                        offset: m.index_buffer_offset,
+                    },
+                    instances: Instances::Based {
+                        count: m.instance_count,
+                        base_vertex: m.base_vertex,
+                        base_instance: m.base_instance,
+                    },
+                }
+            }
+            _ => return None,
+        };
+        Some((entry, len))
     }
 
     /// The draw at the start of `ops`, and the bytes of its two ops: a `SET_VERTEX_BUFFER` whose
@@ -4615,12 +4798,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// [`render::decode_op`] reads each. `None` for anything else, which the walk then carries out
     /// an op at a time, faulting where each op does. The lookup notes what the op's own notes, the
     /// buffer handed to a draw ([`Self::slot_buffer`]), and a miss is looked up again by the op.
-    /// Inlined at both of the render walk's loops: out of line, each op's look went through a
-    /// call, and its answer through memory.
     #[inline(always)]
     pub(super) fn vertex_draw<'s>(&'s self, ops: &[u8]) -> Option<(VertexDraw<'s, P>, usize)> {
         #[cfg(test)]
-        if !tests::GATHERS.get() {
+        if GATHERS.get() == Gathers::None {
             return None;
         }
         let (RGFX_OP_RENDER_SET_VERTEX_BUFFER, body, len) = next_op(ops)? else {
@@ -5389,48 +5570,68 @@ fn each_named(mut ops: &[u8], mut found: impl FnMut(u64) -> bool) {
     }
 }
 
-/// The most draws [`Draws`] holds before it sends them.
-pub(super) const DRAWS_HELD: usize = 32;
+/// What the walk sends together ([`GraphicsDecoder::gathered`]), which a test of the walk an op at
+/// a time and a measurement of what a run saves set.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Gathers {
+    /// Every op it takes into a run.
+    All,
+    /// A vertex buffer and the plain draw after it alone.
+    VertexDraws,
+    /// Nothing: each op goes alone.
+    None,
+}
 
-/// Draws a render run met one after another, not yet sent ([`GraphicsDecoder::render_ops`]):
-/// sent together, as each would be alone ([`RenderEncoder::encode_draws`]), before any other op
-/// of the run, before the run ends, and whenever [`DRAWS_HELD`] are held.
-struct Draws<'a, P: Platform> {
-    held: [MaybeUninit<VertexDraw<'a, P>>; DRAWS_HELD],
-    /// How many of `held`, from its start, are draws.
+#[cfg(test)]
+thread_local! {
+    pub(super) static GATHERS: std::cell::Cell<Gathers> =
+        const { std::cell::Cell::new(Gathers::All) };
+}
+
+/// The most entries [`Run`] holds before it sends them.
+pub(super) const RUN_HELD: usize = 32;
+
+/// The entries a render run met one after another, not yet sent
+/// ([`GraphicsDecoder::render_ops`]): sent together, as each would be alone
+/// ([`RenderEncoder::encode_run`]), before any other op of the render run, before it ends, and
+/// whenever [`RUN_HELD`] are held.
+struct Run<'a, P: Platform> {
+    held: [MaybeUninit<RunCmd<'a, P>>; RUN_HELD],
+    /// How many of `held`, from its start, are entries.
     len: usize,
 }
 
-impl<'a, P: Platform> Draws<'a, P> {
+impl<'a, P: Platform> Run<'a, P> {
     fn new() -> Self {
-        Draws {
-            held: [const { MaybeUninit::uninit() }; DRAWS_HELD],
+        Run {
+            held: [const { MaybeUninit::uninit() }; RUN_HELD],
             len: 0,
         }
     }
 
-    /// Holds `draw`, after sending those held first where they are as many as it holds.
+    /// Holds `entry`, after sending those held first where they are as many as it holds.
     #[inline]
-    fn push(&mut self, draw: VertexDraw<'a, P>, enc: &P::RenderEncoder) -> RaiseResult<()> {
-        if self.len == DRAWS_HELD {
+    fn push(&mut self, entry: RunCmd<'a, P>, enc: &P::RenderEncoder) -> RaiseResult<()> {
+        if self.len == RUN_HELD {
             self.send(enc)?;
         }
-        self.held[self.len].write(draw);
+        self.held[self.len].write(entry);
         self.len += 1;
         Ok(())
     }
 
-    /// Sends the draws held, which it then holds no more.
+    /// Sends the entries held, which it then holds no more.
     #[inline]
     fn send(&mut self, enc: &P::RenderEncoder) -> RaiseResult<()> {
         if self.len == 0 {
             return Ok(());
         }
         let len = std::mem::take(&mut self.len);
-        // SAFETY: the first `len` of `held` were written ([`Self::push`]), and `VertexDraw` is
+        // SAFETY: the first `len` of `held` were written ([`Self::push`]), and `RunCmd` is
         // `Copy`, so they need no drop.
-        let draws = unsafe { std::slice::from_raw_parts(self.held.as_ptr().cast(), len) };
-        enc.encode_draws(ON, draws).map(Encoded::go_on)
+        let run = unsafe { std::slice::from_raw_parts(self.held.as_ptr().cast(), len) };
+        enc.encode_run(ON, run).map(Encoded::go_on)
     }
 }
 
@@ -5499,14 +5700,7 @@ mod tests {
     use std::sync::Arc;
 
     use reims_vgpu_graphics::ops::render::{
-        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES, RGFX_OP_RENDER_DRAW_PRIMITIVES,
-        RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-        RGFX_OP_RENDER_SET_SCISSOR_RECT, RGFX_OP_RENDER_SET_VERTEX_BUFFER,
-        RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET, RGFX_OP_RENDER_SET_VIEWPORT,
-        RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, RgfxOpDrawIndexedPrimitives,
-        RgfxOpDrawPrimitives, RgfxOpSetFragmentTexture, RgfxOpSetRenderPipelineState,
-        RgfxOpSetScissorRect, RgfxOpSetVertexBuffer, RgfxOpSetVertexBufferOffset,
-        RgfxOpSetViewport, RgfxOpSetVisibilityResultMode,
+        RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE, RgfxOpSetVisibilityResultMode,
     };
     use reims_vgpu_graphics::ops::video::{
         RGFX_OP_VIDEO_DECODE_H264, RGFX_OP_VIDEO_DECODE_H265, RgfxVideoOpDecodeH264,
@@ -5735,12 +5929,6 @@ mod tests {
         msg
     }
 
-    thread_local! {
-        /// Whether the walk sends draws together ([`GraphicsDecoder::vertex_draw`]); a test of the
-        /// walk an op at a time sets it false.
-        pub(super) static GATHERS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    }
-
     /// A draw's two ops: `SET_VERTEX_BUFFER` of `buffer` at `offset`, index 0, then
     /// `DRAW_PRIMITIVES` of `count` triangles' vertices from `start`.
     fn draw_ops(buffer: u64, offset: u64, start: u64) -> Vec<u8> {
@@ -5803,14 +5991,14 @@ mod tests {
         gathers: bool,
         script: &dyn Fn(&FakePlatform),
     ) -> (String, Vec<(&'static str, Vec<Arg>)>) {
-        GATHERS.set(gathers);
+        GATHERS.set(if gathers { Gathers::All } else { Gathers::None });
         let (p, mut dec) = setup();
         script(&p);
         let device = p.device();
         let mark = p.call_log().mark();
         let answer = dec.decode(&device, &command_buffer_message(100, 1, ops));
         p.world().complete_all(CompleteOn::Caller);
-        GATHERS.set(true);
+        GATHERS.set(Gathers::All);
         let calls = p.call_log().since(mark).into_iter();
         (
             format!("{answer:?}"),
@@ -5823,8 +6011,8 @@ mod tests {
     /// op. Five draws whose third names a buffer the context does not hold fault at that op,
     /// after the first two; so do five whose third `setVertexBuffer:offset:atIndex:` the
     /// platform raises at, after its call; and so do a draw whose `DRAW_PRIMITIVES` is too short,
-    /// one whose length runs past the stream, a run of draws past what the walk holds, broken by
-    /// another op, and a vertex buffer set with no draw after it. So do indexed draws among them:
+    /// one whose length runs past the stream, a run of draws past what the walk holds, another op
+    /// among them, and a vertex buffer set with no draw after it. So do indexed draws among them:
     /// one whose index buffer the context does not hold faults at its draw, after its bind
     #[test]
     fn draws_sent_together_reach_the_platform_as_they_do_an_op_at_a_time() {
@@ -5858,7 +6046,7 @@ mod tests {
         };
         let long_run = {
             let mut draws = Vec::new();
-            for k in 0..(2 * DRAWS_HELD as u64 + 7) {
+            for k in 0..(2 * RUN_HELD as u64 + 7) {
                 draws.extend(draw_ops(2 + k % 2, 16 * k, 3 * k));
                 if k == 40 {
                     draws.extend(op(
@@ -5877,7 +6065,7 @@ mod tests {
         };
         let indexed_run = {
             let mut draws = Vec::new();
-            for k in 0..(DRAWS_HELD as u64 + 9) {
+            for k in 0..(RUN_HELD as u64 + 9) {
                 draws.extend(match k % 5 {
                     4 => draw_ops(2, 256 * k, 3 * k),
                     _ => indexed_draw_ops(2, 256 * k, 3, 6 * (k / 7)),
@@ -5910,9 +6098,9 @@ mod tests {
             ),
             ("a short third", five(short), none, 2),
             ("a third past the stream", past_the_stream, none, 2),
-            ("a long run", long_run, none, 2 * DRAWS_HELD + 7),
+            ("a long run", long_run, none, 2 * RUN_HELD + 7),
             ("the reference ops", render_ops(), none, 2),
-            ("an indexed run", indexed_run, none, DRAWS_HELD + 9),
+            ("an indexed run", indexed_run, none, RUN_HELD + 9),
             (
                 "a bad index buffer at the third",
                 five(indexed_draw_ops(2, 32, 99, 0)),
@@ -5934,6 +6122,207 @@ mod tests {
                 .filter(|(sel, _)| [DRAW, INDEXED].contains(sel))
                 .count();
             assert_eq!(drawn, draws, "{case}: {together:?}");
+        }
+    }
+
+    /// Every op the walk takes into a run ([`GraphicsDecoder::gathered`]) reaches the platform as
+    /// it does alone, with the same arguments and in the same order, and so do those it does not
+    /// take: a nil pipeline, a range of two samplers, a texture and a sampler the context does not
+    /// hold, at which the walk faults, and a body too short.
+    #[test]
+    fn every_op_of_a_run_reaches_the_platform_as_it_does_alone() {
+        use reims_vgpu_vulkan::core::platform::resource::Library as _;
+        use reims_vgpu_vulkan::core::platform::values::{RenderPipelineDesc, SamplerDesc};
+        const PIPELINE: u64 = 80;
+        const SAMPLER: u64 = 81;
+        let sampler_ops = |location, ids: &[u64]| {
+            let range = RgfxOpSetFragmentSamplerStates {
+                range_location: location,
+                range_length: ids.len() as u64,
+            };
+            let mut body = range.as_bytes().to_vec();
+            for &sampler_obj_id in ids {
+                body.extend_from_slice(RgfxSamplerBinding { sampler_obj_id }.as_bytes());
+            }
+            op(RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES, &body)
+        };
+        let pipeline = |pipeline_obj_id| {
+            op(
+                RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
+                RgfxOpSetRenderPipelineState { pipeline_obj_id }.as_bytes(),
+            )
+        };
+        let texture = |texture_obj_id, index| {
+            op(
+                RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
+                RgfxOpSetFragmentTexture {
+                    texture_obj_id,
+                    index,
+                }
+                .as_bytes(),
+            )
+        };
+        let bind = RgfxOpSetVertexBuffer {
+            buffer_obj_id: 2,
+            offset: 48,
+            index: 3,
+        };
+        let fragment = RgfxOpSetFragmentBuffer {
+            buffer_obj_id: 3,
+            offset: 32,
+            index: 4,
+        };
+        let viewport = RgfxOpSetViewport {
+            origin_x_bits: 1.0f64.to_bits(),
+            origin_y_bits: 2.0f64.to_bits(),
+            width_bits: 64.0f64.to_bits(),
+            height_bits: 32.0f64.to_bits(),
+            znear_bits: 0.25f64.to_bits(),
+            zfar_bits: 0.75f64.to_bits(),
+        };
+        let rect = RgfxOpSetScissorRect {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        };
+        let instances = RgfxOpDrawPrimitivesInstances {
+            primitive_type: 4,
+            vertex_start: 1,
+            vertex_count: 4,
+            instance_count: 5,
+        };
+        let base = RgfxOpDrawPrimitivesBase {
+            primitive_type: 4,
+            vertex_start: 1,
+            vertex_count: 4,
+            instance_count: 5,
+            base_instance: 6,
+        };
+        let indexed = RgfxOpDrawIndexedPrimitivesInstances {
+            primitive_type: 3,
+            index_count: 6,
+            index_type: 1,
+            index_buffer_obj_id: 3,
+            index_buffer_offset: 8,
+            instance_count: 7,
+        };
+        let indexed_base = RgfxOpDrawIndexedPrimitivesBase {
+            primitive_type: 3,
+            index_count: 6,
+            index_type: 1,
+            index_buffer_obj_id: 3,
+            index_buffer_offset: 8,
+            instance_count: 7,
+            base_vertex: -2,
+            base_instance: 9,
+        };
+        let taken = [
+            pipeline(PIPELINE),
+            op(RGFX_OP_RENDER_SET_VIEWPORT, viewport.as_bytes()),
+            op(RGFX_OP_RENDER_SET_SCISSOR_RECT, rect.as_bytes()),
+            texture(5, 1),
+            texture(0, 2),
+            sampler_ops(3, &[SAMPLER]),
+            sampler_ops(0, &[0]),
+            op(RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes()),
+            op(
+                RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET,
+                RgfxOpSetVertexBufferOffset {
+                    offset: 64,
+                    index: 3,
+                }
+                .as_bytes(),
+            ),
+            op(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, fragment.as_bytes()),
+            op(
+                RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET,
+                RgfxOpSetFragmentBufferOffset {
+                    offset: 80,
+                    index: 4,
+                }
+                .as_bytes(),
+            ),
+            op(
+                RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
+                instances.as_bytes(),
+            ),
+            op(RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE, base.as_bytes()),
+            op(
+                RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES,
+                indexed.as_bytes(),
+            ),
+            op(
+                RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE,
+                indexed_base.as_bytes(),
+            ),
+            draw_ops(2, 16, 3),
+            indexed_draw_ops(2, 16, 3, 12),
+        ];
+        let walked = |ops: &[u8], gathers| {
+            GATHERS.set(gathers);
+            let (p, mut dec) = setup();
+            let device = p.device();
+            let library = device.new_library(&[0; 8]).unwrap().unwrap().unwrap();
+            let f = library.new_function(OnFault::Die, "f").unwrap().unwrap();
+            let state = device.new_render_pipeline_state(&RenderPipelineDesc {
+                label: None,
+                vertex: &f,
+                fragment: &f,
+                color0_pixel_format: 80,
+                resource_index: None,
+            });
+            let state = ObjHandle::RenderPipeline(state.unwrap().unwrap());
+            assert_eq!(dec.insert(PIPELINE, state).unwrap(), Ok(()));
+            let sampler = device.new_sampler_state(&SamplerDesc::default());
+            let sampler = ObjHandle::Sampler(sampler.unwrap().unwrap());
+            assert_eq!(dec.insert(SAMPLER, sampler).unwrap(), Ok(()));
+            let mark = p.call_log().mark();
+            let answer = dec.decode(&device, &command_buffer_message(100, 1, ops));
+            p.world().complete_all(CompleteOn::Caller);
+            GATHERS.set(Gathers::All);
+            let calls = p.call_log().since(mark).into_iter();
+            let calls: Vec<_> = calls.map(|c| (c.sel, c.args)).collect();
+            (format!("{answer:?}"), calls)
+        };
+        let (_, dec) = setup();
+        for one in &taken[3..5] {
+            assert!(dec.gathered(one).is_some());
+        }
+        assert!(dec.gathered(&pipeline(0)).is_none());
+        assert!(dec.gathered(&sampler_ops(0, &[0, 0])).is_none());
+        assert!(dec.gathered(&texture(99, 0)).is_none());
+        let all = taken.concat();
+        let thrice = [&all[..], &all[..], &all[..]].concat();
+        let cut = |by: Vec<u8>| [&all[..], &by[..], &all[..]].concat();
+        for (case, ops) in [
+            ("every op", all.clone()),
+            ("past what a run holds", thrice),
+            ("a nil pipeline", cut(pipeline(0))),
+            ("two samplers", cut(sampler_ops(1, &[SAMPLER, 0]))),
+            ("a texture of no object", cut(texture(99, 0))),
+            ("a sampler of no object", cut(sampler_ops(0, &[99]))),
+            (
+                "a short body",
+                cut(op(RGFX_OP_RENDER_SET_FRAGMENT_BUFFER, &[0; 8])),
+            ),
+            (
+                "a sampler past its op",
+                cut(op(
+                    RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES,
+                    RgfxOpSetFragmentSamplerStates {
+                        range_location: 0,
+                        range_length: 1,
+                    }
+                    .as_bytes(),
+                )),
+            ),
+        ] {
+            let ops = pass_of(&ops);
+            let together = walked(&ops, Gathers::All);
+            assert_eq!(together, walked(&ops, Gathers::None), "{case}");
+            assert_eq!(together, walked(&ops, Gathers::VertexDraws), "{case}");
+            assert!(together.1.len() > taken.len(), "{case}: {together:?}");
         }
     }
 
@@ -5995,13 +6384,13 @@ mod tests {
             offset.as_bytes(),
         ));
         for gathers in [true, false] {
-            GATHERS.set(gathers);
+            GATHERS.set(if gathers { Gathers::All } else { Gathers::None });
             let (p, mut dec) = setup();
             let device = p.device();
             dec.refuse(99, RGFX_CMD_BUFFER_CREATE, refused::Cause::Memory);
             let message = command_buffer_message(100, 1, &pass_of(&ops));
             assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-            GATHERS.set(true);
+            GATHERS.set(Gathers::All);
             assert_eq!(p.call_log().count(OFFSET), 1, "gathers {gathers}");
         }
     }

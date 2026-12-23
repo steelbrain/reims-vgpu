@@ -33,7 +33,8 @@
 //! `mc` is what 91 more passes cost; `fish`, one of 30,000 indexed draws, each after its uniforms,
 //! as a WebGL page draws a school of fish; or `game`, one of 5,000 draws of a game's materials,
 //! [`Stream::Materials`]), `DRAW_COST_RUNS` the runs (9), `DRAW_COST_ONLY` one path, for a profile
-//! of it (`decoder`, `platform` or `runtime`), `DRAW_COST_SECONDS` a time to keep running that path
+//! of it (`decoder`, `platform`, `runtime`, or `binds alone`, the decoder's walk where it sends
+//! each bind and state by itself), `DRAW_COST_SECONDS` a time to keep running that path
 //! for, so a sampling profiler can attach, and `DRAW_COST_CHUNKS` where the upload chunks lie:
 //! `pages`, the default where the host maps the guest's pages, else `heap`; or `buffer`
 //! ([`Chunks`]).
@@ -70,16 +71,16 @@ use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueu
 use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::render::{
-    RenderCmd, RenderEncoder as _, VertexDraw, Vertices,
+    Instances, RenderCmd, RenderEncoder as _, RunCmd, VertexDraw, Vertices,
 };
 use reims_vgpu_vulkan::core::platform::resource::Library as _;
-use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::{
     ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, SamplerDesc, TextureDesc,
 };
 use reims_vgpu_vulkan::core::raise::OnFault;
 use zerocopy::IntoBytes;
 
+use super::cmdbuf::{GATHERS, Gathers};
 use super::surface_pages::costs::{RAM, Ram, guest_ram};
 use super::surface_pages::{GUEST_PAGE, Lease};
 use super::{GraphicsDecoder, ObjHandle};
@@ -1086,107 +1087,78 @@ impl<P: ApiPlatform> Bench<P> {
             .collect()
     }
 
-    /// What the decoder's walk sends the platform for `bound`: each op's command, but for a
-    /// `setVertexBuffer:` and the draw after it, which go with the draws beside them, as many
-    /// at once as the walk holds. `samplers` is the list of the bench's one sampler.
-    fn sent<'a>(
-        bound: &[Bound<'a, P>],
-        samplers: &'a [Option<&'a P::SamplerState>],
-    ) -> Vec<Sent<'a, P>> {
+    /// What the decoder's walk sends the platform for `bound`: runs of as many entries as the walk
+    /// holds, a `setVertexBuffer:` and the plain draw after it one entry. `sampler` is the bench's.
+    fn sent<'a>(bound: &[Bound<'a, P>], sampler: &'a P::SamplerState) -> Vec<Vec<RunCmd<'a, P>>> {
+        let vertices = |b: Bound<'a, P>| match b {
+            Bound::Draw(primitive_type, count) => {
+                Some((primitive_type, Vertices::Run { start: 0, count }, 1))
+            }
+            Bound::DrawIndexed(buffer, count, instances) => {
+                let indexed = Vertices::Indexed {
+                    count,
+                    index_type: 0,
+                    buffer,
+                    offset: 0,
+                };
+                Some((TRIANGLE, indexed, instances))
+            }
+            _ => None,
+        };
         let mut sent = Vec::new();
-        let mut held = Vec::new();
         let mut at = 0;
         while at < bound.len() {
-            let drawn = match bound.get(at + 1) {
-                Some(&Bound::Draw(primitive, count)) => {
-                    Some((primitive, Vertices::Run { start: 0, count }))
-                }
-                Some(&Bound::DrawIndexed(buffer, count, 1)) => Some((
-                    TRIANGLE,
-                    Vertices::Indexed {
-                        count,
-                        index_type: 0,
-                        buffer,
-                        offset: 0,
-                    },
-                )),
-                _ => None,
-            };
-            if let (Bound::VertexBuffer(buffer, offset, index), Some((primitive_type, vertices))) =
+            let drawn = bound.get(at + 1).and_then(|&b| vertices(b));
+            if let (Bound::VertexBuffer(buffer, offset, index), Some((primitive_type, drawn, 1))) =
                 (bound[at], drawn)
             {
-                if held.len() == super::cmdbuf::DRAWS_HELD {
-                    sent.push(Sent::Draws(std::mem::take(&mut held)));
-                }
-                held.push(VertexDraw {
+                sent.push(RunCmd::VertexDraw(VertexDraw {
                     buffer: Some(buffer),
                     offset,
                     index,
                     primitive_type,
-                    vertices,
-                });
+                    vertices: drawn,
+                }));
                 at += 2;
                 continue;
             }
-            if !held.is_empty() {
-                sent.push(Sent::Draws(std::mem::take(&mut held)));
-            }
-            sent.push(Sent::Cmd(match bound[at] {
-                Bound::Pipeline(p) => RenderCmd::SetRenderPipelineState {
-                    pipeline_state: Some(p),
-                },
-                Bound::VertexBuffer(buffer, offset, index) => RenderCmd::SetVertexBuffer {
+            sent.push(match bound[at] {
+                Bound::Pipeline(p) => RunCmd::Pipeline(p),
+                Bound::VertexBuffer(buffer, offset, index) => RunCmd::VertexBuffer {
                     buffer: Some(buffer),
                     offset,
                     index,
                 },
-                Bound::FragmentBuffer(buffer, offset, index) => RenderCmd::SetFragmentBuffer {
+                Bound::FragmentBuffer(buffer, offset, index) => RunCmd::FragmentBuffer {
                     buffer: Some(buffer),
                     offset,
                     index,
                 },
-                Bound::FragmentTexture(texture, index) => RenderCmd::SetFragmentTexture {
+                Bound::FragmentTexture(texture, index) => RunCmd::FragmentTexture {
                     texture: Some(texture),
                     index,
                 },
-                Bound::FragmentSampler => RenderCmd::SetFragmentSamplerStates {
-                    samplers,
-                    range: NsRange {
-                        location: 0,
-                        length: 1,
-                    },
+                Bound::FragmentSampler => RunCmd::FragmentSampler {
+                    sampler: Some(sampler),
+                    index: 0,
                 },
-                Bound::Draw(primitive_type, vertex_count) => RenderCmd::DrawPrimitives {
-                    primitive_type,
-                    vertex_start: 0,
-                    vertex_count,
-                },
-                Bound::DrawIndexed(index_buffer, index_count, 1) => {
-                    RenderCmd::DrawIndexedPrimitives {
-                        primitive_type: TRIANGLE,
-                        index_count,
-                        index_type: 0,
-                        index_buffer,
-                        index_buffer_offset: 0,
+                draw @ (Bound::Draw(..) | Bound::DrawIndexed(..)) => {
+                    let (primitive_type, vertices, instances) = vertices(draw).unwrap();
+                    RunCmd::Draw {
+                        primitive_type,
+                        vertices,
+                        instances: match instances {
+                            1 => Instances::One,
+                            n => Instances::Count(n),
+                        },
                     }
                 }
-                Bound::DrawIndexed(index_buffer, index_count, instance_count) => {
-                    RenderCmd::DrawIndexedPrimitivesInstances {
-                        primitive_type: TRIANGLE,
-                        index_count,
-                        index_type: 0,
-                        index_buffer,
-                        index_buffer_offset: 0,
-                        instance_count,
-                    }
-                }
-            }));
+            });
             at += 1;
         }
-        if !held.is_empty() {
-            sent.push(Sent::Draws(held));
-        }
-        sent
+        (sent.chunks(super::cmdbuf::RUN_HELD))
+            .map(<[_]>::to_vec)
+            .collect()
     }
 
     /// One repetition through the decoder: what the thread spent from the first message's take
@@ -1212,21 +1184,18 @@ impl<P: ApiPlatform> Bench<P> {
     fn through_platform(&self) -> Spent {
         let o = OnFault::Die;
         let (queue, target) = self.queue_and_target();
-        let samplers = [Some(self.sampler())];
-        // Each command buffer's commands, made before the count starts; the draws' lists are
-        // kept until it ends, so their frees fall outside it.
+        // Each command buffer's runs, a list a pass, made before the count starts.
         let bound = self.bound();
-        let mut sent: Vec<Vec<Vec<Sent<'_, P>>>> = bound
+        let sent: Vec<Vec<Vec<Vec<RunCmd<'_, P>>>>> = bound
             .iter()
-            .map(|cb| cb.iter().map(|b| Self::sent(b, &samplers)).collect())
+            .map(|cb| cb.iter().map(|b| Self::sent(b, self.sampler())).collect())
             .collect();
-        let mut kept = Vec::with_capacity(sent.iter().flatten().map(Vec::len).sum());
         let (tx, rx) = mpsc::channel();
         let spent = Spent::of(|| {
             let start = counts();
-            for cb_sent in &mut sent {
+            for cb_sent in &sent {
                 let cb = queue.command_buffer(o).unwrap().unwrap();
-                for (p, pass_sent) in cb_sent.iter_mut().enumerate() {
+                for (p, pass_sent) in cb_sent.iter().enumerate() {
                     let pass = self.platform.render_pass_descriptor();
                     let attachment = ColorAttachmentSet {
                         texture: Some(Some(target)),
@@ -1237,14 +1206,8 @@ impl<P: ApiPlatform> Bench<P> {
                     pass.set_color_attachment(o, 0, &attachment).unwrap();
                     let e = cb.render_encoder(o, &pass).unwrap().unwrap();
                     e.encoding(|| {
-                        for s in pass_sent.drain(..) {
-                            match s {
-                                Sent::Cmd(cmd) => e.encode(o, cmd).unwrap().go_on(),
-                                Sent::Draws(draws) => {
-                                    e.encode_draws(o, &draws).unwrap().go_on();
-                                    kept.push(draws);
-                                }
-                            }
+                        for run in pass_sent {
+                            e.encode_run(o, run).unwrap().go_on();
                         }
                     });
                     e.encode(o, RenderCmd::EndEncoding).unwrap().go_on();
@@ -1282,12 +1245,6 @@ impl<P: Platform> Clone for Bound<'_, P> {
 }
 
 impl<P: Platform> Copy for Bound<'_, P> {}
-
-/// What the decoder's walk sends the platform ([`Bench::sent`]): a command, or draws together.
-enum Sent<'a, P: Platform> {
-    Cmd(RenderCmd<'a, P>),
-    Draws(Vec<VertexDraw<'a, P>>),
-}
 
 /// One repetition through the platform's runtime alone, on `bench`'s objects: the calls the
 /// platform makes of it for each command, in their order, their arguments in the runtime's own
@@ -1420,9 +1377,14 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>, runtime: fn(&Bench<P
         s.figures()
             .map(|v| v as f64 / (reps * (shape.cbs * shape.draws) as u64) as f64)
     };
-    let paths = ["decoder", "platform", "runtime"];
-    // Whether path `p` runs; the decoder's alone is fed messages, made before its span.
+    // The first is the decoder's walk where it sends no bind or state with the ops beside it.
+    let paths = ["binds alone", "decoder", "platform", "runtime"];
+    // Whether path `p` runs; the decoder's alone are fed messages, made before their span.
     let runs_path = |p: usize| only.is_none_or(|o| o == paths[p]);
+    let gathers = |path: Option<&str>| match path {
+        Some("binds alone") => Gathers::VertexDraws,
+        _ => Gathers::All,
+    };
     if let Some(seconds) = seconds {
         let until = Instant::now() + Duration::from_secs(seconds);
         let mut reps = 0u64;
@@ -1431,10 +1393,14 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>, runtime: fn(&Bench<P
             spent += match only {
                 Some("platform") => bench.through_platform(),
                 Some("runtime") => runtime(&bench),
-                _ => bench.through_decoder(&messages()),
+                _ => {
+                    GATHERS.set(gathers(only));
+                    bench.through_decoder(&messages())
+                }
             };
             reps += 1;
         }
+        GATHERS.set(Gathers::All);
         let [ns, instructions, cycles, allocations, frees] = a_draw(spent, reps);
         println!(
             "{name}: {} for {seconds} s: {reps} repetitions, a draw {ns:.1} ns, {instructions:.0} \
@@ -1446,19 +1412,23 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>, runtime: fn(&Bench<P
         return;
     }
     // Each path's figures a draw, by run.
-    let mut seen: [Vec<[f64; 5]>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut seen: [Vec<[f64; 5]>; 4] = [const { Vec::new() }; 4];
     for _ in 0..runs {
-        let mut totals = [Spent::default(); 3];
+        let mut totals = [Spent::default(); 4];
         for rep in 0..WARM + REPS {
-            let mut spent = [Spent::default(); 3];
-            if runs_path(0) {
-                spent[0] = bench.through_decoder(&messages());
-            }
-            if runs_path(1) {
-                spent[1] = bench.through_platform();
+            let mut spent = [Spent::default(); 4];
+            for p in [0, 1] {
+                if runs_path(p) {
+                    GATHERS.set(gathers(Some(paths[p])));
+                    spent[p] = bench.through_decoder(&messages());
+                    GATHERS.set(Gathers::All);
+                }
             }
             if runs_path(2) {
-                spent[2] = runtime(&bench);
+                spent[2] = bench.through_platform();
+            }
+            if runs_path(3) {
+                spent[3] = runtime(&bench);
             }
             if rep >= WARM {
                 for (t, s) in totals.iter_mut().zip(spent) {
@@ -1481,7 +1451,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>, runtime: fn(&Bench<P
         // The counters are 0 where the host gives none; the allocator's calls are counted
         // everywhere, and may be none.
         let calls = f >= FIGURES.len();
-        let mut medians = [None; 3];
+        let mut medians = [None; 4];
         for (p, path) in paths.iter().enumerate() {
             let mut values: Vec<f64> = seen[p].iter().map(|v| v[f]).collect();
             if !runs_path(p) || (!calls && values.iter().all(|&v| v == 0.0)) {
@@ -1489,7 +1459,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>, runtime: fn(&Bench<P
             }
             let [median, lowest, highest] = spread(&mut values);
             medians[p] = Some(median);
-            println!("  {figure:>12} {path:>9}: {median:9.1} [{lowest:.1}, {highest:.1}]");
+            println!("  {figure:>12} {path:>11}: {median:9.1} [{lowest:.1}, {highest:.1}]");
         }
         for (p, below) in paths.iter().enumerate().skip(1) {
             if let (Some(above), Some(median)) = (medians[p - 1], medians[p]) {

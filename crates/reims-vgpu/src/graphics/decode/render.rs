@@ -123,6 +123,28 @@ fn resolve_heaps<'a, P: Platform>(
     Ok(())
 }
 
+/// The viewport of a `SET_VIEWPORT`.
+pub(super) fn viewport(m: &RgfxOpSetViewport) -> MtlViewport {
+    MtlViewport {
+        origin_x: f64::from_bits(m.origin_x_bits),
+        origin_y: f64::from_bits(m.origin_y_bits),
+        width: f64::from_bits(m.width_bits),
+        height: f64::from_bits(m.height_bits),
+        znear: f64::from_bits(m.znear_bits),
+        zfar: f64::from_bits(m.zfar_bits),
+    }
+}
+
+/// The rectangle of a `SET_SCISSOR_RECT`.
+pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
+    MtlScissorRect {
+        x: m.x,
+        y: m.y,
+        width: m.width,
+        height: m.height,
+    }
+}
+
 /// Whether render op `tag` draws (or dispatches its tiles, or executes an indirect command
 /// buffer): one dropped while a slot of its encoder's state holds an object whose create the
 /// host refused ([`refused`]).
@@ -657,14 +679,7 @@ pub(crate) fn decode_op<P: Platform>(
             enc.encode(
                 on,
                 RenderCmd::SetViewport {
-                    viewport: MtlViewport {
-                        origin_x: f64::from_bits(m.origin_x_bits),
-                        origin_y: f64::from_bits(m.origin_y_bits),
-                        width: f64::from_bits(m.width_bits),
-                        height: f64::from_bits(m.height_bits),
-                        znear: f64::from_bits(m.znear_bits),
-                        zfar: f64::from_bits(m.zfar_bits),
-                    },
+                    viewport: viewport(&m),
                 },
             )?
             .go_on();
@@ -674,12 +689,7 @@ pub(crate) fn decode_op<P: Platform>(
             enc.encode(
                 on,
                 RenderCmd::SetScissorRect {
-                    rect: MtlScissorRect {
-                        x: m.x,
-                        y: m.y,
-                        width: m.width,
-                        height: m.height,
-                    },
+                    rect: scissor_rect(&m),
                 },
             )?
             .go_on();

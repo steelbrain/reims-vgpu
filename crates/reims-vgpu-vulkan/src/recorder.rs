@@ -4827,7 +4827,9 @@ mod tests {
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _, WorkNames};
         use crate::core::platform::descriptor::RenderPassDescriptor as _;
         use crate::core::platform::device::GpuDevice as _;
-        use crate::core::platform::render::{RenderCmd, RenderEncoder as _, VertexDraw, Vertices};
+        use crate::core::platform::render::{
+            RenderCmd, RenderEncoder as _, RunCmd, VertexDraw, Vertices,
+        };
         use crate::core::platform::resource::Library as _;
         use crate::core::platform::values::{
             ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, TextureDesc,
@@ -4922,9 +4924,9 @@ mod tests {
                         primitive_type: 3,
                         vertices: Vertices::Run { start: 0, count: 3 },
                     };
-                    let draws = [draw, VertexDraw { offset: 16, ..draw }];
+                    let run = [draw, VertexDraw { offset: 16, ..draw }].map(RunCmd::VertexDraw);
                     assert_eq!(
-                        encoder.encode_draws(on, &draws),
+                        encoder.encode_run(on, &run),
                         Ok(crate::core::platform::Encoded::RECORDED)
                     );
                     assert_eq!(
