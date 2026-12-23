@@ -81,9 +81,9 @@
 # Mac has none to skip: its one check for VMs, of its macOS release, decides
 # whether mesa, a dependency, is installed. It never skips what the build needs
 # or refuses: the host's OS and architecture, the CLANG64 shell, a path with a
-# space, the dependencies and their installs, rustup, vendor/qemu, and
-# --skip-qemu's need of an installed QEMU. reims-ctl doctor checks the host
-# whenever you run it.
+# space or a letter the build cannot read, the dependencies and their installs,
+# rustup, vendor/qemu, and --skip-qemu's need of an installed QEMU. reims-ctl
+# doctor checks the host whenever you run it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -440,9 +440,28 @@ fi
 # the cache directory is in one (QEMU_BUILDS below). Measured on Windows 11 with
 # a profile named "Test User", 2026-11-16: QEMU's configure stopped on the
 # cache, and SDL3 on a checkout in the profile.
+#
+# On Windows a user's folder can also have a letter that Windows' code page
+# lacks (the Ł of C:\Users\José-Łukasz where the page is 1252), and some
+# programs of the build read their arguments in that page: gdbus-codegen.exe
+# looked for the file it writes in QEMU's build in "José-Lukasz" (measured on
+# Windows 11, 2026-12-23). So everything builds outside such a folder too, in
+# the target directory (BUILDS below), and only the install is in it.
+# letters_fit PATH: whether Windows' code page has PATH's letters, which then
+# come back from it as they were; off Windows it does. PowerShell answers, for
+# MSYS2 has no iconv of its own.
+letters_fit() {
+  [[ $WINDOWS == 0 || $1 != *[![:ascii:]]* ]] || FOLDER="$1" powershell.exe -NoProfile -Command '
+    $page = [Text.Encoding]::GetEncoding([int](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage").ACP)
+    exit [int]($page.GetString($page.GetBytes($env:FOLDER)) -cne $env:FOLDER)' </dev/null
+}
 # checkout_refused: why nothing builds in the checkout's path; none where it can.
 checkout_refused() {
   local without="a folder without spaces or colons"
+  if ! letters_fit "$ROOT"; then
+    echo "the checkout's path, $(shown "$ROOT"), has a letter that Windows' code page lacks, which QEMU's build cannot read: clone the repository into another folder (install.ps1 -Checkout C:\\reims-vgpu), and run it there"
+    return 0
+  fi
   [[ $ROOT == *[[:space:]:]* ]] || return 0
   [[ $WINDOWS == 0 ]] || without="a folder without spaces (install.ps1 -Checkout C:\\reims-vgpu)"
   echo "the checkout's path, $(shown "$ROOT"), has a space or a colon, which QEMU's build and SDL3's refuse: clone the repository into $without, and run it there"
@@ -452,6 +471,8 @@ if [[ $SKIP_QEMU == 0 ]]; then
   [[ -z $refused ]] || die "$refused"
   [[ ${CARGO_TARGET_DIR:-} != *[[:space:]]* ]] ||
     die "CARGO_TARGET_DIR, $(shown "$CARGO_TARGET_DIR"), has a space, which SDL3's build refuses: give it a folder without spaces, or unset it"
+  letters_fit "${CARGO_TARGET_DIR:-}" ||
+    die "CARGO_TARGET_DIR, $(shown "$CARGO_TARGET_DIR"), has a letter that Windows' code page lacks, which the build cannot read: give it another folder, or unset it"
 fi
 
 # ------------------------------------------------------------------ dependencies
@@ -797,11 +818,11 @@ if [[ $WINDOWS == 1 ]]; then
   export CC_x86_64_pc_windows_gnullvm=clang CXX_x86_64_pc_windows_gnullvm=clang++ \
     AR_x86_64_pc_windows_gnullvm=llvm-ar CMAKE_GENERATOR_x86_64_pc_windows_gnullvm="MSYS Makefiles"
   # Python, which QEMU's configure, meson and QEMU's own build scripts run in,
-  # writes to a pipe in Windows' code page, and a checkout in a user's folder
-  # can have a letter that page lacks: with the checkout in a folder named
-  # José-Łukasz and the code page 1252, configure stopped at the path of its
-  # venv ("'charmap' codec can't encode character '\u0141'"; measured on
-  # Windows 11, 2026-12-23). In UTF-8 mode it writes, and reads, UTF-8.
+  # writes to a pipe in Windows' code page, which the MSYS2 shell reads as
+  # UTF-8, and the environment's paths can have a letter that page lacks:
+  # configure stopped at one in the path of its venv ("'charmap' codec can't
+  # encode character '\u0141'"; measured on Windows 11, 2026-12-23). In UTF-8
+  # mode it writes, and reads, UTF-8.
   export PYTHONUTF8=1
 fi
 
@@ -976,9 +997,14 @@ DIST="$TARGET/dist-vulkan"
 # in its bin.
 HELPER=reims-vgpu-compile
 [[ $WINDOWS == 1 ]] && HELPER+=.exe
-# Where QEMU builds and is staged: the cache directory, else, where its path
-# holds a space (a user's folder: "paths" above), the target directory.
-QEMU_BUILDS="$CACHE"
+# Where reims-ctl and QEMU build: the cache directory, else, where its path has
+# a letter the build cannot read (a user's folder: "paths" above), the target
+# directory. QEMU builds and is staged there too where the cache's path holds a
+# space. The build's temporary files are in MSYS2's own /tmp, as its login shell,
+# which this runs in, has it.
+BUILDS="$CACHE"
+letters_fit "$CACHE" || BUILDS="$TARGET"
+QEMU_BUILDS="$BUILDS"
 [[ $CACHE == *[[:space:]:]* ]] && QEMU_BUILDS="$TARGET"
 
 if [[ $SKIP_QEMU == 0 ]]; then
@@ -1142,7 +1168,7 @@ if [[ $WINDOWS == 1 ]]; then
   BIN="$(cygpath -u "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$USER_HOME/.cargo}}")/bin/reims-ctl.exe"
   OLD_BIN=$(set_aside "$BIN") || die "could not rename $(shown "$BIN") aside for the install, as Windows needs for a program that may be running"
 fi
-(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/ctl-target" cargo install --locked --force --quiet --path crates/reims-ctl) || {
+(cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path crates/reims-ctl) || {
   s=$?
   [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
   exit "$s"
@@ -1164,6 +1190,8 @@ if [[ $WINDOWS == 1 ]]; then
   # was.
   UTIL="$(dirname "$BIN")/reims-util.exe"
   OLD_UTIL=$(set_aside "$UTIL") || die "could not rename $(shown "$UTIL") aside for the install, as Windows needs for a program that may be running"
+  # reims-ctl builds reims-util there, not in its cache.
+  letters_fit "$CACHE" || export CARGO_TARGET_DIR="$(cygpath -w "$BUILDS")"
   "$BIN" __record-install --repo "$(cygpath -w "$ROOT")" ${QEMU_DIR:+--qemu "$(cygpath -w "$QEMU_DIR")"} \
     --commit "$COMMIT" --shell "$(cygpath -w "$BASH")" || {
     s=$?

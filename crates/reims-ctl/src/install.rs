@@ -1590,7 +1590,8 @@ mod tests {
             std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
         let check = "if [[ $SKIP_QEMU == 0 ]]; then\n  refused=\"$(checkout_refused)\"\n";
         assert!(text.find(check).unwrap() < text.find("--- dependencies\n").unwrap());
-        let functions = ["shown", "checkout_refused"].map(|n| script_function(&text, n));
+        let functions =
+            ["shown", "letters_fit", "checkout_refused"].map(|n| script_function(&text, n));
         let refused = |root: &str| {
             let out = bash()
                 .arg("-c")
@@ -1619,6 +1620,96 @@ mod tests {
                 "{said}"
             );
         }
+    }
+
+    /// On Windows the installer builds nothing in a folder with a letter that Windows' code page
+    /// lacks, as a user's folder can have: some programs of QEMU's build read their arguments in
+    /// that page. It refuses such a checkout, and QEMU, reims-ctl and reims-util then build in the
+    /// checkout, not in the cache. A letter the page has, and every path off Windows, is taken.
+    #[test]
+    fn the_installer_builds_in_no_folder_with_a_letter_the_code_page_lacks() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        let functions =
+            ["shown", "letters_fit", "checkout_refused"].map(|n| script_function(&text, n));
+        let builds = text.find("\nBUILDS=\"$CACHE\"\n").unwrap();
+        let builds = &text[builds..text.find("\nif [[ $SKIP_QEMU == 0 ]]; then\n  say").unwrap()];
+        // PowerShell's answer for the code page 1252.
+        let page = "powershell.exe() { [[ $FOLDER != *Ł* && $FOLDER != *太* ]]; }";
+        let run = |windows: &str, user: &str| {
+            let out = bash()
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\ncygpath() {{ echo \"${{!#}}\"; }}\n{page}\n{}\
+                     refused=$(checkout_refused)\necho \"${{refused:+refused}}\"\n{builds}\n\
+                     echo \"$BUILDS|$QEMU_BUILDS\"",
+                    functions.concat()
+                ))
+                .env("ROOT", format!("/c/Users/{user}/reims-vgpu"))
+                .env("CACHE", format!("/c/Users/{user}/.cache"))
+                .env("TARGET", "/c/reims-vgpu/target")
+                .env("WINDOWS", windows)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let cache = |user: &str| format!("/c/Users/{user}/.cache");
+        let target = "/c/reims-vgpu/target";
+        for (windows, user) in [("1", "Jose"), ("1", "José"), ("0", "José-Łukasz")] {
+            let c = cache(user);
+            assert_eq!(run(windows, user), format!("\n{c}|{c}\n"));
+        }
+        for user in ["José-Łukasz", "太郎"] {
+            assert_eq!(run("1", user), format!("refused\n{target}|{target}\n"));
+        }
+        // A space moves QEMU's build alone, as before.
+        let user = "First Last";
+        assert_eq!(run("1", user), format!("refused\n{}|{target}\n", cache(user)));
+        let used = text.matches("CARGO_TARGET_DIR=\"$BUILDS/ctl-target\" cargo install").count();
+        assert_eq!(used, 2, "reims-ctl and reims-restore");
+        assert!(text.contains("|| export CARGO_TARGET_DIR=\"$(cygpath -w \"$BUILDS\")\"\n"));
+    }
+
+    /// Where install.ps1 clones: a folder QEMU's build takes, one with no space and no letter that
+    /// Windows' code page lacks; and one at the drive's root, where Windows lets every user write,
+    /// is made the user's alone, a folder that is there too.
+    #[cfg(windows)]
+    #[test]
+    fn install_ps1_clones_where_the_build_can_read_and_no_other_user_can_write() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let ps1 =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install.ps1")).unwrap();
+        let folder = std::env::temp_dir().join(format!("reims-ctl-ps1-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let functions = ["Die", "Test-BuildPath", "Protect-Folder"].map(|n| ps_function(&ps1, n));
+        // U+1F600 is in no code page but UTF-8's, and ASCII is in each.
+        let out = powershell()
+            .arg("-Command")
+            .arg(format!(
+                "$ErrorActionPreference = 'Stop'; {}\
+                 $page = [int](Get-ItemProperty \
+                 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage').ACP; \
+                 foreach ($n in 'First', 'First Last', [char]::ConvertFromUtf32(0x1F600)) \
+                 {{ Test-BuildPath \"C:\\Users\\$n\\reims-vgpu\" }}; $page -eq 65001; \
+                 foreach ($i in 1, 2) {{ Protect-Folder $env:T_FOLDER; \
+                 $acl = Get-Acl -LiteralPath $env:T_FOLDER; $acl.AreAccessRulesProtected; \
+                 @($acl.Access).Count }}",
+                functions.concat()
+            ))
+            .env("T_FOLDER", &folder)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stdout).unwrap();
+        let said: Vec<_> = said.split_whitespace().collect();
+        assert_eq!(said[..2], ["True", "False"]);
+        assert_eq!(said[2], said[3], "only UTF-8 has the third's letter");
+        assert_eq!(said[4..], ["True", "3", "True", "3"]);
     }
 
     /// A fetch of vendor/qemu stopped while git wrote its files, as by Ctrl-C, leaves some of them

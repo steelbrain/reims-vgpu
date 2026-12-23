@@ -167,7 +167,11 @@ pub fn install(repo: &Path) -> Result<()> {
         })
         .context("cargo is not installed")?;
     // An earlier commit's build there would be installed as this one's (the module's doc).
-    let target = paths::cache_dir().join("util-target");
+    // The installer names a directory where the cache's path is one the build cannot read
+    // (scripts/install-ctl.sh, BUILDS).
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(paths::cache_dir, |d| repo.join(d))
+        .join("util-target");
     let _ = std::fs::remove_dir_all(&target);
     let status = Command::new(&cargo)
         .args([

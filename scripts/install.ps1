@@ -257,24 +257,53 @@ function Test-CloneUpdate($dir, $branch, $dry) {
     return $true
 }
 
+# Whether QEMU's build takes the path $path: it refuses one that holds a space, and some of its
+# programs read their arguments in Windows' code page, so one with a letter that page lacks names
+# another folder there (scripts/install-ctl.sh, "paths").
+function Test-BuildPath($path) {
+    if ($path -match "\s") { return $false }
+    $page = [int](Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage").ACP
+    $encoding = [Text.Encoding]::GetEncoding($page)
+    return [string]::Equals($encoding.GetString($encoding.GetBytes($path)), $path, [StringComparison]::Ordinal)
+}
+# Makes the folder $dir, or takes one that is there, as the user's alone: at the drive's root,
+# where the checkout goes when it cannot be in the user's folder, Windows lets every user of the
+# computer change what is in a new folder, and the build runs what is in this one. The folder of
+# another user's is refused.
+function Protect-Folder($dir) {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if (Test-Path -LiteralPath $dir) {
+        # A folder an administrator's window made is the Administrators' (S-1-5-32-544).
+        $owner = (Get-Acl -LiteralPath $dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if (@($me, "S-1-5-32-544") -notcontains $owner) { Die "$dir is another user's folder: give one of your own with -Checkout" }
+    } else {
+        New-Item -ItemType Directory -Path $dir | Out-Null
+    }
+    & (Join-Path $env:SystemRoot "System32\icacls.exe") $dir /inheritance:r /grant:r "*${me}:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+    if ($LASTEXITCODE -ne 0) { Die "could not make $dir yours alone (icacls, exit $LASTEXITCODE)" }
+}
+
 $here = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { "" }
 $fromCheckout = $here -and (Test-Path (Join-Path $here "scripts\install-ctl.sh"))
-# QEMU's build refuses a source directory whose path holds a space, and a user's folder can hold
-# one (C:\Users\First Last): there the default is reims-vgpu at the system drive's root, which a
-# user may make a folder in without an administrator.
+# A user's folder can have a path QEMU's build does not take (C:\Users\First Last): there the
+# default is reims-vgpu at the system drive's root, which a user may make a folder in without an
+# administrator.
+$atRoot = $false
 if ($Checkout -eq "") {
     if ($fromCheckout) { $Checkout = $here }
     else {
         $Checkout = Join-Path $env:USERPROFILE "reims-vgpu"
-        if ($Checkout -match "\s") {
+        if (-not (Test-BuildPath $Checkout)) {
             $Checkout = Join-Path "$env:SystemDrive\" "reims-vgpu"
-            Say "Your user folder's path has a space, which QEMU's build refuses: the checkout goes in $Checkout"
+            $atRoot = $true
+            Say "Your user folder's path has a space or a letter that QEMU's build can't take: the checkout goes in $Checkout"
         }
     }
 }
-if ($Checkout -match "\s") {
-    Die "$Checkout has a space in its path, which QEMU's build refuses: give a folder without spaces with -Checkout, such as $(Join-Path "$env:SystemDrive\" "reims-vgpu")"
+if (-not (Test-BuildPath $Checkout)) {
+    Die "$Checkout has a space or a letter in its path that QEMU's build can't take: give another folder with -Checkout, such as $(Join-Path "$env:SystemDrive\" "reims-vgpu")"
 }
+if ($atRoot) { Step "make $Checkout yours alone" { Protect-Folder $Checkout } }
 $branch = if ($Channel -eq "development") { "development" } else { "master" }
 $update = $false
 if (Test-Path (Join-Path $Checkout "scripts\install-ctl.sh")) {
