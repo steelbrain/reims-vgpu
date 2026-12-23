@@ -542,12 +542,9 @@ impl<P: Platform> HostEncodeSession<P> {
         };
         let thread = {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
-            reims_vgpu_vulkan::core::rt::spawn_driver(
+            crate::singleton::spawn_off_wake_path(
                 "reims-vgpu.graphics-video-encode",
                 move || {
-                    reims_vgpu_vulkan::pacing::name_this_thread();
-                    // Off the guest's wake path, maybe started from a thread on it.
-                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     finish_frames(&taken, stage, &event, &counts, name)
                 },
             )

@@ -98,8 +98,8 @@ mod tests {
         assert_eq!(after, (USER_INITIATED, 0));
     }
 
-    /// A queue's worker and a named thread, each started from a walk thread, run at the default
-    /// class, while the walk thread keeps its own
+    /// A thread started from a walk thread runs at the default class, while the walk thread keeps
+    /// its own
     #[test]
     fn a_thread_started_from_a_walk_thread_runs_at_the_default_class() {
         let (tx, rx) = mpsc::channel();

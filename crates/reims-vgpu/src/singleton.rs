@@ -12,7 +12,7 @@
 use std::sync::{Arc, Once, OnceLock};
 
 use reims_vgpu_vulkan::RtPlatform;
-use reims_vgpu_vulkan::core::rt::is_our_thread;
+use reims_vgpu_vulkan::core::rt::{is_our_thread, spawn_driver};
 use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
 
 static PLATFORM: OnceLock<Arc<RtPlatform>> = OnceLock::new();
@@ -57,6 +57,21 @@ fn device_thread_started() {
     reims_vgpu_vulkan::core::rt::become_ours();
     reims_vgpu_vulkan::pacing::name_this_thread();
     reims_vgpu_vulkan::os::ask_wake_slice();
+}
+
+/// [`spawn_driver`] for a thread off the guest's wake path, whose work is long or whose start may
+/// come from a thread on that path: it runs with the kernel's own CPU slice, not a shorter one it
+/// inherited (`reims_vgpu_vulkan::os::keep_kernel_slice`), and keeps its whole name for the pacing
+/// line (`reims_vgpu_vulkan::pacing`).
+pub(crate) fn spawn_off_wake_path<T: Send + 'static>(
+    name: impl Into<String>,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
+    spawn_driver(name, move || {
+        reims_vgpu_vulkan::pacing::name_this_thread();
+        reims_vgpu_vulkan::os::keep_kernel_slice();
+        body()
+    })
 }
 
 /// Whether a panic on the current thread is the library's ([`install_panic_hook`]).
@@ -223,7 +238,7 @@ mod tests {
                     device_thread_started();
                     gone();
                 }),
-                "decoder" => reims_vgpu_vulkan::core::rt::spawn_driver("x", gone),
+                "decoder" => spawn_driver("x", gone),
                 runtime => (std::thread::Builder::new().name(runtime.to_owned())).spawn(gone),
             };
             let _ = thread.unwrap().join();

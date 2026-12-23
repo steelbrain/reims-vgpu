@@ -2391,10 +2391,7 @@ impl<P: Platform> ReleasePace<P> {
         drop(state);
         let spawned = {
             let caches = Arc::clone(caches);
-            reims_vgpu_vulkan::core::rt::spawn_driver(RELEASE_PACE_THREAD, move || {
-                reims_vgpu_vulkan::pacing::name_this_thread();
-                // Off the guest's wake path, maybe started from a thread on it.
-                reims_vgpu_vulkan::os::keep_kernel_slice();
+            crate::singleton::spawn_off_wake_path(RELEASE_PACE_THREAD, move || {
                 ReleasePace::drain(&caches)
             })
         };

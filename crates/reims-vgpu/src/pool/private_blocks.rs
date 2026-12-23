@@ -353,11 +353,9 @@ impl PrivateBlocks {
             _live: Live::new(&self.inner.threads),
         };
         drop(st);
-        let spawned = reims_vgpu_vulkan::core::rt::spawn_driver(
+        let spawned = crate::singleton::spawn_off_wake_path(
             "reims-vgpu.graphics-private-take",
             move || {
-                // Off the guest's wake path, maybe started from a thread on it.
-                reims_vgpu_vulkan::os::keep_kernel_slice();
                 hold.run(context);
             },
         );

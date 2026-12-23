@@ -847,12 +847,9 @@ impl CompilePool {
             let shared = Arc::clone(&shared);
             #[cfg(test)]
             let gate = Arc::clone(&gate);
-            let spawned = reims_vgpu_vulkan::core::rt::spawn_driver(
+            let spawned = crate::singleton::spawn_off_wake_path(
                 format!("{THREAD_PREFIX}{i}"),
                 move || {
-                    reims_vgpu_vulkan::pacing::name_this_thread();
-                    // Long work, off the guest's wake path, maybe started from a thread on it.
-                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     while let Some(queued) = next_compile(&shared) {
                         #[cfg(test)]
                         gate.pass();

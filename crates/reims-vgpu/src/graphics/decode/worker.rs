@@ -559,10 +559,7 @@ impl Shared {
             return Err(std::io::Error::other("refused by the test"));
         }
         let shared = Arc::clone(self);
-        reims_vgpu_vulkan::core::rt::spawn_driver(format!("{}-{index}", self.name), move || {
-            reims_vgpu_vulkan::pacing::name_this_thread();
-            // Long work, off the guest's wake path, maybe started from a thread on it.
-            reims_vgpu_vulkan::os::keep_kernel_slice();
+        crate::singleton::spawn_off_wake_path(format!("{}-{index}", self.name), move || {
             work(&shared, index)
         })
         .map(drop)

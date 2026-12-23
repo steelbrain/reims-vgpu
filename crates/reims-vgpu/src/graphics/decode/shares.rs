@@ -637,12 +637,9 @@ impl Posts {
         let epoch = state.epoch;
         drop(state);
         let posts = Arc::clone(self);
-        let spawned = reims_vgpu_vulkan::core::rt::spawn_driver(
+        let spawned = crate::singleton::spawn_off_wake_path(
             "reims-vgpu.graphics-shared-events",
             move || {
-                reims_vgpu_vulkan::pacing::name_this_thread();
-                // Off the guest's wake path, maybe started from a thread on it.
-                reims_vgpu_vulkan::os::keep_kernel_slice();
                 posts.run(epoch)
             },
         );

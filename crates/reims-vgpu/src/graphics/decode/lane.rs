@@ -463,12 +463,9 @@ impl Lane {
             }
             drop(state);
             let lane = Arc::clone(self);
-            let spawned = reims_vgpu_vulkan::core::rt::spawn_driver(
+            let spawned = crate::singleton::spawn_off_wake_path(
                 format!("reims-vgpu.graphics-lane-{:#x}", self.queue),
                 move || {
-                    reims_vgpu_vulkan::pacing::name_this_thread();
-                    // Long work, off the guest's wake path, started from a thread on it.
-                    reims_vgpu_vulkan::os::keep_kernel_slice();
                     lane.serve()
                 },
             );
