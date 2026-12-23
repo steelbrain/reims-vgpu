@@ -1527,6 +1527,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 icb_worker: Worker::new("reims-vgpu.icb-create"),
                 icbs: Arc::default(),
                 pages_buffers: Arc::default(),
+                imports_write: platform.imports_write_pages(),
                 reset_gate,
                 walks: Arc::default(),
                 platform: Arc::clone(&platform),
@@ -3059,6 +3060,9 @@ struct GraphicsControl<P: ApiPlatform> {
     /// the surface worker and is not yet made ([`Self::start_over_pages`]): by their context
     /// ([`pages_context`]), and by their pages block's offset.
     pages_buffers: Arc<Unsettled>,
+    /// Whether an import of the guest's pages may write bytes of them back as it found them
+    /// (`ApiPlatform::imports_write_pages`), read once as the device is made.
+    imports_write: bool,
     /// What the device's reset waits for ([`Self::reset`]): held shared by each message carried
     /// out off ring 0's threads, a queue's command buffer, create or destroy, from before it
     /// asks whether its poster is stale to its end, by each compile's and library make's store,
@@ -4991,6 +4995,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             // stalling ring 0 for unrelated contexts; runs before `reset_gate` so a reset cannot
             // wait on this wait.
             (me.decoder()).wait_copies_into(block, &runs);
+            // Where an import may write its pages, after the GPU work that may write them through an
+            // earlier one, which is held off until the view is made (`decode::surface_pages`, "An
+            // import over pages imported already"); outside the reset gate too.
+            let held = (me.imports_write)
+                .then(|| me.decoder().imports_anew(&pages, &runs, flags))
+                .flatten()
+                .map(|over| me.decoder().hold_surface_writers(&over));
             let wants_address = answer.wants_address();
             let (status, at, answer) = {
                 let _carried = me.reset_gate.read_recursive();
@@ -5016,6 +5027,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 };
                 (status, at, answer)
             };
+            drop(held);
             match (status, answer) {
                 (Some(status), Some(answer)) => {
                     me.decoder().surface_pages_answered(begun);

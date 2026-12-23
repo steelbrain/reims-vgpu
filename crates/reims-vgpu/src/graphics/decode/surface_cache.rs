@@ -677,7 +677,7 @@ use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use super::cmdbuf::OnQueue;
 use super::refusing;
 use super::surface_order::Marks;
-use super::surface_pages::{PagesRefusal, SurfaceView, Unmade, buffer_over};
+use super::surface_pages::{PagesOf, PagesRefusal, SurfaceView, Unmade, buffer_over};
 use super::worker::{Job, Worker};
 use crate::device_writes::{self, Watcher};
 use crate::platform::InPlaceRefused;
@@ -4015,8 +4015,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// from the answer until those fills are made: no other begin counts a use of one meanwhile.
     answering: HashSet<u64>,
     /// The blocks whose pages a make in place copies out and back now, from its fence's `before`
-    /// to its `after` ([`HoldFence`]): no begin counts a use of one meanwhile, and no copy into or
-    /// out of its pages starts ([`shapes`]' "The hold"). Each with what lands at that `after`,
+    /// to its `after` ([`HoldFence`]), and those whose writers an import of some of their pages
+    /// holds off ([`Caches::hold_writers`]): no begin counts a use of one meanwhile, and no copy
+    /// into or out of its pages starts ([`shapes`]' "The hold"). Each with what lands at that `after`,
     /// which the answer of its release waits for ([`Self::released`]).
     making: HashMap<u64, Arc<Landing>>,
     /// The guest's driver took `SURFACE_HOLD` ([`Caches::set_hold`]): a CPU lock of a cached
@@ -7096,6 +7097,20 @@ impl<P: Platform> SurfaceCaches<P> {
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BUSY);
         }
         busy
+    }
+
+    /// The blocks whose cache holds an import of its surface's pages ([`InPlace::import`]), or has
+    /// one made now ([`Self::making`]), with a page in `pages`.
+    fn imported_over(&self, pages: &PagesOf) -> Vec<u64> {
+        (self.by_block.iter())
+            .filter(|(block, cache)| {
+                cache.in_place.import.is_some() || self.making.contains_key(block)
+            })
+            .filter(|(_, cache)| {
+                (cache.in_place.unmade.as_ref()).is_some_and(|unmade| pages.meet(unmade.runs()))
+            })
+            .map(|(&block, _)| block)
+            .collect()
     }
 
     /// Whether the block at `block`'s cache lies over the pages an image in place was made over
@@ -14215,6 +14230,62 @@ impl<P: Platform> Caches<P> {
         self.wait_unmade_within(&mut state, &[block], bound);
     }
 
+    /// Waits, on the calling thread, with no lock held, for the command buffers begun or committed
+    /// that may write a surface with a page in `pages` whose pages an import holds, so through an
+    /// image in place, and for a make in place over such a surface, [`super::IMPORT_WAIT`] at most
+    /// on `now`; then marks those surfaces made, as a make in place's span does, so a begin that
+    /// uses one, a make over one and the answer of one's release wait until the hold drops: for
+    /// an import of the pages that is not the surface's, which on some hosts undoes such writes
+    /// (`surface_pages`, "An import over pages imported already"). Past the bound the surfaces are
+    /// marked all the same, but one a make holds, and the import is counted as one over work. A
+    /// begin waits within a bound of its own ([`HOLD_BEGIN_BOUND`]), so neither waits for the other
+    /// for good.
+    pub(crate) fn hold_writers(
+        self: &Arc<Self>,
+        pages: &PagesOf,
+        now: &dyn Fn() -> MonoTime,
+    ) -> WritersHeld<P> {
+        let mut held = WritersHeld {
+            caches: Arc::clone(self),
+            made: Vec::new(),
+        };
+        let mut st = self.lock();
+        let blocks = st.imported_over(pages);
+        if blocks.is_empty() {
+            return held;
+        }
+        let start = now();
+        loop {
+            let ends = (blocks.iter()).find_map(|&b| st.unended(b, true, 0, u64::MAX));
+            let begun =
+                (blocks.iter()).any(|&b| st.making.contains_key(&b) || st.pending(b, true) > 0);
+            if ends.is_none() && !begun {
+                break;
+            }
+            if now().saturating_duration_since(start) >= super::IMPORT_WAIT {
+                super::import_over_work("a command buffer that writes a surface");
+                break;
+            }
+            match ends {
+                Some((_, event, value, _)) => {
+                    drop(st);
+                    let slice = u64::try_from(FILL_WAIT_SLICE.as_millis()).unwrap_or(u64::MAX);
+                    event.wait_until_signaled_value(value, slice);
+                    st = self.lock();
+                }
+                None => st.wait_for(&self.moved, FILL_WAIT_SLICE),
+            }
+        }
+        for block in blocks {
+            if let Entry::Vacant(free) = st.making.entry(block) {
+                held.made
+                    .push((block, Arc::clone(free.insert(Landing::new()))));
+            }
+        }
+        drop(st);
+        held
+    }
+
     /// Waits, on the calling thread, with no lock held, for the staged copies' reads of the block
     /// at `block`'s pages owed and not made yet ([`OwedRead`]): for a `SURFACE_PAGES` that named
     /// the block, once its cache took the pages it names, so no read of the pages it had is owed
@@ -14238,6 +14309,31 @@ impl<P: Platform> Caches<P> {
     ) -> bool {
         let landings = self.lock().copies_into(runs);
         (landings.iter()).all(|landing| landing.wait(&mut after(timeout)))
+    }
+}
+
+/// The surfaces whose writers wait for an import of some of their pages
+/// ([`Caches::hold_writers`]), each marked made ([`SurfaceCaches::making`]) until this drops, with
+/// no lock of the caches' held.
+pub(crate) struct WritersHeld<P: Platform> {
+    caches: Arc<Caches<P>>,
+    made: Vec<(u64, Arc<Landing>)>,
+}
+
+impl<P: Platform> Drop for WritersHeld<P> {
+    fn drop(&mut self) {
+        if self.made.is_empty() {
+            return;
+        }
+        let mut st = self.caches.lock();
+        for (block, _) in &self.made {
+            st.making.remove(block);
+        }
+        drop(st);
+        self.caches.moved.notify_all();
+        for (_, made) in &self.made {
+            made.land();
+        }
     }
 }
 

@@ -813,6 +813,34 @@ const PAGES_IMPORT_WAITS: &str = "rt-pages-import-waits";
 const PAGES_IMPORT_WAIT_NS: &str = "rt-pages-import-wait-ns";
 const PAGES_IMPORT_WAIT_MAX_NS: &str = "rt-pages-import-wait-max-ns";
 
+/// How long a pages block's `SURFACE_PAGES` waits at most, where an import may write its pages, for
+/// the GPU work that may write them through an earlier import
+/// ([`surface_pages`], "An import over pages imported already").
+pub(crate) const IMPORT_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The pages blocks' views imported though GPU work that may write their pages through an earlier
+/// import had not ended within the bound ([`IMPORT_WAIT`]), on a platform whose imports write
+/// their pages: a GPU write to the first byte of a page while the import was made is lost.
+const IMPORT_OVER_WORK: &str = "rt-pages-import-over-work";
+
+/// Whether a view was so imported: its line is logged the first time alone, the rest counted
+/// (docs/conventions.md).
+static OVER_WORK_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// A pages block's view is about to be imported over GPU work that may write its pages, `work`
+/// ([`IMPORT_OVER_WORK`]).
+pub(crate) fn import_over_work(work: &str) {
+    reims_vgpu_vulkan::answer::count_kind(IMPORT_OVER_WORK);
+    if !OVER_WORK_LOGGED.swap(true, Ordering::Relaxed) {
+        log::warn!(
+            target: "reims_vgpu::graphics", kind:% = IMPORT_OVER_WORK;
+            "a no-copy buffer's pages are imported after {IMPORT_WAIT:?} though {work} may still \
+             write them; a GPU write to the first byte of a page meanwhile is lost \
+             ({IMPORT_OVER_WORK}; the rest are counted)"
+        );
+    }
+}
+
 /// The longest such wait so far, which [`PAGES_IMPORT_WAIT_MAX_NS`]'s count rises to.
 static PAGES_IMPORT_WAIT_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2704,6 +2732,33 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .saturating_duration_since(begun)
                 .as_micros()
         );
+    }
+
+    /// The pages the `SURFACE_PAGES` `pages`, of `runs` and with `flags`, would have the platform
+    /// import anew by their pointer ([`surface_pages::SurfaceViews::imports_anew`]): `None` where
+    /// it would import none, a read-only block's among them, whose import is a copy.
+    pub(crate) fn imports_anew(
+        &self,
+        pages: &RgfxSurfacePages,
+        runs: &[RgfxPageRun],
+        flags: u32,
+    ) -> Option<surface_pages::PagesOf> {
+        let kind = flags & (RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY);
+        if kind != RGFX_SURFACE_PAGES_PRIVATE {
+            return None;
+        }
+        let views = self.shared.surface_views.lock();
+        views.imports_anew(&self.platform, pages, runs)
+    }
+
+    /// Waits for the GPU work that may write `pages` through a surface's image in place, and holds
+    /// it off until the hold drops ([`surface_cache::Caches::hold_writers`]).
+    pub(crate) fn hold_surface_writers(
+        &self,
+        pages: &surface_pages::PagesOf,
+    ) -> surface_cache::WritersHeld<P> {
+        let clock = self.platform.clock();
+        (self.surface_caches).hold_writers(pages, &|| clock.now_mono())
     }
 
     /// The GPU address of the view of the pages block at `block`, for its `SURFACE_PAGES`

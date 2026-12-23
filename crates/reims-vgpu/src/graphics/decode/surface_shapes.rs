@@ -7382,6 +7382,101 @@ mod tests {
         }
     }
 
+    /// A no-copy buffer's pages about to be imported, which a surface's image in place lies over
+    /// too, wait for the command buffer that writes the image, though the buffer's process is not
+    /// the writer's, and a begin that uses the surface then waits until the import is made. Past
+    /// the bound the wait ends with the work in flight, counted. Pages that are none of the
+    /// surface's, and those of a read-only block, whose import is a copy, wait for nothing
+    /// (`surface_pages`, "An import over pages imported already")
+    #[test]
+    fn an_import_of_a_surface_s_pages_waits_for_its_writers() {
+        use super::super::surface_pages::tests::RAM;
+        use reims_vgpu_graphics::wire::{
+            RGFX_SURFACE_PAGES_PRIVATE, RGFX_SURFACE_PAGES_READ_ONLY, RgfxPageRun, RgfxSurfacePages,
+        };
+        use std::time::Duration;
+        let mut r = shaped_staged();
+        r.dec.set_view_imports(Arc::new(|_, _, _, _, then| {
+            Some((0x1000_0000, then, crate::platform::fake_known_switch()))
+        }));
+        in_place_of(&r, Some("host-memory"), |_, _| None);
+        writable_at(&mut r, 25, 0);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+        let page = r.page;
+        // The hold of an import of two pages from `first`; the surface's are 1 and 2.
+        let hold = move |dec: &GraphicsDecoder<FakePlatform>, first: u64, flags: u32| {
+            let pages = RgfxSurfacePages {
+                context: 1,
+                block_offset: BLOCK + 0x8000,
+                block_size: 0x2000,
+                length: 2 * page,
+                run_count: 1,
+                ..RgfxSurfacePages::default()
+            };
+            let runs = [RgfxPageRun {
+                address: RAM + first * page,
+                length: 2 * page,
+            }];
+            let over = dec.imports_anew(&pages, &runs, flags);
+            over.map(|over| dec.hold_surface_writers(&over))
+        };
+        let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
+
+        shader_writes(&mut r, 0x100, 25);
+        assert!(hold(&r.dec, 3, RGFX_SURFACE_PAGES_PRIVATE).is_some());
+        assert!(hold(&r.dec, 2, read_only).is_none());
+        let code = "rt-pages-import-over-work";
+        let was = counted(code);
+        let short = Duration::from_millis(50);
+        let long = Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let (let_go, lets_go) = std::sync::mpsc::channel::<()>();
+            let dec = r.dec.sibling();
+            scope.spawn(move || {
+                let hold = hold(&dec, 2, RGFX_SURFACE_PAGES_PRIVATE);
+                held.send(hold.is_some()).unwrap();
+                let _ = lets_go.recv_timeout(long);
+                drop(hold);
+            });
+            assert!(holds.recv_timeout(short).is_err(), "it waits for the write");
+            complete_staged(&r);
+            assert_eq!(holds.recv_timeout(long), Ok(true), "the write ended");
+
+            let caches = Arc::clone(&r.dec.surface_caches);
+            let waits = move || caches.lock().counts().shapes.hold_begin_waits;
+            scope.spawn(move || {
+                assert!(
+                    crate::graphics::tests::eventually(|| waits() == 1),
+                    "the begin waits for the import"
+                );
+                let_go.send(()).unwrap();
+            });
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, true)]);
+        });
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.hold_begin_waits, shapes.hold_begin_gave_up), (1, 0));
+        assert_eq!(counted(code), was, "imported over no work");
+        complete_staged(&r);
+
+        shader_writes(&mut r, 0x102, 25);
+        std::thread::scope(|scope| {
+            let (held, holds) = std::sync::mpsc::channel();
+            let dec = r.dec.sibling();
+            scope.spawn(move || {
+                let hold = hold(&dec, 2, RGFX_SURFACE_PAGES_PRIVATE);
+                held.send(hold.is_some()).unwrap();
+            });
+            let past = (0..1000).any(|_| {
+                r.p.world().clock.advance(super::super::IMPORT_WAIT / 4);
+                holds.recv_timeout(Duration::from_millis(10)) == Ok(true)
+            });
+            assert!(past, "the wait ends at its bound");
+        });
+        assert_eq!(counted(code) - was, 1, "imported over the work");
+        complete_staged(&r);
+    }
+
     /// A refusal in place that depends on the buffer or its place (here `alignment`), and one
     /// over a buffer of another kind of memory than every import of the pages lies in (here
     /// `own`, as on rt a copy of pages whose pointer it refused), is not kept: a later make of

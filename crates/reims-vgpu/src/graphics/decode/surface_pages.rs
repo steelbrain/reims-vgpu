@@ -229,6 +229,17 @@
 //! either, on the M3 Max not even into the next command buffer of the queue, nor on the Radeon Pro
 //! 5300M before a blit's read (**measured** 2026-12-02, docs/graphics-kext/dgpu-oracle.md, Q51).
 //!
+//! **An import over pages imported already.** Where an import writes the first byte of a page back
+//! as it found it (`ApiPlatform::imports_write_pages`, a Windows host's), it undoes what the GPU
+//! wrote there through an earlier import while it was made. A writable pages block's `SURFACE_PAGES`
+//! whose view's import is a new one ([`SurfaceViews::imports_anew`]) waits first, on the surface
+//! worker, for the command buffers that may write its pages through a surface's image in place, and
+//! holds the begins that would until the import is made (`Caches::hold_writers`). The wait ends
+//! at [`IMPORT_WAIT`](super::IMPORT_WAIT), as a command buffer may wait for the guest, which waits
+//! for this answer: the pages are then imported over the work, counted
+//! ([`IMPORT_OVER_WORK`](super::IMPORT_OVER_WORK)), and a write to those bytes meanwhile may be
+//! lost.
+//!
 //! **Read-only pages blocks** (`RGFX_SURFACE_PAGES_READ_ONLY`). A block of pages its process maps
 //! read-only takes only buffers whose GPU writes are dropped ([`READ_ONLY_OPTION`]), which the
 //! platform makes over a copy of their pages (docs/accuracy-ledger.md, `read-only-pages-written`;
@@ -2963,6 +2974,24 @@ impl<P: Platform> SurfaceViews<P> {
     /// mapped while it lives: what an import of a run of it holds ([`Self::private_ram`]).
     pub(crate) fn lease(&self) -> Option<Lease> {
         self.memory.as_ref().map(|(_, lease)| Arc::clone(lease))
+    }
+
+    /// The pages of `runs`, those of the writable pages block `pages` names, where the platform
+    /// would import them anew for its view ([`Self::private_view`]): `None` where it knows no
+    /// view's import, where the cache keeps a view of them with one, which the block takes, and
+    /// where the runs are refused.
+    pub(crate) fn imports_anew(
+        &self,
+        platform: &P,
+        pages: &RgfxSurfacePages,
+        runs: &[RgfxPageRun],
+    ) -> Option<PagesOf> {
+        self.known_imports.as_ref()?;
+        let runs = self.checked_runs(platform, pages, runs).ok()?;
+        let kept = self.cache.find(&runs, runs_hash(&runs), |c| {
+            c.known && c.import.is_some() && c.access == PagesAccess::Writable
+        });
+        kept.is_none().then(|| PagesOf::runs(&runs))
     }
 
     /// The contexts whose GPU work may write the guest's pages through a pages block's import, each
