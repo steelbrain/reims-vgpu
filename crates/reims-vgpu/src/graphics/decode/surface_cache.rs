@@ -250,11 +250,6 @@
 //!   stream, jobs m3-max-38963 and 39112). A release waits [`RELEASE_TURN_MOST`] at most, far
 //!   inside the 10 s the kext waits for its answer; one that copies nothing takes no turn. The
 //!   pages take the same bytes; the answer comes later.
-//! - **The host's own writes.** A device of the host that writes a surface's pages itself (a
-//!   video arm's frame, [`crate::device_writes`]) moves no generation, so each cache's pages
-//!   are watched: a write over them makes the cache's next use fill it whatever its generation,
-//!   and a download or a release before that copies nothing, the pages being newer than the
-//!   cache.
 //! - **After a recovery of the device** (the platform made its lost GPU again,
 //!   [`GpuDevice::recoveries`]): the platform carries each cache's buffer with its contents lost,
 //!   while its pages hold what the CPU wrote and what the last copies out brought, so the pages
@@ -686,8 +681,8 @@ use super::refusing;
 use super::surface_order::Marks;
 use super::surface_pages::{PagesOf, PagesRefusal, SurfaceView, Unmade, buffer_over};
 use super::worker::{Job, Worker};
-use crate::device_writes::{self, Watcher};
 use crate::platform::InPlaceRefused;
+use crate::runs;
 
 mod exported;
 pub(crate) mod saved;
@@ -840,9 +835,6 @@ pub(crate) struct SurfaceCache<P: Platform> {
     layout: Option<Vec<PagesPlane>>,
     /// The CPU's generation of the surface the cache holds; `None` until its first fill.
     generation: Option<u64>,
-    /// The writes of the host's devices over the pages its last fill read ([`Watched::writes`]):
-    /// the pages hold one it does not where they count more.
-    host_read: u64,
     /// A command buffer that may write the cache was committed since the cache was last copied.
     written: bool,
     /// Where the cache may differ from its pages ([`Changed`]): the bytes the host's copies into
@@ -3759,12 +3751,8 @@ pub(crate) struct CacheCounts {
     pub(crate) narrowed: u64,
     pub(crate) narrowed_none: u64,
     pub(crate) unwritten_bytes: u64,
-    /// Downloads answered at once: of a cache nothing wrote since its last copy, or one whose
-    /// pages a device of the host wrote since.
+    /// Downloads answered at once: of a cache nothing wrote since its last copy.
     pub(crate) clean: u64,
-    /// Fills a device of the host's write over the pages asked, and downloads and releases of a
-    /// written cache it kept from copying.
-    pub(crate) host_writes: u64,
     /// Fills a use's [`RGFX_SURFACE_USE_REFILL`] asked at the generation the cache holds, the CPU
     /// having written the pages after the lock that moved it; and refills not made, as a command
     /// buffer that may write the cache was committed since its last copy into the pages
@@ -3896,40 +3884,6 @@ pub(crate) struct CacheCounts {
     pub(crate) shapes: ShapeCounts,
 }
 
-/// One cache's pages, host addresses in the guest's RAM, and how many times a device of the host
-/// wrote over them ([`device_writes`]): a fill reads the writes counted when it is made
-/// ([`SurfaceCache::host_read`]).
-struct Pages {
-    runs: Vec<Range<u64>>,
-    writes: u64,
-}
-
-/// Each cache's [`Pages`], by block. Its lock is a leaf.
-#[derive(Default)]
-struct Watched(Mutex<HashMap<u64, Pages>>);
-
-impl Watched {
-    /// The writes of the host's devices over the block's pages so far.
-    fn writes(&self, block: u64) -> u64 {
-        self.0.lock().get(&block).map_or(0, |p| p.writes)
-    }
-
-    /// [`Self::writes`], with the lock tried: `None` where it is busy.
-    fn try_writes(&self, block: u64) -> Option<u64> {
-        Some(self.0.try_lock()?.get(&block).map_or(0, |p| p.writes))
-    }
-}
-
-impl Watcher for Watched {
-    fn wrote(&self, runs: &[Range<u64>]) {
-        for pages in self.0.lock().values_mut() {
-            if device_writes::overlap(&pages.runs, runs) {
-                pages.writes += 1;
-            }
-        }
-    }
-}
-
 /// The GPU's time in the caches' copies, summed as each copy's command buffer completes
 /// ([`CompletedInfo::gpu_times_ns`]): the fills', and the copies' into the pages (downloads,
 /// releases and early copies). Diagnostics only ([`CacheCounts`]'s `fill_gpu_ns` and
@@ -3983,8 +3937,8 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The queues gone whose end event a cache still names, for a later copy of it to wait for:
     /// each let go of once none does ([`Self::sweep_gone`]).
     gone: HashSet<u64>,
-    /// The caches' pages, watched for the host's devices' writes while this lives.
-    watched: Arc<Watched>,
+    /// Each cache's pages by block: their host addresses in the guest's RAM, [`runs::sorted`].
+    pages_at: HashMap<u64, Vec<Range<u64>>>,
     counts: CacheCounts,
     /// By block: the command buffers begun and not finished that use its cache ([`Caches`]).
     pending: HashMap<u64, Users>,
@@ -4376,15 +4330,13 @@ struct Deferred<P: Platform> {
 
 /// What a deferred copy does.
 enum Asked<P: Platform> {
-    /// A fill, as of CPU generation `generation`, which the uses counted after it read, and of
-    /// the host's devices' writes over the pages counted when it was asked (`host`); `filled` is
-    /// told what it made ([`DeferredFill`]).
+    /// A fill, as of CPU generation `generation`, which the uses counted after it read; `filled`
+    /// is told what it made ([`DeferredFill`]).
     Fill {
         generation: u64,
-        host: u64,
         filled: Arc<DeferredFill>,
-        /// Of the shapes alone ([`SurfaceCaches::fill_shapes`]): the generation and the host's
-        /// writes are those the cache holds when it is asked.
+        /// Of the shapes alone ([`SurfaceCaches::fill_shapes`]): the generation is the one the
+        /// cache holds when it is asked.
         shapes: bool,
         /// The command buffer whose begin asked it ([`SurfaceCaches::asker`]).
         by: Option<Asker>,
@@ -4515,9 +4467,6 @@ impl<P: Platform> SurfaceCaches<P> {
     /// No caches, each fill telling `on_fill_done` as it finishes, and what a begin reads without
     /// their lock telling `unlocked`.
     fn new(on_fill_done: Arc<OnceLock<FillHook>>, unlocked: Arc<Unlocked>) -> Self {
-        let watched = Arc::new(Watched::default());
-        let watcher: Arc<dyn Watcher> = Arc::clone(&watched) as Arc<dyn Watcher>;
-        device_writes::watch(&watcher);
         SurfaceCaches {
             early: true,
             by_block: HashMap::default(),
@@ -4531,7 +4480,7 @@ impl<P: Platform> SurfaceCaches<P> {
             ends: HashMap::default(),
             unsignalled: HashSet::default(),
             gone: HashSet::default(),
-            watched,
+            pages_at: HashMap::default(),
             counts: CacheCounts::default(),
             pending: HashMap::default(),
             deferred: HashMap::default(),
@@ -4802,7 +4751,7 @@ impl<P: Platform> SurfaceCaches<P> {
     fn keeps(&self, block: u64, length: u64, host_pages: &[Range<u64>]) -> bool {
         (self.by_block.get(&block)).is_some_and(|cache| {
             cache.length == length
-                && (self.watched.0.lock().get(&block)).is_some_and(|p| p.runs == host_pages)
+                && (self.pages_at.get(&block)).is_some_and(|pages| pages == host_pages)
         })
     }
 
@@ -4817,7 +4766,7 @@ impl<P: Platform> SurfaceCaches<P> {
     ) -> RaiseResult<bool> {
         // A copy the platform refuses leaves the pages without the cache's write, which the fill
         // after it then drops: the pages are the surface's from its naming on.
-        if self.written_since_host(block) {
+        if self.written_since_copy(block) {
             self.write_back(device, block, CopyAnswers::none(), None)?;
         }
         self.fill_named_again(device, block, generation)?;
@@ -4907,7 +4856,6 @@ impl<P: Platform> SurfaceCaches<P> {
                 surface: exported::CacheSurface::new(video, layout.as_deref()),
                 layout,
                 generation: None,
-                host_read: 0,
                 written: false,
                 // Its make's zeros, not its pages' bytes, until its first fill.
                 changed: Changed::All,
@@ -4941,11 +4889,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 named: None,
             },
         );
-        let pages = Pages {
-            runs: host_pages,
-            writes: 0,
-        };
-        self.watched.0.lock().insert(block, pages);
+        self.pages_at.insert(block, host_pages);
         self.owed.insert(block);
         self.hold_bytes(if memory.counted { bytes } else { 0 });
         self.counts.made += 1;
@@ -5122,7 +5066,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// as zeros ([`Self::zeros_of_new`]). Where it `carried` pages (their host addresses in the
     /// guest's RAM `host_pages`), it owes a first fill of them at generation 0, as a new cache
     /// owes one of its pages ([`Caches::make`]), which lands over the zeros, and their pages are
-    /// watched until the block's are named. `Ok(false)`, with no cache, where the deferred
+    /// the block's until its own are named. `Ok(false)`, with no cache, where the deferred
     /// caches' budget has no room for it now (what was made then stays in `made`, for the caller
     /// to let go of with the lock let go of), or the platform made no buffer or no transfer queue
     /// for it. A cache the block had goes first, as at a release ([`SurfaceCaches::released`]).
@@ -5183,7 +5127,6 @@ impl<P: Platform> SurfaceCaches<P> {
                 layout,
                 // A carrying block holds no generation until its first fill, as a new cache.
                 generation: (!carries).then_some(0),
-                host_read: 0,
                 written: false,
                 // Its make's zeros, and what it carried, until its first copy with its pages
                 // named.
@@ -5219,11 +5162,7 @@ impl<P: Platform> SurfaceCaches<P> {
             },
         );
         if carries {
-            let pages = Pages {
-                runs: host_pages,
-                writes: 0,
-            };
-            self.watched.0.lock().insert(block, pages);
+            self.pages_at.insert(block, host_pages);
             self.owed.insert(block);
             self.counts.carried += 1;
         }
@@ -5357,11 +5296,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 cache.in_place.unmade = unmade;
             }
         }
-        let pages = Pages {
-            runs: host_pages,
-            writes: 0,
-        };
-        self.watched.0.lock().insert(block, pages);
+        self.pages_at.insert(block, host_pages);
         self.counts.attached += 1;
         Ok(Some(true))
     }
@@ -5386,11 +5321,7 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.carried = None;
             cache.changed = Changed::All;
         }
-        let pages = Pages {
-            runs: host_pages,
-            writes: 0,
-        };
-        self.watched.0.lock().insert(block, pages);
+        self.pages_at.insert(block, host_pages);
         self.counts.attached += 1;
         self.counts.attached_copied += 1;
         Some(true)
@@ -5852,27 +5783,23 @@ impl<P: Platform> SurfaceCaches<P> {
         })
     }
 
-    /// What the block at `block`'s cache holds once the fills asked of it are made: the CPU's
-    /// generation of the surface, and the host's devices' writes over its pages counted when the
-    /// last was asked ([`Watched::writes`]); `None` where it has no cache.
-    fn will_hold(&self, block: u64) -> Option<(Option<u64>, u64)> {
+    /// The CPU's generation of the surface the block at `block`'s cache holds once the fills
+    /// asked of it are made; `None` where it has no cache.
+    fn will_hold(&self, block: u64) -> Option<Option<u64>> {
         let cache = self.by_block.get(&block)?;
         let asked = (self.deferred.get(&block)).and_then(|q| {
             q.iter().rev().find_map(|d| match &d.copy {
-                Asked::Fill {
-                    generation, host, ..
-                } => Some((Some(*generation), *host)),
+                Asked::Fill { generation, .. } => Some(Some(*generation)),
                 Asked::Out(_) => None,
             })
         });
-        Some(asked.unwrap_or((cache.generation, cache.host_read)))
+        Some(asked.unwrap_or(cache.generation))
     }
 
     /// Whether a use or a present of the block at `block` at CPU generation `generation` needs
     /// a fill of its cache first: the cache holds, or will hold once the fills asked of it are
-    /// made ([`Self::will_hold`]), an older generation than that, or none, or a device of the
-    /// host wrote its pages since; or one of its shapes ([`Self::owes_shape_fill`]). False for a
-    /// block with no cache.
+    /// made ([`Self::will_hold`]), an older generation than that, or none; or one of its shapes
+    /// ([`Self::owes_shape_fill`]). False for a block with no cache.
     fn needs_fill_at(&self, block: u64, generation: u64) -> bool {
         self.fills_at(block, generation) || self.owes_shape_fill(block)
     }
@@ -5911,8 +5838,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let block = u.block_offset;
         let encoded = (reach.named.iter()).any(|&(b, encoded)| b == block && encoded);
         let alone = reach.video && !reach.work && encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0;
-        let newer = (self.will_hold(block))
-            .is_some_and(|(held, _)| held.is_none_or(|held| u.cpu_gen > held));
+        let newer =
+            (self.will_hold(block)).is_some_and(|held| held.is_none_or(|held| u.cpu_gen > held));
         self.encode_reads_pages(block, newer, alone)
     }
 
@@ -5970,12 +5897,10 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Whether a need of the block at `block`'s cache at `generation` fills it from its pages:
-    /// the cache holds an older generation, or a device of the host's wrote the pages since its
-    /// last fill. Not a fill of its shapes alone ([`Self::needs_fill_at`]).
+    /// the cache holds an older generation. Not a fill of its shapes alone
+    /// ([`Self::needs_fill_at`]).
     fn fills_at(&self, block: u64, generation: u64) -> bool {
-        self.will_hold(block).is_some_and(|(held, host)| {
-            held.is_none_or(|held| generation > held) || self.watched.writes(block) > host
-        })
+        (self.will_hold(block)).is_some_and(|held| held.is_none_or(|held| generation > held))
     }
 
     /// Whether the use `u` needs a fill of its block's cache first: [`Self::needs_fill_at`] of its
@@ -6013,7 +5938,7 @@ impl<P: Platform> SurfaceCaches<P> {
             return Refill::None;
         }
         let block = u.block_offset;
-        if self.will_hold(block).and_then(|(held, _)| held) != Some(u.cpu_gen) {
+        if self.will_hold(block).flatten() != Some(u.cpu_gen) {
             return Refill::None;
         }
         let written = (self.by_block.get(&block)).is_some_and(|cache| cache.written)
@@ -6030,8 +5955,7 @@ impl<P: Platform> SurfaceCaches<P> {
     ///
     /// Where `decoded` gives the planes the buffer's decodes write whole of the block's surface
     /// ([`Reach::decoded`]), the first fill the cache owes is taken as met instead, where it is of
-    /// the use's generation or a newer one and no device of the host wrote the pages since the
-    /// make ([`Self::take_decoded`]): the use reads nothing of the cache, which the picture
+    /// the use's generation or a newer one ([`Self::take_decoded`]): the use reads nothing of the cache, which the picture
     /// lands over. Where the buffer's work is `video` alone, which reads and writes the buffer,
     /// not the shapes' images, a shape's write the buffer lacks is copied into it first, as a
     /// shape's fill copies it ([`Self::writes_back_first`]); and so it is where a guest texture
@@ -6063,11 +5987,10 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some(planes) = decoded {
             self.take_decoded(block, u.cpu_gen, planes);
         }
-        let Some((held, host)) = self.will_hold(block) else {
+        let Some(held) = self.will_hold(block) else {
             return (None, Ok((false, None)));
         };
         let older = held.is_none_or(|held| u.cpu_gen > held);
-        let host_wrote = self.watched.writes(block) > host;
         self.settle(block, u);
         let refill = self.refill(u);
         if refill == Refill::Kept {
@@ -6089,17 +6012,14 @@ impl<P: Platform> SurfaceCaches<P> {
             // fill still, for the next use that reads it (the module doc, "Encodes from the
             // pages").
             pages.push(block);
-        } else if older || host_wrote || refill == Refill::Fill {
-            if !older && host_wrote {
-                self.counts.host_writes += 1;
-            } else if !older {
+        } else if older || refill == Refill::Fill {
+            if !older {
                 self.counts.refills += 1;
             }
             if waits {
                 // A refill alone is decided again as it is made ([`Asked::Fill`]'s `refill`): a
                 // command buffer it follows may write the cache in its walk.
-                let refill_only = !older && !host_wrote;
-                self.defer_fill_as(device, block, u.cpu_gen, refill_only);
+                self.defer_fill_as(device, block, u.cpu_gen, !older);
             } else {
                 filled = self.fill(device, block, u.cpu_gen).map(|_| ());
             }
@@ -7548,23 +7468,19 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// The first fill the block at `block`'s cache owes taken as met by a decode that writes the
     /// whole of `planes`, the surface's two (the module doc, "Fill"), named by a use of CPU
-    /// generation `generation`: where the fill owed is of that generation or a newer one, and no
-    /// device of the host wrote the pages since the make. The cache holds that generation, its
+    /// generation `generation`: where the fill owed is of that generation or a newer one. The
+    /// cache holds that generation, its
     /// zeros until the picture lands ([`SurfaceCache::zeros`]), and copies into the pages only
     /// the planes' rows where the kext gave no layout ([`SurfaceCache::texels`]). Where the cache
     /// has its surface, its plane shapes' fills are taken as met too, as the picture lands over
     /// them (`exported::take_plane_fills`).
     fn take_decoded(&mut self, block: u64, generation: u64, planes: &[PagesPlane; 2]) {
-        let host = self.watched.writes(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
             return;
         };
         let Some(owed) = cache.first_fill.filter(|&owed| generation <= owed) else {
             return;
         };
-        if host > cache.host_read {
-            return;
-        }
         cache.generation = Some(owed);
         cache.first_fill = None;
         cache.owner = None;
@@ -7698,25 +7614,20 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether the use `u` waits on the GPU for no copy of its block's cache where it is begun
     /// now ([`Self::before_one`]): the block has no cache, or its cache needs no fill for it,
-    /// no copy of it asked and not made is one it follows, and its last fill is done. `None`
-    /// where the lock of the pages' watch is busy: a doorbell's thread tries it
-    /// ([`Caches::waits_for_nothing`]).
-    fn waits_for_nothing(&self, u: &RgfxOpSurfaceUse) -> Option<bool> {
+    /// no copy of it asked and not made is one it follows, and its last fill is done.
+    fn waits_for_nothing(&self, u: &RgfxOpSurfaceUse) -> bool {
         let block = u.block_offset;
-        let (Some(cache), Some((held, host))) = (self.by_block.get(&block), self.will_hold(block))
-        else {
-            return Some(true);
+        let (Some(cache), Some(held)) = (self.by_block.get(&block), self.will_hold(block)) else {
+            return true;
         };
-        let host_writes = self.watched.try_writes(block)?;
         let fills = held.is_none_or(|held| u.cpu_gen > held)
-            || host_writes > host
             || self.refill(u) == Refill::Fill
             || self.owes_shape_fill(block);
         let writes = u.flags & RGFX_SURFACE_USE_WRITES != 0;
         let follows = (self.deferred.get(&block))
             .is_some_and(|q| writes || q.iter().any(|d| matches!(d.copy, Asked::Fill { .. })));
         let filled = (self.transfer.as_ref()).is_none_or(|t| t.fills.reached(cache.filled_at));
-        Some(!fills && !follows && filled)
+        !fills && !follows && filled
     }
 
     /// Whether the block at `block`'s cache has its event, which the command buffers that follow
@@ -7816,8 +7727,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Whether a download of the block at `block` asked now would commit its copy at once
     /// ([`Self::download`]): no command buffer begun and not finished may write its cache, no
     /// copy of it waits for one, and one wrote it since its last copy. A download that
-    /// would then copy nothing all the same (the pages a device of the host's wrote, or the
-    /// CPU's generation past the cache's) is counted as one that copies.
+    /// would then copy nothing all the same (the CPU's generation past the cache's) is counted as
+    /// one that copies.
     fn copies_now(&self, block: u64) -> bool {
         if self.pending(block, true) > 0 || self.deferring(block) {
             return false;
@@ -7856,12 +7767,11 @@ impl<P: Platform> SurfaceCaches<P> {
         generation: u64,
         refill: bool,
     ) -> Arc<DeferredFill> {
-        let held = self.will_hold(block).and_then(|(held, _)| held);
+        let held = self.will_hold(block).flatten();
         let generation = held.map_or(generation, |held| held.max(generation));
         let filled = DeferredFill::new();
         let fill = Asked::Fill {
             generation,
-            host: self.watched.writes(block),
             filled: Arc::clone(&filled),
             shapes: false,
             by: self.asker.take(),
@@ -7879,11 +7789,10 @@ impl<P: Platform> SurfaceCaches<P> {
     /// them, once their walks marked the shapes they wrote dirty, and waited for on the GPU by
     /// the uses counted after it. What it made, once it is.
     fn defer_shapes_fill(&mut self, device: &P::Device, block: u64) -> Arc<DeferredFill> {
-        let (held, host) = self.will_hold(block).unwrap_or((None, 0));
+        let held = self.will_hold(block).flatten();
         let filled = DeferredFill::new();
         let fill = Asked::Fill {
             generation: held.unwrap_or(0),
-            host,
             filled: Arc::clone(&filled),
             shapes: true,
             by: self.asker.take(),
@@ -8274,8 +8183,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// The early copies behind command buffer `writer`, just committed on queue `queue`, whose
     /// counts among the caches' users are `counts` (the module doc): each cache it may write
     /// whose surface reads back ([`ReadBack`]), where its write is the only one since the cache's
-    /// last copy and no device of the host wrote the pages since its last fill, is copied into
-    /// its pages by a command buffer of the host's. Where the writer holds a video encoder that
+    /// last copy, is copied into its pages by a command buffer of the host's. Where the writer holds a video encoder that
     /// buffer is committed on `on`, the writer's own queue, right behind it, so the copy starts as
     /// the writer's work ends, waiting for nothing else, and signals that queue's end event next.
     /// Any other writer's is committed on the host's read-back queue ([`Transfer::read_back`]),
@@ -8310,9 +8218,6 @@ impl<P: Platform> SurfaceCaches<P> {
             else {
                 continue;
             };
-            if self.watched.writes(block) > cache.host_read {
-                continue;
-            }
             // Off the writer's queue, the copy waits for the writer's end, which it signalled.
             let after = if signals == queue {
                 None
@@ -8451,8 +8356,7 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Fills the cache of the block at `block` from the surface's pages, as of CPU generation
     /// `generation` or the newer one it holds, on the transfer queue, after every command buffer
-    /// that used it before, reading the host's devices' writes over the pages so far; where a
-    /// deferred copy is being made ([`Self::carry_out`]), the fill's command buffer signals its
+    /// that used it before; where a deferred copy is being made ([`Self::carry_out`]), the fill's command buffer signals its
     /// event. The transfer event's value at which it is done; `None` where it made none. A fill
     /// the platform refused a command of, or made no transfer queue or command buffer for, fails
     /// the command buffer whose begin asked it (the module doc, "Refused copies";
@@ -8477,7 +8381,6 @@ impl<P: Platform> SurfaceCaches<P> {
             self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
-        let host = self.watched.writes(block);
         let signal =
             (self.signal_with.as_ref()).map(|(event, number)| (event.clone_ref(), *number));
         let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
@@ -8601,7 +8504,6 @@ impl<P: Platform> SurfaceCaches<P> {
             // copies").
             if copied.recorded() {
                 cache.generation = Some(cache.generation.map_or(generation, |g| g.max(generation)));
-                cache.host_read = host;
                 // A stand-in home lacks the pages' texels the fill brought; a home over the
                 // pages holds them.
                 if let Some(home) = cache.wide.as_mut().filter(|home| !home.pages) {
@@ -8851,8 +8753,7 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Fills the cache of the block at `block` where it holds, or will hold once the fills asked
-    /// of it are made, an older generation than `generation`, or a device of the host wrote its
-    /// pages since ([`Self::needs_fill_at`]): a present of the surface shows the pages as of that
+    /// of it are made, an older generation than `generation` ([`Self::needs_fill_at`]): a present of the surface shows the pages as of that
     /// generation; else its shapes that owe a fill, the present's texture's among them
     /// ([`Self::fill_shapes`]). Filled at once where no command buffer begun and not finished uses
     /// the cache and no copy of it waits, else in the finish of the last of them
@@ -8864,13 +8765,12 @@ impl<P: Platform> SurfaceCaches<P> {
         block: u64,
         generation: u64,
     ) -> RaiseResult<Option<FillWait>> {
-        let Some((held, host)) = self.will_hold(block) else {
+        let Some(held) = self.will_hold(block) else {
             return Ok(None);
         };
         let older = held.is_none_or(|held| generation > held);
-        let host_wrote = self.watched.writes(block) > host;
         let waits = self.pending(block, false) > 0 || self.deferring(block);
-        if !older && !host_wrote {
+        if !older {
             // A shape that owes its fill, the present's texture's among them, takes it.
             if !self.owes_shape_fill(block) {
                 return Ok(None);
@@ -8881,9 +8781,6 @@ impl<P: Platform> SurfaceCaches<P> {
             }
             self.fill_shapes(device, block)?;
             return Ok(self.last_fill(block));
-        }
-        if !older {
-            self.counts.host_writes += 1;
         }
         if waits {
             let filled = self.defer_fill(device, block, generation);
@@ -8899,8 +8796,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// one, and it has no cache, or one no command buffer wrote since its last copy whose last
     /// early copy, if any, and last copy on the transfer queue, if any, have landed (their locks
     /// tried). Where so, the download's counts are kept as `download` keeps them; where not,
-    /// nothing is changed, and a cache a command buffer wrote is left to `download`, whatever a
-    /// device of the host wrote of its pages. Allocates and frees nothing.
+    /// nothing is changed, and a cache a command buffer wrote is left to `download`. Allocates
+    /// and frees nothing.
     fn downloaded_now(&mut self, block: u64) -> bool {
         if self.pending(block, true) > 0 || self.deferring(block) {
             return false;
@@ -8929,8 +8826,8 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// `SURFACE_DOWNLOAD` of the block at `block`: the pages written from its cache, after every
-    /// command buffer that used it, where one that may write it was committed since its last copy,
-    /// no device of the host wrote the pages since its last fill, and the CPU's generation `cpu`
+    /// command buffer that used it, where one that may write it was committed since its last copy
+    /// and the CPU's generation `cpu`
     /// of the surface, as the copy is made, is not past the cache's ([`Self::behind_the_cpu`]);
     /// `answers` done once the pages hold it, at once where nothing is to copy, or failed where
     /// the platform refused a command of the copy, its own or one in flight it waits for (the
@@ -8947,7 +8844,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some(trace) = trace {
             trace.cache(&self.by_block, block);
         }
-        let written = self.written_since_host(block);
+        let written = self.written_since_copy(block);
         if !written || self.behind_the_cpu(block, cpu, "SURFACE_DOWNLOAD") {
             // An early copy, landed or not, holds the cache's last write: answered as it lands.
             // So does a copy on the transfer queue not yet landed, which an earlier download whose
@@ -8989,8 +8886,7 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// The block at `block` went (its `BLOCK_RELEASE`, of `RGFX_BLOCK_RELEASE_*` `flags`): its
-    /// cache goes once the pages hold what a buffer wrote of it, unless a device of the host wrote
-    /// them since its last fill, or the CPU's generation `cpu` of the surface, as the copy is
+    /// cache goes once the pages hold what a buffer wrote of it, unless the CPU's generation `cpu` of the surface, as the copy is
     /// made, is past the cache's ([`Self::behind_the_cpu`]); `answers` done then, at once where
     /// nothing is to copy, or failed where the platform refused a command of the copy (the
     /// module doc, "Refused copies"). A release whose surface had no client left (`RGFX_BLOCK_RELEASE_NO_CLIENT`) copies
@@ -9028,7 +8924,7 @@ impl<P: Platform> SurfaceCaches<P> {
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS);
         }
         let answers = after_reads(reads, answers);
-        let written = self.written_since_host(block);
+        let written = self.written_since_copy(block);
         let flagged = flags & RGFX_BLOCK_RELEASE_UNHELD != 0;
         let unheld = written && flagged && clients == Some(0);
         if flagged {
@@ -9072,7 +8968,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 self.counts.unattached += 1;
             }
         }
-        self.watched.0.lock().remove(&block);
+        self.pages_at.remove(&block);
         if let Some(reserve) = self.reserved.remove(&block) {
             self.give_back(reserve);
         }
@@ -9292,8 +9188,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// named pages, and a buffer wrote it since its last copy, or one begun and not finished, or a
     /// copy deferred behind one, may still. Not one the kext flags unheld whose header counts no
     /// client (`unheld`), which drops the cache uncopied. A release that copies nothing all the
-    /// same (a device of the host wrote the pages, or the CPU's generation moved) gives its turn
-    /// back at once.
+    /// same (the CPU's generation moved) gives its turn back at once.
     fn release_may_copy(&self, block: u64, unheld: bool) -> bool {
         let Some(cache) = self.by_block.get(&block) else {
             return false;
@@ -9315,29 +9210,23 @@ impl<P: Platform> SurfaceCaches<P> {
         }
     }
 
-    /// The copies of caches into pages among host addresses `runs` ([`device_writes::sorted`])
+    /// The copies of caches into pages among host addresses `into` ([`runs::sorted`])
     /// asked and not yet landed: a release's from its ask, or one on the transfer queue.
-    fn copies_into(&self, runs: &[Range<u64>]) -> Vec<Arc<Landing>> {
+    fn copies_into(&self, into: &[Range<u64>]) -> Vec<Arc<Landing>> {
         (self.into_pages.iter())
-            .filter(|c| !c.landing.landed() && device_writes::overlap(&c.runs, runs))
+            .filter(|c| !c.landing.landed() && runs::overlap(&c.runs, into))
             .map(|c| Arc::clone(&c.landing))
             .collect()
     }
 
     /// Whether the block's cache holds a command buffer's write the pages do not: one was
-    /// committed since its last copy, and no device of the host wrote the pages since its last
-    /// fill. Where one did, its write is the newer, and the cache's is dropped. A last copy
-    /// that landed short is taken back first ([`SurfaceCache::take_refused_out`]).
-    fn written_since_host(&mut self, block: u64) -> bool {
-        let host = self.watched.writes(block);
+    /// committed since its last copy. A last copy that landed short is taken back first
+    /// ([`SurfaceCache::take_refused_out`]).
+    fn written_since_copy(&mut self, block: u64) -> bool {
         let Some(cache) = self.by_block.get_mut(&block) else {
             return false;
         };
         cache.take_refused_out();
-        if cache.written && host > cache.host_read {
-            cache.written = false;
-            self.counts.host_writes += 1;
-        }
         cache.written
     }
 
@@ -9651,7 +9540,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 own,
             });
         }
-        let runs = (self.watched.0.lock().get(&block)).map_or_else(Vec::new, |p| p.runs.clone());
+        let runs = self.pages_at.get(&block).cloned().unwrap_or_default();
         self.note_into(runs, &landing);
         if !whole {
             copy_refused(
@@ -9923,7 +9812,7 @@ impl<P: Platform> SurfaceCaches<P> {
         self.owed.clear();
         self.deferred_bytes = 0;
         self.cache_bytes = 0;
-        self.watched.0.lock().clear();
+        self.pages_at.clear();
         // What waits for a deferred copy, on the GPU or for a present, waits for it no more.
         for d in deferred.values().flatten() {
             if let Some(event) = &d.event {
@@ -13074,27 +12963,18 @@ impl<P: Platform> Caches<P> {
     /// at its begin ([`Self::before_answering`]), so it gets its `CB_SUBMITTED` at its take: no block of
     /// them that has a cache needs a fill ([`SurfaceCaches::needs_fill`]), or follows a copy of
     /// its cache asked and not yet made ([`SurfaceCaches::follow`]), and each one's last fill is
-    /// done. Answered waiting for nothing and allocating nothing (a doorbell's thread), each lock
-    /// tried: `None` where one is busy.
+    /// done. Answered waiting for nothing and allocating nothing (a doorbell's thread), the lock
+    /// tried: `None` where it is busy.
     pub(crate) fn waits_for_nothing(
         &self,
         mut uses: impl Iterator<Item = RgfxOpSurfaceUse>,
     ) -> Option<bool> {
         let mut state = self.try_lock()?;
-        let (mut cached, mut busy) = (false, false);
+        let mut cached = false;
         let none = uses.all(|u| {
             cached |= state.has(u.block_offset);
-            match state.waits_for_nothing(&u) {
-                Some(none) => none,
-                None => {
-                    busy = true;
-                    false
-                }
-            }
+            state.waits_for_nothing(&u)
         });
-        if busy {
-            return None;
-        }
         // Counted where a block of them has a cache: a use of one with none waits for nothing.
         if cached {
             match none {
@@ -13726,7 +13606,7 @@ impl<P: Platform> Caches<P> {
                 timed: state.staged.clone(),
             });
             let runs = (state.by_block.contains_key(&block))
-                .then(|| (state.watched.0.lock().get(&block)).map(|p| p.runs.clone()))
+                .then(|| state.pages_at.get(&block).cloned())
                 .flatten();
             match runs {
                 Some(runs) => {
@@ -13910,8 +13790,7 @@ impl<P: Platform> Caches<P> {
 
     /// A cache for the block at `block`, whose surface's pages `view` maps: `Ok(false)` where
     /// the platform made no buffer for it, and the block keeps its view. `host_pages` are the
-    /// pages' host addresses in the guest's RAM, [`device_writes::sorted`], which the host's
-    /// devices' writes are watched over. A new cache is made as zeros
+    /// pages' host addresses in the guest's RAM, [`runs::sorted`]. A new cache is made as zeros
     /// ([`SurfaceCaches::zeros_of_new`]), and owes its first fill from the pages as of
     /// `generation`, the CPU's generation of the surface in the block's header (the module doc,
     /// "Fill"); `Ok(false)` too where the platform made no transfer queue for its copies, or no
@@ -14374,7 +14253,7 @@ impl<P: Platform> Caches<P> {
     }
 
     /// Waits, on the calling thread, for every copy of a cache into the pages of host addresses
-    /// `runs` ([`device_writes::sorted`]) asked and not yet landed
+    /// `runs` ([`runs::sorted`]) asked and not yet landed
     /// ([`SurfaceCaches::copies_into`]), each `timeout` at most, with no lock held: for a
     /// `SURFACE_PAGES` over pages a released block's cache still copies into, whose new block's
     /// buffers the copy would land over. True where none is left.
@@ -19768,78 +19647,6 @@ pub(super) mod tests {
         );
     }
 
-    /// A device of the host's write over a cache's pages has the cache's next use fill it again,
-    /// though of the generation it holds, and once; a write beside them does nothing. A cache a
-    /// buffer wrote is not copied over such a write, at a download or at a release
-    #[test]
-    fn a_host_devices_write_over_the_pages_refills_the_cache_and_is_not_overwritten() {
-        let mut r = cached();
-        let page = r.page;
-        let cache = cache_id(&r);
-        // The block's surface is guest pages 1 and 2.
-        let first = r.ram.host_addr(RAM + page).unwrap().addr().to_u64();
-        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, true)]);
-        r.p.world().complete_all(CompleteOn::Caller);
-        device_writes::wrote(&[first - page..first, first + 2 * page..first + 3 * page]);
-        let mark = r.p.call_log().mark();
-        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
-        assert!(
-            copies(&r.p.call_log().since(mark)).is_empty(),
-            "beside the pages"
-        );
-
-        // Every run lies in the rig's own RAM: the watchers are the process's, and a run past
-        // it would mark the caches of other tests running beside this one written.
-        device_writes::wrote(&[
-            first + page + 8..first + page + 16,
-            first + 5 * page..first + 7 * page,
-        ]);
-        let done = Arc::new(AtomicBool::new(false));
-        let set = Arc::clone(&done);
-        let mark = r.p.call_log().mark();
-        r.dec.surface_download(
-            &r.device,
-            BLOCK,
-            Box::new(move || set.store(true, Ordering::SeqCst)),
-            no_raise(),
-        );
-        assert!(done.load(Ordering::SeqCst), "answered at once");
-        assert!(
-            copies(&r.p.call_log().since(mark)).is_empty(),
-            "the cache is not copied over the host's write"
-        );
-        let mark = r.p.call_log().mark();
-        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 1, false)]);
-        let filled = copies(&r.p.call_log().since(mark));
-        assert_eq!(filled.len(), 1, "filled again, of the same generation");
-        assert_eq!(filled[0].1, cache);
-        r.p.world().complete_all(CompleteOn::Caller);
-        let mark = r.p.call_log().mark();
-        use_surfaces(&mut r, 1, 0x103, &[(BLOCK, 1, true)]);
-        assert!(copies(&r.p.call_log().since(mark)).is_empty(), "once");
-
-        device_writes::wrote(&[first..first + 1, first + 5 * page..first + 7 * page]);
-        let released = Arc::new(AtomicBool::new(false));
-        let set = Arc::clone(&released);
-        let mark = r.p.call_log().mark();
-        r.dec.block_released(
-            &r.device,
-            BLOCK,
-            0,
-            || (),
-            Box::new(move || set.store(true, Ordering::SeqCst)),
-            no_raise(),
-        );
-        assert!(released.load(Ordering::SeqCst), "done at once");
-        assert!(copies(&r.p.call_log().since(mark)).is_empty());
-        let counts = r.dec.caches().counts();
-        assert_eq!(
-            (counts.fills, counts.downloads, counts.host_writes),
-            (2, 0, 3),
-            "generation 1's, the first, and the host's write's"
-        );
-    }
-
     /// A buffer's write that a read-write CPU lock waited for is in the pages before the newer
     /// generation's fill: the lock's download copies it out of the cache, and the fill, after it
     /// on the transfer queue, copies the pages and the CPU's writes back in. A write the kext did
@@ -23047,7 +22854,7 @@ pub(super) mod tests {
     /// The CPU's generation of the surface [`BLOCK`]'s cache holds, or will hold once the fills
     /// asked of it are made.
     fn held_generation(r: &Rig) -> Option<u64> {
-        r.dec.caches().will_hold(BLOCK).and_then(|(held, _)| held)
+        r.dec.caches().will_hold(BLOCK).flatten()
     }
 
     /// Where the caches' copies are staged, the use of a command buffer whose encodes alone read

@@ -1060,8 +1060,6 @@ reims_vgpu::graphics::decode::surface_pages::count
 <reims_vgpu::graphics::decode::surface_cache::SurfaceCaches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::owes_shape_fill
 <reims_vgpu::graphics::decode::surface_cache::SurfaceCaches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::will_hold
 <reims_vgpu::graphics::decode::surface_cache::Caches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::waits_for_nothing::<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<core::iter::adapters::filter::Filter<core::iter::sources::from_fn::FromFn<reims_vgpu::graphics::decode::cmdbuf::op_bodies::{closure#0}>, <reims_vgpu::graphics::decode::cmdbuf::Glance>::uses::{closure#0}>, <reims_vgpu::graphics::decode::cmdbuf::Glance>::uses::{closure#1}>, <reims_vgpu::graphics::decode::cmdbuf::Glance>::uses::{closure#2}>>
-<reims_vgpu::graphics::decode::surface_cache::Watched>::try_writes
-<reims_vgpu::graphics::decode::surface_cache::Watched>::writes
 <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&reims_vgpu::pool::BlockId>
 core::ptr::drop_glue::<core::option::Option<reims_vgpu::graphics::decode::sequencer::Ticket>>
 <reims_vgpu::graphics::decode::sequencer::Ticket as core::ops::drop::Drop>::drop
@@ -1296,7 +1294,7 @@ reims_vgpu_graphics::device::page_runs
 <reims_vgpu::graphics::decode::surface_cache::Caches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::wait_copies_into
 <alloc::vec::Vec<alloc::rcs::arc::Arc<reims_vgpu::graphics::decode::surface_cache::Landing>> as alloc::vec::spec_from_iter::SpecFromIter<alloc::rcs::arc::Arc<reims_vgpu::graphics::decode::surface_cache::Landing>, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::slice::iter::Iter<reims_vgpu::graphics::decode::surface_cache::IntoPages>, <reims_vgpu::graphics::decode::surface_cache::SurfaceCaches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::copies_into::{closure#0}>, <reims_vgpu::graphics::decode::surface_cache::SurfaceCaches<reims_vgpu_vulkan::rt_platform::RtPlatform>>::copies_into::{closure#1}>>>::from_iter
 <reims_vgpu::graphics::decode::surface_pages::SurfaceViews<reims_vgpu_vulkan::rt_platform::RtPlatform>>::host_runs
-reims_vgpu::device_writes::page_runs
+reims_vgpu::runs::page_runs
 rvg_graphics_device_mmio_read
 reims_vgpu_c::ffi::export::<u32, reims_vgpu_c::graphics::rvg_graphics_device_mmio_read::{closure#0}>
 <alloc::boxed::Box<[metal2vulkan_air::ir::module::Param]> as core::clone::Clone>::clone

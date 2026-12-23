@@ -733,8 +733,8 @@ impl<P: Platform> Drop for HeldViews<'_, P> {
 }
 
 /// The host addresses of the guest pages of `runs` in the mapping of the guest's RAM `memory`
-/// names, as runs ([`crate::device_writes::sorted`]): what the host's devices' writes of them
-/// name; none where the device has no map. A page the map does not hold is left out. A
+/// names, as runs ([`crate::runs::sorted`]); none where the device has no map. A page the map
+/// does not hold is left out. A
 /// `SURFACE_PAGES` takes them on the surface worker, before it is carried out, from the map the
 /// decoder keeps, set once at the device's make, with no lock held
 /// (`GraphicsDecoder::wait_copies_into`); the views from their own, the same.
@@ -742,7 +742,7 @@ pub(crate) fn host_runs<P: Platform>(
     memory: Option<&MemoryMap<P>>,
     runs: &[RgfxPageRun],
 ) -> Vec<Range<u64>> {
-    crate::device_writes::page_runs(&host_pages(memory, runs), GUEST_PAGE)
+    crate::runs::page_runs(&host_pages(memory, runs), GUEST_PAGE)
 }
 
 /// [`host_runs`]' pages, one host address each, run by run: each run's pages from its
@@ -3037,8 +3037,8 @@ impl<P: Platform> SurfaceViews<P> {
     }
 
     /// The host addresses of the guest pages of `runs` in the mapping of the guest's RAM the
-    /// memory map names, as runs ([`crate::device_writes::sorted`]): what the host's devices'
-    /// writes of them name. A page the map does not hold is left out.
+    /// memory map names, as runs ([`crate::runs::sorted`]). A page the map does not hold is left
+    /// out.
     pub(crate) fn host_runs(&self, runs: &[RgfxPageRun]) -> Vec<Range<u64>> {
         host_runs(self.memory.as_ref().map(|(memory, _)| &**memory), runs)
     }

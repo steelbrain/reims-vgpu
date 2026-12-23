@@ -25,7 +25,6 @@ mod counted;
 static ALLOCATOR: counted::Counted = counted::Counted;
 
 mod cursor;
-mod device_writes;
 mod entry;
 mod error;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -38,6 +37,7 @@ mod refused;
 /// A unit test's rt devices, let go of as the test's thread ends.
 #[cfg(test)]
 mod rt_test_end;
+mod runs;
 pub mod singleton;
 mod snapshot_bytes;
 mod trail;

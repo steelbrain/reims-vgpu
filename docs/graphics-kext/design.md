@@ -733,12 +733,10 @@ Stages:
       download is answered as that copy lands; a write no download followed
       stops it. A writer that holds a video encoder has the copy on its own
       queue; any other's goes on the host's read-back queue, waiting on the
-      GPU for the writer, so the writer's queue goes on behind it. A write the host's
-      own devices make into the pages (a video device's frame, in a CPU lend
-      or by a device of the host) moves no count: the host watches each
-      cache's pages, and such a write has the cache's next use fill it
-      whatever the count, and keeps a download or a release before that from
-      copying the cache over the write (`reims-vgpu`'s `device_writes.rs`).
+      GPU for the writer, so the writer's queue goes on behind it. No device
+      of the host writes a cached surface's pages: a video device's frame
+      goes into the cache, or, in a CPU lend, under the read-write lock the
+      kext took for it, which moves the count.
       Each choice, by what real GPUs show (M3, AMD and Intel Macs):
       - *Contract, where all agree:* a CPU lock after a GPU write sees it,
         and a GPU use after a read-write lock sees the CPU's writes; the
