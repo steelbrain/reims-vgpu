@@ -434,12 +434,12 @@ static_assert(kRgfxPurgeableNonVolatile == kIOMemoryPurgeableNonVolatile, "op 7'
 static_assert(kRgfxPurgeableVolatile == kIOMemoryPurgeableVolatile, "op 7's volatile");
 static_assert(kRgfxPurgeableEmpty == kIOMemoryPurgeableEmpty, "op 7's empty");
 
-// The unlock seed of cached surface `c` into `seed`, where IOSurface exports it. IOSurface's
+// The unlock seed of cached surface `c` into `seed`, where the kext holds the surface. IOSurface's
 // getter loads a field and takes no lock (rgfxSurfaceLocksSeeds), so it is read under state.lock,
 // inside a CPU lock's op 2 too.
 bool unlockSeedOf(const RgfxCachedSurface &c, uint32_t *seed)
 {
-	if (c.object == nullptr || !rgfxSurfaceUnlockSeedExported())
+	if (c.object == nullptr)
 		return false;
 	*seed = rgfxIOSurfaceUnlockSeed(static_cast<const OSObject *>(c.object));
 	return true;
@@ -790,16 +790,9 @@ OSObject *rgfxSurfaceLocksLookup(RgfxAccelerator *accel, task_t task, uint32_t s
 	return surface;
 }
 
-bool rgfxSurfaceUnlockSeedExported()
-{
-	return &rgfxIOSurfaceUnlockSeed != nullptr && OSKextSymbolIsResolved(rgfxIOSurfaceUnlockSeed);
-}
-
 IOReturn rgfxSurfaceLocksSeeds(RgfxAccelerator *accel, task_t task, uint32_t surfaceId,
                                uint32_t *lockSeed, uint32_t *unlockSeed)
 {
-	if (!rgfxSurfaceUnlockSeedExported())
-		return kIOReturnUnsupported;
 	OSObject *surface = rgfxSurfaceLocksLookup(accel, task, surfaceId);
 	if (!surface)
 		return kIOReturnNotFound;

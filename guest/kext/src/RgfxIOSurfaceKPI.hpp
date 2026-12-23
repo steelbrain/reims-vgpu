@@ -120,12 +120,13 @@ uint32_t rgfxIOSurfaceLockSeed(const OSObject *surface) __asm__("__ZNK9IOSurface
 // IOSurface::getUnlockSeed() const: the surface's unlock seed, which unlockSurface moves at each
 // read-write unlock, as lockSurface moves the lock seed at the lock, and which a GPU write moves
 // with the lock seed (set_current_device_cache, which logs a GPU write made current while the two
-// differ); 0 for a fresh surface, as the lock seed is (on macOS 26.7.1, 25G241, IOSurface exports
-// it, and IOAcceleratorFamily2 and IOGPUFamily import it). Referenced weakly:
-// a release whose IOSurface does not export it binds it to gOSKextUnresolved or 0, and the kext
-// then reads no unlock seed (rgfxSurfaceUnlockSeedExported).
+// differ); 0 for a fresh surface, as the lock seed is (IOAcceleratorFamily2 and IOGPUFamily
+// import it on macOS 26.7.1, 25G241). An import like the others here, never a weak one, whose
+// absence the kext could not tell under OpenCore's linker (docs/lessons.md): IOSurface exports it
+// on macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 for x86-64, and on 14.6.1, 15.6.1,
+// 26.6.2 and 27.0.1 for arm64 (guest/tools/kc-imports.py).
 uint32_t rgfxIOSurfaceUnlockSeed(const OSObject *surface)
-    __asm__("__ZNK9IOSurface13getUnlockSeedEv") __attribute__((weak_import));
+    __asm__("__ZNK9IOSurface13getUnlockSeedEv");
 // IOSurface::lockSurface(unsigned int, unsigned int*) and unlockSurface(unsigned int, unsigned
 // int*): a CPU lock of the surface, as a process's, with IOSurface's lock options
 // (kRgfxIOSurfaceLockReadOnly), the seed after it in `*seed` where not null.

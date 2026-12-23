@@ -13,7 +13,8 @@ guests Ambrosia boots.
 No kernel-range gate, KDK, loader, shim or downloaded build input is used.
 check also verifies guest/graft against the record Graft's tools/vendor.py
 wrote beside it. stage and check both fail a set where a kext leaves one of our
-own symbols undefined that no kext before it in the set defines.
+own symbols undefined that no kext before it in the set defines, and an x86-64
+set where a kext imports a name weakly.
 """
 
 import hashlib
@@ -180,10 +181,10 @@ def stage(out, work, arch="x86_64"):
         exe = kext / "Contents/MacOS" / infos[kext.name]["CFBundleExecutable"]
         if arch not in tool("lipo", "-archs", str(exe)).split():
             raise SystemExit(f"prebuilt: {kext.name} has no {arch} slice")
-    unresolved = unresolved_own(
+    unlinkable = import_errors(
         [(k.name, k / "Contents/MacOS" / infos[k.name]["CFBundleExecutable"]) for k, _, _ in kexts], arch)
-    if unresolved:
-        raise SystemExit("\n".join(f"prebuilt: {e}" for e in unresolved))
+    if unlinkable:
+        raise SystemExit("\n".join(f"prebuilt: {e}" for e in unlinkable))
     # Each kext after those of the set it names.
     ids = [infos[k.name]["CFBundleIdentifier"] for k, _, _ in kexts]
     for i, (kext, _, _) in enumerate(kexts):
@@ -220,7 +221,8 @@ def stage(out, work, arch="x86_64"):
 
 def macho_symbols(exe, arch):
     """The external symbols the Mach-O at `exe` (its `arch` slice, where it is fat) leaves
-    undefined, and those it defines: two sets of names, from its LC_SYMTAB."""
+    undefined, those of them it references weakly, and those it defines: three sets of names,
+    from its LC_SYMTAB."""
     data = Path(exe).read_bytes()
     base = 0
     if int.from_bytes(data[:4], "big") == 0xCAFEBABE:
@@ -235,7 +237,7 @@ def macho_symbols(exe, arch):
     if int.from_bytes(data[base:base + 4], "little") != 0xFEEDFACF:
         raise SystemExit(f"prebuilt: {exe} is not a 64-bit Mach-O")
     ncmds = int.from_bytes(data[base + 16:base + 20], "little")
-    at, undefined, defined = base + 32, set(), set()
+    at, undefined, weak, defined = base + 32, set(), set(), set()
     for _ in range(ncmds):
         cmd, size = (int.from_bytes(data[at + k:at + k + 4], "little") for k in (0, 4))
         if cmd == 0x2:  # LC_SYMTAB
@@ -251,20 +253,30 @@ def macho_symbols(exe, arch):
                     continue
                 if n_type & 0x0E == 0x00:  # N_UNDF
                     undefined.add(name)
+                    if int.from_bytes(data[entry + 6:entry + 8], "little") & 0x40:  # N_WEAK_REF
+                        weak.add(name)
                 elif n_type & 0x0E == 0x0E:  # N_SECT
                     defined.add(name)
         at += size
-    return undefined, defined
+    return undefined, weak, defined
 
 
-def unresolved_own(kexts, arch):
-    """Errors for each of our own symbols (OWN_NAMES) a kext of `kexts`, (name, executable)
-    pairs in the set's order, leaves undefined where no kext before it defines it."""
+def import_errors(kexts, arch):
+    """Errors for the imports of `kexts`, (name, executable) pairs in the set's order, that keep a
+    guest from booting well: each of our own symbols (OWN_NAMES) a kext leaves undefined where no
+    kext before it defines it, and on x86-64 each name a kext imports weakly. Where the kernel
+    lacks such a name OpenCore's linker binds it to 0, which the kernel then rebases by the
+    collection's slide, so the kext reads a nonzero word it cannot tell from a definition and calls
+    it (docs/lessons.md). A name some release lacks is bound through Graft (guest/kext/src/graft.json,
+    `imports`), whose staging leaves no undefined symbol of it."""
     errors, defined = [], set()
     for name, exe in kexts:
-        undefined, exported = macho_symbols(exe, arch)
+        undefined, weak, exported = macho_symbols(exe, arch)
         errors += [f"{name} leaves {symbol} undefined, and no kext before it in the set defines it"
                    for symbol in sorted(undefined) if OWN_NAMES.search(symbol) and symbol not in defined]
+        if arch == "x86_64":
+            errors += [f"{name} imports {symbol} weakly, which OpenCore cannot bind absent"
+                       for symbol in sorted(weak)]
         defined |= exported
     return errors
 
@@ -364,7 +376,7 @@ def check(top):
             exe = kext / "Contents/MacOS" / plist(kext)["CFBundleExecutable"]
             if exe.is_file():
                 kexts.append((kext.name, exe))
-    errors += unresolved_own(kexts, "arm64e" if arm64e else "x86_64")
+    errors += import_errors(kexts, "arm64e" if arm64e else "x86_64")
     if not outputs:
         errors.append(f"{rel / RECORD}: records no outputs")
     for e in errors:

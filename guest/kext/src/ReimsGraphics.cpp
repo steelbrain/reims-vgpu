@@ -2047,8 +2047,9 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 #endif
 
 // IOAcceleratorFamily2's IOAccelMemoryMap::getAssignedGPUVirtualAddressLength() const,
-// referenced weakly and never called (assignedLengthExported). A binder that cannot resolve it
-// binds it to gOSKextUnresolved, as the kernel's linker does, or to 0: either reads as absent.
+// referenced weakly and never called (assignedLengthExported). Graft binds it (src/graft.json),
+// to gOSKextUnresolved where the release lacks it, so OSKextSymbolIsResolved tells; a weak import
+// that OpenCore's linker binds could not be told from one present (docs/lessons.md).
 // An arm64 kernel collection has no IOAcceleratorFamily2, so the arm64e kext references nothing
 // of it and reads the function as absent.
 #if defined(__x86_64__)

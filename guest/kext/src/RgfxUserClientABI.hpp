@@ -148,7 +148,7 @@ enum {
 	// syncs again once the unlock seed moves, and, where the host took RGFX_FEATURE_SURFACE_REFILL,
 	// for a cached surface a commit named at a new CPU generation, whose device cache it has the
 	// host fill again once the unlock seed moves. kIOReturnNotFound where the process holds no such
-	// surface; kIOReturnUnsupported where IOSurface has no unlock seed to read.
+	// surface.
 	kRgfxAccelMethodSurfaceSeeds = 13,
 	// 15 was the read of every CPU's PAT, and is never given another call.
 	// A block of the device's Shared pool for the client's context (kRgfxKextFeaturePool; the

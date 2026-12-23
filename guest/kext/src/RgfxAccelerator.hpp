@@ -89,7 +89,6 @@ enum {
 // second word kRgfxAccelMethodFeatures answers: PagesBlock and PagesChunked, SubmitBatch, Submit's
 // deferred and shared flags and TakeAnswers, OpenContext's span, Alloc's write-combined part, where
 // the region's write-combined mappings are ordinary memory (RgfxRegionMapping.hpp), SurfaceSeeds,
-// which Features leaves out where IOSurface exports no unlock seed (rgfxSurfaceUnlockSeedExported),
 // SubmitBatch's publish of a queue's ring, OpenContext's doorbell page, ZeroedBlocks
 // (RgfxBlockZero.hpp), Pool and PoolAddresses, which Features leaves out where the device has no
 // pool (poolMemory), PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime,
@@ -258,11 +257,9 @@ void *rgfxSurfaceLocksRoot(RgfxAccelerator *accel);
 // token-named shared event's name at its reset, so the kext lets go of their tokens, on the
 // sweeps' thread calls.
 void rgfxSharedTexturesStopped();
-// Whether this release's IOSurface exports its unlock seed (rgfxIOSurfaceUnlockSeed).
-bool rgfxSurfaceUnlockSeedExported();
 // The lock seed and the unlock seed of the IOSurface of ID `surfaceId` that `task` may see
-// (kRgfxAccelMethodSurfaceSeeds): kIOReturnNotFound where it may see none, kIOReturnUnsupported
-// where IOSurface exports no unlock seed. Under no lock of the kext's, as the lookup.
+// (kRgfxAccelMethodSurfaceSeeds): kIOReturnNotFound where it may see none. Under no lock of the
+// kext's, as the lookup.
 IOReturn rgfxSurfaceLocksSeeds(RgfxAccelerator *accel, task_t task, uint32_t surfaceId,
                                uint32_t *lockSeed, uint32_t *unlockSeed);
 // Whether `task` maps `surface`'s memory from its first byte at `address`, `length` bytes of it

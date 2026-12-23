@@ -441,8 +441,6 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 	case kRgfxAccelMethodFeatures: {
 		out[0] = owner->featureWord();
 		uint64_t kext = kRgfxKextFeatureWord;
-		if (!rgfxSurfaceUnlockSeedExported())
-			kext &= ~static_cast<uint64_t>(kRgfxKextFeatureSurfaceSeeds);
 		if (!owner->poolMemory())
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeaturePool |
 			                               kRgfxKextFeaturePoolAddresses);

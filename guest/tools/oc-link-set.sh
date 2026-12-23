@@ -73,18 +73,10 @@ for i in "${!binaries[@]}"; do
 done
 grep -q -F '[OK] Prelink inject complete success' "$log" ||
 	{ echo "oc-link-set: the injection did not complete; see $log" >&2; status=1; }
-# Every imported name must resolve to a nonzero address, and no kext may import one weakly:
-# where the kernel lacks it OpenCore's linker binds it to 0, which the kernel then rebases by the
-# collection's slide, so the kext reads a nonzero word it cannot tell from a definition and calls
-# it (docs/lessons.md). A name some release lacks is bound through Graft (a consumer's
-# `imports`), never weakly.
+# Every imported name must resolve to a nonzero address. No kext of a set imports one weakly,
+# which OpenCore's linker would bind to 0 (tools/prebuilt.py refuses such a set).
 for i in "${!binaries[@]}"; do
-	b=${binaries[$i]} id=${ids[$i]}
-	weak=$(nm -arch x86_64 -m "$b" | sed -n 's/^ *(undefined) weak external \([^ ]*\).*/\1/p')
-	for w in $weak; do
-		echo "oc-link-set: $(basename "$b") imports $w weakly, which OpenCore cannot bind absent" >&2
-		status=1
-	done
+	id=${ids[$i]}
 	unresolved=$(grep -E "was resolved for kext $id to 0\$|was unresolved for kext $id\$" "$log" |
 		sed -n 's/^OCAK: Symbol \([^ ]*\) was .*/\1/p' || true)
 	if [ -n "$unresolved" ]; then
