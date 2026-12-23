@@ -591,7 +591,9 @@ RGFX_LOG_UNRECOGNIZED
 	// The library answers a name it lacks as Metal's does (MTLLibraryErrorFunctionNotFound). The
 	// function is made as it is to be kept, not looked up in the archives the descriptor names.
 	MTLFunctionDescriptor *made = [descriptor copy];
-	made.binaryArchives = nil;
+	// MTLFunctionDescriptor names archives from macOS 12 on.
+	if ([made respondsToSelector:@selector(setBinaryArchives:)])
+		made.binaryArchives = nil;
 	NSError *err = nil;
 	id<MTLFunction> fn = [library newFunctionWithDescriptor:made error:&err];
 	if (fn == nil) {
@@ -778,7 +780,9 @@ static BOOL rgfxAnyHolds(NSArray *archives, const RgfxArchiveEntry &entry)
 // the device makes it.
 + (NSError *)rgfxMissOfMeshRenderPipeline:(MTLMeshRenderPipelineDescriptor *)descriptor
 {
-	if (descriptor.binaryArchives.count == 0 || descriptor.meshFunction == nil ||
+	// binaryArchives reached mesh descriptors in macOS 15, the class in 13: before 15 one names none.
+	if (![descriptor respondsToSelector:@selector(binaryArchives)] ||
+	    descriptor.binaryArchives.count == 0 || descriptor.meshFunction == nil ||
 	    !ours(descriptor.objectFunction) || !ours(descriptor.meshFunction) ||
 	    !ours(descriptor.fragmentFunction))
 		return nil;

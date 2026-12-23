@@ -8321,7 +8321,100 @@ void test_package_libraries_answer_metals_refusals()
 }
 @end
 
+// A stitched library's descriptor as macOS 12 to 14 have it, with neither options nor archives,
+// which came in macOS 15.
+@interface RgfxTestsStitchedDescriptor12 : NSObject <NSCopying>
+@property(nonatomic, copy) NSArray<MTLFunctionStitchingGraph *> *functionGraphs;
+@property(nonatomic, copy) NSArray<id<MTLFunction>> *functions;
+@end
+
+@implementation RgfxTestsStitchedDescriptor12
+- (id)copyWithZone:(NSZone *)zone
+{
+	RgfxTestsStitchedDescriptor12 *copy = [[RgfxTestsStitchedDescriptor12 allocWithZone:zone] init];
+	copy.functionGraphs = _functionGraphs;
+	copy.functions = _functions;
+	return copy;
+}
+@end
+
 namespace {
+
+// Before macOS 15 a stitched library's and a mesh pipeline's descriptor answer no binaryArchives
+// (nor the first any options): the stitch is made over the shadows all the same, and the mesh
+// pipeline misses in no archive.
+void test_descriptors_before_macos_15()
+{
+	Fixture fx(0x10000);
+	const char *path = getenv("RGFX_STITCHABLE");
+	CHECK(path != nullptr);
+	NSData *bytes = [NSData dataWithContentsOfFile:@(path)];
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+	auto make = [&](const void *p, size_t n) {
+		uint32_t status = 0;
+		return [RgfxLibrary libraryWithData:p
+		                             length:n
+		                                key:nullptr
+		                             device:nil
+		                         serializer:&fx.ser
+		                             status:&status];
+	};
+	RgfxLibrary *lib = make(bytes.bytes, bytes.length);
+	[lib rgfxSetSource:dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+		     (void)bytes;
+	     })
+	       shadowMaker:^id<MTLLibrary>(dispatch_data_t d) {
+		       return [metal newLibraryWithData:d error:nil];
+	       }];
+	MTLFunctionStitchingInputNode *a = [[MTLFunctionStitchingInputNode alloc] initWithArgumentIndex:0];
+	MTLFunctionStitchingInputNode *b = [[MTLFunctionStitchingInputNode alloc] initWithArgumentIndex:1];
+	MTLFunctionStitchingFunctionNode *sum =
+	    [[MTLFunctionStitchingFunctionNode alloc] initWithName:@"stitch_add"
+	                                                 arguments:@[ a, b ]
+	                                       controlDependencies:@[]];
+	RgfxTestsStitchedDescriptor12 *d = [RgfxTestsStitchedDescriptor12 new];
+	d.functions = @[ [lib newFunctionWithName:@"stitch_add"] ];
+	d.functionGraphs = @[ [[MTLFunctionStitchingGraph alloc] initWithFunctionName:@"summed"
+	                                                                        nodes:@[]
+	                                                                   outputNode:sum
+	                                                                   attributes:@[]] ];
+	NSError *err = nil;
+	id<MTLLibrary> ours = nil;
+	bool raised = false;
+	@try {
+		ours = RgfxStitchOverShadows(
+		    (MTLStitchedLibraryDescriptor *)d, nil,
+		    ^id<MTLLibrary>(MTLStitchedLibraryDescriptor *shadowed, NSError **e) {
+			    MTLStitchedLibraryDescriptor *whole = [MTLStitchedLibraryDescriptor new];
+			    whole.functions = shadowed.functions;
+			    whole.functionGraphs = shadowed.functionGraphs;
+			    return [metal newLibraryWithStitchedDescriptor:whole error:e];
+		    },
+		    ^id<MTLLibrary>(dispatch_data_t data, NSError **e) {
+			    const void *p = nullptr;
+			    size_t n = 0;
+			    dispatch_data_t map = dispatch_data_create_map(data, &p, &n);
+			    (void)map;
+			    return make(p, n);
+		    },
+		    &err);
+	} @catch (NSException *) {
+		raised = true;
+	}
+	CHECK(!raised);
+	CHECK(err == nil && [[ours functionNames] isEqualToArray:@[ @"summed" ]]);
+	@try {
+		CHECK([RgfxBinaryArchive
+		          rgfxMissOfMeshRenderPipeline:(MTLMeshRenderPipelineDescriptor *)[NSObject new]] == nil);
+	} @catch (NSException *) {
+		raised = true;
+	}
+	CHECK(!raised);
+	std::vector<uint8_t> drain;
+	RgfxMsgHeader h;
+	while (fx.ring.next(&h, &drain)) {
+	}
+}
 
 // A library keeps each entry point's arguments as its AIR module declares them, read once from the
 // bytes it was made from (RgfxAirArguments.hpp, over the .metallib built from
@@ -26696,6 +26789,7 @@ int main(int argc, char **argv)
 		test_library_file_urls_as_metal();
 		test_package_libraries_answer_metals_refusals();
 		test_stitched_libraries_in_archives();
+		test_descriptors_before_macos_15();
 		test_function_members_from_shadow();
 		test_unread_function_list_answers_from_shadow();
 		test_constants_without_cnst_resolve_from_air();

@@ -1518,7 +1518,11 @@ id<MTLLibrary> RgfxCompileOverMetal(RgfxCompileBlock compile, RgfxLibraryMaker m
 id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, id<MTLBinaryArchive> destination,
                                      RgfxStitchBlock stitch, RgfxLibraryMaker makeLibrary, NSError **error)
 {
-	if ((descriptor.options & MTLStitchedLibraryOptionFailOnBinaryArchiveMiss) != 0 &&
+	// options and binaryArchives reached MTLStitchedLibraryDescriptor in macOS 15, the class in 12:
+	// before 15 a stitch names no archives, so there are none to miss or to keep from Metal.
+	const BOOL namesArchives = [descriptor respondsToSelector:@selector(options)] &&
+	                           [descriptor respondsToSelector:@selector(binaryArchives)];
+	if (namesArchives && (descriptor.options & MTLStitchedLibraryOptionFailOnBinaryArchiveMiss) != 0 &&
 	    ![RgfxBinaryArchive rgfxStitched:descriptor heldBy:descriptor.binaryArchives]) {
 		if (error)
 			*error = [NSError errorWithDomain:MTLLibraryErrorDomain
@@ -1530,8 +1534,10 @@ id<MTLLibrary> RgfxStitchOverShadows(MTLStitchedLibraryDescriptor *descriptor, i
 	}
 	MTLStitchedLibraryDescriptor *copy = [descriptor copy];
 	// Metal would read our archives as its own, and finds nothing where it fails on a miss with none.
-	copy.binaryArchives = @[];
-	copy.options &= ~MTLStitchedLibraryOptionFailOnBinaryArchiveMiss;
+	if (namesArchives) {
+		copy.binaryArchives = @[];
+		copy.options &= ~MTLStitchedLibraryOptionFailOnBinaryArchiveMiss;
+	}
 	id<MTLLibrary> lib = RgfxLinkOverShadows(
 	    descriptor.functions,
 	    ^id<MTLLibrary>(NSArray<id<MTLFunction>> *shadows, NSError *__autoreleasing *e) {
