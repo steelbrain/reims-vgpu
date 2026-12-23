@@ -36,7 +36,8 @@
 //! than its bounds afterwards ([`Device`]).
 //!
 //! Beside the Wi-Fi chip, the crate models the controller of the USB Bluetooth adapter a guest's
-//! own Bluetooth stack drives ([`bluetooth`]): a device of its own, with its own lock.
+//! own Bluetooth stack drives ([`bluetooth`]): a device of its own, with its own lock; and the
+//! host side of the reims-wlan device ([`station`]), whose guest driver is this repository's.
 
 pub mod backplane;
 pub mod bluetooth;
@@ -48,6 +49,7 @@ pub mod memory;
 pub mod messages;
 pub mod requests;
 pub mod rings;
+pub mod station;
 #[cfg(test)]
 mod test_log;
 
