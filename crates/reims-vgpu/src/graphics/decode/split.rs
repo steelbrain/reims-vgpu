@@ -99,8 +99,8 @@
 //! - the platform cuts the pass (`CommandBuffer::pass_kept_whole`): the Vulkan platform keeps
 //!   whole a pass that resolves an attachment as it ends; one with a `Memoryless`
 //!   attachment, or an attachment rendered through another image; one that has read an attachment,
-//!   or counts its draws' samples now; and one whose command buffer holds a copy of host pages,
-//!   has protection options or was refused memory.
+//!   or counts its draws' samples now; and one whose command buffer holds a copy of host pages
+//!   or was refused memory.
 //!
 //! A buffer dealt to two threads, and a pass with a slot that holds a refused object, are not cut
 //! inside a pass. What the pieces keep of one another is the platform's: its order of the draws,
