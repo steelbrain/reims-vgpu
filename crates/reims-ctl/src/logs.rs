@@ -179,8 +179,7 @@ struct Run {
 /// host. For a running VM, which QEMU runs it ([`run::identify`]): where reims-ctl start did not
 /// start it, state.txt says so and the head names the library build of that QEMU's program and the
 /// last start's apart; and its library is asked for its counts twice, `span` apart, each ask
-/// waiting up to `wait` ([`ask_pacing`]). For a stopped VM, why it stopped ([`stopped_state`]),
-/// after that it is suspended or its first boot is left ([`planned_end`]).
+/// waiting up to `wait` ([`ask_pacing`]). For a stopped VM, why it stopped ([`not_running`]).
 /// The head names the library build the VM's QEMU log names then, where it is the VM's.
 fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
     let log = vm.qemu_log();
@@ -193,15 +192,7 @@ fn the_run(vm: &Vm, span: Duration, wait: Duration) -> Run {
     };
     let Some(p) = runtime::pid(vm) else {
         let log = runtime::run_log(&log);
-        let ended = runtime::ended(vm, &log);
-        let state = match planned_end(vm) {
-            // The log's silence on such an end is no crash.
-            Some(planned) => match ended.filter(|e| e.end != runtime::End::Untold) {
-                Some(end) => format!("{planned}\n{}", stopped_state(&log, Some(end))),
-                None => format!("{planned}\n"),
-            },
-            None => stopped_state(&log, ended),
-        };
+        let state = not_running(vm, &log);
         let head = builds(env!("REIMS_CTL_STAMP"), &Library::Log(in_log()), install);
         return Run {
             state,
@@ -384,19 +375,32 @@ fn ask_pacing(socket: &Path, log: &Path, apart: Duration, wait: Duration) -> Str
     format!("{counts}\n{pacing}")
 }
 
-/// What state.txt says of the stopped `vm` where its last run can end with no word of it in its
-/// log and no crash: that it is suspended, or that its first boot, which ends at the guest's reset,
-/// is left. None for any other VM.
-fn planned_end(vm: &Vm) -> Option<String> {
-    if crate::suspend::saved(vm) {
-        return Some("suspended".into());
-    }
-    crate::first_boot::left(vm).then(|| {
+/// state.txt's lines for `vm`, which is not running and whose QEMU log ends with `log`: that it is
+/// suspended or its first boot is left, where it is, and how its last run ended ([`stopped_state`]).
+/// A first boot ends at the guest's reset, which QEMU does not trace, so a log that tells no end is
+/// no sign of a crash there. A suspend ends QEMU with a `quit`, which it does trace.
+fn not_running(vm: &Vm, log: &str) -> String {
+    let ended = runtime::ended(vm, log);
+    let suspended = crate::suspend::saved(vm);
+    let first = if suspended {
+        "suspended".to_string()
+    } else if crate::first_boot::left(vm) {
         format!(
             "stopped, its first boot unfinished: reims-ctl start {} finishes it",
             vm.name()
         )
-    })
+    } else {
+        return stopped_state(log, ended);
+    };
+    match ended {
+        None => format!("{first}\n"),
+        Some(end) if !suspended && end.end == runtime::End::Untold => format!(
+            "{first}\nlogs/qemu.log tells no end, as the guest's reset, which ends that boot, \
+             leaves none; if it did not get there: {}\n",
+            end.why
+        ),
+        ended => format!("{first}\n{}", stopped_state(log, ended)),
+    }
 }
 
 /// state.txt's lines for a VM that is not running, whose QEMU log ends with `log`: why it
@@ -1308,40 +1312,60 @@ mod tests {
         assert_eq!(state(""), "stopped\n");
     }
 
-    /// The state.txt of a stopped VM whose first boot is left, or that is suspended, says so, and
-    /// not that QEMU crashed where its log tells no end; an end the log does tell, as the library's
-    /// fatal error, follows. Without either, the same log tells of a crash.
+    /// The state.txt of a stopped VM whose first boot is left, or that is suspended, says so first.
+    /// A log that tells no end is no crash for that boot, which ends so, but the report still names
+    /// what else it can be, with the log's last fault; for a suspended VM, whose suspend ends QEMU
+    /// with a `quit` the log tells, it is one, as where its start back crashed.
     #[test]
-    fn a_state_says_a_first_boot_is_left_or_a_vm_suspended_not_that_qemu_crashed() {
+    fn a_state_says_a_first_boot_is_left_or_a_vm_suspended_and_hides_no_crash() {
         use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
         let env = crate::testenv::Env::new("report-planned-end");
         let run = "reims-ctl 0.1.0 started t at 2026-12-06 22:00:21 +0000\n#!/bin/sh\n\
                    exec qemu-system-aarch64 \\\n  -name t \\\n  -trace \
                    qemu_system_shutdown_request\n----\n";
         let vm = vm_logging(&env, run);
-        let state = || the_run(&vm, Duration::ZERO, Duration::ZERO).state;
-        assert!(state().starts_with("stopped: QEMU ended without shutting it down"));
+        let state = |lines: &str| {
+            std::fs::write(vm.qemu_log(), format!("{run}{lines}")).unwrap();
+            the_run(&vm, Duration::ZERO, Duration::ZERO).state
+        };
+        let crash =
+            "QEMU ended without shutting it down, as it does when killed or when it crashes";
+        let panic = "reims-vgpu: panic: at x.rs:1\n";
+        let fatal = format!("{}rt-device-lost\n", runtime::FATAL);
+        let stopped = state("");
+        assert!(
+            stopped.starts_with(&format!("stopped: {crash}\n")),
+            "{stopped}"
+        );
 
         for f in [EACS_ISC, EACS_AUX] {
             std::fs::write(vm.dir.join(f), "x").unwrap();
         }
         let left = "stopped, its first boot unfinished: reims-ctl start t finishes it\n";
-        assert_eq!(state(), left);
-        let fatal = format!("{run}{}rt-device-lost\n", runtime::FATAL);
-        std::fs::write(vm.qemu_log(), fatal).unwrap();
-        let told = state();
-        let end = told.strip_prefix(left).expect(&told);
-        assert!(
-            end.starts_with("stopped: ") && end.contains("rt-device-lost"),
-            "{told}"
+        let reset = "logs/qemu.log tells no end, as the guest's reset, which ends that boot, leaves \
+                     none; if it did not get there: ";
+        assert_eq!(state(""), format!("{left}{reset}{crash}\n"));
+        assert_eq!(
+            state(panic),
+            format!("{left}{reset}{crash}; its log's last fault: {panic}")
         );
+        let told = state(&fatal);
+        assert!(told.starts_with(&format!("{left}stopped: ")), "{told}");
+        assert!(told.contains("rt-device-lost"), "{told}");
 
-        std::fs::write(vm.qemu_log(), run).unwrap();
         for f in [EACS_ISC, EACS_AUX] {
             std::fs::remove_file(vm.dir.join(f)).unwrap();
         }
         crate::suspend::tests::leave_suspended(&vm);
-        assert_eq!(state(), "suspended\n");
+        assert_eq!(state(""), format!("suspended\n{stopped}"));
+        let quit = state("qemu_system_shutdown_request reason=2\n");
+        assert!(
+            quit.starts_with("suspended\nstopped: QEMU was told to quit"),
+            "{quit}"
+        );
+        std::fs::remove_file(vm.qemu_log()).unwrap();
+        let unlogged = the_run(&vm, Duration::ZERO, Duration::ZERO).state;
+        assert_eq!(unlogged, "suspended\n");
     }
 
     /// The lines a QEMU's library writes to its stderr, the VM's log, at an ask: its counts,
