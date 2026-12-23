@@ -2310,7 +2310,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             reims_vgpu_window::vm_saving(true);
             let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
             if quiesced.is_err() && !was_quiesced {
-                self.device.unquiesce();
+                self.go_on();
                 reims_vgpu_window::vm_saving(false);
             }
             quiesced
@@ -2320,9 +2320,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Resumes VBLANK and ring service threads after a snapshot completes or aborts.
     pub fn unquiesce(&self) {
         entry::run(|_| {
-            self.device.unquiesce();
+            self.go_on();
             reims_vgpu_window::vm_saving(false);
         });
+    }
+
+    /// Ends [`Self::quiesce_device`]: the rings, the displays and the pool's give-backs go on.
+    fn go_on(&self) {
+        self.device.unquiesce();
+        if let Some(pool) = &self.pool {
+            pool.go_on();
+        }
     }
 
     /// The device's state as a snapshot (the `snapshot` module's `RVGSNAP1` codec), for a save of
@@ -2359,7 +2367,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let was_quiesced = self.device.is_quiesced();
             let saved = self.snapshot_save_quiesced(&mut Writer::new(to));
             if !was_quiesced {
-                self.device.unquiesce();
+                self.go_on();
             }
             saved
         })
@@ -2837,7 +2845,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 snap.live_values.surface_caches.len(),
             );
             Self::gpu_idle(&control, Refused::load)?;
-            self.device.unquiesce();
+            self.go_on();
             control.decoder().post_owed(&snap.shares);
             self.device.resumed();
             Ok(())

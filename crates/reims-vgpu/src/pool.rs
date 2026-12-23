@@ -43,8 +43,10 @@
 //! bytes ([`State::empties`]). An empty piece above them that stays empty for [`RELEASE_DELAY`]
 //! goes back to the source ([`BlockSource::release_block`]), as the release below says, and the
 //! source keeps the block ready or frees it. The delay rides out churn, where a guest empties and
-//! fills a piece again within seconds. Where the trace is on, each piece that goes back is an
-//! event of it, `poolback`, with its length and how long it stood empty.
+//! fills a piece again within seconds. None goes back while the device is quiesced for a save or a
+//! load of the VM, which may take longer than the delay ([`Pool::quiesce`]). Where the trace is on,
+//! each piece that goes back is an event of it, `poolback`, with its length and how long it stood
+//! empty.
 //!
 //! # Release
 //!
@@ -787,6 +789,9 @@ struct State {
     /// The source, handed over by the device's release while a ledger lived: the last ledger's
     /// drop gives every block back to it ([`Pool::close`]).
     left: Option<Arc<dyn BlockSource>>,
+    /// The device is quiesced ([`Pool::quiesce`]): no piece goes back until [`Pool::go_on`], as a
+    /// save or a load names each it holds, however long its bytes take.
+    still: bool,
     /// The device was released: the host removed every piece it added.
     closed: bool,
     /// A take the range held no room for was logged, the pool's first: the rest are counted
@@ -1313,18 +1318,25 @@ impl Pool {
             .collect()
     }
 
+    /// Whether the pool is quiesced ([`Self::quiesce`]).
+    #[cfg(test)]
+    pub(crate) fn is_still(&self) -> bool {
+        self.shared.state.lock().still
+    }
+
     /// Waits until no take is under way, no bytes wait for the zeroer ([`State::takes_busy`]) and
-    /// no block is asked of the source ahead of the takes. Still busy after 5 s, it is refused,
-    /// with an error line, so no snapshot reads a pool its workers still change.
+    /// no block is asked of the source ahead of the takes; from then until [`Self::go_on`] no empty
+    /// piece goes back to the source. Still busy after 5 s, it is refused, with an error line, so
+    /// no snapshot reads a pool its workers still change.
     pub(crate) fn quiesce(&self) -> Result<(), Refused> {
         let deadline = (self.shared.now)().saturating_add(Duration::from_secs(5));
         loop {
-            let busy = {
-                let st = self.shared.state.lock();
-                st.takes_busy() || st.serving > 0 || !st.asks.is_empty()
-            };
-            if !busy {
-                return Ok(());
+            {
+                let mut st = self.shared.state.lock();
+                if !(st.takes_busy() || st.serving > 0 || !st.asks.is_empty()) {
+                    st.still = true;
+                    return Ok(());
+                }
             }
             if (self.shared.now)() >= deadline {
                 return Err(Refused::save(
@@ -1334,6 +1346,12 @@ impl Pool {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Ends [`Self::quiesce`]: the pieces that have been empty for the delay go back.
+    pub(crate) fn go_on(&self) {
+        self.shared.state.lock().still = false;
+        self.shared.wake();
     }
 
     /// The capture of the block of `piece`, the live piece at `gpa`, which a load takes it again
@@ -1373,7 +1391,7 @@ impl Pool {
     }
 
     /// The live pieces, with their captures, and the carves in them; [`Self::write_bytes`] writes
-    /// the pieces' bytes.
+    /// the pieces' bytes. The pool is quiesced from here on ([`Self::quiesce`]).
     pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Refused> {
         self.quiesce()?;
         let st = self.shared.state.lock();
@@ -1415,7 +1433,8 @@ impl Pool {
     }
 
     /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them;
-    /// [`Self::read_bytes`] gives them their bytes.
+    /// [`Self::read_bytes`] gives them their bytes. The pool is quiesced from here on
+    /// ([`Self::quiesce`]).
     /// `identity` is the saving source's ([`ReplayIdentity::bytes`]).
     pub(crate) fn import_snapshot(
         &self,
@@ -1749,8 +1768,11 @@ impl Shared {
 
     /// The piece whose block goes back now, if any, and how long until the next may: of the
     /// empty pieces the guest may use, every one above the headroom ([`State::empties`]), once
-    /// empty for the delay.
+    /// empty for the delay; none while the device is quiesced ([`State::still`]).
     fn due(&self, st: &State, now: MonoTime) -> (Option<u64>, Option<Duration>) {
+        if st.still {
+            return (None, None);
+        }
         let empty = (st.empties()).filter_map(|(at, p, headroom)| {
             let since = p.empty_since.filter(|_| !headroom)?;
             Some((at, since.saturating_add(self.release_delay)))

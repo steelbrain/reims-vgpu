@@ -2583,6 +2583,105 @@ fn a_loads_pieces_are_zeroed_ahead_once_their_bytes_are_read() {
     assert!(all(&pool, 0, BLOCK_LEN, 0), "every byte of it is zero");
 }
 
+/// A load of one empty piece more than the headroom keeps, on a hand's clock: the pool, its
+/// source, the host, the hand and the snapshot.
+fn loaded_past_the_headroom() -> (Pool, Arc<Replays>, Arc<Host>, Hand, PoolSnapshot) {
+    let host = Arc::new(Host::default());
+    let hand = Hand::default();
+    let source = Arc::new(Replays {
+        blocks: HostBlocks::new(),
+        left: Mutex::new(KEPT_CALLS + 1),
+    });
+    let blocks: Arc<dyn BlockSource> = Arc::clone(&source) as _;
+    let (delay, clock) = (RELEASE_DELAY, hand.clock());
+    let pool = Pool::with_delay(range(64), None, host.pool_host(), delay, clock, blocks).unwrap();
+    let pieces = (0..=KEPT).map(|n| PoolPieceSnapshot {
+        gpa: BASE + n * BLOCK_LEN,
+        len: BLOCK_LEN,
+        gpu_address: ADDRESSED + n * BLOCK_LEN,
+        capture: Some(BlockCapture {
+            class: MemoryClass::Shared,
+            alloc_len: BLOCK_LEN,
+            offset: 0,
+            len: BLOCK_LEN,
+            gpu_address: ADDRESSED + n * BLOCK_LEN,
+            opaque_buffer_address: 0,
+            opaque_memory_address: 0,
+        }),
+    });
+    let snap = PoolSnapshot {
+        serial: 1,
+        pieces: pieces.collect(),
+        carves: Vec::new(),
+    };
+    assert_eq!(kind(pool.import_snapshot(&snap, IDENTITY)), Ok(()));
+    for piece in &snap.pieces {
+        pool.added(piece.gpa).unwrap();
+    }
+    (pool, source, host, hand, snap)
+}
+
+/// Has the pool's thread look for the pieces due at the clock's time, and waits until it sleeps
+/// again. Twice, as the first sleep seen may be of a look begun before the first ring.
+fn look_for_due(pool: &Pool) {
+    for _ in 0..2 {
+        let slept = pool.shared.bell.slept();
+        pool.shared.wake();
+        spin_until("the pool's thread looked", || {
+            pool.shared.bell.slept() > slept
+        });
+    }
+}
+
+/// A load that takes longer than an empty piece's delay keeps every piece until its bytes are
+/// read, those above the headroom too; once the device goes on, those go back
+#[test]
+fn a_load_longer_than_the_release_delay_reads_every_piece() {
+    let (pool, source, host, hand, snap) = loaded_past_the_headroom();
+    hand.on(2 * RELEASE_DELAY);
+    look_for_due(&pool);
+
+    let mut from = |into: &mut [u8]| {
+        into.fill(1);
+        true
+    };
+    let read = pool.read_bytes(&snap, &mut Reader::new(&mut from));
+    assert_eq!(kind(read), Ok(()));
+    let adds = KEPT_CALLS + 1;
+    assert_eq!(host.calls().len(), adds, "the host is asked for no remove");
+
+    pool.go_on();
+    assert_eq!(host.wait_for(adds + 1)[adds], Call::Remove(PAST, BLOCK_LEN));
+    pool.removed(PAST).unwrap();
+    spin_until("its block goes back", || {
+        source.blocks.counts().0 == adds - 1
+    });
+}
+
+/// A save that takes longer than an empty piece's delay writes the bytes of every piece it names;
+/// once the device goes on, those above the headroom go back
+#[test]
+fn a_save_longer_than_the_release_delay_writes_every_piece() {
+    let (pool, _source, host, hand, snap) = loaded_past_the_headroom();
+    pool.go_on();
+    assert_eq!(pool.quiesce(), Ok(()));
+    hand.on(2 * RELEASE_DELAY);
+    look_for_due(&pool);
+
+    let mut written = 0u64;
+    let mut to = |bytes: &[u8]| {
+        written += bytes.len() as u64;
+        true
+    };
+    let wrote = pool.write_bytes(&snap, &mut Writer::new(&mut to));
+    assert_eq!(kind(wrote), Ok(()));
+    assert!(written > 0);
+
+    pool.go_on();
+    let adds = KEPT_CALLS + 1;
+    assert_eq!(host.wait_for(adds + 1)[adds], Call::Remove(PAST, BLOCK_LEN));
+}
+
 #[test]
 fn a_quiesce_that_finds_the_pool_still_busy_after_5_s_fails() {
     let host = Arc::new(Host::default());

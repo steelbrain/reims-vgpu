@@ -18725,6 +18725,44 @@ fn the_driver_s_take_of_the_pool_asks_the_headroom_ahead_of_the_first_take() {
     );
 }
 
+/// The device's quiesce stops the pool's give-backs with its rings, and its end lets them go on,
+/// as does a quiesce refused and a save of a device that was not quiesced
+#[test]
+fn a_quiesce_s_end_lets_the_pool_s_pieces_go_back_again() {
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(Arc::new(|_| {})),
+            pool_add: Some(Arc::new(|_, _, _| {})),
+            pool_remove: Some(Arc::new(|_, _| {})),
+            ..GraphicsCallbacks::default()
+        },
+        pool: Some(PoolConfig {
+            physical_address: 52 << 30,
+            physical_length: 4 << 30,
+        }),
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+    let still = || device.pool.as_ref().is_some_and(|pool| pool.is_still());
+    assert!(!still());
+    device.quiesce().unwrap();
+    assert!(still());
+    let _ = saved(&device);
+    assert!(still(), "a save leaves the quiesce it found");
+    device.unquiesce();
+    assert!(!still());
+
+    let walk = device.control.walks.begin(obj(1, 1), 10);
+    let (refused, _) = with_error_lines(|| kind(device.quiesce()));
+    assert_eq!(refused, Err(Error::HostResources));
+    assert!(!still(), "after a quiesce refused");
+    drop(walk);
+
+    let _ = saved(&device);
+    assert!(!still(), "after a save of a device that ran");
+}
+
 /// `SURFACE_CACHE_EVERY` is offered only where the platform caches every surface in the
 /// per-shape form and the device offers the Shared pool: the platform that lays textures over the
 /// surfaces' pages offers it never, with the pool or without, and the per-shape form without the
