@@ -4,22 +4,21 @@
 //!
 //! # Growth
 //!
-//! An ask for more pool ([`Pool::grow`]: the host's `rvg_graphics_device_pool_grow`, and the
-//! headroom rule below) wakes the pool's taker, `reims-vgpu.graphics-pool-ahead`, which takes a
-//! Shared block from the source ([`BlockSource::take_block`], which waits only when no block is
-//! ready) for each such ask in turn, oldest first. A take that fits no piece takes a block of its
-//! own length on its context's worker (`takes`), so only that take waits for the source's
-//! allocation. The pool's thread, `reims-vgpu.graphics-pool`, places each block taken, the takes'
-//! before the taker's, at the lowest free address of the range that holds it, 2 MiB aligned, so
-//! pieces go out in ascending addresses, each its block's length, the source's rounding of the
-//! length asked, which need not be whole 2 MiB ([`PIECE_ALIGN`]), carves a take's block for it at
-//! its piece's first byte, and asks the host to map it there ([`PoolHost::add`]) with no lock of
-//! the pool's held: it waits for no source, so neither another context's take nor the headroom
-//! waits behind a take's allocation, nor a take behind the headroom's. The host maps it (QEMU: a
-//! RAM region of its own over the block, added on its main loop) and says so ([`Pool::added`], the
-//! C API's "range added"); only then may the guest use it. A block the source hands out
-//! again after the pool gave it back is placed and mapped anew, as any block is: its piece went
-//! before it went back.
+//! An ask for more pool (the headroom rule's, below) wakes the pool's taker,
+//! `reims-vgpu.graphics-pool-ahead`, which takes a Shared block from the source
+//! ([`BlockSource::take_block`], which waits only when no block is ready) for each such ask in
+//! turn, oldest first. A take that fits no piece takes a block of its own length on its context's
+//! worker (`takes`), so only that take waits for the source's allocation. The pool's thread,
+//! `reims-vgpu.graphics-pool`, places each block taken, the takes' before the taker's, at the
+//! lowest free address of the range that holds it, 2 MiB aligned, so pieces go out in ascending
+//! addresses, each its block's length, the source's rounding of the length asked, which need not be
+//! whole 2 MiB ([`PIECE_ALIGN`]), carves a take's block for it at its piece's first byte, and asks
+//! the host to map it there ([`PoolHost::add`]) with no lock of the pool's held: it waits for no
+//! source, so neither another context's take nor the headroom waits behind a take's allocation, nor
+//! a take behind the headroom's. The host maps it (QEMU: a RAM region of its own over the block,
+//! added on its main loop) and says so ([`Pool::added`], the C API's "range added"); only then may
+//! the guest use it. A block the source hands out again after the pool gave it back is placed and
+//! mapped anew, as any block is: its piece went before it went back.
 //!
 //! Before the pool's taker or a take's worker asks the source for a block, it looks for the
 //! range's room with the pool's lock held, as the pool's thread does to place a block
@@ -1183,8 +1182,10 @@ impl Pool {
         self.shared.range
     }
 
-    /// Asks for at least `length` more bytes of pool: the pool's taker takes a block, where the
-    /// range holds room for it, and the pool's thread has the host map it. Waits for nothing.
+    /// Tests: asks for at least `length` more bytes of pool, as the headroom rule does: the pool's
+    /// taker takes a block, where the range holds room for it, and the pool's thread has the host
+    /// map it. Waits for nothing.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn grow(&self, length: u64) {
         let ask = Ask { length };
         self.shared.state.lock().asks.push_back(ask);

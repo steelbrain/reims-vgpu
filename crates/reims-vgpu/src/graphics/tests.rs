@@ -18505,7 +18505,7 @@ fn the_release_closes_the_pool_before_its_windows() {
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
-    device.pool_grow(1).unwrap();
+    device.pool_grow(1);
     adds.recv_timeout(Duration::from_secs(10)).unwrap();
     // The pool's thread is inside the host's pool_add as the release begins. The add returns
     // 200 ms later: a window that closed first would have closed by then.

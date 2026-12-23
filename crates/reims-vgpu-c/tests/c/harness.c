@@ -168,7 +168,6 @@ static void check_graphics(void) {
     CHECK((rvg_graphics_device_mmio_read(d, 0x00c) >> 14) & 1);
     CHECK(!((rvg_graphics_device_mmio_read(d, 0x00c) >> 16) & 1));
     /* A device made with no pool range refuses the pool's calls. */
-    CHECK_STATUS(rvg_graphics_device_pool_grow(d, 256u << 20), RVG_ERR_INVALID_ARGUMENT);
     CHECK_STATUS(rvg_graphics_device_pool_added(d, 52ull << 30), RVG_ERR_INVALID_ARGUMENT);
     CHECK_STATUS(rvg_graphics_device_pool_removed(d, 52ull << 30), RVG_ERR_INVALID_ARGUMENT);
     uint64_t pool_length = 1;

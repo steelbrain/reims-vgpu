@@ -147,10 +147,6 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
             RVG_ERR_INVALID_ARGUMENT
         );
         assert_eq!(
-            rvg_graphics_device_pool_grow(d, 1 << 21),
-            RVG_ERR_INVALID_ARGUMENT
-        );
-        assert_eq!(
             rvg_graphics_device_set_doorbell(d, open),
             RVG_ERR_INVALID_ARGUMENT
         );
@@ -1072,10 +1068,6 @@ fn a_pool_s_pieces_reach_the_host_and_back() {
         };
         assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
         assert_eq!(
-            rvg_graphics_device_pool_grow(device, 1),
-            RVG_ERR_INVALID_ARGUMENT
-        );
-        assert_eq!(
             rvg_graphics_device_pool_added(device, BASE),
             RVG_ERR_INVALID_ARGUMENT
         );
@@ -1110,11 +1102,14 @@ fn a_pool_s_pieces_reach_the_host_and_back() {
         assert_eq!(rvg_graphics_device_pool_range(device, &mut length), BASE);
         assert!(length > 0 && length < ROOM, "{length:#x}");
         assert_eq!(length % (2 << 20), 0, "{length:#x}");
+        // As the pool's headroom asks once the guest's driver has taken it.
         assert_eq!(
-            rvg_graphics_device_pool_grow(device, 0),
-            RVG_ERR_INVALID_ARGUMENT
+            pool_call(device, |d| {
+                d.pool_grow(1);
+                Ok(())
+            }),
+            RVG_OK
         );
-        assert_eq!(rvg_graphics_device_pool_grow(device, 1), RVG_OK);
         for _ in 0..10_000 {
             if !POOL_ASKS.lock().is_empty() {
                 break;

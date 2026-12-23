@@ -1418,7 +1418,6 @@ fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
     pixels.resize(width as usize * height as usize * 4, 7);
     assert_eq!(loader.read_display_at(1, &mut pixels).1, Ok(()));
     assert!(pixels.chunks(4).all(|pixel| pixel == [0, 0, 0, 0xff]));
-    assert_eq!(loader.pool_grow(1), Err(Error::InvalidArgument));
     assert!(loader.window_of(0).is_none() && loader.window_of(1).is_none());
     assert_eq!(loaded(&loader, &bytes), Ok(()));
     assert!(loader.window_of(0).is_some() && loader.window_of(1).is_some());

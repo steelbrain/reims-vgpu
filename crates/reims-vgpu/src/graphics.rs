@@ -1799,21 +1799,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.pool.as_ref().map(Pool::range)
     }
 
-    /// Asks for at least `length` more bytes of the guest's Shared pool now, as the guest's own
-    /// ask does: the pool's taker takes a block, and the pool's thread asks the host to map it
-    /// ([`GraphicsCallbacks::pool_add`]). Waits for nothing and calls back never.
-    /// [`Error::InvalidArgument`] without a pool, for a `length` of 0, or before the load of a
-    /// device made to load a snapshot ([`GraphicsConfig::loads_snapshot`]).
-    pub fn pool_grow(&self, length: u64) -> Result<(), Error> {
-        let pool = self.pool.as_ref().ok_or(Error::InvalidArgument)?;
-        if self.awaits.blocks.load(Ordering::SeqCst) {
-            return Err(Error::InvalidArgument);
+    /// Tests: asks for a piece of `length` bytes, as the pool's headroom does ([`Pool::grow`]).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn pool_grow(&self, length: u64) {
+        if let Some(pool) = &self.pool {
+            pool.grow(length);
         }
-        if length == 0 {
-            return Err(Error::InvalidArgument);
-        }
-        pool.grow(length);
-        Ok(())
     }
 
     /// Asks the guest to shut down (the wire's `STOP_REQUEST`): true where the guest's driver took

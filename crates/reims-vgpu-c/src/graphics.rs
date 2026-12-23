@@ -533,9 +533,9 @@ pub struct RvgGraphicsDeviceConfig {
     /// (rvg_graphics_device_snapshot_load) before its guest runs: 0 or 1. The load takes the guest's
     /// GPU memory again at the addresses it holds, one of which the GPU's driver may have given to
     /// anything the device took before, so a device made with 1 takes none until the load has it all:
-    /// its windows open at the load, a read of a display is black until then, and
-    /// rvg_graphics_device_pool_grow is refused. A device made with 0 refuses a snapshot whose
-    /// guest holds GPU memory. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+    /// its windows open at the load, and a read of a display is black until then. A device made
+    /// with 0 refuses a snapshot whose guest holds GPU memory. Refused (RVG_ERR_INVALID_ARGUMENT):
+    /// any other value.
     pub loads_snapshot: u32,
 }
 
@@ -890,26 +890,6 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_removed(
     ffi::export(|| {
         // SAFETY: the caller's contract.
         unsafe { pool_call(device, |d| d.pool_removed(physical_address)) }
-    })
-}
-
-/// Asks for at least `length` more bytes of the guest's Shared pool now, ahead of the guest's own
-/// ask, as that ask does: the device's pool thread takes a block of at least `length` bytes (one
-/// metal2vulkan-runtime unit, 16 MiB, for each piece of the guest's headroom) and asks the host to
-/// map it (pool_add). QEMU calls it for its device's `x-pool-grow` property.
-/// RVG_ERR_INVALID_ARGUMENT for a device without a pool or a `length` of 0. On any thread: waits
-/// for nothing. Calls back: never.
-///
-/// # Safety
-/// `device` is NULL or a live graphics device handle.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvg_graphics_device_pool_grow(
-    device: *mut RvgGraphicsDevice,
-    length: u64,
-) -> RvgStatus {
-    ffi::export(|| {
-        // SAFETY: the caller's contract.
-        unsafe { pool_call(device, |d| d.pool_grow(length)) }
     })
 }
 
