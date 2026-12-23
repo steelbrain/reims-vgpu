@@ -3952,10 +3952,21 @@ pub fn short_host_note(name: &str, memory_mib: u64, free_mib: u64) -> Option<Str
 
 /// What a start adds where QEMU ended for want of host memory for the VM's RAM, `how`
 /// ([`ram_refused`]): what the VM needs, what the host can give now, `room_mib`
-/// ([`crate::os::memory_room_mib`]), where it says, and what to do.
-pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamRefused) -> String {
+/// ([`crate::os::memory_room_mib`]), where it says, and what to do. `reims-ctl set`, which gives a
+/// VM less, refuses a suspended one (`saved`).
+pub fn memory_note(
+    name: &str,
+    memory_mib: u64,
+    room_mib: Option<u64>,
+    how: RamRefused,
+    saved: bool,
+) -> String {
     let need = gib(memory_mib);
-    let less = format!("give it less with reims-ctl set {name} --memory SIZE");
+    let less = if saved {
+        String::from(", as its RAM can't change while it is suspended")
+    } else {
+        format!(", or give it less with reims-ctl set {name} --memory SIZE")
+    };
     let lead = match how {
         RamRefused::Silent => {
             "QEMU ended without an error of its own, as the kernel ends a process it cannot give \
@@ -3971,16 +3982,16 @@ pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamR
             return match room_mib {
                 Some(r) if r >= memory_mib => format!(
                     "{commit}, and Windows can commit {} more now, enough for it, so starting it \
-                     again may work. If it does not, close programs to free memory, or {less}",
+                     again may work. If it does not, close programs to free memory{less}",
                     gib(r)
                 ),
                 Some(r) => format!(
                     "{commit}, and Windows can commit {} more now. Close programs to free \
-                     memory, or {less}, and start it again",
+                     memory{less}, and start it again",
                     gib(r)
                 ),
                 None => format!(
-                    "{commit}. Close programs to free memory, or {less}, and start it again"
+                    "{commit}. Close programs to free memory{less}, and start it again"
                 ),
             };
         }
@@ -3990,7 +4001,7 @@ pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamR
         .unwrap_or_default();
     format!(
         "{lead}: {name} needs {need} of free memory to start, since QEMU allocates all of its RAM \
-         as it starts{room}. Free some, or {less}"
+         as it starts{room}. Free some{less}"
     )
 }
 
@@ -4003,11 +4014,18 @@ pub fn memory_note(name: &str, memory_mib: u64, room_mib: Option<u64>, how: RamR
 /// that brings a QEMU that runs, where a library it loads is gone
 /// ([`library_gone`]), but for a suspended VM, which comes back on the QEMU it ran on.
 fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) -> String {
+    let saved = crate::suspend::saved(vm);
     let mut said = format!("QEMU exited:\n{log}");
     if let Some(how) = how {
         let room = crate::os::memory_room_mib();
         said.push('\n');
-        said.push_str(&memory_note(vm.name(), vm.config.memory_mib, room, how));
+        said.push_str(&memory_note(
+            vm.name(),
+            vm.config.memory_mib,
+            room,
+            how,
+            saved,
+        ));
     }
     if let Some((forward, ssh)) = forward_refused(log, &vm.config.network) {
         said.push('\n');
@@ -4017,6 +4035,7 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
             ssh,
             bind_now(&forward),
             unprivileged_port_start(),
+            saved,
         ));
     }
     if left_copy && disk_lock_refused(log, &vm.disk()) {
@@ -4043,7 +4062,7 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
         said.push('\n');
         said.push_str(&no_gpu_opened(vm.name(), closed_render_node()));
     }
-    if library_gone(log) && !crate::suspend::saved(vm) {
+    if library_gone(log) && !saved {
         said.push_str(
             "\nA library that reims-vgpu's QEMU loads is gone, as after an update of this system. \
              Run reims-ctl update to get a QEMU that runs here",
@@ -4117,14 +4136,16 @@ pub fn forward_refused(
 /// What a start adds where QEMU could not forward `forward`'s host port: the port, the VM's
 /// setting that takes it (its SSH port where `ssh`), why the host refuses it, from `bound`, a
 /// bind of the port made once QEMU had ended ([`bind_now`]; none where none is made), and how to
-/// give it another. A port another socket holds is that; a bind refused below `unprivileged`,
-/// Linux's `net.ipv4.ip_unprivileged_port_start`, is a port that takes a right this user lacks.
+/// give it another, which `reims-ctl set` refuses a suspended VM (`saved`): that one starts once the
+/// port is free. A port another socket holds is that; a bind refused below `unprivileged`, Linux's
+/// `net.ipv4.ip_unprivileged_port_start`, is a port that takes a right this user lacks.
 pub fn forward_note(
     name: &str,
     forward: &crate::vm::Forward,
     ssh: bool,
     bound: Option<std::io::Result<()>>,
     unprivileged: Option<u16>,
+    saved: bool,
 ) -> String {
     let port = format!(
         "{}:{}:{}",
@@ -4156,7 +4177,12 @@ pub fn forward_note(
         },
         Some(Err(e)) => format!("binding it fails: {e}"),
     };
-    let another = if ssh {
+    let another = if saved {
+        format!(
+            "{name} is suspended, and its ports can't change until it is back: reims-ctl start \
+             {name} brings it back once the port is free"
+        )
+    } else if ssh {
         format!("reims-ctl set {name} --ssh-port PORT gives it another")
     } else {
         format!(
@@ -5593,6 +5619,45 @@ mod tests {
         assert!(!exited_message(vm, linux, None, false).contains("reims-ctl update"));
     }
 
+    /// A suspended VM's start that QEMU ended for a held host port, or for want of memory, does not
+    /// name `reims-ctl set`, which refuses the VM until it is back: it says to start the VM again
+    /// once the port is free, and to free memory.
+    #[test]
+    fn a_suspended_vms_refused_start_names_no_setting_it_cant_change() {
+        let env = crate::testenv::Env::new("suspended-refused");
+        let mut vm = two_on_one_disk(&env).remove(0);
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        vm.config.network.ssh_port = Some(port);
+        let log = format!(
+            "qemu-system-x86_64: Could not set up host forwarding rule 'tcp:127.0.0.1:{port}-:22'"
+        );
+        let refused = || exited_message(&vm, &log, Some(RamRefused::Silent), false);
+        let name = vm.name();
+        let said = refused();
+        for setting in ["--ssh-port PORT", "--memory SIZE"] {
+            assert!(
+                said.contains(&format!("reims-ctl set {name} {setting}")),
+                "{said}"
+            );
+        }
+        crate::suspend::suspended_on(&vm.dir, &[]);
+        let said = refused();
+        assert!(!said.contains("reims-ctl set"), "{said}");
+        assert!(
+            said.contains(&format!(
+                "another program, or another VM, holds that port. {name} is suspended, and its \
+                 ports can't change until it is back: reims-ctl start {name} brings it back once \
+                 the port is free"
+            )),
+            "{said}"
+        );
+        assert!(
+            said.contains("Free some, as its RAM can't change while it is suspended"),
+            "{said}"
+        );
+    }
+
     /// A start QEMU ended because it could not lock the VM's disk, where the start found the
     /// unfinished copy of an earlier start's compaction, names that compaction's qemu-img as what
     /// may hold the lock. Without that copy, or with the lock refused on another image, it adds
@@ -5672,7 +5737,7 @@ mod tests {
     fn a_forwards_refused_port_says_why_the_host_refused_it() {
         let smb = crate::vm::Forward::parse("tcp:0.0.0.0:445-:445").unwrap();
         let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let note = forward_note("mac", &smb, false, Some(Err(denied())), Some(1024));
+        let note = forward_note("mac", &smb, false, Some(Err(denied())), Some(1024), false);
         assert_eq!(
             note,
             "mac: QEMU could not forward host port tcp:0.0.0.0:445, which its forward \
@@ -5681,18 +5746,18 @@ mod tests {
              gives it another host port, and replaces all of its forwards: give each of them \
              again (reims-ctl show mac lists them)"
         );
-        let note = forward_note("mac", &smb, false, Some(Err(denied())), None);
+        let note = forward_note("mac", &smb, false, Some(Err(denied())), None, false);
         assert!(
             note.contains("takes: this user may not bind it ("),
             "{note}"
         );
-        let note = forward_note("mac", &smb, false, Some(Ok(())), Some(1024));
+        let note = forward_note("mac", &smb, false, Some(Ok(())), Some(1024), false);
         assert!(
             note.contains("takes: it binds now, so what held it"),
             "{note}"
         );
         // Not bound (Windows, every interface): the rule and the setting, with both causes.
-        let note = forward_note("mac", &smb, false, None, None);
+        let note = forward_note("mac", &smb, false, None, None, false);
         assert!(
             note.contains(
                 "tcp:0.0.0.0:445-:445 takes: another program, or another VM, may hold that port, \
@@ -5740,7 +5805,7 @@ mod tests {
     /// names the memory the VM's RAM needs and what the host has available.
     #[test]
     fn a_vm_whose_qemu_ends_silently_is_told_what_its_ram_needs() {
-        let note = memory_note("mac", 8192, Some(3584), RamRefused::Silent);
+        let note = memory_note("mac", 8192, Some(3584), RamRefused::Silent, false);
         assert!(
             note.starts_with("QEMU ended without an error of its own")
                 && note.contains("mac needs 8 GiB of free memory to start")
@@ -5748,7 +5813,7 @@ mod tests {
                 && note.contains("reims-ctl set mac --memory SIZE"),
             "{note}"
         );
-        let note = memory_note("mac", 8192, Some(3584), RamRefused::Allocation);
+        let note = memory_note("mac", 8192, Some(3584), RamRefused::Allocation, false);
         assert!(
             note.starts_with("QEMU could not allocate the VM's RAM: mac needs 8 GiB")
                 && note.contains("this host has 3.5 GiB available now")
@@ -5905,7 +5970,13 @@ mod tests {
     /// it again; and where Windows does not say, the same as with too little.
     #[test]
     fn a_start_windows_refused_ram_names_what_it_can_commit() {
-        let note = memory_note("mac", 32768, Some(20 * 1024 + 512), RamRefused::Commit);
+        let note = memory_note(
+            "mac",
+            32768,
+            Some(20 * 1024 + 512),
+            RamRefused::Commit,
+            false,
+        );
         assert_eq!(
             note,
             "Windows did not give mac its 32 GiB of RAM: QEMU commits all of a VM's RAM as it \
@@ -5913,7 +5984,7 @@ mod tests {
              Windows can commit 20.5 GiB more now. Close programs to free memory, or give it less \
              with reims-ctl set mac --memory SIZE, and start it again"
         );
-        let note = memory_note("mac", 32768, Some(40 * 1024), RamRefused::Commit);
+        let note = memory_note("mac", 32768, Some(40 * 1024), RamRefused::Commit, false);
         assert!(
             note.ends_with(
                 "Windows can commit 40 GiB more now, enough for it, so starting it again may \
@@ -5922,7 +5993,7 @@ mod tests {
             ),
             "{note}"
         );
-        let note = memory_note("mac", 32768, None, RamRefused::Commit);
+        let note = memory_note("mac", 32768, None, RamRefused::Commit, false);
         assert!(
             note.ends_with(
                 "(the host's RAM and page file together). Close programs to free memory, or give \
