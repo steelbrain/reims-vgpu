@@ -135,6 +135,34 @@ RGFX_LOG_UNRECOGNIZED
 }
 @end
 
+// One encoder of a command buffer whose descriptor asked for the encoders' execution status, which
+// the buffer's error names it by (MTLCommandBufferEncoderInfoErrorKey). The buffer and the encoder
+// both hold it: an encoder goes at its end, and is told its label and signposts till then.
+@interface RgfxEncoderInfo : NSObject <MTLCommandBufferEncoderInfo>
+@property(readwrite, copy, nonatomic) NSString *label;
+@property(readwrite, nonatomic) MTLCommandEncoderErrorState errorState;
+- (void)rgfxAddSignpost:(NSString *)string;
+@end
+
+@implementation RgfxEncoderInfo {
+	NSMutableArray<NSString *> *_signposts;
+}
+RGFX_LOG_UNRECOGNIZED
+
+- (void)rgfxAddSignpost:(NSString *)string
+{
+	if (string == nil)
+		return;
+	if (_signposts == nil)
+		_signposts = [NSMutableArray array];
+	[_signposts addObject:[string copy]];
+}
+- (NSArray<NSString *> *)debugSignposts
+{
+	return [NSArray arrayWithArray:_signposts ?: @[]];
+}
+@end
+
 namespace {
 
 // What a mesh command answers where the host makes no mesh pipeline (RGFX_FEATURE_MESH_PIPELINES):
@@ -1107,7 +1135,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 {
 	BOOL retained = descriptor == nil || descriptor.retainedReferences;
 	RgfxCmdBuffer *cb = [self rgfxCommandBufferRetained:retained];
-	// The error options are diagnostics: kept for the buffer to answer, they change nothing.
+	// The error options are diagnostics: they change what a failed buffer's error names alone.
 	if (descriptor != nil)
 		[cb rgfxSetErrorOptions:descriptor.errorOptions];
 	return cb;
@@ -1801,6 +1829,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (void)rgfxFailUnposted:(NSInteger)code;
 - (void)rgfxLetRegionWorkGo;
 - (void)rgfxTakeStopped;
+// A new encoder's entry in the buffer's error, or nil where its descriptor did not ask for them.
+- (RgfxEncoderInfo *)rgfxNewEncoderInfo;
 @end
 
 // The encoders' inline bytes go to their command buffer's upload arena, handed over as the
@@ -1977,6 +2007,8 @@ enum RgfxStage : unsigned {
 	uint64_t _protectionOptions;
 	// The error options its descriptor asked for (commandBufferWithDescriptor:).
 	MTLCommandBufferErrorOption _errorOptions;
+	// Its encoders in the order they were made, where those options ask for their status; else nil.
+	NSMutableArray<RgfxEncoderInfo *> *_encoderInfos;
 	// Its times, in the guest's host time (rgfxHostTime), 0 until known: the CPU's
 	// scheduling from commit until the buffer is posted to the device, and the GPU's run
 	// (rgfxDeliverCompletion:). Each is written once, before the status that makes it known.
@@ -3229,7 +3261,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// so does one with a scheduled signal of a nil event, as Metal's does.
 #if defined(__arm64__)
 	if (msg->status == RGFX_CB_OK && _invalidInput) {
-		_cbError = rgfxInvalidInputError();
+		_cbError = [self rgfxNamingEncoders:rgfxInvalidInputError()];
 		_status.store(MTLCommandBufferStatusError);
 	} else
 #endif
@@ -3239,14 +3271,14 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 		if (rgfxLogFirst(&site))
 			rgfxLogLine(@"RGFX: a command buffer's inline bytes (set*Bytes:) found no room in the "
 			            @"device's memory; it fails as out of memory");
-		_cbError = rgfxCommandBufferError(MTLCommandBufferErrorOutOfMemory);
+		_cbError = [self rgfxNamingEncoders:rgfxCommandBufferError(MTLCommandBufferErrorOutOfMemory)];
 		_status.store(MTLCommandBufferStatusError);
 	} else if (msg->status == RGFX_CB_OK) {
 		_status.store(MTLCommandBufferStatusCompleted);
 	} else {
 		// The host preserved the raw MTLCommandBufferError code behind the status; it
 		// travels back as the error Metal gives for it.
-		_cbError = rgfxCommandBufferError(static_cast<NSInteger>(msg->error_code));
+		_cbError = [self rgfxNamingEncoders:rgfxCommandBufferError(static_cast<NSInteger>(msg->error_code))];
 		_status.store(MTLCommandBufferStatusError);
 	}
 	[self rgfxNoteStage:kRgfxStageCompletionHandlerEnqueue];
@@ -3709,6 +3741,29 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options
 {
 	_errorOptions = options;
+	_encoderInfos = (options & MTLCommandBufferErrorOptionEncoderExecutionStatus) != 0 ? [NSMutableArray array] : nil;
+}
+- (RgfxEncoderInfo *)rgfxNewEncoderInfo
+{
+	if (_encoderInfos == nil)
+		return nil;
+	RgfxEncoderInfo *info = [RgfxEncoderInfo new];
+	[_encoderInfos addObject:info];
+	return info;
+}
+// `error` with the buffer's encoders where they were asked for. The host reports no status per
+// encoder, so of several each is Unknown, which MTLCommandBuffer.h has for that; a buffer's only
+// encoder is Affected, as the AMD 5300M and the Intel 630 answer one past the watchdog
+// (docs/graphics-kext/dgpu-oracle.md, Q8).
+- (NSError *)rgfxNamingEncoders:(NSError *)error
+{
+	if (_encoderInfos == nil)
+		return error;
+	if (_encoderInfos.count == 1)
+		_encoderInfos[0].errorState = MTLCommandEncoderErrorStateAffected;
+	NSMutableDictionary *info = [NSMutableDictionary dictionaryWithDictionary:error.userInfo];
+	info[MTLCommandBufferEncoderInfoErrorKey] = [_encoderInfos copy];
+	return [NSError errorWithDomain:error.domain code:error.code userInfo:info];
 }
 // What setLogs: gave, else an empty container.
 - (id<MTLLogContainer>)logs
@@ -4397,6 +4452,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
 	NSString *_encLabel;
+	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for inline bytes
 	RgfxUploadCursor _uploadCursor;              // the run of it this encoder fills
 	NSUInteger _tileWidth, _tileHeight;          // the pass descriptor's tile size
@@ -4470,6 +4526,9 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 	_commandBuffer = commandBuffer;
 	_commandBufferHold = commandBuffer;
+	// A parallel pass's sub-encoder is of its pass, which is the buffer's encoder.
+	if (_emitEnd)
+		_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
 }
 
 // An encoder let go without its end ends the process with Metal's words, as Metal does on the M3
@@ -4526,10 +4585,11 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setLabel:(NSString *)label
 {
 	_encLabel = [label copy];
+	_info.label = _encLabel;
 }
 - (void)insertDebugSignpost:(NSString *)string
 {
-	(void)string;
+	[_info rgfxAddSignpost:string];
 }
 - (void)pushDebugGroup:(NSString *)string
 {
@@ -6082,6 +6142,7 @@ RGFX_LOG_UNRECOGNIZED
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
 	NSString *_encLabel;
+	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for inline bytes
 	RgfxUploadCursor _uploadCursor;             // the run of it this encoder fills
 	MTLDispatchType _dispatchType;              // the pass's; Serial, Metal's default, unless set
@@ -6129,6 +6190,7 @@ RGFX_LOG_UNRECOGNIZED
 {
 	_commandBuffer = commandBuffer;
 	_commandBufferHold = commandBuffer;
+	_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
 }
 
 // An encoder let go without its end ends the process with Metal's words, as the render encoder's
@@ -6168,10 +6230,11 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setLabel:(NSString *)label
 {
 	_encLabel = [label copy];
+	_info.label = _encLabel;
 }
 - (void)insertDebugSignpost:(NSString *)string
 {
-	(void)string;
+	[_info rgfxAddSignpost:string];
 }
 - (void)pushDebugGroup:(NSString *)string
 {
@@ -6691,6 +6754,7 @@ struct RgfxTensorSlice {
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
 	NSString *_encLabel;
+	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	RgfxBarrierSlot _barrier; // its queue barrier fence (QUEUE BARRIERS)
 	BOOL _barrierWaited;
 }
@@ -6717,6 +6781,7 @@ struct RgfxTensorSlice {
 {
 	_commandBuffer = commandBuffer;
 	_commandBufferHold = commandBuffer;
+	_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
 }
 
 // An encoder let go without its end ends the process with Metal's words, as the render encoder's
@@ -6756,10 +6821,11 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setLabel:(NSString *)label
 {
 	_encLabel = [label copy];
+	_info.label = _encLabel;
 }
 - (void)insertDebugSignpost:(NSString *)string
 {
-	(void)string;
+	[_info rgfxAddSignpost:string];
 }
 - (void)pushDebugGroup:(NSString *)string
 {
@@ -7166,6 +7232,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	id<MTLCommandBuffer> _commandBufferHold;
 	uint64_t _traceId;
 	NSString *_encLabel;
+	RgfxEncoderInfo *_info; // nil unless its command buffer was asked for its encoders' status
 	BOOL _ended;
 	std::shared_ptr<RgfxUploadArena> _uploads; // the command buffer's, for its sub-encoders
 	NSUInteger _tileWidth, _tileHeight;
@@ -7218,6 +7285,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	_commandBuffer = commandBuffer;
 	_commandBufferHold = commandBuffer;
+	_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
 }
 
 // The command buffer that made the encoder, nil from its endEncoding (RgfxRenderCommandEncoder's
@@ -7248,10 +7316,11 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setLabel:(NSString *)label
 {
 	_encLabel = [label copy];
+	_info.label = _encLabel;
 }
 - (void)insertDebugSignpost:(NSString *)string
 {
-	(void)string;
+	[_info rgfxAddSignpost:string];
 }
 - (void)pushDebugGroup:(NSString *)string
 {

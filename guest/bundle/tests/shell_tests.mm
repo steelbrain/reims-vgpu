@@ -13518,6 +13518,51 @@ void test_reply_reader_completion()
 	id<MTLCommandBuffer> unknown = failWith(RGFX_CB_INTERNAL, 0);
 	CHECK(unknown.error.code == 0 && unknown.error.userInfo.count == 0);
 
+	// Where its descriptor asks for them, a failed buffer's error names its encoders in the order
+	// they were made, by the label each had last and its signposts: one alone is affected, and
+	// which of several failed is not known. A buffer that did not ask names none (above).
+	auto encodersOf = [&](NSArray<NSString *> *labels) -> NSArray<id<MTLCommandBufferEncoderInfo>> * {
+		MTLCommandBufferDescriptor *asks = [[MTLCommandBufferDescriptor alloc] init];
+		asks.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+		id<MTLCommandBuffer> b = [queue commandBufferWithDescriptor:asks];
+		uint64_t objId = ((RgfxResource *)b).rgfxObjId;
+		for (NSString *label in labels) {
+			id<MTLCommandEncoder> e = labels.firstObject == label ? (id<MTLCommandEncoder>)[b computeCommandEncoder]
+			                                                      : (id<MTLCommandEncoder>)[b blitCommandEncoder];
+			e.label = @"replaced";
+			[e insertDebugSignpost:label];
+			e.label = label;
+			[e endEncoding];
+		}
+		[b commit];
+		RgfxMsgHeader hdr = {};
+		std::vector<uint8_t> bytes;
+		CHECK(submit.next(&hdr, &bytes));
+		RgfxCbComplete msg = {};
+		msg.header.type = RGFX_EVT_CB_COMPLETE;
+		msg.header.size = sizeof(msg);
+		msg.header.seqno = hdr.seqno;
+		msg.cb_obj_id = objId;
+		msg.status = RGFX_CB_TIMEOUT;
+		msg.error_code = MTLCommandBufferErrorTimeout;
+		CHECK(completion.postFromHost(&msg, sizeof(msg)));
+		[b waitUntilCompleted];
+		CHECK(b.error.code == MTLCommandBufferErrorTimeout && b.error.userInfo[NSLocalizedDescriptionKey] != nil);
+		return b.error.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+	};
+	NSArray<id<MTLCommandBufferEncoderInfo>> *alone = encodersOf(@[ @"skin" ]);
+	CHECK(alone.count == 1 && [alone[0].label isEqualToString:@"skin"] &&
+	      [alone[0].debugSignposts isEqualToArray:@[ @"skin" ]] &&
+	      alone[0].errorState == MTLCommandEncoderErrorStateAffected);
+	NSArray<id<MTLCommandBufferEncoderInfo>> *several = encodersOf(@[ @"skin", @"copy" ]);
+	CHECK(several.count == 2 && [several[0].label isEqualToString:@"skin"] &&
+	      [several[1].label isEqualToString:@"copy"] &&
+	      several[0].errorState == MTLCommandEncoderErrorStateUnknown &&
+	      several[1].errorState == MTLCommandEncoderErrorStateUnknown);
+	NSArray *none = encodersOf(@[]);
+	CHECK(none != nil && none.count == 0);
+	CHECK(cb2.error.userInfo[MTLCommandBufferEncoderInfoErrorKey] == nil);
+
 	// A descriptor's error options are kept for the buffer to answer, and no buffer has logs.
 	MTLCommandBufferDescriptor *desc = [[MTLCommandBufferDescriptor alloc] init];
 	desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;

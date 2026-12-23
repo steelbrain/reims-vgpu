@@ -524,7 +524,11 @@ kernel completes on both.
 
 Our stack: the bundle's code 2 carries the M3's "Caused GPU Hang Error
 (00000003:kIOGPUCommandBufferCallbackErrorHang)", and code 9 an underlying
-`IOGPUCommandQueueErrorDomain` error (measured on the M3). **Relaxation: none.**
+`IOGPUCommandQueueErrorDomain` error (measured on the M3). With the option, the error names each
+encoder by its label and signposts, in the order they were made; the host reports no status per
+encoder, so a buffer's only encoder is status 2, as above, and each of several is
+`MTLCommandEncoderErrorStateUnknown`, where Metal says which one failed *(class 4)*.
+**Relaxation: none.**
 
 The creates Metal bounds by a length (`bounds`, each step in a child process of its own,
 `MTL_DEBUG_LAYER` unset). L is the device's `maxBufferLength`, 3208642560 on the AMD and

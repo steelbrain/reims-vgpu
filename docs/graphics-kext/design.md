@@ -8458,7 +8458,7 @@ stamps each buffer so the host can split it:
   stamps nothing, and the host ignores the op.
 
 **Left for later** (extends the same op families, not the transport):
-command-buffer/queue descriptors and `errorOptions`; labels and debug groups
+a status for each encoder of a failed buffer (`errorOptions`); labels and debug groups
 answered guest-side; residency sets (`useResource`/`useHeap` are in);
 `MTLIOCommandQueue`; Metal 4.
 
