@@ -22,8 +22,10 @@
 # and its installer ISO (os/build-iso.sh), which carries them; then it boots each of the ISO's UEFI
 # entries and its BIOS entry in a VM with KVM (os/check-boot.sh), and fails where the runner gives
 # no KVM, and checks what the installer's driver step, chwd, gives an NVIDIA card
-# (os/check-chwd.sh). The check job installs the packages in new containers (os/check-pkgs.sh).
-# Where both pass, the release gets the ISO and its package list too, and SHA256SUMS covers them;
+# (os/check-chwd.sh). The check job installs the packages in new containers, and updates one from a
+# server that answers as GitHub's release pages do (os/check-pkgs.sh).
+# Where both pass, the release gets the ISO, its package list, and the packages with their pacman
+# database, from which installed systems update, and SHA256SUMS covers them;
 # where either fails, the binaries are published all the same, the release's notes say that Reims
 # OS's jobs failed, and the run ends failed.
 #
@@ -333,8 +335,8 @@ jobs:
           }
 
   # Reims OS's packages installed, each check in a new container of its own: a fresh install with
-  # its first start's migrations, and pacman's refusal of a package whose bytes are not the
-  # repository's.
+  # its first start's migrations, pacman's refusal of a package whose bytes are not the
+  # repository's, and an installed system that follows the releases.
   os-check:
     name: Reims OS's packages, ${{ matrix.mode }}
     needs: [version, os]
@@ -343,7 +345,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [fresh, corrupt]
+        mode: [fresh, corrupt, releases]
     container:
       image: archlinux:base-devel
     steps:
@@ -443,17 +445,26 @@ jobs:
           iso=reimsos-$VERSION-x86_64.iso pkgs=reimsos-$VERSION-x86_64.pkgs.txt
           grep -E " [*]?($iso|$pkgs)\$" SHA256SUMS | sha256sum -c -
           cp -- "$iso" "$pkgs" ../dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.result == 'success' && env.REIMSOS == 'true'
+        with:
+          name: reimsos-repo
+          path: repo
+      # What installed systems update from (os/pkg/reimsos-settings/reimsos-channel).
+      - name: Reims OS's packages and their database
+        if: needs.build.result == 'success' && env.REIMSOS == 'true'
+        run: .github/release.sh repository repo dist
       - name: SHA256SUMS
         if: needs.build.result == 'success'
         working-directory: dist
         run: |
-          set -- reims-vgpu-*
+          set -- "reims-vgpu-$VERSION"-*
           [ $# = 4 ] || { ls -l; echo "::error::$# archives, not the four platforms'"; exit 1; }
-          want=0
-          [ "$REIMSOS" != true ] || want=2
-          set -- reimsos-*
-          [ -e "$1" ] || set --
-          [ $# = "$want" ] || { ls -l; echo "::error::$# of Reims OS's files, not $want"; exit 1; }
+          # Reims OS's: the ISO, its package list, three packages, and the database's two.
+          want=4
+          [ "$REIMSOS" != true ] || want=11
+          set -- *
+          [ $# = "$want" ] || { ls -l; echo "::error::$# files, not $want"; exit 1; }
           [ "$REIMSOS" = true ] || echo "::warning::Reims OS's jobs failed: the release gets the archives alone, and its notes say why"
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS

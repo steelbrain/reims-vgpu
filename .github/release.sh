@@ -24,9 +24,15 @@
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
 #       install's `reims-ctl update`. Their reims-ctl and reims-restore must print ARCHIVE's
 #       version lines, VERSION's.
+#   .github/release.sh repository REPO DIR
+#       Copies into DIR what a release carries of Reims OS's packages, from REPO,
+#       os/build-pkgs.sh's repository, checked against its SHA256SUMS: the three packages, and the
+#       database that names them, reimsos.db with reimsos.files, by which installed systems update
+#       (os/pkg/reimsos-settings/reimsos-channel). Stops where one has a name GitHub would change:
+#       pacman asks for the name the database gives.
 #   .github/release.sh notes weekly|nightly VERSION COMMIT DIR
-#       A release's notes, for the files in DIR: with Reims OS's ISO and package list, a word on
-#       them; without them, that Reims OS's jobs failed in the run that made the release.
+#       A release's notes, for the files in DIR: with Reims OS's ISO, package list and packages, a
+#       word on them; without them, that Reims OS's jobs failed in the run that made the release.
 #   .github/release.sh last-weekly < LISTING
 #       The tag of the newest weekly release in LISTING, `gh release list --json
 #       tagName,isPrerelease,isDraft,publishedAt`; nothing where there is none.
@@ -42,11 +48,11 @@
 #       prune-select, last-weekly and weekly-due on listings of weeklies and nightlies of every
 #       kind, against their answers.
 #   .github/release.sh publish nightly|weekly VERSION COMMIT DIR [--dry-run]
-#       Publishes the release of COMMIT with the files in DIR (the four archives, Reims OS's ISO
-#       and package list where its jobs passed, and SHA256SUMS over them): the nightly, tagged
-#       nightly-VERSION and marked as a pre-release, or the weekly, tagged VERSION, marked as the
-#       latest release, with GitHub's notes since the last weekly after its own. With --dry-run,
-#       prints the command instead.
+#       Publishes the release of COMMIT with the files in DIR (the four archives, Reims OS's ISO,
+#       package list and packages where its jobs passed, and SHA256SUMS over them): the nightly,
+#       tagged nightly-VERSION and marked as a pre-release, or the weekly, tagged VERSION, marked
+#       as the latest release, with GitHub's notes since the last weekly after its own. With
+#       --dry-run, prints the command instead.
 #   .github/release.sh prune VERSION [--dry-run]
 #       Deletes, with their tags, the nightly releases prune-select picks at this moment, keeping
 #       nightly-VERSION, the nightly of master's head. With --dry-run, prints them instead.
@@ -315,6 +321,9 @@ package() { # PLATFORM VERSION STAGE OUT
   {
     echo "reims-vgpu $version"
     echo "commit $(git -C "$ROOT" rev-parse HEAD)"
+    # By which reims-ctl's update tells two commits of one day apart (release/archive.rs).
+    echo "committed $(TZ=UTC0 git -C "$ROOT" show -s --no-show-signature \
+      --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)"
     echo "vendor/qemu $(git -C "$ROOT" rev-parse HEAD:vendor/qemu) $(git -C "$ROOT" config -f .gitmodules submodule.vendor/qemu.url)"
     echo "platform $platform"
   } >"$root/VERSION"
@@ -551,6 +560,22 @@ routes() { # ARCHIVE PLATFORM VERSION STAGE
   echo "routes: the three builds print the same version lines, the release archive's"
 }
 
+# The files of a release that Reims OS's packages are, REPO's.
+repository() { # REPO DIR
+  local repo=$1 dir=$2 f files=()
+  (cd "$repo" && sha256sum --quiet -c SHA256SUMS) || die "$repo is not what its SHA256SUMS says"
+  while read -r _ f; do files+=("${f#\*}"); done <"$repo/SHA256SUMS"
+  [[ ${#files[@]} == 5 && -f $repo/reimsos.db && -f $repo/reimsos.files ]] ||
+    die "$repo holds ${files[*]}, not three packages, reimsos.db and reimsos.files"
+  for f in "${files[@]}"; do
+    # GitHub puts a dot for any other character in a file's name.
+    [[ $f =~ ^[A-Za-z0-9._-]+$ ]] || die "GitHub would rename $f"
+    # reimsos.db is a link to the database's file.
+    cp -L "$repo/$f" "$dir/"
+  done
+  echo "repository: ${files[*]}"
+}
+
 notes() { # weekly|nightly VERSION COMMIT DIR
   local kind=$1 version=$2 commit=$3 dir=$4 qemu_sha url os run
   qemu_sha=$(git -C "$ROOT" rev-parse "$commit:vendor/qemu")
@@ -583,8 +608,8 @@ guest's kexts and the device's option ROM that its reims-ctl carries, with their
   their versions and licences. The source of each of those MSYS2 packages is MSYS2's own source
   package, at the version THIRD-PARTY.txt lists.
 - These are built on GitHub's runners, which don't boot them on a GPU.
-- Building from source with scripts/install-ctl.sh, or scripts/install.ps1 on Windows, remains
-  the supported install, and the one reims-ctl update updates.
+- reims-ctl update, run from an unpacked archive, puts the newest weekly release in its place, or
+  with --channel nightly the newest nightly.
 EOF
   # Reims OS's files, which its jobs give the release only where they passed: the ISO and its
   # package list, or a plain word that they failed.
@@ -598,7 +623,10 @@ packages it holds. It is built on CachyOS's and Arch Linux's repositories as the
 day, with Reims OS's own packages built from this commit against them: its reims-vgpu is a build
 of its own, not the Linux archive above. It boots to a live session that starts the installer,
 CachyOS's Calamares, which installs CachyOS's base system and Reims OS's own packages from the
-ISO: reims-ctl with its QEMU, and Reims OS's settings. SHA256SUMS lists its SHA-256 hash too.
+ISO: reims-ctl with its QEMU, and Reims OS's settings. An installed Reims OS updates from these
+releases, by sudo pacman -Syu or reims-ctl update: the files named .pkg.tar.zst, reimsos.db and
+reimsos.files are what pacman takes, and nothing to download by hand. SHA256SUMS lists the SHA-256
+hashes of all of these too.
 
 Anyone at the keyboard of an installed Reims OS has the whole machine: it starts into its user's
 session, and neither that nor sudo asks for a password. No password logs in to it from the
@@ -787,8 +815,8 @@ rehearse() { # VERSION COMMIT DIR
   rehearsing rehearse
   tag=rehearsal-$version
   files=("$dir"/*)
-  [[ -f $dir/SHA256SUMS && (${#files[@]} == 5 || ${#files[@]} == 7) ]] ||
-    die "rehearse: $dir holds ${#files[@]} files, not the four archives, Reims OS's two where its jobs passed, and SHA256SUMS"
+  [[ -f $dir/SHA256SUMS && (${#files[@]} == 5 || ${#files[@]} == 12) ]] ||
+    die "rehearse: $dir holds ${#files[@]} files, not the four archives, Reims OS's seven where its jobs passed, and SHA256SUMS"
   notes=$(mktemp)
   notes nightly "$version" "$commit" "$dir" >"$notes"
   gh release create "$tag" "${files[@]}" --target "$commit" --prerelease --latest=false \
@@ -842,6 +870,7 @@ case $cmd in
   package) [[ $# == 4 ]] || die "usage: package PLATFORM VERSION STAGE OUT"; package "$@" ;;
   check) [[ $# == 3 ]] || die "usage: check ARCHIVE PLATFORM VERSION"; check "$@" ;;
   routes) [[ $# == 4 ]] || die "usage: routes ARCHIVE PLATFORM VERSION STAGE"; routes "$@" ;;
+  repository) [[ $# == 2 ]] || die "usage: repository REPO DIR"; repository "$@" ;;
   notes) [[ $# == 4 ]] || die "usage: notes weekly|nightly VERSION COMMIT DIR"; notes "$@" ;;
   last-weekly) [[ $# == 0 ]] || die "usage: last-weekly < LISTING"; last_weekly ;;
   weekly-due) [[ $# == 1 ]] || die "usage: weekly-due NOW < LISTING"; weekly_due "$@" ;;

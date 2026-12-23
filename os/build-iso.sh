@@ -122,7 +122,8 @@ done < "$profile/units-masked"
 
 # The installed system's pacman.conf (the installer copies the live system's pacman-more.conf
 # there) trusts nothing the live system's own repository has: no SigLevel = Never and no
-# [reimsos] section of the image's.
+# [reimsos] section of the image's. The [reimsos] it has once installed is the releases', which the
+# installer's last steps add (reimsos-channel).
 if grep -Eiq '^[[:space:]]*SigLevel[[:space:]]*=.*Never|reimsos|file://' \
     "$profile/airootfs/etc/pacman-more.conf"; then
     die "airootfs/etc/pacman-more.conf, the installed system's pacman.conf, names SigLevel = Never, reimsos or a file:// server"
