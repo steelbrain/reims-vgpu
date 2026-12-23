@@ -30,7 +30,9 @@
 //! loader, given it alone, finds the picked GPU and no other driver's is it limited. So a manifest
 //! that moved, one the GPU was found past, and a loader that ignores the variable all start as
 //! before, with every driver, as does a VM whose own variables, or the user's, name drivers or a
-//! GPU ([`names_drivers`]).
+//! GPU ([`names_drivers`]). A GPU the library cannot use, which the list does not tell, is passed
+//! over for another only where every driver is loaded, so a start on which the library opened none
+//! runs once more so (`crate::runtime::every_driver_after`).
 //! **Measured** from the lab's logs (2026-12-22): on a host with an Iris Xe and NVIDIA's driver
 //! installed with no such GPU, the library's list of devices took 0.00 to 0.02 s with Intel's
 //! manifest alone (33 starts) and 1.49 to 2.46 s with every driver (19 starts).
