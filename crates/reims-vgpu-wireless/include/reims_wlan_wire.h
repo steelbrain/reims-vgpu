@@ -69,6 +69,13 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // Written, wakes the device for each ring whose bit is set (`1 << RWL_RING_*`).
 #define RWL_REG_DOORBELL 32
 
+// Written, says whether macOS has the Wi-Fi link: 1 once macOS itself reports it up, for a join of
+// its own as for the host's connection, and 0 once it reports it down or the kext ended it. The
+// device goes by this alone, and by no [`RWL_EVENT_LINK`], for whether the guest can do without its
+// wired card, as macOS may leave a link that it was told of. 0 from each start, and after a stop,
+// a refusal or a reset; a write to a stopped device counts for nothing.
+#define RWL_REG_LINK 36
+
 // What [`RWL_REG_MAGIC`] reads: "RWLN".
 #define RWL_MAGIC 1313625938
 

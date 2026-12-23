@@ -46,6 +46,12 @@ pub const RWL_REG_CONFIG_HI: u32 = 0x18;
 pub const RWL_REG_CONTROL: u32 = 0x1c;
 /// Written, wakes the device for each ring whose bit is set (`1 << RWL_RING_*`).
 pub const RWL_REG_DOORBELL: u32 = 0x20;
+/// Written, says whether macOS has the Wi-Fi link: 1 once macOS itself reports it up, for a join of
+/// its own as for the host's connection, and 0 once it reports it down or the kext ended it. The
+/// device goes by this alone, and by no [`RWL_EVENT_LINK`], for whether the guest can do without its
+/// wired card, as macOS may leave a link that it was told of. 0 from each start, and after a stop,
+/// a refusal or a reset; a write to a stopped device counts for nothing.
+pub const RWL_REG_LINK: u32 = 0x24;
 
 /// What [`RWL_REG_MAGIC`] reads: "RWLN".
 pub const RWL_MAGIC: u32 = 0x4e4c_5752;
