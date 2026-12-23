@@ -11,8 +11,8 @@
 //! Intel Core i3", "Dual-Core", "Quad-Core", "6-Core" and "8-Core Intel Core i5" and "Intel Core
 //! i7", "6-Core", "8-Core" and "10-Core Intel Core i9", "Single-Core", "Dual-Core", "Quad-Core" and
 //! "6-Core Intel Xeon", and "8-Core" to "28-Core Intel Xeon W". Only the powers of two are reached,
-//! so a VM of 9 vCPUs or more on a Core i9 host is "Unknown" (16 cores), as is one of 5 to 8 on a
-//! Core i3 host. About This Mac, Settings' About and System Information show the same name ("x86-64
+//! so a VM of 5 to 8 vCPUs under the Core i3 name is "Unknown", as is one of 9 or more (16 cores)
+//! under any but Xeon W's. About This Mac, Settings' About and System Information show the same name ("x86-64
 //! macOS guests: About This Mac", docs/qemu.md).
 //!
 //! OpenCore writes type 131 from its config.plist's PlatformInfo > Generic > ProcessorType, and

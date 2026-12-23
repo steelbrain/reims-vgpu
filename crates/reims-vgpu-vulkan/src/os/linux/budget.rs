@@ -6,7 +6,7 @@
 //! So the views stop short of the limit: a view or a range a view can be made of that would take
 //! the mappings the library holds past `vm.max_map_count - RESERVE` is refused before anything is mapped ([`admit`]), and the mappings
 //! the rest of the process makes are never refused for the views' sake. macOS has no such limit,
-//! so no answer of Metal's fits exactly: the call answers as it does on the Metal platform when
+//! so no answer of Metal's fits exactly: the call answers as Metal's does when
 //! memory runs out, a remap or a range `KERN_NO_SPACE`, counted and logged with what it would have
 //! mapped, the mappings and the limit (`crate::answer::out_of_host_memory`).
 //!
