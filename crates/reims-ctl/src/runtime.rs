@@ -461,6 +461,44 @@ fn displays_line(name: &str, mask: u32) -> String {
         .join("\n")
 }
 
+/// What a VM is doing, as `reims-ctl list` and the interface's list say it; its summary says more
+/// of it ([`state_line`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// It is being suspended ([`crate::suspend::under_way`]); its QEMU still runs.
+    Suspending,
+    /// Its guest stands still ([`paused`]).
+    Paused,
+    Running,
+    /// Off, and saved to go on where it was ([`crate::suspend::saved`]).
+    Suspended,
+    Stopped,
+}
+
+impl State {
+    /// `vm`'s state, whose QEMU runs or not and stands paused or not.
+    pub fn of(vm: &Vm, running: bool, paused: bool) -> State {
+        match running {
+            true if crate::suspend::under_way(vm) => State::Suspending,
+            true if paused => State::Paused,
+            true => State::Running,
+            false if crate::suspend::saved(vm) => State::Suspended,
+            false => State::Stopped,
+        }
+    }
+
+    /// Its word in the lists.
+    pub fn word(self) -> &'static str {
+        match self {
+            State::Suspending => "suspending",
+            State::Paused => "paused",
+            State::Running => "running",
+            State::Suspended => "suspended",
+            State::Stopped => "stopped",
+        }
+    }
+}
+
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
 /// start was ([`started_headless`]), with the command that shows its screen; or being suspended;
 /// or paused, and why (`paused`); or stopped, with why where its QEMU log tells

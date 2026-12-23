@@ -2,6 +2,7 @@
 
 use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::host::{Host, Profile};
+use crate::runtime::State;
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
 use crate::{gpu, install, logs, opencore, paths, qemu, reims_util, runtime, update, view};
 use anyhow::{Context, Result, anyhow, bail};
@@ -1604,21 +1605,27 @@ fn stopped_why(vm: &Vm) -> Option<String> {
 
 fn list(json: bool) -> Result<()> {
     let reg = Registry::load()?;
+    // A running VM's pid, why it stands still where it does, and the VM's state.
+    let state = |vm: &Vm| {
+        let pid = runtime::pid(vm);
+        let paused = pid.and_then(|_| paused(vm));
+        let state = State::of(vm, pid.is_some(), paused.is_some());
+        (pid, paused, state)
+    };
     if json {
         let mut out = Vec::new();
         for e in &reg.vms {
             let (state, pid, why, headless) = match Vm::load(&e.dir) {
-                Ok(vm) => match runtime::pid(&vm) {
-                    Some(p) if crate::suspend::under_way(&vm) => {
-                        ("suspending", Some(p), None, false)
-                    }
-                    Some(p) => match paused(&vm) {
-                        Some(why) => ("paused", Some(p), Some(why.explain(&vm)), false),
-                        None => ("running", Some(p), None, runtime::started_headless(&vm)),
-                    },
-                    None if crate::suspend::saved(&vm) => ("suspended", None, None, false),
-                    None => ("stopped", None, stopped_why(&vm), false),
-                },
+                Ok(vm) => {
+                    let (pid, paused, state) = state(&vm);
+                    let why = match state {
+                        State::Stopped => stopped_why(&vm),
+                        _ => paused.map(|why| why.explain(&vm)),
+                    };
+                    let running = state == State::Running;
+                    let headless = running && runtime::started_headless(&vm);
+                    (state.word(), pid, why, headless)
+                }
                 Err(_) => ("broken", None, None, false),
             };
             let mut v =
@@ -1650,30 +1657,19 @@ fn list(json: bool) -> Result<()> {
             Ok(vm) => {
                 notes.extend(crate::suspend::old_build(&vm));
                 let c = &vm.config;
-                let state = if !runtime::running(&vm) {
-                    if crate::suspend::saved(&vm) {
-                        "suspended"
-                    } else {
-                        "stopped"
-                    }
-                } else if crate::suspend::under_way(&vm) {
-                    "suspending"
-                } else if let Some(why) = paused(&vm) {
+                let (_, paused, state) = state(&vm);
+                if let Some(why) = paused {
                     notes.push(format!("{} is paused: {}", e.name, why.explain(&vm)));
-                    "paused"
-                } else {
-                    if runtime::started_headless(&vm) {
-                        notes.push(format!(
-                            "{} runs headless, with no window: reims-ctl view {} shows its screen",
-                            e.name, e.name
-                        ));
-                    }
-                    "running"
-                };
+                } else if state == State::Running && runtime::started_headless(&vm) {
+                    notes.push(format!(
+                        "{} runs headless, with no window: reims-ctl view {} shows its screen",
+                        e.name, e.name
+                    ));
+                }
                 println!(
                     "{:<20} {:<10} {:>5} {:>7} {:<11} {}",
                     e.name,
-                    state,
+                    state.word(),
                     c.cpus,
                     format_mib(c.memory_mib),
                     c.graphics().name(),

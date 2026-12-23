@@ -16,7 +16,7 @@ use crate::form::{self, Field, Form, opts};
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os, Profile};
 use crate::release::Kind;
-use crate::runtime::StartWindow;
+use crate::runtime::{StartWindow, State};
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
 use crate::{disks, install, logs, opencore, paths, reims_util, runtime, update, usb};
@@ -3082,26 +3082,23 @@ impl App {
             .rows
             .iter()
             .map(|r| {
-                let paused = r.paused.as_ref().map(runtime::Paused::short);
-                let (state, style) = match (self.activity.get(&r.name), r.pid, &r.vm) {
-                    (Some(a), _, _) => (a.clone(), Style::new().fg(Color::Yellow)),
-                    (None, _, Err(_)) => ("broken".into(), Style::new().fg(Color::Red)),
-                    (None, Some(_), Ok(vm)) if crate::suspend::under_way(vm) => {
-                        ("suspending".into(), Style::new().fg(Color::Yellow))
+                let fg = |c| Style::new().fg(c);
+                let (state, style) = match (self.activity.get(&r.name), &r.vm) {
+                    (Some(a), _) => (a.as_str(), fg(Color::Yellow)),
+                    (None, Err(_)) => ("broken", fg(Color::Red)),
+                    (None, Ok(vm)) => {
+                        let state = State::of(vm, r.pid.is_some(), r.paused.is_some());
+                        match (state, &r.paused) {
+                            (State::Paused, Some(why)) => (why.short(), fg(Color::Red)),
+                            (State::Running, _) if r.reset.is_some() => {
+                                ("reset: waits for GPU", fg(Color::Yellow))
+                            }
+                            (State::Running, _) => (state.word(), fg(Color::Green)),
+                            (State::Suspending, _) => (state.word(), fg(Color::Yellow)),
+                            (State::Suspended, _) => (state.word(), fg(Color::Cyan)),
+                            _ => (state.word(), Style::new().dim()),
+                        }
                     }
-                    (None, Some(_), _) if paused.is_some() => (
-                        paused.unwrap_or_default().into(),
-                        Style::new().fg(Color::Red),
-                    ),
-                    (None, Some(_), _) if r.reset.is_some() => (
-                        "reset: waits for GPU".into(),
-                        Style::new().fg(Color::Yellow),
-                    ),
-                    (None, Some(_), _) => ("running".into(), Style::new().fg(Color::Green)),
-                    (None, None, Ok(vm)) if crate::suspend::saved(vm) => {
-                        ("suspended".into(), Style::new().fg(Color::Cyan))
-                    }
-                    (None, None, _) => ("stopped".into(), Style::new().dim()),
                 };
                 let (cpus, mem) = match &r.vm {
                     Ok(vm) => (vm.config.cpus.to_string(), format_mib(vm.config.memory_mib)),
