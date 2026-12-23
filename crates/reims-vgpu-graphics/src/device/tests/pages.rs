@@ -49,11 +49,7 @@ fn make_other_queue(rig: &mut Rig, obj_id: u64) {
         rig.send(block_message(RGFX_CMD_BLOCK_GRANT, context, ring, span));
     }
     let create = RgfxQueueCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_QUEUE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, 0, 0),
         obj_id,
         submit_offset: OTHER_SUBMIT,
         complete_offset: OTHER_COMPLETE,

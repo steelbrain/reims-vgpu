@@ -97,11 +97,7 @@ fn queue_rig(host: &PostingHost) -> Rig {
 /// The `CB_SCHEDULED` of the command buffer at submission `seqno`.
 fn scheduled(seqno: u64) -> Vec<u8> {
     RgfxCbScheduled {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_SCHEDULED,
-            size: size_of::<RgfxCbScheduled>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_SCHEDULED, size_of::<RgfxCbScheduled>(), seqno),
         cb_obj_id: 0x100_u64.wrapping_add(seqno),
     }
     .as_bytes()
@@ -111,11 +107,7 @@ fn scheduled(seqno: u64) -> Vec<u8> {
 /// The `CB_COMPLETE` of command buffer `cb_obj_id`, 48 bytes: the tests' 64 KiB ring holds 1365.
 fn record(cb_obj_id: u64) -> Vec<u8> {
     RgfxCbComplete {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_COMPLETE,
-            size: size_of::<RgfxCbComplete>() as u32,
-            seqno: cb_obj_id,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, size_of::<RgfxCbComplete>(), cb_obj_id),
         cb_obj_id,
         gpu_start_ns: 0,
         gpu_end_ns: 0,
@@ -267,11 +259,7 @@ fn a_quiet_queue_keeps_no_want_of_a_seqno_no_buffer_holds() {
     let poster = host.poster();
     let ask = |cb_seqno: u64| {
         RgfxScheduledAsk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SCHEDULED_ASK,
-                size: size_of::<RgfxScheduledAsk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SCHEDULED_ASK, size_of::<RgfxScheduledAsk>(), 0),
             cb_obj_id: 0x101,
             cb_seqno,
         }
@@ -342,11 +330,11 @@ fn a_quiet_queue_keeps_no_buffer_of_a_refused_reference() {
     let rig = quiet_queue_rig(&host);
     let refused = |seqno| {
         RgfxCommandBufferInRegion {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER_IN_REGION,
-                size: size_of::<RgfxCommandBufferInRegion>() as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER_IN_REGION,
+                size_of::<RgfxCommandBufferInRegion>(),
                 seqno,
-            },
+            ),
             region_offset: 0,
             byte_length: 0,
         }
@@ -370,11 +358,7 @@ fn a_quiet_queue_begins_no_command_buffer_too_short_to_name_its_buffer() {
     let short = |seqno: u64| {
         let len = [16, 24, 32][(seqno % 3) as usize];
         let mut message = vec![0; len];
-        let header = RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: len as u32,
-            seqno,
-        };
+        let header = RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, len, seqno);
         message[..16].copy_from_slice(header.as_bytes());
         message
     };

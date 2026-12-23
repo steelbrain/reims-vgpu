@@ -274,11 +274,7 @@ fn race_the_sleep(
             wait_for_take(region, BELL_AT, produced);
             lead.spin();
             out.published += 1;
-            let header = RgfxMsgHeader {
-                r#type: 1,
-                size: size_of::<RgfxMsgHeader>() as u32,
-                seqno: out.published,
-            };
+            let header = RgfxMsgHeader::of(1, size_of::<RgfxMsgHeader>(), out.published);
             std::hint::black_box(
                 region
                     .atomic_u32(BELL_AT.header + CONSUMER_IDLE)
@@ -384,11 +380,7 @@ fn race_the_take(ask: fn(&Region), room: fn(&Consumer, &Region) -> bool) -> Race
             }
             out.published += 1;
             message[..16].copy_from_slice(
-                RgfxMsgHeader {
-                    r#type: 1,
-                    size: len as u32,
-                    seqno: out.published,
-                }
+                RgfxMsgHeader::of(1, len, out.published)
                 .as_bytes(),
             );
             region.write(ROOM_AT.data_at(produced), &message);

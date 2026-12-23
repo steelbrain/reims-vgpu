@@ -2260,11 +2260,7 @@ mod tests {
 
         for id in [BUF_VERTEX, BUF_INDEX, BUF_INDIRECT, BUF_AUX] {
             let b = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id: id,
                 length: 65536,
                 ..RgfxBufferCreate::default()
@@ -2275,11 +2271,11 @@ mod tests {
         dec.hold_resource_ids(0, 0);
         for id in [TEX_A, TEX_B] {
             let t = RgfxTextureCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_CREATE,
-                    size: size_of::<RgfxTextureCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_CREATE,
+                    size_of::<RgfxTextureCreate>(),
+                    0,
+                ),
                 obj_id: id,
                 desc: RgfxTextureDescriptor {
                     pixel_format: 80,
@@ -2300,11 +2296,11 @@ mod tests {
         }
         for id in [SAMP_A, SAMP_B] {
             let s = RgfxSamplerCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_SAMPLER_CREATE,
-                    size: size_of::<RgfxSamplerCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_SAMPLER_CREATE,
+                    size_of::<RgfxSamplerCreate>(),
+                    0,
+                ),
                 obj_id: id,
                 max_anisotropy: 1,
                 lod_max_clamp_bits: f32::MAX.to_bits(),
@@ -2313,30 +2309,22 @@ mod tests {
             assert_eq!(dec.decode(&device, s.as_bytes()).unwrap(), Ok(()));
         }
         let ds = RgfxDepthStencilCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_DEPTH_STENCIL_CREATE,
-                size: size_of::<RgfxDepthStencilCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_DEPTH_STENCIL_CREATE,
+                size_of::<RgfxDepthStencilCreate>(),
+                0,
+            ),
             obj_id: DEPTH_STENCIL,
             ..RgfxDepthStencilCreate::default()
         };
         assert_eq!(dec.decode(&device, ds.as_bytes()).unwrap(), Ok(()));
         let fence = RgfxObjectCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_FENCE_CREATE,
-                size: size_of::<RgfxObjectCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_FENCE_CREATE, size_of::<RgfxObjectCreate>(), 0),
             obj_id: FENCE,
         };
         assert_eq!(dec.decode(&device, fence.as_bytes()).unwrap(), Ok(()));
         let heap = RgfxHeapCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_CREATE,
-                size: size_of::<RgfxHeapCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>(), 0),
             obj_id: HEAP,
             size_bytes: 1 << 20,
             heap_type: 1,

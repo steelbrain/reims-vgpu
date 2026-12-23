@@ -548,11 +548,7 @@ fn library_key(guest: LibraryKey, bytes: &[u8]) -> Option<(LibraryKey, u64)> {
 /// A `COMPLETE` for the create at `seqno`.
 pub(crate) fn complete(seqno: u64, status: u32) -> RgfxComplete {
     RgfxComplete {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_COMPLETE,
-            size: size_of::<RgfxComplete>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_COMPLETE, size_of::<RgfxComplete>(), seqno),
         status,
         ..RgfxComplete::default()
     }

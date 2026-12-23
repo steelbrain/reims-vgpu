@@ -2369,22 +2369,22 @@ impl Host for QueueTestHost {
             }
             RGFX_CMD_RENDER_PIPELINE_CREATE => {
                 let mut reflection = RgfxPipelineReflection::new_zeroed();
-                reflection.header = RgfxMsgHeader {
-                    r#type: RGFX_EVT_PIPELINE_REFLECTION,
-                    size: size_of::<RgfxPipelineReflection>() as u32,
-                    seqno: header.seqno,
-                };
+                reflection.header = RgfxMsgHeader::of(
+                    RGFX_EVT_PIPELINE_REFLECTION,
+                    size_of::<RgfxPipelineReflection>(),
+                    header.seqno,
+                );
                 completion.post(reflection.as_bytes());
             }
             RGFX_CMD_COMMAND_BUFFER => {
                 self.buffers.lock().push(message.to_vec());
                 let (cb, _) = crate::ops::RgfxCommandBuffer::read_from_prefix(message).unwrap();
                 let done = RgfxCbComplete {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_CB_COMPLETE,
-                        size: size_of::<RgfxCbComplete>() as u32,
-                        seqno: header.seqno,
-                    },
+                    header: RgfxMsgHeader::of(
+                        RGFX_EVT_CB_COMPLETE,
+                        size_of::<RgfxCbComplete>(),
+                        header.seqno,
+                    ),
                     cb_obj_id: cb.cb_obj_id,
                     gpu_start_ns: 0,
                     gpu_end_ns: 0,
@@ -2406,11 +2406,7 @@ const QUEUE_RING_DATA: u32 = 0x1_0000;
 /// A `QUEUE_CREATE` of queue `obj_id` over the tests' rings, raising MSI-X vector 3.
 fn queue_create(obj_id: u64) -> Vec<u8> {
     RgfxQueueCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_QUEUE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, 0, 0),
         obj_id,
         submit_offset: QUEUE_SUBMIT,
         complete_offset: QUEUE_COMPLETE,
@@ -2438,11 +2434,7 @@ fn send_queue_create(rig: &mut Rig, obj_id: u64) -> u64 {
 /// test host does not read.
 fn object_message(r#type: u32, obj_id: u64) -> Vec<u8> {
     RgfxObjectDestroy {
-        header: RgfxMsgHeader {
-            r#type,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(r#type, 0, 0),
         obj_id,
     }
     .as_bytes()
@@ -2452,11 +2444,7 @@ fn object_message(r#type: u32, obj_id: u64) -> Vec<u8> {
 /// A `CONTEXT_CLOSE` of `context`.
 fn context_close(context: u32) -> Vec<u8> {
     RgfxContextClose {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_CONTEXT_CLOSE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_CONTEXT_CLOSE, 0, 0),
         context,
         reserved_14: 0,
     }
@@ -2469,11 +2457,11 @@ fn context_close(context: u32) -> Vec<u8> {
 fn publish_command_buffer(rig: &Rig, queue: u64, cb_obj_id: u64, seqno: u64, doorbell: bool) {
     use crate::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer};
     let cb = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
             seqno,
-        },
+        ),
         queue_obj_id: queue,
         cb_obj_id,
         op_bytes: 0,
@@ -2515,11 +2503,11 @@ fn first_queue_completion(rig: &Rig) -> Option<RgfxCbComplete> {
 /// A `COMMAND_BUFFER_IN_REGION` naming `byte_length` bytes at `region_offset`.
 fn command_buffer_in_region(region_offset: u64, byte_length: u64) -> Vec<u8> {
     RgfxCommandBufferInRegion {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER_IN_REGION,
-            size: size_of::<RgfxCommandBufferInRegion>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER_IN_REGION,
+            size_of::<RgfxCommandBufferInRegion>(),
+            0,
+        ),
         region_offset,
         byte_length,
     }
@@ -2594,11 +2582,7 @@ fn a_scheduled_ask_reaches_the_host_only_where_the_guest_took_it() {
     const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
     let ask = |cb_obj_id: u64, cb_seqno: u64| {
         RgfxScheduledAsk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SCHEDULED_ASK,
-                size: size_of::<RgfxScheduledAsk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SCHEDULED_ASK, size_of::<RgfxScheduledAsk>(), 0),
             cb_obj_id,
             cb_seqno,
         }
@@ -2973,11 +2957,11 @@ fn a_command_buffer_in_region_is_taken_from_its_block() {
     rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 5, BLOCK, 0x1_0000));
     rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 6, OTHER, 0x1_0000));
     let mut message = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: RGFX_COMMAND_BUFFER_OPS_OFFSET + 64,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + 64,
+            0,
+        ),
         queue_obj_id: QUEUE,
         cb_obj_id: 200,
         op_bytes: 64,
@@ -3288,11 +3272,7 @@ fn a_close_tells_its_hold_s_end_before_another_holder_s_share_is_carried_out() {
 /// `type` for `context`'s block of `size` bytes at `offset`.
 fn block_message(r#type: u32, context: u32, offset: u64, size: u64) -> Vec<u8> {
     RgfxBlockGrant {
-        header: RgfxMsgHeader {
-            r#type,
-            size: size_of::<RgfxBlockGrant>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(r#type, size_of::<RgfxBlockGrant>(), 0),
         context,
         reserved_14: 0,
         offset,
@@ -3477,11 +3457,7 @@ fn a_command_buffer_is_handed_over_while_a_download_published_ahead_of_it_is_car
     seen.gate.store(false, Ordering::SeqCst);
     rig.send(
         RgfxSurfaceDownload {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SURFACE_DOWNLOAD,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_DOWNLOAD, 0, 0),
             block_offset: RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000,
         }
         .as_bytes()
@@ -3757,11 +3733,11 @@ fn control_completion_posts_from_several_threads_land_whole() {
                 .spawn(move || {
                     for i in 0..EACH {
                         let mut reflection = RgfxPipelineReflection::new_zeroed();
-                        reflection.header = RgfxMsgHeader {
-                            r#type: RGFX_EVT_PIPELINE_REFLECTION,
-                            size: size_of::<RgfxPipelineReflection>() as u32,
-                            seqno: t * EACH + i + 1,
-                        };
+                        reflection.header = RgfxMsgHeader::of(
+                            RGFX_EVT_PIPELINE_REFLECTION,
+                            size_of::<RgfxPipelineReflection>(),
+                            t * EACH + i + 1,
+                        );
                         reflection.obj_id = t;
                         poster.post(reflection.as_bytes());
                     }
@@ -4496,11 +4472,7 @@ const RING0_PREFIX: &str = "reims-vgpu.graphics-ring0-";
 /// Command buffer `cb_obj_id`'s `CB_SUBMITTED` at `seqno`.
 fn cb_submitted(seqno: u64, cb_obj_id: u64) -> RgfxCbSubmitted {
     RgfxCbSubmitted {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_SUBMITTED,
-            size: size_of::<RgfxCbSubmitted>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_SUBMITTED, size_of::<RgfxCbSubmitted>(), seqno),
         cb_obj_id,
     }
 }
@@ -4508,11 +4480,7 @@ fn cb_submitted(seqno: u64, cb_obj_id: u64) -> RgfxCbSubmitted {
 /// Command buffer `cb_obj_id`'s `CB_COMPLETE` at `seqno`.
 fn cb_complete(seqno: u64, cb_obj_id: u64) -> RgfxCbComplete {
     RgfxCbComplete {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_COMPLETE,
-            size: size_of::<RgfxCbComplete>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, size_of::<RgfxCbComplete>(), seqno),
         cb_obj_id,
         gpu_start_ns: 0,
         gpu_end_ns: 0,
@@ -4621,11 +4589,11 @@ impl Host for TakingHost {
 fn command_buffer(queue: u64, cb_obj_id: u64, seqno: u64) -> Vec<u8> {
     use crate::ops::RGFX_COMMAND_BUFFER_OPS_OFFSET;
     RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
             seqno,
-        },
+        ),
         queue_obj_id: queue,
         cb_obj_id,
         op_bytes: 0,
@@ -5946,11 +5914,11 @@ impl Host for OrderHost {
             }
             RGFX_CMD_RENDER_PIPELINE_CREATE => {
                 let mut reflection = RgfxPipelineReflection::new_zeroed();
-                reflection.header = RgfxMsgHeader {
-                    r#type: RGFX_EVT_PIPELINE_REFLECTION,
-                    size: size_of::<RgfxPipelineReflection>() as u32,
-                    seqno: header.seqno,
-                };
+                reflection.header = RgfxMsgHeader::of(
+                    RGFX_EVT_PIPELINE_REFLECTION,
+                    size_of::<RgfxPipelineReflection>(),
+                    header.seqno,
+                );
                 completion.post(reflection.as_bytes());
             }
             _ => {}
@@ -5988,11 +5956,7 @@ fn id_chunk(context: u32, chunk: u32) -> Vec<u8> {
 /// `context`.
 fn id_grant(r#type: u32, context: u32, chunk: u32) -> Vec<u8> {
     RgfxResourceIdChunk {
-        header: RgfxMsgHeader {
-            r#type,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(r#type, 0, 0),
         context,
         chunk,
     }
@@ -6003,11 +5967,7 @@ fn id_grant(r#type: u32, context: u32, chunk: u32) -> Vec<u8> {
 /// A `SURFACE_PAGES` of `block` for `context`, listing no runs, with `flags`.
 fn surface_pages_message(context: u32, block: u64, flags: u32) -> Vec<u8> {
     let mut bytes = RgfxSurfacePages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
         context,
         run_count: 0,
         block_offset: block,
@@ -6030,11 +5990,7 @@ fn surface_pages_message(context: u32, block: u64, flags: u32) -> Vec<u8> {
 /// A `SURFACE_DOWNLOAD` of `block`.
 fn download_message(block: u64) -> Vec<u8> {
     RgfxSurfaceDownload {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_DOWNLOAD,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_DOWNLOAD, 0, 0),
         block_offset: block,
     }
     .as_bytes()
@@ -6044,11 +6000,7 @@ fn download_message(block: u64) -> Vec<u8> {
 /// A make of `type` over `block` (`BUFFER_OVER_PAGES`, `HEAP_OVER_PAGES` or
 /// `BUFFER_OVER_SURFACE_PAGES`) of object `obj_id`.
 fn over_block(r#type: u32, obj_id: u64, block: u64) -> Vec<u8> {
-    let header = RgfxMsgHeader {
-        r#type,
-        size: 0,
-        seqno: 0,
-    };
+    let header = RgfxMsgHeader::of(r#type, 0, 0);
     match r#type {
         RGFX_CMD_BUFFER_OVER_PAGES => RgfxBufferOverPages {
             header,
@@ -7120,11 +7072,7 @@ const POOL_GPU_ADDRESS: u64 = 1 << 45;
 /// A `POOL_TAKE` of `length` bytes for `context`.
 fn pool_take(context: u32, length: u64) -> Vec<u8> {
     RgfxPoolTake {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_POOL_TAKE,
-            size: size_of::<RgfxPoolTake>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_POOL_TAKE, size_of::<RgfxPoolTake>(), 0),
         context,
         reserved_14: 0,
         length,
@@ -7136,11 +7084,7 @@ fn pool_take(context: u32, length: u64) -> Vec<u8> {
 /// A `POOL_GIVE` of `context`'s block of `length` bytes at `pool_offset`.
 fn pool_give(context: u32, pool_offset: u64, length: u64) -> Vec<u8> {
     RgfxPoolGive {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_POOL_GIVE,
-            size: size_of::<RgfxPoolGive>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_POOL_GIVE, size_of::<RgfxPoolGive>(), 0),
         context,
         reserved_14: 0,
         pool_offset,
@@ -7472,11 +7416,7 @@ impl Host for PrivateHost {
 /// A `PRIVATE_TAKE` of `length` bytes for `context`.
 fn private_take(context: u32, length: u64) -> Vec<u8> {
     RgfxPrivateTake {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_PRIVATE_TAKE,
-            size: size_of::<RgfxPrivateTake>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_PRIVATE_TAKE, size_of::<RgfxPrivateTake>(), 0),
         context,
         reserved_14: 0,
         length,
@@ -7488,11 +7428,7 @@ fn private_take(context: u32, length: u64) -> Vec<u8> {
 /// A `PRIVATE_GIVE` of `context`'s block of `length` bytes at `gpu_address`.
 fn private_give(context: u32, gpu_address: u64, length: u64) -> Vec<u8> {
     RgfxPrivateGive {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_PRIVATE_GIVE,
-            size: size_of::<RgfxPrivateGive>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_PRIVATE_GIVE, size_of::<RgfxPrivateGive>(), 0),
         context,
         reserved_14: 0,
         gpu_address,

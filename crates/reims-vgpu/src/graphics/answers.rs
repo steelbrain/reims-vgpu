@@ -720,11 +720,11 @@ mod tests {
     /// A made compute pipeline's reply to create `seqno` of object `obj_id`, of `threads` threads.
     fn made(seqno: u64, obj_id: u64, threads: u64) -> RgfxPipelineReflection {
         RgfxPipelineReflection {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_PIPELINE_REFLECTION,
-                size: size_of::<RgfxPipelineReflection>() as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_PIPELINE_REFLECTION,
+                size_of::<RgfxPipelineReflection>(),
                 seqno,
-            },
+            ),
             obj_id,
             gpu_resource_id: obj_id + 100,
             unique_identifier: obj_id + 200,

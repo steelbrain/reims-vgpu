@@ -723,11 +723,11 @@ fn command_buffer(shape: Shape, cb: usize, cb_obj_id: u64) -> Vec<u8> {
         ops.extend(op(RGFX_OP_ENCODER_END, &[]));
     }
     let m = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: u32::try_from(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()).unwrap(),
-            seqno: cb_obj_id,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+            cb_obj_id,
+        ),
         queue_obj_id: QUEUE_ID,
         cb_obj_id,
         op_bytes: ops.len() as u64,
@@ -808,11 +808,7 @@ fn make_chunks<P: ApiPlatform>(
     shape: Shape,
     chunks: Chunks,
 ) {
-    let header = |r#type| RgfxMsgHeader {
-        r#type,
-        size: 0,
-        seqno: 0,
-    };
+    let header = |r#type| RgfxMsgHeader::of(r#type, 0, 0);
     let made = |decoder: &mut GraphicsDecoder<P>, m: &[u8]| {
         assert_eq!(decoder.decode(device, m).unwrap(), Ok(()));
     };
@@ -910,11 +906,7 @@ impl<P: ApiPlatform> Bench<P> {
             let _ = tx.lock().send(m.cb_obj_id);
         }));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: QUEUE_ID,
             ..RgfxQueueCreate::default()
         };

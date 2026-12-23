@@ -420,11 +420,7 @@ pub(in crate::graphics) fn guest_ram(length: u64, touched: bool) -> Ram {
 }
 
 fn header(r#type: u32) -> RgfxMsgHeader {
-    RgfxMsgHeader {
-        r#type,
-        size: 0,
-        seqno: 0,
-    }
+    RgfxMsgHeader::of(r#type, 0, 0)
 }
 
 /// The views no block holds that the cache keeps here with their import, its bound set so

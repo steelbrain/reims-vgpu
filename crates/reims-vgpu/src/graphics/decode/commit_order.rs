@@ -347,11 +347,7 @@ mod tests {
         dec.set_submitted_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
         for queue in [A, A2, B] {
             let create = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id: queue,
                 ..RgfxQueueCreate::default()
             };
@@ -402,11 +398,11 @@ mod tests {
     /// The `COMMAND_BUFFER` at `seqno` on `queue`, of `ops`.
     fn message(queue: u64, seqno: u64, ops: &[u8]) -> Vec<u8> {
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
                 seqno,
-            },
+            ),
             queue_obj_id: queue,
             cb_obj_id: cb(queue, seqno),
             op_bytes: ops.len() as u64,
@@ -472,11 +468,11 @@ mod tests {
         /// Destroys queue `queue`, as ring 0 does.
         fn destroy(&mut self, queue: u64) {
             let destroy = RgfxObjectDestroy {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_OBJECT_DESTROY,
-                    size: size_of::<RgfxObjectDestroy>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_OBJECT_DESTROY,
+                    size_of::<RgfxObjectDestroy>(),
+                    0,
+                ),
                 obj_id: queue,
             };
             self.dec.set_context(Some(context(queue)));
@@ -622,11 +618,7 @@ mod tests {
         }
         assert_eq!(r.commits().len(), 3, "another process's buffers held");
         let create = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: B + 1,
             ..RgfxQueueCreate::default()
         };

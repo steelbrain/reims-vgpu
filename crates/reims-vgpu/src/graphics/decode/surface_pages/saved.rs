@@ -67,11 +67,7 @@ impl<P: Platform> Private<P> {
             .collect();
         Some(SurfacePagesRecord {
             pages: RgfxSurfacePages {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_SURFACE_PAGES,
-                    size: size_of::<RgfxSurfacePages>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, size_of::<RgfxSurfacePages>(), 0),
                 context: self.context,
                 run_count: u32::try_from(runs.len()).ok()?,
                 block_offset: block,

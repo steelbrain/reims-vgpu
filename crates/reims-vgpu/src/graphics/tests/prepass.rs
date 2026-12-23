@@ -101,11 +101,7 @@ pub(super) fn op(tag: u16, body: &[u8]) -> Vec<u8> {
 pub(super) fn command_buffer_of(cb_obj_id: u64, ops: &[Vec<u8>]) -> Vec<u8> {
     let ops = ops.concat();
     let mut bytes = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
         queue_obj_id: obj(CONTEXT, 1),
         cb_obj_id,
         op_bytes: ops.len() as u64,

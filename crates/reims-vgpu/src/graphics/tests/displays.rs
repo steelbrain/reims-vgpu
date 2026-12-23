@@ -124,11 +124,7 @@ fn telling_at(told: &ToldAt) -> GraphicsCallbacks {
 /// `SET_CURSOR` of `display`, a 1 × 1 image at `slot`.
 fn set_cursor(display: u32, slot: u64) -> Vec<u8> {
     RgfxSetCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_CURSOR, 0, 0),
         display,
         width: 1,
         height: 1,
@@ -144,11 +140,7 @@ fn set_cursor(display: u32, slot: u64) -> Vec<u8> {
 /// `MOVE_CURSOR` of `display` to (`x`, `y`), shown.
 fn move_cursor(display: u32, x: i32, y: i32) -> Vec<u8> {
     RgfxMoveCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_MOVE_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_MOVE_CURSOR, 0, 0),
         display,
         x,
         y,
@@ -254,21 +246,13 @@ fn a_one_display_window_s_pointer_asks_where_the_hidden_cursor_goes() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     let places = RgfxHiddenPlaces {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HIDDEN_PLACES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HIDDEN_PLACES, 0, 0),
         reports: 1,
         reserved_14: 0,
     };
     carried(&device, &mut guest, places.as_bytes().to_vec());
     let hide = RgfxMoveCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_MOVE_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_MOVE_CURSOR, 0, 0),
         display: 0,
         x: 10,
         y: 10,
@@ -348,11 +332,7 @@ fn a_window_s_pointer_tells_the_guest_its_display_and_waits_for_its_cursor() {
 /// `SET_VBLANK` of `display`.
 fn vblank(display: u32, enabled: u32) -> Vec<u8> {
     RgfxSetVblank {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_VBLANK,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_VBLANK, 0, 0),
         display,
         enabled,
     }
@@ -406,11 +386,7 @@ fn side_by_side() -> SideBySide {
     let mut guest = Guest::new(&device);
     for display in 0..2u32 {
         let scanout = RgfxSetScanout {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SET_SCANOUT,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
             display,
             width: 1920,
             height: 1080,
@@ -422,11 +398,7 @@ fn side_by_side() -> SideBySide {
             RGFX_STATUS_OK
         );
         let bounds = RgfxDisplayBounds {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_DISPLAY_BOUNDS,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_DISPLAY_BOUNDS, 0, 0),
             display,
             min_x: 1920 * display as i32,
             min_y: 0,
@@ -611,11 +583,7 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
         "the guest has not hidden its cursor"
     );
     let hide = RgfxMoveCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_MOVE_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_MOVE_CURSOR, 0, 0),
         display: 0,
         x: 10,
         y: 10,
@@ -647,11 +615,7 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
     };
     assert!(!mouse.scrolled(turned((1, 2))), "no devices named");
     let mut devices = RgfxScrollDevices {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SCROLL_DEVICES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SCROLL_DEVICES, 0, 0),
         devices: RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_PRECISE,
         reserved_14: 0,
     };
@@ -707,11 +671,7 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
 /// before the answer is passed over.
 fn listed_modes(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec<[u32; 3]> {
     let ask = RgfxGetDisplays {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0),
     };
     guest.send(device, ask.as_bytes().to_vec());
     let bytes = loop {
@@ -1085,11 +1045,7 @@ fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
     let mut guest = Guest::new(&device);
     // Display 1's scanout, 64 x 32, in its room of BAR 5, and its cursor, while it is unplugged.
     let scanout = RgfxSetScanout {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_SCANOUT,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
         display: 1,
         width: 64,
         height: 32,
@@ -1164,11 +1120,7 @@ fn a_load_plugs_a_display_in_with_its_picture_and_its_window() {
     // Past the event of the plug: its DISPLAY_CHANGED.
     guest.event().unwrap();
     let scanout = RgfxSetScanout {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_SCANOUT,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
         display: 1,
         width: 64,
         height: 32,

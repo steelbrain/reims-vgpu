@@ -3863,11 +3863,11 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     pub(crate) fn pages_buffer_address(&self, message: &[u8]) -> Option<RgfxPagesAnswer> {
         let header = super::read::<RgfxMsgHeader>(message)?;
         let answer = |status, gpu_address| RgfxPagesAnswer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_COMPLETE,
-                size: size_of::<RgfxPagesAnswer>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_COMPLETE,
+                size_of::<RgfxPagesAnswer>(),
+                header.seqno,
+            ),
             status,
             reserved_14: 0,
             gpu_address,
@@ -4252,11 +4252,7 @@ pub(super) mod tests {
     }
 
     fn header(r#type: u32) -> RgfxMsgHeader {
-        RgfxMsgHeader {
-            r#type,
-            size: 0,
-            seqno: 0,
-        }
+        RgfxMsgHeader::of(r#type, 0, 0)
     }
 
     impl Rig {

@@ -139,9 +139,10 @@ fn made<P: ApiPlatform>(kind: Kind, n: u64) -> (GraphicsDecoder<P>, P::Device) {
             ),
             Kind::HostBuffer => {
                 let buffer = RgfxBufferOverHostMemory {
-                    header: header(
+                    header: RgfxMsgHeader::of(
                         RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
                         size_of::<RgfxBufferOverHostMemory>(),
+                        0,
                     ),
                     obj_id: id,
                     region_offset: RGFX_CONTEXT_ALLOCATIONS_OFFSET + (id - 1) * HOST_LENGTH,
@@ -153,7 +154,11 @@ fn made<P: ApiPlatform>(kind: Kind, n: u64) -> (GraphicsDecoder<P>, P::Device) {
             }
             Kind::Queue => {
                 let queue = RgfxQueueCreate {
-                    header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>()),
+                    header: RgfxMsgHeader::of(
+                        RGFX_CMD_QUEUE_CREATE,
+                        size_of::<RgfxQueueCreate>(),
+                        0,
+                    ),
                     obj_id: id,
                     ..RgfxQueueCreate::default()
                 };
@@ -206,14 +211,6 @@ fn made<P: ApiPlatform>(kind: Kind, n: u64) -> (GraphicsDecoder<P>, P::Device) {
 }
 
 /// A ring-0 message's header of `type`, `size` bytes long.
-fn header(r#type: u32, size: usize) -> RgfxMsgHeader {
-    RgfxMsgHeader {
-        r#type,
-        size: size as u32,
-        seqno: 0,
-    }
-}
-
 /// One close of `n` objects of `kind`: its CPU nanoseconds, instructions and wall nanoseconds
 /// an object.
 #[allow(clippy::disallowed_methods)] // a measurement: the wall time is a figure it prints

@@ -270,11 +270,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         };
         let answer = |status, gpu_resource_id| RgfxIcbState {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_ICB_STATE,
-                size: size_of::<RgfxIcbState>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(RGFX_EVT_ICB_STATE, size_of::<RgfxIcbState>(), header.seqno),
             status,
             reserved_14: 0,
             gpu_resource_id,
@@ -1977,11 +1973,7 @@ mod tests {
 
     fn create(obj_id: u64, seqno: u64, command_types: u32, count: u64) -> RgfxIcbCreate {
         RgfxIcbCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_CREATE,
-                size: size_of::<RgfxIcbCreate>() as u32,
-                seqno,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, size_of::<RgfxIcbCreate>(), seqno),
             obj_id,
             max_command_count: count,
             options: 0x200,
@@ -2022,11 +2014,7 @@ mod tests {
     fn write(icb: u64, records: &[Vec<u8>]) -> Vec<u8> {
         let len = size_of::<RgfxIcbWrite>() + records.iter().map(Vec::len).sum::<usize>();
         let mut m = RgfxIcbWrite {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_WRITE,
-                size: len as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_WRITE, len, 0),
             obj_id: icb,
         }
         .as_bytes()
@@ -2059,11 +2047,7 @@ mod tests {
         );
         for id in [2, 3] {
             let b = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id: id,
                 length: 65536,
                 ..RgfxBufferCreate::default()
@@ -3419,11 +3403,7 @@ mod tests {
     fn slots(runs: &[RgfxIcbSlotRun]) -> Vec<u8> {
         let len = size_of::<RgfxIcbSlots>() + size_of_val(runs);
         let mut m = RgfxIcbSlots {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_SLOTS,
-                size: len as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_SLOTS, len, 0),
             obj_id: runs.first().map_or(0, |r| r.icb_obj_id),
             run_count: runs.len() as u32,
             reserved_1c: 0,
@@ -3977,11 +3957,7 @@ mod tests {
             })
             .collect();
         let m = RgfxSurfacePages {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SURFACE_PAGES,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
             context: 0,
             run_count: runs.len() as u32,
             block_offset: block,
@@ -4058,11 +4034,7 @@ mod tests {
         let mut m = slots(&[]);
         let len = m.len() + size_of_val(runs);
         let head = RgfxIcbSlots {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_SLOTS_IN_PAGES,
-                size: len as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_SLOTS_IN_PAGES, len, 0),
             obj_id: runs.first().map_or(0, |r| r.icb_obj_id),
             run_count: runs.len() as u32,
             reserved_1c: 0,
@@ -4600,11 +4572,7 @@ mod tests {
         let record = move |m: RgfxCbComplete| sink.lock().push((m.cb_obj_id, m.status));
         dec.set_completion_sink(Arc::new(record));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: QUEUE,
             ..RgfxQueueCreate::default()
         };
@@ -4636,11 +4604,11 @@ mod tests {
         let commit = |dec: &mut GraphicsDecoder<RtPlatform>, cb_obj_id: u64, ops: &[Vec<u8>]| {
             let ops = ops.concat();
             let m = RgfxCommandBuffer {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_COMMAND_BUFFER,
-                    size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
-                    seqno: cb_obj_id,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_COMMAND_BUFFER,
+                    RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+                    cb_obj_id,
+                ),
                 queue_obj_id: QUEUE,
                 cb_obj_id,
                 op_bytes: ops.len() as u64,

@@ -939,11 +939,7 @@ mod tests {
     fn message(r#type: u32, seqno: u64, len: usize) -> Vec<u8> {
         let mut bytes = vec![0xab; len];
         bytes[..16].copy_from_slice(
-            RgfxMsgHeader {
-                r#type,
-                size: len as u32,
-                seqno,
-            }
+            RgfxMsgHeader::of(r#type, len, seqno)
             .as_bytes(),
         );
         bytes
@@ -1210,11 +1206,7 @@ mod tests {
         producer.reset(&region);
         let complete = |seqno| {
             sized(&RgfxComplete {
-                header: RgfxMsgHeader {
-                    r#type: crate::wire::RGFX_EVT_COMPLETE,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(crate::wire::RGFX_EVT_COMPLETE, 0, seqno),
                 status: 0,
                 reserved_14: 0,
             })
@@ -1268,11 +1260,7 @@ mod tests {
         assert_eq!(completed(), 0);
         let done = |seqno, status| {
             sized(&RgfxCbComplete {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_COMPLETE,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, 0, seqno),
                 cb_obj_id: 0x100 + seqno,
                 status,
                 ..Default::default()
@@ -1292,11 +1280,7 @@ mod tests {
         posted(&mut producer, &done(2, RGFX_CB_OK));
         assert_eq!(completed(), 3, "an earlier seqno leaves it");
         let other = sized(&RgfxComplete {
-            header: RgfxMsgHeader {
-                r#type: crate::wire::RGFX_EVT_COMPLETE,
-                size: 0,
-                seqno: 9,
-            },
+            header: RgfxMsgHeader::of(crate::wire::RGFX_EVT_COMPLETE, 0, 9),
             status: 0,
             reserved_14: 0,
         });
@@ -1330,11 +1314,7 @@ mod tests {
         let mut producer = Producer::new(AT);
         producer.reset(&region);
         let complete = sized(&RgfxComplete {
-            header: RgfxMsgHeader {
-                r#type: crate::wire::RGFX_EVT_COMPLETE,
-                size: 0,
-                seqno: 1,
-            },
+            header: RgfxMsgHeader::of(crate::wire::RGFX_EVT_COMPLETE, 0, 1),
             status: 0,
             reserved_14: 0,
         });
@@ -1382,11 +1362,7 @@ mod tests {
         producer.reset(&region);
         let scheduled = |seqno| {
             sized(&crate::wire::RgfxCbScheduled {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_SCHEDULED,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_SCHEDULED, 0, seqno),
                 cb_obj_id: 0x10 + seqno,
             })
         };
@@ -1435,11 +1411,7 @@ mod tests {
         region.atomic_u32(RAISE_ALL).store(0, Ordering::SeqCst);
         arm();
         let complete = sized(&RgfxCbComplete {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_CB_COMPLETE,
-                size: 0,
-                seqno: 5,
-            },
+            header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, 0, 5),
             ..Default::default()
         });
         assert_eq!(
@@ -1462,21 +1434,13 @@ mod tests {
         producer.set_quiet();
         let scheduled = |seqno| {
             sized(&crate::wire::RgfxCbScheduled {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_SCHEDULED,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_SCHEDULED, 0, seqno),
                 cb_obj_id: 0x10,
             })
         };
         let complete = |seqno| {
             sized(&RgfxCbComplete {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_COMPLETE,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, 0, seqno),
                 ..Default::default()
             })
         };
@@ -1536,11 +1500,7 @@ mod tests {
         producer.set_quiet();
         let scheduled = |seqno| {
             sized(&crate::wire::RgfxCbScheduled {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_SCHEDULED,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_SCHEDULED, 0, seqno),
                 cb_obj_id: 0x10,
             })
         };
@@ -1588,21 +1548,13 @@ mod tests {
         }
         let scheduled = |seqno| {
             sized(&RgfxCbScheduled {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_SCHEDULED,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_SCHEDULED, 0, seqno),
                 cb_obj_id: 0x10,
             })
         };
         let complete = |seqno| {
             sized(&RgfxCbComplete {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_COMPLETE,
-                    size: 0,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, 0, seqno),
                 ..Default::default()
             })
         };

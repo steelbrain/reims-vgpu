@@ -73,11 +73,7 @@ fn a_headless_device_answers_its_guest() {
     unsafe {
         let base = device.region_base();
         let ring = base.add(RGFX_CONTROL_SUBMIT_OFFSET as usize + 256);
-        let header = RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 16,
-            seqno: 1,
-        };
+        let header = RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 16, 1);
         std::ptr::copy_nonoverlapping(
             std::ptr::from_ref(&header).cast::<u8>(),
             ring,
@@ -198,11 +194,7 @@ fn ask_displays<P: ApiPlatform>(device: &GraphicsDevice<P>) {
     unsafe {
         let base = device.region_base();
         let ring = base.add(RGFX_CONTROL_SUBMIT_OFFSET as usize + 256);
-        let header = RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 16,
-            seqno: 1,
-        };
+        let header = RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 16, 1);
         std::ptr::copy_nonoverlapping(
             std::ptr::from_ref(&header).cast::<u8>(),
             ring,
@@ -893,11 +885,7 @@ impl Guest {
 /// An object-create message ([`RGFX_CMD_EVENT_CREATE`]) for `obj_id`.
 fn event_create(obj_id: u64) -> Vec<u8> {
     RgfxObjectCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_EVENT_CREATE,
-            size: size_of::<RgfxObjectCreate>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_EVENT_CREATE, size_of::<RgfxObjectCreate>(), 0),
         obj_id,
     }
     .as_bytes()
@@ -908,11 +896,11 @@ fn event_create(obj_id: u64) -> Vec<u8> {
 /// no ops (an empty command buffer, which still opens, commits and completes).
 fn command_buffer(queue_obj_id: u64, cb_obj_id: u64) -> Vec<u8> {
     RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
+            0,
+        ),
         queue_obj_id,
         cb_obj_id,
         op_bytes: 0,
@@ -1170,11 +1158,7 @@ fn resource_id_chunk(context: u32, chunk: u32) -> Vec<u8> {
 /// chunk `chunk` of the texture resource ids.
 fn id_grant(r#type: u32, context: u32, chunk: u32) -> Vec<u8> {
     RgfxResourceIdChunk {
-        header: RgfxMsgHeader {
-            r#type,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(r#type, 0, 0),
         context,
         chunk,
     }
@@ -1185,11 +1169,7 @@ fn id_grant(r#type: u32, context: u32, chunk: u32) -> Vec<u8> {
 /// A `TEXTURE_CREATE` of a 64 x 64 BGRA8 texture `obj_id` at resource id `resource_id`.
 fn texture_create(obj_id: u64, resource_id: u64) -> Vec<u8> {
     RgfxTextureCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, 0, 0),
         obj_id,
         resource_id,
         desc: RgfxTextureDescriptor {
@@ -1403,11 +1383,7 @@ fn queue_create(
     vector: u32,
 ) -> Vec<u8> {
     RgfxQueueCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_QUEUE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, 0, 0),
         obj_id: obj(context, n),
         submit_offset,
         complete_offset,
@@ -1442,11 +1418,7 @@ fn create_queue(
 /// A `CONTEXT_CLOSE` of `context`.
 fn context_close(context: u32) -> Vec<u8> {
     RgfxContextClose {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_CONTEXT_CLOSE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_CONTEXT_CLOSE, 0, 0),
         context,
         reserved_14: 0,
     }
@@ -1457,11 +1429,7 @@ fn context_close(context: u32) -> Vec<u8> {
 /// An `OBJECT_DESTROY` of `obj_id`.
 fn object_destroy(obj_id: u64) -> Vec<u8> {
     RgfxObjectDestroy {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_OBJECT_DESTROY,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, 0, 0),
         obj_id,
     }
     .as_bytes()
@@ -1884,11 +1852,11 @@ fn an_out_of_line_command_buffer_is_carried_out_from_one_copy() {
         );
     }
     let reference = RgfxCommandBufferInRegion {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER_IN_REGION,
-            size: size_of::<RgfxCommandBufferInRegion>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER_IN_REGION,
+            size_of::<RgfxCommandBufferInRegion>(),
+            0,
+        ),
         region_offset: BLOCK,
         byte_length: len as u64,
     };
@@ -2168,11 +2136,7 @@ fn a_landed_download_s_answer_at_its_doorbell_allocates_nothing() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     let download = RgfxSurfaceDownload {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_DOWNLOAD,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_DOWNLOAD, 0, 0),
         block_offset: BLOCK,
     };
     let mut answered = 0;
@@ -2871,11 +2835,7 @@ fn the_guest_s_cursor_reaches_the_host() {
         guest.write(slot as usize, &[10, 20, 30, 255, 64, 32, 0, 128]);
     }
     let set = RgfxSetCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_CURSOR, 0, 0),
         display: 0,
         width: 2,
         height: 1,
@@ -2890,11 +2850,7 @@ fn the_guest_s_cursor_reaches_the_host() {
     );
     let move_to = |x, y, visible| {
         RgfxMoveCursor {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_MOVE_CURSOR,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_MOVE_CURSOR, 0, 0),
             display: 0,
             x,
             y,
@@ -2925,11 +2881,7 @@ fn the_guest_s_cursor_reaches_the_host() {
 /// `SET_DISPLAY_POWER`'s message, display 0's panel `on` or off.
 fn display_power(on: u32) -> Vec<u8> {
     RgfxSetDisplayPower {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_DISPLAY_POWER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_DISPLAY_POWER, 0, 0),
         display: 0,
         on,
     }
@@ -2968,11 +2920,7 @@ fn the_host_is_told_no_cursor_while_the_display_s_panel_is_off() {
         guest.write(slot as usize, &[10, 20, 30, 255]);
     }
     let set = RgfxSetCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_CURSOR, 0, 0),
         display: 0,
         width: 1,
         height: 1,
@@ -3026,11 +2974,7 @@ fn the_window_draws_the_cursor_the_guest_moves_on_its_own() {
     let mut guest = Guest::new(&device);
     // The guest's mode, 64 x 32, from its scanout.
     let scanout = RgfxSetScanout {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_SCANOUT,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
         display: 0,
         width: 64,
         height: 32,
@@ -3050,11 +2994,7 @@ fn the_window_draws_the_cursor_the_guest_moves_on_its_own() {
         guest.write(slot as usize, &[10, 20, 30, 255]);
     }
     let set = RgfxSetCursor {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_CURSOR,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_CURSOR, 0, 0),
         display: 0,
         width: 1,
         height: 1,
@@ -3069,11 +3009,7 @@ fn the_window_draws_the_cursor_the_guest_moves_on_its_own() {
     );
     let move_to = |x, y| {
         RgfxMoveCursor {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_MOVE_CURSOR,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_MOVE_CURSOR, 0, 0),
             display: 0,
             x,
             y,
@@ -3289,11 +3225,7 @@ fn a_failure_after_the_take_keeps_the_firmware_s_scanout_in_the_window() {
     };
     let firmware = || {
         RgfxSetScanout {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SET_SCANOUT,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
             display: 0,
             width: 64,
             height: 32,
@@ -3304,11 +3236,7 @@ fn a_failure_after_the_take_keeps_the_firmware_s_scanout_in_the_window() {
         .to_vec()
     };
     let get_displays = RgfxGetDisplays {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0),
     }
     .as_bytes()
     .to_vec();
@@ -3367,11 +3295,7 @@ fn a_reset_shows_the_scanout_in_place_of_the_surface_shown() {
     let (draw, drawable) = windowed_draw(&device, &platform, 64, 32);
     let (mut guest, _ring) = surface_and_queue(&device);
     let scanout = RgfxSetScanout {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_SCANOUT,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
         display: 0,
         width: 64,
         height: 32,
@@ -3552,11 +3476,7 @@ fn a_present_needs_the_surface_s_texture() {
     let mut guest = Guest::new(&device);
     let present = |id: u32| {
         RgfxPresentSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_PRESENT_SURFACE,
-                size: 32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_PRESENT_SURFACE, 32, 0),
             display: 0,
             iosurface_id: id,
             transaction_id: 1,
@@ -3699,11 +3619,7 @@ fn display_colors_take_effect_with_the_next_accepted_present() {
     let mut guest = Guest::new(&device);
     let present = |id: u32, flags: u32| {
         RgfxPresentSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_PRESENT_SURFACE,
-                size: 32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_PRESENT_SURFACE, 32, 0),
             display: 0,
             iosurface_id: id,
             transaction_id: 1,
@@ -3890,11 +3806,7 @@ fn a_kept_present_s_table_reaches_the_next_drawn_frame() {
             display_color_entries(RGFX_COLOR_POST_GAMMA, &[[0.0; 3], [step; 3]]),
         );
         let keep = RgfxPresentSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_PRESENT_SURFACE,
-                size: 32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_PRESENT_SURFACE, 32, 0),
             display: 0,
             iosurface_id: 0,
             transaction_id: 1,
@@ -3924,11 +3836,7 @@ fn library_create(obj_id: u64) -> Vec<u8> {
 /// A `LIBRARY_CREATE` of library `obj_id` from `bytes`, with `key` where there is one.
 fn keyed_library_create(obj_id: u64, bytes: &[u8], key: Option<[u8; 32]>) -> Vec<u8> {
     let mut message = RgfxLibraryCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_LIBRARY_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_LIBRARY_CREATE, 0, 0),
         obj_id,
         byte_length: bytes.len() as u64,
         flags: if key.is_some() {
@@ -3949,11 +3857,7 @@ fn keyed_library_create(obj_id: u64, bytes: &[u8], key: Option<[u8; 32]>) -> Vec
 /// A `LIBRARY_LOOKUP` of library `obj_id` by `key`, for `size` bytes.
 fn library_lookup(obj_id: u64, size: usize, key: [u8; 32]) -> Vec<u8> {
     RgfxLibraryLookup {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_LIBRARY_LOOKUP,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_LIBRARY_LOOKUP, 0, 0),
         obj_id,
         slice_size: size as u64,
         key,
@@ -3994,11 +3898,7 @@ fn render_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
     colors[0].pixel_format = 80;
     colors[0].write_mask = 0xf;
     let m = RgfxRenderPipelineCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_RENDER_PIPELINE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_RENDER_PIPELINE_CREATE, 0, 0),
         obj_id,
         vertex_library_obj_id: library,
         fragment_library_obj_id: library,
@@ -4023,11 +3923,7 @@ fn compute_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
     let head = size_of::<RgfxComputePipelineCreate>() as u32;
     let name = b"cmain".as_slice();
     let m = RgfxComputePipelineCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, 0, 0),
         obj_id,
         function_library_obj_id: library,
         name_offset: head,
@@ -4073,11 +3969,7 @@ fn compute_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64) -> V
     ));
     ops.extend(op(RGFX_OP_ENCODER_END, &[]));
     let mut bytes = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
         queue_obj_id,
         cb_obj_id,
         op_bytes: ops.len() as u64,
@@ -4242,11 +4134,7 @@ fn a_display_command_behind_a_slow_compile_is_answered() {
     let create = guest.seqno;
     guest.send(
         &device,
-        RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 0,
-            seqno: 0,
-        }
+        RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0)
         .as_bytes()
         .to_vec(),
     );
@@ -4416,11 +4304,7 @@ fn a_heap_texture_size_query_is_answered_on_ring_0() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     let query = RgfxHeapTextureSizeAndAlign {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, 0, 0),
         obj_id: obj(1, 3),
         desc: RgfxTextureDescriptor {
             pixel_format: 80,
@@ -4463,11 +4347,7 @@ fn a_sampler_create_is_answered_on_ring_0() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     let create = RgfxSamplerCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SAMPLER_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, 0, 0),
         obj_id: obj(1, 4),
         max_anisotropy: 1,
         flags: 0b101,
@@ -4494,11 +4374,7 @@ fn a_sampler_create_is_answered_on_ring_0() {
 /// A `SAMPLER_CREATE` of `obj_id`, from a whole descriptor.
 fn sampler_create(obj_id: u64) -> Vec<u8> {
     RgfxSamplerCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SAMPLER_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, 0, 0),
         obj_id,
         max_anisotropy: 1,
         flags: 0b101,
@@ -4558,11 +4434,7 @@ fn sampler_command_buffer(queue_obj_id: u64, cb_obj_id: u64, sampler: u64) -> Ve
     ops.extend(op(RGFX_OP_COMPUTE_SET_SAMPLER_STATES, &bind));
     ops.extend(op(RGFX_OP_ENCODER_END, &[]));
     let mut bytes = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
         queue_obj_id,
         cb_obj_id,
         op_bytes: ops.len() as u64,
@@ -5178,11 +5050,7 @@ fn ring_events(platform: &FakePlatform, ring: &mut QueueRing, n: usize) -> Vec<(
 /// A `SHARED_EVENT_NAME` or `SHARED_EVENT_IMPORT` as the kext builds it.
 fn shared_event_share(r#type: u32, obj_id: u64, name: u64, listen_queue_obj_id: u64) -> Vec<u8> {
     RgfxSharedEventName {
-        header: RgfxMsgHeader {
-            r#type,
-            size: size_of::<RgfxSharedEventName>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(r#type, size_of::<RgfxSharedEventName>(), 0),
         obj_id,
         name,
         listen_queue_obj_id,
@@ -5238,11 +5106,11 @@ fn a_named_shared_event_is_one_event_across_two_processes() {
     );
     // Process 2's CPU sets it to 9.
     let set = RgfxSharedEventSetValue {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
-            size: size_of::<RgfxSharedEventSetValue>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_SHARED_EVENT_SET_VALUE,
+            size_of::<RgfxSharedEventSetValue>(),
+            0,
+        ),
         obj_id: obj(2, 21),
         value: 9,
     };
@@ -5255,11 +5123,11 @@ fn a_named_shared_event_is_one_event_across_two_processes() {
 
     // The kext lets go of the name: a later import finds none, and makes nothing.
     let unname = RgfxSharedEventUnname {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SHARED_EVENT_UNNAME,
-            size: size_of::<RgfxSharedEventUnname>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_SHARED_EVENT_UNNAME,
+            size_of::<RgfxSharedEventUnname>(),
+            0,
+        ),
         reserved_10: 0,
         name: 7,
     };
@@ -5333,11 +5201,7 @@ fn a_walk_held_in_a_draw_holds_up_no_other_queue() {
 /// ask's own seqno `seqno`: a thread waits for the buffer to be scheduled.
 fn scheduled_ask(cb_obj_id: u64, cb_seqno: u64, seqno: u64) -> Vec<u8> {
     RgfxScheduledAsk {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SCHEDULED_ASK,
-            size: size_of::<RgfxScheduledAsk>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SCHEDULED_ASK, size_of::<RgfxScheduledAsk>(), seqno),
         cb_obj_id,
         cb_seqno,
     }
@@ -6045,11 +5909,7 @@ fn command_buffer_of(queue_obj_id: u64, cb_obj_id: u64, ops: &[(u16, &[u8])]) ->
         stream.extend_from_slice(body);
     }
     let mut bytes = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
         queue_obj_id,
         cb_obj_id,
         op_bytes: stream.len() as u64,
@@ -6358,11 +6218,7 @@ fn a_landed_download_s_doorbell_to_its_answer() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     let download = RgfxSurfaceDownload {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_DOWNLOAD,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_DOWNLOAD, 0, 0),
         block_offset: BLOCK,
     };
     let writes = [("mmio_write", false), ("mmio_write_taking", true)];
@@ -7123,11 +6979,7 @@ fn an_argument_layout_query_is_answered_on_ring_0() {
     ];
     let query = |obj_id: u64| {
         let head = RgfxArgumentLayoutQuery {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ARGUMENT_LAYOUT,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ARGUMENT_LAYOUT, 0, 0),
             obj_id,
             reply_offset: BLOCK,
             reply_length: SIZE,
@@ -7332,11 +7184,11 @@ fn the_kext_gets_the_kept_answers_of_keyed_creates() {
 
     let query = |first: u32, most: u32| {
         RgfxPipelineAnswersQuery {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_PIPELINE_ANSWERS,
-                size: size_of::<RgfxPipelineAnswersQuery>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_PIPELINE_ANSWERS,
+                size_of::<RgfxPipelineAnswersQuery>(),
+                0,
+            ),
             first,
             most,
         }
@@ -7460,11 +7312,7 @@ fn a_large_library_keyed_beside_its_make_is_kept_under_its_key_when_answered() {
     guest.send(&device, block_grant(1, BLOCK, 0x4_0000));
     let create = |obj_id: u64, key: [u8; 32]| {
         RgfxLibraryFromRegion {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_FROM_REGION,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_LIBRARY_FROM_REGION, 0, 0),
             obj_id,
             region_offset: AT,
             byte_length: len(bytes.len()),
@@ -7617,11 +7465,7 @@ fn a_display_command_behind_a_slow_library_create_is_answered() {
     let create = guest.seqno;
     guest.send(
         &device,
-        RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 0,
-            seqno: 0,
-        }
+        RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0)
         .as_bytes()
         .to_vec(),
     );
@@ -7853,11 +7697,7 @@ fn a_timed_out_create_s_destroy_leaves_only_the_retry() {
 /// it.
 fn block_release(context: u32, offset: u64, size: u64) -> Vec<u8> {
     RgfxBlockRelease {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BLOCK_RELEASE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BLOCK_RELEASE, 0, 0),
         context,
         flags: 0,
         offset,
@@ -7920,11 +7760,7 @@ fn managed_texture(obj_id: u64, resource_id: u64, cpu: u64) -> Vec<u8> {
 /// A `BUFFER_OVER_HOST_MEMORY` of `length` bytes at region offset `offset`.
 fn buffer_over_host_memory(obj_id: u64, offset: u64, length: u64) -> Vec<u8> {
     RgfxBufferOverHostMemory {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, 0, 0),
         obj_id,
         region_offset: offset,
         length,
@@ -7939,11 +7775,7 @@ fn buffer_over_host_memory(obj_id: u64, offset: u64, length: u64) -> Vec<u8> {
 fn texture_from_buffer(obj_id: u64, resource_id: u64, buffer: u64) -> Vec<u8> {
     let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
     RgfxTextureFromBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_BUFFER, 0, 0),
         obj_id,
         resource_id,
         buffer_obj_id: buffer,
@@ -7972,11 +7804,7 @@ fn a_linear_texture_is_made_by_the_platform_s_linear_form() {
     guest.send(&device, buffer_over_host_memory(obj(1, 1), BLOCK, 0x8000));
     let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
     let linear = RgfxLinearTextureFromBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, 0, 0),
         obj_id: obj(1, 2),
         resource_id: 1,
         buffer_obj_id: obj(1, 1),
@@ -8032,11 +7860,7 @@ fn a_region_buffer_s_address_is_answered_after_its_create() {
     guest.send(&device, block_grant(1, BLOCK, SIZE));
     let address_of = |obj_id| {
         RgfxPagesBufferAddress {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_PAGES_BUFFER_ADDRESS,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_PAGES_BUFFER_ADDRESS, 0, 0),
             obj_id,
         }
         .as_bytes()
@@ -8145,11 +7969,7 @@ fn a_texture_s_modified_data_is_carried_out_before_a_later_command_buffer() {
     };
     guest.send(&device, tiled.as_bytes().to_vec());
     let modified = |obj_id: u64| RgfxTextureDidModifyData {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_DID_MODIFY_DATA, 0, 0),
         obj_id,
     };
     guest.send(&device, modified(obj(1, 2)).as_bytes().to_vec());
@@ -8341,11 +8161,7 @@ fn a_managed_range_is_carried_out_before_a_later_command_buffer() {
     managed[options..options + 4].copy_from_slice(&(1u32 << 4).to_le_bytes());
     guest.send(&device, managed);
     let range = RgfxBufferDidModifyRange {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_DID_MODIFY_RANGE, 0, 0),
         obj_id: obj(1, 2),
         location: 0x40,
         length: 0x10,
@@ -8403,11 +8219,7 @@ fn a_managed_range_behind_an_answered_walk_holds_up_nothing_on_ring_0() {
         100
     );
     let range = RgfxBufferDidModifyRange {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_DID_MODIFY_RANGE, 0, 0),
         obj_id: obj(1, 2),
         location: 0x40,
         length: 0x10,
@@ -8659,11 +8471,7 @@ fn managed_order_queue(
 /// `BUFFER_DID_MODIFY_RANGE` of `obj_id`'s 0x10 bytes at `location`.
 fn modified_range(obj_id: u64, location: u64) -> Vec<u8> {
     RgfxBufferDidModifyRange {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_DID_MODIFY_RANGE, 0, 0),
         obj_id,
         location,
         length: 0x10,
@@ -8837,11 +8645,7 @@ fn a_managed_texture_s_replaced_region_comes_before_a_later_buffer() {
     // 16x16 RGBA8, one level, its rows of 256 bytes: 4096 bytes of CPU copy.
     guest.send(&device, buffer_over_host_memory(obj(1, 2), BLOCK, 0x1000));
     let texture = RgfxManagedTextureCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_MANAGED_TEXTURE_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_MANAGED_TEXTURE_CREATE, 0, 0),
         obj_id: obj(1, 3),
         gpu_address: 0,
         resource_id: 1,
@@ -8866,11 +8670,7 @@ fn a_managed_texture_s_replaced_region_comes_before_a_later_buffer() {
     };
     guest.send(&device, texture.as_bytes().to_vec());
     let replace = RgfxTextureReplaceRegion {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_REPLACE_REGION,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_REPLACE_REGION, 0, 0),
         obj_id: obj(1, 3),
         level: 0,
         slice: 0,
@@ -8907,11 +8707,7 @@ fn a_library_chunk_is_checked_against_its_sender_s_blocks() {
     guest.send(&device, block_grant(1, BLOCK, SIZE));
     let chunk = |obj_id: u64| {
         RgfxLibraryFromRegion {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_FROM_REGION,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_LIBRARY_FROM_REGION, 0, 0),
             obj_id,
             region_offset: BLOCK + 0x1000,
             byte_length: bytes.len() as u64,
@@ -9341,11 +9137,7 @@ fn a_queue_s_rings_keep_their_block() {
 /// A `BUFFER_CREATE` of a 4 KiB Private buffer `obj_id` the host places.
 fn buffer_create(obj_id: u64) -> Vec<u8> {
     RgfxBufferCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, 0, 0),
         obj_id,
         length: 0x1000,
         options: 0x20,
@@ -9565,11 +9357,7 @@ const HEAP_SHARED: u32 = 0;
 /// A `HEAP_CREATE` of an Automatic heap `obj_id` of 1 MiB, of resource `options`.
 fn heap_create_of(obj_id: u64, options: u32) -> Vec<u8> {
     RgfxHeapCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, 0, 0),
         obj_id,
         gpu_address: 0x6_0000,
         size_bytes: 1 << 20,
@@ -9692,11 +9480,7 @@ fn a_two_plane_xr10_texture_is_sized_and_placed_in_a_heap_by_the_platform() {
     let mut guest = Guest::new(&device);
     let texture = RgfxTextureCreate::read_from_bytes(&texture_create(obj(3, 1), 0)).unwrap();
     let query = RgfxHeapTextureSizeAndAlign {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, 0, 0),
         obj_id: obj(3, 1),
         desc: RgfxTextureDescriptor {
             pixel_format: FORMAT,
@@ -9755,11 +9539,7 @@ fn texture_view(
     slices: (u32, u32),
 ) -> Vec<u8> {
     RgfxTextureView {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_VIEW,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_VIEW, 0, 0),
         obj_id,
         parent_obj_id: parent,
         resource_id,
@@ -9903,11 +9683,11 @@ fn a_commit_refused_for_memory_fails_its_command_buffer_out_of_memory() {
 /// A `SHARED_EVENT_CREATE` of shared event `obj_id`, at `initial_value`.
 fn shared_event_create(obj_id: u64, initial_value: u64) -> Vec<u8> {
     RgfxSharedEventCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-            size: size_of::<RgfxSharedEventCreate>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_SHARED_EVENT_CREATE,
+            size_of::<RgfxSharedEventCreate>(),
+            0,
+        ),
         obj_id,
         initial_value,
     }
@@ -9979,11 +9759,7 @@ fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event
     ops.extend(op(RGFX_OP_ENCODER_END, &[]));
     ops.extend(signal(5));
     let mut bytes = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
         queue_obj_id,
         cb_obj_id,
         op_bytes: ops.len() as u64,
@@ -10347,11 +10123,7 @@ fn a_create_refused_for_memory_stands_refused_for_memory() {
 /// `offset`.
 fn heap_over_host_memory(obj_id: u64, offset: u64, size_bytes: u64) -> Vec<u8> {
     RgfxHeapOverHostMemory {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_OVER_HOST_MEMORY, 0, 0),
         obj_id,
         region_offset: offset,
         size_bytes,
@@ -10625,11 +10397,7 @@ fn texture_from_iosurface(
 ) -> Vec<u8> {
     let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
     RgfxTextureFromIOSurface {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_IOSURFACE, 0, 0),
         obj_id,
         resource_id,
         buffer_obj_id: buffer,
@@ -10651,11 +10419,7 @@ fn texture_from_iosurface(
 /// A display pipe's `PRESENT_SURFACE` of IOSurface `id` (0: the scanout), as the kext posts it.
 fn present_surface(id: u32) -> Vec<u8> {
     RgfxPresentSurface {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_PRESENT_SURFACE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_PRESENT_SURFACE, 0, 0),
         display: 0,
         iosurface_id: id,
         transaction_id: 1,
@@ -12042,11 +11806,7 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         );
     }
     let mut pages = RgfxSurfacePages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
         context: 1,
         run_count: 1,
         block_offset: SURFACE_BLOCK,
@@ -12736,11 +12496,7 @@ fn a_completion_the_platform_refuses_fails_that_command_buffer_alone() {
 
     // Its creates are carried out: a sampler's, answered with its id, and a queue's.
     let sampler = RgfxSamplerCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SAMPLER_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, 0, 0),
         obj_id: obj(3, 7),
         max_anisotropy: 1,
         lod_max_clamp_bits: f32::MAX.to_bits(),
@@ -13321,11 +13077,7 @@ fn ring_0_s_answers_write_every_byte_they_name() {
     const SUBMIT_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
     const COMPLETE_OFF: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x2_0000;
     let size_query = RgfxHeapTextureSizeAndAlign {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, 0, 0),
         obj_id: obj(1, 3),
         desc: RgfxTextureDescriptor {
             pixel_format: 80,
@@ -13348,11 +13100,7 @@ fn ring_0_s_answers_write_every_byte_they_name() {
             ..RgfxArgumentDescriptor::default()
         };
         let mut bytes = RgfxArgumentLayoutQuery {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ARGUMENT_LAYOUT,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ARGUMENT_LAYOUT, 0, 0),
             obj_id: obj(1, 5),
             reply_offset: BLOCK,
             reply_length: 0x1000,
@@ -13463,11 +13211,7 @@ fn an_argument_layout_writes_every_byte_it_answers() {
     ];
     let query = |reply_length: u64| {
         let mut bytes = RgfxArgumentLayoutQuery {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ARGUMENT_LAYOUT,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ARGUMENT_LAYOUT, 0, 0),
             obj_id: obj(1, 1),
             reply_offset: BLOCK,
             reply_length,
@@ -13578,11 +13322,7 @@ fn a_reset_drops_every_object_the_guest_made() {
         guest.send(&device, resource_id_chunk(1, 0));
         guest.send(&device, texture_create(obj(1, 2), 1));
         let pinned = RgfxBufferOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, 0, 0),
             obj_id: obj(1, 3),
             gpu_address: RGFX_CONTEXT_VA_BASE + 0x8000,
             region_offset: BLOCK + 0x8_0000,
@@ -14364,11 +14104,7 @@ fn an_execute_over_a_command_naming_a_refused_buffer_fails_its_buffer() {
     guest.send(
         &device,
         RgfxIcbCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_CREATE,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, 0, 0),
             obj_id: icb,
             max_command_count: 4,
             command_types: 0x20,
@@ -14393,11 +14129,7 @@ fn an_execute_over_a_command_naming_a_refused_buffer_fails_its_buffer() {
         r
     };
     let mut write = RgfxIcbWrite {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_ICB_WRITE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_ICB_WRITE, 0, 0),
         obj_id: icb,
     }
     .as_bytes()
@@ -14522,11 +14254,7 @@ fn icb_through_the_rings(slots: bool) {
     guest.send(
         &device,
         RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, 0, 0),
             obj_id: buffer,
             length: 4096,
             ..RgfxBufferCreate::default()
@@ -14549,11 +14277,7 @@ fn icb_through_the_rings(slots: bool) {
     guest.send(
         &device,
         RgfxIcbCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_CREATE,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, 0, 0),
             obj_id: icb,
             max_command_count: 4,
             command_types: 0x20,
@@ -14584,11 +14308,7 @@ fn icb_through_the_rings(slots: bool) {
         r
     };
     let mut write = RgfxIcbWrite {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_ICB_WRITE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_ICB_WRITE, 0, 0),
         obj_id: icb,
     }
     .as_bytes()
@@ -14638,11 +14358,7 @@ fn icb_through_the_rings(slots: bool) {
         // SAFETY: as `Guest`'s helpers: the block lies in the region, granted to the process.
         unsafe { guest.write((SLOTS + STRIDE) as usize, &slot) };
         let mut message = RgfxIcbSlots {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ICB_SLOTS,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_SLOTS, 0, 0),
             obj_id: icb,
             run_count: 1,
             reserved_1c: 0,
@@ -14694,11 +14410,7 @@ fn icb_through_the_rings(slots: bool) {
     ));
     ops.extend(op(RGFX_OP_ENCODER_END, &[]));
     let mut cb = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, 0, 0),
         queue_obj_id: queue,
         cb_obj_id: 100,
         op_bytes: ops.len() as u64,
@@ -14749,11 +14461,7 @@ fn icb_device(raised: &Arc<AtomicU32>) -> (GraphicsDevice<FakePlatform>, Arc<Fak
 /// buffer, a buffer the Vulkan platform makes, as indirect command buffer `obj_id`.
 fn icb_create(obj_id: u64) -> Vec<u8> {
     RgfxIcbCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_ICB_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, 0, 0),
         obj_id,
         max_command_count: 4,
         command_types: 2, // MTLIndirectCommandTypeDrawIndexed
@@ -14777,11 +14485,7 @@ fn a_display_command_behind_a_slow_icb_create_is_answered() {
     let create = guest.seqno;
     guest.send(
         &device,
-        RgfxMsgHeader {
-            r#type: RGFX_CMD_GET_DISPLAYS,
-            size: 0,
-            seqno: 0,
-        }
+        RgfxMsgHeader::of(RGFX_CMD_GET_DISPLAYS, 0, 0)
         .as_bytes()
         .to_vec(),
     );
@@ -14848,11 +14552,7 @@ fn a_create_reusing_a_pending_icb_s_id_after_its_destroy_keeps_its_object() {
     guest.send(
         &device,
         RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, 0, 0),
             obj_id: id,
             length: 4096,
             ..RgfxBufferCreate::default()
@@ -15059,11 +14759,7 @@ fn surface_pages<P: ApiPlatform>(
         );
     }
     RgfxSurfacePages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
         context: 1,
         run_count: runs.len() as u32,
         block_offset: SURFACE_BLOCK,
@@ -15078,11 +14774,7 @@ fn surface_pages<P: ApiPlatform>(
 /// A `BUFFER_OVER_SURFACE_PAGES` of `length` bytes over the block at [`SURFACE_BLOCK`].
 fn buffer_over_surface_pages(obj_id: u64, length: u64) -> Vec<u8> {
     RgfxBufferOverSurfacePages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, 0, 0),
         obj_id,
         block_offset: SURFACE_BLOCK,
         block_size: SURFACE_BLOCK_SIZE,
@@ -15191,11 +14883,7 @@ fn a_reset_drops_a_surface_pages_not_yet_carried_out() {
 /// address of the guest's.
 fn buffer_over_pages(obj_id: u64, length: u64) -> Vec<u8> {
     RgfxBufferOverPages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_OVER_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_PAGES, 0, 0),
         obj_id,
         gpu_address: 0,
         block_offset: SURFACE_BLOCK,
@@ -15314,11 +15002,7 @@ fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (
     guest.send(&device, over.as_bytes().to_vec());
     let made = guest.seqno;
     let linear = RgfxLinearTextureFromBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, 0, 0),
         obj_id: obj(1, 13),
         resource_id: 2,
         buffer_obj_id: obj(1, 11),
@@ -15620,11 +15304,7 @@ fn a_pages_block_is_answered_before_its_view_s_import_where_the_guest_took_impor
     guest.send(&device, texture_from_buffer(obj(1, 12), 1, obj(1, 11)));
     let address_of = |obj_id| {
         RgfxPagesBufferAddress {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_PAGES_BUFFER_ADDRESS,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_PAGES_BUFFER_ADDRESS, 0, 0),
             obj_id,
         }
         .as_bytes()
@@ -16237,11 +15917,7 @@ fn a_heap_over_a_pages_block_s_view_is_made_off_ring_0() {
     let mark = platform.call_log().mark();
 
     let heap = RgfxHeapOverPages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_OVER_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_OVER_PAGES, 0, 0),
         obj_id: obj(1, 11),
         gpu_address: 0x2_0000_0000,
         block_offset: SURFACE_BLOCK,
@@ -16583,11 +16259,7 @@ fn surface_pages_of(
         );
     }
     RgfxSurfacePages {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SURFACE_PAGES,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
         context,
         run_count: runs.len() as u32,
         block_offset: block,
@@ -16901,11 +16573,7 @@ fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
 /// allocations.
 fn set_scanout(width: u32, height: u32, stride: u32) -> Vec<u8> {
     RgfxSetScanout {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_SCANOUT,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_SCANOUT, 0, 0),
         display: 0,
         width,
         height,
@@ -17455,11 +17123,7 @@ fn on_vulkan_a_presented_surface_at_an_odd_width_reads_row_for_row() {
         let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
         let id = 0x100 + i as u32;
         let mut texture = RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_IOSURFACE, 0, 0),
             obj_id: obj(1, 11 + 2 * n),
             resource_id: 1 + n,
             buffer_obj_id: obj(1, 10 + 2 * n),
@@ -18681,11 +18345,7 @@ fn the_no_pool_line_names_why_the_device_offers_no_pool() {
 /// A `POOL_TAKE` by context `context` of `length` bytes, as the kext posts it.
 fn pool_take(context: u32, length: u64) -> Vec<u8> {
     RgfxPoolTake {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_POOL_TAKE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_POOL_TAKE, 0, 0),
         context,
         reserved_14: 0,
         length,
@@ -18697,11 +18357,7 @@ fn pool_take(context: u32, length: u64) -> Vec<u8> {
 /// A `POOL_GIVE` by context `context` of its block of `length` bytes at pool offset `offset`.
 fn pool_give(context: u32, offset: u64, length: u64) -> Vec<u8> {
     RgfxPoolGive {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_POOL_GIVE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_POOL_GIVE, 0, 0),
         context,
         reserved_14: 0,
         pool_offset: offset,
@@ -18714,11 +18370,7 @@ fn pool_give(context: u32, offset: u64, length: u64) -> Vec<u8> {
 /// A `HEAP_OVER_POOL` of `size_bytes` at pool offset `offset`.
 fn heap_over_pool(obj_id: u64, offset: u64, size_bytes: u64) -> Vec<u8> {
     RgfxHeapOverHostMemory {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_OVER_POOL,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_OVER_POOL, 0, 0),
         obj_id,
         gpu_address: 0x2_0000_0000,
         region_offset: offset,
@@ -19157,11 +18809,7 @@ fn a_guest_that_took_pool_addresses_is_answered_each_block_s_gpu_address() {
 #[cfg(not(windows))]
 fn private_take(context: u32, length: u64) -> Vec<u8> {
     RgfxPrivateTake {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_PRIVATE_TAKE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_PRIVATE_TAKE, 0, 0),
         context,
         reserved_14: 0,
         length,
@@ -19174,11 +18822,7 @@ fn private_take(context: u32, length: u64) -> Vec<u8> {
 #[cfg(not(windows))]
 fn private_give(context: u32, gpu_address: u64, length: u64) -> Vec<u8> {
     RgfxPrivateGive {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_PRIVATE_GIVE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_PRIVATE_GIVE, 0, 0),
         context,
         reserved_14: 0,
         gpu_address,
@@ -19201,11 +18845,7 @@ fn private_block(guest: &mut Guest) -> (u32, u64, u64) {
 #[cfg(not(windows))]
 fn private_buffer_at(obj_id: u64, gpu_address: u64, length: u64) -> Vec<u8> {
     RgfxBufferCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_BUFFER_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, 0, 0),
         obj_id,
         gpu_address,
         length,
@@ -19220,11 +18860,7 @@ fn private_buffer_at(obj_id: u64, gpu_address: u64, length: u64) -> Vec<u8> {
 #[cfg(not(windows))]
 fn private_heap_at(obj_id: u64, gpu_address: u64, size_bytes: u64) -> Vec<u8> {
     RgfxHeapCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_HEAP_CREATE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, 0, 0),
         obj_id,
         gpu_address,
         size_bytes,

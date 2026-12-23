@@ -124,11 +124,7 @@ mod tests {
     /// A `TEXTURE_FROM_BUFFER` of `size` bytes, its struct's then `record`'s bytes as far as the
     /// size reaches.
     fn from_buffer(size: usize, record: RgfxTextureFromBufferCreator) -> (RgfxMsgHeader, Vec<u8>) {
-        let header = RgfxMsgHeader {
-            r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-            size: size as u32,
-            seqno: 0,
-        };
+        let header = RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_BUFFER, size, 0);
         let mut message = RgfxTextureFromBuffer {
             header,
             ..RgfxTextureFromBuffer::default()
@@ -217,11 +213,7 @@ mod tests {
     #[test]
     fn a_modified_texture_s_cause_is_read_by_the_message_s_size() {
         let read = |size: usize, cause: u32, creator: u32| {
-            let header = RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
-                size: size as u32,
-                seqno: 0,
-            };
+            let header = RgfxMsgHeader::of(RGFX_CMD_TEXTURE_DID_MODIFY_DATA, size, 0);
             let mut bytes = RgfxTextureDidModifyData { header, obj_id: 1 }
                 .as_bytes()
                 .to_vec();

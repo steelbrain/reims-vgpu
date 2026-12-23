@@ -381,11 +381,7 @@ mod tests {
     use crate::platform::ApiPlatform;
 
     fn header(r#type: u32) -> RgfxMsgHeader {
-        RgfxMsgHeader {
-            r#type,
-            size: 0,
-            seqno: 0,
-        }
+        RgfxMsgHeader::of(r#type, 0, 0)
     }
 
     /// A `BUFFER_ESCAPED` of `obj_id` by the act `kind`, carried out.
@@ -675,11 +671,11 @@ mod tests {
     /// An empty `COMMAND_BUFFER` `cb_obj_id` of queue 1, carried out.
     fn commit(r: &mut Rig, cb_obj_id: u64) {
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
-                seqno: cb_obj_id,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
+                cb_obj_id,
+            ),
             queue_obj_id: 1,
             cb_obj_id,
             op_bytes: 0,

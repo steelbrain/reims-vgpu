@@ -43,11 +43,11 @@ impl Host for TimesHost {
         }
         self.0.buffers.lock().push(cb.cb_obj_id);
         let done = RgfxCbComplete {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_CB_COMPLETE,
-                size: size_of::<RgfxCbComplete>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_CB_COMPLETE,
+                size_of::<RgfxCbComplete>(),
+                header.seqno,
+            ),
             cb_obj_id: cb.cb_obj_id,
             gpu_start_ns: 0,
             gpu_end_ns: 0,

@@ -584,11 +584,11 @@ fn sampler_answer<P: Platform>(
         return Ok(None);
     };
     let answer = |status, gpu_resource_id| RgfxSamplerState {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_SAMPLER_STATE,
-            size: size_of::<RgfxSamplerState>() as u32,
-            seqno: header.seqno,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_EVT_SAMPLER_STATE,
+            size_of::<RgfxSamplerState>(),
+            header.seqno,
+        ),
         status,
         reserved_14: 0,
         gpu_resource_id,
@@ -5533,11 +5533,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> Option<RgfxSizeAndAlign> {
         let header = read::<RgfxMsgHeader>(message)?;
         let answer = |status, size, align| RgfxSizeAndAlign {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_SIZE_AND_ALIGN,
-                size: size_of::<RgfxSizeAndAlign>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_SIZE_AND_ALIGN,
+                size_of::<RgfxSizeAndAlign>(),
+                header.seqno,
+            ),
             status,
             reserved_14: 0,
             size,
@@ -8538,11 +8538,7 @@ fn refused_reflection(obj_id: u64, seqno: u64, kind: u32) -> RgfxPipelineReflect
 
 /// A `PIPELINE_REFLECTION` message header for a create at `seqno`.
 fn reflection_header(seqno: u64) -> RgfxMsgHeader {
-    RgfxMsgHeader {
-        r#type: RGFX_EVT_PIPELINE_REFLECTION,
-        size: size_of::<RgfxPipelineReflection>() as u32,
-        seqno,
-    }
+    RgfxMsgHeader::of(RGFX_EVT_PIPELINE_REFLECTION, size_of::<RgfxPipelineReflection>(), seqno)
 }
 
 /// The `count` [`RgfxFunctionConstant`]s at byte `offset` of `message`, or `None`
@@ -9908,11 +9904,11 @@ mod tests {
             Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
         );
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 0,
             chunk: 1,
         };
@@ -9922,11 +9918,7 @@ mod tests {
             ..PixelFormatInfo::default()
         };
         let texture = |obj_id: u64, pixel_format: u32| RgfxTextureCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_CREATE,
-                size: size_of::<RgfxTextureCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id,
             resource_id: 0x40 + obj_id,
             desc: RgfxTextureDescriptor {
@@ -9976,11 +9968,7 @@ mod tests {
 
         // A view of it in a format past the values asked.
         let view = RgfxTextureView {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_VIEW,
-                size: size_of::<RgfxTextureView>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_VIEW, size_of::<RgfxTextureView>(), 0),
             obj_id: 4,
             parent_obj_id: 3,
             resource_id: 0x44,
@@ -9996,11 +9984,11 @@ mod tests {
 
         // A heap's size for one: answered refused.
         let asked = RgfxHeapTextureSizeAndAlign {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-                size: size_of::<RgfxHeapTextureSizeAndAlign>() as u32,
-                seqno: 9,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+                size_of::<RgfxHeapTextureSizeAndAlign>(),
+                9,
+            ),
             obj_id: 5,
             desc: texture(5, 4096).desc,
         };
@@ -10114,11 +10102,11 @@ mod tests {
         let msg =
             |obj_id: u64, region_offset: u64, len: u64, total: u64, at: u64, ack_value: u64| {
                 RgfxLibraryFromRegion {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_CMD_LIBRARY_FROM_REGION,
-                        size: size_of::<RgfxLibraryFromRegion>() as u32,
-                        seqno: 0,
-                    },
+                    header: RgfxMsgHeader::of(
+                        RGFX_CMD_LIBRARY_FROM_REGION,
+                        size_of::<RgfxLibraryFromRegion>(),
+                        0,
+                    ),
                     obj_id,
                     region_offset,
                     byte_length: len,
@@ -10188,11 +10176,11 @@ mod tests {
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(size as usize).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
         let buffer = |obj_id: u64, region_offset: u64, length: u64| RgfxBufferOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                size: size_of::<RgfxBufferOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size_of::<RgfxBufferOverHostMemory>(),
+                0,
+            ),
             obj_id,
             gpu_address: 0x1_0000_0000,
             region_offset,
@@ -10201,11 +10189,11 @@ mod tests {
             reserved_34: 0,
         };
         let heap = |obj_id: u64, region_offset: u64, size_bytes: u64| RgfxHeapOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-                size: size_of::<RgfxHeapOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+                size_of::<RgfxHeapOverHostMemory>(),
+                0,
+            ),
             obj_id,
             gpu_address: 0x2_0000_0000,
             region_offset,
@@ -10268,11 +10256,11 @@ mod tests {
         // Process 2 names process 1's heap and buffer: refused, nothing made.
         dec.set_context(Some(2));
         let at_offset = RgfxBufferAtOffset {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_AT_OFFSET,
-                size: size_of::<RgfxBufferAtOffset>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_AT_OFFSET,
+                size_of::<RgfxBufferAtOffset>(),
+                0,
+            ),
             obj_id: two | 4,
             heap_obj_id: one | 2,
             length: 0x100,
@@ -10304,11 +10292,11 @@ mod tests {
         dec.set_context(Some(1));
         let one = 1u64 << RGFX_CONTEXT_OBJ_ID_SHIFT;
         let heap = |obj_id: u64, region_offset: u64, size_bytes: u64| RgfxHeapOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-                size: size_of::<RgfxHeapOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+                size_of::<RgfxHeapOverHostMemory>(),
+                0,
+            ),
             obj_id,
             gpu_address: 0x2_0000_8000,
             region_offset,
@@ -10342,11 +10330,11 @@ mod tests {
             Err(DecodeError::BadReference)
         );
         let buffer = RgfxBufferOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                size: size_of::<RgfxBufferOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size_of::<RgfxBufferOverHostMemory>(),
+                0,
+            ),
             obj_id: one | 3,
             gpu_address: 0x3_0000_0000,
             region_offset: blocks + 0x1_8000,
@@ -10378,11 +10366,7 @@ mod tests {
         dec.set_context(Some(1));
         let one = 1u64 << RGFX_CONTEXT_OBJ_ID_SHIFT;
         let heap = |obj_id: u64, heap_type: i32| RgfxHeapCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_CREATE,
-                size: size_of::<RgfxHeapCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>(), 0),
             obj_id,
             gpu_address: 0x2_0000_0000 + (obj_id & 0xff) * 0x10_0000,
             size_bytes: 0x1_0000,
@@ -10390,11 +10374,11 @@ mod tests {
             heap_type,
         };
         let over = |obj_id: u64, heap_type: i32| RgfxHeapOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-                size: size_of::<RgfxHeapOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+                size_of::<RgfxHeapOverHostMemory>(),
+                0,
+            ),
             obj_id,
             gpu_address: 0x3_0000_0000 + (obj_id & 0xff) * 0x10_0000,
             region_offset: blocks + (obj_id & 0xff) * 0x1_0000 - 0x3_0000,
@@ -10422,11 +10406,7 @@ mod tests {
     /// whole.
     fn queue_create(obj_id: u64, tail: Option<RgfxQueueCreateFlags>) -> Vec<u8> {
         let mut bytes = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, 0, 0),
             obj_id,
             submit_offset: 0x2_0000,
             complete_offset: 0x3_0000,
@@ -10602,11 +10582,11 @@ mod tests {
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
         let create = |obj_id, seqno| RgfxSamplerCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SAMPLER_CREATE,
-                size: size_of::<RgfxSamplerCreate>() as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SAMPLER_CREATE,
+                size_of::<RgfxSamplerCreate>(),
                 seqno,
-            },
+            ),
             obj_id,
             max_anisotropy: 1,
             flags: 0b101,
@@ -10674,11 +10654,7 @@ mod tests {
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
         let create = |obj_id, size: usize| RgfxSamplerCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SAMPLER_CREATE,
-                size: size as u32,
-                seqno: 3,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, size, 3),
             obj_id,
             min_filter: 1,
             mag_filter: 1,
@@ -10776,11 +10752,11 @@ mod tests {
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
         let dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
         let query = RgfxHeapTextureSizeAndAlign {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-                size: size_of::<RgfxHeapTextureSizeAndAlign>() as u32,
-                seqno: 7,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+                size_of::<RgfxHeapTextureSizeAndAlign>(),
+                7,
+            ),
             obj_id: (1u64 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 5,
             desc: RgfxTextureDescriptor {
                 pixel_format: 80,
@@ -10802,11 +10778,11 @@ mod tests {
         assert_eq!(
             answer,
             RgfxSizeAndAlign {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_SIZE_AND_ALIGN,
-                    size: size_of::<RgfxSizeAndAlign>() as u32,
-                    seqno: 7,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_SIZE_AND_ALIGN,
+                    size_of::<RgfxSizeAndAlign>(),
+                    7,
+                ),
                 status: RGFX_STATUS_OK,
                 reserved_14: 0,
                 size: 0xc000,
@@ -10926,11 +10902,7 @@ mod tests {
         let obj = |context: u64, n: u64| context << RGFX_CONTEXT_OBJ_ID_SHIFT | n;
         let create = |ty: u32, obj_id: u64| {
             RgfxObjectCreate {
-                header: RgfxMsgHeader {
-                    r#type: ty,
-                    size: size_of::<RgfxObjectCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(ty, size_of::<RgfxObjectCreate>(), 0),
                 obj_id,
             }
             .as_bytes()
@@ -10940,11 +10912,11 @@ mod tests {
         let fence = |obj_id| create(RGFX_CMD_FENCE_CREATE, obj_id);
         let shared = |obj_id: u64| {
             RgfxSharedEventCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                    size: size_of::<RgfxSharedEventCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_SHARED_EVENT_CREATE,
+                    size_of::<RgfxSharedEventCreate>(),
+                    0,
+                ),
                 obj_id,
                 initial_value: 3,
             }
@@ -11079,11 +11051,7 @@ mod tests {
         );
 
         let obj = |ty: u32, obj_id: u64| RgfxObjectCreate {
-            header: RgfxMsgHeader {
-                r#type: ty,
-                size: size_of::<RgfxObjectCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(ty, size_of::<RgfxObjectCreate>(), 0),
             obj_id,
         };
 
@@ -11099,11 +11067,11 @@ mod tests {
             Ok(())
         );
         let shared = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 12,
             initial_value: 0,
         };
@@ -11111,11 +11079,7 @@ mod tests {
 
         // A command queue and its ring placement.
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 13,
             submit_offset: 0x2_0000,
             complete_offset: 0x3_0000,
@@ -11129,11 +11093,11 @@ mod tests {
         // A library from its AIR bytes, which follow the header.
         let air = [1u8, 2, 3, 4, 5, 6];
         let mut lib_msg = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8) as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8),
+                0,
+            ),
             obj_id: 14,
             byte_length: air.len() as u64,
             ..RgfxLibraryCreate::default()
@@ -11145,11 +11109,7 @@ mod tests {
 
         // A sampler and a depth/stencil state, each from a full descriptor.
         let sampler = RgfxSamplerCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SAMPLER_CREATE,
-                size: size_of::<RgfxSamplerCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, size_of::<RgfxSamplerCreate>(), 0),
             obj_id: 15,
             max_anisotropy: 1,
             flags: 0b101,
@@ -11158,11 +11118,11 @@ mod tests {
         };
         assert_eq!(dec.decode(&device, sampler.as_bytes()).unwrap(), Ok(()));
         let ds = RgfxDepthStencilCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_DEPTH_STENCIL_CREATE,
-                size: size_of::<RgfxDepthStencilCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_DEPTH_STENCIL_CREATE,
+                size_of::<RgfxDepthStencilCreate>(),
+                0,
+            ),
             obj_id: 16,
             depth_compare: 1,
             depth_write_enabled: 1,
@@ -11177,11 +11137,7 @@ mod tests {
 
         // A device-placed buffer at a guest-picked GPU address.
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 17,
             gpu_address: 0x4_0000,
             length: 65536,
@@ -11192,11 +11148,11 @@ mod tests {
 
         // The kext gives this context (0) the chunk of resource ids 65 to 128.
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 0,
             chunk: 1,
         };
@@ -11205,11 +11161,7 @@ mod tests {
         // A device-placed render-target texture of a non-default shape, with its
         // resource id pinned and the identity swizzle.
         let texture = RgfxTextureCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_CREATE,
-                size: size_of::<RgfxTextureCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id: 18,
             gpu_address: 0x5_0000,
             resource_id: 0x42,
@@ -11234,11 +11186,11 @@ mod tests {
 
         // A texture over the buffer just made, read from an offset.
         let tex_from_buf = RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxTextureFromBuffer>(),
+                0,
+            ),
             obj_id: 19,
             resource_id: 0x43,
             buffer_obj_id: 17,
@@ -11279,11 +11231,7 @@ mod tests {
 
         // A device-placed placement heap at a guest-picked address.
         let heap = RgfxHeapCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_CREATE,
-                size: size_of::<RgfxHeapCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>(), 0),
             obj_id: 21,
             gpu_address: 0x6_0000,
             size_bytes: 1 << 20,
@@ -11294,11 +11242,7 @@ mod tests {
 
         // A heap-placed texture at an offset in the heap just made.
         let heap_tex = RgfxTextureCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_CREATE,
-                size: size_of::<RgfxTextureCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id: 22,
             gpu_address: 0,
             resource_id: 0x44,
@@ -11323,11 +11267,11 @@ mod tests {
 
         // A buffer at an offset in the same heap.
         let heap_buf = RgfxBufferAtOffset {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_AT_OFFSET,
-                size: size_of::<RgfxBufferAtOffset>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_AT_OFFSET,
+                size_of::<RgfxBufferAtOffset>(),
+                0,
+            ),
             obj_id: 23,
             heap_obj_id: 21,
             offset: 0x1_0000,
@@ -11365,11 +11309,7 @@ mod tests {
 
         // Destroying the event drops its handle; the others stay.
         let destroy = RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id: 10,
         };
         assert_eq!(dec.decode(&device, destroy.as_bytes()).unwrap(), Ok(()));
@@ -11378,11 +11318,7 @@ mod tests {
         assert_eq!(dec.decode(&device, destroy.as_bytes()).unwrap(), Ok(()));
 
         // An unknown command and a short message are reported.
-        let unknown = RgfxMsgHeader {
-            r#type: 0xffff,
-            size: 16,
-            seqno: 0,
-        };
+        let unknown = RgfxMsgHeader::of(0xffff, 16, 0);
         assert_eq!(
             dec.decode(&device, unknown.as_bytes()).unwrap(),
             Err(DecodeError::UnknownCommand)
@@ -11396,11 +11332,11 @@ mod tests {
         // the buffer above: the host names it by the surface's id until its
         // destroy. A later plane-1 texture of the surface leaves the name alone.
         let tex_from_surface = RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: size_of::<RgfxTextureFromIOSurface>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                size_of::<RgfxTextureFromIOSurface>(),
+                0,
+            ),
             obj_id: 30,
             resource_id: 0x45,
             buffer_obj_id: 17,
@@ -11429,11 +11365,7 @@ mod tests {
         };
         assert_eq!(dec.decode(&device, plane1.as_bytes()).unwrap(), Ok(()));
         let destroy_plane1 = RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id: 31,
         };
         assert_eq!(
@@ -11526,11 +11458,11 @@ mod tests {
         );
         let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let grant = |context: u32, chunk: u32| RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context,
             chunk,
         };
@@ -11547,11 +11479,7 @@ mod tests {
             ..RgfxTextureDescriptor::default()
         };
         let texture = |obj_id: u64, resource_id: u64| RgfxTextureCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_CREATE,
-                size: size_of::<RgfxTextureCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id,
             resource_id,
             desc,
@@ -11604,22 +11532,18 @@ mod tests {
         // A texture over a buffer and one over an IOSurface are checked the same way, and a
         // refused surface texture leaves the surface unnamed.
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(1, 10),
             length: 65536,
             ..RgfxBufferCreate::default()
         };
         assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
         let from_buffer = |obj_id: u64, resource_id: u64| RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxTextureFromBuffer>(),
+                0,
+            ),
             obj_id,
             resource_id,
             buffer_obj_id: obj(1, 10),
@@ -11638,11 +11562,11 @@ mod tests {
             Ok(())
         );
         let from_surface = RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: size_of::<RgfxTextureFromIOSurface>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                size_of::<RgfxTextureFromIOSurface>(),
+                0,
+            ),
             obj_id: obj(1, 12),
             resource_id: 16300,
             buffer_obj_id: obj(1, 10),
@@ -11698,22 +11622,14 @@ mod tests {
         );
         let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let grant = |r#type: u32, context: u32, chunk: u32| RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(r#type, size_of::<RgfxResourceIdChunk>(), 0),
             context,
             chunk,
         };
         let small =
             |context: u32, chunk: u32| grant(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK, context, chunk);
         let texture = |obj_id: u64, resource_id: u64| RgfxTextureCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_CREATE,
-                size: size_of::<RgfxTextureCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id,
             resource_id,
             desc: RgfxTextureDescriptor {
@@ -11813,11 +11729,11 @@ mod tests {
             );
             for n in 1..=64 {
                 let buffer = RgfxBufferCreate {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_CMD_BUFFER_CREATE,
-                        size: size_of::<RgfxBufferCreate>() as u32,
-                        seqno: 0,
-                    },
+                    header: RgfxMsgHeader::of(
+                        RGFX_CMD_BUFFER_CREATE,
+                        size_of::<RgfxBufferCreate>(),
+                        0,
+                    ),
                     obj_id: (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n,
                     length: 64,
                     ..RgfxBufferCreate::default()
@@ -11845,21 +11761,17 @@ mod tests {
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 1,
             chunk: 0,
         };
         assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(10),
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -11880,11 +11792,11 @@ mod tests {
             ..RgfxTextureDescriptor::default()
         };
         let from_buffer = RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxTextureFromBuffer>(),
+                0,
+            ),
             obj_id: obj(11),
             resource_id: 1,
             buffer_obj_id: obj(10),
@@ -11893,11 +11805,11 @@ mod tests {
             desc,
         };
         let linear = RgfxLinearTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxLinearTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxLinearTextureFromBuffer>(),
+                0,
+            ),
             obj_id: obj(12),
             resource_id: 2,
             buffer_obj_id: obj(10),
@@ -11907,11 +11819,11 @@ mod tests {
             desc,
         };
         let from_surface = RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: size_of::<RgfxTextureFromIOSurface>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                size_of::<RgfxTextureFromIOSurface>(),
+                0,
+            ),
             obj_id: obj(13),
             resource_id: 3,
             buffer_obj_id: obj(10),
@@ -12009,21 +11921,17 @@ mod tests {
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 1,
             chunk: 0,
         };
         assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(10),
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -12043,11 +11951,7 @@ mod tests {
         // facts, cut to `len` bytes.
         let message = |n: u64, size: usize, len: usize| {
             let m = RgfxTextureFromIOSurface {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                    size: size as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_IOSURFACE, size, 0),
                 obj_id: obj(n),
                 resource_id: n,
                 buffer_obj_id: obj(10),
@@ -12147,21 +12051,17 @@ mod tests {
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 1,
             chunk: 0,
         };
         assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(10),
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -12184,11 +12084,7 @@ mod tests {
             let size = RGFX_SURFACE_FACTS_OFFSET as usize
                 + facts.map_or(0, |_| size_of::<RgfxSurfaceFacts>());
             let m = RgfxTextureFromIOSurface {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                    size: size as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_IOSURFACE, size, 0),
                 obj_id: obj(n),
                 resource_id: n,
                 buffer_obj_id: obj(10),
@@ -12347,11 +12243,11 @@ mod tests {
         }));
         let air = [1u8, 2, 3, 4];
         let mut lib_msg = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8) as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8),
+                0,
+            ),
             obj_id: 1,
             byte_length: air.len() as u64,
             ..RgfxLibraryCreate::default()
@@ -12443,11 +12339,7 @@ mod tests {
         let mut colors = [RgfxColorAttachmentDesc::default(); 8];
         colors[..3].copy_from_slice(&whole_render_colors());
         let m = RgfxRenderPipelineCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RENDER_PIPELINE_CREATE,
-                size: total as u32,
-                seqno: 9,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_RENDER_PIPELINE_CREATE, total, 9),
             obj_id,
             vertex_library_obj_id: 1,
             fragment_library_obj_id: if fragment { 1 } else { 0 },
@@ -12608,11 +12500,7 @@ mod tests {
         let name_at = head + size_of_val(&state);
         let total = (name_at + name.len()).next_multiple_of(8);
         let m = RgfxRenderPipelineCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RENDER_PIPELINE_CREATE,
-                size: total as u32,
-                seqno: 9,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_RENDER_PIPELINE_CREATE, total, 9),
             obj_id: 100,
             vertex_library_obj_id: 1,
             vertex_name_offset: name_at as u32,
@@ -12808,11 +12696,7 @@ mod tests {
         colors[0].pixel_format = 80;
         colors[0].write_mask = 0xf;
         let m = RgfxMeshRenderPipelineCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
-                size: total as u32,
-                seqno: 4,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, total, 4),
             obj_id,
             object_library_obj_id: object_library,
             mesh_library_obj_id: mesh_library,
@@ -13107,11 +12991,7 @@ lacks {part}"
         let name = b"cmain".as_slice();
         let total = (head as usize + name.len()).next_multiple_of(8);
         let m = RgfxComputePipelineCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-                size: total as u32,
-                seqno: 3,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, total, 3),
             obj_id: 100,
             function_library_obj_id: 1,
             name_offset: head,
@@ -13217,11 +13097,7 @@ lacks {part}"
         let name = name.as_bytes();
         let total = (head as usize + name.len()).next_multiple_of(8);
         let m = RgfxComputePipelineCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-                size: total as u32,
-                seqno: 4,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, total, 4),
             obj_id,
             function_library_obj_id: 1,
             name_offset: head,
@@ -13617,12 +13493,11 @@ lacks {part}"
             include_bytes!("../../../../reims-vgpu-vulkan/metallibs/linked_callee.metallib");
         for (obj_id, bytes) in [(1, caller.as_slice()), (2, callee.as_slice())] {
             let mut m = RgfxLibraryCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_LIBRARY_CREATE,
-                    size: (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8)
-                        as u32,
-                    seqno: obj_id,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_LIBRARY_CREATE,
+                    (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8),
+                    obj_id,
+                ),
                 obj_id,
                 byte_length: bytes.len() as u64,
                 ..RgfxLibraryCreate::default()
@@ -13906,12 +13781,11 @@ lacks {part}"
         }));
         for (obj_id, bytes) in [(1, caller), (2, stitched)] {
             let mut m = RgfxLibraryCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_LIBRARY_CREATE,
-                    size: (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8)
-                        as u32,
-                    seqno: obj_id,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_LIBRARY_CREATE,
+                    (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8),
+                    obj_id,
+                ),
                 obj_id,
                 byte_length: bytes.len() as u64,
                 ..RgfxLibraryCreate::default()
@@ -14206,12 +14080,11 @@ lacks {part}"
         for (n, bytes) in libraries.iter().enumerate() {
             let obj_id = 1 + n as u64;
             let mut m = RgfxLibraryCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_LIBRARY_CREATE,
-                    size: (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8)
-                        as u32,
-                    seqno: obj_id,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_LIBRARY_CREATE,
+                    (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8),
+                    obj_id,
+                ),
                 obj_id,
                 byte_length: bytes.len() as u64,
                 ..RgfxLibraryCreate::default()
@@ -14429,11 +14302,11 @@ lacks {part}"
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),
         );
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 1,
             chunk: 0,
         };
@@ -14454,11 +14327,7 @@ lacks {part}"
         bytes: &[u8],
     ) {
         let create = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: context_obj(n),
             length: (bytes.len() as u64).next_multiple_of(0x4000),
             ..RgfxBufferCreate::default()
@@ -14500,11 +14369,11 @@ lacks {part}"
     ) -> Vec<u8> {
         use reims_vgpu_graphics::wire::{RGFX_SURFACE_FACTS_OFFSET, RgfxSurfaceFacts};
         let m = RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: (RGFX_SURFACE_FACTS_OFFSET as usize + size_of::<RgfxSurfaceFacts>()) as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                RGFX_SURFACE_FACTS_OFFSET as usize + size_of::<RgfxSurfaceFacts>(),
+                0,
+            ),
             obj_id: context_obj(n),
             resource_id: n,
             buffer_obj_id: context_obj(10),
@@ -14582,11 +14451,11 @@ lacks {part}"
         for (k, &(format, ostype, texel)) in PIN_CASES.iter().enumerate() {
             let (n, desc) = (11 + 2 * k as u64, surface_desc(format, PIN_SIZE));
             let from_buffer = RgfxTextureFromBuffer {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                    size: size_of::<RgfxTextureFromBuffer>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_FROM_BUFFER,
+                    size_of::<RgfxTextureFromBuffer>(),
+                    0,
+                ),
                 obj_id: context_obj(n),
                 resource_id: n,
                 buffer_obj_id: context_obj(10),
@@ -14908,11 +14777,11 @@ lacks {part}"
     fn shared_command_buffer(context: u64, cb: u64, seqno: u64, ops: &[u8]) -> Vec<u8> {
         use reims_vgpu_graphics::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer};
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: u32::try_from(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()).unwrap(),
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
                 seqno,
-            },
+            ),
             queue_obj_id: object_of(context, 1),
             cb_obj_id: object_of(context, cb),
             op_bytes: ops.len() as u64,
@@ -15196,11 +15065,7 @@ lacks {part}"
         write_surface(&shared_bytes(format, 0));
         if let SharedPath::InPlace = path {
             let blocks = RgfxSurfacePages {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_SURFACE_PAGES,
-                    size: 0,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
                 context: compositor as u32,
                 run_count: 1,
                 block_offset: block_at(0),
@@ -15236,11 +15101,11 @@ lacks {part}"
             assert_eq!(dec.insert(obj_id, handle).unwrap(), Ok(()));
         };
         let over_block = |obj_id: u64, region_offset: u64| RgfxBufferOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                size: size_of::<RgfxBufferOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size_of::<RgfxBufferOverHostMemory>(),
+                0,
+            ),
             obj_id,
             region_offset,
             length: SHARED_BLOCK,
@@ -15257,12 +15122,11 @@ lacks {part}"
         let over_surface = |context: u64, n: u64, buffer: u64, surface: u32, usage: u32| {
             use reims_vgpu_graphics::wire::RGFX_SURFACE_FACTS_OFFSET;
             let m = RgfxTextureFromIOSurface {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                    size: (RGFX_SURFACE_FACTS_OFFSET as usize + size_of::<RgfxSurfaceFacts>())
-                        as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                    RGFX_SURFACE_FACTS_OFFSET as usize + size_of::<RgfxSurfaceFacts>(),
+                    0,
+                ),
                 obj_id: object_of(context, n),
                 resource_id: id_base(context) + n,
                 buffer_obj_id: object_of(context, buffer),
@@ -15289,11 +15153,7 @@ lacks {part}"
         // its surface.
         for context in [compositor, drawer] {
             let queue = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id: object_of(context, 1),
                 ..RgfxQueueCreate::default()
             };
@@ -15305,11 +15165,11 @@ lacks {part}"
                 }
                 SharedPath::InPlace => {
                     let buffer = RgfxBufferOverSurfacePages {
-                        header: RgfxMsgHeader {
-                            r#type: RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
-                            size: size_of::<RgfxBufferOverSurfacePages>() as u32,
-                            seqno: 0,
-                        },
+                        header: RgfxMsgHeader::of(
+                            RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
+                            size_of::<RgfxBufferOverSurfacePages>(),
+                            0,
+                        ),
                         obj_id: object_of(context, 10),
                         block_offset: block_at(0),
                         block_size: SHARED_BLOCK,
@@ -15647,11 +15507,11 @@ lacks {part}"
         let length = 0x4000u64;
         buffer_holding(&mut dec, &device, 10, &vec![TILED_PAD; length as usize]);
         let m = RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxTextureFromBuffer>(),
+                0,
+            ),
             obj_id: context_obj(11),
             resource_id: 11,
             buffer_obj_id: context_obj(10),
@@ -15906,11 +15766,7 @@ lacks {part}"
         let size = size_of::<RgfxTextureFromBuffer>()
             + record.map_or(0, |_| size_of::<RgfxTextureFromBufferCreator>());
         let m = RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_FROM_BUFFER, size, 0),
             obj_id: context_obj(n),
             resource_id: n,
             buffer_obj_id: context_obj(buffer),
@@ -15931,11 +15787,7 @@ lacks {part}"
         let size = size_of::<RgfxTextureDidModifyData>()
             + cause.map_or(0, |_| size_of::<RgfxTextureDidModifyDataCause>());
         let m = RgfxTextureDidModifyData {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
-                size: size as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_DID_MODIFY_DATA, size, 0),
             obj_id: context_obj(n),
         };
         let mut message = m.as_bytes().to_vec();
@@ -16084,11 +15936,11 @@ lacks {part}"
         write_rows(&dec, 0xa5);
         let unmarked = read(&dec);
         let modified = RgfxTextureDidModifyData {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
-                size: size_of::<RgfxTextureDidModifyData>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
+                size_of::<RgfxTextureDidModifyData>(),
+                0,
+            ),
             obj_id: context_obj(11),
         };
         assert_eq!(dec.decode(&device, modified.as_bytes()).unwrap(), Ok(()));
@@ -16480,11 +16332,7 @@ lacks {part}"
         let (mut dec, device) = surface_decoder::<P>();
         let unified = device.identity_caps().flags.has_unified_memory == Some(true);
         let create = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: context_obj(10),
             length: 0x4000,
             options: MANAGED_OPTIONS,
@@ -16901,11 +16749,7 @@ lacks {part}"
         let platform = P::process();
         let now = || platform.clock().now_mono();
         let create = |obj_id, lod_max: f32| RgfxSamplerCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SAMPLER_CREATE,
-                size: size_of::<RgfxSamplerCreate>() as u32,
-                seqno: 1,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SAMPLER_CREATE, size_of::<RgfxSamplerCreate>(), 1),
             obj_id,
             min_filter: 1,
             mag_filter: 1,
@@ -16915,11 +16759,7 @@ lacks {part}"
             ..RgfxSamplerCreate::default()
         };
         let destroy = |obj_id| RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id,
         };
         let stats = |mut us: Vec<f64>| {
@@ -17064,11 +16904,11 @@ lacks {part}"
         // A library the pipelines draw their functions from.
         let air = [1u8, 2, 3, 4];
         let mut lib_msg = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8) as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8),
+                0,
+            ),
             obj_id: 1,
             byte_length: air.len() as u64,
             ..RgfxLibraryCreate::default()
@@ -17098,11 +16938,7 @@ lacks {part}"
             };
             let total = (head as usize + vn.len() + fnm.len()).next_multiple_of(8);
             let m = RgfxRenderPipelineCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_RENDER_PIPELINE_CREATE,
-                    size: total as u32,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_RENDER_PIPELINE_CREATE, total, seqno),
                 obj_id,
                 vertex_library_obj_id: vlib,
                 fragment_library_obj_id: flib,
@@ -17151,11 +16987,7 @@ lacks {part}"
             let name = b"cmain".as_slice();
             let total = (head as usize + name.len()).next_multiple_of(8);
             let m = RgfxComputePipelineCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-                    size: total as u32,
-                    seqno,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, total, seqno),
                 obj_id,
                 function_library_obj_id: lib,
                 name_offset: head,
@@ -17234,11 +17066,7 @@ lacks {part}"
             Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
         );
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 1,
             gpu_address: 0x4_0000,
             length: 65536,
@@ -17360,11 +17188,7 @@ lacks {part}"
         assert_eq!(taken, Ok((block, 0x2_0000)));
         let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
         let buffer = |obj_id, gpu_address, length| RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id,
             gpu_address,
             length,
@@ -17372,11 +17196,7 @@ lacks {part}"
             ..RgfxBufferCreate::default()
         };
         let heap = |obj_id, gpu_address| RgfxHeapCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_CREATE,
-                size: size_of::<RgfxHeapCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>(), 0),
             obj_id,
             gpu_address,
             size_bytes: 0x4000,
@@ -17459,21 +17279,17 @@ lacks {part}"
             Arc::new(Region::new(0x10000).unwrap()),
         );
         let grant = RgfxResourceIdChunk {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RESOURCE_ID_CHUNK,
-                size: size_of::<RgfxResourceIdChunk>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 1,
             chunk: 0,
         };
         assert_eq!(dec.decode(&device, grant.as_bytes()).unwrap(), Ok(()));
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: context_obj(10),
             length: 0x10000,
             ..RgfxBufferCreate::default()

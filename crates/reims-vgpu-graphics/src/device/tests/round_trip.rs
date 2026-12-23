@@ -15,11 +15,11 @@ impl Host for AnswerHost {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         if header.r#type == RGFX_CMD_RENDER_PIPELINE_CREATE {
             let mut reflection = RgfxPipelineReflection::new_zeroed();
-            reflection.header = RgfxMsgHeader {
-                r#type: RGFX_EVT_PIPELINE_REFLECTION,
-                size: size_of::<RgfxPipelineReflection>() as u32,
-                seqno: header.seqno,
-            };
+            reflection.header = RgfxMsgHeader::of(
+                RGFX_EVT_PIPELINE_REFLECTION,
+                size_of::<RgfxPipelineReflection>(),
+                header.seqno,
+            );
             completion.post(reflection.as_bytes());
         }
     }
@@ -182,11 +182,11 @@ impl Host for HoldingHost {
             RGFX_CMD_COMMAND_BUFFER => {
                 let (cb, _) = crate::ops::RgfxCommandBuffer::read_from_prefix(message).unwrap();
                 let done = RgfxCbComplete {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_CB_COMPLETE,
-                        size: size_of::<RgfxCbComplete>() as u32,
-                        seqno: header.seqno,
-                    },
+                    header: RgfxMsgHeader::of(
+                        RGFX_EVT_CB_COMPLETE,
+                        size_of::<RgfxCbComplete>(),
+                        header.seqno,
+                    ),
                     cb_obj_id: cb.cb_obj_id,
                     gpu_start_ns: 0,
                     gpu_end_ns: 0,
@@ -205,11 +205,11 @@ impl Host for HoldingHost {
 fn publish_command_buffer_at(rig: &Rig, submit: u64, queue: u64, cb_obj_id: u64, seqno: u64) {
     use crate::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer};
     let cb = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
             seqno,
-        },
+        ),
         queue_obj_id: queue,
         cb_obj_id,
         op_bytes: 0,

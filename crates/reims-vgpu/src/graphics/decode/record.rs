@@ -1016,11 +1016,11 @@ impl<P: Platform> Export<P> {
         }
         for obj_id in gone {
             let destroy = RgfxObjectDestroy {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_OBJECT_DESTROY,
-                    size: size_of::<RgfxObjectDestroy>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_OBJECT_DESTROY,
+                    size_of::<RgfxObjectDestroy>(),
+                    0,
+                ),
                 obj_id,
             };
             records.push(LogRecord {

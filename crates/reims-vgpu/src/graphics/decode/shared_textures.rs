@@ -473,11 +473,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Err("the view of the shared texture was refused".to_owned());
         };
         let import = RgfxSharedTextureImport {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_TEXTURE_IMPORT,
-                size: size_of::<RgfxSharedTextureImport>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_TEXTURE_IMPORT,
+                size_of::<RgfxSharedTextureImport>(),
+                0,
+            ),
             obj_id,
             resource_id,
             ..RgfxSharedTextureImport::default()
@@ -521,11 +521,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         };
         let answer = |status, desc| RgfxSharedTexture {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_SHARED_TEXTURE,
-                size: size_of::<RgfxSharedTexture>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_SHARED_TEXTURE,
+                size_of::<RgfxSharedTexture>(),
+                header.seqno,
+            ),
             status,
             reserved_14: 0,
             desc,
@@ -582,14 +582,6 @@ mod tests {
         context << RGFX_CONTEXT_OBJ_ID_SHIFT | n
     }
 
-    fn header(r#type: u32, size: usize, seqno: u64) -> RgfxMsgHeader {
-        RgfxMsgHeader {
-            r#type,
-            size: size as u32,
-            seqno,
-        }
-    }
-
     /// A 64 by 32 BGRA8 2D render target of `storage`'s options, ShaderRead and RenderTarget.
     fn shape(options: u32) -> RgfxTextureDescriptor {
         RgfxTextureDescriptor {
@@ -609,7 +601,7 @@ mod tests {
 
     fn create(obj_id: u64, resource_id: u64, desc: RgfxTextureDescriptor) -> Vec<u8> {
         RgfxSharedTextureCreate {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_CREATE,
                 size_of::<RgfxSharedTextureCreate>(),
                 0,
@@ -624,7 +616,7 @@ mod tests {
 
     fn name(obj_id: u64, name: u64) -> Vec<u8> {
         RgfxSharedTextureName {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_NAME,
                 size_of::<RgfxSharedTextureName>(),
                 40,
@@ -638,7 +630,7 @@ mod tests {
 
     fn import(obj_id: u64, name: u64, resource_id: u64) -> Vec<u8> {
         RgfxSharedTextureImport {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_IMPORT,
                 size_of::<RgfxSharedTextureImport>(),
                 41,
@@ -653,7 +645,7 @@ mod tests {
 
     fn unname(name: u64) -> Vec<u8> {
         RgfxSharedTextureUnname {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_UNNAME,
                 size_of::<RgfxSharedTextureUnname>(),
                 0,
@@ -667,7 +659,7 @@ mod tests {
 
     fn destroy(obj_id: u64) -> Vec<u8> {
         RgfxObjectDestroy {
-            header: header(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id,
         }
         .as_bytes()
@@ -807,7 +799,11 @@ mod tests {
         let mark = p.call_log().mark();
         for (n, resource_id) in [(10, 3), (11, 4)] {
             let create = RgfxTextureCreate {
-                header: header(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_CREATE,
+                    size_of::<RgfxTextureCreate>(),
+                    0,
+                ),
                 obj_id: obj(1, n),
                 resource_id,
                 desc: shape(STORAGE_PRIVATE),

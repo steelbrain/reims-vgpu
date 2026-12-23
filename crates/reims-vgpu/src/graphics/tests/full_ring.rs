@@ -318,11 +318,7 @@ fn a_reset_with_records_handed_over_posts_none_of_them() {
 /// as it takes it.
 fn vblanks_off() -> Vec<u8> {
     RgfxSetVblank {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SET_VBLANK,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SET_VBLANK, 0, 0),
         display: 0,
         enabled: 0,
     }

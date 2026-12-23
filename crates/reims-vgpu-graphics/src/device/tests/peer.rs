@@ -86,11 +86,11 @@ impl Host for PeerHost {
         }
         let (cb, _) = RgfxCommandBuffer::read_from_prefix(message).unwrap();
         let done = RgfxCbComplete {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_CB_COMPLETE,
-                size: size_of::<RgfxCbComplete>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_CB_COMPLETE,
+                size_of::<RgfxCbComplete>(),
+                header.seqno,
+            ),
             cb_obj_id: cb.cb_obj_id,
             gpu_start_ns: 0,
             gpu_end_ns: 0,
@@ -594,11 +594,11 @@ impl FakeGuest {
 /// A `COMMAND_BUFFER` of `cb_obj_id` on queue `queue`, with no ops.
 fn empty_command_buffer(queue: u64, cb_obj_id: u64) -> Vec<u8> {
     RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
+            0,
+        ),
         queue_obj_id: queue,
         cb_obj_id,
         op_bytes: 0,

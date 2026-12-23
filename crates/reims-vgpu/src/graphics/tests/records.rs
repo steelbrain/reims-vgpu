@@ -908,11 +908,7 @@ fn a_named_shared_event_is_one_event_across_a_load() {
     let mut vm = vm.resumed();
     let mut listens = vm.ring(&listens);
     let set = RgfxSharedEventSetValue {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SHARED_EVENT_SET_VALUE, 0, 0),
         obj_id: importer,
         value: 9,
     };
@@ -923,11 +919,7 @@ fn a_named_shared_event_is_one_event_across_a_load() {
     let imported = vm.asked(third, RGFX_EVT_SHARED_EVENT_VALUE);
     assert_eq!(value(imported), (RGFX_STATUS_OK, 9));
     let unname = RgfxSharedEventUnname {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_SHARED_EVENT_UNNAME,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_SHARED_EVENT_UNNAME, 0, 0),
         reserved_10: 0,
         name: 7,
     };

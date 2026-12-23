@@ -16603,11 +16603,11 @@ pub(super) mod tests {
             ops.extend_from_slice(header.as_bytes());
         }
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
-                seqno: cb_obj_id,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+                cb_obj_id,
+            ),
             queue_obj_id: queue,
             cb_obj_id,
             op_bytes: ops.len() as u64,
@@ -16906,11 +16906,11 @@ pub(super) mod tests {
             length: 2 * page,
         }];
         let m = RgfxSurfacePages {
-            header: RgfxMsgHeader {
-                r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
-                size: size_of::<RgfxSurfacePages>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
+                size_of::<RgfxSurfacePages>(),
+                0,
+            ),
             context: 0,
             run_count: 1,
             block_offset: BLOCK,
@@ -16981,11 +16981,11 @@ pub(super) mod tests {
             ops.extend_from_slice(header.as_bytes());
         }
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
-                seqno: cb_obj_id,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+                cb_obj_id,
+            ),
             queue_obj_id: 1,
             cb_obj_id,
             op_bytes: ops.len() as u64,
@@ -17184,11 +17184,11 @@ pub(super) mod tests {
                         length: 2 * page,
                     }];
                     let m = RgfxSurfacePages {
-                        header: RgfxMsgHeader {
-                            r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
-                            size: 0,
-                            seqno: 0,
-                        },
+                        header: RgfxMsgHeader::of(
+                            reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
+                            0,
+                            0,
+                        ),
                         context: 0,
                         run_count: 1,
                         block_offset: BLOCK,
@@ -17205,11 +17205,11 @@ pub(super) mod tests {
                     );
                     assert_eq!(status, RGFX_STATUS_OK, "the cache made");
                     let buffer = RgfxBufferOverSurfacePages {
-                        header: RgfxMsgHeader {
-                            r#type: reims_vgpu_graphics::wire::RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
-                            size: 0,
-                            seqno: 0,
-                        },
+                        header: RgfxMsgHeader::of(
+                            reims_vgpu_graphics::wire::RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
+                            0,
+                            0,
+                        ),
                         obj_id: 10,
                         block_offset: BLOCK,
                         block_size: 0x1000,
@@ -18402,11 +18402,11 @@ pub(super) mod tests {
                     length: 2 * page,
                 }];
                 let m = RgfxSurfacePages {
-                    header: RgfxMsgHeader {
-                        r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
-                        size: size_of::<RgfxSurfacePages>() as u32,
-                        seqno: 0,
-                    },
+                    header: RgfxMsgHeader::of(
+                        reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
+                        size_of::<RgfxSurfacePages>(),
+                        0,
+                    ),
                     context: 0,
                     run_count: 1,
                     block_offset: other,
@@ -18843,11 +18843,11 @@ pub(super) mod tests {
         );
         for queue in [1, 2] {
             let destroy = RgfxObjectDestroy {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_OBJECT_DESTROY,
-                    size: size_of::<RgfxObjectDestroy>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_OBJECT_DESTROY,
+                    size_of::<RgfxObjectDestroy>(),
+                    0,
+                ),
                 obj_id: queue,
             };
             assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
@@ -18866,11 +18866,11 @@ pub(super) mod tests {
         let has_end = |r: &Rig, queue: u64| r.dec.caches().ends.contains_key(&queue);
         let destroy = |r: &mut Rig, obj_id: u64| {
             let destroy = RgfxObjectDestroy {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_OBJECT_DESTROY,
-                    size: size_of::<RgfxObjectDestroy>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_OBJECT_DESTROY,
+                    size_of::<RgfxObjectDestroy>(),
+                    0,
+                ),
                 obj_id,
             };
             assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
@@ -18893,11 +18893,7 @@ pub(super) mod tests {
         assert!(released.load(Ordering::SeqCst));
         assert!(has_end(&r, 2), "not looked at again yet");
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 3,
             ..RgfxQueueCreate::default()
         };
@@ -21410,12 +21406,11 @@ pub(super) mod tests {
         // plane `plane` from the surface's byte `offset`, its rows 128 apart.
         let texture = |obj_id: u64, plane: u32, offset: u64, format: u32, size: (u32, u32)| {
             let m = RgfxTextureFromIOSurface {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                    size: (RGFX_SURFACE_FACTS_OFFSET as usize + size_of::<RgfxSurfaceFacts>())
-                        as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                    RGFX_SURFACE_FACTS_OFFSET as usize + size_of::<RgfxSurfaceFacts>(),
+                    0,
+                ),
                 obj_id,
                 resource_id: 0x40 + obj_id,
                 buffer_obj_id: 10,
@@ -21600,11 +21595,11 @@ pub(super) mod tests {
             RgfxTextureFromIOSurface,
         };
         RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: size_of::<RgfxTextureFromIOSurface>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                size_of::<RgfxTextureFromIOSurface>(),
+                0,
+            ),
             obj_id,
             resource_id: 0x40 + obj_id,
             buffer_obj_id: buffer,
@@ -21987,11 +21982,7 @@ pub(super) mod tests {
         let home = id_of(r.dec.caches().wide_buffer(BLOCK).unwrap().0);
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         let view = RgfxTextureView {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_VIEW,
-                size: size_of::<RgfxTextureView>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_VIEW, size_of::<RgfxTextureView>(), 0),
             obj_id: 13,
             parent_obj_id: 12,
             resource_id: 0x40 + 13,
@@ -22450,11 +22441,11 @@ pub(super) mod tests {
     /// [`defer`] sends it.
     fn deferral(block: u64, length: u64) -> RgfxSurfacePages {
         RgfxSurfacePages {
-            header: RgfxMsgHeader {
-                r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
-                size: size_of::<RgfxSurfacePages>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
+                size_of::<RgfxSurfacePages>(),
+                0,
+            ),
             context: 0,
             run_count: 0,
             block_offset: block,
@@ -22970,11 +22961,7 @@ pub(super) mod tests {
     pub(crate) fn queues(r: &mut Rig) {
         for obj_id in [1, 2] {
             let queue = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id,
                 ..RgfxQueueCreate::default()
             };
@@ -23722,11 +23709,11 @@ pub(super) mod tests {
         let read = read_holds::hold(ram_at(&r, 4, 2));
         let message = surfaces_message(1, 0x101, &[(other, 0, false)], false);
         let named = RgfxSurfacePages {
-            header: RgfxMsgHeader {
-                r#type: reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
-                size: size_of::<RgfxSurfacePages>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                reims_vgpu_graphics::wire::RGFX_CMD_SURFACE_PAGES,
+                size_of::<RgfxSurfacePages>(),
+                0,
+            ),
             context: 0,
             run_count: 1,
             block_offset: other,
@@ -24774,11 +24761,7 @@ pub(super) mod tests {
         let mark = r.p.call_log().mark();
         let message = surfaces_message(1, 0x100, &[(BLOCK, 1, false)], false);
         let named = RgfxSurfacePages {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SURFACE_PAGES,
-                size: size_of::<RgfxSurfacePages>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, size_of::<RgfxSurfacePages>(), 0),
             context: 0,
             run_count: 1,
             block_offset: BLOCK,

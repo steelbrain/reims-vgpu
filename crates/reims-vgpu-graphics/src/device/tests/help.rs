@@ -76,11 +76,11 @@ impl Host for HelpHost {
         });
         if header.r#type != RGFX_CMD_COMMAND_BUFFER && self.answers.load(Ordering::SeqCst) {
             let done = RgfxComplete {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_COMPLETE,
-                    size: size_of::<RgfxComplete>() as u32,
-                    seqno: header.seqno,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_COMPLETE,
+                    size_of::<RgfxComplete>(),
+                    header.seqno,
+                ),
                 status: RGFX_STATUS_OK,
                 reserved_14: 0,
             };
@@ -89,11 +89,11 @@ impl Host for HelpHost {
         if header.r#type == RGFX_CMD_COMMAND_BUFFER {
             let (cb, _) = RgfxCommandBuffer::read_from_prefix(message).unwrap();
             let done = RgfxCbComplete {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_COMPLETE,
-                    size: size_of::<RgfxCbComplete>() as u32,
-                    seqno: header.seqno,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_CB_COMPLETE,
+                    size_of::<RgfxCbComplete>(),
+                    header.seqno,
+                ),
                 cb_obj_id: cb.cb_obj_id,
                 gpu_start_ns: 0,
                 gpu_end_ns: 0,

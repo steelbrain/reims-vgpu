@@ -152,14 +152,6 @@ mod tests {
 
     use super::*;
 
-    fn header(r#type: u32, size: usize) -> RgfxMsgHeader {
-        RgfxMsgHeader {
-            r#type,
-            size: size as u32,
-            seqno: 0,
-        }
-    }
-
     /// A decoder whose context (0) holds the resource ids 65 to 128, with a 2D array texture 1
     /// of four slices and seven levels at resource id 65.
     fn decoder() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>) {
@@ -169,13 +161,17 @@ mod tests {
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
         let device = p.device();
         let chunk = RgfxResourceIdChunk {
-            header: header(RGFX_CMD_RESOURCE_ID_CHUNK, size_of::<RgfxResourceIdChunk>()),
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_RESOURCE_ID_CHUNK,
+                size_of::<RgfxResourceIdChunk>(),
+                0,
+            ),
             context: 0,
             chunk: 1,
         };
         assert_eq!(dec.decode(&device, chunk.as_bytes()).unwrap(), Ok(()));
         let texture = RgfxTextureCreate {
-            header: header(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>()),
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id: 1,
             gpu_address: 0x5_0000,
             resource_id: 65,
@@ -208,7 +204,11 @@ mod tests {
         let device = p.device();
         let mut made = |obj_id: u64, swizzle| {
             let texture = RgfxTextureCreate {
-                header: header(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>()),
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_CREATE,
+                    size_of::<RgfxTextureCreate>(),
+                    0,
+                ),
                 obj_id,
                 resource_id: 65 + obj_id,
                 desc: RgfxTextureDescriptor {
@@ -239,7 +239,7 @@ mod tests {
 
     fn view(obj_id: u64, parent: u64, resource_id: u64, flags: u32) -> RgfxTextureView {
         RgfxTextureView {
-            header: header(RGFX_CMD_TEXTURE_VIEW, size_of::<RgfxTextureView>()),
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_VIEW, size_of::<RgfxTextureView>(), 0),
             obj_id,
             parent_obj_id: parent,
             resource_id,

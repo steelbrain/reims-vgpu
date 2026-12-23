@@ -66,11 +66,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         };
         let answer = |status| RgfxFunctionPointerState {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_FUNCTION_POINTER_STATE,
-                size: size_of::<RgfxFunctionPointerState>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_FUNCTION_POINTER_STATE,
+                size_of::<RgfxFunctionPointerState>(),
+                header.seqno,
+            ),
             status,
             ..RgfxFunctionPointerState::default()
         };
@@ -221,11 +221,7 @@ mod tests {
     fn handle_create(obj_id: u64, pipeline: u64, library: u64, name: &str, list: u32) -> Vec<u8> {
         let head = size_of::<RgfxFunctionHandleCreate>();
         let mut bytes = RgfxFunctionHandleCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_FUNCTION_HANDLE_CREATE,
-                size: 0,
-                seqno: 5,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_FUNCTION_HANDLE_CREATE, 0, 5),
             obj_id,
             pipeline_obj_id: pipeline,
             function: RgfxLinkedFunction {
@@ -248,11 +244,11 @@ mod tests {
     /// A `FUNCTION_TABLE_CREATE` under `obj_id` of `count` entries of pipeline state `pipeline`.
     fn table_create(obj_id: u64, pipeline: u64, count: u64) -> Vec<u8> {
         RgfxFunctionTableCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_FUNCTION_TABLE_CREATE,
-                size: size_of::<RgfxFunctionTableCreate>() as u32,
-                seqno: 6,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_FUNCTION_TABLE_CREATE,
+                size_of::<RgfxFunctionTableCreate>(),
+                6,
+            ),
             obj_id,
             pipeline_obj_id: pipeline,
             function_count: count,
@@ -264,11 +260,11 @@ mod tests {
     /// A `FUNCTION_TABLE_SET` of table `obj_id`'s entries from `first` to `handles`.
     fn table_set(obj_id: u64, first: u64, handles: &[u64]) -> Vec<u8> {
         let mut bytes = RgfxFunctionTableSet {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_FUNCTION_TABLE_SET,
-                size: (size_of::<RgfxFunctionTableSet>() + handles.len() * 8) as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_FUNCTION_TABLE_SET,
+                size_of::<RgfxFunctionTableSet>() + handles.len() * 8,
+                0,
+            ),
             obj_id,
             first,
             count: handles.len() as u64,
@@ -379,11 +375,11 @@ mod tests {
         let (p, dec) = decoder();
         // Library 3, being made, its make refused for the creates that wait for it.
         let mut create = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: RGFX_LIBRARY_BYTES_OFFSET + 8,
-                seqno: 7,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                RGFX_LIBRARY_BYTES_OFFSET as usize + 8,
+                7,
+            ),
             obj_id: 3,
             byte_length: 8,
             ..RgfxLibraryCreate::default()
@@ -508,12 +504,11 @@ mod tests {
                 .push((r.reflection.obj_id, r.reflection.status));
         }));
         let mut library = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: (RGFX_LIBRARY_BYTES_OFFSET as usize + VISIBLE_TABLES.len())
-                    .next_multiple_of(8) as u32,
-                seqno: 1,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                (RGFX_LIBRARY_BYTES_OFFSET as usize + VISIBLE_TABLES.len()).next_multiple_of(8),
+                1,
+            ),
             obj_id: 1,
             byte_length: VISIBLE_TABLES.len() as u64,
             ..RgfxLibraryCreate::default()

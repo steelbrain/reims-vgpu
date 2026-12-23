@@ -216,11 +216,7 @@ fn an_icb_write_setting_a_pipeline_whose_finish_is_slow_waits_for_it() {
         command_index: 0,
     };
     let mut write = RgfxIcbWrite {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_ICB_WRITE,
-            size: 0,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_ICB_WRITE, 0, 0),
         obj_id: icb,
     }
     .as_bytes()

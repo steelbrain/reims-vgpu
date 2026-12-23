@@ -968,11 +968,7 @@ mod tests {
         use reims_vgpu_graphics::wire::{RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxTextureView};
         use zerocopy::IntoBytes as _;
         let view = |obj_id: u64, parent_obj_id: u64, pixel_format: u32| RgfxTextureView {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_VIEW,
-                size: size_of::<RgfxTextureView>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_VIEW, size_of::<RgfxTextureView>(), 0),
             obj_id,
             parent_obj_id,
             resource_id: 0x40 + obj_id,
@@ -1040,11 +1036,7 @@ mod tests {
             return;
         }
         let m = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: SOURCE,
             length: 0x1_0000,
             ..RgfxBufferCreate::default()
@@ -1127,11 +1119,7 @@ mod tests {
         };
         use zerocopy::IntoBytes as _;
         let destroy = RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id,
         };
         assert_eq!(r.dec.decode(&r.device, destroy.as_bytes()).unwrap(), Ok(()));
@@ -3316,11 +3304,11 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
         assert_eq!(r.p.call_log().count(MAKE_MEMORY), 0, "filled straight");
         let m = RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxTextureFromBuffer>(),
+                0,
+            ),
             obj_id: 30,
             resource_id: 0x41,
             buffer_obj_id: 10,
@@ -5463,11 +5451,11 @@ mod tests {
         use zerocopy::IntoBytes as _;
         let air = [1u8, 2, 3, 4];
         let mut library = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8) as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_LIBRARY_CREATE,
+                (RGFX_LIBRARY_BYTES_OFFSET as usize + air.len()).next_multiple_of(8),
+                0,
+            ),
             obj_id: 30,
             byte_length: air.len() as u64,
             ..RgfxLibraryCreate::default()
@@ -5480,11 +5468,7 @@ mod tests {
         let name = b"cmain".as_slice();
         let total = (head as usize + name.len()).next_multiple_of(8);
         let mut pipeline = RgfxComputePipelineCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
-                size: total as u32,
-                seqno: 1,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_COMPUTE_PIPELINE_CREATE, total, 1),
             obj_id,
             function_library_obj_id: 30,
             name_offset: head,
@@ -6402,11 +6386,7 @@ mod tests {
         buffer_made(&r);
         over_buffer(&mut r, 30, (32, 8));
         let view = RgfxTextureView {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_VIEW,
-                size: size_of::<RgfxTextureView>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_VIEW, size_of::<RgfxTextureView>(), 0),
             obj_id: 31,
             parent_obj_id: 30,
             resource_id: 0x40 + 31,
@@ -9538,11 +9518,11 @@ mod tests {
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         complete_staged(&r);
         let m = RgfxTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_BUFFER,
-                size: size_of::<RgfxTextureFromBuffer>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_BUFFER,
+                size_of::<RgfxTextureFromBuffer>(),
+                0,
+            ),
             obj_id: 30,
             resource_id: 0x41,
             buffer_obj_id: 10,

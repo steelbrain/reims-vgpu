@@ -309,11 +309,7 @@ fn words(rng: &mut Rng, n: usize) -> Vec<u8> {
 }
 
 fn header(r#type: u32, size: usize) -> RgfxMsgHeader {
-    RgfxMsgHeader {
-        r#type,
-        size: size as u32,
-        seqno: 0,
-    }
+    RgfxMsgHeader::of(r#type, size, 0)
 }
 
 /// The record a decoder hands its sinks, kept in order.

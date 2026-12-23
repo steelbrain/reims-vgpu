@@ -140,11 +140,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         };
         let answer = |status| RgfxRateMapState {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_RATE_MAP_STATE,
-                size: size_of::<RgfxRateMapState>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_RATE_MAP_STATE,
+                size_of::<RgfxRateMapState>(),
+                header.seqno,
+            ),
             status,
             ..RgfxRateMapState::default()
         };
@@ -210,11 +210,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         };
         let answer = |status, values| RgfxRateMapAnswer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_RATE_MAP_ANSWER,
-                size: size_of::<RgfxRateMapAnswer>() as u32,
-                seqno: header.seqno,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_RATE_MAP_ANSWER,
+                size_of::<RgfxRateMapAnswer>(),
+                header.seqno,
+            ),
             status,
             reserved_14: 0,
             values,
@@ -322,11 +322,7 @@ mod tests {
             samples_bytes.push(0);
         }
         let m = RgfxRateMapCreate {
-            header: RgfxMsgHeader {
-                r#type: ty,
-                size: (head + records + samples_bytes.len()) as u32,
-                seqno: 7,
-            },
+            header: RgfxMsgHeader::of(ty, head + records + samples_bytes.len(), 7),
             obj_id: MAP,
             screen_width: width,
             screen_height: height,
@@ -348,11 +344,7 @@ mod tests {
 
     fn query(query: u32, at: u64, buffer: u64, x: f32, y: f32) -> Vec<u8> {
         RgfxRateMapQuery {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_RATE_MAP_QUERY,
-                size: size_of::<RgfxRateMapQuery>() as u32,
-                seqno: 8,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_RATE_MAP_QUERY, size_of::<RgfxRateMapQuery>(), 8),
             obj_id: MAP,
             at,
             buffer_obj_id: buffer,

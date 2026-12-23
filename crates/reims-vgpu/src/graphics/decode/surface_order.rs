@@ -1515,11 +1515,7 @@ mod tests {
         );
         for queue in [A, B] {
             let create = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id: queue,
                 ..RgfxQueueCreate::default()
             };
@@ -1559,11 +1555,11 @@ mod tests {
     /// The `COMMAND_BUFFER` at `seqno` on `queue`, of `ops`.
     fn message(queue: u64, seqno: u64, ops: &[u8]) -> Vec<u8> {
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
                 seqno,
-            },
+            ),
             queue_obj_id: queue,
             cb_obj_id: cb(queue, seqno),
             op_bytes: ops.len() as u64,
@@ -2000,11 +1996,7 @@ mod tests {
         let (event, _) = r.dec.shared.surface_order.lock().state(A).unwrap();
         let a = Arg::obj(&event).as_obj().unwrap().0;
         let destroy = RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id: A,
         };
         r.dec.set_context(Some(1));
@@ -2036,11 +2028,7 @@ mod tests {
         let _ = r.commit(B, 1, &ops(Some(&[(A, 12)]), &[]));
         let a = r.event(A);
         let destroy = RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id: A,
         };
         r.dec.set_context(Some(1));
@@ -2373,11 +2361,11 @@ mod tests {
         let posted = posting(&mut r);
         let event = 2 << RGFX_CONTEXT_OBJ_ID_SHIFT | 7;
         let create = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: event,
             initial_value: 0,
         };

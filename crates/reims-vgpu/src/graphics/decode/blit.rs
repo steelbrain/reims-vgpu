@@ -607,11 +607,7 @@ mod tests {
 
         for id in [2, 3] {
             let b = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id: id,
                 length: 65536,
                 ..RgfxBufferCreate::default()
@@ -622,11 +618,11 @@ mod tests {
         dec.hold_resource_ids(0, 0);
         for id in [4, 5] {
             let t = RgfxTextureCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_CREATE,
-                    size: size_of::<RgfxTextureCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_CREATE,
+                    size_of::<RgfxTextureCreate>(),
+                    0,
+                ),
                 obj_id: id,
                 desc: RgfxTextureDescriptor {
                     pixel_format: 80,
@@ -646,11 +642,7 @@ mod tests {
             assert_eq!(dec.decode(&device, t.as_bytes()).unwrap(), Ok(()));
         }
         let fence = RgfxObjectCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_FENCE_CREATE,
-                size: size_of::<RgfxObjectCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_FENCE_CREATE, size_of::<RgfxObjectCreate>(), 0),
             obj_id: 6,
         };
         assert_eq!(dec.decode(&device, fence.as_bytes()).unwrap(), Ok(()));

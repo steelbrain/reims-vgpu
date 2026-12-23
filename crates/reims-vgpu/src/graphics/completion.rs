@@ -175,11 +175,7 @@ pub fn cb_complete(
 ) -> RgfxCbComplete {
     let (status, error_code) = cb_status(error);
     posted(RgfxCbComplete {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_COMPLETE,
-            size: size_of::<RgfxCbComplete>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, size_of::<RgfxCbComplete>(), seqno),
         cb_obj_id,
         gpu_start_ns,
         gpu_end_ns,
@@ -241,11 +237,7 @@ pub fn cb_refused_named(
 /// `MTLCommandBufferErrorNone` (0) is one Metal never gives.
 pub fn cb_failed(cb_obj_id: u64, seqno: u64) -> RgfxCbComplete {
     posted(RgfxCbComplete {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_COMPLETE,
-            size: size_of::<RgfxCbComplete>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_COMPLETE, size_of::<RgfxCbComplete>(), seqno),
         cb_obj_id,
         gpu_start_ns: 0,
         gpu_end_ns: 0,

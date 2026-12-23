@@ -136,11 +136,11 @@ mod tests {
     /// A `DYNAMIC_LIBRARY_CREATE` under `obj_id` of library `library`.
     fn create(obj_id: u64, library: u64) -> Vec<u8> {
         RgfxDynamicLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
-                size: size_of::<RgfxDynamicLibraryCreate>() as u32,
-                seqno: 7,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
+                size_of::<RgfxDynamicLibraryCreate>(),
+                7,
+            ),
             obj_id,
             library_obj_id: library,
         }

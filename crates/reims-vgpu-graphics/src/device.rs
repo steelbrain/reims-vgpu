@@ -5762,11 +5762,7 @@ impl Shared {
         // holder's lane, which the close does not wait for, so it may come after this.
         for (offset, size) in self.region.revoke_context(context) {
             self.host.block_unshared(&RgfxBlockGrant {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BLOCK_UNSHARE,
-                    size: size_of::<RgfxBlockGrant>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BLOCK_UNSHARE, size_of::<RgfxBlockGrant>(), 0),
                 context,
                 offset,
                 size,
@@ -6116,11 +6112,11 @@ impl Shared {
                 return;
             }
             let answer = RgfxComplete {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_COMPLETE,
-                    size: size_of::<RgfxComplete>() as u32,
-                    seqno: header.seqno,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_COMPLETE,
+                    size_of::<RgfxComplete>(),
+                    header.seqno,
+                ),
                 status: RGFX_STATUS_OK,
                 reserved_14: 0,
             };
@@ -6697,11 +6693,11 @@ impl Shared {
                 && self.epoch.load(Ordering::Acquire) == queue.epoch
             {
                 let destroy = RgfxObjectDestroy {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_CMD_OBJECT_DESTROY,
-                        size: size_of::<RgfxObjectDestroy>() as u32,
-                        seqno: 0,
-                    },
+                    header: RgfxMsgHeader::of(
+                        RGFX_CMD_OBJECT_DESTROY,
+                        size_of::<RgfxObjectDestroy>(),
+                        0,
+                    ),
                     obj_id: queue.obj_id,
                 };
                 self.host.stage3_message(poster, destroy.as_bytes());
@@ -8257,11 +8253,7 @@ fn pixel_centre(at: (u16, u16), mode: (u16, u16), pixels: (u32, u32)) -> (f64, f
 
 /// The header of an event that answers no command: `seqno` 0, the size set when it is sized.
 fn event_header(r#type: u32) -> RgfxMsgHeader {
-    RgfxMsgHeader {
-        r#type,
-        size: 0,
-        seqno: 0,
-    }
+    RgfxMsgHeader::of(r#type, 0, 0)
 }
 
 /// A `SUBMIT_ROOM` record: its header alone, `seqno` 0.

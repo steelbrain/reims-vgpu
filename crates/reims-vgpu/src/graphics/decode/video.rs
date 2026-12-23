@@ -1952,11 +1952,7 @@ mod tests {
     fn block_pages(r: &mut Rig, obj_id: u64, block_size: u64) -> PlanePages {
         r.dec.region.grant(0, BLOCK, block_size);
         let m = RgfxBufferOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                size: 0,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, 0, 0),
             obj_id,
             region_offset: BLOCK,
             length: r.page,

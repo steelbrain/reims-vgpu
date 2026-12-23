@@ -271,11 +271,7 @@ mod tests {
             tail.extend_from_slice(c.as_bytes());
         }
         let m = RgfxArgumentLayoutQuery {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_ARGUMENT_LAYOUT,
-                size: (head + tail.len()) as u32,
-                seqno: 9,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_ARGUMENT_LAYOUT, head + tail.len(), 9),
             obj_id: 0x77,
             reply_offset: reply,
             reply_length,

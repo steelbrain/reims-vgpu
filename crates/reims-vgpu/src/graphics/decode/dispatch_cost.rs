@@ -294,11 +294,11 @@ fn command_buffer(shape: Shape, cb: usize, cb_obj_id: u64) -> Vec<u8> {
         .flat_map(|step| step_op(step, shape.groups))
         .collect();
     let m = RgfxCommandBuffer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_COMMAND_BUFFER,
-            size: u32::try_from(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()).unwrap(),
-            seqno: cb_obj_id,
-        },
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_COMMAND_BUFFER,
+            RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+            cb_obj_id,
+        ),
         queue_obj_id: QUEUE_ID,
         cb_obj_id,
         op_bytes: ops.len() as u64,
@@ -334,22 +334,18 @@ impl<P: ApiPlatform> Bench<P> {
             let _ = tx.lock().send(m.cb_obj_id);
         }));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: QUEUE_ID,
             ..RgfxQueueCreate::default()
         };
         assert_eq!(decoder.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
         for n in 0..shape.chunks() {
             let chunk = RgfxBufferOverHostMemory {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                    size: size_of::<RgfxBufferOverHostMemory>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                    size_of::<RgfxBufferOverHostMemory>(),
+                    0,
+                ),
                 obj_id: CHUNK_ID + n,
                 region_offset: RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * CHUNK,
                 length: CHUNK,

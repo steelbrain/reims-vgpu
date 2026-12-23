@@ -5475,11 +5475,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // guest's driver answers nil for, as Metal answers a texture it does not make.
                 let (_, seqno, _) = message_identity(message);
                 let complete = RgfxComplete {
-                    header: RgfxMsgHeader {
-                        r#type: RGFX_EVT_COMPLETE,
-                        size: size_of::<RgfxComplete>() as u32,
-                        seqno,
-                    },
+                    header: RgfxMsgHeader::of(RGFX_EVT_COMPLETE, size_of::<RgfxComplete>(), seqno),
                     status: if made {
                         RGFX_STATUS_OK
                     } else {
@@ -6431,11 +6427,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 "a shared texture's import (seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
             );
             Some(RgfxSharedTexture {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_SHARED_TEXTURE,
-                    size: size_of::<RgfxSharedTexture>() as u32,
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_SHARED_TEXTURE,
+                    size_of::<RgfxSharedTexture>(),
                     seqno,
-                },
+                ),
                 status: RGFX_STATUS_NOT_FOUND,
                 reserved_14: 0,
                 desc: zerocopy::FromZeros::new_zeroed(),
@@ -6473,11 +6469,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
             );
             let (header, _) = RgfxMsgHeader::read_from_prefix(message).ok()?;
-            Some(refused(RgfxMsgHeader {
-                r#type: event,
-                size: size_of::<A>() as u32,
-                seqno: header.seqno,
-            }))
+            Some(refused(RgfxMsgHeader::of(event, size_of::<A>(), header.seqno)))
         })
     }
 

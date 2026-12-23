@@ -2029,6 +2029,14 @@ pub struct RgfxMsgHeader {
     pub seqno: u64,
 }
 
+impl RgfxMsgHeader {
+    /// The header of a message of `size` bytes, itself included.
+    pub const fn of(r#type: u32, size: usize, seqno: u64) -> Self {
+        debug_assert!(size <= u32::MAX as usize);
+        Self { r#type, size: size as u32, seqno }
+    }
+}
+
 /// `GET_DISPLAYS`: no payload.
 #[repr(C)]
 #[derive(

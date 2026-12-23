@@ -139,11 +139,7 @@ pub(crate) fn unread_lends_release(message: &Message) -> Option<Vec<u8>> {
 /// A `VT_MESSAGE`'s answer: `VT_STATUS` with `status`.
 pub(crate) fn vt_status(seqno: u64, status: i32) -> Vec<u8> {
     RgfxVtStatus {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_VT_STATUS,
-            size: size_of::<RgfxVtStatus>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_VT_STATUS, size_of::<RgfxVtStatus>(), seqno),
         status,
         reserved_14: 0,
     }
@@ -155,11 +151,7 @@ pub(crate) fn vt_status(seqno: u64, status: i32) -> Vec<u8> {
 /// `produced`.
 pub(crate) fn vt_ring(produced: u64) -> Vec<u8> {
     RgfxVtRing {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_VT_RING,
-            size: size_of::<RgfxVtRing>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_VT_RING, size_of::<RgfxVtRing>(), 0),
         produced,
     }
     .as_bytes()

@@ -202,14 +202,6 @@ fn rate(bytes: u64, us: f64) -> f64 {
     bytes as f64 / us
 }
 
-fn header(r#type: u32, size: usize) -> RgfxMsgHeader {
-    RgfxMsgHeader {
-        r#type,
-        size: u32::try_from(size).unwrap_or(0),
-        seqno: 0,
-    }
-}
-
 /// A decoder over guest RAM on the platform's device, with command queue [`QUEUE`].
 struct Bench<P: ApiPlatform> {
     dec: GraphicsDecoder<P>,
@@ -235,7 +227,7 @@ impl<P: ApiPlatform> Bench<P> {
             runs.iter().map(|r| (r.address - RAM) / CHUNK).collect();
         self.chunks = chunks.len();
         let pages = RgfxSurfacePages {
-            header: header(RGFX_CMD_SURFACE_PAGES, 0),
+            header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, 0, 0),
             context: 0,
             run_count: u32::try_from(runs.len()).unwrap_or(0),
             block_offset: block,
@@ -253,7 +245,7 @@ impl<P: ApiPlatform> Bench<P> {
         assert_eq!(status, RGFX_STATUS_OK, "{}: its SURFACE_PAGES", case.name);
         self.obj += 1;
         let over = RgfxBufferOverSurfacePages {
-            header: header(RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, 0),
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, 0, 0),
             obj_id: self.obj,
             block_offset: block,
             block_size: 0x1000,
@@ -269,7 +261,7 @@ impl<P: ApiPlatform> Bench<P> {
     /// The block at `block` and buffer `obj` let go of, nothing written since its last copy.
     fn release(&mut self, block: u64, obj: u64) {
         let destroy = RgfxObjectDestroy {
-            header: header(RGFX_CMD_OBJECT_DESTROY, 0),
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, 0, 0),
             obj_id: obj,
         };
         let gone = self.dec.decode(&self.device, destroy.as_bytes());
@@ -298,12 +290,11 @@ impl<P: ApiPlatform> Bench<P> {
         }
         self.cb += 1;
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: u32::try_from(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len())
-                    .unwrap_or(0),
-                seqno: self.cb,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+                self.cb,
+            ),
             queue_obj_id: QUEUE,
             cb_obj_id: self.cb,
             op_bytes: ops.len() as u64,
@@ -430,7 +421,7 @@ fn measure<P: ApiPlatform>(label: &str) {
     let mut dec = GraphicsDecoder::<P>::new(Arc::clone(&platform), region);
     dec.set_guest_memory(Arc::clone(&core), Arc::clone(&lease));
     let queue = RgfxQueueCreate {
-        header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>()),
+        header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
         obj_id: QUEUE,
         ..RgfxQueueCreate::default()
     };

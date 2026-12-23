@@ -285,11 +285,11 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                     // holders' lanes, so with it none is left here but the releasing context.
                     for context in holders.into_iter().filter(|&c| c != release.context) {
                         shared.host.block_unshared(&RgfxBlockGrant {
-                            header: RgfxMsgHeader {
-                                r#type: RGFX_CMD_BLOCK_UNSHARE,
-                                size: size_of::<RgfxBlockGrant>() as u32,
-                                seqno: 0,
-                            },
+                            header: RgfxMsgHeader::of(
+                                RGFX_CMD_BLOCK_UNSHARE,
+                                size_of::<RgfxBlockGrant>(),
+                                0,
+                            ),
                             context,
                             offset: release.offset,
                             size: release.size,
@@ -333,11 +333,7 @@ pub(crate) fn pool_block(
     gpu_address: u64,
 ) -> Vec<u8> {
     sized(&RgfxPoolBlock {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_POOL_BLOCK,
-            size: 0,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_POOL_BLOCK, 0, seqno),
         status,
         reserved_14: 0,
         pool_offset,
@@ -349,11 +345,7 @@ pub(crate) fn pool_block(
 /// A `PRIVATE_BLOCK` for `PRIVATE_TAKE` `seqno`.
 pub(crate) fn private_block(seqno: u64, status: u32, gpu_address: u64, length: u64) -> Vec<u8> {
     sized(&RgfxPrivateBlock {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_PRIVATE_BLOCK,
-            size: 0,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_PRIVATE_BLOCK, 0, seqno),
         status,
         reserved_14: 0,
         gpu_address,
@@ -366,11 +358,7 @@ pub(crate) fn private_block(seqno: u64, status: u32, gpu_address: u64, length: u
 /// [`RGFX_STATUS_OK`] (0 otherwise).
 pub(crate) fn pages_answer(seqno: u64, status: u32, gpu_address: u64) -> Vec<u8> {
     sized(&RgfxPagesAnswer {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_COMPLETE,
-            size: 0,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_COMPLETE, 0, seqno),
         status,
         reserved_14: 0,
         gpu_address: if status == RGFX_STATUS_OK {
@@ -384,11 +372,7 @@ pub(crate) fn pages_answer(seqno: u64, status: u32, gpu_address: u64) -> Vec<u8>
 /// A `COMPLETE` for command `seqno`.
 pub(crate) fn complete(seqno: u64, status: u32) -> Vec<u8> {
     sized(&RgfxComplete {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_COMPLETE,
-            size: 0,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_COMPLETE, 0, seqno),
         status,
         reserved_14: 0,
     })
@@ -405,11 +389,7 @@ pub(crate) fn complete(seqno: u64, status: u32) -> Vec<u8> {
 /// from now on (`device`'s refresh).
 fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
     let seen = shared.displays_seen();
-    let mut bytes = RgfxMsgHeader {
-        r#type: RGFX_EVT_DISPLAYS,
-        size: 0,
-        seqno,
-    }
+    let mut bytes = RgfxMsgHeader::of(RGFX_EVT_DISPLAYS, 0, seqno)
     .as_bytes()
     .to_vec();
     bytes.extend_from_slice(&seen.to_le_bytes());

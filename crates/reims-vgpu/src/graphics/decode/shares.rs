@@ -68,11 +68,7 @@ pub(crate) trait FanOut: Send + Sync {
 /// The `EVENT_SIGNALLED` of `value` for holder `obj_id`.
 fn signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
     RgfxEventSignalled {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_EVENT_SIGNALLED,
-            size: size_of::<RgfxEventSignalled>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_EVENT_SIGNALLED, size_of::<RgfxEventSignalled>(), 0),
         obj_id,
         value,
     }
@@ -502,11 +498,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> Option<RgfxSharedEventValue> {
         let seqno = read::<RgfxMsgHeader>(message)?.seqno;
         let answer = |status, value| RgfxSharedEventValue {
-            header: RgfxMsgHeader {
-                r#type: RGFX_EVT_SHARED_EVENT_VALUE,
-                size: size_of::<RgfxSharedEventValue>() as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_EVT_SHARED_EVENT_VALUE,
+                size_of::<RgfxSharedEventValue>(),
                 seqno,
-            },
+            ),
             status,
             reserved_14: 0,
             value,
@@ -538,11 +534,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`Shares::restore`]), as the create or the import that made it stored it.
     pub(crate) fn replay_shared_event(&self, obj_id: u64, event: &P::SharedEvent) {
         let create = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id,
             ..RgfxSharedEventCreate::default()
         };
@@ -843,11 +839,7 @@ mod tests {
     /// A `SHARED_EVENT_NAME` or `SHARED_EVENT_IMPORT` as the kext builds it.
     fn share(r#type: u32, obj_id: u64, name: u64, listen_queue_obj_id: u64) -> Vec<u8> {
         RgfxSharedEventName {
-            header: RgfxMsgHeader {
-                r#type,
-                size: size_of::<RgfxSharedEventName>() as u32,
-                seqno: 40,
-            },
+            header: RgfxMsgHeader::of(r#type, size_of::<RgfxSharedEventName>(), 40),
             obj_id,
             name,
             listen_queue_obj_id,
@@ -878,15 +870,11 @@ mod tests {
             Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
         );
         let obj = |context: u64, n: u64| context << RGFX_CONTEXT_OBJ_ID_SHIFT | n;
-        let header = |r#type: u32, size: usize| RgfxMsgHeader {
-            r#type,
-            size: size as u32,
-            seqno: 0,
-        };
         let create = RgfxSharedEventCreate {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_EVENT_CREATE,
                 size_of::<RgfxSharedEventCreate>(),
+                0,
             ),
             obj_id: obj(1, 3),
             initial_value: 3,
@@ -939,9 +927,10 @@ mod tests {
 
         // Process 2's CPU sets it: process 1 is posted the value, for its own id.
         let set = RgfxSharedEventSetValue {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_EVENT_SET_VALUE,
                 size_of::<RgfxSharedEventSetValue>(),
+                0,
             ),
             obj_id: obj(2, 5),
             value: 9,
@@ -965,7 +954,7 @@ mod tests {
         // past every value.
         let mark = p.call_log().mark();
         let destroy = RgfxObjectDestroy {
-            header: header(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>()),
+            header: RgfxMsgHeader::of(RGFX_CMD_OBJECT_DESTROY, size_of::<RgfxObjectDestroy>(), 0),
             obj_id: obj(2, 5),
         };
         dec.set_context(Some(2));
@@ -973,9 +962,10 @@ mod tests {
         assert_eq!(sets(mark), []);
         dec.set_context(Some(0));
         let unname = RgfxSharedEventUnname {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_EVENT_UNNAME,
                 size_of::<RgfxSharedEventUnname>(),
+                0,
             ),
             reserved_10: 0,
             name: 7,

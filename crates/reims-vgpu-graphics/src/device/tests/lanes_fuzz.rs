@@ -160,11 +160,11 @@ impl Host for FuzzHost {
         });
         if header.r#type == RGFX_CMD_RENDER_PIPELINE_CREATE {
             let mut reflection = RgfxPipelineReflection::new_zeroed();
-            reflection.header = RgfxMsgHeader {
-                r#type: RGFX_EVT_PIPELINE_REFLECTION,
-                size: size_of::<RgfxPipelineReflection>() as u32,
-                seqno: header.seqno,
-            };
+            reflection.header = RgfxMsgHeader::of(
+                RGFX_EVT_PIPELINE_REFLECTION,
+                size_of::<RgfxPipelineReflection>(),
+                header.seqno,
+            );
             completion.post(reflection.as_bytes());
         }
     }

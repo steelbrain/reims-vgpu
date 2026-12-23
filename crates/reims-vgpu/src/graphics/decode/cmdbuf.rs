@@ -1206,11 +1206,7 @@ impl<P: Platform> Begun<P> {
 /// Command buffer `cb_obj_id`'s `CB_SCHEDULED` record, at its message's `seqno`.
 fn scheduled_record(cb_obj_id: u64, seqno: u64) -> RgfxCbScheduled {
     RgfxCbScheduled {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_CB_SCHEDULED,
-            size: size_of::<RgfxCbScheduled>() as u32,
-            seqno,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_CB_SCHEDULED, size_of::<RgfxCbScheduled>(), seqno),
         cb_obj_id,
     }
 }
@@ -1764,11 +1760,11 @@ impl<P: Platform> Decoders<P> {
                 return false;
             };
             let record = RgfxCbSubmitted {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_SUBMITTED,
-                    size: size_of::<RgfxCbSubmitted>() as u32,
-                    seqno: m.header.seqno,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_CB_SUBMITTED,
+                    size_of::<RgfxCbSubmitted>(),
+                    m.header.seqno,
+                ),
                 cb_obj_id: m.cb_obj_id,
             };
             // Its place among the tickets is taken: a buffer that names it may take its own
@@ -2911,11 +2907,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         Some(Arc::new(Submitted {
             sink,
             record: RgfxCbSubmitted {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_EVT_CB_SUBMITTED,
-                    size: size_of::<RgfxCbSubmitted>() as u32,
+                header: RgfxMsgHeader::of(
+                    RGFX_EVT_CB_SUBMITTED,
+                    size_of::<RgfxCbSubmitted>(),
                     seqno,
-                },
+                ),
                 cb_obj_id,
             },
             posted: Mutex::new(self.posted_at_doorbell.get()),
@@ -5227,11 +5223,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 /// to `value`.
 fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
     RgfxEventSignalled {
-        header: RgfxMsgHeader {
-            r#type: RGFX_EVT_EVENT_SIGNALLED,
-            size: size_of::<RgfxEventSignalled>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_EVT_EVENT_SIGNALLED, size_of::<RgfxEventSignalled>(), 0),
         obj_id,
         value,
     }
@@ -5758,11 +5750,7 @@ mod tests {
         );
 
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
@@ -5770,11 +5758,7 @@ mod tests {
 
         for id in [2, 3] {
             let b = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id: id,
                 length: 65536,
                 ..RgfxBufferCreate::default()
@@ -5786,11 +5770,11 @@ mod tests {
         dec.hold_resource_ids(0, 0);
         for id in [4, 5] {
             let t = RgfxTextureCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_TEXTURE_CREATE,
-                    size: size_of::<RgfxTextureCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_CREATE,
+                    size_of::<RgfxTextureCreate>(),
+                    0,
+                ),
                 obj_id: id,
                 desc: RgfxTextureDescriptor {
                     pixel_format: 80,
@@ -5908,11 +5892,11 @@ mod tests {
     /// `ops`.
     fn command_buffer_message(cb_obj_id: u64, seqno: u64, ops: &[u8]) -> Vec<u8> {
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
                 seqno,
-            },
+            ),
             queue_obj_id: 1,
             cb_obj_id,
             op_bytes: ops.len() as u64,
@@ -6594,11 +6578,11 @@ mod tests {
     /// A video session's create, of H.264 decode, as object `obj_id`.
     fn video_session_create(obj_id: u64) -> RgfxVideoSessionCreate {
         RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: RGFX_VIDEO_DECODE,
@@ -6885,11 +6869,11 @@ mod tests {
         height: u32,
     ) -> RgfxTextureFromIOSurface {
         RgfxTextureFromIOSurface {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-                size: size_of::<RgfxTextureFromIOSurface>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                size_of::<RgfxTextureFromIOSurface>(),
+                0,
+            ),
             obj_id,
             resource_id: obj_id,
             buffer_obj_id: 6,
@@ -6925,11 +6909,11 @@ mod tests {
         let (p, mut dec) = setup();
         let device = p.device();
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 40,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: RGFX_VIDEO_DECODE,
@@ -6944,11 +6928,7 @@ mod tests {
 
         // The surface's buffer, and a texture over each of its two planes.
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 6,
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -7032,11 +7012,11 @@ mod tests {
         let device = p.device();
         let seen = decode_setup(&p, &mut dec);
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 41,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE,
@@ -7108,11 +7088,7 @@ mod tests {
         r.dec
             .set_video(Arc::new(FakeVideo(Arc::clone(&seen), r.p.device())));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
@@ -7217,11 +7193,7 @@ mod tests {
             Ok(())
         );
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 6,
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -7284,11 +7256,7 @@ mod tests {
         let create = video_session_create(40);
         assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 6,
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -7335,11 +7303,11 @@ mod tests {
         let device = p.device();
         let seen = decode_setup(&p, &mut dec);
         let event = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 70,
             initial_value: 0,
         };
@@ -7379,11 +7347,11 @@ mod tests {
         let device = p.device();
         let seen = decode_setup(&p, &mut dec);
         let event = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 70,
             initial_value: 0,
         };
@@ -7556,11 +7524,11 @@ mod tests {
         let seen = Arc::new(VideoSeen::default());
         dec.set_video(Arc::new(FakeVideo(Arc::clone(&seen), p.device())));
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 40,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: RGFX_VIDEO_DECODE,
@@ -7568,11 +7536,11 @@ mod tests {
         assert_eq!(dec.decode(&device, session.as_bytes()).unwrap(), Ok(()));
         dec.region.grant(0, block, 0x1_0000);
         let buffer = RgfxBufferOverHostMemory {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-                size: size_of::<RgfxBufferOverHostMemory>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size_of::<RgfxBufferOverHostMemory>(),
+                0,
+            ),
             obj_id: 6,
             gpu_address: 0,
             region_offset: block + 0x1000,
@@ -7655,30 +7623,22 @@ mod tests {
         let seen = Arc::new(VideoSeen::default());
         dec.set_video(Arc::new(FakeVideo(Arc::clone(&seen), p.device())));
         let other = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 9,
             ..RgfxQueueCreate::default()
         };
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 40,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: RGFX_VIDEO_DECODE,
         };
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 6,
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -7757,21 +7717,17 @@ mod tests {
         let seen = Arc::new(VideoSeen::default());
         dec.set_video(Arc::new(FakeVideo(Arc::clone(&seen), p.device())));
         let session = |obj_id, codec| RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id,
             codec,
             direction: RGFX_VIDEO_DECODE,
         };
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 6,
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -7894,30 +7850,22 @@ mod tests {
             );
         }
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
         let bitstream = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 2,
             length: 4096,
             ..RgfxBufferCreate::default()
         };
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 40,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: RGFX_VIDEO_DECODE,
@@ -8057,30 +8005,22 @@ mod tests {
         );
         assert_eq!(r.dec.caches().repitched(BLOCK).is_some(), repitched);
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
         let bitstream = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 2,
             length: 4096,
             ..RgfxBufferCreate::default()
         };
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 40,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: RGFX_VIDEO_DECODE,
@@ -8276,11 +8216,7 @@ mod tests {
         let sink = Arc::clone(&ends);
         (r.dec).set_finished_sink(Arc::new(move |seqno| sink.lock().push(seqno)));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 9,
             ..RgfxQueueCreate::default()
         };
@@ -8784,11 +8720,11 @@ mod tests {
     /// Makes session 41, an H.264 encode session, on `r`, [`cached_video_whole`]'s rig.
     fn with_encode_session(r: &mut super::super::surface_pages::tests::Rig) {
         let session = RgfxVideoSessionCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
-                size: size_of::<RgfxVideoSessionCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+                0,
+            ),
             obj_id: 41,
             codec: RGFX_VIDEO_CODEC_H264,
             direction: reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE,
@@ -8874,11 +8810,7 @@ mod tests {
         let (mut r, seen) = cached_video_whole();
         with_encode_session(&mut r);
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 3,
             ..RgfxQueueCreate::default()
         };
@@ -9422,11 +9354,7 @@ mod tests {
 
         let (mut r, seen) = cached_video();
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 3,
             ..RgfxQueueCreate::default()
         };
@@ -9591,11 +9519,7 @@ mod tests {
 
         let (mut r, seen) = cached_video();
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 3,
             ..RgfxQueueCreate::default()
         };
@@ -10371,11 +10295,7 @@ mod tests {
             Ok(())
         );
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 6,
             length: 65536,
             ..RgfxBufferCreate::default()
@@ -11453,11 +11373,7 @@ mod tests {
         let (p, mut dec, posted) = posting(false);
         let device = p.device();
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 6,
             ..RgfxQueueCreate::default()
         };
@@ -11610,11 +11526,7 @@ mod tests {
         dec.set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
         for obj_id in [1, 2] {
             let queue = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id,
                 ..RgfxQueueCreate::default()
             };
@@ -11622,11 +11534,7 @@ mod tests {
         }
         for obj_id in [10, 11] {
             let buffer = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id,
                 length: LEN,
                 ..RgfxBufferCreate::default()
@@ -11634,11 +11542,11 @@ mod tests {
             assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
         }
         let event = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 7,
             initial_value: 0,
         };
@@ -11662,11 +11570,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let early = submitted.lock().contains(&20);
         let set = RgfxSharedEventSetValue {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
-                size: size_of::<RgfxSharedEventSetValue>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_SET_VALUE,
+                size_of::<RgfxSharedEventSetValue>(),
+                0,
+            ),
             obj_id: 7,
             value: 1,
         };
@@ -11754,22 +11662,14 @@ mod tests {
         let sink = Arc::clone(&completed);
         dec.set_completion_sink(Arc::new(move |m| sink.lock().push((m.cb_obj_id, m.status))));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
         assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
         for obj_id in [10, 11] {
             let buffer = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id,
                 length: LEN,
                 ..RgfxBufferCreate::default()
@@ -11860,11 +11760,7 @@ mod tests {
             };
             let size = size_of::<RgfxQueueCreate>() + size_of::<RgfxQueueCreateFlags>();
             let queue = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size, 0),
                 obj_id: 1,
                 ..RgfxQueueCreate::default()
             };
@@ -11936,16 +11832,11 @@ mod tests {
         let sink = Arc::clone(&completed);
         dec.set_completion_sink(Arc::new(move |m| sink.lock().push((m.cb_obj_id, m.status))));
         let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
-        let header = |r#type: u32, size: usize| RgfxMsgHeader {
-            r#type,
-            size: size as u32,
-            seqno: 0,
-        };
         dec.hold_resource_ids(1, 0);
         dec.hold_resource_ids(2, 1);
         let queue = |dec: &mut GraphicsDecoder<RtPlatform>, obj_id| {
             let queue = RgfxQueueCreate {
-                header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>()),
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id,
                 ..RgfxQueueCreate::default()
             };
@@ -11970,9 +11861,10 @@ mod tests {
         dec.set_context(Some(1));
         queue(&mut dec, obj(1, 1));
         let create = RgfxSharedTextureCreate {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_CREATE,
                 size_of::<RgfxSharedTextureCreate>(),
+                0,
             ),
             obj_id: obj(1, 10),
             resource_id: 3,
@@ -11992,9 +11884,10 @@ mod tests {
         };
         assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
         let named = RgfxSharedTextureName {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_NAME,
                 size_of::<RgfxSharedTextureName>(),
+                0,
             ),
             obj_id: obj(1, 10),
             name: 7,
@@ -12032,16 +11925,17 @@ mod tests {
         queue(&mut dec, obj(2, 1));
         let length = W * H * 4;
         let buffer = RgfxBufferCreate {
-            header: header(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>()),
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: obj(2, 11),
             length,
             ..RgfxBufferCreate::default()
         };
         assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
         let import = RgfxSharedTextureImport {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_TEXTURE_IMPORT,
                 size_of::<RgfxSharedTextureImport>(),
+                0,
             ),
             obj_id: obj(2, 10),
             name: 7,
@@ -12143,11 +12037,6 @@ mod tests {
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),
         );
         let obj = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
-        let header = |r#type: u32, size: usize| RgfxMsgHeader {
-            r#type,
-            size: size as u32,
-            seqno: 0,
-        };
         let on = OnFault::Return;
         let small = TextureDesc {
             width: 4,
@@ -12178,22 +12067,27 @@ mod tests {
         // Process 1: its queue, its shared event, named, and the two the buffer binds.
         dec.set_context(Some(1));
         let queue = RgfxQueueCreate {
-            header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>()),
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: obj(1),
             ..RgfxQueueCreate::default()
         };
         assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
         let event = RgfxSharedEventCreate {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_EVENT_CREATE,
                 size_of::<RgfxSharedEventCreate>(),
+                0,
             ),
             obj_id: obj(3),
             initial_value: 0,
         };
         assert_eq!(dec.decode(&device, event.as_bytes()).unwrap(), Ok(()));
         let named = RgfxSharedEventName {
-            header: header(RGFX_CMD_SHARED_EVENT_NAME, size_of::<RgfxSharedEventName>()),
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_NAME,
+                size_of::<RgfxSharedEventName>(),
+                0,
+            ),
             obj_id: obj(3),
             name: 5,
             listen_queue_obj_id: obj(1),
@@ -12274,9 +12168,10 @@ mod tests {
         // The unname sets the event past every value: the buffer runs and completes, and its
         // indices are taken again.
         let unname = RgfxSharedEventUnname {
-            header: header(
+            header: RgfxMsgHeader::of(
                 RGFX_CMD_SHARED_EVENT_UNNAME,
                 size_of::<RgfxSharedEventUnname>(),
+                0,
             ),
             reserved_10: 0,
             name: 5,
@@ -12329,32 +12224,24 @@ mod tests {
             sink.lock().push((m.header.r#type, m.cb_obj_id, 0));
         }));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
         assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
         let buffer = RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id: 10,
             length: LEN,
             ..RgfxBufferCreate::default()
         };
         assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
         let event = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 7,
             initial_value: 0,
         };
@@ -12390,11 +12277,11 @@ mod tests {
         };
 
         let set = RgfxSharedEventSetValue {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
-                size: size_of::<RgfxSharedEventSetValue>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_SET_VALUE,
+                size_of::<RgfxSharedEventSetValue>(),
+                0,
+            ),
             obj_id: 7,
             value: 2,
         };
@@ -12453,11 +12340,7 @@ mod tests {
         dec.set_scheduled_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
         for obj_id in [1, 2] {
             let queue = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id,
                 ..RgfxQueueCreate::default()
             };
@@ -12465,11 +12348,7 @@ mod tests {
         }
         for obj_id in [10, 11] {
             let buffer = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id,
                 length: LEN,
                 ..RgfxBufferCreate::default()
@@ -12617,11 +12496,7 @@ mod tests {
         dec.set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
         for obj_id in [1, 2] {
             let queue = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: size_of::<RgfxQueueCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id,
                 ..RgfxQueueCreate::default()
             };
@@ -12629,11 +12504,7 @@ mod tests {
         }
         for obj_id in [10, 11] {
             let buffer = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id,
                 length: LEN,
                 ..RgfxBufferCreate::default()
@@ -12641,11 +12512,11 @@ mod tests {
             assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
         }
         let event = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 7,
             initial_value: 0,
         };
@@ -12688,11 +12559,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         let waited = !completed.lock().contains(&21);
         let set = RgfxSharedEventSetValue {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
-                size: size_of::<RgfxSharedEventSetValue>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_SET_VALUE,
+                size_of::<RgfxSharedEventSetValue>(),
+                0,
+            ),
             obj_id: 7,
             value: 1,
         };
@@ -12762,11 +12633,7 @@ mod tests {
         let sink = Arc::clone(&completed);
         dec.set_completion_sink(Arc::new(move |m| sink.lock().push(m.cb_obj_id)));
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
@@ -12774,11 +12641,7 @@ mod tests {
         // The results, the square's corners and its colour.
         for (obj_id, length) in [(10, 32), (11, 64), (12, 16)] {
             let buffer = RgfxBufferCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_BUFFER_CREATE,
-                    size: size_of::<RgfxBufferCreate>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
                 obj_id,
                 length,
                 ..RgfxBufferCreate::default()
@@ -12916,11 +12779,7 @@ mod tests {
     /// places it).
     fn buffer_at(obj_id: u64, gpu_address: u64, length: u64) -> RgfxBufferCreate {
         RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id,
             gpu_address,
             length,
@@ -12961,21 +12820,13 @@ mod tests {
         );
         dec.hold_resource_ids(0, 0);
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 1,
             ..RgfxQueueCreate::default()
         };
         assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
         let texture = RgfxTextureCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_TEXTURE_CREATE,
-                size: size_of::<RgfxTextureCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
             obj_id: 10,
             gpu_address: RGFX_CONTEXT_VA_BASE,
             resource_id: 1,
@@ -13156,11 +13007,7 @@ mod tests {
             ..buffer_at(obj_id, at, 0x1000)
         };
         let private_heap = |obj_id, at| RgfxHeapCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_CREATE,
-                size: size_of::<RgfxHeapCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>(), 0),
             obj_id,
             gpu_address: at,
             size_bytes: 0x4000,
@@ -13496,11 +13343,7 @@ mod tests {
     /// A `BUFFER_CREATE` of buffer `obj_id`, `length` bytes.
     fn buffer_of_length(obj_id: u64, length: u64) -> RgfxBufferCreate {
         RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id,
             length,
             ..RgfxBufferCreate::default()
@@ -13755,11 +13598,11 @@ mod tests {
         let (p, mut dec) = setup();
         let device = p.device();
         let mut m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
-                seqno: 1,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
+                1,
+            ),
             queue_obj_id: 999,
             cb_obj_id: 1,
             op_bytes: 0,
@@ -13781,20 +13624,16 @@ mod tests {
     fn create_events(p: &FakePlatform, dec: &mut GraphicsDecoder<FakePlatform>, initial: u64) {
         let device = p.device();
         let event = RgfxObjectCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_EVENT_CREATE,
-                size: size_of::<RgfxObjectCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_EVENT_CREATE, size_of::<RgfxObjectCreate>(), 0),
             obj_id: 6,
         };
         assert_eq!(dec.decode(&device, event.as_bytes()).unwrap(), Ok(()));
         let shared = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 7,
             initial_value: initial,
         };
@@ -14085,11 +13924,11 @@ mod tests {
         }));
         p.script().push("newSharedEvent", Step::Nil);
         let create = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 8,
             initial_value: 0,
         };
@@ -14369,11 +14208,11 @@ mod tests {
         let device = p.device();
         create_events(&p, &mut dec, 0);
         let set = |obj_id| RgfxSharedEventSetValue {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_SET_VALUE,
-                size: size_of::<RgfxSharedEventSetValue>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_SET_VALUE,
+                size_of::<RgfxSharedEventSetValue>(),
+                0,
+            ),
             obj_id,
             value: 12,
         };
@@ -14491,11 +14330,11 @@ mod tests {
 
     fn destroy(obj_id: u64) -> Vec<u8> {
         reims_vgpu_graphics::wire::RgfxObjectDestroy {
-            header: RgfxMsgHeader {
-                r#type: reims_vgpu_graphics::wire::RGFX_CMD_OBJECT_DESTROY,
-                size: size_of::<reims_vgpu_graphics::wire::RgfxObjectDestroy>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                reims_vgpu_graphics::wire::RGFX_CMD_OBJECT_DESTROY,
+                size_of::<reims_vgpu_graphics::wire::RgfxObjectDestroy>(),
+                0,
+            ),
             obj_id,
         }
         .as_bytes()
@@ -14504,11 +14343,7 @@ mod tests {
 
     fn buffer_create(obj_id: u64) -> Vec<u8> {
         RgfxBufferCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_BUFFER_CREATE,
-                size: size_of::<RgfxBufferCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
             obj_id,
             length: 64,
             ..RgfxBufferCreate::default()
@@ -15358,11 +15193,7 @@ mod tests {
         let (p, mut dec, posted) = posting(false);
         let device = p.device();
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 6,
             ..RgfxQueueCreate::default()
         };
@@ -15377,11 +15208,11 @@ mod tests {
         drop(dec);
         let range = |obj_id| {
             reims_vgpu_graphics::wire::RgfxBufferDidModifyRange {
-                header: RgfxMsgHeader {
-                    r#type: reims_vgpu_graphics::wire::RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
-                    size: size_of::<reims_vgpu_graphics::wire::RgfxBufferDidModifyRange>() as u32,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(
+                    reims_vgpu_graphics::wire::RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
+                    size_of::<reims_vgpu_graphics::wire::RgfxBufferDidModifyRange>(),
+                    0,
+                ),
                 obj_id,
                 location: 0,
                 length: 8,
@@ -15630,11 +15461,7 @@ mod tests {
         let Split { p, mut dec, .. } = splitting();
         let device = p.device();
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 6,
             ..RgfxQueueCreate::default()
         };
@@ -15771,11 +15598,11 @@ mod tests {
         }));
         p.script().push("newSharedEvent", Step::Nil);
         let create = RgfxSharedEventCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
-                size: size_of::<RgfxSharedEventCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+                0,
+            ),
             obj_id: 8,
             initial_value: 0,
         };
@@ -16101,11 +15928,7 @@ mod tests {
         let Split { p, mut dec, .. } = splitting();
         let device = p.device();
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: 6,
             ..RgfxQueueCreate::default()
         };
@@ -16549,11 +16372,7 @@ mod tests {
     /// Makes queue `obj_id` of `dec`'s context.
     fn create_queue(p: &FakePlatform, dec: &mut GraphicsDecoder<FakePlatform>, obj_id: u64) {
         let queue = RgfxQueueCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_QUEUE_CREATE,
-                size: size_of::<RgfxQueueCreate>() as u32,
-                seqno: 0,
-            },
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id,
             ..RgfxQueueCreate::default()
         };

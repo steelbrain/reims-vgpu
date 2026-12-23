@@ -543,11 +543,7 @@ mod tests {
         use zerocopy::IntoBytes;
         let create = |r#type, obj_id| {
             RgfxObjectCreate {
-                header: RgfxMsgHeader {
-                    r#type,
-                    size: 0,
-                    seqno: 0,
-                },
+                header: RgfxMsgHeader::of(r#type, 0, 0),
                 obj_id,
             }
             .as_bytes()

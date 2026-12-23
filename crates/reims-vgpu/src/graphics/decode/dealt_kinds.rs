@@ -341,11 +341,7 @@ fn same_either_way(kind: Kind) {
     let sink = Arc::clone(&completed);
     dec.set_completion_sink(Arc::new(move |m| sink.lock().push((m.cb_obj_id, m.status))));
     let queue = RgfxQueueCreate {
-        header: RgfxMsgHeader {
-            r#type: RGFX_CMD_QUEUE_CREATE,
-            size: size_of::<RgfxQueueCreate>() as u32,
-            seqno: 0,
-        },
+        header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
         obj_id: QUEUE,
         ..RgfxQueueCreate::default()
     };
@@ -378,11 +374,11 @@ fn same_either_way(kind: Kind) {
         // SAFETY: a Shared buffer of `length` bytes, which no command under way uses.
         unsafe { out.write_bytes(0xee, length) };
         let m = RgfxCommandBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_COMMAND_BUFFER,
-                size: (RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len()) as u32,
-                seqno: cb_obj_id,
-            },
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+                cb_obj_id,
+            ),
             queue_obj_id: QUEUE,
             cb_obj_id,
             op_bytes: ops.len() as u64,

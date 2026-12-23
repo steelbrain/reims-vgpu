@@ -262,14 +262,6 @@ mod tests {
         ran: Arc<Mutex<Vec<(u64, u64)>>>,
     }
 
-    fn header(kind: u32, size: usize, seqno: u64) -> RgfxMsgHeader {
-        RgfxMsgHeader {
-            r#type: kind,
-            size: size as u32,
-            seqno,
-        }
-    }
-
     /// A decoder with a queue and [`CHUNKS`] `Managed` buffers of [`LENGTH`] bytes, on a GPU that
     /// shares the CPU's memory where `unified`.
     fn rig(unified: bool) -> Rig {
@@ -287,7 +279,7 @@ mod tests {
             times.lock().push((record.gpu_start_ns, record.gpu_end_ns));
         }));
         let queue = RgfxQueueCreate {
-            header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
             obj_id: QUEUE,
             ..RgfxQueueCreate::default()
         };
@@ -295,7 +287,7 @@ mod tests {
         for n in 0..CHUNKS {
             let size = size_of::<RgfxBufferOverHostMemory>();
             let chunk = RgfxBufferOverHostMemory {
-                header: header(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, size, 0),
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_OVER_HOST_MEMORY, size, 0),
                 obj_id: CHUNK + n,
                 gpu_address: 0x1_0000_0000 + n * 0x10_0000,
                 region_offset: RGFX_CONTEXT_ALLOCATIONS_OFFSET + n * LENGTH,
@@ -342,7 +334,7 @@ mod tests {
             .concat();
             let size = RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len();
             let message = RgfxCommandBuffer {
-                header: header(RGFX_CMD_COMMAND_BUFFER, size, cb),
+                header: RgfxMsgHeader::of(RGFX_CMD_COMMAND_BUFFER, size, cb),
                 queue_obj_id: QUEUE,
                 cb_obj_id: cb,
                 op_bytes: ops.len() as u64,

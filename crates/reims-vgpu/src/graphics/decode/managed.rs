@@ -1567,11 +1567,7 @@ mod tests {
     }
 
     fn header(r#type: u32) -> RgfxMsgHeader {
-        RgfxMsgHeader {
-            r#type,
-            size: 0,
-            seqno: 0,
-        }
+        RgfxMsgHeader::of(r#type, 0, 0)
     }
 
     fn rgba(width: u32, height: u32, levels: u32) -> RgfxTextureDescriptor {
@@ -2296,11 +2292,11 @@ mod tests {
         let mut begin = |r: &mut Rig| -> Vec<(&'static str, Vec<Arg>)> {
             seqno += 1;
             let m = RgfxCommandBuffer {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_COMMAND_BUFFER,
-                    size: RGFX_COMMAND_BUFFER_OPS_OFFSET,
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_COMMAND_BUFFER,
+                    RGFX_COMMAND_BUFFER_OPS_OFFSET as usize,
                     seqno,
-                },
+                ),
                 queue_obj_id: 1,
                 cb_obj_id: 100 + seqno,
                 op_bytes: 0,
