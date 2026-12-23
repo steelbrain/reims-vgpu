@@ -1668,11 +1668,13 @@ impl App {
     fn start(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         if let Some(p) = runtime::pid(&vm) {
-            let paused = self.selected().is_some_and(|r| r.paused.is_some());
-            let s = if paused {
-                format!("{} is paused: R resumes it", vm.name())
-            } else {
-                format!("{} is already running", vm.name())
+            let s = match self.selected().and_then(|r| r.paused.as_ref()) {
+                Some(why) if why.resumes() => format!("{} is paused: R resumes it", vm.name()),
+                Some(_) => format!(
+                    "{} failed, and cannot be resumed: K powers it off, then s starts it again",
+                    vm.name()
+                ),
+                None => format!("{} is already running", vm.name()),
             };
             return self.say_state(&s, Level::Info, vm.name(), Some(p));
         }
@@ -3337,7 +3339,10 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::Suspend => {
                     ("Suspend to disk", running && x86_64 && host.os == Os::Linux)
                 }
-                VmCommand::Resume => ("Resume", running && row.paused.is_some()),
+                VmCommand::Resume => (
+                    "Resume",
+                    running && row.paused.as_ref().is_some_and(|why| why.resumes()),
+                ),
                 VmCommand::PowerOff => ("Power off…", running),
                 VmCommand::Edit => ("Edit settings…", true),
                 VmCommand::Usb => (
@@ -5216,6 +5221,35 @@ mod tests {
         assert_eq!(controller, Some(DiskController::Nvme));
     }
 
+    /// A start of a paused VM says that R resumes it, but where the hypervisor failed on it,
+    /// which no resume ends: there it says how to start it again.
+    #[test]
+    fn a_start_of_a_paused_vm_says_the_way_on() {
+        let env = crate::testenv::Env::new("tui-start-paused");
+        let mut row = vm_row("t");
+        let vm = row.vm.as_mut().unwrap();
+        vm.dir = env.root.join("vms/t");
+        std::fs::create_dir_all(vm.pidfile().parent().unwrap()).unwrap();
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 30);
+        row.pid = runtime::pid(vm);
+        assert!(row.pid.is_some());
+        let mut app = test_app(vec![row]);
+        for (paused, says) in [
+            (None, "t is already running"),
+            (Some(runtime::Paused::CutOff), "t is paused: R resumes it"),
+            (
+                Some(runtime::Paused::Failed),
+                "t failed, and cannot be resumed: K powers it off, then s starts it again",
+            ),
+        ] {
+            app.rows[0].paused = paused;
+            press(&mut app, [KeyCode::Char('s')]);
+            assert_eq!(app.status.as_ref().unwrap().0, says);
+        }
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+    }
+
     /// A start's error ends in what to do about it, past what the status line shows: it opens
     /// whole, once the view the user is in is closed. A short one stays on the status line.
     #[test]
@@ -5280,6 +5314,9 @@ mod tests {
         ]
         .concat();
         assert_eq!(commands(&paused), paused_menu);
+        // One the hypervisor failed on can't.
+        paused.paused = Some(runtime::Paused::Failed);
+        assert_eq!(commands(&paused), running_menu);
         // A Mac passes no USB device or disk through.
         let mac = Host {
             os: Os::Mac,

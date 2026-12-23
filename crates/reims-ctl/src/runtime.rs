@@ -183,12 +183,17 @@ const WHPX_FAILED: &str = "WHPX: Unexpected VP exit code";
 /// Whether the hypervisor stopped the running `vm`, whose QEMU's state is `status`, for good: as
 /// QEMU says of KVM (`internal-error`, with the vCPU's registers in the log), or, under WHPX, by a
 /// line in the log of a VM it then only pauses.
-fn hypervisor_failed(vm: &Vm, status: &str) -> bool {
+pub fn hypervisor_failed(vm: &Vm, status: &str) -> bool {
     status == "internal-error"
         || (status == "paused" && last_run_has(&run_log(&vm.qemu_log()), WHPX_FAILED))
 }
 
 impl Paused {
+    /// Whether a resume ends it.
+    pub fn resumes(&self) -> bool {
+        *self != Paused::Failed
+    }
+
     /// The VM's state in the interface's list.
     pub fn short(&self) -> &'static str {
         match self {
