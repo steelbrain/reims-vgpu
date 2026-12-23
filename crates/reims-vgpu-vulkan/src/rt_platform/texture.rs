@@ -617,7 +617,7 @@ impl RtObj<RtTexture> {
         let (index, own) = self
             .device
             .index_for(sel, reaches(d.usage, format), resource_index)?;
-        let first = (levels.start, slices.start);
+        let first = levels.start;
         let format_raw = u32::try_from(pixel_format).unwrap_or(u32::MAX);
         let asked = ViewDetail {
             format: format_raw,

@@ -303,20 +303,16 @@ impl RenderPassDesc<'_, RtPlatform> {
         }
     }
 
-    /// The pass's targets, for the boot diagnostics (`super::diag`) and the first line of rt's
-    /// refusals of a draw into the pass of a state of other formats (`super::render`).
+    /// The pass's targets, each attachment of a texture: for what a command buffer notes of them
+    /// and the first line of rt's refusals of a draw into the pass of a state of other formats
+    /// (`super::render`).
     pub fn targets(&self) -> Vec<Target> {
         let one = |a: Attached<'_>| {
-            let rt = a.texture.rt();
-            let d = rt.descriptor();
+            let d = a.texture.rt().descriptor();
             Target {
                 point: a.point,
-                level: a.at[0],
-                slice: a.at[1],
-                texture_type: d.texture_type.as_raw(),
                 format: d.pixel_format,
                 samples: d.sample_count,
-                index: rt.gpu_resource_id().index,
                 name: a.texture.named().name(),
                 made: std::sync::Arc::clone(a.texture.made()),
             }

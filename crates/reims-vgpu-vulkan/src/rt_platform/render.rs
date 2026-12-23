@@ -158,7 +158,7 @@ use crate::core::platform::render::{
     Instances, RenderCmd, RenderEncoder, RenderStage, RunCmd, VertexDraw, Vertices, encode_each,
 };
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
-use crate::core::platform::{Encoded, Handle, ObjId};
+use crate::core::platform::{Encoded, Handle};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::ReentrantMutex;
 
@@ -166,7 +166,7 @@ use super::blit::{Stop, report};
 use super::command::{Kept, OpenMark};
 use super::compute::{declared, resource_usage, size, slots, small};
 use super::copied::Used;
-use super::diag::{self, Bound, Point, Target, Use};
+use super::diag::{Point, Target, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::render_pipeline::{Formats, Raster, RtRenderPipeline, StageMasks};
 use super::texture::RtTexture;
@@ -187,9 +187,8 @@ pub struct RtRenderEncoder {
     mark: OpenMark,
     /// What its command buffer keeps until it completes.
     kept: Kept,
-    /// Its pass's targets, for the boot diagnostics (`diag::attachment_read`,
-    /// `diag::fetched_attachment`) and the first line of rt's refusals of a draw of a state of
-    /// other formats ([`FormatsDetail`]).
+    /// Its pass's targets, for the first line of rt's refusals of a draw of a state of other
+    /// formats ([`FormatsDetail`]).
     targets: Vec<Target>,
     /// Its pass's `defaultRasterSampleCount`, the samples of a pass with no attachment, for that
     /// line.
@@ -202,9 +201,7 @@ struct Open {
     rt: Option<rt::RenderCommandEncoder>,
     /// The pipeline state set last, which the command buffer keeps: none before one is set, or
     /// once nil is.
-    pipeline: Option<ObjId>,
-    /// What the boot diagnostics read of a draw rt refuses (`diag::attachment_read`).
-    seen: Seen,
+    pipeline: Option<RtObj<RtRenderPipeline>>,
     /// What its pass and commands name, for a lost device's lines (`super::fault`'s docs, "The
     /// command buffers in flight"), which join its command buffer's as it ends or goes.
     naming: Naming,
@@ -276,15 +273,6 @@ impl CopiedSlots {
     }
 }
 
-/// What an encoder set that the boot diagnostics read of a refused draw: the textures bound, the
-/// pipeline state, and whether the depth stencil state writes depth.
-#[derive(Default)]
-struct Seen {
-    bound: Bound,
-    state: Option<RtObj<RtRenderPipeline>>,
-    depth_write: bool,
-}
-
 impl RtRenderEncoder {
     /// The encoder over rt's `encoder`, open as `mark` marks it, its pipeline states kept in
     /// `kept`, of a pass of `targets` and of `default_samples`, its `defaultRasterSampleCount`,
@@ -305,7 +293,6 @@ impl RtRenderEncoder {
             open: ReentrantMutex::new(RefCell::new(Open {
                 rt: Some(encoder),
                 pipeline: None,
-                seen: Seen::default(),
                 naming: Naming::new(kept.encoded(), names),
                 copied_buffers: CopiedBuffers::default(),
             })),
@@ -316,11 +303,11 @@ impl RtRenderEncoder {
         }
     }
 
-    /// What a draw of the state `seen` set asked of the pass's attachments, for the first line of
+    /// What a draw of the state `pipeline` asked of the pass's attachments, for the first line of
     /// rt's refusal of it as a state of other formats ([`FormatsDetail`]).
-    fn formats(&self, seen: &Seen) -> FormatsDetail {
+    fn formats(&self, pipeline: Option<&RtObj<RtRenderPipeline>>) -> FormatsDetail {
         FormatsDetail {
-            state: seen.state.as_ref().map(|state| state.formats()),
+            state: pipeline.map(|state| state.formats()),
             pass: (self.targets.iter())
                 .map(|t| (t.point, t.format, t.samples))
                 .collect(),
@@ -334,57 +321,25 @@ impl RtRenderEncoder {
     fn set_pipeline(
         &self,
         encoder: &mut rt::RenderCommandEncoder,
-        pipeline: &mut Option<ObjId>,
+        pipeline: &mut Option<RtObj<RtRenderPipeline>>,
         copied_buffers: &mut CopiedBuffers,
-        seen: &mut Seen,
         state: &RtObj<RtRenderPipeline>,
     ) -> Result<(), Stop> {
         encoder.set_render_pipeline_state(state.rt())?;
         let id = state.id();
-        if *pipeline != Some(id) {
+        if pipeline.as_ref().is_none_or(|set| set.id() != id) {
             copied_buffers.writable = state.writable_buffers();
             self.kept.keep(id, || Box::new(state.clone_ref()));
-            *pipeline = Some(id);
-            seen.state = Some(state.clone_ref());
+            *pipeline = Some(state.clone_ref());
         }
         Ok(())
     }
 
-    /// Notes `texture` bound to slot `slot` of stage `stage` (0 vertex, 1 fragment) for the boot
-    /// diagnostics, and as a use of it ([`Kept::used`]), a tiled texture's take among them
-    /// (`super::tiled`).
-    fn bound(&self, seen: &mut Seen, stage: usize, slot: u32, texture: Option<&RtObj<RtTexture>>) {
-        let made = texture.map(|t| t.made());
-        seen.bound.set(stage, slot, made, &self.targets);
+    /// Notes `texture`, bound to a slot of a stage, as a use of it ([`Kept::used`]), a tiled
+    /// texture's take among them (`super::tiled`).
+    fn bound(&self, texture: Option<&RtObj<RtTexture>>) {
         if let Some(t) = texture {
             self.kept.used(t, Use::DrawSlot);
-        }
-    }
-
-    /// rt refused a draw as an attachment read through a texture: notes it for the boot
-    /// diagnostics (`diag::attachment_read`).
-    fn attachment_read(&self, seen: &Seen) {
-        let Some(state) = &seen.state else {
-            return;
-        };
-        let vertex = state.rt().texture_accesses(rt::Stage::Vertex);
-        let fragment = state.rt().texture_accesses(rt::Stage::Fragment);
-        let pipeline = state.id().0;
-        let accesses = [vertex.as_slice(), fragment.as_slice()];
-        diag::attachment_read(
-            pipeline,
-            accesses,
-            &seen.bound,
-            &self.targets,
-            seen.depth_write,
-        );
-    }
-
-    /// rt refused a draw as reading a colour attachment through its texture: notes it for the boot
-    /// diagnostics (`diag::fetched_attachment`).
-    fn fetched_attachment(&self, seen: &Seen) {
-        if let Some(state) = &seen.state {
-            diag::fetched_attachment(state.id().0, &self.targets);
         }
     }
 
@@ -392,52 +347,47 @@ impl RtRenderEncoder {
     #[cold]
     fn refusal_functions(
         &self,
-        seen: &Seen,
+        pipeline: Option<&RtObj<RtRenderPipeline>>,
         sel: &'static str,
         stopped: &Stop,
         draw: bool,
         primitive: Option<u64>,
         viewports: Option<Viewports<'_>>,
     ) -> Named {
-        let functions = match (stopped, &seen.state) {
+        let functions = match (stopped, pipeline) {
             (Stop::Rt(_) | Stop::Unbuilt(_), Some(state)) if draw => state.functions(),
             _ => Vec::new(),
         };
         if let Stop::Rt(error @ rt::Error::Unsupported(rt::Gap::Draw { kind })) = stopped {
             let what = DrawDetail {
                 primitive,
-                raster: seen.state.as_ref().map(|state| state.raster()),
-                formats: (*kind == rt::DrawKind::AttachmentFormats).then(|| self.formats(seen)),
+                raster: pipeline.map(|state| state.raster()),
+                formats: (*kind == rt::DrawKind::AttachmentFormats).then(|| self.formats(pipeline)),
                 viewports,
             };
             naming_functions(functions.clone(), || {
                 super::unbuilt::refusal_detail(sel, error, Some(&what));
             });
-            match kind {
-                rt::DrawKind::AttachmentRead { .. } => self.attachment_read(seen),
-                rt::DrawKind::FetchedAttachment => self.fetched_attachment(seen),
-                _ => {}
-            }
         }
         functions
     }
 
     /// What the count of a refusal of `cmd`, which `stopped` stopped, names, read under the
-    /// encoder's hold with what it set, `seen`: the command's selector and the functions
+    /// encoder's hold with the state it set, `pipeline`: the command's selector and the functions
     /// ([`Self::refusal_functions`]), the first line of each kind of rt's refusals of a draw or of
     /// an execution of an indirect command buffer written. Read only where a command is refused:
     /// a command rt records pays for none of it.
     #[cold]
     fn refusal(
         &self,
-        seen: &Seen,
+        pipeline: Option<&RtObj<RtRenderPipeline>>,
         cmd: &RenderCmd<'_, RtPlatform>,
         stopped: &Stop,
     ) -> (&'static str, Named) {
         let sel = cmd.selector();
         let (draw, primitive) = (draws(cmd), drawn_primitive(cmd));
-        let functions =
-            self.refusal_functions(seen, sel, stopped, draw, primitive, set_viewports(cmd));
+        let viewports = set_viewports(cmd);
+        let functions = self.refusal_functions(pipeline, sel, stopped, draw, primitive, viewports);
         if let (Stop::Rt(error), Some(what)) = (stopped, execution(cmd))
             && matches!(
                 error,
@@ -454,7 +404,6 @@ impl RtRenderEncoder {
         let Open {
             rt: encoder,
             pipeline,
-            seen,
             copied_buffers,
             ..
         } = open;
@@ -478,7 +427,7 @@ impl RtRenderEncoder {
                 vertex_start,
                 vertex_count,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let vertices = Vertices::Run {
                     start: vertex_start,
                     count: vertex_count,
@@ -491,7 +440,7 @@ impl RtRenderEncoder {
                 vertex_count,
                 instance_count,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let vertices = Vertices::Run {
                     start: vertex_start,
                     count: vertex_count,
@@ -510,7 +459,7 @@ impl RtRenderEncoder {
                 instance_count,
                 base_instance,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let vertices = Vertices::Run {
                     start: vertex_start,
                     count: vertex_count,
@@ -529,7 +478,7 @@ impl RtRenderEncoder {
                 index_buffer,
                 index_buffer_offset,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let vertices = Vertices::Indexed {
                     count: index_count,
                     index_type,
@@ -546,7 +495,7 @@ impl RtRenderEncoder {
                 index_buffer_offset,
                 instance_count,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let vertices = Vertices::Indexed {
                     count: index_count,
                     index_type,
@@ -570,7 +519,7 @@ impl RtRenderEncoder {
                 base_vertex,
                 base_instance,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let vertices = Vertices::Indexed {
                     count: index_count,
                     index_type,
@@ -593,7 +542,7 @@ impl RtRenderEncoder {
                 instance_count,
                 base_instance,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let points = small(number_of_patch_control_points)?;
                 let (start, count) = (small(patch_start)?, small(patch_count)?);
                 let patch_indices = patch_index_buffer.map(|b| (b.rt(), patch_index_buffer_offset));
@@ -605,7 +554,7 @@ impl RtRenderEncoder {
                 indirect_buffer,
                 indirect_buffer_offset,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let kind = primitive(primitive_type)?;
                 e.draw_primitives_indirect(kind, indirect_buffer.rt(), indirect_buffer_offset)?;
             }
@@ -617,7 +566,7 @@ impl RtRenderEncoder {
                 indirect_buffer,
                 indirect_buffer_offset,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let indices = indices(index_buffer, index_buffer_offset, index_type)?;
                 let kind = primitive(primitive_type)?;
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
@@ -630,7 +579,7 @@ impl RtRenderEncoder {
                 indirect_buffer,
                 indirect_buffer_offset,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let points = small(number_of_patch_control_points)?;
                 let patch_indices = patch_index_buffer.map(|b| (b.rt(), patch_index_buffer_offset));
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
@@ -647,7 +596,7 @@ impl RtRenderEncoder {
                 instance_count,
                 base_instance,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let points = small(number_of_patch_control_points)?;
                 let (start, count) = (small(patch_start)?, small(patch_count)?);
                 let indices = rt::PatchIndexBuffers {
@@ -669,7 +618,7 @@ impl RtRenderEncoder {
                 indirect_buffer,
                 indirect_buffer_offset,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let points = small(number_of_patch_control_points)?;
                 let indices = rt::PatchIndexBuffers {
                     patches: patch_index_buffer.map(|b| (b.rt(), patch_index_buffer_offset)),
@@ -686,7 +635,7 @@ impl RtRenderEncoder {
                 threads_per_object_threadgroup,
                 threads_per_mesh_threadgroup,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let object = size(threads_per_object_threadgroup)?;
                 let mesh = size(threads_per_mesh_threadgroup)?;
                 e.draw_mesh_threadgroups(size(threadgroups_per_grid)?, object, mesh)?;
@@ -696,7 +645,7 @@ impl RtRenderEncoder {
                 threads_per_object_threadgroup,
                 threads_per_mesh_threadgroup,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let object = size(threads_per_object_threadgroup)?;
                 let mesh = size(threads_per_mesh_threadgroup)?;
                 e.draw_mesh_threads(size(threads_per_grid)?, object, mesh)?;
@@ -707,7 +656,7 @@ impl RtRenderEncoder {
                 threads_per_object_threadgroup,
                 threads_per_mesh_threadgroup,
             } => {
-                set(*pipeline)?;
+                set(pipeline)?;
                 let object = size(threads_per_object_threadgroup)?;
                 let mesh = size(threads_per_mesh_threadgroup)?;
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
@@ -775,7 +724,7 @@ impl RtRenderEncoder {
                 indirect_buffer_offset,
             } => {
                 if indirect_commandbuffer.inherits_state() {
-                    set(*pipeline)?;
+                    set(pipeline)?;
                 }
                 let (commands, ranges) = (indirect_commandbuffer.rt(), indirect_range_buffer.rt());
                 e.execute_commands_in_buffer_with_range(commands, ranges, indirect_buffer_offset)?;
@@ -785,7 +734,7 @@ impl RtRenderEncoder {
                 execution_range,
             } => {
                 if indirect_command_buffer.inherits_state() {
-                    set(*pipeline)?;
+                    set(pipeline)?;
                 }
                 let range = super::icb::commands(execution_range)?;
                 e.execute_commands_in_buffer(indirect_command_buffer.rt(), range)?;
@@ -833,9 +782,7 @@ impl RtRenderEncoder {
             RenderCmd::SetDepthStencilState {
                 depth_stencil_state,
             } => {
-                let state = depth_stencil_state.map(|s| &**s);
-                e.set_depth_stencil_state(state)?;
-                seen.depth_write = state.is_some_and(|s| s.descriptor().depth_write_enabled);
+                e.set_depth_stencil_state(depth_stencil_state.map(|s| &**s))?;
             }
             RenderCmd::SetStencilFrontReferenceValue {
                 front_reference_value,
@@ -848,10 +795,9 @@ impl RtRenderEncoder {
                 let Some(state) = pipeline_state else {
                     *pipeline = None;
                     copied_buffers.writable = StageMasks::default();
-                    seen.state = None;
                     return Ok(());
                 };
-                self.set_pipeline(e, pipeline, copied_buffers, seen, state)?;
+                self.set_pipeline(e, pipeline, copied_buffers, state)?;
             }
             RenderCmd::SetScissorRect { rect } => e.set_scissor_rect(scissor(rect)),
             RenderCmd::SetScissorRects { scissor_rects } => {
@@ -969,7 +915,7 @@ impl RtRenderEncoder {
             RenderCmd::SetFragmentTexture { texture, index } => {
                 let index = small(index)?;
                 e.set_fragment_texture(texture.map(|t| t.rt()), index)?;
-                self.bound(seen, 1, index, texture);
+                self.bound(texture);
             }
             RenderCmd::SetTextures {
                 stage,
@@ -980,23 +926,13 @@ impl RtRenderEncoder {
                 for (texture, index) in textures.iter().zip(at) {
                     let bound = texture.map(|t| t.rt());
                     match stage {
-                        RenderStage::Vertex => {
-                            e.set_vertex_texture(bound, index)?;
-                            self.bound(seen, 0, index, *texture);
-                            continue;
-                        }
-                        RenderStage::Fragment => {
-                            e.set_fragment_texture(bound, index)?;
-                            self.bound(seen, 1, index, *texture);
-                            continue;
-                        }
+                        RenderStage::Vertex => e.set_vertex_texture(bound, index)?,
+                        RenderStage::Fragment => e.set_fragment_texture(bound, index)?,
                         RenderStage::Object => e.set_object_texture(bound, index)?,
                         RenderStage::Mesh => e.set_mesh_texture(bound, index)?,
                         RenderStage::Tile => break,
                     }
-                    if let Some(t) = texture {
-                        self.kept.used(t, Use::DrawSlot);
-                    }
+                    self.bound(*texture);
                 }
             }
             RenderCmd::SetSamplerStates {
@@ -1051,7 +987,7 @@ impl RtRenderEncoder {
 }
 
 /// `Ok` where a pipeline state is set ([`Open::pipeline`]); a draw without one is Metal's refusal.
-fn set(pipeline: Option<ObjId>) -> Result<(), Stop> {
+fn set(pipeline: &Option<RtObj<RtRenderPipeline>>) -> Result<(), Stop> {
     match pipeline {
         Some(_) => Ok(()),
         None => Err(Stop::Metal("a draw with no pipeline state set")),
@@ -1484,7 +1420,6 @@ impl RtObj<RtRenderEncoder> {
         let Open {
             rt,
             pipeline,
-            seen,
             naming,
             copied_buffers,
         } = &mut *open;
@@ -1529,7 +1464,7 @@ impl RtObj<RtRenderEncoder> {
                             copied_buffers.draw(used);
                             index_read(vertices, used);
                         }
-                        set(*pipeline)?;
+                        set(pipeline)?;
                         draw(encoder, primitive_type, vertices, Instances::One)
                     })
                 }
@@ -1542,10 +1477,10 @@ impl RtObj<RtRenderEncoder> {
                         copied_buffers.draw(used);
                         index_read(vertices, used);
                     }
-                    set(*pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
+                    set(pipeline).and_then(|()| draw(encoder, primitive_type, vertices, instances))
                 }
                 RunCmd::Pipeline(state) => {
-                    self.set_pipeline(encoder, pipeline, copied_buffers, seen, state)
+                    self.set_pipeline(encoder, pipeline, copied_buffers, state)
                 }
                 RunCmd::VertexBuffer {
                     buffer,
@@ -1593,7 +1528,7 @@ impl RtObj<RtRenderEncoder> {
                     }
                     small(index).and_then(|index| {
                         encoder.set_fragment_texture(texture.map(|t| t.rt()), index)?;
-                        self.bound(seen, 1, index, texture);
+                        self.bound(texture);
                         Ok(())
                     })
                 }
@@ -1613,7 +1548,7 @@ impl RtObj<RtRenderEncoder> {
                 let cmd = (entry.first())
                     .filter(|_| binding)
                     .unwrap_or_else(|| entry.command());
-                let (sel, functions) = self.refusal(seen, &cmd, &stop);
+                let (sel, functions) = self.refusal(pipeline.as_ref(), &cmd, &stop);
                 drop(open);
                 drop(held);
                 self.kept.stopped(&stop);
@@ -1703,7 +1638,7 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
                 note_names(names, &cmd);
             }
             let refused = (self.command(&mut open, cmd).err())
-                .map(|stop| (self.refusal(&open.seen, &cmd, &stop), stop));
+                .map(|stop| (self.refusal(open.pipeline.as_ref(), &cmd, &stop), stop));
             if ending && let Some(e) = open.rt.take() {
                 e.end_encoding();
                 self.mark.end();

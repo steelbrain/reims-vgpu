@@ -24,28 +24,6 @@
 //!   attachment a translator's refusal is tied to) ([`RefusalKeys`], which gives the line's form):
 //!   the 64 keys of the most refusals with their counts, and the rest in one tail. A log names
 //!   every function refused this way, where a first line names one a kind.
-//! - **Attachment reads through a texture.** Each draw rt refused as one
-//!   (`Gap::Draw` of `AttachmentRead`), by its class ([`attachment_read`]): for each texture
-//!   slot of the draw's state whose texture's image a target of the pass renders, the slot's stage
-//!   and declared access, how the texture was made, the usage its maker declared, its format and
-//!   storage mode, whether it is a view of a surface's shape image, the attachment it meets and
-//!   whether a second target renders the image, whether the texture is the attachment's own or a
-//!   twin view of one surface's image, the depth write state of a depth or stencil attachment's
-//!   draw, the usage its image was made with (a surface's shape image: storage where 0, plain
-//!   where `ShaderRead | RenderTarget`), whether a live texture that takes storage lies over the
-//!   texture's surface plane ([`surface_texture`]), and whether the draw's process presents to the
-//!   display (the compositor) or not (an app). Class A, which rt builds, is the texture and the
-//!   attachment's being one texture or twin views of one surface's image. The first refused draw
-//!   of each pipeline state, ten at most, writes its line as it is refused.
-//! - **Fetched colour attachments.** Each draw rt refused as reading a colour attachment through
-//!   its texture (`Gap::Draw { kind: FetchedAttachment }`, framebuffer fetch), by its class
-//!   ([`fetched_attachment`]): for each colour target of its pass, as rt does not say which the
-//!   fragment function reads, how its texture was made, its texture type and sample count, the
-//!   level and slice the pass renders and a view's first, whether it has an index (rt reads a
-//!   fetched attachment through its texture's index), whether its image's usage lets shaders read
-//!   it and write it (Unknown, 0, as both), the usage its maker declared and its image's, and
-//!   whether another target of the pass renders its image. The first refused draw of each
-//!   pipeline state, ten at most, writes its line as it is refused.
 //! - **Imageblock asks.** Each distinct combination of colour attachment formats (every index)
 //!   and sample count of the render states asked `imageblockSampleLength`, with its asks and rt's
 //!   answer, or its refusal ([`imageblock`]); its first ask writes its line.
@@ -211,12 +189,6 @@ use crate::core::sync::Mutex;
 use super::RtObj;
 use super::texture::RtTexture;
 
-/// A surface view's declared usage before [`declared`] notes it.
-const NONE: u64 = u64::MAX;
-
-/// The most first lines of refused attachment reads a process writes.
-const FIRST_LINES: usize = 10;
-
 /// How a texture was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Call {
@@ -280,11 +252,6 @@ pub struct Made {
     storage: u64,
     /// The usage its descriptor asked; a view's, its texture's.
     usage: u64,
-    /// A surface view's usage as the guest declared it ([`declared`]); [`NONE`] until noted.
-    declared: AtomicU64,
-    /// A view's first level and slice; 0 for any other.
-    level: u32,
-    slice: u32,
     /// Where it is a tiled texture, its first level in it, 0; a view's of one, the view's first
     /// level in that texture; `None` for any other ([`Made::tiled_level`]).
     tiled_level: Option<u32>,
@@ -355,13 +322,12 @@ impl Made {
             call,
             call == Call::SurfaceImage,
             shape,
-            (0, 0),
             (None, None, None),
         )
     }
 
-    /// A view of `of`'s image, in `format`, from its level `level` and slice `slice`.
-    pub fn view(of: &Made, format: u32, (level, slice): (u32, u32)) -> Arc<Made> {
+    /// A view of `of`'s image, in `format`, from its level `level`.
+    pub fn view(of: &Made, format: u32, level: u32) -> Arc<Made> {
         let id = NEXT.fetch_add(1, Relaxed);
         let shape = Shape {
             format,
@@ -376,7 +342,6 @@ impl Made {
             Call::View,
             of.surface,
             &shape,
-            (level, slice),
             (None, of.block, None),
         );
         if let Some(view) = Arc::get_mut(&mut made) {
@@ -421,7 +386,6 @@ impl Made {
             Call::OverBuffer,
             false,
             shape,
-            (0, 0),
             (over, block, Some(in_buffer)),
         )
     }
@@ -438,7 +402,6 @@ impl Made {
         call: Call,
         surface: bool,
         shape: &Shape,
-        (level, slice): (u32, u32),
         (over, block, in_buffer): (Option<Over>, Option<rt::BlockId>, Option<InBuffer>),
     ) -> Arc<Made> {
         Arc::new(Made {
@@ -451,9 +414,6 @@ impl Made {
             height: shape.height,
             storage: shape.storage,
             usage: shape.usage,
-            declared: AtomicU64::new(NONE),
-            level,
-            slice,
             tiled_level: (call == Call::Tiled).then_some(0),
             over,
             block,
@@ -498,15 +458,6 @@ impl Made {
             "no image"
         }
     }
-
-    /// The usage its maker declared: a surface view's, the guest's; any other's, its
-    /// descriptor's.
-    fn declared_usage(&self) -> u64 {
-        match self.declared.load(Relaxed) {
-            NONE => self.usage,
-            usage => usage,
-        }
-    }
 }
 
 impl Drop for Made {
@@ -531,15 +482,6 @@ impl Drop for Made {
         if p.formats.is_empty() {
             planes.remove(&on.plane);
         }
-    }
-}
-
-/// Notes the guest's declared `usage` of `texture`, a view of a surface's shape image, where it is
-/// one of the rt platform's (the decoder's surface shapes).
-pub fn declared<T: 'static>(texture: &T, usage: u64) {
-    let any: &dyn std::any::Any = texture;
-    if let Some(t) = any.downcast_ref::<RtObj<RtTexture>>() {
-        t.made().declared.store(usage, Relaxed);
     }
 }
 
@@ -738,18 +680,6 @@ pub fn shape_written(token: &Token) {
 /// Counts a view in `view`'s format of a plain shape of `shape`'s format, which rt refuses.
 pub fn plain_view_refused(shape: u64, view: u64) {
     *PLAIN_REFUSED.lock().entry((shape, view)).or_insert(0) += 1;
-}
-
-/// The plane of `texture`, a guest surface texture, as an attachment read's class names it: one
-/// with a live texture that takes storage, or one with none.
-fn plane_storage(texture: &Made) -> &'static str {
-    let Some(on) = texture.on_plane.get() else {
-        return "no-surface-plane";
-    };
-    match PLANES.lock().get(&on.plane) {
-        Some(p) if p.storage != 0 => "plane-storage-live",
-        _ => "plane-no-storage",
-    }
 }
 
 // ----- Where a block was imported.
@@ -1459,7 +1389,7 @@ impl RefusalKeys {
     }
 }
 
-// ----- Attachment reads through a texture.
+// ----- A pass's targets.
 
 /// A pass's attachment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1472,271 +1402,20 @@ pub enum Point {
     Stencil,
 }
 
-/// A target of a pass: its attachment, level and slice, and its texture.
+/// A target of a pass: its attachment and its texture.
 pub struct Target {
     /// Its attachment.
     pub point: Point,
-    /// The level it renders.
-    pub level: u32,
-    /// The slice it renders.
-    pub slice: u32,
-    /// Its texture's `MTLTextureType`.
-    pub texture_type: u32,
     /// Its texture's pixel format.
     pub format: rt::PixelFormat,
     /// Its texture's sample count.
     pub samples: u32,
-    /// Its texture's index, 0 for one with none: rt reads a fetched attachment through it.
-    pub index: u32,
     /// Its texture's name on a lost device's lines: its guest object id and its role
     /// (`super::fault`'s `Named`).
     pub name: super::fault::Name,
     /// Its texture.
     pub made: Arc<Made>,
 }
-
-/// The textures a render encoder bound whose image a target of its pass renders, by stage (vertex,
-/// fragment) and slot: the only bound textures [`attachment_read`] reads, a slot of any other
-/// holding none. A bind of a texture of another image takes no hold of it.
-#[derive(Default)]
-pub struct Bound([Vec<Option<Arc<Made>>>; 2]);
-
-impl Bound {
-    /// Slot `slot` of stage `stage` (0 vertex, 1 fragment) holds the texture `made` is, in a pass
-    /// of `targets`.
-    pub fn set(&mut self, stage: usize, slot: u32, made: Option<&Arc<Made>>, targets: &[Target]) {
-        let meets = made.filter(|made| targets.iter().any(|t| t.made.image == made.image));
-        let (Some(slots), Ok(slot)) = (self.0.get_mut(stage), usize::try_from(slot)) else {
-            return;
-        };
-        match meets {
-            Some(made) if slot < 256 => {
-                if slots.len() <= slot {
-                    slots.resize(slot + 1, None);
-                }
-                slots[slot] = Some(Arc::clone(made));
-            }
-            _ => {
-                if let Some(held) = slots.get_mut(slot) {
-                    *held = None;
-                }
-            }
-        }
-    }
-}
-
-/// A class of refused draws, the key of their totals.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct ReadClass {
-    context: Option<u32>,
-    class: String,
-}
-
-/// The refused draws by class.
-static READS: Mutex<BTreeMap<ReadClass, u64>> = Mutex::new(BTreeMap::new());
-
-/// The pipeline states whose first refused draw wrote its line, and the lines written.
-static FIRSTS: Mutex<(BTreeSet<u64>, usize)> = Mutex::new((BTreeSet::new(), 0));
-
-/// Counts a draw rt refused as an attachment read through a texture, by its class (the module's
-/// docs): the draw of pipeline state `pipeline`, whose stages declared `accesses` (vertex,
-/// fragment) of their slots, with `bound` bound, in a pass of `targets`, its depth write state
-/// `depth_write`.
-pub fn attachment_read(
-    pipeline: u64,
-    accesses: [&[(u32, rt::BindingAccess)]; 2],
-    bound: &Bound,
-    targets: &[Target],
-    depth_write: bool,
-) {
-    let context = context_now();
-    let mut classes = Vec::new();
-    let mut lines = Vec::new();
-    for (stage, (slots, bound)) in accesses.iter().zip(&bound.0).enumerate() {
-        let stage_name = ["vertex", "fragment"][stage];
-        for &(slot, access) in *slots {
-            let Some(Some(texture)) = usize::try_from(slot).ok().and_then(|s| bound.get(s)) else {
-                continue;
-            };
-            let meets: Vec<&Target> = (targets.iter())
-                .filter(|t| t.made.image == texture.image)
-                .collect();
-            let Some(&target) = meets.first() else {
-                continue;
-            };
-            let relation = if target.made.id == texture.id {
-                "same-texture"
-            } else if texture.surface && target.made.surface {
-                "twin-surface-views"
-            } else if texture.call == Call::OverBuffer {
-                "over-one-buffer"
-            } else {
-                "views-of-one-image"
-            };
-            let class_a = matches!(relation, "same-texture" | "twin-surface-views");
-            let point = match target.point {
-                Point::Color(i) => format!("color{i}"),
-                Point::Depth => "depth".to_owned(),
-                Point::Stencil => "stencil".to_owned(),
-            };
-            let depth = match target.point {
-                Point::Color(_) => String::new(),
-                _ => format!(" depth-write {depth_write}"),
-            };
-            let class = format!(
-                "class {} {relation} {stage_name} {access:?} {} declared {:#x} format {} storage {} \
-                 at {point}{} second {} image-usage {:#x} {}",
-                if class_a { "A" } else { "other" },
-                texture.call_name(),
-                texture.declared_usage(),
-                texture.format,
-                texture.storage,
-                depth,
-                meets.len() > 1,
-                texture.usage,
-                plane_storage(texture),
-            );
-            lines.push(format!(
-                "{class}; slot {slot}, texture level {} slice {}, attachment level {} slice {}, \
-                 attachment {} declared {:#x}",
-                texture.level,
-                texture.slice,
-                target.level,
-                target.slice,
-                target.made.call_name(),
-                target.made.declared_usage(),
-            ));
-            classes.push(class);
-        }
-    }
-    if classes.is_empty() {
-        classes.push("class unmatched: no slot's texture lies in a target's image".to_owned());
-        lines.push(format!(
-            "{}; {} targets, {} vertex and {} fragment slots bound",
-            classes[0],
-            targets.len(),
-            bound.0[0].iter().flatten().count(),
-            bound.0[1].iter().flatten().count(),
-        ));
-    }
-    let class = classes.join(" + ");
-    let draw = Refused {
-        totals: &READS,
-        firsts: &FIRSTS,
-        what: "attachment-read",
-    };
-    draw.count(context, pipeline, class, &lines.join(" + "));
-}
-
-/// The totals of a kind of refused draws, and its first lines.
-struct Refused {
-    /// Its refused draws by class.
-    totals: &'static Mutex<BTreeMap<ReadClass, u64>>,
-    /// The pipeline states whose first refused draw wrote its line, and the lines written.
-    firsts: &'static Mutex<(BTreeSet<u64>, usize)>,
-    /// The kind's name in its lines.
-    what: &'static str,
-}
-
-impl Refused {
-    /// Counts a refused draw of class `class` of a process of context `context`, and writes
-    /// `line`, as the kind's first of a state, where it is the first of pipeline state `pipeline`
-    /// and fewer than [`FIRST_LINES`] were written.
-    fn count(&self, context: Option<u32>, pipeline: u64, class: String, line: &str) {
-        *self
-            .totals
-            .lock()
-            .entry(ReadClass { context, class })
-            .or_insert(0) += 1;
-        let mut firsts = self.firsts.lock();
-        if firsts.1 < FIRST_LINES && firsts.0.insert(pipeline) {
-            firsts.1 += 1;
-            drop(firsts);
-            let context = context.map_or("unknown".to_owned(), |c| c.to_string());
-            say(&format!(
-                "reims-vgpu: rt-diag {} first of a state: context {context}: {line}\n",
-                self.what
-            ));
-        }
-    }
-}
-
-/// Each process's totals of `totals`, by class and by whether the process presents (`presenters`).
-fn by_process(
-    totals: &Mutex<BTreeMap<ReadClass, u64>>,
-    presenters: &BTreeSet<u32>,
-) -> BTreeMap<(String, &'static str), u64> {
-    let mut out = BTreeMap::new();
-    for (key, n) in totals.lock().iter() {
-        let process = match key.context {
-            Some(c) if presenters.contains(&c) => "compositor",
-            Some(_) => "app",
-            None => "unknown",
-        };
-        *out.entry((key.class.clone(), process)).or_insert(0) += n;
-    }
-    out
-}
-
-// ----- Fetched colour attachments.
-
-/// The draws rt refused as reading a colour attachment through its texture, by class.
-static FETCHES: Mutex<BTreeMap<ReadClass, u64>> = Mutex::new(BTreeMap::new());
-
-/// The pipeline states whose first such refused draw wrote its line, and the lines written.
-static FETCH_FIRSTS: Mutex<(BTreeSet<u64>, usize)> = Mutex::new((BTreeSet::new(), 0));
-
-/// Counts a draw of pipeline state `pipeline` in a pass of `targets` that rt refused as reading a
-/// colour attachment through its texture, by its class (the module's docs): each colour target's.
-pub fn fetched_attachment(pipeline: u64, targets: &[Target]) {
-    let colors: Vec<String> = (targets.iter())
-        .filter(|t| matches!(t.point, Point::Color(_)))
-        .map(|t| fetched_class(t, targets))
-        .collect();
-    let class = match colors.is_empty() {
-        true => "no colour target".to_owned(),
-        false => colors.join(" + "),
-    };
-    let draw = Refused {
-        totals: &FETCHES,
-        firsts: &FETCH_FIRSTS,
-        what: "fetched-attachment",
-    };
-    draw.count(context_now(), pipeline, class.clone(), &class);
-}
-
-/// The class of colour target `t` of a pass of `targets` (the module's docs).
-fn fetched_class(t: &Target, targets: &[Target]) -> String {
-    let m = &t.made;
-    let point = match t.point {
-        Point::Color(i) => format!("color{i}"),
-        Point::Depth => "depth".to_owned(),
-        Point::Stencil => "stencil".to_owned(),
-    };
-    let shared = (targets.iter()).filter(|o| o.made.image == m.image).count() > 1;
-    format!(
-        "{point} {} type {} samples {} level {} slice {} view-first {} {} index {} reads {} \
-         writes {} declared {:#x} image-usage {:#x} shares-image {shared}",
-        m.call_name(),
-        t.texture_type,
-        t.samples,
-        t.level,
-        t.slice,
-        m.level,
-        m.slice,
-        if t.index == 0 { "none" } else { "yes" },
-        m.usage == 0 || m.usage & TEXTURE_USAGE_SHADER_READ != 0,
-        m.usage == 0 || m.usage & TEXTURE_USAGE_SHADER_WRITE != 0,
-        m.declared_usage(),
-        m.usage,
-    )
-}
-
-/// `MTLTextureUsageShaderRead`.
-const TEXTURE_USAGE_SHADER_READ: u64 = 0x1;
-
-/// `MTLTextureUsageShaderWrite`.
-const TEXTURE_USAGE_SHADER_WRITE: u64 = 0x2;
 
 // ----- Sampler states by border.
 
@@ -2821,18 +2500,6 @@ pub fn write() {
         let _ = writeln!(out, "{line}");
     }
     let presenters = PRESENTERS.lock().clone();
-    for ((class, process), n) in &by_process(&READS, &presenters) {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag attachment-read: {process}: {class}: {n}"
-        );
-    }
-    for ((class, process), n) in &by_process(&FETCHES, &presenters) {
-        let _ = writeln!(
-            out,
-            "reims-vgpu: rt-diag fetched-attachment: {process}: {class}: {n}"
-        );
-    }
     let (made, borders) = *SAMPLERS.lock();
     if made != 0 {
         let _ = writeln!(
@@ -3351,14 +3018,6 @@ mod tests {
         let plane = (0x5a5a_0000, 1);
         let plain = Made::new(Call::View, &shape(80, 0x5));
         on_plane(&plain, plane, 0x5, 64);
-        assert_eq!(plane_storage(&plain), "plane-no-storage");
-        for usage in [0, 0x2, 0x20] {
-            let storage = Made::new(Call::View, &shape(80, usage));
-            on_plane(&storage, plane, usage, 64);
-            assert_eq!(plane_storage(&plain), "plane-storage-live");
-            drop(storage);
-            assert_eq!(plane_storage(&plain), "plane-no-storage");
-        }
         let other = Made::new(Call::View, &shape(53, 0));
         on_plane(&other, plane, 0, 128);
         shape_written(&Token(Arc::clone(&other)));
@@ -3368,8 +3027,6 @@ mod tests {
         let pair = pairs.get(&(53, 80)).expect("the pair is counted");
         assert_eq!((pair.met, pair.bytes_most, pair.writes), (1, 128, 1));
         drop(pairs);
-        let unplaned = Made::new(Call::Plain, &shape(80, 0x5));
-        assert_eq!(plane_storage(&unplaned), "no-surface-plane");
     }
 
     /// A view of a guest surface texture, or of a view of one, is counted by its format, made or
@@ -3391,7 +3048,7 @@ mod tests {
         };
         let plane = Made::new(Call::View, &shape);
         on_plane(&plane, (0x5b5b_0000, 0), 0x11, 64);
-        let view = Made::view(&plane, 81, (0, 0));
+        let view = Made::view(&plane, 81, 0);
         let plain = Made::new(Call::Plain, &shape);
         let (made, refused) = (
             "rt-plane-views-format-81",
@@ -3401,7 +3058,7 @@ mod tests {
         plane_view(&plane, 81, true);
         plane_view(&view, 71, false);
         plane_view(&plain, 81, true);
-        plane_view(&Made::view(&plain, 71, (0, 0)), 71, false);
+        plane_view(&Made::view(&plain, 71, 0), 71, false);
         assert_eq!(
             (counted(made), counted(refused)),
             (before.0 + 1, before.1 + 1)
@@ -3433,8 +3090,8 @@ mod tests {
             usage: 0x5,
         };
         let texture = Made::new(Call::Plain, &shape);
-        let view = Made::view(&texture, 81, (1, 0));
-        let other_view = Made::view(&texture, 80, (0, 0));
+        let view = Made::view(&texture, 81, 1);
+        let other_view = Made::view(&texture, 80, 0);
         let apart = Made::new(Call::Plain, &shape);
         assert_eq!(texture.shared_with(&texture), "one texture");
         assert_eq!(texture.shared_with(&view), "one image");
@@ -3449,7 +3106,6 @@ mod tests {
                 Call::OverBuffer,
                 false,
                 &shape,
-                (0, 0),
                 (None, None, None),
             )
         };
@@ -3828,108 +3484,6 @@ mod tests {
             index: 1,
         };
         assert_eq!(KeyFunction::of("vertex", &name), key);
-    }
-
-    /// A draw rt refused as reading a colour attachment through its texture is counted by each
-    /// colour target's class: how its texture was made, its type, samples, level and slice, whether
-    /// it has an index, whether its image's usage lets shaders read and write it (Unknown as both),
-    /// and whether another target renders its image. The depth target is not in it.
-    #[test]
-    fn fetched_attachments_count_by_each_colour_target() {
-        let shape = |usage| Shape {
-            format: 80,
-            width: 4,
-            height: 4,
-            storage: 2,
-            usage,
-        };
-        let target = |point, made: &Arc<Made>, index| Target {
-            point,
-            level: 0,
-            slice: 0,
-            texture_type: 2,
-            format: rt::PixelFormat::BGRA8Unorm,
-            samples: 1,
-            index,
-            name: super::super::fault::Name::default(),
-            made: Arc::clone(made),
-        };
-        let render_only = Made::new(Call::Plain, &shape(0x4));
-        let unknown = Made::new(Call::Plain, &shape(0));
-        let view = Made::view(&render_only, 80, (0, 0));
-        let depth = Made::new(Call::Plain, &shape(0x4));
-        let targets = [
-            target(Point::Color(0), &render_only, 0),
-            target(Point::Color(1), &unknown, 7),
-            target(Point::Color(2), &view, 3),
-            target(Point::Depth, &depth, 0),
-        ];
-        fetched_attachment(0x5eed, &targets);
-        fetched_attachment(0x5eed, &targets);
-        let common = "type 2 samples 1 level 0 slice 0 view-first 0 0";
-        let class = [
-            format!(
-                "color0 ordinary {common} index none reads false writes false declared 0x4 \
-                 image-usage 0x4 shares-image true"
-            ),
-            format!(
-                "color1 ordinary {common} index yes reads true writes true declared 0x0 \
-                 image-usage 0x0 shares-image false"
-            ),
-            format!(
-                "color2 view {common} index yes reads false writes false declared 0x4 \
-                 image-usage 0x4 shares-image true"
-            ),
-        ]
-        .join(" + ");
-        let fetches = FETCHES.lock();
-        let counted = (fetches.iter()).find(|(k, _)| k.class == class);
-        assert_eq!(counted.map(|(_, &n)| n), Some(2), "{:?}", fetches.keys());
-    }
-
-    /// A render encoder's bound textures keep those whose image a target of its pass renders (the
-    /// target's own texture, a view of its image), the only ones an attachment read through a
-    /// texture reads, and take no hold of another: its bind, or nil's, empties the slot.
-    #[test]
-    fn bound_textures_keep_those_a_target_renders() {
-        let shape = Shape {
-            format: 80,
-            width: 4,
-            height: 4,
-            storage: 2,
-            usage: 0x5,
-        };
-        let rendered = Made::new(Call::Plain, &shape);
-        let view = Made::view(&rendered, 80, (0, 0));
-        let apart = Made::new(Call::Plain, &shape);
-        let targets = [Target {
-            point: Point::Color(0),
-            level: 0,
-            slice: 0,
-            texture_type: 2,
-            format: rt::PixelFormat::BGRA8Unorm,
-            samples: 1,
-            index: 0,
-            name: super::super::fault::Name::default(),
-            made: Arc::clone(&rendered),
-        }];
-        let held = |bound: &Bound, stage: usize, slot: usize| {
-            (bound.0[stage].get(slot)).and_then(|m| m.as_ref().map(|m| m.id))
-        };
-        let mut bound = Bound::default();
-        bound.set(1, 3, Some(&view), &targets);
-        assert_eq!(held(&bound, 1, 3), Some(view.id));
-        bound.set(1, 3, Some(&apart), &targets);
-        assert_eq!(held(&bound, 1, 3), None);
-        assert_eq!(Arc::strong_count(&apart), 1);
-        bound.set(0, 2, Some(&apart), &targets);
-        assert!(bound.0[0].is_empty());
-        bound.set(0, 2, Some(&rendered), &targets);
-        assert_eq!(held(&bound, 0, 2), Some(rendered.id));
-        bound.set(0, 2, None, &targets);
-        assert_eq!(held(&bound, 0, 2), None);
-        bound.set(1, 300, Some(&rendered), &targets);
-        assert_eq!(bound.0[1].len(), 4);
     }
 
     /// Each sampler state made is counted, and one that clamps to its border colour in some
