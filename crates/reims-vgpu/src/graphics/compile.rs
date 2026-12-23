@@ -35,10 +35,11 @@
 //! driver threads ([`driver_threads`]): the pool has one thread more than its driver compiles, and
 //! it sleeps while no library make or pipeline reply waits. So a create, whose process waits for
 //! its reply, waits for no finish, whichever contexts' finishes run. And any one context's run on
-//! at most all of the driver threads but one, so another context's finish, the scanout owner's
-//! among them, gets a thread too. Both apply even to a finish a command buffer asked for and to
-//! the scanout owner itself. Libraries and pipeline replies can use every thread. On a pool of one
-//! thread neither limit leaves any.
+//! at most all of the driver threads but one, so another context's finish gets a thread too. The
+//! contexts other than the scanout owner's leave that one between them, however many compile, so a
+//! pipeline the display's next frame needs waits for none of theirs. All apply even to a finish a
+//! command buffer asked for, and the first two to the scanout owner itself. Libraries and pipeline
+//! replies can use every thread. On a pool of one thread no limit leaves any.
 //!
 //! The lone context pays for the driver thread it leaves even while no other context waits. In a
 //! simulation of the scheduler, 56 equal finishes of one context took 28 rounds on two driver
@@ -638,9 +639,15 @@ impl PoolState {
         if kind == CompileKind::Prepass && self.prepasses_running >= self.prepasses_most {
             return None;
         }
-        if kind.limited() && self.computes + self.renders >= self.drivers_most {
+        let driving = self.computes + self.renders;
+        if kind.limited() && driving >= self.drivers_most {
             return None;
         }
+        // The scanout owner's own finishes and pre-passes do not count against the thread the
+        // other contexts leave it.
+        let its_own = |owner| self.running.get(&owner).map_or(0, |n| n.limited);
+        let left = self.drivers_most.saturating_sub(1).max(1);
+        let others_full = (self.favoured).is_some_and(|owner| driving - its_own(owner) >= left);
         let eligible = |c: &u32| {
             self.queues.get(c).is_some_and(|q| {
                 if promoted {
@@ -649,10 +656,8 @@ impl PoolState {
                     q.first(kind, held).is_some()
                 }
             }) && (!kind.limited()
-                || self
-                    .running
-                    .get(c)
-                    .is_none_or(|n| n.limited < self.per_context))
+                || (!others_full || self.favoured == Some(*c))
+                    && (self.running.get(c)).is_none_or(|n| n.limited < self.per_context))
         };
         self.favoured.filter(eligible).or_else(|| {
             self.turns
@@ -2633,6 +2638,27 @@ mod tests {
         drop((held, busy));
         drain.join().expect("the query waited for every compile");
         assert_eq!(&starts.lock()[5..], ["finish.1"]);
+    }
+
+    /// Two contexts' finishes leave the scanout owner a driver thread between them, not only each
+    /// alone: the second context's waits, one a command buffer asked for too, and the owner's
+    /// runs. The owner's own do not count against them: the second's runs beside it once the
+    /// first's has ended.
+    #[test]
+    fn two_contexts_slow_finishes_leave_a_driver_thread_for_the_scanout_owner() {
+        use CompileKind::Finish;
+
+        let pool = pool(3);
+        pool.favour(9);
+        let starts = Starts::default();
+        let first = hold_compile(&pool, &starts, CompileOf::new(Finish, obj(1, 0)));
+        compile(&pool, &starts, Finish, 2, "finish.2", Duration::ZERO);
+        pool.prioritize(&[obj(2, 1)]);
+        let owner = hold_compile(&pool, &starts, CompileOf::new(Finish, obj(9, 0)));
+        assert_eq!(*starts.lock(), ["held", "held"]);
+        drop(first);
+        assert_eq!(&started(&starts, 3)[2..], ["finish.2"]);
+        drop(owner);
     }
 
     /// Two contexts' finishes, stuck in the driver, hold every driver thread. Neither another
