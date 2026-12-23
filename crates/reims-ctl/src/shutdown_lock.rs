@@ -277,7 +277,9 @@ mod tests {
         let shell = || {
             let mut cmd = Command::new("sh");
             cmd.arg("-c")
-                .arg(format!("{script}\necho on >> \"$0\"; cat; echo off >> \"$0\""))
+                .arg(format!(
+                    "{script}\necho on >> \"$0\"; cat; echo off >> \"$0\""
+                ))
                 .arg(&log);
             cmd
         };
@@ -329,8 +331,10 @@ mod tests {
         );
         assert_eq!(
             said,
-            ["reims-ctl: turning this computer off does not wait for macOS in kv-26: Failed to \
-              inhibit: Access denied"]
+            [
+                "reims-ctl: turning this computer off does not wait for macOS in kv-26: Failed to \
+              inhibit: Access denied"
+            ]
         );
         assert_eq!(seen.last().unwrap(), "no ");
 
