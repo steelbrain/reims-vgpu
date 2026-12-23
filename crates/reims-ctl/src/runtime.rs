@@ -3432,16 +3432,19 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// boot's reset, and blamed a question in the guest ([`NO_SHUTDOWN`]).
 ///
 /// So does a stop with no `timeout` of a VM whose guest stands still ([`paused`]), as where the
-/// host's disk is full or its hypervisor failed on it, and does not run to shut down: it asks QMP
-/// first, sending no keys, which the guest would read once resumed, and every [`PAUSE_LOOK`] while
-/// it waits, and ends with an error saying why, and the ways on. A stop with a `timeout` waits it
-/// out as for any guest that does not shut down, then powers the VM off, saying that it stood still
+/// host's disk is full or QMP paused it, and does not run to shut down: it asks QMP first, sending
+/// no keys, which the guest would read once resumed, and every [`PAUSE_LOOK`] while it waits, and
+/// ends with an error saying why, and the ways on. A stop with a `timeout` waits it out as for any
+/// guest that does not shut down, then powers the VM off, saying that it stood still
 /// ([`STOOD_STILL`]) or, on a full disk, what that loses.
 ///
 /// A VM whose control socket is gone, as after a cleaner of temporary files took it, can be asked
 /// nothing: a stop of it, with a `timeout` or none, ends within [`SOCKET_WAIT`] with an error
 /// ([`unreachable`]) and leaves it running, as waiting the `timeout` out would power off a guest
 /// that nothing asked to shut down. The first boot's stop, which asks the guest nothing, is as ever.
+///
+/// A VM the host's hypervisor failed on ([`Paused::Failed`]) can't shut down, nor run on: a stop
+/// of it, with a `timeout` or none, says so and powers it off at once.
 ///
 /// A stop of a VM that is being suspended waits for the suspend, which ends the VM once it is saved,
 /// whatever its `timeout` ([`crate::suspend::end_with`]); with `force` it gives the save up and ends
@@ -3524,15 +3527,18 @@ fn stop_qemu(
     }
     // Whether neither the keys nor the button reached the guest.
     let mut unasked = false;
-    // A stop with no timeout ends where the guest stands still, as it would wait for good: no guest
-    // runs to shut down, and it powers nothing off. A QMP socket that does not answer says nothing
-    // of a pause.
-    let unpaused = || match paused(vm, PAUSE_WAIT) {
-        Ok(Some(why)) => Err(anyhow::Error::msg(why.unstopped(vm))),
-        _ => Ok(()),
+    // Whether the hypervisor failed on it, so no guest runs on to shut down: asked first, and by a
+    // stop with no timeout as it waits. Such a stop ends where the guest stands still for another
+    // reason, as it would wait for good, and it powers nothing off. A QMP socket that does not
+    // answer says nothing of either.
+    let failed = || match paused(vm, PAUSE_WAIT) {
+        Ok(Some(Paused::Failed)) => Ok(true),
+        Ok(Some(why)) if timeout.is_none() => Err(anyhow::Error::msg(why.unstopped(vm))),
+        _ => Ok(false),
     };
-    if !force && !first_boot && timeout.is_none() {
-        unpaused()?;
+    if !force && !first_boot && failed()? {
+        progress(FAILED);
+        return power_off(vm, p, &mut progress);
     }
     if !force && !first_boot {
         let chord: Vec<_> = ["ctrl", "alt", "meta_l", "power"]
@@ -3568,7 +3574,9 @@ fn stop_qemu(
                 return Ok(());
             }
             if timeout.is_none() && looked.elapsed() >= PAUSE_LOOK {
-                unpaused()?;
+                if failed()? {
+                    break;
+                }
                 looked = Instant::now();
             }
             if !button && (!asked || spent >= button_at) {
@@ -3604,6 +3612,7 @@ fn stop_qemu(
     // A VM QEMU paused does not shut down: its guest does not run.
     match paused(vm, PAUSE_WAIT) {
         Ok(Some(Paused::DiskFull(f))) => progress(&f.lost(vm)),
+        Ok(Some(Paused::Failed)) if !force => progress(FAILED),
         _ if first_boot => progress(&format!(
             "{}. Powering it off; reims-ctl start {} then finishes what that boot did",
             first_boot_stop(vm),
@@ -3718,6 +3727,10 @@ pub const STOOD_STILL: &str = "the guest stands still, so it could not shut down
 /// nothing in the guest held a shutdown up, as [`NO_SHUTDOWN`] has it, since none was asked for.
 pub const UNASKED: &str = "neither the keys nor the power button reached the guest, so nothing \
      asked it to shut down: powering off";
+
+/// What a stop says as it powers off a VM the host's hypervisor failed on ([`Paused::Failed`]).
+pub const FAILED: &str = "this computer's hypervisor could not go on with it, so its guest can't \
+     shut down: powering off";
 
 /// Ends the QEMU `p` of `vm` once a suspend has written the VM's state: its guest stands still, so
 /// nothing is lost however QEMU ends ([`power_off`]).
@@ -7476,53 +7489,69 @@ mod tests {
         assert!(!commands.contains(&"quit".to_string()), "{commands:?}");
     }
 
-    /// A stop with no timeout of a VM that stands still for another reason, its hypervisor's failure
-    /// or a pause over QMP, ends with an error too, which names the way on, and sends the guest
-    /// nothing: as the stop begins, or as it waits.
+    /// A stop with no timeout of a VM paused over QMP ends with an error too, which names the way
+    /// on, and sends the guest nothing: as the stop begins, or as it waits.
     #[test]
     fn a_stop_with_no_timeout_of_a_vm_that_stands_still_ends_with_an_error() {
-        for (status, why) in [
-            ("internal-error", Paused::Failed),
-            ("paused", Paused::Asked),
-        ] {
-            let said = |vm: &Vm| {
-                format!(
-                    "{}'s guest stands still, so it cannot shut down, and a stop with no timeout \
-                     powers nothing off: {}",
-                    vm.name(),
-                    why.explain(vm)
-                )
-            };
-            let f = FakeQemu::new("stillnolimit", status, false);
-            assert_eq!(bounded(&f.vm), Err(said(&f.vm)));
-            assert_eq!(f.commands(), ["query-status"]);
-            assert!(pid(&f.vm).is_some(), "the VM is not powered off");
-            drop(f);
+        let said = |vm: &Vm| {
+            format!(
+                "{}'s guest stands still, so it cannot shut down, and a stop with no timeout \
+                 powers nothing off: {}",
+                vm.name(),
+                Paused::Asked.explain(vm)
+            )
+        };
+        let f = FakeQemu::new("stillnolimit", "paused", false);
+        assert_eq!(bounded(&f.vm), Err(said(&f.vm)));
+        assert_eq!(f.commands(), ["query-status"]);
+        assert!(pid(&f.vm).is_some(), "the VM is not powered off");
+        drop(f);
 
-            let f = FakeQemu::new("stillsnolimit", "running", false);
-            let now = f.status.clone();
-            let stands = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(500));
-                *now.lock().unwrap() = status;
-            });
-            let ended = bounded(&f.vm);
-            stands.join().unwrap();
-            assert_eq!(ended, Err(said(&f.vm)));
-            assert!(pid(&f.vm).is_some(), "the VM is not powered off");
-        }
+        let f = FakeQemu::new("stillsnolimit", "running", false);
+        let now = f.status.clone();
+        let stands = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            *now.lock().unwrap() = "paused";
+        });
+        let ended = bounded(&f.vm);
+        stands.join().unwrap();
+        assert_eq!(ended, Err(said(&f.vm)));
+        assert!(pid(&f.vm).is_some(), "the VM is not powered off");
     }
 
     /// A stop that powers off a VM that stands still at its timeout says so, and blames no question
     /// in the guest ([`NO_SHUTDOWN`]).
     #[test]
     fn a_stop_that_powers_off_a_vm_that_stands_still_says_so() {
-        for status in ["internal-error", "paused"] {
-            let f = FakeQemu::new("stilllimit", status, false);
+        let f = FakeQemu::new("stilllimit", "paused", false);
+        let mut steps = Vec::new();
+        let timeout = Some(Duration::from_millis(400));
+        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(steps[steps.len() - 2..], [STOOD_STILL, "powered off"]);
+    }
+
+    /// A stop of a VM the hypervisor failed on, with a timeout and with none, powers it off at once
+    /// and says why, where it once asked a guest that does not run and waited; one it fails on
+    /// while a stop with no timeout waits is powered off too.
+    #[test]
+    fn a_stop_of_a_vm_the_hypervisor_failed_on_powers_it_off_at_once() {
+        for timeout in [Some(Duration::from_secs(60)), None] {
+            let f = FakeQemu::new("stop-failed", "internal-error", false);
             let mut steps = Vec::new();
-            let timeout = Some(Duration::from_millis(400));
             stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
-            assert_eq!(steps[steps.len() - 2..], [STOOD_STILL, "powered off"]);
+            assert_eq!(steps, [FAILED, "powered off"]);
+            assert_eq!(f.commands(), ["query-status", "quit"]);
         }
+        let f = FakeQemu::new("stop-fails", "running", false);
+        let status = f.status.clone();
+        let fails = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            *status.lock().unwrap() = "internal-error";
+        });
+        let mut steps = Vec::new();
+        stop(&f.vm, false, None, |s| steps.push(s.to_string())).unwrap();
+        fails.join().unwrap();
+        assert_eq!(steps[steps.len() - 2..], [FAILED, "powered off"]);
     }
 
     /// A stop says of each request to shut down that did not reach the guest what QMP answered,
@@ -7563,6 +7592,7 @@ mod tests {
         assert_eq!(
             f.commands(),
             [
+                "query-status",
                 "send-key",
                 "system_powerdown",
                 "qom-set",
@@ -7594,6 +7624,7 @@ mod tests {
         assert_eq!(
             f.commands(),
             [
+                "query-status",
                 "send-key",
                 "system_powerdown",
                 "qom-set",
@@ -7621,6 +7652,7 @@ mod tests {
         assert_eq!(
             f.commands(),
             [
+                "query-status",
                 "send-key",
                 "system_powerdown",
                 "qom-set",
@@ -7636,6 +7668,7 @@ mod tests {
         assert_eq!(
             f.commands(),
             [
+                "query-status",
                 "send-key",
                 "system_powerdown",
                 "qom-set",
