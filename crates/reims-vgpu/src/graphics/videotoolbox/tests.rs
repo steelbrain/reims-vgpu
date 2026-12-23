@@ -36,8 +36,8 @@ use super::super::decode::GuestSource;
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
     GuestEncoder as _, GuestOutput, IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy,
-    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, declines, decode_error, decoder_list,
-    encode, make_error, plane_copies,
+    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, declines, decode_error, decoder_list, encode,
+    make_error, plane_copies,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
