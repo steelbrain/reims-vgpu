@@ -17,7 +17,6 @@
 //! software rounds as the largest share, ahead of LZVN's decoding. Cargo.toml turns the feature
 //! on for arm64 Macs, and `cpu_sha256`'s tests hold it there.
 
-use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +27,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use hpke::Deserializable as _;
 
+use crate::ahead::{AHEAD, Ahead, Decode, Key};
 use crate::source::{Cursor, ReadAt};
 
 /// The host every archive key URL must be on.
@@ -249,34 +249,43 @@ pub fn archive_key(src: &dyn ReadAt, service: &dyn KeyService) -> Result<[u8; 32
 /// `aea-tools` decrypts and checks each segment (its HMAC, its size and its SHA-256); the index
 /// of segments is kept here, built as reads reach further into the archive, with the clusters
 /// counted from the plaintext's size. (`aea-tools`' own stream counts them from the archive's
-/// compressed size, so it never indexes a compressed archive's tail.)
-pub struct Aea<S: ReadAt + Unpin> {
+/// compressed size, so it never indexes a compressed archive's tail.) While reads move forward,
+/// the segments after theirs are decrypted on other threads ([`crate::ahead`]), each of which
+/// reads the archive on its own.
+pub struct Aea<S: ReadAt + 'static> {
     state: Mutex<State<S>>,
+    ahead: Ahead,
     len: u64,
 }
 
-/// A decrypted segment, by its cluster and index in it.
-type Segment = ((u32, u32), Arc<Vec<u8>>);
+/// Reads the archive on one thread.
+struct Reader<S: ReadAt>(AeaReader<Cursor<Arc<S>>>);
 
-struct State<S: ReadAt + Unpin> {
-    reader: AeaReader<Cursor<S>>,
+impl<S: ReadAt> Decode for Reader<S> {
+    fn decode(&mut self, (cluster, index): Key) -> io::Result<Vec<u8>> {
+        self.0.get_segment(cluster, index).map_err(damaged)
+    }
+}
+
+struct State<S: ReadAt> {
+    reader: Reader<S>,
     /// Each segment's cluster, index in it, first plaintext byte and size, in order.
     segments: Vec<(u32, u32, u64, u64)>,
     /// The next cluster to index, and where its plaintext starts.
     next_cluster: u32,
     indexed: u64,
     clusters: u32,
-    cache: VecDeque<Segment>,
+    /// The segment read last, by its place in `segments`.
+    last: usize,
 }
 
-/// How many decrypted segments are kept.
-const CACHE_SEGMENTS: usize = 64;
-
-impl<S: ReadAt + Unpin> Aea<S> {
+impl<S: ReadAt + 'static> Aea<S> {
     /// Opens the archive `src` holds with its `key`; checks the key against the archive's root
     /// header.
     pub fn open(src: S, key: &[u8; 32]) -> Result<Self> {
-        let mut reader = AeaReader::new(key, Cursor::new(src)).context("read the archive")?;
+        let (src, key) = (Arc::new(src), *key);
+        let read = move || AeaReader::new(&key, Cursor::new(Arc::clone(&src)));
+        let mut reader = read().context("read the archive")?;
         let rh = reader
             .get_root_header()
             .context("decrypt the archive's root header: wrong key, or a damaged archive")?;
@@ -290,15 +299,16 @@ impl<S: ReadAt + Unpin> Aea<S> {
         let clusters =
             u32::try_from(len.div_ceil(seg * per)).context("the archive has too many clusters")?;
         let state = State {
-            reader,
+            reader: Reader(reader),
             segments: Vec::new(),
             next_cluster: 0,
             indexed: 0,
             clusters,
-            cache: VecDeque::new(),
+            last: 0,
         };
         Ok(Self {
             state: Mutex::new(state),
+            ahead: Ahead::new(Arc::new(move || Some(Box::new(Reader(read().ok()?))))),
             len,
         })
     }
@@ -311,7 +321,7 @@ fn damaged(e: impl std::fmt::Display) -> io::Error {
     )
 }
 
-impl<S: ReadAt + Unpin> State<S> {
+impl<S: ReadAt> State<S> {
     /// Indexes clusters until the segment holding `offset` is known.
     fn index_to(&mut self, offset: u64) -> io::Result<()> {
         while self.indexed <= offset {
@@ -322,7 +332,7 @@ impl<S: ReadAt + Unpin> State<S> {
                 )));
             }
             let c = self.next_cluster;
-            let h = self.reader.get_cluster_header(c).map_err(damaged)?;
+            let h = self.reader.0.get_cluster_header(c).map_err(damaged)?;
             for (i, info) in h.segment_info.iter().enumerate() {
                 let size = u64::from(info.decompressed_size);
                 if size > 0 {
@@ -335,32 +345,41 @@ impl<S: ReadAt + Unpin> State<S> {
         Ok(())
     }
 
-    fn segment(&mut self, c: u32, s: u32) -> io::Result<Arc<Vec<u8>>> {
-        if let Some((_, d)) = self.cache.iter().find(|(k, _)| *k == (c, s)) {
-            return Ok(d.clone());
+    /// The segments to decode ahead as segment `i` is read, where the reads move forward: the
+    /// [`AHEAD`] after it. Those past the archive's end, or in a damaged cluster, are left out: the
+    /// read that reaches them says so.
+    fn ahead_of(&mut self, i: usize) -> Option<impl Iterator<Item = Key>> {
+        let step = i.checked_sub(std::mem::replace(&mut self.last, i))?;
+        if step == 0 || step > AHEAD {
+            return None;
         }
-        let d = Arc::new(self.reader.get_segment(c, s).map_err(damaged)?);
-        if self.cache.len() >= CACHE_SEGMENTS {
-            self.cache.pop_front();
+        while self.segments.len() <= i + AHEAD && self.next_cluster < self.clusters {
+            if self.index_to(self.indexed).is_err() {
+                break;
+            }
         }
-        self.cache.push_back(((c, s), d.clone()));
-        Ok(d)
+        let after = self.segments.iter().skip(i + 1).take(AHEAD);
+        Some(after.map(|&(c, s, _, _)| (c, s)))
     }
 }
 
-impl<S: ReadAt + Unpin> ReadAt for Aea<S> {
+impl<S: ReadAt + 'static> ReadAt for Aea<S> {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         if offset >= self.len || buf.is_empty() {
             return Ok(0);
         }
         let mut st = self.state.lock().unwrap();
+        let st = &mut *st;
         st.index_to(offset)?;
         let i = st
             .segments
             .partition_point(|&(_, _, start, _)| start <= offset)
             - 1;
         let (c, s, start, size) = st.segments[i];
-        let seg = st.segment(c, s)?;
+        if let Some(keys) = st.ahead_of(i) {
+            self.ahead.want(keys);
+        }
+        let seg = self.ahead.get((c, s), &mut st.reader)?;
         let d: &[u8] = &seg;
         if d.len() as u64 != size {
             return Err(damaged("a segment's size disagrees with its header"));
@@ -388,6 +407,45 @@ mod tests {
             svc.agent.get(url).call().unwrap();
         });
         crate::sent_headers::assert_pinned(&h, &[]);
+    }
+
+    /// An archive macOS's own tool makes, of segments of 32 KiB in two clusters, the last segment a
+    /// short one, reads as what it was made of: front to back, back to front and at jumps.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_archive_reads_as_what_it_was_made_of_in_any_order() {
+        let dir = std::env::temp_dir().join(format!("reims-aea-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (plain, sealed) = (dir.join("plain"), dir.join("sealed"));
+        let mut want: Vec<u8> = (0..1_500_000u32)
+            .flat_map(|n| format!("{n} ").into_bytes())
+            .collect();
+        want.truncate(300 * (32 << 10) + 20_000);
+        std::fs::write(&plain, &want).unwrap();
+        let hex = "5a".repeat(32);
+        let made = std::process::Command::new("/usr/bin/aea")
+            .args(["encrypt", "-profile", "1", "-b", "32k", "-key-value"])
+            .arg(format!("hex:{hex}"))
+            .arg("-i")
+            .arg(&plain)
+            .arg("-o")
+            .arg(&sealed)
+            .status();
+        assert!(made.unwrap().success());
+        let archive = std::fs::read(&sealed).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let aea = Aea::open(archive, &[0x5a; 32]).unwrap();
+        assert_eq!(aea.len(), want.len() as u64);
+        let piece = 10_000;
+        let forward: Vec<usize> = (0..want.len()).step_by(piece).collect();
+        let back = forward.iter().rev().copied();
+        let jumps = (forward.iter().take(100)).map(|at| at.wrapping_mul(7919) % want.len());
+        for at in forward.iter().copied().chain(back).chain(jumps) {
+            let mut got = vec![0u8; piece.min(want.len() - at)];
+            aea.read_exact_at(at as u64, &mut got).unwrap();
+            assert!(got == want[at..at + got.len()], "at {at}");
+        }
     }
 
     fn ad(fields: &[(&str, &[u8])]) -> Vec<u8> {

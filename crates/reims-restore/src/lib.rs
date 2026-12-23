@@ -4,6 +4,7 @@
 //! the disk, its auxiliary storage and the VM's ECID itself, on any host.
 
 pub mod aea;
+mod ahead;
 pub mod anchors;
 // The file is not `aux.rs`: AUX is a device name Windows keeps, which no file there takes, so git
 // for Windows checks out no tree holding it.

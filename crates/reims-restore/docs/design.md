@@ -445,7 +445,8 @@ The IPSW is never unpacked to disk:
 - A stored zip member is read in place, at any offset, or streamed; a deflated one is streamed.
   Every member's CRC-32 is checked as it streams ("Failure handling" has what is read in place).
 - An Apple Encrypted Archive (`*.dmg.aea`, from 15.x on) is decrypted segment by segment
-  (`aea.rs`). Its key comes from Apple's key service:
+  (`aea.rs`), and while reads move forward, up to four threads decode the segments after theirs
+  (`ahead.rs`). Its key comes from Apple's key service:
   1. The archive's auth data names `com.apple.wkms.fcs-key-url`. This is checked to be
      `https://wkms-public.apple.com/...`.
   2. That URL answers a P-256 private key in PEM.
