@@ -950,12 +950,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let unified_memory = identity.flags.has_unified_memory.unwrap_or(false);
             let meshes = device_info::makes_mesh_pipelines(&identity);
             let makes_rate_maps = device_info::makes_rate_maps(&identity);
-            let mut info = device_info(
-                &gpu_device.caps(),
-                identity,
-                config.guest_arch,
-                guest_ram,
-            );
+            let mut info = device_info(&gpu_device.caps(), identity, config.guest_arch, guest_ram);
             let mut decoder = GraphicsDecoder::new(Arc::clone(&platform), Arc::clone(&region));
             // The device walks the decoder's tables at its loss, placing the driver's fault
             // among their live objects (`fault_walk`).
@@ -1406,9 +1401,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 },
             });
             let cursors: Vec<Arc<HostCursor>> = (0..count)
-                .map(|display| {
-                    Arc::new(HostCursor::new(&platform, &config.callbacks, display))
-                })
+                .map(|display| Arc::new(HostCursor::new(&platform, &config.callbacks, display)))
                 .collect();
             // A host whose GPU's memory is its own may make an image in place over guest pages it
             // imports by their pointer by copying the bytes out and back, so it offers the hold

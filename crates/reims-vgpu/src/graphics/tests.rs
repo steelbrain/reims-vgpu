@@ -2784,7 +2784,9 @@ fn telling(told: &Arc<Mutex<Vec<(Told, std::thread::ThreadId)>>>) -> GraphicsCal
             let told = Told::Glyph(g.width, g.height, g.hot_spot, g.rgba.to_vec());
             glyph.lock().push((told, here()));
         })),
-        cursor_show: Some(Arc::new(move |_, s| show.lock().push((Told::Show(s), here())))),
+        cursor_show: Some(Arc::new(move |_, s| {
+            show.lock().push((Told::Show(s), here()))
+        })),
         cursor_move: Some(Arc::new(move |_| moved.lock().push((Told::Move, here())))),
         ..GraphicsCallbacks::default()
     }
@@ -11854,9 +11856,7 @@ fn a_read_s_hold_answers_a_release_outside_the_read() {
     let reader = Arc::clone(&device);
     let host = std::thread::Builder::new()
         .name("host".into())
-        .spawn(move || {
-            (std::thread::current().id(), read_of(&reader, 0).is_ok())
-        })
+        .spawn(move || (std::thread::current().id(), read_of(&reader, 0).is_ok()))
         .unwrap();
     let reading = committed(&platform, 1)[0];
 

@@ -182,7 +182,11 @@ pub(super) fn draw<'a, P: Platform>(
         RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES => {
             let m: RgfxOpDrawPrimitivesInstances = body(tag, payload)?;
             let vertices = run(m.vertex_start, m.vertex_count);
-            (m.primitive_type, vertices, Instances::Count(m.instance_count))
+            (
+                m.primitive_type,
+                vertices,
+                Instances::Count(m.instance_count),
+            )
         }
         RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE => {
             let m: RgfxOpDrawPrimitivesBase = body(tag, payload)?;
@@ -191,7 +195,11 @@ pub(super) fn draw<'a, P: Platform>(
                 base_vertex: 0,
                 base_instance: m.base_instance,
             };
-            (m.primitive_type, run(m.vertex_start, m.vertex_count), instances)
+            (
+                m.primitive_type,
+                run(m.vertex_start, m.vertex_count),
+                instances,
+            )
         }
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
             let m: RgfxOpDrawIndexedPrimitives = body(tag, payload)?;
@@ -203,7 +211,11 @@ pub(super) fn draw<'a, P: Platform>(
             let m: RgfxOpDrawIndexedPrimitivesInstances = body(tag, payload)?;
             let buffer = (m.index_buffer_obj_id, m.index_buffer_offset);
             let vertices = indexed(m.index_count, m.index_type, buffer)?;
-            (m.primitive_type, vertices, Instances::Count(m.instance_count))
+            (
+                m.primitive_type,
+                vertices,
+                Instances::Count(m.instance_count),
+            )
         }
         RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
             let m: RgfxOpDrawIndexedPrimitivesBase = body(tag, payload)?;

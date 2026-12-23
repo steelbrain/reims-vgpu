@@ -525,11 +525,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// there, rather than with those bytes copied in, as Metal's GPU copy of a buffer made with no
     /// bytes holds. A message without it, or from the length or past it, tells the platform
     /// nothing, and the GPU copy starts as the CPU copy's bytes.
-    pub(super) fn managed_buffer_create(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> Handled {
+    pub(super) fn managed_buffer_create(&self, device: &P::Device, message: &[u8]) -> Handled {
         let m = message_of::<RgfxManagedBufferCreate>(message)?;
         let options = u64::from(m.options);
         if storage_mode(options) != STORAGE_MODE_MANAGED {
@@ -665,11 +661,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// through), counted among the app's ranges once carried out (`summary::managed`). A bad
     /// reference for an object that is no `Managed` buffer; malformed for a range past it: both
     /// found here.
-    pub(super) fn did_modify_range(
-        &self,
-        message: &[u8],
-        drain: Option<Arc<Drain>>,
-    ) -> Handled {
+    pub(super) fn did_modify_range(&self, message: &[u8], drain: Option<Arc<Drain>>) -> Handled {
         let m = message_of::<RgfxBufferDidModifyRange>(message)?;
         // One whose create the host refused holds nothing to bring over ([`super::refused`]).
         if let Some(ObjHandle::Refused(r)) = self.named(m.obj_id) {
@@ -814,11 +806,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Shared pool, or over a pages block's view. A bad reference for a CPU copy that is no such
     /// buffer (a `Managed` one, or one of the GPU's own memory), or is shorter than the layout;
     /// refused for one over pages its process maps read-only ([`Self::copy_admitted`]).
-    pub(super) fn managed_texture(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> Handled {
+    pub(super) fn managed_texture(&self, device: &P::Device, message: &[u8]) -> Handled {
         let m = message_of::<RgfxManagedTextureCreate>(message)?;
         if picked_two_copies(&m) && !self.making_again {
             return Err(DecodeError::Malformed.into());
@@ -939,11 +927,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// buffers answered before it are committed ([`Self::after_submitted`], which `drain` is held
     /// through). A bad reference for an object that is no `Managed` texture; malformed for a
     /// region the layout does not hold: both found here.
-    pub(super) fn replace_region(
-        &self,
-        message: &[u8],
-        drain: Option<Arc<Drain>>,
-    ) -> Handled {
+    pub(super) fn replace_region(&self, message: &[u8], drain: Option<Arc<Drain>>) -> Handled {
         let m = message_of::<RgfxTextureReplaceRegion>(message)?;
         // One whose create the host refused holds nothing to bring over ([`super::refused`]).
         if let Some(ObjHandle::Refused(r)) = self.named(m.obj_id) {

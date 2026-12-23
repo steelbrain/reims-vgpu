@@ -1967,9 +1967,7 @@ mod tests {
     #[test]
     fn a_render_command_off_its_buffers_or_its_pass_is_refused() {
         use crate::core::platform::Encoded;
-        use crate::core::platform::render::{
-            Draw, Instances, RenderCmd, RenderEncoder, Vertices,
-        };
+        use crate::core::platform::render::{Draw, Instances, RenderCmd, RenderEncoder, Vertices};
         use crate::core::platform::types::NsRange;
         use crate::core::platform::values::{AttachmentDesc, ResolveDesc};
         const RECORDED: Encoded = Encoded::RECORDED;

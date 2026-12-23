@@ -829,12 +829,7 @@ mod tests {
     fn mirrors_the_device_caps() {
         let p = Arc::new(FakePlatform::new());
         let caps = p.device().caps();
-        let info = device_info(
-            &caps,
-            p.device().identity_caps(),
-            GuestArch::X86_64,
-            None,
-        );
+        let info = device_info(&caps, p.device().identity_caps(), GuestArch::X86_64, None);
 
         assert_eq!(info.version, RGFX_DEVICE_INFO_VERSION);
         assert_eq!(info.registry_id, caps.registry_id);
@@ -861,12 +856,7 @@ mod tests {
         let p = Arc::new(FakePlatform::new());
         let mut caps = (*p.device().caps()).clone();
         caps.families[6] = Ok(false);
-        let info = device_info(
-            &caps,
-            p.device().identity_caps(),
-            GuestArch::X86_64,
-            None,
-        );
+        let info = device_info(&caps, p.device().identity_caps(), GuestArch::X86_64, None);
         assert_eq!(info.family_count, 21);
         for yes in [2001, 2002, 3001, 3002, 3003, 5001] {
             assert_eq!(family(&info, yes), Some(1), "family {yes}");

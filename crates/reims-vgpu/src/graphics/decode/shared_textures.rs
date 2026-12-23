@@ -393,11 +393,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// and the sender's texture as a view over all of it at the guest-picked resource id (the
     /// module doc). Refused for a storage mode other than Private, a pixel format the device
     /// describes none for (as Metal asserts at any other), and where the platform makes neither.
-    pub(super) fn shared_texture_create(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> Handled {
+    pub(super) fn shared_texture_create(&self, device: &P::Device, message: &[u8]) -> Handled {
         let m = message_of::<RgfxSharedTextureCreate>(message)?;
         if !self.holds_resource_id(m.obj_id, m.resource_id) {
             return Err(DecodeError::BadResourceId.into());

@@ -523,7 +523,11 @@ pub(crate) mod tests {
     fn compute_threadgroup_memory_is_metal_s_on_every_device() {
         for facts in [roomy(), tight()] {
             let limits = caps(&facts).limits;
-            assert_eq!(limits.max_compute_threadgroup_memory, 65536, "{}", facts.name);
+            assert_eq!(
+                limits.max_compute_threadgroup_memory, 65536,
+                "{}",
+                facts.name
+            );
         }
     }
 

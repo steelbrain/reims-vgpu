@@ -6335,11 +6335,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// carried out; a texture of the public form reads the bytes as they lie, and takes nothing.
     /// Its cause, where the message carries one, changes nothing ([`creator`]). A bad reference
     /// for an object that is no texture.
-    fn texture_did_modify_data(
-        &self,
-        message: &[u8],
-        drain: Option<Arc<Drain>>,
-    ) -> Handled {
+    fn texture_did_modify_data(&self, message: &[u8], drain: Option<Arc<Drain>>) -> Handled {
         let m = message_of::<RgfxTextureDidModifyData>(message)?;
         // Its cause and the texture's creator, where the guest took `TEXTURE_CREATOR`: the message
         // is carried out as it would be without them (`creator`).
@@ -6386,12 +6382,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Inserts a new object's handle under its guest-picked id, with the region span it lies over,
     /// where it lies over one.
-    fn insert_over(
-        &self,
-        obj_id: u64,
-        handle: ObjHandle<P>,
-        span: Option<(u64, u64)>,
-    ) -> Handled {
+    fn insert_over(&self, obj_id: u64, handle: ObjHandle<P>, span: Option<(u64, u64)>) -> Handled {
         self.store(obj_id, Entry::of(handle).over(span));
         Ok(())
     }
@@ -6817,11 +6808,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// reply goes to the reflection sink, and its make is finished ([`CompiledPipeline::finish`])
     /// and the pipeline stored ([`Self::finish_pipeline`]). The device's host runs the same steps
     /// with the compile and the finish on a thread of its own.
-    fn decode_pipeline(
-        &mut self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> Handled {
+    fn decode_pipeline(&mut self, device: &P::Device, message: &[u8]) -> Handled {
         let job = match self.prepare_pipeline(message) {
             Ok(job) => job,
             Err(e) => {

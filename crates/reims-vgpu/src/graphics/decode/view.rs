@@ -27,11 +27,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `TEXTURE_VIEW`: the platform's view of the named texture (module doc). Malformed for flags
     /// the wire does not define, or a swizzle without its type, levels and slices; a bad reference
     /// for a parent that is no texture the sender holds; a bad resource id as for any texture.
-    pub(super) fn texture_view(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> Handled {
+    pub(super) fn texture_view(&self, device: &P::Device, message: &[u8]) -> Handled {
         let m = message_of::<RgfxTextureView>(message)?;
         let subrange = m.flags & RGFX_TEXTURE_VIEW_SUBRANGE != 0;
         let swizzled = m.flags & RGFX_TEXTURE_VIEW_SWIZZLE != 0;

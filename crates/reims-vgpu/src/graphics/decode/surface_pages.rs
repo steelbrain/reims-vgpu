@@ -3395,11 +3395,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     }
 
     /// [`Self::buffer_over_surface_pages`], untimed.
-    fn over_surface_pages(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> super::Handled {
+    fn over_surface_pages(&self, device: &P::Device, message: &[u8]) -> super::Handled {
         let m = super::message_of::<RgfxBufferOverSurfacePages>(message)?;
         if !self.in_own_block(m.block_offset, m.block_size) {
             return Err(super::DecodeError::BadReference.into());
@@ -3517,11 +3513,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     /// of pages its process maps read-only whose options do not drop its GPU writes
     /// ([`Self::read_only_pages_admit`]). A buffer made over such a block is counted, with its
     /// length ([`READ_ONLY_PAGES_BUFFERS`], [`READ_ONLY_PAGES_KIB`]).
-    pub(super) fn buffer_over_pages(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> super::Handled {
+    pub(super) fn buffer_over_pages(&self, device: &P::Device, message: &[u8]) -> super::Handled {
         let m = super::message_of::<RgfxBufferOverPages>(message)?;
         if !self.in_own_block(m.block_offset, m.block_size) {
             return Err(super::DecodeError::BadReference.into());

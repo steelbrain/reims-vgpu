@@ -913,11 +913,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// A library create carried out at once, as the device's host runs its three steps
     /// ([`Self::prepare_library`], [`make_library`], [`Self::finish_library`]); the `COMPLETE` it
     /// owes is not posted.
-    pub(super) fn decode_library(
-        &self,
-        device: &P::Device,
-        message: &[u8],
-    ) -> Handled {
+    pub(super) fn decode_library(&self, device: &P::Device, message: &[u8]) -> Handled {
         let job = match self.prepare_library(message) {
             LibraryStart::Make(job) => job,
             LibraryStart::Chunk => return Ok(()),

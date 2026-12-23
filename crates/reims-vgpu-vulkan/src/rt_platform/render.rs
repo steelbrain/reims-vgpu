@@ -1537,10 +1537,7 @@ fn index_read(vertices: Vertices<'_, RtPlatform>, used: &Used) {
 /// past rt's 32 bits, or a primitive or index type Metal has none of; whether a pipeline state is
 /// set is the caller's to check ([`set`]).
 #[inline]
-fn draw(
-    encoder: &mut rt::RenderCommandEncoder,
-    drawn: Draw<'_, RtPlatform>,
-) -> Result<(), Stop> {
+fn draw(encoder: &mut rt::RenderCommandEncoder, drawn: Draw<'_, RtPlatform>) -> Result<(), Stop> {
     let Draw {
         primitive_type,
         vertices,

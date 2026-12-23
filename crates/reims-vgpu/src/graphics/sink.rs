@@ -1597,7 +1597,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let converter = self.converter()?;
             let strip = Strip {
                 converter: &converter,
-                pipeline: &converter.pipeline(&self.device, Drawn::Frame, texture.pixel_format())?,
+                pipeline: &converter.pipeline(
+                    &self.device,
+                    Drawn::Frame,
+                    texture.pixel_format(),
+                )?,
                 binds: vec![RenderCmd::SetFragmentTexture {
                     texture: Some(surface),
                     index: 0,
@@ -1873,7 +1877,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         };
         let mut binds = Vec::new();
         if let Some(buffers) = &buffers {
-            for (index, buffer) in (0..).zip([&buffers.properties].into_iter().chain(&buffers.tables)) {
+            for (index, buffer) in
+                (0..).zip([&buffers.properties].into_iter().chain(&buffers.tables))
+            {
                 binds.push(RenderCmd::SetFragmentBuffer {
                     buffer: Some(buffer),
                     offset: 0,

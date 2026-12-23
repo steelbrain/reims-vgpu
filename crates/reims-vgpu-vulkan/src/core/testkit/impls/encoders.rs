@@ -682,8 +682,12 @@ pub(super) fn render_refusal(
                 .or(i32::try_from(base_vertex).is_err().then_some(Refusal::Wide))
                 .or(primitive(primitive_type))
                 .or(index.and_then(|(index_type, offset)| {
-                    named::<IndexType>(index_type)
-                        .or(indices(index_type, offset, count, lengths.index))
+                    named::<IndexType>(index_type).or(indices(
+                        index_type,
+                        offset,
+                        count,
+                        lengths.index,
+                    ))
                 }))
         }
         RenderCmd::DrawPrimitivesIndirect {
