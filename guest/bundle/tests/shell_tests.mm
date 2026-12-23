@@ -1905,7 +1905,8 @@ void test_shared_event_token_refusals()
 	CHECK(sendRefs(port) == 1);
 	mach_port_deallocate(mach_task_self(), port);
 
-	// An export the kext refused or failed: no port, no handle, nothing held.
+	// An export the kext refused or failed: no port, no handle, nothing held, and each ask asks the
+	// kext again.
 	Fixture fx;
 	fx.ser.setEventSharer(&FakeTokenKext::share, &FakeTokenKext::take, &kext);
 	for (int refused = 0; refused < 2; refused++) {
@@ -1916,9 +1917,10 @@ void test_shared_event_token_refusals()
 			                                                           device:nil
 			                                                       serializer:&fx.ser];
 			CHECK(ev != nil);
+			const size_t before = kext.exported.size();
 			CHECK([ev eventPort] == MACH_PORT_NULL);
 			CHECK([ev newSharedEventHandle] == nil);
-			CHECK(kext.exported.size() == static_cast<size_t>(refused + 1));
+			CHECK(kext.exported.size() == before + 2);
 			ev = nil;
 		}
 	}
