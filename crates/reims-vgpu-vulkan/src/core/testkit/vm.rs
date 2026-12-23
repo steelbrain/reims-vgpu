@@ -124,6 +124,9 @@ impl Alias {
         ) else {
             return;
         };
+        if d == self.shadow && s == self.shadow {
+            return;
+        }
         for (i, ((dv, sv), sh)) in d
             .iter()
             .zip(s.iter())
