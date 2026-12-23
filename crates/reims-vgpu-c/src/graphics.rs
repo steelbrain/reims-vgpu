@@ -549,7 +549,9 @@ unsafe fn live<'a>(device: *const RvgGraphicsDevice, call: &'static str) -> &'a 
 /// refusal runs each, the windows' first, display 0's first. Refusals: RVG_ERR_INVALID_ARGUMENT,
 /// RVG_ERR_HOST_RESOURCES (the host refused the region's memory, a pipe or a thread, or has no GPU
 /// device the library can use: none, or one its driver refused; or the GPU refused the pool's host
-/// memory, `pool_host_memory`). Calls back: never, but a refusal's destroys.
+/// memory, `pool_host_memory`). A refusal lets go of the GPU device it opened, as the release of
+/// the process's last graphics device does and with its wait, since the host's next step may be its
+/// exit. Calls back: never, but a refusal's destroys.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `device` is NULL or writable.
@@ -765,7 +767,12 @@ unsafe fn create(
             unsafe { device.write(h) };
             RVG_OK
         }
-        Err(e) => refuse(status(e)),
+        Err(e) => {
+            // The host knows of no device to release, and may exit on the refusal: no GPU device
+            // of the platform's stays live for the driver's exit handlers.
+            let _ = GraphicsDevice::<Plat>::let_go_of_gpu(reims_vgpu::LET_GO_BOUND);
+            refuse(status(e))
+        }
     }
 }
 

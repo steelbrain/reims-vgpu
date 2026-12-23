@@ -703,11 +703,41 @@ static void check_bluetooth(void) {
     rvg_bluetooth_device_release(NULL);
 }
 
+/* A create refused after the library opened the GPU device, for a memory map whose ranges overlap,
+ * in a process that made no other: the host then exits, as QEMU does, with no device to release
+ * and no quiesce. What the quiesce answers here says whether a GPU device is left live. */
+static int refused_create(void) {
+    static _Atomic int destroyed;
+    const uint64_t length = 16ull << 20;
+    RamFile ram_file;
+    void *shared = ram_map(length, &ram_file);
+    CHECK(shared != NULL);
+    RvgMemoryRange ranges[2] = {{0x40000000ull, length, shared}, {0x40800000ull, length, shared}};
+    RvgMemoryMap map = {ranges, 2};
+    RvgGraphicsCallbacks cb;
+    memset(&cb, 0, sizeof cb);
+    cb.struct_size = sizeof cb;
+    cb.ctx = &destroyed;
+    cb.destroy = on_graphics_destroy;
+    RvgGraphicsDeviceConfig c = {
+        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
+    RvgGraphicsDevice *d = NULL;
+    CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+    CHECK(d == NULL && destroyed == 1);
+    bool may_exit = rvg_quiesce_for_exit(5000);
+    printf("harness: after a refused create, quiesce answered %s\n", may_exit ? "true" : "false");
+    fflush(NULL);
+    _Exit(failures ? 1 : 0);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "die-null") == 0) {
         rvg_graphics_device_reset(NULL);
         puts("survived");
         return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "refused-create") == 0) {
+        return refused_create();
     }
     check_status();
     check_graphics();

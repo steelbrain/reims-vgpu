@@ -150,6 +150,10 @@ fn run(h: &Harness, args: &[&str]) -> Output {
     if args.first() == Some(&"die-null") {
         no_core_at_spawn(&mut command);
     }
+    // Its test reads why the create was refused, which the library logs.
+    if args.first() == Some(&"refused-create") {
+        command.env("REIMS_VGPU_LOG", "warn");
+    }
     command.args(args);
     if cfg!(windows) {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -181,6 +185,29 @@ fn c_harness_passes() {
     // By lines, which end in "\r\n" where the harness, a C program, writes its stdout on Windows.
     let answered = "harness: quiesce answered true";
     assert!(stdout.lines().any(|line| line == answered), "{stdout}");
+}
+
+/// A create refused once the GPU device is open leaves none live: the host has no device to
+/// release, and QEMU then ends with `exit`, which runs the driver's exit handlers
+#[test]
+fn a_refused_create_leaves_no_gpu_device_live() {
+    let h = harness("refused");
+    let missing = h.vulkan_missing.join(" and ");
+    assert!(missing.is_empty(), "no Vulkan driver to run on: {missing}");
+    let out = run(&h, &["refused-create"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    let answered = "harness: after a refused create, quiesce answered true";
+    assert!(
+        stdout.lines().any(|line| line == answered),
+        "{stdout}\n{stderr}"
+    );
+    let overlap = "starts before the previous one's end";
+    assert!(
+        stderr.contains(overlap),
+        "refused for another reason: {stderr}"
+    );
 }
 
 /// On macOS the dylib's install name is `@rpath/libreims_vgpu_c.dylib`, and the harness links it

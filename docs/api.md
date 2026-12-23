@@ -188,6 +188,9 @@ on other threads than the exiting one, at most 2 s, or 60 s while a pipeline com
 Work that would begin once it ran parks its thread for good instead, so none runs beside the GPU
 driver's destructors. The host does nothing for it.
 
+A create refused once the GPU device is open lets go of it the same way as the last release, where
+no graphics device lives, as the host has no device to release and QEMU then exits.
+
 ### The time on each line
 
 Every line the library writes on stderr starts with its time and a space: the host's wall clock
