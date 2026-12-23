@@ -81,7 +81,7 @@ int main()
 	}
 
 	// A pass's posts: tried once where there is room; where there is none, the host is asked and
-	// they are tried once more, no further, and not at all where it cannot be asked.
+	// they are tried once more, no further.
 	{
 		uint32_t tries = 0, asks = 0, last = 0;
 		const auto full = [&tries] {
@@ -89,26 +89,21 @@ int main()
 			return kDid | kNoRoom;
 		};
 		check(rgfxPassPosts(
-		          kNoRoom, [&tries] { return tries++, kDid; }, [&asks] { return asks++, true; },
-		          &last) == kDid &&
+		          kNoRoom, [&tries] { return tries++, kDid; }, [&asks] { asks++; }, &last) ==
+		              kDid &&
 		          last == kDid && tries == 1 && asks == 0,
 		      "room: one try, nothing asked");
 		tries = 0;
-		check(rgfxPassPosts(kNoRoom, full, [&asks] { return asks++, true; }, &last) ==
+		check(rgfxPassPosts(kNoRoom, full, [&asks] { asks++; }, &last) ==
 		              (kDid | kNoRoom) &&
 		          (last & kNoRoom) && tries == 2 && asks == 1,
 		      "no room: asked, tried once more, and left for a later pass");
-		tries = asks = 0;
-		check(rgfxPassPosts(kNoRoom, full, [&asks] { return asks++, false; }, &last) ==
-		              (kDid | kNoRoom) &&
-		          tries == 1 && asks == 1,
-		      "a host that gives no word of room: one try");
 		// The host made room between the try and the ask, which it then says nothing of.
 		tries = 0;
 		check(rgfxPassPosts(
 		          kNoRoom,
 		          [&tries]() -> uint32_t { return tries++ == 0 ? kDid | kNoRoom : kDid; },
-		          [] { return true; }, &last) == (kDid | kNoRoom) &&
+		          [] {}, &last) == (kDid | kNoRoom) &&
 		          last == kDid && tries == 2,
 		      "room made before the ask is found by the second try");
 	}

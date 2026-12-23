@@ -58,16 +58,17 @@ inline RgfxKeptAgain rgfxPostKept(RgfxKeptPost<Message> &k, Post post)
 }
 
 // The pass's own posts: `postAll()` tries each and answers what it did, `noRoom` among its bits
-// where one found no room. There `ask()` asks the host to say once there is room, false where it
-// cannot, and they are tried once more, since the host may have made the room before it was asked
-// and then says nothing: as ReimsGraphics::post asks and looks again. What the last try answered
+// where one found no room. There `ask()` asks the host to say once there is room, and they are
+// tried once more, since the host may have made the room before it was asked and then says nothing: as ReimsGraphics::post asks and looks again. What the last try answered
 // goes into `*last`; what they did between them is returned.
 template <class PostAll, class Ask>
 inline uint32_t rgfxPassPosts(uint32_t noRoom, PostAll postAll, Ask ask, uint32_t *last)
 {
 	uint32_t did = *last = postAll();
-	if ((*last & noRoom) != 0 && ask())
+	if ((*last & noRoom) != 0) {
+		ask();
 		did |= *last = postAll();
+	}
 	return did;
 }
 

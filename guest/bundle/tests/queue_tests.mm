@@ -2887,7 +2887,7 @@ void test_the_device_s_stop_ends_a_commit_s_wait_for_room()
 		Queue q(true);
 		auto room = std::make_shared<RgfxRingRoomEvents>();
 		[q.queue sharedReplyReader]->setRoomEvents(room);
-		q.submitWriter.setRoomEvents(room, true);
+		q.submitWriter.setRoomEvents(room);
 		Driven driven({&q});
 		uint8_t filler[256] = {};
 		while (q.submitWriter.tryPost(RGFX_CMD_COMMAND_BUFFER, filler, sizeof(filler), nullptr)) {

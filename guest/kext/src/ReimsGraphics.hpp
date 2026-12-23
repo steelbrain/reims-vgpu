@@ -327,12 +327,11 @@ public:
 	// device is not ready. Thread context only, never on the work loop.
 	UInt64 roomMark() const;
 	bool waitForRoom(UInt64 mark, uint64_t deadline);
-	// Where the host took SUBMIT_ROOM: tells it that a post waits for room on the control ring
-	// (producer_waiting 1, then a full fence), so its next take posts RGFX_EVT_SUBMIT_ROOM, whose
-	// pass wakes the post. The caller then looks once more before waitForRoom: either that look
-	// finds what the host took, or the host's take finds the flag. False, nothing done, where the
-	// host did not take it.
-	bool askForRoom();
+	// Tells the host that a post waits for room on the control ring (producer_waiting 1, then a
+	// full fence), so its next take posts RGFX_EVT_SUBMIT_ROOM, whose pass wakes the post. The
+	// caller then looks once more before waitForRoom: either that look finds what the host took,
+	// or the host's take finds the flag.
+	void askForRoom();
 	bool addPipe(OSObject *client, PipeVblankHook vblank, PipePresentHook present);
 	void removePipe(OSObject *client);
 	void setPipeVblankEnabled(OSObject *client, bool enabled);
@@ -672,8 +671,6 @@ private:
 	// What the work loop's pass leaves for the vector's filter (RgfxPassWanted.hpp): the control
 	// completion ring's count its last take left, and whether a post of its own found no room.
 	RgfxPassWords passWords;
-	// The host took SUBMIT_ROOM (askForRoom), set before `ready`.
-	bool submitRoom;
 	// The host took DISPLAY_COLOR (displayColor), set before `ready`.
 	bool displayColorTaken;
 #if defined(__arm64e__)

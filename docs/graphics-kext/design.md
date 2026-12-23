@@ -6446,11 +6446,10 @@ turns as the guest's queue holds ("What a walk sees"). The host's queue
 accepts any count of 32 bits but 0, which metal2vulkan's runtime refuses
 (`Device::new_command_queue`); the device refuses a create carrying 0 before
 the host sees it. A commit
-that still finds the ring full rings the doorbell and, where the device's word
-holds `SUBMIT_ROOM`, sets the ring's `producer_waiting`, looks once more, and
-waits for the host's `SUBMIT_ROOM` record on the queue's completion ring, which
-the queue's reader hands to the ring's writer, with a 20 ms backstop. Without
-the bit it sleeps 20 µs, doubling to 1 ms, between looks. Each buffer's
+that still finds the ring full rings the doorbell, sets the ring's
+`producer_waiting`, looks once more, and waits for the host's `SUBMIT_ROOM`
+record on the queue's completion ring, which the queue's reader hands to the
+ring's writer, with a 20 ms backstop. Each buffer's
 completion is expected before the host can see it, under the ring's lock.
 
 Metal splits one command buffer into several kernel submissions (a render pass;

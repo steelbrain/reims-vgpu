@@ -637,8 +637,9 @@ IOReturn RgfxDisplayPipeUserClient::post(const UInt8 *t, UInt32 id, UInt32 plane
 		r = framebuffer->postPresent(present, id, flags, &seqno);
 		if (r != kIOReturnNoSpace)
 			break;
-		if (framebuffer->askForRoom() &&
-		    (r = framebuffer->postPresent(present, id, flags, &seqno)) != kIOReturnNoSpace)
+		framebuffer->askForRoom();
+		r = framebuffer->postPresent(present, id, flags, &seqno);
+		if (r != kIOReturnNoSpace)
 			break;
 		IOLockUnlock(lock);
 		const bool more = framebuffer->waitForRoom(mark, ringDeadline);

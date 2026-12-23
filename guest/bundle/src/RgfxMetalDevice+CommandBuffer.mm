@@ -126,13 +126,11 @@ constexpr uint32_t kQueueCompleteDataSize = 32768;
 	// takes them, where the device's word holds GUEST_TIMES.
 	queue.stampsGuestTimes = caps != nullptr && (caps->features() & RGFX_FEATURE_GUEST_TIMES) != 0;
 	// A commit that finds the queue's ring full waits for the host's room record on the queue's
-	// completion ring, which the reader hands to the ring's writer, where the device's word holds
-	// SUBMIT_ROOM; else it sleeps between looks (RgfxRingWriter::post). Either way the reader
-	// stops the wait at the device's stop (RgfxReplyReader::stop).
+	// completion ring, which the reader hands to the ring's writer (RgfxRingWriter::post). The
+	// reader stops the wait at the device's stop (RgfxReplyReader::stop).
 	auto room = std::make_shared<RgfxRingRoomEvents>();
 	reader->setRoomEvents(room);
-	submit->setRoomEvents(room,
-	                      caps != nullptr && (caps->features() & RGFX_FEATURE_SUBMIT_ROOM) != 0);
+	submit->setRoomEvents(room);
 	// A buffer that asks for its CB_SUBMITTED rings its doorbell apart from the rest, so the
 	// host may take the rest with no exit to its process, where the device's word holds
 	// DOORBELL_ASKS.

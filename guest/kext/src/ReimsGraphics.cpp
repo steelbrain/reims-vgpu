@@ -296,7 +296,8 @@ IOReturn ReimsGraphics::post(UInt32 type, const void *message, UInt32 size, UInt
 			return kIOReturnSuccess;
 		if (!ready)
 			return kIOReturnNotReady;
-		if (askForRoom() && tryPost(type, message, size, seqno, waiterSeqno))
+		askForRoom();
+		if (tryPost(type, message, size, seqno, waiterSeqno))
 			return kIOReturnSuccess;
 		if (!waitForRoom(mark, deadline)) {
 			// Once per command type a boot: every post meets a ring that stays full.
@@ -313,15 +314,12 @@ UInt64 ReimsGraphics::roomMark() const
 	return rgfxRingRoomMark(isHead() ? device->room : room);
 }
 
-bool ReimsGraphics::askForRoom()
+void ReimsGraphics::askForRoom()
 {
 	if (isHead())
 		return device->askForRoom();
-	if (!submitRoom)
-		return false;
 	store32(ring(RGFX_CONTROL_SUBMIT_OFFSET) + kRingProducerWaiting, 1);
 	fullFence();
-	return true;
 }
 
 bool ReimsGraphics::waitForRoom(UInt64 mark, uint64_t deadline)
@@ -329,8 +327,7 @@ bool ReimsGraphics::waitForRoom(UInt64 mark, uint64_t deadline)
 	if (isHead())
 		return device->waitForRoom(mark, deadline);
 	uint64_t backstop = 0;
-	nanoseconds_to_absolutetime(static_cast<uint64_t>(rgfxRingRoomBackstopUs(submitRoom)) * 1000,
-	                            &backstop);
+	nanoseconds_to_absolutetime(uint64_t{kRgfxRingRoomBackstopUs} * 1000, &backstop);
 	rgfxRingRoomWait(room);
 	bool log = false;
 	RgfxRingRoomStats seen = {};
@@ -845,7 +842,7 @@ void ReimsGraphics::service()
 		    }
 		    return tried;
 	    },
-	    [this] { return askForRoom(); }, &last);
+	    [this] { askForRoom(); }, &last);
 	releaseDisplays(fbs, n);
 	// A post that found no room is tried again at the next pass: the next interrupt's filter
 	// finds `retry` set, the host's SUBMIT_ROOM's among them, or, where one was counted since the
@@ -2058,7 +2055,6 @@ bool ReimsGraphics::start(IOService *provider)
 	bootScreenCleared = false;
 	modeSet.reset();
 	taken = false;
-	submitRoom = false;
 	displayColorTaken = false;
 	displayScaleTaken = false;
 	displayRateTaken = false;
@@ -2250,7 +2246,6 @@ bool ReimsGraphics::start(IOService *provider)
 		setProperty("RgfxFeaturesOffered", offered, 64);
 		setProperty("RgfxFeaturesWanted", wanted, 64);
 		setProperty("RgfxFeaturesTaken", took, 64);
-		submitRoom = (took & RGFX_FEATURE_SUBMIT_ROOM) != 0;
 		displayColorTaken = (took & RGFX_FEATURE_DISPLAY_COLOR) != 0;
 		displayScaleTaken = (took & RGFX_FEATURE_DISPLAY_SCALE) != 0;
 		displayPowerTaken = (took & RGFX_FEATURE_DISPLAY_POWER) != 0;
@@ -3850,7 +3845,10 @@ IOReturn ReimsGraphics::postRun(UInt32 type, const void *messages, UInt32 size, 
 		if (!ready)
 			return kIOReturnNotReady;
 		const UInt64 mark = roomMark();
-		if (look() || (askForRoom() && look()))
+		if (look())
+			break;
+		askForRoom();
+		if (look())
 			break;
 		if (!waitForRoom(mark, deadline)) {
 			UInt32 t = 0, m = 0;
