@@ -609,11 +609,11 @@ mod tests {
 
     use super::super::no_raise;
     use super::super::surface_cache::tests::{
-        NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
-        complete_staged, copies, counted, download, download_answered, encoder_message,
-        encoder_with, fail_staged, failed, lock_while_read, pages_id, queues, ram_at, ram_bytes,
-        reading, release, surface_texture, surface_texture_as, surface_textures, surfaces_message,
-        use_flagged, use_surfaces,
+        NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_one,
+        complete_round, complete_staged, copies, counted, download, download_answered,
+        encoder_message, encoder_with, fail_one, fail_staged, failed, lock_while_read, pages_id,
+        queues, ram_at, ram_bytes, reading, release, surface_texture, surface_texture_as,
+        surface_textures, surfaces_message, use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
     use super::*;
@@ -6358,6 +6358,118 @@ mod tests {
 
         let (out, (done, refused)) = asked(&r);
         assert_eq!(out, 1, "again");
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// The one command buffer in flight, a download's copy; then, `write` having encoded and the
+    /// GPU having ended a write with it in flight still, the copy of a second download, that
+    /// download's answers with it.
+    #[allow(clippy::type_complexity)] // the two copies and the answers the tests read
+    fn copy_behind(
+        r: &mut Rig,
+        write: impl FnOnce(&mut Rig),
+    ) -> (
+        [reims_vgpu_vulkan::core::platform::ObjId; 2],
+        (Arc<AtomicBool>, Arc<AtomicBool>),
+    ) {
+        let first = r.p.world().committed();
+        let [first] = first[..] else {
+            panic!("one copy in flight: {first:?}");
+        };
+        let behind = |r: &Rig| {
+            let mut ids = r.p.world().committed();
+            ids.retain(|&id| id != first);
+            ids
+        };
+        write(r);
+        while let Some(&id) = behind(r).first() {
+            complete_one(r, id);
+            r.dec.caches().lands_out().flush();
+        }
+        let answers = download_answered(r, BLOCK);
+        let second = behind(r);
+        let [second] = second[..] else {
+            panic!("one copy behind it: {second:?}");
+        };
+        ([first, second], answers)
+    }
+
+    /// A download made while the copy of the one before it is in flight moves only what was
+    /// written since, so where that copy ends in error its own lands short too, though the GPU
+    /// carried it out: it is answered refused, not done over pages that lack the first one's
+    /// bytes, and the next download takes the shapes of both (`surface_cache`'s module doc,
+    /// "Refused copies")
+    #[test]
+    fn a_download_behind_a_copy_that_ends_in_error_is_refused_and_both_are_copied_again() {
+        let mut r = shaped_staged();
+        let one = writable_at(&mut r, 25, 0);
+        let two = writable_at(&mut r, 26, 2048);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        let asked = |r: &Rig| {
+            let mark = r.p.call_log().mark();
+            let answers = download_answered(r, BLOCK);
+            let back = written_back(&r.p.call_log().since(mark));
+            let mut images: Vec<u64> = back.iter().map(|&(image, _, _)| image).collect();
+            images.sort_unstable();
+            (images, answers)
+        };
+        let (images, (done, refused)) = asked(&r);
+        assert_eq!(images, [one]);
+
+        let mark = r.p.call_log().mark();
+        let ([first, second], (done_too, refused_too)) =
+            copy_behind(&mut r, |r| shader_writes(r, 0x101, 26));
+        let back = written_back(&r.p.call_log().since(mark));
+        assert!(back.iter().all(|&(image, _, _)| image == two), "{back:?}");
+        fail_one(&r, first, 1);
+        complete_one(&r, second);
+        r.dec.caches().lands_out().flush();
+        assert!(refused.load(Ordering::SeqCst) && !done.load(Ordering::SeqCst));
+        assert!(refused_too.load(Ordering::SeqCst) && !done_too.load(Ordering::SeqCst));
+
+        let (images, (done, refused)) = asked(&r);
+        let mut both = [one, two];
+        both.sort_unstable();
+        assert_eq!(images, both, "the shapes of both");
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// The same for writes over the cache's buffer itself, which no shape holds, with the second
+    /// copy's end seen first: its download waits for the first copy's, and the next download
+    /// copies the buffer again
+    #[test]
+    fn a_download_behind_a_copy_in_flight_waits_for_it_and_is_refused_with_it() {
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        buffer_made(&r);
+        over_buffer(&mut r, 30, (32, 8));
+        source(&mut r);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        blits_with(&mut r, 0x101, true, &[write_op(30, (32, 8))]);
+        complete_staged(&r);
+        let (done, refused) = download_answered(&r, BLOCK);
+
+        let ([first, second], (done_too, refused_too)) = copy_behind(&mut r, |r| {
+            blits_with(r, 0x102, true, &[write_op(30, (32, 8))]);
+        });
+        complete_one(&r, second);
+        r.dec.caches().lands_out().flush();
+        let answered = [&done, &refused, &done_too, &refused_too];
+        assert!(answered.iter().all(|a| !a.load(Ordering::SeqCst)), "none yet");
+        fail_one(&r, first, 1);
+        r.dec.caches().lands_out().flush();
+        assert!(refused.load(Ordering::SeqCst) && !done.load(Ordering::SeqCst));
+        assert!(refused_too.load(Ordering::SeqCst) && !done_too.load(Ordering::SeqCst));
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let calls = copies(&r.p.call_log().since(mark));
+        let out = calls.iter().filter(|&&(from, _)| from == cache).count();
+        assert_eq!(out, 1, "the buffer again");
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
     }

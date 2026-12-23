@@ -480,7 +480,9 @@
 //!   round on and commits no later round, and once it is taken back the shapes it took into the
 //!   pages ([`Landing::took`]) are dirty again, and the record holds again the bytes it was to
 //!   move ([`OutCopy::moved`]), a write through a texture or a buffer over the cache's among
-//!   them. An early copy refused is not made, its command buffer not committed.
+//!   them. A copy out made while the one before it was in flight moves none of that one's bytes,
+//!   so it lands after it, and short where that one landed short ([`Lands`]). An early copy
+//!   refused is not made, its command buffer not committed.
 //!   A fill whose command buffer ends in error fails each command buffer that waited for it, as
 //!   it reads what the fill did not write ([`Fills::fail_with`]): with `OutOfMemory` where the
 //!   fill ended with that, else with `Internal`. The cache is filled from its pages again at its
@@ -1301,11 +1303,9 @@ impl<P: Platform> SurfaceCache<P> {
             .collect()
     }
 
-    /// The shapes the copies into the pages took that have not landed ([`Landing::took`]).
+    /// The shapes the copies into the pages took that have not landed whole ([`Landing::took`]).
     fn landing_shapes(&self) -> Vec<shapes::ShapeRef> {
-        (self.out.as_ref())
-            .filter(|out| !out.landing.landed())
-            .map_or_else(Vec::new, |out| out.landing.shapes())
+        (self.out.as_ref()).map_or_else(Vec::new, |out| out.landing.shapes())
     }
 
     /// Whether a copy of the cache out to its pages moves none of its bytes, with no shape
@@ -1640,7 +1640,8 @@ struct OutCopy<P: Platform> {
     landing: Arc<Landing>,
     own: Option<P::SharedEvent>,
     /// The record as its encode found it ([`SurfaceCache::changed`]), which it emptied, with that
-    /// of the copy before it that had not landed: what the pages lack still where it lands short.
+    /// of the copy before it that had not landed whole: what the pages lack still where it lands
+    /// short.
     moved: Changed,
 }
 
@@ -1709,8 +1710,8 @@ struct Landing {
     /// release's pace ([`ReleasePace`]).
     times: Mutex<CopyTimes>,
     /// The shapes whose writes it takes into the pages, clean from its encode on, with those of
-    /// the copy before it that had not landed: referenced until it lands, as the pages lack them
-    /// till then ([`SurfaceCache::shapes_ahead`]), and dirty again where it lands short
+    /// the copy before it that had not landed whole: referenced until it lands, as the pages lack
+    /// them till then ([`SurfaceCache::shapes_ahead`]), and dirty again where it lands short
     /// ([`SurfaceCache::take_refused_out`]).
     took: Mutex<Vec<shapes::ShapeRef>>,
 }
@@ -1893,6 +1894,40 @@ impl CopyAnswers {
     }
 }
 
+/// What lands a copy out of a cache ([`SurfaceCaches::write_back`]) once its own last command
+/// buffer has completed.
+struct Lands {
+    landing: Arc<Landing>,
+    /// The cache's copy before it, where that had not landed whole as this one was encoded: its
+    /// bytes are in no piece of this one, so this one lands once it has, and short where it did.
+    before: Option<Arc<Landing>>,
+    answers: CopyAnswers,
+}
+
+impl Lands {
+    /// The copy's own part ended, `whole` where it moved all it was to, with `gpu`, its GPU times,
+    /// and `staged`, its bytes' time into the pages.
+    fn land(self, gpu: Option<(u64, u64)>, staged: std::time::Duration, whole: bool) {
+        let Lands {
+            landing,
+            before,
+            answers,
+        } = self;
+        let land = move |before: bool| {
+            let whole = whole && before;
+            if !whole {
+                landing.refuse();
+            }
+            landing.land_timed(gpu, staged);
+            answers.landed(whole);
+        };
+        match before {
+            Some(before) => before.then(Box::new(land)),
+            None => land(true),
+        }
+    }
+}
+
 impl Landing {
     /// A copy in flight.
     fn new() -> Arc<Self> {
@@ -1933,6 +1968,11 @@ impl Landing {
     /// Whether the copy landed short of what it was to move ([`Self::refuse`]).
     fn refused(&self) -> bool {
         self.refused.load(Ordering::Acquire)
+    }
+
+    /// Whether the pages hold all the copy was to move.
+    fn landed_whole(&self) -> bool {
+        self.landed() && !self.refused()
     }
 
     /// [`Self::landed`], its lock tried: `None` where it is held.
@@ -9093,7 +9133,12 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         };
         let landing = Landing::new();
-        let lands = Arc::clone(&landing);
+        let before = (cache.out.as_ref()).filter(|out| !out.landing.landed_whole());
+        let lands = Lands {
+            landing: Arc::clone(&landing),
+            before: before.map(|out| Arc::clone(&out.landing)),
+            answers,
+        };
         let gpu = Arc::clone(&self.copy_gpu);
         let shapes_of =
             (cache.shapes).copied(|s| downloaded.contains(&s.id()) || back.contains(&s.id()));
@@ -9108,11 +9153,7 @@ impl<P: Platform> SurfaceCaches<P> {
             (Some(staged), Some(second)) => {
                 let end: CopyEnd = Box::new(move |gpu_times, took, all| {
                     drop(held);
-                    if !all {
-                        lands.refuse();
-                    }
-                    lands.land_timed(gpu_times, took);
-                    answers.landed(all);
+                    lands.land(gpu_times, took, all);
                 });
                 let circulation = Arc::new(Circulation {
                     block,
@@ -9149,12 +9190,7 @@ impl<P: Platform> SurfaceCaches<P> {
                                 .map_or(std::time::Duration::ZERO, |(now, at)| {
                                     now().saturating_duration_since(at)
                                 });
-                            let whole = whole && !failed;
-                            if !whole {
-                                lands.refuse();
-                            }
-                            lands.land_timed(gpu_times, took);
-                            answers.landed(whole);
+                            lands.land(gpu_times, took, whole && !failed);
                         };
                         lands_out.submit_waitless(block, Box::new(lands_now));
                     }),
@@ -9168,11 +9204,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     Box::new(move |info: CompletedInfo| {
                         CopyGpu::add(&gpu.out, &shapes_of, info.gpu_times_ns);
                         let whole = whole && !out_failed(&info, block);
-                        if !whole {
-                            lands.refuse();
-                        }
-                        lands.land_timed(info.gpu_times_ns, std::time::Duration::ZERO);
-                        answers.landed(whole);
+                        lands.land(info.gpu_times_ns, std::time::Duration::ZERO, whole);
                     }),
                 )?;
                 cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
@@ -9217,7 +9249,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 took.extend(taken.filter_map(|&id| cache.shapes.reference(id)));
             }
             *landing.took.lock() = took;
-            if let Some(before) = cache.out.take_if(|out| !out.landing.landed()) {
+            if let Some(before) = cache.out.take().filter(|out| !out.landing.landed_whole()) {
                 moved.join(before.moved);
             }
             cache.out = Some(OutCopy {
@@ -22554,20 +22586,26 @@ pub(super) mod tests {
 
     /// [`fail_staged`], each with the error of code `code` in Metal's command buffer domain.
     pub(crate) fn fail_staged_as(r: &Rig, code: i64) {
-        use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
         for id in r.p.world().committed() {
-            let error = NsErrorText {
-                domain: "MTLCommandBufferErrorDomain".to_owned(),
-                code,
-                description: "Internal Error".to_owned(),
-            };
-            let status = CommandBufferStatus::ERROR;
-            assert!(
-                (r.p.world()).complete(id, status, Some(error), CompleteOn::Caller),
-                "{id:?} in flight"
-            );
+            fail_one(r, id, code);
         }
         r.dec.caches().lands_out().flush();
+    }
+
+    /// Completes the command buffer `id` in error, as [`fail_staged_as`] ends each, with no wait
+    /// for what its handlers hand the caches' own threads.
+    pub(crate) fn fail_one(r: &Rig, id: reims_vgpu_vulkan::core::platform::ObjId, code: i64) {
+        use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
+        let error = NsErrorText {
+            domain: "MTLCommandBufferErrorDomain".to_owned(),
+            code,
+            description: "Internal Error".to_owned(),
+        };
+        let status = CommandBufferStatus::ERROR;
+        assert!(
+            (r.p.world()).complete(id, status, Some(error), CompleteOn::Caller),
+            "{id:?} in flight"
+        );
     }
 
     /// A download of the block at `block`'s cache, as [`download_answered`], while a thread of the
@@ -22593,7 +22631,7 @@ pub(super) mod tests {
 
     /// Completes the command buffer `id`, as the GPU ends it, with no wait for what its handlers
     /// hand the caches' own threads.
-    fn complete_one(r: &Rig, id: reims_vgpu_vulkan::core::platform::ObjId) {
+    pub(crate) fn complete_one(r: &Rig, id: reims_vgpu_vulkan::core::platform::ObjId) {
         use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
         let status = CommandBufferStatus::COMPLETED;
         assert!(
