@@ -462,7 +462,7 @@ enum {
 };
 
 // kRgfxAccelMethodTakeAnswers' scalar in that names no seqno but any: no message has it.
-constexpr uint64_t kRgfxTakeAnyAnswer = ~0ULL;
+#define kRgfxTakeAnyAnswer (~0ULL)
 
 // The kext's own features, the second word kRgfxAccelMethodFeatures answers: the user-client
 // calls and flags a kext may lack, which the bundle uses only where the word holds their bit
