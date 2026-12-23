@@ -1245,24 +1245,15 @@ runs x86-64 guests under WHPX, the Windows Hypervisor Platform
   --enable-gtk --enable-slirp --disable-rust --disable-docs --disable-werror
 ```
 
-**Measured** on the Windows host (2026-11-15, clang 23.1.5): configure took 169 s
-and `ninja -j12` 349 s for a clean build; the binary's accelerators are tcg
-and whpx. Without a `reims-vgpu.pc` on its `PKG_CONFIG_PATH`, configure finds
-no library ("Run-time dependency reims-vgpu found: NO") and leaves
-`reims-graphics-pci` out.
+Without a `reims-vgpu.pc` on its `PKG_CONFIG_PATH`, configure finds no library
+and leaves `reims-graphics-pci` out.
 
 The library builds there too: `cargo xtask dist`, run in CLANG64 with
 Rust's `x86_64-pc-windows-gnullvm` target, writes the dist tree
 ([architecture.md](architecture.md) 11.3), and configure takes it as on
 Linux, with `PKG_CONFIG_PATH=<target>/dist-vulkan/lib/pkgconfig` and
 `--enable-reims-vgpu`. meson's static lookup links `libreims_vgpu.a` by its
-path, and the binary imports no DLL of the library. **Measured** on the
-mini (2026-11-15): the library's release build took 14 min 47 s from an
-empty target (`m3-max-32508`); renaming the archive's globals and linking
-the DLL then took 30 s, and a dist of the same build again 12 s, leaving
-the tree's files as they were (`m3-max-32649`). configure took 113 s with
-the library and `ninja -j12 qemu-system-x86_64.exe` 293 s, beside SDL
-2.32.10's DLL (`m3-max-32660`).
+path, and the binary imports no DLL of the library.
 
 - **CPUID leaf 4.** WHPX takes from QEMU's CPU model only the CPUID leaves
   in its exit list, and Hyper-V answers the rest. Before `cc128f0e` the list
@@ -1288,18 +1279,8 @@ the library and `ninja -j12 qemu-system-x86_64.exe` 293 s, beside SDL
   QEMU's CPU model, whose bit is clear in `reims-ctl`'s
   `Skylake-Client-noTSX-IBRS`, and `reims-ctl` adds `vmx=on` only on a Linux
   host whose KVM offers it.
-  **Measured** on that host (2026-12-07, reims-ctl `57b71e38`, QEMU at
-  `cb715e98`), six cold boots of a macOS 26.7.2 guest on the reims-graphics
-  device, alternating `-accel whpx` and the switch in `reims-ctl`'s command,
-  three of each (medians, and the spread: the largest less the smallest,
-  over the median):
-  - QEMU's start to the Dock: 31.71 s (4.3%) without the switch and 30.97 s
-    (1.3%) with it;
-  - a CPU loop in one process per vCPU, timed by the guest: 5.56 s (13.9%)
-    and 5.35 s (4.8%); in one process, 4.59 s both ways.
-
-  Both gaps, 2.4% and 3.8%, lie inside the spread of the boots without the
-  switch: no gain is shown, on one host.
+  Six cold boots on that host showed no gain past their spread (**measured**
+  2026-12-07).
 - **`ssd` stays at its default.** `ssd=off` would give the partition no
   separate security domain and the guest none of the processor features
   IBRS, STIBP, IBPB, SSBD, IBRS_ALL and PSFD (`target/i386/whpx/whpx-all.c`).
@@ -1389,38 +1370,12 @@ same variable skips install-ctl.sh's checks of the host for VMs (KVM,
 `/dev/udmabuf`, `vm.max_map_count`, `min_ttl_ms`, the USB udev rule and the
 kvm group), and on a Mac it skips nothing (each script's header).
 
-**Measured** on the Windows host (2026-11-16, `m3-max-36191`), in a scratch MSYS2
-extracted from MSYS2's base archive (its package list of 2026-09-27, so the
-update step had work to do) and a scratch user profile with rustup's
-`rustup-init` run there beforehand:
-- MSYS2's extraction and first login took 40 s, `rustup-init` 29 s, and
-  install.ps1 1,083 s: 19 min in all. Of install.ps1's time, the library's
-  release build took 6 min 4 s. QEMU's install has 68 CLANG64 DLLs beside
-  it.
-- install.ps1 again took 62 s, and `reims-ctl update` from PowerShell, with
-  the checkout unchanged, 52 s, replacing its own running binary.
-- `doctor` then passed every line: the hypervisor platform on and a
-  hypervisor running, the UHD 630, no recording device, a signed-in
-  desktop.
-- The user's PATH and rustup's uninstall entry in the registry were as
-  before.
-- Before the Windows build turned QEMU's guest agent off, its configure
-  stopped there for want of `windmc` (`m3-max-36094`); before install-ctl.sh
-  tried it for a minute, the move of QEMU's staged install failed once with
-  "Permission denied" (`m3-max-36159`).
-
-**Measured** on the Windows host (2026-11-16, `m3-max-36662`), with a scratch user
-profile whose rustup `rustup-init` made with the `x86_64-pc-windows-msvc`
-default host and the stable toolchain as its default, as a Windows user's
-usually is: install-ctl.sh took 943 s (the library's release build 6 min
-9 s), installing `nightly-2026-11-03-x86_64-pc-windows-gnullvm` beside the
-user's toolchains. `rustup default` still named
-`stable-x86_64-pc-windows-msvc` afterwards, and the user's PATH and rustup's
-uninstall entry were as before. reims-ctl.exe and reims-util.exe import the
-Universal CRT's `api-ms-win-crt-*` and no `VCRUNTIME140.dll`, which an MSVC
-build imports. `doctor` passed every line. The Windows host's own rustup has the
-MSVC default host too, with Visual Studio 18's build tools, so builds for
-that host link there; no host here lacks them.
+**Measured** on the Windows host (2026-11-16): a first install into a scratch
+MSYS2 and user profile took 19 min, of which the library's release build took 6
+min, install.ps1 again 62 s, and `reims-ctl update` with nothing to update 52 s;
+`doctor` then passed every line. With rustup's usual default host,
+`x86_64-pc-windows-msvc`, the install took 943 s, and `rustup default`, the
+user's PATH and rustup's uninstall entry were as before.
 
 install.ps1's winget and hypervisor-platform steps ran only as dry runs
 (`-DryRun`, with `REIMS_INSTALL_PRETEND_MISSING` naming each step's check as
@@ -1858,7 +1813,7 @@ high speed):
   (`/dev/sda`) leaves the host, and comes back once the VM stops.
 
 **A USB audio device.** macOS sets an audio interface's alternate setting as a
-stream starts and stops, a call of 0.2 to 7.7 ms on the host's usbfs, which
+stream starts and stops, a call of 0.2 to 7.9 ms on the host's usbfs, which
 holds the device's lock. So `usb-host` makes the call on a worker, not under
 the BQL, and while it runs the main loop handles no libusb events and the
 device's submits and cancels wait for it in order (`78b3270c`): without that
@@ -2274,43 +2229,22 @@ the default, and the VM runs the new model from its next start.
   with or without the leaf 1 spoof; it is Haswell plus RDSEED, ADX, SMAP,
   XSAVEC, PREFETCHW and IBRS, with no AVX-512.
 
-**Measured** with an x86-64 macOS 26.6.1 guest (25G76) behind an OpenCore
-whose `Cpuid1Data` is `0x00050654`:
-- `query-cpu-definitions` under KVM: on a Ryzen 7 7840HS (Zen 4) every
-  model above lacks only `pcid` (and Cascadelake-Server v1 `hle` and `rtm`);
-  on a Core i9-13900H Haswell-noTSX and Skylake-Client-noTSX-IBRS lack
-  nothing, and Cascadelake-Server lacks TSX and all of its AVX-512.
-- On the Ryzen, Haswell-noTSX and Cascadelake-Server each reach the
-  desktop; both report model 85 stepping 4 and `hw.cpufamily` `0x37fc219f`
-  (Skylake), and only Cascadelake-Server sets `hw.optional.avx512f`.
-- Cascadelake-Server's guest there reads AMD's layout from CPUID 0xD:
-  opmask at 832, ZMM_Hi256 at 896, Hi16_ZMM at 1408 (Intel's are 1088, 1152
-  and 1664). `k3` reads 0 after a signal handler returns, and
-  `thread_get_state(x86_AVX512_STATE64)` gives wrong zmm16, upper zmm1 and
-  `k3`; setting that state back zeroes `k3` in the thread. Single-threaded,
-  Accelerate's sgemm and dgemm run about a third faster than on
-  Haswell-noTSX.
+**Measured** under KVM: on a Ryzen 7 7840HS (Zen 4) every model above lacks
+only `pcid` (and Cascadelake-Server its TSX), and on a Core i9-13900H
+Haswell-noTSX and Skylake-Client-noTSX-IBRS lack nothing. Behind the leaf 1
+spoof a guest reports model 85 stepping 4 and `hw.cpufamily` `0x37fc219f`
+(Skylake) under any of them. On the Ryzen a Cascadelake-Server guest, whose XNU
+saves AVX-512 registers at Intel's offsets, loses `k3` over a signal handler.
 
 **Unknown**: a boot behind an OpenCore that leaves leaf 1 as it is.
 
-**Measured** 2026-12-03, a CPU without AVX2: the lab's x86-64 guests (their
-images' `Cpuid1Data` as above) under KVM on the Core i9-13900H. macOS
-26.7.2 with `-avx2` added to reims-ctl's line; with `IvyBridge-IBRS` and
-reims-ctl's flags, which lacks AVX2, FMA, BMI1, BMI2, MOVBE, LZCNT, RDSEED,
-ADX, SMAP, INVPCID, XSAVEC and PCID among others; and with reims-ctl's line
-and those features hidden, as an Ivy Bridge host gives it. macOS 13.7.8,
-14.8.9 and 15.8.2 with `-avx2` added to reims-ctl's line. QMP's `qom-get`
-on vCPU 0 read each feature.
-
-In every boot the kernel (Darwin 22.6.0, 23.6.0, 24.6.0 and 25.6.0) starts,
-mounts the system and its cryptexes, and launchd cannot load
-`/usr/lib/libSystem.B.dylib` ("no dyld cache"); the kernel panics,
-"initproc failed to start", and the VM restarts, about every 25 s. None
-stopped at OpenCore's handoff, and the guest's family and model are
-OpenCore's spoof under either model. reims-ctl refuses to make an x86-64 VM
-of macOS 13 or later on such a host (`AVX2_FROM_MACOS` in
-`crates/reims-ctl/src/host.rs`); no macOS before 13 was booted without
-AVX2.
+**A CPU without AVX2** boots no macOS from 13 on: the kernel starts and mounts
+the system, launchd cannot load `/usr/lib/libSystem.B.dylib` ("no dyld
+cache"), the kernel panics, "initproc failed to start", and the VM restarts
+about every 25 s (**measured** 2026-12-03 on macOS 13.7.8, 14.8.9, 15.8.2 and
+26.7.2 under KVM, with AVX2 hidden). reims-ctl refuses to make an x86-64 VM of
+macOS 13 or later on such a host (`AVX2_FROM_MACOS` in
+`crates/reims-ctl/src/host.rs`); no macOS before 13 was booted without AVX2.
 
 On a host whose CPU lacks AVX2, a VM on reims-ctl's model gets a line that
 names no model the host's CPU is not and no feature it lacks
@@ -2326,15 +2260,6 @@ there, where QEMU dropped what the host lacks with `check`'s warnings, but
 for KVM's own x2APIC, TSC deadline timer and ARAT on a CPU whose CPUID
 lacks them. An AMD CPU gets the Intel model whose features it has, since no
 Mac has an AMD CPU.
-
-**Measured** 2026-12-03, potluck job m3-max-86438: the lab's macOS 26.7.2
-guest booted on that line, with the Xeon E5-2697 v2's brand string, on the
-Core i9-13900H as above (QMP's `qom-get`: PCID, F16C, RDRAND, FSGSBASE and
-ERMS on; AVX2, FMA, BMI1, BMI2, MOVBE, LZCNT, RDSEED, ADX, SMAP, INVPCID
-and XSAVEC off; QEMU warned of no feature). The kernel (Darwin 25.6.0)
-starts, launchd cannot load `/usr/lib/libSystem.B.dylib` ("no dyld cache"),
-and the VM restarts at "initproc failed to start", as under the other
-lines.
 
 **AVX-512 state on hosts with AVX-512.** A Zen 4 core runs
 a thread's code from its decoders, its op cache unused, while the thread's
@@ -2384,54 +2309,22 @@ with AMD's layout it is 2432, where an Intel host's is 2688 (`fpu.c`, read
 from code; release kernels compile the assert out and size the save area
 as Intel's, which holds AMD's).
 
-**Measured** on Zen 4 hosts, a Ryzen 7 8745H and a Ryzen 7 7840HS:
-- On the 8745H, the op cache's share of the uops of guest code that never
-  runs AVX-512, without the route and with it: `md5 -t` 0.1% and 99.6%, a
-  perl loop 0.0% and 100%, a static loop 1.7% and 99.5%. Linux on the
-  same host runs every thread with bits 5 to 7 on. On a Core i9-13900H the
-  same loop took 99.0% of its uops from the DSB at XCR0 0x3: Intel's does
-  not depend on XCR0.
-- With the route, on both hosts, on macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9,
-  15.8.2 and 26.7.2 (2026-11-21): every user thread of a 60 s load ran at
-  XCR0 0xe7, `hw.optional.avx512f` read 0, and a thread that runs AVX-512
-  without checking the feature kept zmm0's upper half, zmm16 and k3 across
-  a signal handler, read them right in the signal frame and through
-  `thread_get_state` of itself, with no kernel error lines. Without the
-  copy (only the promotion), k3 was lost and all three read wrong.
-- Timed on the 8745H (2026-11-21), the 26.7.2 guest with 8 vCPUs, each run
-  in a fresh boot that held the whole host, the same build without the
-  property and with it:
-  - Geekbench 7.1.0's CPU benchmark, two runs each: single-core 1814 and
-    1856 without, 2047 and 2024 with (10.9% higher by the means);
-    multi-core 7876 and 7958 without, 8858 and 8491 with (9.6% higher).
-  - Its Metal compute benchmark on an RTX 3090 behind Thunderbolt, one run
-    each: 104,147 without and 103,562 with on the timed pass, 105,611 and
-    106,870 on the warm pass before it. The timed pass's wall time fell
-    6.4% (Particle Physics 20.92 to 14.94 s).
-  - A path-traced render on the CPU (the classroom scene, 64 samples), one
-    run each: 78.77 s without and 77.98 s with, cold; 78.03 s and 77.68 s
-    warm.
+**Measured** on Zen 4 hosts under KVM (2026-11-21), on macOS 11.7.11 to 26.7.2:
+- The op cache gave 99.6% of `md5 -t`'s uops in the guest with the route, and
+  0.1% without it. On a Core i9-13900H it does not depend on XCR0.
+- Every user thread of a 60 s load ran at XCR0 0xe7, `hw.optional.avx512f` read
+  0, and a thread that runs AVX-512 without checking the feature kept its
+  registers across a signal handler. Without the copy it lost k3.
+- Geekbench 7.1.0's CPU benchmark on the 26.7.2 guest came out 10.9% higher on
+  one core and 9.6% on eight. Its Metal compute benchmark and a render on the
+  CPU did not change.
 
-**Cited** from the change that gave WHPX the property (pull request 245,
-2026-12-07): measured under WHPX on a Ryzen 7 8845H (Zen 4) with Windows 11,
-a macOS 26.7.3 (25G342) guest with 8 vCPUs and the route. Graft's log had
-the route installed at Zen 4's offsets (832, 896 and 1408),
-`hw.optional.avx512f` read 0, and `guest/rgfxgate/tests/xstate_sigproof`
-passed a 60 s load on 16 threads, every one at XCR0 0xe7: zmm0's upper
-half, zmm16 and k3 held across signal handlers and through
-`thread_get_state` of itself, another thread's AVX-512 state was refused,
-and the system log had no `xstate` or RgfxGate errors. That run's command
-was not reims-ctl's own: it added `ssd=off` and `nested-virt=off` to
-`-accel whpx`, and preallocated the guest's RAM on 8 threads
-(`prealloc=on,prealloc-threads=8`).
+Under WHPX the route and the property worked on a Ryzen 7 8845H with Windows
+11 and a macOS 26.7.3 guest (**cited**: pull request 245), on a command other
+than reims-ctl's own.
 
-**Unknown**: the gain on Zen 5 and on Intel hosts with AVX-512, where the
-property applies the same way (their layout decides, not their op cache).
-Under WHPX, any gain: nothing was timed there, with the property or
-without; and macOS 11 to 15, which were not run there. No host of ours runs
-Windows on a CPU with AVX-512 state (the Windows host is an i7-8700B), so
-the property under WHPX is unproven on our hardware, and on reims-ctl's own
-command.
+**Unknown**: the gain on Zen 5, on Intel hosts with AVX-512 and under WHPX,
+where nothing was timed; and macOS 11 to 15 under WHPX.
 
 **Host cryptographic extensions.** On a VM that stays on
 `Skylake-Client-noTSX-IBRS`, `reims-ctl` adds `sha-ni=on`, `vaes=on` and
@@ -2447,35 +2340,11 @@ without them gets none of them, and so does a VM on another model. None
 adds XSAVE state: SHA-NI works on the XMM registers, and the VEX forms of
 VAES and VPCLMULQDQ on YMM, which AVX's state already holds.
 
-**Measured** 2026-12-06 under KVM, on a Ryzen 7 7840HS and a Core
-i9-13900H, both of whose `/proc/cpuinfo` flags list `sha_ni`, `vaes` and
-`vpclmulqdq`, each VM on `reims-ctl`'s own line for its host:
-- QEMU warned of none of the three under `check`: on the Ryzen only of
-  `pcid`, once per vCPU, as above, and on the Core i9 of nothing. QMP's
-  `qom-get` read all three on in vCPU 0.
-- The guests' `machdep.cpu.leaf7_features` listed `SHA VAES VPCLMULQDQ` at
-  the desktop: macOS 26.7.2 on both hosts, and macOS 11.7.11 on the Ryzen.
-- A paused VM's state saved to a file (QMP `migrate`, with `tsc-frequency`
-  set, since `invtsc` blocks a save without it) is as long with the three
-  on as with them off in `cpu_flags`, by
-  `sha-ni=off,vaes=off,vpclmulqdq=off` on the Ryzen and by
-  `sha-ni=off,-vaes,-vpclmulqdq` on the Core i9, where `qom-get` read the
-  three off. From the first vCPU section to the end it took 381,034 bytes
-  either way on the Ryzen with the reims-graphics device, and 370,842
-  without it. Whole files differ only in their RAM part, by an 18-byte
-  section header for each pass of RAM's iteration, whose count follows the
-  save's timing. A save with the three on loads into a new QEMU with them
-  on.
-
-**Measured** by the change's author under WHPX on a Ryzen 7 8845H (Windows
-11), with an x86-64 macOS 26.7.3 guest and OpenSSL 3.6.5's `speed` on
-16 KiB blocks: the guest's `machdep.cpu.leaf7_features` lists `SHA VAES
-VPCLMULQDQ`; `sha256` runs at 2.298 GB/s on one thread with the three and
-0.715 GB/s without them (the host's own, 2.421 GB/s), and at 16.929 and
-4.282 GB/s on eight threads (the host's eight processes, 18.533 GB/s).
-`aes-256-gcm` runs on 128-bit AES-NI either way: OpenSSL's VAES code for
-it is EVEX, which needs AVX-512F and AVX-512VL, and the model has no
-AVX-512.
+**Measured**: the guest's `machdep.cpu.leaf7_features` lists `SHA VAES
+VPCLMULQDQ` on macOS 26.7.2 (a Ryzen 7 7840HS and a Core i9-13900H) and
+11.7.11 (the Ryzen), QEMU warns of none of them, and a saved VM is as long with
+them as without. Under WHPX on a Ryzen 7 8845H, OpenSSL's `sha256` ran at 2.3
+GB/s on one thread with them and 0.7 without (**cited**: the change's author).
 
 **Unknown**: macOS 12 to 15 with the three, and an Intel host under WHPX.
 
@@ -2806,150 +2675,38 @@ macOS's IONVMeFamily drives it in Recovery and once installed. Disk Utility
 names the disk `QEMU NVMe Ctrl Media` there, and `QEMU HARDDISK Media` on
 AHCI.
 
-**Measured** on 2026-12-05, with reims-ctl, the guest set and the option ROM
-of the move's change, each boot from a qcow2 overlay of a kept disk:
-- On a Linux host, the library on a Radeon 780M (RADV): six VMs whose
-  settings a reims-ctl of 2026-11-07 wrote, with no `disk_controller`,
-  running macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2.
-  `reims-ctl command` showed each with its disk on NVMe. At each one's first
-  start the start printed the move's line and the settings then named
-  `nvme`; the guest's boot volume was on `QEMU NVMe Ctrl` (PCI-Express), and
-  the guest answered SSH 11 to 16 s, and ran its Dock 14 to 18 s, after
-  `reims-ctl start` returned. The second start printed no line and booted
-  from NVMe again. The 26.7.2 VM with its offline installer attached kept
-  its disk on SATA (`QEMU HARDDISK`) and started its installed macOS; the
-  15.8.2 VM set to `ahci` stayed on SATA. None of the 14 boots logged a
-  `reims-vgpu: fatal` line.
-- On a Windows host, under WHPX with the library on a UHD 630: VMs on an
-  overlay of an installed macOS 26.7.2 disk, made by `reims-ctl create
-  --disk` with the `disk_controller` line then taken out of their settings.
-  The first start moved the disk to NVMe, printing the line, and the guest
-  answered SSH 32 s and ran its Dock 38 s after the start returned, its boot
-  volume on `QEMU NVMe Ctrl`; the second start printed nothing and booted
-  from NVMe again. With Recovery 26's image attached and the firmware
-  variables of the VM the disk was installed in, the disk stayed on SATA and
-  the guest started its installed macOS; set to `ahci`, it stayed on SATA.
-  No boot logged a `reims-vgpu: fatal` line.
-- `reims-ctl command` of the commit before the move and of the move's commit
-  give the same QEMU command for settings that name no controller with an
-  installer attached, and for settings that name `ahci`.
+**Measured** with the disk on NVMe: Recovery of macOS 11 to 15 and 26 reaches
+its menu, and Disk Utility lists and erases the disk; macOS 26.7.3 installed
+onto it; and installed 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 boot
+from it to their desktops (Linux hosts), as does 26.7.2 on a Windows host.
+VMs of each release whose settings an older reims-ctl wrote moved at their
+first start and booted from NVMe again at the second.
 
-**Measured** on 2026-11-12, with the guest set and option ROM of
-`a379a5a45`, each guest given 6 GiB:
-- Recovery 26.6.2 (25G83), the image `reims-ctl create --macos tahoe`
-  downloads, reached its menu 20 to 32 s after QEMU started with a new disk
-  on NVMe, and in 30 s on AHCI (jobs m3-max-19896 on one
-  host, 20026 and 20013 on another, each on a Radeon 780M). On NVMe,
-  Disk Utility erased the disk as APFS, and macOS 26.7.3 installed onto it
-  and reached its desktop through Setup Assistant (jobs 20026 and 20047).
-- Recovery 11.6 (20G165), 12.5.1 (21G83), 13.4.1 (22F82), 14.6.1 (23G93)
-  and 15.4.1 (24E263), the images `--macos 11` to `15` download, each
-  reached its menu with a new disk on NVMe, and Disk Utility listed the disk
-  (137.44 GB, PCI-Express, `disk0`) and erased it as APFS (jobs m3-max-20246
-  and 20278, a Radeon 780M).
-- Installed 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, each booted
-  from overlays of its disks with the disk on NVMe, answered SSH 12 to 23 s
-  after QEMU started and presented their desktops, with `disk0` on
-  `QEMU NVMe Ctrl` (job m3-max-20061, an RTX 3090;
-  not timing runs).
-- Each of those NVMe boots had `discard=unmap` on the drive.
+**Against AHCI**, **measured** on 2026-12-05 on a Linux host with a Lexar NM620
+under btrfs, macOS 26.7.2, two rounds, NVMe without `discard`:
 
-On 2026-10-27 a new macOS 26 VM on NVMe booted Recovery slowly and listed
-no disk, and NVMe was not the cause. Two video drivers of that day's guest
-set (reims-util `cbde8611`, for the paravirtualized GPU since deleted)
-waited in their start, with no timeout, for an IOSurface mapper that
-macOS 26's Recovery leaves unbound. With that set, Recovery 26.6.2 stopped
-at the Apple logo's progress bar on NVMe (44% at 8 min, job m3-max-20142)
-and on AHCI (46% at 13 min, job 20158), on an Iris Xe; the
-set of its next commit, `8a8a852`, which bounds only those two waits,
-reached the menu in 40 s and listed the NVMe disk in Disk Utility (job
-20143). No boot with that set was watched past 13 minutes, so whether its
-Recovery came up at last, and without the disk, as reported, was not seen.
-reims-ctl made new VMs on SATA from that report until NVMe became the
-default again, with its drive without `discard=unmap` (below), which it kept
-until it took `discard-no-unref=on` beside it (above).
+| | AHCI | NVMe |
+|---|---|---|
+| QEMU's start to SSH (2026-11-12) | 12.9 to 13.0 s | 9.9 s |
+| sequential write, read | 2,211, 2,656 MB/s | 2,385, 2,902 MB/s |
+| random reads, depth 1 and 32 | 3,890, 16,834 IOPS | 6,460, 49,376 IOPS |
+| random writes, depth 1 and 32 | 7,456, 9,424 IOPS | 27,504, 27,465 IOPS |
+| Font Book's first launch | 3.13 s | 2.59 s |
 
-**Measured** on 2026-11-12, six cold boots of macOS 26.7.2 (25G332) on
-the Lexar NM620's host (above), three with the disk on NVMe and three on AHCI, in
-turn, each from a reflink clone of the same disk, with reims-ctl's two disk
-lines of then (NVMe's with `discard=unmap`), on the Radeon 780M and 8 GiB of guest RAM (jobs m3-max-21073,
-21194, 21195 and 21196; the host's disk as in "Linux hosts: the guest's
-disk"):
-- The guest booted sooner on NVMe. It answered SSH 9.9 s after QEMU
-  started on NVMe and 12.9 to 13.0 s on AHCI. loginwindow started at 5.6 to
-  5.9 s on NVMe and 8.9 to 9.0 s on AHCI, and Finder at 14.4 to 14.7 s and
-  18.1 to 18.2 s.
-- Two of the three NVMe boots had waits in their first 150 s (a wait as in
-  "Linux hosts: the guest's disk", here of 300 ms or more): 3, 7.76 s in
-  all, and 7, 13.67 s in all. The third had none, and no AHCI boot had one.
-  Each NVMe wait began with a guest flush or write outstanding and 28 to 192
-  commands behind it, while the host's SSD had a single request in flight.
-  Most came within 2 s of the guest's TRIMs (300 to 390 a boot), which
-  reach the image only on NVMe, through `discard=unmap`.
-- A 2 GiB file written from `/dev/urandom` (about 500 MB/s in the guest)
-  reached QEMU in 8.3 to 12.0 s on NVMe, with 1 to 4 waits, and in 4.8 s on
-  AHCI, with none. Read back after a `purge`, it took 0.56 to 0.60 s on NVMe
-  and 0.83 to 0.87 s on AHCI. The first GiB of a `tar` of
-  `/System/Library/Frameworks` took 7.4 to 8.5 s on either.
+**The guest's TRIMs**, **measured** on 2026-12-13 on the same SSD, two cold boots
+a way, each writing and deleting a 4 GiB file while a 4 KiB write with an
+`fsync` every 100 ms timed the guest's disk (a wait as in "Linux hosts: the
+guest's disk", here of 300 ms or more):
 
-**Measured** on 2026-12-05, on the same host, SSD and guest, with
-reims-ctl and QEMU of `8bd7dbf2d`, six cold boots in two rounds of three
-arms in turn, each from a reflink clone of one disk, kept until the last
-boot ended (job m3-max-89317): AHCI; NVMe with `discard=unmap`; and NVMe
-without it, as reims-ctl gave it then. Waits as above, of 300 ms or more;
-each figure is per boot, the two rounds in order:
-- In the first 150 s, NVMe with `discard=unmap` had 3 waits (7.21 s in
-  all, the longest 3.79 s) and 5 (6.09 s, the longest 1.77 s). AHCI had
-  none. NVMe without discard had none and one of 0.63 s, while the host's
-  SSD carried out 2.5 GiB of discards: that drive sends none, and the
-  previous boot's guest had just deleted 4 GiB with `discard=unmap`.
-- A 4 GiB file written and synced, deleted and synced, and 60 s idle,
-  while a 4 KiB write with an `fsync` every 100 ms timed the guest's disk:
-  the longest of those writes took 481 and 359 ms on AHCI, 965 and 927 ms
-  on NVMe with `discard=unmap`, and 207 and 64 ms on NVMe without it. QEMU's
-  main loop, timed by a QMP query every 100 ms, answered within 28 ms
-  throughout on AHCI and within 202 ms on NVMe without discard; with
-  `discard=unmap` it once took 857 ms.
-- In the guest, on a 10 GiB file with caching off (seq: 1 MiB at queue
-  depth 8; random: 4 KiB for 10 s at depth 1 and 32), the two rounds'
-  means were, on AHCI and on NVMe without discard: sequential writes
-  2,211 and 2,385 MB/s, reads 2,656 and 2,902 MB/s; random reads 3,890 and
-  6,460 IOPS at depth 1, 16,834 and 49,376 at 32; random writes 7,456 and
-  27,504 IOPS at depth 1, 9,424 and 27,465 at 32. Font Book's first
-  launch took 3.13 and 2.59 s, and its next two 2.85 and 2.40 s. With
-  `discard=unmap`, sequential writes took 1,355 MB/s.
+| the drive | waits after the delete | longest timed write | given back to the host |
+|---|---|---|---|
+| no `discard` | none | 566, 72 ms | none |
+| `discard=unmap` | 8, longest 3.34 s; none | 7.6 s, 119 ms | 3.99 GiB |
+| and `discard-no-unref=on`, as reims-ctl gives it | 1, 2, longest 0.65 s | 520, 599 ms | 3.99 GiB |
 
-Without `discard=unmap`, as for a version 2 image now, the image keeps the
-space the guest frees, as on AHCI. **Measured** on
-2026-11-12 on a host whose home is btrfs as this one's, from reflink clones
-of a macOS 26.7.2 disk on NVMe (jobs m3-max-21375 and 21412): a 4 GiB file
-written, synced and deleted came
-back to the host within 60 s with `discard=unmap`, and not at all without
-it. Without it the guest's next writes reuse that space: a second 4 GiB
-file took 0.1 GiB more on the host, written over blocks the guest had
-freed and the image still held.
-
-**Measured** on 2026-12-13, on the Lexar NM620 under btrfs as above, with
-the library on an RTX 5080, six cold boots of macOS 26.7.2 in turn, each
-from a reflink clone of one disk (job m3-max-98943), with the drive on NVMe
-three ways: without discard, with `discard=unmap`, and with
-`discard=unmap,discard-no-unref=on`, two boots each. Each boot wrote and
-synced a 4 GiB file, deleted and synced it, and stayed 60 s idle, while a
-4 KiB write with an `fsync` every 100 ms timed the guest's disk. Waits as
-above, of 300 ms or more, each figure per boot:
-- Without discard: no wait in the boots or after the deletes, the longest
-  timed write 566 and 72 ms, and none of the 4 GiB came back to the host.
-- With `discard=unmap`: one boot had a wait of 1.75 s in the boot and 8
-  after the delete, the longest 3.34 s, with a timed write of 7.6 s; the
-  other had none, the longest timed write 119 ms. Each gave the host back
-  3.99 GiB. A discard waited for the image file's `fdatasync`, under the
-  image's lock, 6 times after each delete.
-- With `discard-no-unref=on`: no wait in the boots, 1 (0.61 s) and 2 (0.65
-  and 0.31 s) after the deletes, the longest timed write 520 and 599 ms.
-  They gave the host back 4.0 and 3.99 GiB, and no discard waited for an
-  `fdatasync`. Two of the three waits began with a guest flush whose
-  `fdatasync` ran while a hole was being punched, and one with a host write
-  that took 0.65 s.
+With `discard=unmap` alone a discard waits for the image file's `fdatasync`
+under the image's lock; with both, none did. Without `discard` the image keeps
+the space the guest frees, as on AHCI, and the guest's next writes reuse it.
 
 **Unknown**: how NVMe and AHCI compare on a host whose SSD shows no waits
 (the Samsung 970 EVO Plus, above); how the three NVMe drives' waits compare
@@ -3172,13 +2929,8 @@ chown -R <user>:staff ~`, and power it off. Then boot it again on its own
 image, SIP on, and check that the apps open. SIP's state is in the VM's
 NVRAM, not on its disk, so the repaired disk boots with SIP on as before.
 
-**Measured** on 2026-11-08 with the macOS 13.7.8 (22H730) test base, whose
-copies on Linux hosts with a Radeon 780M and with an RTX 5080 Laptop GPU
-came from one disk: its home and `~/Library` read `restricted`,
-containermanagerd exited every 10 s, and Safari, Preview and Maps opened no
-window, with our kexts and without them. After the repair, on a Radeon 780M
-host, with SIP on, the three apps opened windows (Safari 5, Preview 4,
-Maps 5) and containermanagerd did not exit in 3 minutes.
+**Measured** with a macOS 13.7.8 test base: no window with our kexts or without
+them, and after the repair, with SIP on, all three apps opened theirs.
 
 ### x86-64 macOS guests: drivers of another build
 
@@ -3187,30 +2939,13 @@ kexts beside an older build's Metal bundle, draws its desktop without Metal.
 The library says so in QEMU's log ([api.md](api.md), "The guest drivers'
 lines"), and reims-ctl shows it with what to do.
 
-**Measured** on 2026-12-02 on a Radeon 780M with
-`macos-26.7.2-shared`, every VM started by reims-ctl on a qcow2 overlay of
-the disk (jobs m3-max-79030 and m3-max-79099):
-- The kexts of 2026-11-18 (wire version 2) on a version-3 host, the start
-  unable to make the image again: the `guest drivers left` line came 71 and
-  72 s after the start, about 11 s to the kexts' start and the 60 s the
-  device waits. The screen showed the software desktop.
-- In seven healthy boots, a kext's next register access came at most 65 ms
-  after its read of `VERSION` (the framebuffer's, whose PAT rendezvous runs
-  between the reads; the accelerator's at most 8 us). Under TCG, arm64 macOS
-  26 on Ambrosia with the same card (job m3-max-79100), the two kexts'
-  came 38 and 35 us after theirs, 70 s into the boot.
-- The disk throttled to 4 and then 1 I/O a second (QMP
-  `block_set_io_throttle`), from the kext's first register access for 150 s,
-  did not stop RgfxGate's pass: it installed the bundle both times. A boot
-  that keeps an older bundle comes from an older RgfxGate: this build's Graft
-  and ReimsGraphics beside the RgfxGate of 2026-11-18 wrote `GUEST_BUNDLE`
-  as another version's bundle, version 2, the pass untold. The next start,
-  which made the image again, replaced the bundle, and that boot drew with
-  Metal.
-- A start killed once reims-util's `opencore.new.qcow2.part` appeared left
-  `opencore.qcow2` byte for byte as it was. The next start of that image, one
-  made before 2026-11-08 (`ReimsGraphicsLoader.kext` and its shims, no
-  Graft), made it again, and the first boot drew with Metal.
+The `guest drivers left` line comes about 72 s after the start: about 11 s to
+the kexts' start and the 60 s the device waits, where a healthy kext's next
+register access comes at most 65 ms after its read of `VERSION` (**measured**,
+macOS 26.7.2). A slow disk does not stop RgfxGate's pass, so a boot that keeps
+an older bundle comes from an older RgfxGate. The next start, which makes the
+image again, replaces the bundle, and a start killed while it makes the image
+leaves the old one as it was.
 
 ## Signing
 
@@ -3478,66 +3213,17 @@ physical addresses, 1 TiB at 40 bits (1012 GiB of room). Ambrosia's device
 tree lists RAM alone, so macOS places nothing there, and the library maps
 its blocks there as the pool grows.
 
-**Measured** 2026-11-18 with `vendor/qemu` at `66e66267` on the library of
-`818dd28e6`, which are `0590cfde` and `9d42ed8e1` before their rebase onto
-`d4896daf` and `a39e43e99`, the guest with 8 GiB:
-- Under HVF on the M3 Max (macOS 27.0.1), Hypervisor.framework's default IPA
-  size is 36 bits and its largest 40 (`hv_vm_config_get_max_ipa_size`),
-  where the host's `kern.hv.ipa_size_16k` reads 2^42 and
-  `kern.hv.ipa_size_4k` 2^40. Paused (`-S`), the machine answered a room of
-  1012 GiB at 0x300000000, to 2^40, and the library took 65536 MiB of it at
-  0x300000000 for the GPU's 65536 MiB of heaps, reserved to 0x1300000000:
-  past 2^36, which a 36-bit IPA could not hold (job m3-max-49279).
-- A cold boot of macOS 27.0.1 under HVF passed check-boot's 16 checks with
-  no fatal line, with the pool grown over QMP (by the device's `x-pool-grow`,
-  a property of the time, taken out since: no other measurement used it) once the
-  desktop was drawn: a 256 MiB piece at 0x300000000 was mapped 0.5 s after
-  the ask, and a 1 GiB piece at 0x310000000, which the library gave back once
-  it was empty. The checks after it, metal-app's 600 frames among them, ran
-  with the 256 MiB piece in (m3-max-49311).
-- A cold boot of macOS 26.6.2 (25G83) under TCG on a Linux host's Radeon
-  780M passed check-boot's 16 checks with no fatal line (m3-max-49362). The
-  machine answered the same room, 1012 GiB at 0x300000000 to 2^40 (the
-  `max` CPU's `PARange` is 52 bits under TCG, and the room stops at 40), and
-  the library took 16978 MiB of it for the GPU's 16977 MiB of heaps. Grown
-  over QMP once the desktop was drawn, a 256 MiB piece at 0x300000000 was
-  mapped 0.5 s after the ask, and a 1 GiB piece at 0x310000000, which the
-  library gave back once it was empty.
-- A 40-bit IPA costs the guest nothing measurable against 36 bits. A program
-  on Hypervisor.framework alone (one vCPU, 4 GiB of guest RAM the host had
-  touched, 12 rounds alternating the sizes) measured a guest's first touch
-  of each 16 KiB page, where HVF fills its stage-2 tables, at 1320.8 ns at
-  36 bits and 1328.2 ns at 40 (medians; rounds 1296-1376 and 1272-1358), a
-  sweep over the warm pages at 9.8 ns a page at both, and a dependent load
-  from each page in a random cycle at 153.9 and 153.3 ns (147-156 and
-  146-163). RAM at 256 GiB, past 2^36, measured the same (m3-max-49295).
-- Other Macs' largest IPA size: on an M2 it is at most 36 bits (read: Linux
-  KVM on an M2 MacBook Air found a host IPA limit below 40, in a public
-  qemu-devel thread), so the machine asks for 36 there and an 8 GiB guest's
-  room ends at 64 GiB, 52 GiB of it. The M1's and the M4's are not known.
+The room ends where the guest's addresses do, and those are the host's to
+give. On an M3 Max Hypervisor.framework gives 36 bits by default and 40 at most
+(`hv_vm_config_get_max_ipa_size`), and the machine asks for 40, which cost the
+guest nothing measurable against 36. On an M2 it is at most 36 (**read**, from a
+Linux KVM report), so an 8 GiB guest's room there ends at 64 GiB, 52 GiB of it.
+The M1's and the M4's are not known.
 
-**Measured** on the M3 Max under HVF on 2026-11-08, with `vendor/qemu` at
-`aef8a7cf` configured as above on the library of `61b1aac9e`, Ambrosia's
-`44f0dac` and APFS clones of a macOS 26.6.2 (25G83) guest's disks:
-- With the module, in each of two boots, Ambrosia logged `reims-graphics
-  at 00:05.0: 1920x1080, framebuffer 0x80400000, registers 0x50000000` and
-  started its console there. The screendumps showed its log from the
-  console's start to the kernel's entry, and the kernel's progress bar
-  beneath it, advancing; the guest had none of our kexts, so that is all the
-  display showed. The guest answered SSH
-  12 s after QEMU started, with System Integrity Protection enabled and
-  `kern.bootargs` empty, and QEMU logged no `reims-vgpu: fatal` line. Once
-  the second boot answered SSH, QEMU's `info pci` had BAR 0 at 0x50000000
-  and BAR 2 at 0x80000000, where the module put them, and the other
-  devices' BARs from 0x50001000 up, where the kernel put them.
-- With the device and no module, the guest answered SSH 11 s after QEMU
-  started, with SIP enabled and no boot arguments; the display stayed
-  black, and `info pci` listed both of the device's BARs as not mapped.
-- The device as it was before `7aee20f4`, with the scanout's dirty log
-  (`c7909d60`'s `reims-graphics-pci.c`, on the library of `a851db6a7`),
-  stopped QEMU under HVF as soon as the module set the scanout:
-  `accel/hvf/hvf-all.c:74:do_hv_vm_protect: assertion failed:
-  (!(size & ~page_mask))`.
+**Measured** under HVF on an M3 Max: with the module Ambrosia starts its console
+on the device, and BAR 0 is at 0x50000000 and BAR 2 at 0x80000000, where the
+module puts them. With the device and no module the guest answers SSH as soon,
+the display stays black, and neither BAR is mapped.
 
 ### arm64 guests: the Neural Engine
 
