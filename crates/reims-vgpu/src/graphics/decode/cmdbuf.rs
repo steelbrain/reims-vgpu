@@ -6419,6 +6419,117 @@ mod tests {
         assert!(raised >= taken.len(), "{sels:?}");
     }
 
+    /// A mesh draw is no part of a run ([`GraphicsDecoder::gathered`]): each form of it, in the
+    /// middle of one, reaches the platform by itself, after every op before it and before every op
+    /// after it. One whose indirect buffer the context does not hold faults there, and one the
+    /// platform raises at ends the walk there, each with the ops before it sent and none after, as
+    /// an op at a time does.
+    #[test]
+    fn a_mesh_draw_in_a_run_keeps_its_place() {
+        use reims_vgpu_graphics::ops::render::{
+            RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS, RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT,
+            RGFX_OP_RENDER_DRAW_MESH_THREADS, RgfxOpDrawMeshThreadgroups,
+            RgfxOpDrawMeshThreadgroupsIndirect, RgfxOpDrawMeshThreads,
+        };
+        const GROUPS: &str = "drawMeshThreadgroups:threadsPerObjectThreadgroup:\
+                              threadsPerMeshThreadgroup:";
+        const THREADS: &str =
+            "drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:";
+        const INDIRECT: &str = "drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:\
+                                threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:";
+        const BEFORE: [&str; 4] = [
+            "setViewport:",
+            "setFragmentTexture:atIndex:",
+            "setVertexBuffer:offset:atIndex:",
+            "drawPrimitives:vertexStart:vertexCount:",
+        ];
+        const AFTER: [&str; 3] = [
+            "setVertexBufferOffset:atIndex:",
+            "setVertexBuffer:offset:atIndex:",
+            "drawPrimitives:vertexStart:vertexCount:",
+        ];
+        let viewport = RgfxOpSetViewport {
+            width_bits: 64.0f64.to_bits(),
+            height_bits: 64.0f64.to_bits(),
+            zfar_bits: 1.0f64.to_bits(),
+            ..RgfxOpSetViewport::default()
+        };
+        let texture = RgfxOpSetFragmentTexture {
+            texture_obj_id: 5,
+            index: 1,
+        };
+        let offset = RgfxOpSetVertexBufferOffset {
+            offset: 64,
+            index: 0,
+        };
+        let in_a_run = |mesh: Vec<u8>| {
+            let ops = [
+                op(RGFX_OP_RENDER_SET_VIEWPORT, viewport.as_bytes()),
+                op(RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE, texture.as_bytes()),
+                draw_ops(2, 16, 0),
+                mesh,
+                op(RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET, offset.as_bytes()),
+                draw_ops(2, 32, 3),
+            ];
+            pass_of(&ops.concat())
+        };
+        let (grid, object, mesh) = ([4, 1, 1], [1, 1, 1], [4, 1, 1]);
+        let groups = RgfxOpDrawMeshThreadgroups {
+            threadgroups_per_grid: grid,
+            threads_per_object_threadgroup: object,
+            threads_per_mesh_threadgroup: mesh,
+        };
+        let groups = op(RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS, groups.as_bytes());
+        let threads = RgfxOpDrawMeshThreads {
+            threads_per_grid: grid,
+            threads_per_object_threadgroup: object,
+            threads_per_mesh_threadgroup: mesh,
+        };
+        let threads = op(RGFX_OP_RENDER_DRAW_MESH_THREADS, threads.as_bytes());
+        let indirect = |indirect_buffer_obj_id| {
+            let draw = RgfxOpDrawMeshThreadgroupsIndirect {
+                indirect_buffer_obj_id,
+                indirect_buffer_offset: 16,
+                threads_per_object_threadgroup: object,
+                threads_per_mesh_threadgroup: mesh,
+            };
+            op(
+                RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT,
+                draw.as_bytes(),
+            )
+        };
+        /// What a case sets on its platform first.
+        type Scripted<'s> = &'s dyn Fn(&FakePlatform);
+        let none: Scripted<'_> = &|_| {};
+        let raises: Scripted<'_> = &|p| {
+            let raise = Step::raise("NSInvalidArgumentException", "a test's");
+            p.script().after(GROUPS, 0, raise);
+        };
+        // Each case's mesh draw, the selector it reaches the platform by, where it does, and
+        // whether the ops after it do.
+        for (case, mesh, script, sent, goes_on) in [
+            ("threadgroups", groups.clone(), none, Some(GROUPS), true),
+            ("threads", threads, none, Some(THREADS), true),
+            ("indirect", indirect(3), none, Some(INDIRECT), true),
+            ("indirect of no buffer", indirect(99), none, None, false),
+            ("a raise", groups, raises, Some(GROUPS), false),
+        ] {
+            let ops = in_a_run(mesh);
+            let together = walked(&ops, true, script);
+            assert_eq!(together, walked(&ops, false, script), "{case}");
+            let sels = (together.1.iter().map(|(sel, _)| *sel))
+                .skip_while(|sel| *sel != BEFORE[0])
+                .take_while(|sel| sel.starts_with("set") || sel.starts_with("draw"));
+            let after: &[&str] = if goes_on { &AFTER } else { &[] };
+            let expected = BEFORE.iter().chain(&sent).chain(after).copied();
+            assert_eq!(
+                sels.collect::<Vec<_>>(),
+                expected.collect::<Vec<_>>(),
+                "{case}"
+            );
+        }
+    }
+
     /// The walk takes a vertex buffer's bind and the draw after it together, of primitives or of
     /// indexed primitives, with the draw's own arguments, over the bytes of both ops; not one
     /// whose index buffer the context does not hold, nor a bind with another op after it.
