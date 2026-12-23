@@ -844,16 +844,33 @@ desktop picture's among them, which stayed green.
 
 ### Linux hosts: NVIDIA's pipeline import budget
 
-**Measured** on an RTX 3090 and an RTX 5080 Laptop GPU, NVIDIA driver
-615.71.09: once a process has loaded about 29 MB of pipeline code from a
-cache, `vkCreateGraphicsPipelines` answers `VK_PIPELINE_COMPILE_REQUIRED` for
-the pipelines after it, so each of those compiles, 14 to 24 s for each of the
-big glass pipelines (Xgc), on every boot: on the 5080 about 10 of them fit in
-a process. The budget is the same whether the code comes from
-`VkPipelineCache` data or from pipeline binaries (`VK_KHR_pipeline_binary`),
-with the driver's own cache on or off, in one cache or twelve, and destroying
-a cache gives none of it back. Only fewer bytes help: smaller shaders, fewer
-pipelines per state.
+**Measured** by 2026-10-11 on an RTX 3090 and an RTX 5080 Laptop GPU, NVIDIA
+driver 615.71.09, with the runtime of that time: once a process had loaded about
+29 MB of pipeline code from a cache, `vkCreateGraphicsPipelines` answered
+`VK_PIPELINE_COMPILE_REQUIRED` for the pipelines after it, so each of those
+compiled, 14 to 24 s for each of the big glass pipelines (Xgc), on every boot:
+on the 5080 about 10 of them fitted in a process. The budget was the same
+whether the code came from `VkPipelineCache` data or from pipeline binaries
+(`VK_KHR_pipeline_binary`), with the driver's own cache on or off, in one cache
+or twelve, and destroying a cache gave none of it back. Only fewer bytes helped:
+smaller shaders, fewer pipelines per state.
+
+Boots since then do not show those compiles. **Measured** on x86-64 macOS
+26.7.2, with the cache's greatest size in the boot, which is not what the driver
+loaded from it:
+
+| when | card, driver | runtime's cache at the start | pipelines | creation, summed | slowest | cache, at most | job |
+|---|---|---|---|---|---|---|---|
+| 2026-12-22 | RTX 5080 Laptop, 615.71.09 | without these pipelines | 397 | 8.27 s | 3.35 s | 71.4 MB | 106971 |
+| 2026-12-22 | the same | warm | 400 | 0.56 s | 0.07 s | 79.0 MB | 109233 |
+| 2026-12-06 | RTX 3090, 620.70.06 | warm | 704 | 0.22 s | not logged | 60.2 MB | 90273 |
+| 2026-12-22 | RTX 2080, 620.85.02 | empty | 386 | 9.50 s | 3.17 s | 6.3 MB | 110383 |
+| 2026-12-22 | the same | warm | 394 | 0.11 s | 0.03 s | 29.0 MB | 110383 |
+
+Whether the driver still has the limit is not known. No log counts the bytes a
+process loads from a cache, and probably none of these boots loaded 29 MB: boots
+from an empty cache left 6.3 to 12.5 MB, which is all that a repeat of them can
+load, and the larger caches hold the pipelines of several builds.
 
 ### Linux hosts: a first boot's pipeline makes
 
