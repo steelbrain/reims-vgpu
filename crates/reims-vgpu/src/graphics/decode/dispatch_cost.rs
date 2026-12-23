@@ -10,8 +10,8 @@
 //! their sizes, so each encoder here binds what a kernel over a grid of textures with its
 //! parameters as bytes would: its pipeline state, two textures, a sampler, an output buffer and
 //! 16 bytes of `setBytes:`, which the bundle sends as a `setBuffers:` of one upload chunk at its
-//! next 256-byte offset (a 64 KiB `BUFFER_OVER_HOST_MEMORY` chunk of the region, 256 dispatches a
-//! chunk), then dispatches one threadgroup of 32 threads ([`Shape`]). The command buffers of a
+//! next 64-byte offset (a 64 KiB `BUFFER_OVER_HOST_MEMORY` chunk of the region, 1,024 dispatches
+//! a chunk), then dispatches one threadgroup of 32 threads ([`Shape`]). The command buffers of a
 //! repetition go back to back and are then waited for. Each path's figures are the thread's CPU
 //! time, instructions and cycles a dispatch, from the first command buffer's begin to the last
 //! one's commit: the decoder's include the message's take, its walk and its commit with the
@@ -133,7 +133,7 @@ const WARM: usize = 2;
 /// An upload chunk's bytes, and the alignment of each dispatch's bytes in it (the bundle's
 /// `kUploadChunkSize` and `kUploadAlign`).
 const CHUNK: u64 = 0x1_0000;
-const ALIGN: u64 = 256;
+const ALIGN: u64 = 64;
 /// The object ids: the queue, the pipeline, the two textures, the sampler, the output buffer,
 /// then the chunks from [`CHUNK_ID`].
 const QUEUE_ID: u64 = 1;
@@ -713,7 +713,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
 }
 
 /// The fluid shape holds an encoder a dispatch, each dispatch after its pipeline and its five
-/// bindings, its bytes at its own 256-byte offset; the one shape holds the same ops in one encoder,
+/// bindings, its bytes at its own 64-byte offset; the one shape holds the same ops in one encoder,
 /// and the heavy shape the same ops as fluid, each dispatch of [`HEAVY_GROUPS`] threadgroups.
 #[test]
 fn the_fluid_shape_holds_an_encoder_a_dispatch() {
@@ -726,7 +726,7 @@ fn the_fluid_shape_holds_an_encoder_a_dispatch() {
     assert_eq!(fluid[..9][0], Step::Begin);
     assert_eq!(fluid[..9][7], Step::Dispatch);
     assert_eq!(fluid[..9][6], Step::Buffer(CHUNK_ID, 0, 1));
-    assert_eq!(fluid[9 * 257 + 6], Step::Buffer(CHUNK_ID + 1, ALIGN, 1));
+    assert_eq!(fluid[9 * 1025 + 6], Step::Buffer(CHUNK_ID + 1, ALIGN, 1));
     let one = steps(Shape::ONE, 0);
     assert_eq!(count(&one, Step::Begin), 1);
     assert_eq!(one.len(), 2600 * 7 + 2);

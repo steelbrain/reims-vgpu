@@ -7,7 +7,7 @@
 //! A command buffer is one render pass of draws, or, in a compositor's frame, many ([`Shape`],
 //! [`Stream`]). In `draws.10k`'s stream
 //! each draw of 3 vertices comes after a `setVertexBuffer:` at index 0 of an upload chunk at its
-//! next 256-byte offset, as the bundle sends `setVertexBytes:` (a 64 KiB chunk, 256 draws a
+//! next 64-byte offset, as the bundle sends `setVertexBytes:` (a 64 KiB chunk, 1,024 draws a
 //! chunk, [`Chunks`]), under the bench's own pipeline: its vertex function reads the draw's bytes
 //! and its fragment function a colour set once a pass, each a `constant float4 &` at buffer 0
 //! (`render_small` and `render_flat` of the tests' shaders), as an app binds its bytes.
@@ -148,7 +148,7 @@ impl Shape {
         ..Shape::MC
     };
 
-    /// The 256-byte upload slots a draw takes: its vertex bytes, and its fragment bytes in a
+    /// The 64-byte upload slots a draw takes: its vertex bytes, and its fragment bytes in a
     /// compositor's stream.
     fn slots(self) -> u64 {
         match self.stream {
@@ -196,7 +196,7 @@ const WARM: usize = 2;
 /// An upload chunk's bytes, and the alignment of each draw's bytes in it (the bundle's
 /// `kUploadChunkSize` and `kUploadAlign`).
 const CHUNK: u64 = 0x1_0000;
-const ALIGN: u64 = 256;
+const ALIGN: u64 = 64;
 /// A slab of the bundle's that holds chunks, and the chunks it holds: 2 MiB, as its pages slab
 /// source takes them (`RgfxPagesSlabSource::kUnit`).
 const SLAB: u64 = 2 << 20;

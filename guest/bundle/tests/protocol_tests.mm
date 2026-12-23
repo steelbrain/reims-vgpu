@@ -233,7 +233,7 @@ RgfxTexture *shapeTexture(MTLTextureDescriptor *d, uint64_t objId)
 
 // --- the encoders ----------------------------------------------------------------
 
-// Every encoder's inline bytes land in one upload chunk of the command buffer's, at 256-byte
+// Every encoder's inline bytes land in one upload chunk of the command buffer's, at 64-byte
 // boundaries, bound as a buffer at their offset; the chunk is made once (one
 // BUFFER_OVER_HOST_MEMORY), given back when the host completes the buffer, and the next buffer
 // fills it again from its start.
@@ -288,37 +288,37 @@ void test_inline_bytes()
 	const Op *fr = findOp(ops, RGFX_OP_RENDER_SET_FRAGMENT_BUFFER);
 	CHECK(fr != nullptr);
 	auto fb = fr->as<RgfxOpSetFragmentBuffer>();
-	CHECK(fb.buffer_obj_id == chunk.obj_id && fb.offset == 256 && fb.index == 2);
-	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 256), f, sizeof(f)) == 0);
+	CHECK(fb.buffer_obj_id == chunk.obj_id && fb.offset == 64 && fb.index == 2);
+	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 64), f, sizeof(f)) == 0);
 
 	const Op *vs = findOp(ops, RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES);
 	CHECK(vs != nullptr);
 	auto vsh = vs->as<RgfxOpSetVertexBuffersAttributeStrides>();
 	CHECK(vsh.range_location == 3 && vsh.range_length == 1);
 	auto vse = vs->elem<RgfxOpSetVertexBuffersAttributeStrides, RgfxBufferStrideBinding>(0);
-	CHECK(vse.buffer_obj_id == chunk.obj_id && vse.offset == 512 && vse.stride == 4);
-	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 512), a, 8) == 0);
+	CHECK(vse.buffer_obj_id == chunk.obj_id && vse.offset == 128 && vse.stride == 4);
+	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 128), a, 8) == 0);
 
 	const Op *tl = findOp(ops, RGFX_OP_RENDER_SET_TILE_BUFFERS);
 	CHECK(tl != nullptr);
 	auto tle = tl->elem<RgfxOpSetTileBuffers, RgfxBufferBinding>(0);
-	CHECK(tle.buffer_obj_id == chunk.obj_id && tle.offset == 768);
-	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 768), t, sizeof(t)) == 0);
+	CHECK(tle.buffer_obj_id == chunk.obj_id && tle.offset == 192);
+	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 192), t, sizeof(t)) == 0);
 
 	const Op *cs = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS);
 	CHECK(cs != nullptr);
 	auto csh = cs->as<RgfxComputeOpSetBuffers>();
 	CHECK(csh.location == 5 && csh.length == 1);
 	auto cse = cs->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
-	CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 1024);
-	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 1024), t, sizeof(t)) == 0);
+	CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 256);
+	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 256), t, sizeof(t)) == 0);
 
 	const Op *css = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES);
 	CHECK(css != nullptr);
 	auto csse =
 	    css->elem<RgfxComputeOpSetBuffersAttributeStrides, RgfxComputeBufferStrideBinding>(0);
-	CHECK(csse.buffer_obj_id == chunk.obj_id && csse.offset == 1280 && csse.stride == 8);
-	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 1280), a, 12) == 0);
+	CHECK(csse.buffer_obj_id == chunk.obj_id && csse.offset == 320 && csse.stride == 8);
+	CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 320), a, 12) == 0);
 
 	// While the host has not completed the buffer, the next one takes a chunk of its own.
 	id<MTLCommandBuffer> cb2 = [fx.queue commandBuffer];
@@ -437,7 +437,7 @@ void test_inline_bytes_parallel()
 			continue;
 		auto vb = op.as<RgfxOpSetVertexBuffer>();
 		const RgfxBufferOverHostMemory *c = chunkOf(vb.buffer_obj_id);
-		CHECK(c != nullptr && vb.index == 0 && vb.offset % 256 == 0);
+		CHECK(c != nullptr && vb.index == 0 && vb.offset % 64 == 0);
 		if (c == nullptr)
 			continue;
 		const std::pair<uint64_t, uint64_t> place(vb.buffer_obj_id, vb.offset);
@@ -458,7 +458,7 @@ void test_inline_bytes_parallel()
 	CHECK(cs != nullptr);
 	auto cse = cs->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
 	const RgfxBufferOverHostMemory *cc = chunkOf(cse.buffer_obj_id);
-	CHECK(cc != nullptr && cse.offset == kPuts * 256);
+	CHECK(cc != nullptr && cse.offset == kPuts * 64);
 	if (cc != nullptr)
 		CHECK(std::memcmp(fx.regionAt(cc->region_offset, cse.offset), last, sizeof(last)) == 0);
 	fx.complete(cb, seqno);
@@ -489,7 +489,7 @@ void test_inline_bytes_managed()
 		RgfxTexture *target = shapeTexture(shape, 0x42);
 
 		// Two encoders fill one chunk: the render encoder's 16 bytes at 0, the compute
-		// encoder's 8 at 256.
+		// encoder's 8 at 64.
 		id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
 		id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
 		[renc setVertexBytes:a length:sizeof(a) atIndex:1];
@@ -507,14 +507,14 @@ void test_inline_bytes_managed()
 		// The range is on the control ring by the time the buffer is on its own.
 		auto range =
 		    expectMessage<RgfxBufferDidModifyRange>(fx.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
-		CHECK(range.obj_id == chunk.obj_id && range.location == 0 && range.length == 256 + 8);
+		CHECK(range.obj_id == chunk.obj_id && range.location == 0 && range.length == 64 + 8);
 		CHECK(!fx.control.next(&none, &noneBytes));
 		uint64_t seqno = 0;
 		std::vector<Op> ops = fx.nextOps(&seqno);
 		auto cse = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS)
 		               ->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
-		CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 256);
-		CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 256), t, sizeof(t)) == 0);
+		CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 64);
+		CHECK(std::memcmp(fx.regionAt(chunk.region_offset, 64), t, sizeof(t)) == 0);
 
 		// In flight still: the next buffer's bytes go in a chunk of their own, told alone.
 		id<MTLCommandBuffer> cb2 = [fx.queue commandBuffer];
@@ -554,7 +554,7 @@ void test_inline_bytes_managed()
 
 		// Bytes past the run's room take the next chunk: each chunk's extent is told, the first
 		// up to the run it left.
-		std::vector<uint8_t> most(RgfxUploadArena::kUploadChunkSize - 0x80, 0x3c);
+		std::vector<uint8_t> most(RgfxUploadArena::kUploadChunkSize - 0x20, 0x3c);
 		fx.complete(cb2, seqno2);
 		fx.complete(cb3, seqno3);
 		id<MTLCommandBuffer> cb4 = [fx.queue commandBuffer];
@@ -641,7 +641,7 @@ void test_inline_bytes_written()
 	fx.queue.uploadsWritten = YES;
 	RgfxTexture *target = shapeTexture(shape, 0x42);
 
-	// Two encoders fill one chunk: 16 bytes at 0, 8 at 256.
+	// Two encoders fill one chunk: 16 bytes at 0, 8 at 64.
 	id<MTLCommandBuffer> cb = [fx.queue commandBuffer];
 	id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:onePass(target)];
 	[renc setVertexBytes:a length:sizeof(a) atIndex:1];
@@ -659,15 +659,15 @@ void test_inline_bytes_written()
 	std::vector<RgfxUploadWritten> written = writtenOf(ops);
 	CHECK(written.size() == 1);
 	if (written.size() == 1)
-		CHECK(written[0].buffer_obj_id == chunk.obj_id && written[0].length == 256 + 8);
+		CHECK(written[0].buffer_obj_id == chunk.obj_id && written[0].length == 64 + 8);
 	auto cse = findOp(ops, RGFX_OP_COMPUTE_SET_BUFFERS)
 	               ->elem<RgfxComputeOpSetBuffers, RgfxComputeBufferBinding>(0);
-	CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 256);
+	CHECK(cse.buffer_obj_id == chunk.obj_id && cse.offset == 64);
 	fx.complete(cb, seqno);
 
 	// Bytes past the run's room take the next chunk: a record each, the first up to the run it
 	// left.
-	std::vector<uint8_t> most(RgfxUploadArena::kUploadChunkSize - 0x80, 0x3c);
+	std::vector<uint8_t> most(RgfxUploadArena::kUploadChunkSize - 0x20, 0x3c);
 	id<MTLCommandBuffer> cb2 = [fx.queue commandBuffer];
 	id<MTLComputeCommandEncoder> cenc2 = [cb2 computeCommandEncoder];
 	[cenc2 setBytes:a length:sizeof(a) atIndex:0];
