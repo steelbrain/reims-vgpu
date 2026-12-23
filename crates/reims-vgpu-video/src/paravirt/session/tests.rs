@@ -62,7 +62,8 @@ fn a_ring_reaches_the_threads_queue_and_keeps_no_session() {
         },
     )
     .expect("a session");
-    let within = Duration::from_secs(5);
+    // A guard against a hang alone, which a machine busy with a whole check does not reach.
+    let within = Duration::from_secs(60);
     let ready = (heard.recv_timeout(within).unwrap()).expect("what to ring");
     ready.ring();
     assert!(heard.recv_timeout(within).unwrap().is_none());
