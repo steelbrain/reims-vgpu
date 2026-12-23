@@ -15,7 +15,6 @@
 //!   Windows this crate's own.
 //! - **A display window's swapchain**: what the rt platform's swapchain
 //!   (`rt_platform::swapchain`) takes of the window system's rules (`swapchain`).
-//! - **metal2vulkan-runtime's seam** ([`seam`]): our side of rt's contract.
 //! - **The device's choice** ([`device_choice`]), the recorder ([`recorder`]) and the process's
 //!   exit gate ([`exit_gate`]).
 //! - **The host GPU's render node** (`host_gpus`, on Linux), which the device's VA-API video
@@ -36,7 +35,6 @@ pub mod os;
 pub mod pacing;
 pub mod recorder;
 pub mod rt_platform;
-pub mod seam;
 pub mod stamp;
 pub mod swapchain;
 

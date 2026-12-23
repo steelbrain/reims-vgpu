@@ -17,7 +17,7 @@ parking_lot.workspace = true
 zerocopy.workspace = true
 # metal2vulkan's Metal types, for the enums and descriptor values the runtime's calls take.
 metal2vulkan.workspace = true
-# The library's runtime (`rt_platform`, `RtPlatform`), and our side of its seam (`seam`).
+# The library's runtime (`rt_platform`, `RtPlatform`).
 metal2vulkan-runtime.workspace = true
 # The debug lines that time the runtime's compiles (gpu/timing.rs), through core's logger.
 log.workspace = true

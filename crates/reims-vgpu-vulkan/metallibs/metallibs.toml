@@ -15,7 +15,6 @@
 "unrasterized.metallib" = "b831601e9c812bd6cc313a5386004ad4701bc58ca1564ab03fa0cdaef4202175"
 "icb_color1.metallib" = "bbbeee21913b5c087448d1521ecebeaf6682eeb088276ffc8985f04b9382eedc"
 "numbered_samplers.metallib" = "45e06de93c1d141fab5f6c55ec0556236a756ffeed6319da2a45dc1adedc5ee6"
-"five_samplers.metallib" = "642332057a42cc63c609ffc8df4b513f94a72a799d76755156c3aa962dacb807"
 "spin.metallib" = "46cffaa10c2398657558682d61e832ca5e759dde699234dee6b583498349b065"
 "rgbx.metallib" = "43e0882f74d507bf4bdf72f054f58e60dae9e4b82e621e5aad73f45614e54cb4"
 "argument_probe.metallib" = "aff2ccbc2ca293ca13d8afcf19e286a89bde7570d2a7475e97dd9043eff6aeb2"

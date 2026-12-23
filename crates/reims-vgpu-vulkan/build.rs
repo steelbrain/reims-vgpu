@@ -74,7 +74,7 @@ enum Reader {
 }
 
 /// The tests' metallibs of one source each, `src/gpu/<name>.metal`, in the record's order.
-const TEST_LIBRARIES: [(&str, Reader); 23] = [
+const TEST_LIBRARIES: [(&str, Reader); 22] = [
     ("no_draw", Reader::Guest),
     ("icb_encode", Reader::Guest),
     ("barycentric", Reader::Guest),
@@ -89,7 +89,6 @@ const TEST_LIBRARIES: [(&str, Reader); 23] = [
     ("unrasterized", Reader::Guest),
     ("icb_color1", Reader::Guest),
     ("numbered_samplers", Reader::Tests),
-    ("five_samplers", Reader::Tests),
     ("spin", Reader::Guest),
     ("rgbx", Reader::Guest),
     ("argument_probe", Reader::Guest),
