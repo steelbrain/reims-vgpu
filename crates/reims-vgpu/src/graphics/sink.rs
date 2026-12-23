@@ -697,6 +697,17 @@ struct Converter<P: Platform> {
     coordinates: P::Buffer,
 }
 
+/// What a display's pass draws ([`ScanoutDraw::strip_pass`]): the converter's strip, by a
+/// pipeline.
+struct Strip<'a, P: Platform> {
+    converter: &'a Converter<P>,
+    pipeline: &'a P::RenderPipeline,
+    /// The binds of the pipeline's fragment function, in their order.
+    binds: Vec<RenderCmd<'a, P>>,
+    /// Whether the pass draws at all: not where the frame's place has no pixels.
+    shows: bool,
+}
+
 /// The strip's positions and texture coordinates, as core's display draws them.
 const STRIP_POSITIONS: [f32; 16] = [
     -1.0, -1.0, 0.0, 1.0, -1.0, 1.0, 0.0, 1.0, 1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0,
@@ -2112,13 +2123,129 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             }
             Read::Surface(_) => None,
         };
+        let mut binds = Vec::new();
+        if let Some(buffers) = &buffers {
+            binds.push(RenderCmd::SetFragmentBuffer {
+                buffer: Some(&buffers.properties),
+                offset: 0,
+                index: 0,
+            });
+            for (index, table) in (1..).zip(&buffers.tables) {
+                binds.push(RenderCmd::SetFragmentBuffer {
+                    buffer: Some(table),
+                    offset: 0,
+                    index,
+                });
+            }
+        }
+        if let Some(table) = table {
+            binds.push(RenderCmd::SetFragmentTexture {
+                texture: Some(table),
+                index: 1,
+            });
+        }
+        match (read, &scanout_at) {
+            (Read::Surface(surface), _) => binds.push(RenderCmd::SetFragmentTexture {
+                texture: Some(surface),
+                index: 0,
+            }),
+            (Read::Scanout(r), Some(scanout_at)) => {
+                binds.push(RenderCmd::SetFragmentBuffer {
+                    buffer: Some(&r.buffer),
+                    offset: 0,
+                    index: 4,
+                });
+                binds.push(RenderCmd::SetFragmentBuffer {
+                    buffer: Some(scanout_at),
+                    offset: 0,
+                    index: 5,
+                });
+            }
+            (Read::Scanout(_), None) => {}
+        }
+        let strip = Strip {
+            converter: &converter,
+            pipeline: &pipeline,
+            binds,
+            shows: at.width > 0 && at.height > 0,
+        };
+        self.strip_pass(command_buffer, texture, place, strip, recorded)
+    }
+
+    /// Encodes into `command_buffer` a render pass that clears `texture` to black where `place`'s
+    /// region does not cover it ([`pass_load`]) and draws `strip` over `place`'s whole frame, its
+    /// viewport: what is cut off is past the drawable (the module doc, "Sizes"). `None` where the
+    /// platform refuses the pass, which with each command's answer it folds into `recorded`
+    /// ([`fold`]).
+    fn strip_pass(
+        &self,
+        command_buffer: &P::CommandBuffer,
+        texture: &P::Texture,
+        place: ImagePlace,
+        strip: Strip<'_, P>,
+        recorded: &mut Encoded,
+    ) -> Option<()> {
+        let load = pass_load::<P>(texture, place.region);
+        let Some(encoder) = self.open_pass(command_buffer, texture, load) else {
+            fold(recorded, Encoded::REFUSED);
+            return None;
+        };
+        let encoder = Open::new(encoder, end_render::<P>);
+        let at = place.image();
+        #[expect(clippy::as_conversions, reason = "pixel counts far below 2^52")]
+        let viewport = MtlViewport {
+            origin_x: at.x as f64,
+            origin_y: at.y as f64,
+            width: at.width as f64,
+            height: at.height as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        };
+        if strip.shows {
+            let head = [
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(strip.pipeline),
+                },
+                RenderCmd::SetViewport { viewport },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&strip.converter.positions),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&strip.converter.coordinates),
+                    offset: 0,
+                    index: 1,
+                },
+            ];
+            let draw = RenderCmd::DrawPrimitives {
+                primitive_type: TRIANGLE_STRIP,
+                vertex_start: 0,
+                vertex_count: 4,
+            };
+            for cmd in head.into_iter().chain(strip.binds).chain([draw]) {
+                fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
+            }
+        }
+        encoder.end();
+        Some(())
+    }
+
+    /// The encoder of a render pass of `command_buffer` that stores into `texture`, with load
+    /// action `load`, a clear's to opaque black; `None` where the platform refuses it.
+    fn open_pass(
+        &self,
+        command_buffer: &P::CommandBuffer,
+        texture: &P::Texture,
+        load: u64,
+    ) -> Option<P::RenderEncoder> {
         let pass = self.platform.render_pass_descriptor();
         no_catch(pass.set_color_attachment(
             OnFault::Die,
             0,
             &ColorAttachmentSet {
                 texture: Some(Some(texture)),
-                load_action: Some(pass_load::<P>(texture, place.region)),
+                load_action: Some(load),
                 store_action: Some(STORE_ACTION_STORE),
                 clear_color: Some(ClearColor {
                     red: 0.0,
@@ -2129,87 +2256,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 ..ColorAttachmentSet::default()
             },
         ));
-        let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) else {
-            fold(recorded, Encoded::REFUSED);
-            return None;
-        };
-        let encoder = Open::new(encoder, end_render::<P>);
-        #[expect(clippy::as_conversions, reason = "pixel counts far below 2^52")]
-        let viewport = MtlViewport {
-            origin_x: at.x as f64,
-            origin_y: at.y as f64,
-            width: at.width as f64,
-            height: at.height as f64,
-            znear: 0.0,
-            zfar: 1.0,
-        };
-        if at.width > 0 && at.height > 0 {
-            let mut cmds = vec![
-                RenderCmd::SetRenderPipelineState {
-                    pipeline_state: Some(&pipeline),
-                },
-                RenderCmd::SetViewport { viewport },
-                RenderCmd::SetVertexBuffer {
-                    buffer: Some(&converter.positions),
-                    offset: 0,
-                    index: 0,
-                },
-                RenderCmd::SetVertexBuffer {
-                    buffer: Some(&converter.coordinates),
-                    offset: 0,
-                    index: 1,
-                },
-            ];
-            if let Some(buffers) = &buffers {
-                cmds.push(RenderCmd::SetFragmentBuffer {
-                    buffer: Some(&buffers.properties),
-                    offset: 0,
-                    index: 0,
-                });
-                for (index, table) in (1..).zip(&buffers.tables) {
-                    cmds.push(RenderCmd::SetFragmentBuffer {
-                        buffer: Some(table),
-                        offset: 0,
-                        index,
-                    });
-                }
-            }
-            if let Some(table) = table {
-                cmds.push(RenderCmd::SetFragmentTexture {
-                    texture: Some(table),
-                    index: 1,
-                });
-            }
-            match (read, &scanout_at) {
-                (Read::Surface(surface), _) => cmds.push(RenderCmd::SetFragmentTexture {
-                    texture: Some(surface),
-                    index: 0,
-                }),
-                (Read::Scanout(r), Some(scanout_at)) => {
-                    cmds.push(RenderCmd::SetFragmentBuffer {
-                        buffer: Some(&r.buffer),
-                        offset: 0,
-                        index: 4,
-                    });
-                    cmds.push(RenderCmd::SetFragmentBuffer {
-                        buffer: Some(scanout_at),
-                        offset: 0,
-                        index: 5,
-                    });
-                }
-                (Read::Scanout(_), None) => {}
-            }
-            cmds.push(RenderCmd::DrawPrimitives {
-                primitive_type: TRIANGLE_STRIP,
-                vertex_start: 0,
-                vertex_count: 4,
-            });
-            for cmd in cmds {
-                fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
-            }
-        }
-        encoder.end();
-        Some(())
+        no_catch(command_buffer.render_encoder(OnFault::Die, &pass))
     }
 
     /// The converter, made at its first use; `None` where the platform refuses its library, a
@@ -2219,19 +2266,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             || self.now(),
             || {
                 let pipelines = DisplayPipelineCache::new(self.device.clone_ref())?;
-                let buffer = |floats: &[f32]| -> Option<P::Buffer> {
+                let buffer = |floats: &[f32]| {
                     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-                    let length = u64::try_from(bytes.len()).ok()?;
-                    let buffer =
-                        no_catch(self.device.new_buffer_of_length(OnFault::Die, length, 0))?;
-                    let contents: *mut u8 = buffer.contents().as_ptr();
-                    if contents.is_null() {
-                        return None;
-                    }
-                    // SAFETY: the buffer is `length` bytes of shared memory, its contents mapped
-                    // while it lives, and nothing else writes it yet.
-                    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), contents, bytes.len()) };
-                    Some(buffer)
+                    self.buffer_of(&bytes)
                 };
                 Some(Converter {
                     positions: buffer(&STRIP_POSITIONS)?,
@@ -2274,94 +2311,23 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             },
             ..place
         };
-        // The whole frame's viewport: what is cut off is past the drawable (the module doc,
-        // "Sizes").
-        let at = place.image();
-        let pass = self.platform.render_pass_descriptor();
-        no_catch(pass.set_color_attachment(
-            OnFault::Die,
-            0,
-            &ColorAttachmentSet {
-                texture: Some(Some(texture)),
-                load_action: Some(pass_load::<P>(texture, place.region)),
-                store_action: Some(STORE_ACTION_STORE),
-                clear_color: Some(ClearColor {
-                    red: 0.0,
-                    green: 0.0,
-                    blue: 0.0,
-                    alpha: 1.0,
-                }),
-                ..ColorAttachmentSet::default()
-            },
-        ));
-        let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) else {
-            fold(recorded, Encoded::REFUSED);
-            return None;
+        let strip = Strip {
+            converter: &converter,
+            pipeline: &pipeline,
+            binds: vec![RenderCmd::SetFragmentTexture {
+                texture: Some(surface),
+                index: 0,
+            }],
+            shows: width > 0 && height > 0,
         };
-        let encoder = Open::new(encoder, end_render::<P>);
-        #[expect(clippy::as_conversions, reason = "pixel counts far below 2^52")]
-        let viewport = MtlViewport {
-            origin_x: at.x as f64,
-            origin_y: at.y as f64,
-            width: at.width as f64,
-            height: at.height as f64,
-            znear: 0.0,
-            zfar: 1.0,
-        };
-        if width > 0 && height > 0 {
-            for cmd in [
-                RenderCmd::SetRenderPipelineState {
-                    pipeline_state: Some(&pipeline),
-                },
-                RenderCmd::SetViewport { viewport },
-                RenderCmd::SetVertexBuffer {
-                    buffer: Some(&converter.positions),
-                    offset: 0,
-                    index: 0,
-                },
-                RenderCmd::SetVertexBuffer {
-                    buffer: Some(&converter.coordinates),
-                    offset: 0,
-                    index: 1,
-                },
-                RenderCmd::SetFragmentTexture {
-                    texture: Some(surface),
-                    index: 0,
-                },
-                RenderCmd::DrawPrimitives {
-                    primitive_type: TRIANGLE_STRIP,
-                    vertex_start: 0,
-                    vertex_count: 4,
-                },
-            ] {
-                fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
-            }
-        }
-        encoder.end();
+        self.strip_pass(&command_buffer, texture, place, strip, recorded)?;
         Some(command_buffer)
     }
 
     /// Clears all of `texture` to opaque black, in a render pass of `command_buffer` with no
     /// draw; refused where the platform refuses the pass.
     fn clear(&self, command_buffer: &P::CommandBuffer, texture: &P::Texture) -> Encoded {
-        let pass = self.platform.render_pass_descriptor();
-        no_catch(pass.set_color_attachment(
-            OnFault::Die,
-            0,
-            &ColorAttachmentSet {
-                texture: Some(Some(texture)),
-                load_action: Some(LOAD_ACTION_CLEAR),
-                store_action: Some(STORE_ACTION_STORE),
-                clear_color: Some(ClearColor {
-                    red: 0.0,
-                    green: 0.0,
-                    blue: 0.0,
-                    alpha: 1.0,
-                }),
-                ..ColorAttachmentSet::default()
-            },
-        ));
-        match no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) {
+        match self.open_pass(command_buffer, texture, LOAD_ACTION_CLEAR) {
             Some(encoder) => no_catch(encoder.encode(OnFault::Die, RenderCmd::EndEncoding)),
             None => Encoded::REFUSED,
         }
