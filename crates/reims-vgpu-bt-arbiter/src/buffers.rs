@@ -8,8 +8,13 @@
 //!   the rest: the host's classic links and call audio live in that pool, and two packets in
 //!   flight carry the guest's classic data.
 //! - Where R's LE has a pool of its own (LE Read Buffer Size names its packets), the guest gets
-//!   half of it besides, rounded down, and the host the rest. Where LE shares the BR/EDR pool
-//!   (LE Read Buffer Size answers 0), the guest's share of that pool carries its LE links too.
+//!   half of it besides, rounded down, and the host the rest.
+//! - Where LE shares the BR/EDR pool (LE Read Buffer Size answers 0, as adapters of CSR's chips
+//!   do), the guest gets one packet of that pool more, for its LE links, and at least two in all.
+//!   It is told them as two pools, one packet as LE's own and the rest as BR/EDR's: a user of
+//!   macOS with such an adapter reports that a mouse links and no data ever goes to it, as where
+//!   macOS counts an LE pool of 0 packets as one with no room (INFERRED). The host is told R's 0, by which its kernel counts
+//!   both kinds in the one pool.
 //!
 //! A guest share of 0 is a typed refusal: where its LE data's share is 0 (an LE pool of one
 //! packet, or a shared pool of fewer than 4), the guest's LE creates and connectable
@@ -44,6 +49,10 @@ use crate::owners::Owners;
 /// on that pool, and the rest stay the host's, whose classic links and call audio use it.
 pub const GUEST_BREDR_MOST: u16 = 2;
 
+/// The packets of a BR/EDR pool that LE shares which the guest is told as LE's: one in flight
+/// carries what its LE devices, mice and keyboards, are sent.
+pub const GUEST_LE_OF_SHARED: u16 = 1;
+
 /// The packets a stack may have on R: in the BR/EDR pool, and in LE's own pool where R has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Share {
@@ -68,7 +77,12 @@ impl Shares {
     /// The split of R's `acl` BR/EDR packets and `le` LE packets; `le` 0 when LE shares the
     /// BR/EDR pool.
     pub fn split(acl: u16, le: u16) -> Shares {
-        let guest_acl = acl.checked_div(4).unwrap_or(0).min(GUEST_BREDR_MOST);
+        let quarter = acl.checked_div(4).unwrap_or(0).min(GUEST_BREDR_MOST);
+        let guest_acl = if le == 0 && quarter > 0 {
+            quarter.saturating_add(GUEST_LE_OF_SHARED)
+        } else {
+            quarter
+        };
         let guest_le = le.checked_div(2).unwrap_or(0);
         Shares {
             own_le: le != 0,
@@ -88,6 +102,20 @@ impl Shares {
         match stack {
             Stack::Host => self.host,
             Stack::Guest => self.guest,
+        }
+    }
+
+    /// The packets the guest is told: BR/EDR's, and LE's, which are of the one pool where LE
+    /// shares it.
+    pub fn guest_told(&self) -> Share {
+        let guest = self.guest;
+        if self.own_le {
+            return guest;
+        }
+        let le = guest.acl.min(GUEST_LE_OF_SHARED);
+        Share {
+            acl: guest.acl.saturating_sub(le),
+            le,
         }
     }
 

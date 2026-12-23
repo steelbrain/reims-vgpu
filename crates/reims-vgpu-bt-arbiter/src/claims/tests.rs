@@ -182,13 +182,14 @@ fn the_guest_is_told_its_br_edr_settings_where_r_has_them() {
 }
 
 /// Read Buffer Size tells each stack its own share of R's BR/EDR packets, in both layouts:
-/// with LE's own pool, the guest two of eight and the host six; with a shared pool, the same.
+/// with LE's own pool, the guest two of eight and the host six; with a shared pool, the guest
+/// two and the host five, the eighth being told the guest as LE's.
 /// Below four, the guest is told none. Of R's one SCO packet, the host is told it.
 #[test]
 fn each_stack_is_told_its_own_br_edr_share() {
     for (le_buffers, acl, host, guest) in [
         ([0xfb, 0x00, 8], 8, 6, 2),
-        ([0x00, 0x00, 0], 8, 6, 2),
+        ([0x00, 0x00, 0], 8, 5, 2),
         ([0xfb, 0x00, 8], 3, 3, 0),
         ([0xfb, 0x00, 8], 7, 6, 1),
     ] {
@@ -211,6 +212,41 @@ fn each_stack_is_told_its_own_br_edr_share() {
                 "{acl} {stack:?}"
             );
         }
+    }
+}
+
+/// LE Read Buffer Size never tells the guest a pool of no packets where it may have an LE link:
+/// where LE shares the BR/EDR pool, whether R says so by its length or its count, the guest is
+/// told one packet, of R's LE length or else BR/EDR's, at most 251 bytes. The host is told R's
+/// own answer there.
+#[test]
+fn the_guest_is_told_an_le_packet_of_a_shared_pool() {
+    let read = hci::Command {
+        opcode: 0x2002,
+        params: Vec::new(),
+    };
+    for (r, acl_len, acl, guest) in [
+        ([0, 0, 0], [0x36, 0x01], 10, [0xfb, 0, 1]),
+        ([0, 0, 0], [0x40, 0x00], 8, [0x40, 0, 1]),
+        ([0xfb, 0, 0], [0xfd, 0x03], 8, [0xfb, 0, 1]),
+        ([0x1b, 0, 0], [0xfd, 0x03], 4, [0x1b, 0, 1]),
+        ([0, 0, 0], [0xfd, 0x03], 3, [0xfb, 0, 0]),
+        ([0x1b, 0, 15], [0xfd, 0x03], 8, [0x1b, 0, 7]),
+    ] {
+        let mut features = [[0; 8]; 3];
+        features[0][4] = 0x40;
+        let c = Claims {
+            features,
+            buffers: [acl_len[0], acl_len[1], 64, acl, 0, 1, 0],
+            le_buffers: r,
+            ..Claims::default()
+        };
+        assert!(c.has_le());
+        let told = c.answer(Stack::Guest, &read).unwrap();
+        assert_eq!(told[1..], guest, "{r:?} {acl}");
+        let host = c.answer(Stack::Host, &read).unwrap();
+        let count = if r[2] == 0 { 0 } else { r[2] - guest[2] };
+        assert_eq!(host[1..], [r[0], r[1], count], "{r:?} {acl}");
     }
 }
 

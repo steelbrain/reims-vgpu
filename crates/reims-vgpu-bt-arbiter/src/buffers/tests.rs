@@ -13,9 +13,10 @@ fn owners(guest: &[u16]) -> Owners {
 }
 
 /// An LE pool of its own is split in half, the guest's rounded down; the BR/EDR pool gives the
-/// guest a quarter, at most two packets, in both layouts, and the host the rest.
+/// guest a quarter, at most two packets, and one more for LE where LE shares it, and the host the
+/// rest. The guest is told an LE pool with a packet in it wherever it may have an LE link.
 #[test]
-fn an_le_pool_is_halved_and_a_shared_pool_gives_the_guest_two_at_most() {
+fn an_le_pool_is_halved_and_a_shared_pool_gives_the_guest_one_more() {
     let own = Shares::split(8, 9);
     assert!(own.own_le);
     assert_eq!(own.host, Share { acl: 6, le: 5 });
@@ -24,13 +25,17 @@ fn an_le_pool_is_halved_and_a_shared_pool_gives_the_guest_two_at_most() {
     for (acl, guest) in [(20, 2), (8, 2), (7, 1), (4, 1), (3, 0), (0, 0)] {
         let s = Shares::split(acl, 0);
         assert!(!s.own_le);
-        assert_eq!(s.guest, Share { acl: guest, le: 0 }, "{acl}");
-        assert_eq!((s.host.acl, s.host.le), (acl - guest, 0), "{acl}");
+        let le = u16::from(guest > 0);
+        let both = guest + le;
+        assert_eq!(s.guest, Share { acl: both, le: 0 }, "{acl}");
+        assert_eq!(s.guest_told(), Share { acl: guest, le }, "{acl}");
+        assert_eq!((s.host.acl, s.host.le), (acl - both, 0), "{acl}");
         assert_eq!(s.guest_connects(), guest > 0, "{acl}");
         assert_eq!(s.guest_classic(), guest > 0, "{acl}");
         let s = Shares::split(acl, 8);
         assert!(s.own_le);
         assert_eq!(s.guest, Share { acl: guest, le: 4 }, "{acl}");
+        assert_eq!(s.guest_told(), s.guest, "{acl}");
         assert_eq!(
             s.host,
             Share {
@@ -72,17 +77,18 @@ fn the_guests_classic_data_counts_in_its_br_edr_share() {
     shared.opened(2, true).unwrap();
     assert_eq!(shared.send(&o, Stack::Guest, 1), Ok(()));
     assert_eq!(shared.send(&o, Stack::Guest, 2), Ok(()));
+    assert_eq!(shared.send(&o, Stack::Guest, 1), Ok(()));
     assert_eq!(shared.send(&o, Stack::Guest, 1), Err(Refusal::Full));
     assert_eq!(shared.send(&o, Stack::Guest, 2), Err(Refusal::Full));
-    assert_eq!(shared.on_r(&o, Stack::Guest, false), 2);
+    assert_eq!(shared.on_r(&o, Stack::Guest, false), 3);
 }
 
 /// Both stacks stream on classic links, each past its share: R never holds more than its N
-/// BR/EDR packets, the host 6 of 8 and the guest 2, and each completion gives back its own
-/// stack's room alone.
+/// BR/EDR packets, the host 6 of 8 and the guest 2, or 5 and 3 where LE shares them, and each
+/// completion gives back its own stack's room alone.
 #[test]
 fn r_never_holds_more_than_n_with_both_stacks_streaming() {
-    for le in [0, 8] {
+    for (le, guest) in [(0, 3), (8, 2)] {
         let o = owners(&[3]);
         let mut b = Buffers::new(Shares::split(8, le), 16);
         for h in 1..=3 {
@@ -99,8 +105,8 @@ fn r_never_holds_more_than_n_with_both_stacks_streaming() {
                 assert!(on_r(&b) <= 8, "{le} {round}");
             }
         }
-        assert_eq!(b.on_r(&o, Stack::Host, false), 6, "{le}");
-        assert_eq!(b.on_r(&o, Stack::Guest, false), 2, "{le}");
+        assert_eq!(b.on_r(&o, Stack::Host, false), 8 - guest, "{le}");
+        assert_eq!(b.on_r(&o, Stack::Guest, false), guest, "{le}");
     }
 }
 

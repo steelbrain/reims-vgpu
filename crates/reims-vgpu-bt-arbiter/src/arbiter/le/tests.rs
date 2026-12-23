@@ -627,18 +627,20 @@ fn r3_both_stacks_flood_acl_and_r_never_holds_more_than_its_buffers() {
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 
-/// R3 where R's LE shares its BR/EDR pool of eight packets: the guest is told two of them and
-/// the host six, R never holds more than eight, and each stack's completions are its own. Of
-/// R's one SCO packet, the host is told it and the guest none.
+/// R3 where R's LE shares its BR/EDR pool of eight packets: the host is told five of them and R's
+/// LE answer, the guest two and one as LE's own, never an LE pool of none, which macOS sends
+/// nothing by. R never holds more than eight, and each stack's completions are its own. Of R's
+/// one SCO packet, the host is told it and the guest none.
 #[test]
-fn r3_on_a_shared_pool_the_guest_gets_two_packets() {
+fn r3_on_a_shared_pool_the_guest_gets_three_packets_one_of_them_les() {
     let caps = Caps {
         le_buffers: (0, 0),
         ..Caps::default()
     };
     let (mut rig, host, guest) = linked(caps);
     assert_eq!(rig.host(0x2002, &[]), vec![0, 0, 0, 0]);
-    assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 6, 0, 1, 0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2002, &[]), vec![0, 251, 0, 1]);
+    assert_eq!(rig.host(0x1005, &[]), vec![0, 0xfd, 0x03, 64, 5, 0, 1, 0]);
     let told = rig.send(Stack::Guest, 0x1005, &[]);
     assert_eq!(told, vec![0, 0xfd, 0x03, 64, 2, 0, 0, 0]);
     for _ in 0..10 {
@@ -648,10 +650,10 @@ fn r3_on_a_shared_pool_the_guest_gets_two_packets() {
     assert_eq!(rig.r.most_held, 8);
     let past_h = "ACL data from H past its share of R's buffers, dropped";
     let past_g = "ACL data from G past its share of R's buffers, dropped";
-    assert_eq!((rig.a.count(past_h), rig.a.count(past_g)), (4, 8));
+    assert_eq!((rig.a.count(past_h), rig.a.count(past_g)), (5, 7));
     rig.tick();
-    assert_eq!(completions(&mut rig, Stack::Host), vec![(host, 6)]);
-    assert_eq!(completions(&mut rig, Stack::Guest), vec![(guest, 2)]);
+    assert_eq!(completions(&mut rig, Stack::Host), vec![(host, 5)]);
+    assert_eq!(completions(&mut rig, Stack::Guest), vec![(guest, 3)]);
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 

@@ -811,7 +811,7 @@ fn audio_text(a: &Audio, n: u32) -> String {
     )
 }
 
-/// Item 5: R's shared pool of 8 split guest 2, host 6, and the host's audio beside the guest's
+/// Item 5: R's shared pool of 8 split guest 3, host 5, and the host's audio beside the guest's
 /// flood.
 fn item5(v: &mut Vhci, b: &mut Base, secs: u32) -> (Verdict, String) {
     let h = v.h;

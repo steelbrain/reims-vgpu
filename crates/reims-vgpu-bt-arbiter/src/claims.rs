@@ -26,13 +26,17 @@
 
 use crate::arbiter::Stack;
 use crate::bits;
-use crate::buffers::Shares;
+use crate::buffers::{Share, Shares};
 use crate::hci::{self, Command, u8_at, u16_at};
 
 /// The LMP feature pages the arbiter reads and keeps: page 0 and the extended pages 1 and 2, as
 /// many as the Linux host stack keeps (HCI_MAX_PAGES). A controller that names a higher page has
 /// 2 told as its highest.
 pub const PAGES: usize = 3;
+
+/// The longest LE packet the guest is told of an R whose LE names none of its own: the most one
+/// packet on the air carries.
+const LE_LONGEST: u16 = 251;
 
 /// Invalid HCI Command Parameters, the answer to a feature page past the highest.
 const INVALID_PARAMETERS: u8 = 0x12;
@@ -669,11 +673,20 @@ impl Claims {
         self.sco_share(Stack::Guest) > 0
     }
 
+    /// The packets `stack` is told.
+    fn told_packets(&self, stack: Stack) -> Share {
+        let shares = self.shares();
+        match stack {
+            Stack::Host => shares.host,
+            Stack::Guest => shares.guest_told(),
+        }
+    }
+
     /// Read Buffer Size's return parameters for `stack`: R's, but for the ACL and SCO packets,
     /// which are `stack`'s shares of R's BR/EDR pool and of its SCO packets.
     fn buffers_for(&self, stack: Stack) -> [u8; 7] {
         let mut out = self.buffers;
-        let [lo, hi] = self.shares().of(stack).acl.to_le_bytes();
+        let [lo, hi] = self.told_packets(stack).acl.to_le_bytes();
         let [sco_lo, sco_hi] = self.sco_share(stack).to_le_bytes();
         for (at, byte) in [(3, lo), (4, hi), (5, sco_lo), (6, sco_hi)] {
             if let Some(o) = out.get_mut(at) {
@@ -684,14 +697,21 @@ impl Claims {
     }
 
     /// LE Read Buffer Size's return parameters for `stack`: R's, but for the packets of LE's own
-    /// pool, which are `stack`'s share.
+    /// pool, which are `stack`'s share. Where LE shares the BR/EDR pool, the host is told R's 0,
+    /// and the guest its LE packets of that pool, as long as R's LE ones where R names a length,
+    /// and else as BR/EDR's, at most [`LE_LONGEST`].
     fn le_buffers_for(&self, stack: Stack) -> [u8; 3] {
-        let mut out = self.le_buffers;
-        let shares = self.shares();
-        if let Some(o) = out.get_mut(2).filter(|_| shares.own_le) {
-            *o = u8::try_from(shares.of(stack).le).unwrap_or(u8::MAX);
+        let own = self.shares().own_le;
+        if !self.has_le() || (stack == Stack::Host && !own) {
+            return self.le_buffers;
         }
-        out
+        let mut len = u16_at(&self.le_buffers, 0);
+        if len == 0 {
+            len = u16_at(&self.buffers, 0).min(LE_LONGEST);
+        }
+        let [lo, hi] = len.to_le_bytes();
+        let packets = self.told_packets(stack).le;
+        [lo, hi, u8::try_from(packets).unwrap_or(u8::MAX)]
     }
 
     /// Whether R has `opcode`, as the arbiter now knows: R said so and has not failed it.
