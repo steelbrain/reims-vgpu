@@ -5,6 +5,12 @@
 #   .github/release.sh version
 #       HEAD's version: its committer date in UTC and the first 7 characters of its hash,
 #       2026-12-05.c5bc54c, as reims-ctl's build reads it (crates/reims-ctl/src/build_version.rs).
+#   .github/release.sh install
+#       scripts/install-ctl.sh --yes, as a user installs reims-vgpu, into the directories the
+#       environment names, with a stand-in for sudo first on the PATH that tells what it is asked:
+#       the install may have sudo install its packages, which it says first, and nothing else. On
+#       Windows then scripts/install.ps1's dry run, where symbolic links can be made and where
+#       they cannot (Developer Mode off).
 #   .github/release.sh package PLATFORM VERSION STAGE OUT
 #       The archive of what scripts/install-ctl.sh installed into STAGE (its XDG_DATA_HOME is
 #       STAGE/data, its CARGO_INSTALL_ROOT STAGE/cargo), written into OUT as
@@ -22,8 +28,9 @@
 #   .github/release.sh routes ARCHIVE PLATFORM VERSION STAGE
 #       This commit built as a user builds it, with no version given, so each build reads it from
 #       git: by scripts/install-ctl.sh --skip-qemu, keeping the QEMU STAGE holds, and then by that
-#       install's `reims-ctl update`. Their reims-ctl must print ARCHIVE's version line,
-#       VERSION's.
+#       install's `reims-ctl update`, in folders whose name has a space, an apostrophe and a letter
+#       outside ASCII, as a user's name can bring them. Their reims-ctl must print ARCHIVE's
+#       version line, VERSION's, and neither may run sudo.
 #   .github/release.sh repository REPO DIR
 #       Copies into DIR what a release carries of Reims OS's packages, from REPO,
 #       os/build-pkgs.sh's repository, checked against its SHA256SUMS: the three packages, and the
@@ -509,11 +516,53 @@ check() { # ARCHIVE PLATFORM VERSION
   echo "check: $root is usable as unpacked"
 }
 
+# sudo_told LOG COMMAND...: runs COMMAND with a sudo first on the PATH that adds a line to LOG for
+# each call, its arguments, and then runs the host's sudo.
+sudo_told() {
+  local log=$1 dir real
+  shift
+  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/sudo.XXXXXX")
+  real=$(command -v sudo || true)
+  : >"$log"
+  {
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\n' "$log"
+    if [[ -n $real ]]; then printf 'exec %q "$@"\n' "$real"; else printf 'exit 127\n'; fi
+  } >"$dir/sudo"
+  chmod +x "$dir/sudo"
+  PATH="$dir:$PATH" "$@"
+}
+
+# sudo_only LOG REGEX: stops where a line of LOG (sudo_told's) is not one REGEX takes whole.
+sudo_only() {
+  local other
+  other=$(grep -vxE "$2" "$1" || true)
+  [[ -z $other ]] || die "the install ran sudo for more than it may, which a user is not told of: ${other//$'\n'/; }"
+}
+
+user_install() {
+  local log out missing want
+  log=$(mktemp "$(unix "${RUNNER_TEMP:-/tmp}")/sudo-log.XXXXXX")
+  sudo_told "$log" bash "$ROOT/scripts/install-ctl.sh" --yes
+  sudo_only "$log" 'apt-get (update|install -y .+)'
+  echo "install: sudo ran $(wc -l <"$log" | tr -d ' ') times, for the packages alone"
+  [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] || return 0
+  # The runner's account may make symbolic links, so the second run is told that it may not.
+  for missing in '' devmode; do
+    out=$(REIMS_INSTALL_PRETEND_MISSING=$missing powershell.exe -NoProfile -ExecutionPolicy Bypass \
+      -File "$(native "$ROOT/scripts/install.ps1")" -Yes -DryRun | tr -d '\r')
+    echo "$out"
+    want='Symbolic links can be created'
+    [[ -z $missing ]] || want='would turn on Developer Mode'
+    grep -qF "$want" <<<"$out" || die "install.ps1's dry run does not say: $want"
+  done
+}
+
 routes() { # ARCHIVE PLATFORM VERSION STAGE
-  local platform=$2 version=$3 stage dir exe='' root archive install update label line v
+  local platform=$2 version=$3 stage dir exe='' root archive install update label line v log
   stage=$(unix "$4")
   [[ $platform == windows-* ]] && exe=.exe
-  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/routes.XXXXXX")
+  dir=$(mktemp -d "$(unix "${RUNNER_TEMP:-/tmp}")/routes José's.XXXXXX")
+  log=$dir/sudo-log
   mkdir -p "$dir/unpacked"
   root=$(unpack "$1" "$platform" "$version" "$dir/unpacked")
   archive=$("$root/bin/reims-ctl$exe" --version)
@@ -526,7 +575,8 @@ routes() { # ARCHIVE PLATFORM VERSION STAGE
   # install-ctl.sh with a cache of its own, so it builds reims-ctl from nothing.
   XDG_CACHE_HOME=$(native "$dir/cache")
   echo "::group::scripts/install-ctl.sh --yes --skip-qemu"
-  bash "$ROOT/scripts/install-ctl.sh" --yes --skip-qemu
+  sudo_told "$log" bash "$ROOT/scripts/install-ctl.sh" --yes --skip-qemu
+  sudo_only "$log" 'none'
   echo "::endgroup::"
   install=$("$dir/cargo/bin/reims-ctl$exe" --version)
   # That install's update, which runs install-ctl.sh --update here, on the staged install's cache,
@@ -534,7 +584,8 @@ routes() { # ARCHIVE PLATFORM VERSION STAGE
   XDG_CACHE_HOME=$(native "$stage/cache")
   touch "$dir/before-update"
   echo "::group::reims-ctl update"
-  "$dir/cargo/bin/reims-ctl$exe" update
+  sudo_told "$log" "$dir/cargo/bin/reims-ctl$exe" update
+  sudo_only "$log" 'none'
   echo "::endgroup::"
   [[ $dir/cargo/bin/reims-ctl$exe -nt $dir/before-update ]] || die "reims-ctl update installed no new reims-ctl"
   update=$("$dir/cargo/bin/reims-ctl$exe" --version)
@@ -931,6 +982,7 @@ rehearsal_cleanup() { # VERSION
 
 case $cmd in
   version) [[ $# == 0 ]] || die "usage: version"; version ;;
+  install) [[ $# == 0 ]] || die "usage: install"; user_install ;;
   package) [[ $# == 4 ]] || die "usage: package PLATFORM VERSION STAGE OUT"; package "$@" ;;
   check) [[ $# == 3 ]] || die "usage: check ARCHIVE PLATFORM VERSION"; check "$@" ;;
   routes) [[ $# == 4 ]] || die "usage: routes ARCHIVE PLATFORM VERSION STAGE"; routes "$@" ;;

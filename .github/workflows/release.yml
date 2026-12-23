@@ -196,14 +196,15 @@ jobs:
           update: true
       # A user's install, with its questions answered yes, into the staging directory: QEMU into
       # its data directory, reims-ctl and, where x86-64 VMs run, reims-util into its cargo
-      # root. The host's checks for VMs are skipped: a runner runs none.
+      # root. It may run sudo for its packages alone. The host's checks for VMs are skipped: a
+      # runner runs none.
       - name: scripts/install-ctl.sh
         env:
           REIMS_INSTALL_SKIP_HOST_CHECKS: '1'
           XDG_DATA_HOME: ${{ runner.temp }}/stage/data
           XDG_CACHE_HOME: ${{ runner.temp }}/stage/cache
           CARGO_INSTALL_ROOT: ${{ runner.temp }}/stage/cargo
-        run: scripts/install-ctl.sh --yes
+        run: .github/release.sh install
       - name: Pack the archive
         id: pack
         run: |
