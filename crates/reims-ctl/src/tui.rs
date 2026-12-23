@@ -3528,9 +3528,9 @@ fn ask_eject(vm: String, row: usb::Row, choice: usize, ask: String) -> Overlay {
 }
 
 /// Gives the host back the USB devices of a VM that ended, where its QEMU did not
-/// ([`usb::give_back`]): on a thread of its own, as a driver can take its time over a device.
+/// ([`usb::let_go`]): on a thread of its own, as a driver can take its time over a device.
 fn give_back_usb() {
-    std::thread::spawn(usb::give_back);
+    std::thread::spawn(|| usb::let_go(&[]));
 }
 
 /// A VM's refresh rate as its edit form shows it: its hertz, or auto where it has none.

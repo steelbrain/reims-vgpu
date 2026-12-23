@@ -17,7 +17,7 @@
 //!   controller as a Mac sees one plugged into it, and drives it with macOS's own drivers.
 //!   Where QEMU ends with no word (a crash, a kill), nothing gives the device back, and Linux
 //!   leaves it with no driver until it is plugged in again: reims-ctl has the host's drivers
-//!   take it ([`give_back`]).
+//!   take it ([`let_go`]).
 //! - A chosen device that is not plugged in when the VM starts joins the guest when it is: QEMU
 //!   looks for the match of each `usb-host` device without one every 2 s
 //!   (hw/usb/host-libusb.c, `usb_host_auto_check`). One unplugged leaves the guest, and comes
@@ -1016,12 +1016,20 @@ fn hold_in(
     }
 }
 
+/// What a VM that ended owes the host's USB devices, `ended` those it had: the markers that keep
+/// usbmuxd off them go ([`hold_ios`]), and the host's drivers take those its QEMU left with none
+/// ([`give_back`]). With none named, that of every VM that ended with no reims-ctl watching.
+pub fn let_go(ended: &[UsbDevice]) {
+    hold_ios(None, ended);
+    give_back();
+}
+
 /// Has the host's drivers take the USB devices of this user's VMs that no longer run, where
 /// their QEMU ended without giving them back, as in a crash or a kill: on a Linux host, a device
 /// whose interfaces all have no driver ([`undriven`]), and which no running VM has. Asked at each
 /// run of reims-ctl and as a VM is seen to have ended, it finds nothing to do after a QEMU that
 /// ended by itself. A device no driver of the host's wants stays as it is.
-pub fn give_back() {
+fn give_back() {
     #[cfg(not(windows))]
     {
         // The tests' VMs have none of the host's devices.

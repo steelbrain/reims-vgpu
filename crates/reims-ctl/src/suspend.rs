@@ -232,7 +232,9 @@ pub fn old_build(vm: &Vm) -> Option<String> {
         .map(|_| old_build_line(vm))
 }
 
-/// [`old_build`] right after an update, which installed another build than any VM keeps.
+/// [`old_build`] right after an update, which installed another build than any VM keeps. It asks for
+/// no installed build: the reims-ctl that updated a release archive is still the older version, and
+/// finds the older version's ([`crate::install::packed_qemu`]).
 pub fn left_by_an_update(vm: &Vm) -> Option<String> {
     kept_build(vm).map(|_| old_build_line(vm))
 }

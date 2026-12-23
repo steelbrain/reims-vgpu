@@ -1155,8 +1155,7 @@ pub fn main(cli: Cli) -> Result<i32> {
         cli.command,
         Some(Cmd::VulkanProbe | Cmd::RecordInstall { .. })
     ) {
-        crate::usb::hold_ios(None, &[]);
-        crate::usb::give_back();
+        crate::usb::let_go(&[]);
     }
     let cmd = match cli.command {
         None | Some(Cmd::Tui) => return crate::tui::run().map(|_| 0),
