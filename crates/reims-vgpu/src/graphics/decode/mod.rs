@@ -264,12 +264,12 @@ pub(crate) mod worker;
 
 pub use video::SurfaceTarget;
 pub(crate) use video::running_takes;
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) use video::{rate_past_first_frame, same_rate_mode};
 pub use video::{
     Decoded, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput,
     GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
 };
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use video::{rate_past_first_frame, same_rate_mode};
 
 use age_timer::{AgeStop, AgeTimer};
 use answers::{answered, create_refused};

@@ -7,7 +7,9 @@ use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::core::test_memory::{PAGE, Pages, PagesMemory};
 use reims_vgpu_video::paravirt::{self, Stream};
-use reims_vgpu_video::videotoolbox::{Codec, Decoder, Destination, Offer, PixelBuffer, SurfacePlane};
+use reims_vgpu_video::videotoolbox::{
+    Codec, Decoder, Destination, Offer, PixelBuffer, SurfacePlane,
+};
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
