@@ -1,6 +1,6 @@
-// The tests' kernel that reaches a buffer through an address it loads from another, naming
-// nothing of it: it reads the word there into `words[0]`, and writes `words[1]` to the word after
-// it (`src/gpu/resource/tests/metal_tests.rs` makes its compute pipeline state).
+// The tests' kernel that reaches a buffer through an address it loads from another, naming nothing
+// of it: it reads the word there into `words[0]`, and writes `words[1]` to the word after it (the
+// tests of reims-vgpu's `graphics/decode/escape.rs` make its pipeline).
 #include <metal_stdlib>
 using namespace metal;
 

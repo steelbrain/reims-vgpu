@@ -1,7 +1,8 @@
-// The tests' functions whose pipeline states take sampler IDs as Metal's creation numbers them
-// (`states.rs`, `sampler_ids_follow_pipeline_holders_as_metals`): a vertex function that uses no
-// texture, a fragment function that reads texture 0, and kernels that read texture 0, sample it
-// through a constexpr sampler, and write it. build.rs compiles it into numbered_samplers.metallib.
+// The tests' functions whose pipeline states take sampler IDs as Metal's creation numbers them (the
+// tests of rt_platform's pipeline.rs, render_pipeline.rs and compute.rs): a vertex function that
+// uses no texture, a fragment function that reads texture 0, and kernels that read texture 0,
+// sample it through a constexpr sampler, and write it. build.rs compiles it into
+// numbered_samplers.metallib.
 #include <metal_stdlib>
 using namespace metal;
 

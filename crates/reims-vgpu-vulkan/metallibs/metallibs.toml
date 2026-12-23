@@ -1,10 +1,10 @@
 # The metallibs beside this file and the sha256 of the commands and sources each was
 # built from (cargo xtask metallibs; reims-vgpu-vulkan/build.rs).
 "shaders.metallib" = "7b53061bcb3587e06ff1d382d33b8d7aca25477de3c8f18ba74910d30cad43de"
-"reach.metallib" = "5bebd549e23956baaa51f3630f7b3897db3dcdb1a412359fbff8c67af4e153ba"
+"reach.metallib" = "4c795a3807e9728b07ecda4df1a1bd80965b07d5cfd47f06e2924d85311d463f"
 "rounding.metallib" = "b74e50e152b0128f7243f1bb53107d2de846215cd736f954ffda2e98591c6fe0"
 "ycbcr_probe.metallib" = "17bdb088f98a05a51d5a4095d966f529ead04965cb8878117761592910b43155"
-"numbered_samplers.metallib" = "45e06de93c1d141fab5f6c55ec0556236a756ffeed6319da2a45dc1adedc5ee6"
+"numbered_samplers.metallib" = "26ca913bfee6705c3ccd56c2e7682fbbf42a26a37b83ada56b361c04bd4711e1"
 "linked_caller.metallib" = "5a9f899c17f97bd6f2f043ae011f76ebe44a98f6aa2eacdf059543a629b0b1ac"
 "linked_callee.metallib" = "12e554dcb8248e43489597dd8e013b07dcfc61719c2ff567c44088676df109a3"
 "mesh.metallib" = "6b59631f8849ee8d5c54c333db39cede343bc18289046be5141b1456c3ceab4e"

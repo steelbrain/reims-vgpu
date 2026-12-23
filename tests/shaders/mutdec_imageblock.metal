@@ -1,7 +1,6 @@
-// For scenarios/mutgap_decoders.py: a compute kernel with an explicit
-// imageblock, whose size the compute encoder sets (0xd8,
-// setImageblockWidth:height:); thread 0 writes the imageblock's width and
-// height to buffer 0.
+// A compute kernel with an explicit imageblock, whose size the compute encoder
+// sets (0xd8, setImageblockWidth:height:); thread 0 writes the imageblock's
+// width and height to buffer 0.
 #include <metal_stdlib>
 using namespace metal;
 struct Px { float v; };
