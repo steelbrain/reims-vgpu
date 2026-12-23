@@ -181,7 +181,7 @@ impl DrawnPlanes {
             Err(DrawError::Unwaited(why)) => unwaited(&why),
         }
         reims_vgpu_vulkan::answer::count_kind(DRAWN_CODE);
-        reims_vgpu_vulkan::answer::count_kind_by(DRAWN_KIB_CODE, crop_bytes(frame) >> 10);
+        reims_vgpu_vulkan::answer::count_measure_by(DRAWN_KIB_CODE, crop_bytes(frame) >> 10);
         Ok(())
     }
 
@@ -370,7 +370,7 @@ mod tests {
             );
             assert_eq!(counted(), before + n);
         }
-        let in_counts = reims_vgpu_vulkan::answer::degradation_counts();
+        let in_counts = reims_vgpu_vulkan::answer::counts();
         assert!(
             (in_counts.iter()).any(|(code, n)| code == UNDRAWN_CODE && *n >= 2),
             "{in_counts:?}"
@@ -400,7 +400,7 @@ mod tests {
                 waited(how);
                 assert_eq!(counted(code), before + n);
             }
-            let in_counts = reims_vgpu_vulkan::answer::degradation_counts();
+            let in_counts = reims_vgpu_vulkan::answer::counts();
             assert!(
                 (in_counts.iter()).any(|(c, n)| c == code && *n >= 2),
                 "{in_counts:?}"

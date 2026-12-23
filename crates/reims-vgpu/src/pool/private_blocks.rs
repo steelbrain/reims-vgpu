@@ -39,7 +39,7 @@
 //! is no timeout. A take whose context closed, or that the reset or the release ended, before its
 //! answer is never answered, and the block its worker took goes back to the source.
 //!
-//! The device's degradation counts (docs/conventions.md) carry the takes by cause: those that
+//! The counts line (docs/conventions.md) carries the takes by cause: those that
 //! waited behind their context's earlier take ([`QUEUED_CODE`]), those taken from the source on
 //! their worker ([`SOURCED_CODE`], and [`SOURCED_US_CODE`], the source's time for them, summed),
 //! those of them longer than [`UNIT_LEN`] ([`SPAN_CODE`], and [`SPAN_US_CODE`], the source's
@@ -62,7 +62,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
+use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
 use reims_vgpu_vulkan::exit_gate;
 
 use super::addresses::HostAddresses;
@@ -334,7 +334,7 @@ impl PrivateBlocks {
             busy: false,
         });
         if taker.busy || !taker.jobs.is_empty() {
-            count_kind(QUEUED_CODE);
+            count_measure(QUEUED_CODE);
         }
         taker.jobs.push_back(Job {
             life: taker.life,
@@ -938,8 +938,8 @@ impl Inner {
 /// span where it is longer than [`UNIT_LEN`], with the first such take's line of each kind in
 /// every boot's log.
 fn sourced(context: u32, len: u64, took: Duration) {
-    count_kind(SOURCED_CODE);
-    count_kind_by(SOURCED_US_CODE, micros(took));
+    count_measure(SOURCED_CODE);
+    count_measure_by(SOURCED_US_CODE, micros(took));
     log::info!(
         kind:% = SOURCED_CODE;
         "private blocks: context {context}'s take of {} MiB took {:.1} ms from the source, on \
@@ -948,8 +948,8 @@ fn sourced(context: u32, len: u64, took: Duration) {
         took.as_secs_f64() * 1000.0
     );
     if len > UNIT_LEN {
-        count_kind(SPAN_CODE);
-        count_kind_by(SPAN_US_CODE, micros(took));
+        count_measure(SPAN_CODE);
+        count_measure_by(SPAN_US_CODE, micros(took));
         log::info!(
             kind:% = SPAN_CODE;
             "private blocks: context {context}'s span take of {} KiB, longer than the {} MiB \
@@ -971,7 +971,7 @@ fn lane_time(took: Duration) {
     let us = micros(took).max(1);
     let before = LANE_US_MOST.fetch_max(us, Ordering::Relaxed);
     if us > before {
-        count_kind_by(LANE_US_MOST_CODE, us.saturating_sub(before));
+        count_measure_by(LANE_US_MOST_CODE, us.saturating_sub(before));
     }
 }
 

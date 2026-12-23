@@ -296,19 +296,22 @@ impl<P: Platform> Cache<P> {
         let kib = |bytes: u64| bytes.div_ceil(1024);
         if now.bytes > most.bytes {
             let more = kib(now.bytes).saturating_sub(kib(most.bytes));
-            reims_vgpu_vulkan::answer::count_kind_by(MOST_KIB, more);
+            reims_vgpu_vulkan::answer::count_measure_by(MOST_KIB, more);
             most.bytes = now.bytes;
         }
         if now.imports > most.imports {
-            reims_vgpu_vulkan::answer::count_kind_by(MOST_IMPORTS, now.imports - most.imports);
+            reims_vgpu_vulkan::answer::count_measure_by(MOST_IMPORTS, now.imports - most.imports);
             most.imports = now.imports;
         }
         if now.mappings > most.mappings {
-            reims_vgpu_vulkan::answer::count_kind_by(MOST_MAPPINGS, now.mappings - most.mappings);
+            reims_vgpu_vulkan::answer::count_measure_by(
+                MOST_MAPPINGS,
+                now.mappings - most.mappings,
+            );
             most.mappings = now.mappings;
         }
         if now.views > most.views {
-            reims_vgpu_vulkan::answer::count_kind_by(MOST_VIEWS, now.views - most.views);
+            reims_vgpu_vulkan::answer::count_measure_by(MOST_VIEWS, now.views - most.views);
             most.views = now.views;
         }
     }

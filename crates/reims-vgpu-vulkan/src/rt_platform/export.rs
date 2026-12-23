@@ -314,7 +314,7 @@ mod tests {
     }
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

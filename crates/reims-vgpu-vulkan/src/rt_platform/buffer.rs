@@ -428,7 +428,7 @@ static PRIVATE_POOL_MOST_AT_TAKE: AtomicU64 = AtomicU64::new(0);
 /// over `most`, and keeps it in `most` where it rose ([`PRIVATE_POOL_MOST_AT_TAKE_CODE`]).
 fn note_pool_at_take(most: &AtomicU64, now: u64) {
     let was = most.fetch_max(now, Ordering::Relaxed);
-    crate::answer::count_kind_by(PRIVATE_POOL_MOST_AT_TAKE_CODE, now.saturating_sub(was));
+    crate::answer::count_measure_by(PRIVATE_POOL_MOST_AT_TAKE_CODE, now.saturating_sub(was));
 }
 
 /// The most bytes of rt's pool's Private allocations a read at a take saw so far
@@ -750,14 +750,14 @@ impl RtBuffer {
         .count();
         crate::answer::count_made(DEFERRED_MADE);
         crate::answer::count_gone(DEFERRED_UNMADE);
-        crate::answer::count_kind_by(DEFERRED_MADE_NS_CODE, took);
+        crate::answer::count_measure_by(DEFERRED_MADE_NS_CODE, took);
         let most = DEFERRED_MOST_NS.fetch_max(took, Ordering::Relaxed);
-        crate::answer::count_kind_by(DEFERRED_MADE_NS_MOST_CODE, took.saturating_sub(most));
+        crate::answer::count_measure_by(DEFERRED_MADE_NS_MOST_CODE, took.saturating_sub(most));
         let made_for = made_for.map_or(DEFERRED_FOR_CODES.len() - 1, |made_for| made_for as usize);
         let (count, most_code) = DEFERRED_FOR_CODES[made_for];
-        crate::answer::count_kind(count);
+        crate::answer::count_measure(count);
         let most = DEFERRED_FOR_MOST_NS[made_for].fetch_max(took, Ordering::Relaxed);
-        crate::answer::count_kind_by(most_code, took.saturating_sub(most));
+        crate::answer::count_measure_by(most_code, took.saturating_sub(most));
         Some(self.rt.get_or_init(|| made))
     }
 
@@ -830,9 +830,9 @@ impl DeferredSplit {
         };
         let allocations = self.allocations;
         let allocation_ns = if allocations > 0 { self.take } else { 0 };
-        crate::answer::count_kind_by(DEFERRED_TAKE_NS_MOST_CODE, rise(0, self.take));
-        crate::answer::count_kind_by(DEFERRED_BUFFER_NS_MOST_CODE, rise(1, self.buffer));
-        crate::answer::count_kind_by(DEFERRED_TAKE_ALLOCATION_NS_CODE, allocation_ns);
+        crate::answer::count_measure_by(DEFERRED_TAKE_NS_MOST_CODE, rise(0, self.take));
+        crate::answer::count_measure_by(DEFERRED_BUFFER_NS_MOST_CODE, rise(1, self.buffer));
+        crate::answer::count_measure_by(DEFERRED_TAKE_ALLOCATION_NS_CODE, allocation_ns);
         let whole = self.take.saturating_add(self.buffer);
         if rise(2, whole) > 0 {
             let ms = |ns: u64| ns as f64 / 1e6;
@@ -904,7 +904,7 @@ impl Drop for RtBuffer {
             match self.rt.get() {
                 Some(_) => crate::answer::count_gone(DEFERRED_MADE),
                 None => {
-                    crate::answer::count_kind(DEFERRED_GONE_UNMADE_CODE);
+                    crate::answer::count_measure(DEFERRED_GONE_UNMADE_CODE);
                     crate::answer::count_gone(DEFERRED_UNMADE);
                 }
             }
@@ -1261,12 +1261,12 @@ impl ScratchSplit {
         };
         let allocations = self.allocations;
         let allocation_ns = if allocations > 0 { self.take } else { 0 };
-        crate::answer::count_kind(SCRATCH_MAKES_CODE);
-        crate::answer::count_kind_by(SCRATCH_TAKE_NS_CODE, self.take);
-        crate::answer::count_kind_by(SCRATCH_TAKE_MAX_NS_CODE, rise(0, self.take));
-        crate::answer::count_kind_by(SCRATCH_TAKE_ALLOCATION_NS_CODE, allocation_ns);
-        crate::answer::count_kind_by(SCRATCH_BUFFER_NS_CODE, self.buffer);
-        crate::answer::count_kind_by(SCRATCH_BUFFER_MAX_NS_CODE, rise(1, self.buffer));
+        crate::answer::count_measure(SCRATCH_MAKES_CODE);
+        crate::answer::count_measure_by(SCRATCH_TAKE_NS_CODE, self.take);
+        crate::answer::count_measure_by(SCRATCH_TAKE_MAX_NS_CODE, rise(0, self.take));
+        crate::answer::count_measure_by(SCRATCH_TAKE_ALLOCATION_NS_CODE, allocation_ns);
+        crate::answer::count_measure_by(SCRATCH_BUFFER_NS_CODE, self.buffer);
+        crate::answer::count_measure_by(SCRATCH_BUFFER_MAX_NS_CODE, rise(1, self.buffer));
         let whole = self.take.saturating_add(self.buffer);
         if rise(2, whole) > 0 {
             let ms = |ns: u64| ns as f64 / 1e6;
@@ -1667,7 +1667,7 @@ fn own_managed(
         // SAFETY: the block is this call's alone, mapped for its life, and its `len`, the length
         // rounded up, holds the `length` bytes.
         unsafe { at.as_ptr().write_bytes(0, length.to_usize()) };
-        crate::answer::count_kind_by(ZEROED_BYTES_CODE, length);
+        crate::answer::count_measure_by(ZEROED_BYTES_CODE, length);
     }
     let copy = match device.rt().has_unified_memory() {
         true => None,
@@ -1945,7 +1945,7 @@ pub(super) fn import_pages(
                 refused_uncopied(sel, uncopied);
             },
         )?;
-        crate::answer::count_kind(IMPORTS_READ_ONLY);
+        crate::answer::count_measure(IMPORTS_READ_ONLY);
         return Some(made_import(sel, codes, made, first - start, &noted));
     }
     if let Some(again) = again {
@@ -2129,7 +2129,7 @@ fn by_pointer(
     };
     match imported {
         Ok((block, _)) => {
-            crate::answer::count_kind(IMPORTS_POINTER);
+            crate::answer::count_measure(IMPORTS_POINTER);
             super::diag::import_path(codes.made, ImportPath::Pointer, len);
             Some((block, 0))
         }
@@ -2172,7 +2172,7 @@ fn unpinnable(
     }
     if !crate::os::map_for_pointer(at, len) {
         crate::answer::count_kind(IMPORTS_UNFOLD_SHORT);
-        crate::answer::count_kind_by(IMPORTS_UNFOLD_SHORT_KIB, len.div_ceil(1024));
+        crate::answer::count_measure_by(IMPORTS_UNFOLD_SHORT_KIB, len.div_ceil(1024));
         return refused(device, sel, codes, (at, len), then, &no, None);
     }
     if crate::os::through_dma_bufs(at, len) {
@@ -2186,8 +2186,8 @@ fn unpinnable(
     };
     match imported {
         Ok((block, _)) => {
-            crate::answer::count_kind(IMPORTS_POINTER);
-            crate::answer::count_kind(IMPORTS_FROM_FILES);
+            crate::answer::count_measure(IMPORTS_POINTER);
+            crate::answer::count_measure(IMPORTS_FROM_FILES);
             let (path, code, said) = match &no {
                 DmaBufNo::TooLarge { path, .. } => {
                     (path.from_files(), IMPORTS_FROM_FILES_TOO_LARGE, 0)
@@ -2584,7 +2584,7 @@ fn dma_bufs(
             let first = at.as_ptr().addr().to_u64();
             let again = None;
             mapped.0.lock().insert(block.id, Mapped { first, again });
-            crate::answer::count_kind(IMPORTS_DMA_BUFS);
+            crate::answer::count_measure(IMPORTS_DMA_BUFS);
             if !DMA_BUFS_SAID.swap(true, Ordering::Relaxed) {
                 log::info!(
                     target: TARGET,
@@ -2645,7 +2645,7 @@ fn dma_bufs_bound(
     let again = super::again::capture_of(&block);
     mapped.0.lock().insert(block.id, Mapped { first, again });
     if several {
-        crate::answer::count_kind(IMPORTS_DMA_BUFS);
+        crate::answer::count_measure(IMPORTS_DMA_BUFS);
         log::debug!(target: TARGET, "{sel}: {len} bytes imported as several dma-bufs");
     }
     Ok((block, 0))
@@ -2681,7 +2681,7 @@ static DMA_BUFS_REFUSED_SAID: [AtomicBool; 3] = [const { AtomicBool::new(false) 
 /// imports are counted as `kind`; the process's first logged, with `why` the pages went so.
 #[cfg(target_os = "linux")]
 fn dma_buf_made(sel: &'static str, kind: &'static str, len: u64, why: &dyn std::fmt::Display) {
-    crate::answer::count_kind(IMPORTS_DMA_BUF);
+    crate::answer::count_measure(IMPORTS_DMA_BUF);
     super::diag::import_path(kind, ImportPath::DmaBuf, len);
     if !DMA_BUF_SAID.swap(true, Ordering::Relaxed) {
         log::info!(
@@ -2943,11 +2943,11 @@ static MOST_IMPORTS: AtomicU64 = AtomicU64::new(0);
 /// Counts an import made ([`IMPORTS_CODE`]), one more live, and a new most as
 /// [`IMPORTS_LIVE_MOST_CODE`]'s rise to it.
 fn imports_rise() {
-    crate::answer::count_kind(IMPORTS_CODE);
+    crate::answer::count_measure(IMPORTS_CODE);
     let live = LIVE_IMPORTS.fetch_add(1, Ordering::Relaxed) + 1;
     let most = MOST_IMPORTS.fetch_max(live, Ordering::Relaxed);
     if live > most {
-        crate::answer::count_kind_by(IMPORTS_LIVE_MOST_CODE, live - most);
+        crate::answer::count_measure_by(IMPORTS_LIVE_MOST_CODE, live - most);
     }
 }
 
@@ -3983,7 +3983,7 @@ mod tests {
             "rt-private-pool-bytes-most-at-take"
         );
         let count = || {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == PRIVATE_POOL_MOST_AT_TAKE_CODE)
                 .map_or(0, |(_, n)| n)
         };
@@ -4051,7 +4051,7 @@ mod tests {
     }
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }
@@ -4410,7 +4410,7 @@ mod tests {
             made.expect("never a raise")
         };
         let refusals = || {
-            let counts = crate::answer::degradation_counts().into_iter();
+            let counts = crate::answer::counts().into_iter();
             let rt_s = counts.filter(|(code, _)| code.starts_with("rt-refused-"));
             let gaps = crate::rt_platform::diag::gaps_named("TextureOverBuffer");
             (rt_s.collect::<Vec<_>>(), gaps)

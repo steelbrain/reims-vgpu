@@ -258,8 +258,8 @@ static LONGEST: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
 /// more.
 fn torn_down(took: Duration, bytes: u64, runs: u64, handing: &Thread, waited: Duration) {
     let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_kind(TEARDOWNS);
-    reims_vgpu_vulkan::answer::count_kind_by(TEARDOWN_NS, ns);
+    reims_vgpu_vulkan::answer::count_measure(TEARDOWNS);
+    reims_vgpu_vulkan::answer::count_measure_by(TEARDOWN_NS, ns);
     {
         let mut longest = LONGEST.lock();
         if longest.is_none_or(|(most, _, _)| ns > most) {
@@ -343,7 +343,7 @@ impl Load {
     /// [`HELD_MOST_KIB`]'s count risen to `kib`, where it is more.
     fn rise(&self, kib: u64) {
         let was = self.most_kib.fetch_max(kib, Ordering::Relaxed);
-        reims_vgpu_vulkan::answer::count_kind_by(HELD_MOST_KIB, kib.saturating_sub(was));
+        reims_vgpu_vulkan::answer::count_measure_by(HELD_MOST_KIB, kib.saturating_sub(was));
     }
 
     /// One job of `bytes` taken into the load, never waiting; the age's where `aging` (the module
@@ -472,7 +472,7 @@ impl Load {
         let held = (self.now)().saturating_duration_since(since);
         let ns = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
         let was = self.answer_held_most_ns.fetch_max(ns, Ordering::Relaxed);
-        reims_vgpu_vulkan::answer::count_kind_by(ANSWER_HELD_MOST_NS, ns.saturating_sub(was));
+        reims_vgpu_vulkan::answer::count_measure_by(ANSWER_HELD_MOST_NS, ns.saturating_sub(was));
     }
 }
 
@@ -605,7 +605,7 @@ impl ViewsLetGo {
         held.deferred_bytes = held.deferred_bytes.saturating_add(bytes);
         let kib = Load::kib(&held);
         drop(held);
-        reims_vgpu_vulkan::answer::count_kind(code);
+        reims_vgpu_vulkan::answer::count_measure(code);
         self.load.rise(kib);
         log::debug!(
             target: TARGET,

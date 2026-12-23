@@ -167,23 +167,30 @@ repeats the ones code cites.
   - At each reset of the device, at the process's exit and when the host
     asks for them (`rvg_write_counts`, which QEMU's device calls when its
     `x-write-counts` property is set, as `reims-ctl report` does on a
-    running VM), two lines give the counts. `reims-vgpu: degradation counts: <code> <n>, <code> <n>, …`,
-    on stderr, sorted by code, is every kind relayed or counted since the
-    process began, rt's precision notes (`metal2vulkan-degrade-<note>`)
-    among them. Every code the library counts, each with the doc comment
+    running VM), three lines give the counts, on stderr.
+    `reims-vgpu: degradation counts: <code> <n>, <code> <n>, …`, sorted by
+    code, is every degradation relayed or counted since the process began,
+    rt's precision notes (`metal2vulkan-degrade-<note>`) among them, or
+    `none`. `reims-vgpu: counts: <code> <n>, …` after it is every measure
+    of the work done: how many of something a healthy boot makes too, and
+    each amount in bytes or nanoseconds. Which of the two a code is, its
+    caller says where it counts it (`answer::count_kind`,
+    `answer::count_measure`): a new measure is no degradation to look at,
+    and a fallback, refusal or failure is never counted as a measure
+    alone. Every code the library counts, each with the doc comment
     where it is declared, which says what it counts, is
     [degradation-codes.md](degradation-codes.md): `cargo xtask codes`
     writes it from the sources, and `cargo xtask check` fails where it
-    differs from them. A boot's degradations are read from its last such
-    line. `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines
+    differs from them. A boot's degradations are read from its last
+    `degradation counts` line. `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines
     repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
     (<target>: <the first line's message>); …` is how many lines of each
     kind the logger wrote at debug since its last such line. Besides,
-    the counts line alone is written again as the counts change, for a
+    the two counts lines are written again as the counts change, for a
     process killed or crashed, which writes nothing at its end. A thread the
     process's first device starts looks every minute
-    (`answer::COUNTS_REWRITE`): a line with a kind the last one lacked is
-    written then, one whose counts alone grew ten minutes after the last.
+    (`answer::COUNTS_REWRITE`): lines with a kind the last ones lacked are
+    written then, ones whose counts alone grew ten minutes after the last.
   - **The pacing line.** At a host's ask for the counts, after them, the
     library writes its build, `reims-vgpu: build <commit> on metal2vulkan
     <commit>`, and, where the ask before it was 2 to 60 s earlier

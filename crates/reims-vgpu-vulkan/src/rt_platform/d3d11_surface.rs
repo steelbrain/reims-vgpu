@@ -197,7 +197,7 @@ pub(super) fn imported_surface(
             return None;
         }
     };
-    crate::answer::count_kind(D3D11_SURFACES_CODE);
+    crate::answer::count_measure(D3D11_SURFACES_CODE);
     let made = (surface.planes().iter().zip(&textures))
         .map(|(plane, texture)| texture::surface_plane(device, sel, texture, plane.clone()))
         .collect::<Option<Vec<_>>>()?;
@@ -431,7 +431,7 @@ mod tests {
     use crate::core::raise::OnFault;
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

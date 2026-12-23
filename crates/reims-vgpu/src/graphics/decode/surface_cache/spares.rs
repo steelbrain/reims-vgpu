@@ -53,7 +53,7 @@ const TAKE_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10
 /// bound past any one make measured, so an ask never hangs on a make.
 const TAKE_WAIT_SLICES: u32 = 10;
 
-/// The kinds a [`Spares`] counts (`reims_vgpu_vulkan::answer::count_kind`): the asks that used a
+/// The kinds a [`Spares`] counts (`reims_vgpu_vulkan::answer::count_measure`): the asks that used a
 /// spare and those that found none, those that waited for a make running, the nanoseconds they
 /// waited and the longest wait (a count that rises to it), the spares its thread made, and those
 /// dropped untaken.
@@ -186,16 +186,19 @@ where
             let took = (self.now)().saturating_duration_since(begun);
             let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
             let codes = self.codes;
-            reims_vgpu_vulkan::answer::count_kind(codes.waited);
-            reims_vgpu_vulkan::answer::count_kind_by(codes.wait_ns, took);
+            reims_vgpu_vulkan::answer::count_measure(codes.waited);
+            reims_vgpu_vulkan::answer::count_measure_by(codes.wait_ns, took);
             let was = self.wait_most.fetch_max(took, Ordering::Relaxed);
-            reims_vgpu_vulkan::answer::count_kind_by(codes.wait_max_ns, took.saturating_sub(was));
+            reims_vgpu_vulkan::answer::count_measure_by(
+                codes.wait_max_ns,
+                took.saturating_sub(was),
+            );
         }
         let code = match taken {
             Some(_) => self.codes.used,
             None => self.codes.missed,
         };
-        reims_vgpu_vulkan::answer::count_kind(code);
+        reims_vgpu_vulkan::answer::count_measure(code);
         taken
     }
 
@@ -245,7 +248,7 @@ impl<K, T> Drop for Spares<K, T> {
         self.maker.flush();
         let ready = std::mem::take(&mut self.kept.state.lock().ready);
         for _ in &ready {
-            reims_vgpu_vulkan::answer::count_kind(self.codes.dropped);
+            reims_vgpu_vulkan::answer::count_measure(self.codes.dropped);
         }
         let_go_of(ready);
     }
@@ -282,7 +285,7 @@ impl<K: PartialEq + Clone, T> Kept<K, T> {
                 }
             };
             if made.is_some() {
-                reims_vgpu_vulkan::answer::count_kind(codes.made);
+                reims_vgpu_vulkan::answer::count_measure(codes.made);
             }
             let mut state = self.state.lock();
             state.running = None;
@@ -302,7 +305,7 @@ impl<K: PartialEq + Clone, T> Kept<K, T> {
             drop(state);
             self.ended.notify_all();
             if gone.is_some() {
-                reims_vgpu_vulkan::answer::count_kind(codes.dropped);
+                reims_vgpu_vulkan::answer::count_measure(codes.dropped);
             }
             let_go_of(gone);
             if ended {

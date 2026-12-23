@@ -34,7 +34,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
     RGFX_CMD_RENDER_PIPELINE_CREATE,
 };
-use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
+use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use crate::graphics::compile::Now;
@@ -113,12 +113,12 @@ impl CreateWaits {
         let Some(took) = self.ended(obj_id, seqno) else {
             return;
         };
-        count_kind(REPLIES_CODE);
-        count_kind_by(REPLY_NS_CODE, took);
+        count_measure(REPLIES_CODE);
+        count_measure_by(REPLY_NS_CODE, took);
         let was = REPLY_MOST.fetch_max(took, Ordering::Relaxed);
-        count_kind_by(REPLY_MAX_NS_CODE, took.saturating_sub(was));
+        count_measure_by(REPLY_MAX_NS_CODE, took.saturating_sub(was));
         if took >= SLOW_ANSWER_NS {
-            count_kind(REPLIES_OVER_16MS_CODE);
+            count_measure(REPLIES_OVER_16MS_CODE);
         }
     }
 
@@ -137,7 +137,7 @@ impl CreateWaits {
         let found = (waiting.creates.iter()).position(|&(o, s, _)| (o, s) == (obj_id, seqno))?;
         let (_, _, taken) = waiting.creates.remove(found);
         if waiting.creates.is_empty() {
-            count_kind_by(WAITING_NS_CODE, at.saturating_sub(waiting.since));
+            count_measure_by(WAITING_NS_CODE, at.saturating_sub(waiting.since));
         }
         Some(at.saturating_sub(taken))
     }

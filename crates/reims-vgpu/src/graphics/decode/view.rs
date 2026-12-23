@@ -98,7 +98,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // In its texture's own format over an XR10 texture's two planes
                 // (`surface_shapes::XR10_BOTH_PLANES_VIEWS`).
                 if own_format && unshaped.as_ref().is_some_and(|u| u.alpha.is_some()) {
-                    reims_vgpu_vulkan::answer::count_kind(
+                    reims_vgpu_vulkan::answer::count_measure(
                         super::surface_shapes::XR10_BOTH_PLANES_VIEWS,
                     );
                 }

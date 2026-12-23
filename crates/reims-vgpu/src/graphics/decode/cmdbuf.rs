@@ -16979,7 +16979,7 @@ mod tests {
         } = dealing();
         let device = p.device();
         let counted = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(code, _)| code == KEPT_WHOLE)
                 .map_or(0, |(_, n)| n)
         };

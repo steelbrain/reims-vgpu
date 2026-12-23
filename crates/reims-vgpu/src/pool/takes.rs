@@ -121,7 +121,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use parking_lot::{Mutex, MutexGuard};
-use reims_vgpu_vulkan::answer::{Counter, count_kind_by};
+use reims_vgpu_vulkan::answer::{Counter, count_measure_by};
 use reims_vgpu_vulkan::core::trace;
 
 use super::{
@@ -333,10 +333,10 @@ fn count_wait(context: u32, len: u64, waits: [Duration; 5], wrote: bool) {
     let mut longest = false;
     for (i, &ns) in ns.iter().enumerate() {
         let (all, max) = TAKE_WAIT_CODES[i];
-        count_kind_by(all, ns);
+        count_measure_by(all, ns);
         let was = TAKE_WAIT_MAX_NS[i].fetch_max(ns, Ordering::Relaxed);
         if ns > was {
-            count_kind_by(max, ns.saturating_sub(was));
+            count_measure_by(max, ns.saturating_sub(was));
             longest |= i == 0;
         }
     }
@@ -362,9 +362,9 @@ fn count_wait(context: u32, len: u64, waits: [Duration; 5], wrote: bool) {
         );
     }
     if wrote {
-        count_kind_by(TAKE_ZERO_WAITS_CODE, 1);
+        count_measure_by(TAKE_ZERO_WAITS_CODE, 1);
     }
-    count_kind_by(TAKE_WAITS_CODE, 1);
+    count_measure_by(TAKE_WAITS_CODE, 1);
 }
 
 /// A take's wait, `waited` long, for the zeroer's claimed chunk: counted, in all and at its
@@ -372,11 +372,11 @@ fn count_wait(context: u32, len: u64, waits: [Duration; 5], wrote: bool) {
 /// [`TAKE_CLAIM_WAIT_MAX_NS_CODE`]).
 fn claim_waited(waited: Duration) {
     let ns = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
-    count_kind_by(TAKE_CLAIM_WAITS_CODE, 1);
-    count_kind_by(TAKE_CLAIM_WAIT_NS_CODE, ns);
+    count_measure_by(TAKE_CLAIM_WAITS_CODE, 1);
+    count_measure_by(TAKE_CLAIM_WAIT_NS_CODE, ns);
     let was = TAKE_CLAIM_WAIT_MAX_NS.fetch_max(ns, Ordering::Relaxed);
     if ns > was {
-        count_kind_by(TAKE_CLAIM_WAIT_MAX_NS_CODE, ns.saturating_sub(was));
+        count_measure_by(TAKE_CLAIM_WAIT_MAX_NS_CODE, ns.saturating_sub(was));
     }
 }
 
@@ -388,7 +388,7 @@ fn zero_written(written: Duration) {
     ZERO_WRITE_NS.count_by(ns);
     let was = ZERO_WRITE_MAX_NS.fetch_max(ns, Ordering::Relaxed);
     if ns > was {
-        count_kind_by(ZERO_WRITE_MAX_NS_CODE, ns.saturating_sub(was));
+        count_measure_by(ZERO_WRITE_MAX_NS_CODE, ns.saturating_sub(was));
     }
 }
 
@@ -404,19 +404,19 @@ pub(super) fn zero_held(parts: [Duration; 2]) {
         .max(1);
     let was = ZERO_HOLD_MAX_NS.fetch_max(held, Ordering::Relaxed);
     if held > was {
-        count_kind_by(ZERO_HOLD_MAX_NS_CODE, held.saturating_sub(was));
+        count_measure_by(ZERO_HOLD_MAX_NS_CODE, held.saturating_sub(was));
     }
     let mosts = ns.iter().zip(&ZERO_HOLD_PART_MAX_NS);
     for ((&part, most), code) in mosts.zip(ZERO_HOLD_PART_MAX_NS_CODES) {
         let was = most.fetch_max(part, Ordering::Relaxed);
         if part > was {
-            count_kind_by(code, part.saturating_sub(was));
+            count_measure_by(code, part.saturating_sub(was));
         }
     }
     if u128::from(held) > ZERO_HOLD_LONG.as_nanos() {
-        count_kind_by(ZERO_HOLDS_LONG_CODE, 1);
+        count_measure_by(ZERO_HOLDS_LONG_CODE, 1);
         for (&part, code) in ns.iter().zip(ZERO_LONG_HOLD_PART_NS_CODES) {
-            count_kind_by(code, part);
+            count_measure_by(code, part);
         }
     }
 }
@@ -1124,7 +1124,7 @@ impl Shared {
                                 job.len
                             );
                         }
-                        count_kind_by(FULL_REFUSED_BYTES_CODE, job.len);
+                        count_measure_by(FULL_REFUSED_BYTES_CODE, job.len);
                         (job.answer)(None);
                     });
                     idle_since = (self.now)();
@@ -1359,10 +1359,10 @@ impl Shared {
             unsafe { write_zeros(host, &zero) };
             let zeroes = total(&zero);
             if zeroes > 0 {
-                count_kind_by(TAKE_ZEROED_BYTES_CODE, zeroes);
+                count_measure_by(TAKE_ZEROED_BYTES_CODE, zeroes);
             }
             if len > zeroes {
-                count_kind_by(TAKE_ZERO_PREZEROED_BYTES_CODE, len.saturating_sub(zeroes));
+                count_measure_by(TAKE_ZERO_PREZEROED_BYTES_CODE, len.saturating_sub(zeroes));
             }
         });
         let zeroed = (self.now)().saturating_duration_since(zeroing);

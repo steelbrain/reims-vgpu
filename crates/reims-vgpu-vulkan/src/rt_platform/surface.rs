@@ -215,7 +215,7 @@ fn surface_memory(
     };
     let in_place = match export.form {
         rt::SurfaceForm::InPlace => {
-            crate::answer::count_kind(SURFACES_IN_PLACE_CODE);
+            crate::answer::count_measure(SURFACES_IN_PLACE_CODE);
             true
         }
         rt::SurfaceForm::Copy(reason) => {
@@ -303,7 +303,7 @@ mod tests {
     use crate::rt_platform::RtPlatform;
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

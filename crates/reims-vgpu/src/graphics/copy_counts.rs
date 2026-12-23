@@ -7,7 +7,7 @@
 //! - **rt's over-copies**: the rt platform's copies between a texture over a buffer and its image
 //!   of its own, and their bytes, those over an imported block, and each cause's
 //!   (`rt-over-copies`, `rt-over-copy-bytes`, `rt-over-copies-imported`,
-//!   `rt-over-copies-host-memory`, ..., as the degradation counts' line names them,
+//!   `rt-over-copies-host-memory`, ..., as the counts lines name them,
 //!   `reims_vgpu_vulkan::rt_platform::device::over_copy_counts_now`): the totals of the process's
 //!   device so far, read from rt's counters, those still 0 left out.
 //! - **The IOSurface device caches'**: the caches made, their fills and the bytes those moved,

@@ -513,7 +513,7 @@ impl<P: Platform> ScratchCopier<P> {
         match self.run(&plan, frame, [&luma.buffer, &chroma.buffer])? {
             Ok(kib) => {
                 reims_vgpu_vulkan::answer::count_kind(COPIED_CODE);
-                reims_vgpu_vulkan::answer::count_kind_by(COPIED_KIB_CODE, kib);
+                reims_vgpu_vulkan::answer::count_measure_by(COPIED_KIB_CODE, kib);
                 Ok(DeviceWrite::Written)
             }
             Err(why) => declined(&why),
@@ -552,7 +552,7 @@ impl<P: Platform> ScratchCopier<P> {
         match self.run(&plan, frame, [surface, surface])? {
             Ok(kib) => {
                 reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
-                reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
+                reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
                 Ok(DeviceWrite::Written)
             }
             Err(why) => declined(&why),

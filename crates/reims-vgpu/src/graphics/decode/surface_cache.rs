@@ -1316,9 +1316,9 @@ impl<P: Platform> SurfaceCache<P> {
         counts.unwritten_bytes += left;
         counts.narrowed_none += u64::from(cpu.is_empty());
         if timed.is_some() {
-            reims_vgpu_vulkan::answer::count_kind_by(UNWRITTEN_KIB, left.div_ceil(1024));
+            reims_vgpu_vulkan::answer::count_measure_by(UNWRITTEN_KIB, left.div_ceil(1024));
             if cpu.is_empty() {
-                reims_vgpu_vulkan::answer::count_kind(UNWRITTEN_NONE);
+                reims_vgpu_vulkan::answer::count_measure(UNWRITTEN_NONE);
             }
         }
         (cpu, Some(written))
@@ -1468,11 +1468,11 @@ impl<P: Platform> SurfaceCache<P> {
             if self.behind_pages_alone() {
                 self.lacks = true;
                 counts.in_place_writes += 1;
-                reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_WRITES);
+                reims_vgpu_vulkan::answer::count_measure(shapes::IN_PLACE_WRITES);
                 return false;
             }
             counts.in_place_dirty += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_DIRTY);
+            reims_vgpu_vulkan::answer::count_measure(shapes::IN_PLACE_DIRTY);
         }
         self.shapes.mark_dirty(id)
     }
@@ -6600,7 +6600,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some((_, shape)) = &found {
             self.counts.shapes.found += 1;
             if shape.promoted() {
-                reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTED_MAKES);
+                reims_vgpu_vulkan::answer::count_measure(shapes::PROMOTED_MAKES);
             }
         }
         Some(found.map(|(reference, shape)| (reference, shape.image.clone_ref())))
@@ -6645,8 +6645,8 @@ impl<P: Platform> SurfaceCaches<P> {
         if in_place.is_some() {
             self.counts.shapes.in_place += 1;
             self.counts.shapes.in_place_bytes += key.bytes();
-            reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE);
-            reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_BYTES, key.bytes());
+            reims_vgpu_vulkan::answer::count_measure(shapes::IN_PLACE);
+            reims_vgpu_vulkan::answer::count_measure_by(shapes::IN_PLACE_BYTES, key.bytes());
         }
         self.counts.shapes.made += 1;
         self.counts.shapes.made_bytes += bytes;
@@ -6703,7 +6703,7 @@ impl<P: Platform> SurfaceCaches<P> {
             .is_some_and(|cache| cache.promote.iter().any(|(owed, _)| *owed == key));
         if asked && owed {
             self.counts.shapes.promotions_owed += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_OWED);
+            reims_vgpu_vulkan::answer::count_measure(shapes::PROMOTIONS_OWED);
         }
     }
 
@@ -6751,8 +6751,8 @@ impl<P: Platform> SurfaceCaches<P> {
             counts.promotion_owed_ns += owed;
             let rise = owed.saturating_sub(counts.promotion_owed_most_ns);
             counts.promotion_owed_most_ns += rise;
-            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_OWED_NS, owed);
-            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_OWED_NS_MOST, rise);
+            reims_vgpu_vulkan::answer::count_measure_by(shapes::PROMOTION_OWED_NS, owed);
+            reims_vgpu_vulkan::answer::count_measure_by(shapes::PROMOTION_OWED_NS_MOST, rise);
         }
     }
 
@@ -6836,10 +6836,10 @@ impl<P: Platform> SurfaceCaches<P> {
         cache.promoted.push_back(*key);
         let counts = &mut self.counts.shapes;
         counts.promotions += 1;
-        reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS);
+        reims_vgpu_vulkan::answer::count_measure(shapes::PROMOTIONS);
         if copy {
             counts.promotion_bytes += key.bytes();
-            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_BYTES, key.bytes());
+            reims_vgpu_vulkan::answer::count_measure_by(shapes::PROMOTION_BYTES, key.bytes());
         }
         true
     }
@@ -6933,7 +6933,7 @@ impl<P: Platform> SurfaceCaches<P> {
             && (self.by_block.get(&block)).is_some_and(|c| c.promoted.contains(&storage));
         if promoted {
             self.counts.shapes.promoted_at_make += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTED_AT_MAKE);
+            reims_vgpu_vulkan::answer::count_measure(shapes::PROMOTED_AT_MAKE);
         }
         promoted
     }
@@ -7012,8 +7012,8 @@ impl<P: Platform> SurfaceCaches<P> {
         counts.in_place_make_ns += ns;
         let rise = ns.saturating_sub(counts.in_place_make_most_ns);
         counts.in_place_make_most_ns += rise;
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS, ns);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS_MOST, rise);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::IN_PLACE_MAKE_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::IN_PLACE_MAKE_NS_MOST, rise);
     }
 
     /// The pages' import for an image in place was made under the hold, raised for `ns`
@@ -7025,9 +7025,9 @@ impl<P: Platform> SurfaceCaches<P> {
         counts.hold_import_ns += ns;
         let rise = ns.saturating_sub(counts.hold_import_most_ns);
         counts.hold_import_most_ns += rise;
-        reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_IMPORTS);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_IMPORT_NS, ns);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_IMPORT_NS_MOST, rise);
+        reims_vgpu_vulkan::answer::count_measure(shapes::HOLD_IMPORTS);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_IMPORT_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_IMPORT_NS_MOST, rise);
         if waited {
             counts.hold_waited += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_WAITED);
@@ -7047,11 +7047,11 @@ impl<P: Platform> SurfaceCaches<P> {
         counts.hold_fence_ns += fence_ns;
         let fence_rise = fence_ns.saturating_sub(counts.hold_fence_most_ns);
         counts.hold_fence_most_ns += fence_rise;
-        reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_SPANS);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_SPAN_NS, ns);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_SPAN_NS_MOST, rise);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_FENCE_NS, fence_ns);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_FENCE_NS_MOST, fence_rise);
+        reims_vgpu_vulkan::answer::count_measure(shapes::HOLD_SPANS);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_SPAN_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_SPAN_NS_MOST, rise);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_FENCE_NS, fence_ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_FENCE_NS_MOST, fence_rise);
         if waited {
             counts.hold_waited += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_WAITED);
@@ -7281,8 +7281,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let counts = &mut self.counts.shapes;
         counts.moved_in_place += 1;
         counts.moved_in_place_bytes += bytes;
-        reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::MOVED_IN_PLACE_BYTES, bytes);
+        reims_vgpu_vulkan::answer::count_measure(shapes::MOVED_IN_PLACE);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::MOVED_IN_PLACE_BYTES, bytes);
         Ok(())
     }
 
@@ -8843,7 +8843,7 @@ impl<P: Platform> SurfaceCaches<P> {
             shape.owed = false;
             counts.zero_taken += 1;
             counts.zero_taken_bytes += shape.bytes;
-            reims_vgpu_vulkan::answer::count_kind(shapes::ZERO_TAKEN);
+            reims_vgpu_vulkan::answer::count_measure(shapes::ZERO_TAKEN);
         }
         !cache.shapes.owes()
     }
@@ -10361,9 +10361,9 @@ fn promote_at_begin<P: Platform>(
         let rise = ns.saturating_sub(counts.promotion_wait_most_ns);
         counts.promotion_wait_most_ns += rise;
         counts.promotion_waits_over += u64::from(!ended);
-        reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTION_WAITS);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_WAIT_NS, ns);
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_WAIT_NS_MOST, rise);
+        reims_vgpu_vulkan::answer::count_measure(shapes::PROMOTION_WAITS);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::PROMOTION_WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::PROMOTION_WAIT_NS_MOST, rise);
     }
     state.promote_ready(device, block);
     gone
@@ -11555,7 +11555,7 @@ impl<P: Platform> Caches<P> {
     /// ([`PRESENTS`]), which the staged copies' share of a frame falls out of.
     pub(crate) fn count_present(&self) {
         if self.staged() {
-            reims_vgpu_vulkan::answer::count_kind(PRESENTS);
+            reims_vgpu_vulkan::answer::count_measure(PRESENTS);
         }
     }
 
@@ -12023,7 +12023,7 @@ impl<P: Platform> Caches<P> {
         let zeros = (st.by_block.get(&block)).is_some_and(SurfaceCache::fills_zeros);
         if zeros {
             st.counts.shapes.unplaced_zeros += 1;
-            reims_vgpu_vulkan::answer::count_kind(shapes::UNPLACED_ZEROS);
+            reims_vgpu_vulkan::answer::count_measure(shapes::UNPLACED_ZEROS);
         }
         zeros
     }
@@ -12744,7 +12744,7 @@ impl<P: Platform> Caches<P> {
         });
         let counts = &mut state.counts.shapes;
         counts.hold_begin_wait_ns += ns;
-        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure_by(shapes::HOLD_BEGIN_WAIT_NS, ns);
         if gave_up {
             counts.hold_begin_gave_up += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BEGIN_WAITS_GAVE_UP);
@@ -15984,7 +15984,7 @@ impl<P: Platform> Spares<P> {
                     if let (Some(now), Some(at), Some(made)) = (timed, at, &made) {
                         piece_made(first, now().saturating_duration_since(at), made.length());
                         if locked {
-                            reims_vgpu_vulkan::answer::count_kind(PIECE_MAKES_LOCKED);
+                            reims_vgpu_vulkan::answer::count_measure(PIECE_MAKES_LOCKED);
                         }
                     }
                     made
@@ -16170,23 +16170,23 @@ static SPARES_HELD_MOST: AtomicU64 = AtomicU64::new(0);
 fn spare_made(took: std::time::Duration, length: u64) {
     let (made, ns, longest) = SPARES_MADE;
     let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_kind(made);
-    reims_vgpu_vulkan::answer::count_kind_by(ns, took);
-    reims_vgpu_vulkan::answer::count_kind_by(SPARES_MADE_KIB, length.div_ceil(1024));
+    reims_vgpu_vulkan::answer::count_measure(made);
+    reims_vgpu_vulkan::answer::count_measure_by(ns, took);
+    reims_vgpu_vulkan::answer::count_measure_by(SPARES_MADE_KIB, length.div_ceil(1024));
     let was = SPARES_MADE_MAX_NS.fetch_max(took, Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_kind_by(longest, took.saturating_sub(was));
+    reims_vgpu_vulkan::answer::count_measure_by(longest, took.saturating_sub(was));
 }
 
 /// One scratch piece of `length` bytes let go of ([`SPARES_LET_GO`]).
 fn spare_let_go(length: u64) {
-    reims_vgpu_vulkan::answer::count_kind(SPARES_LET_GO.0);
-    reims_vgpu_vulkan::answer::count_kind_by(SPARES_LET_GO.1, length.div_ceil(1024));
+    reims_vgpu_vulkan::answer::count_measure(SPARES_LET_GO.0);
+    reims_vgpu_vulkan::answer::count_measure_by(SPARES_LET_GO.1, length.div_ceil(1024));
 }
 
 /// One kept piece of `length` bytes dropped without being given back ([`SPARES_DROPPED`]).
 fn spare_dropped(length: u64) {
-    reims_vgpu_vulkan::answer::count_kind(SPARES_DROPPED.0);
-    reims_vgpu_vulkan::answer::count_kind_by(SPARES_DROPPED.1, length.div_ceil(1024));
+    reims_vgpu_vulkan::answer::count_measure(SPARES_DROPPED.0);
+    reims_vgpu_vulkan::answer::count_measure_by(SPARES_DROPPED.1, length.div_ceil(1024));
 }
 
 /// The idle kept pieces hold `held` bytes now ([`SPARES_HELD_KIB`]).
@@ -16194,7 +16194,7 @@ fn spares_held(held: u64) {
     let was = SPARES_HELD_MOST.fetch_max(held, Ordering::Relaxed);
     if held > was {
         let rise = held.div_ceil(1024) - was.div_ceil(1024);
-        reims_vgpu_vulkan::answer::count_kind_by(SPARES_HELD_KIB, rise);
+        reims_vgpu_vulkan::answer::count_measure_by(SPARES_HELD_KIB, rise);
     }
 }
 
@@ -16206,15 +16206,15 @@ const PIECE_MAKES_LOCKED: &str = "rt-staging-piece-makes-locked";
 /// One piece taken for a staged copy, a kept one where `spared` ([`PIECES_TAKEN`]), its take or
 /// make in `took` ([`PIECE_GETS`]).
 fn piece_taken(spared: bool, took: std::time::Duration) {
-    reims_vgpu_vulkan::answer::count_kind(PIECES_TAKEN);
+    reims_vgpu_vulkan::answer::count_measure(PIECES_TAKEN);
     if spared {
-        reims_vgpu_vulkan::answer::count_kind(PIECES_SPARED);
+        reims_vgpu_vulkan::answer::count_measure(PIECES_SPARED);
     }
     let (ns, longest) = PIECE_GETS;
     let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_kind_by(ns, took);
+    reims_vgpu_vulkan::answer::count_measure_by(ns, took);
     let was = PIECE_GET_MAX_NS.fetch_max(took, Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_kind_by(longest, took.saturating_sub(was));
+    reims_vgpu_vulkan::answer::count_measure_by(longest, took.saturating_sub(was));
 }
 
 /// One piece of `length` bytes made for a staged copy, a cache's `first`, in `took`
@@ -16223,25 +16223,25 @@ fn piece_made(first: bool, took: std::time::Duration, length: u64) {
     let kind = usize::from(!first);
     let (made, ns, longest) = PIECE_MAKES[kind];
     let took = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-    reims_vgpu_vulkan::answer::count_kind(made);
-    reims_vgpu_vulkan::answer::count_kind_by(ns, took);
-    reims_vgpu_vulkan::answer::count_kind_by(PIECE_MAKES_KIB[kind], length.div_ceil(1024));
+    reims_vgpu_vulkan::answer::count_measure(made);
+    reims_vgpu_vulkan::answer::count_measure_by(ns, took);
+    reims_vgpu_vulkan::answer::count_measure_by(PIECE_MAKES_KIB[kind], length.div_ceil(1024));
     let was = PIECE_MAKE_MAX_NS[kind].fetch_max(took, Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_kind_by(longest, took.saturating_sub(was));
+    reims_vgpu_vulkan::answer::count_measure_by(longest, took.saturating_sub(was));
 }
 
 impl StagedCodes {
     /// One copy of `bytes` bytes.
     fn copied(&self, bytes: u64) {
-        reims_vgpu_vulkan::answer::count_kind(self.copies);
-        reims_vgpu_vulkan::answer::count_kind_by(self.kib, bytes.div_ceil(1024));
+        reims_vgpu_vulkan::answer::count_measure(self.copies);
+        reims_vgpu_vulkan::answer::count_measure_by(self.kib, bytes.div_ceil(1024));
     }
 
     /// The host's CPU's part of one, from `at` to `now`.
     fn took(&self, now: &Now, at: MonoTime) {
         let took = now().saturating_duration_since(at).as_nanos();
         let took = u64::try_from(took).unwrap_or(u64::MAX);
-        reims_vgpu_vulkan::answer::count_kind_by(self.cpu_ns, took);
+        reims_vgpu_vulkan::answer::count_measure_by(self.cpu_ns, took);
     }
 }
 

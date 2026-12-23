@@ -1633,7 +1633,7 @@ fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing(
     use crate::graphics::tests::completing;
     use reims_vgpu_vulkan::core::logging;
     let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     };
@@ -1863,7 +1863,7 @@ fn each_picture_handed_the_guest_is_counted_in_its_class() {
     }
     assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
     let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     };

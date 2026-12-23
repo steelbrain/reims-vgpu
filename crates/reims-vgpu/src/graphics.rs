@@ -851,7 +851,7 @@ impl GraphicsDevice<DefaultPlatform> {
 static COUNTS_THREAD: std::sync::Once = std::sync::Once::new();
 
 /// Starts the thread that looks every [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] whether to
-/// write the process's degradation counts line again (`answer::write_changed_counts`), so that a
+/// write the process's counts lines again (`answer::write_changed_counts`), so that a
 /// host killed or crashed, which writes nothing at its end, leaves in its log every kind counted
 /// until then (docs/api.md, "The degradation counts"). The process's first graphics device on its
 /// own platform starts it, whichever constructor made it ([`GraphicsDevice::with_platform`],
@@ -868,7 +868,7 @@ fn start_counts_thread() {
         if let Err(e) = made {
             log::warn!(
                 target: "reims_vgpu::graphics",
-                "no thread to write the degradation counts again as they change: {e}"
+                "no thread to write the counts again as they change: {e}"
             );
         }
     });
@@ -7672,7 +7672,7 @@ fn count_given_back(message: &[u8]) {
     for _ in 0..lends {
         reims_vgpu_vulkan::answer::count_gone(VT_LENDS);
     }
-    reims_vgpu_vulkan::answer::count_kind_by(VT_LENDS_GIVEN_BACK, lends.to_u64());
+    reims_vgpu_vulkan::answer::count_measure_by(VT_LENDS_GIVEN_BACK, lends.to_u64());
 }
 
 /// How many lends the `rels` box `message` names (`paravirt::surface_release`): its big-endian

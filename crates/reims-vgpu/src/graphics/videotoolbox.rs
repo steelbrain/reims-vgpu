@@ -537,7 +537,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
                 let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
                 reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
                 let kib = bytes.div_ceil(1024) as u64;
-                reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
+                reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
                 Ok(Decoded::Landed(LandedBy::Gpu))
             }
             Err(Uncopied::Declined(why)) => {
@@ -648,11 +648,11 @@ impl<P: Platform> Imports<P> {
             let kept = self.kept.remove(at);
             let buffer = kept.2.clone_ref();
             self.kept.push(kept);
-            reims_vgpu_vulkan::answer::count_kind(self.reused);
+            reims_vgpu_vulkan::answer::count_measure(self.reused);
             return Ok(buffer);
         }
         let buffer = make()?;
-        reims_vgpu_vulkan::answer::count_kind(self.made);
+        reims_vgpu_vulkan::answer::count_measure(self.made);
         if self.kept.len() == IMPORTS_KEPT {
             self.kept.remove(0);
         }

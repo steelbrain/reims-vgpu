@@ -305,7 +305,7 @@ fn zeroed(
             // SAFETY: the block is this call's alone, mapped for its life, and its `len`, the size
             // rounded up, holds the `size` bytes.
             unsafe { at.as_ptr().write_bytes(0, size.to_usize()) };
-            crate::answer::count_kind_by(buffer::ZEROED_BYTES_CODE, size);
+            crate::answer::count_measure_by(buffer::ZEROED_BYTES_CODE, size);
         }
         None => {
             if let Err(error) = device.rt().zero_block_range(block.id, 0, size) {
@@ -672,7 +672,7 @@ mod tests {
     }
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

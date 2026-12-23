@@ -270,7 +270,7 @@
 //! import in every submission (RADV) cost each submission while it lived.
 //! These buffers are the only no-copy buffers or heaps the device makes over pages their process
 //! maps read-only: a heap, an indirect command buffer's slots and a Managed object's CPU copy over
-//! such a block are refused. Each one made is counted, with its bytes, in the degradation counts'
+//! such a block are refused. Each one made is counted, with its bytes, on the counts
 //! line, on every host (`read-only-pages-buffers` and `read-only-pages-kib`,
 //! [`READ_ONLY_PAGES_BUFFERS`]).
 //! **Measured** 2026-11-16 on a host with a Radeon 780M and an RX 7900 XTX, a macOS 26.7.2 guest's
@@ -910,7 +910,10 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
             let length = self.length.to_u64();
             if !reims_vgpu_vulkan::os::map_for_pointer(first, length) {
                 reims_vgpu_vulkan::answer::count_kind(UNFOLD_SHORT);
-                reims_vgpu_vulkan::answer::count_kind_by(UNFOLD_SHORT_KIB, length.div_ceil(1024));
+                reims_vgpu_vulkan::answer::count_measure_by(
+                    UNFOLD_SHORT_KIB,
+                    length.div_ceil(1024),
+                );
             }
         }
         #[cfg(target_os = "linux")]
@@ -3439,8 +3442,8 @@ fn make_view<P: Platform>(
 pub(crate) const READ_ONLY_OPTION: u32 = 1 << 24;
 
 /// The kind a buffer made over a block of pages its process maps read-only
-/// (`RGFX_SURFACE_PAGES_READ_ONLY`) is counted as, once each, in the degradation counts' line
-/// (`reims_vgpu_vulkan::answer::degradation_counts`, docs/conventions.md; the module doc,
+/// (`RGFX_SURFACE_PAGES_READ_ONLY`) is counted as, once each, on the counts line
+/// (`reims_vgpu_vulkan::answer::counts`, docs/conventions.md; the module doc,
 /// "Read-only pages blocks"). The platform makes each such buffer over a copy of its pages.
 /// Why a copy: reims-vgpu-vulkan's `rt_platform/buffer.rs`, "Read-only memory".
 pub(crate) const READ_ONLY_PAGES_BUFFERS: &str = "read-only-pages-buffers";
@@ -3458,12 +3461,12 @@ static READ_ONLY_BYTES: AtomicU64 = AtomicU64::new(0);
 /// ([`READ_ONLY_PAGES_BUFFERS`], [`READ_ONLY_PAGES_KIB`]): the KiB counted grow to the KiB of
 /// the bytes' new sum, rounded up. A diagnostic: the guest sees nothing of it.
 fn count_read_only_pages_buffer(length: u64) {
-    use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
-    count_kind(READ_ONLY_PAGES_BUFFERS);
+    use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
+    count_measure(READ_ONLY_PAGES_BUFFERS);
     let before = READ_ONLY_BYTES.fetch_add(length, Ordering::Relaxed);
     let kib = |bytes: u64| bytes.div_ceil(1024);
     let (from, to) = (kib(before), kib(before.saturating_add(length)));
-    count_kind_by(READ_ONLY_PAGES_KIB, to.saturating_sub(from));
+    count_measure_by(READ_ONLY_PAGES_KIB, to.saturating_sub(from));
 }
 
 /// A Shared buffer of `options` over the `length` bytes at `offset` in `view`, at GPU address
@@ -4137,8 +4140,8 @@ pub(crate) const CREATES_ANSWERED_REFUSED: &str = "rt-pages-texture-creates-answ
 /// refused: counted ([`CREATES_ANSWERED`], [`CREATES_ANSWERED_NS`], and
 /// [`CREATES_ANSWERED_REFUSED`] where not `made`).
 pub(crate) fn count_create_answered(ns: u64, made: bool) {
-    reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED);
-    reims_vgpu_vulkan::answer::count_kind_by(CREATES_ANSWERED_NS, ns);
+    reims_vgpu_vulkan::answer::count_measure(CREATES_ANSWERED);
+    reims_vgpu_vulkan::answer::count_measure_by(CREATES_ANSWERED_NS, ns);
     if !made {
         reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED_REFUSED);
     }
@@ -7262,7 +7265,7 @@ pub(super) mod tests {
     }
 
     /// A buffer made over a block of pages its process maps read-only is counted in the
-    /// degradation counts, once each, with its bytes' KiB, of their sum rounded up
+    /// measures, once each, with its bytes' KiB, of their sum rounded up
     /// (`read-only-pages-buffers`, `read-only-pages-kib`); a buffer over a writable pages block,
     /// with bit 24 or without, and one refused over the read-only block are not
     #[test]
@@ -7282,7 +7285,7 @@ pub(super) mod tests {
         );
         // The process's counts, which another test in it may have counted before.
         let counted = |code: &str| {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };
@@ -7372,7 +7375,7 @@ pub(super) mod tests {
         assert_eq!(views.lock().read_only_range(unchanging, 0, 0x100), None);
         // Textures over buffers over the blocks: counted over the read-only one alone.
         let counted = |code: &str| {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };

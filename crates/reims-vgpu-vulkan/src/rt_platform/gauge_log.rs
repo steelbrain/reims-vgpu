@@ -307,7 +307,7 @@ mod tests {
             include_bytes!("../../../../tests/shaders/compute_tgstatic.metallib");
 
         let counted = |code: &str| {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };

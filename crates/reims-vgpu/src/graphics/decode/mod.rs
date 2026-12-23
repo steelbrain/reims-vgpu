@@ -848,9 +848,9 @@ static PAGES_IMPORT_WAIT_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic:
 /// ([`PAGES_IMPORT_WAITS`]).
 fn pages_import_waited(took: u64) {
     reims_vgpu_vulkan::answer::count_kind(PAGES_IMPORT_WAITS);
-    reims_vgpu_vulkan::answer::count_kind_by(PAGES_IMPORT_WAIT_NS, took);
+    reims_vgpu_vulkan::answer::count_measure_by(PAGES_IMPORT_WAIT_NS, took);
     let was = PAGES_IMPORT_WAIT_MOST.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_kind_by(PAGES_IMPORT_WAIT_MAX_NS, took.saturating_sub(was));
+    reims_vgpu_vulkan::answer::count_measure_by(PAGES_IMPORT_WAIT_MAX_NS, took.saturating_sub(was));
 }
 
 /// A deferred block's `SURFACE_PAGES` that carried runs that are not whole guest pages summing
@@ -883,13 +883,16 @@ static SURFACE_PAGES_ANSWER_MOST: std::sync::atomic::AtomicU64 =
 
 /// One `SURFACE_PAGES` answered `took` nanoseconds after its begin ([`SURFACE_PAGES_ANSWERS`]).
 fn surface_pages_answer_took(took: u64) {
-    reims_vgpu_vulkan::answer::count_kind(SURFACE_PAGES_ANSWERS);
-    reims_vgpu_vulkan::answer::count_kind_by(SURFACE_PAGES_ANSWER_NS, took);
+    reims_vgpu_vulkan::answer::count_measure(SURFACE_PAGES_ANSWERS);
+    reims_vgpu_vulkan::answer::count_measure_by(SURFACE_PAGES_ANSWER_NS, took);
     let was = SURFACE_PAGES_ANSWER_MOST.fetch_max(took, std::sync::atomic::Ordering::Relaxed);
-    reims_vgpu_vulkan::answer::count_kind_by(SURFACE_PAGES_ANSWER_MAX_NS, took.saturating_sub(was));
+    reims_vgpu_vulkan::answer::count_measure_by(
+        SURFACE_PAGES_ANSWER_MAX_NS,
+        took.saturating_sub(was),
+    );
     for (us, code) in SURFACE_PAGES_OVER {
         if took > us.saturating_mul(1_000) {
-            reims_vgpu_vulkan::answer::count_kind(code);
+            reims_vgpu_vulkan::answer::count_measure(code);
         }
     }
 }
@@ -3505,7 +3508,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             } else {
                 let Some((carried, host_pages)) = self.carried_pages(runs, pages.length) else {
                     reims_vgpu_vulkan::answer::count_kind(CARRY_REFUSED);
-                    reims_vgpu_vulkan::answer::count_kind_by(CARRY_REFUSED_BYTES, pages.length);
+                    reims_vgpu_vulkan::answer::count_measure_by(CARRY_REFUSED_BYTES, pages.length);
                     log::warn!(
                         target: "reims_vgpu::graphics",
                         "the IOSurface block at {block:#x}: deferred carrying {} runs that are \
@@ -6558,7 +6561,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         if let Some(over) = &mut entry.unshaped {
                             over.alpha = alpha;
                             if over.alpha.is_some() {
-                                reims_vgpu_vulkan::answer::count_kind(
+                                reims_vgpu_vulkan::answer::count_measure(
                                     surface_shapes::XR10_BOTH_PLANES,
                                 );
                             }
@@ -6868,7 +6871,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if let Some(code) = retired.in_flight
             && (posted || Arc::strong_count(&context.drain.lock()) > 1)
         {
-            reims_vgpu_vulkan::answer::count_kind(code);
+            reims_vgpu_vulkan::answer::count_measure(code);
         }
         if let Some(removed) = removed {
             let Entry {
@@ -16431,7 +16434,7 @@ lacks {part}"
     #[test]
     fn on_vulkan_rt_s_tiled_texture_over_rows_rt_refuses_is_refused_and_counted() {
         let refused = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .filter(|(code, _)| code.starts_with("rt-refused-"))
                 .map(|(_, n)| n)
                 .sum::<u64>()
@@ -16475,7 +16478,7 @@ lacks {part}"
     #[test]
     fn on_vulkan_rt_s_tiled_texture_over_a_managed_buffer_is_made_where_memory_is_unified() {
         let refused = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .filter(|(code, _)| code.starts_with("rt-refused-"))
                 .map(|(_, n)| n)
                 .sum::<u64>()
@@ -16533,7 +16536,7 @@ lacks {part}"
 
     /// The count of `code` among the process's degradation counts; 0 before its first.
     fn count_of(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

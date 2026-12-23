@@ -825,7 +825,7 @@ mod tests {
 
     /// The degradation count of `code`.
     fn count_of(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

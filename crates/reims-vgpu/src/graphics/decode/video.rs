@@ -1245,7 +1245,7 @@ fn encode_op<P: Platform>(
     let luma_pages = objs.plane_from_pages(tag, m.source_luma_texture_obj_id, cb)?;
     let chroma_pages = objs.plane_from_pages(tag, m.source_chroma_texture_obj_id, cb)?;
     if luma_pages.is_some() || chroma_pages.is_some() {
-        reims_vgpu_vulkan::answer::count_kind(ENCODE_FILLS_FROM_PAGES_CODE);
+        reims_vgpu_vulkan::answer::count_measure(ENCODE_FILLS_FROM_PAGES_CODE);
     }
     let luma = match &luma_pages {
         Some(copied) => from_pages(copied, luma),

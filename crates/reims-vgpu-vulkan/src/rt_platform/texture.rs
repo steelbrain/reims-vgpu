@@ -758,7 +758,7 @@ impl RtObj<RtTexture> {
         onto_state.made.append(&mut state.made);
         drop(onto_state);
         drop(state);
-        crate::answer::count_kind_by(RETARGETED_CODE, count);
+        crate::answer::count_measure_by(RETARGETED_CODE, count);
         Some(count)
     }
 }
@@ -1281,8 +1281,8 @@ impl RtObj<RtDevice> {
                 return None;
             }
         };
-        crate::answer::count_kind(PLACED_IMAGES_CODE);
-        crate::answer::count_kind_by(PLACED_IMAGE_BYTES_CODE, len);
+        crate::answer::count_measure(PLACED_IMAGES_CODE);
+        crate::answer::count_measure_by(PLACED_IMAGE_BYTES_CODE, len);
         let options = desc.resource_options.unwrap_or(0);
         let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
         for_views(answered(self, sel, desc, options, None, Ok(texture), diag))
@@ -2055,8 +2055,8 @@ static UNPLACED_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Counts a `replaceRegion:` copy of `bytes` bytes ([`COPY_CODE`], [`COPY_BYTES_CODE`]); the
 /// process's first writes its line.
 fn counted_copy(bytes: usize) {
-    crate::answer::count_kind(COPY_CODE);
-    crate::answer::count_kind_by(COPY_BYTES_CODE, u64::try_from(bytes).unwrap_or(u64::MAX));
+    crate::answer::count_measure(COPY_CODE);
+    crate::answer::count_measure_by(COPY_BYTES_CODE, u64::try_from(bytes).unwrap_or(u64::MAX));
     if !COPIED.swap(true, Ordering::Relaxed) {
         log::warn!(
             target: "reims_vgpu_vulkan::rt_platform",
@@ -2597,7 +2597,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counted = |code: &str| {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };
@@ -2894,7 +2894,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counted = |code: &str| {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };
@@ -2949,7 +2949,7 @@ mod tests {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let counted = |code: &str| {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };

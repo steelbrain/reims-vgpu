@@ -480,7 +480,7 @@ pub const TILED_LEVEL_READS_CODE: &str = "rt-tiled-level-reads";
 /// is, or is a view of, for `sel` ([`TILED_LEVEL_READS_CODE`]); the process's first logs its line.
 fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    crate::answer::count_kind(TILED_LEVEL_READS_CODE);
+    crate::answer::count_measure(TILED_LEVEL_READS_CODE);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         let d = texture.rt().descriptor();
         log::warn!(
@@ -1095,7 +1095,7 @@ mod tests {
     use crate::rt_platform::{RtBuffer, RtQueue, RtTexture};
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }
@@ -1212,7 +1212,7 @@ mod tests {
     /// Every refusal rt counted so far, under any `rt-refused-` or `rt-unbuilt-` code: what a
     /// command rt stopped counts ([`report`]).
     fn refusals() -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .filter(|(c, _)| c.starts_with("rt-refused-") || c.starts_with("rt-unbuilt-"))
             .map(|(_, n)| n)
             .sum()

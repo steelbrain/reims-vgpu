@@ -1628,7 +1628,7 @@ static COUNTERS: crate::core::sync::Mutex<Folding> = crate::core::sync::Mutex::n
 static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
     crate::core::sync::Mutex::new(Vec::new());
 
-/// Counts by code (`crate::answer::count_kind_by`) what rt's over-copy metrics of the process's
+/// Counts by code (`crate::answer::count_measure_by`) what rt's over-copy metrics of the process's
 /// device, its command buffers held for room, its cache writes, its translations, its looks in the
 /// cache directory, its pipelines'
 /// makes and their time, its render makes past the kernels' bound, its compute dispatches'
@@ -2007,7 +2007,7 @@ fn highest_gauges(g: &rt::Gauges) -> [(&'static str, u64); HIGHEST_GAUGES] {
 fn raise_to<const N: usize>(highest: &mut [u64; N], now: [(&'static str, u64); N]) {
     for ((code, now), most) in now.into_iter().zip(highest.iter_mut()) {
         if now > *most {
-            crate::answer::count_kind_by(code, now - *most);
+            crate::answer::count_measure_by(code, now - *most);
             *most = now;
         }
     }
@@ -2535,11 +2535,48 @@ pub(super) fn variant_makes() -> Option<Vec<rt::VariantMake>> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.variant_makes(0))
 }
 
-/// Counts the rise of each metric of `now` ([`folded_counts`]) over `folded` under its code, and
-/// keeps `now` as folded.
+/// The metrics of [`folded_counts`] that count a degradation, a way rt took instead of the one
+/// Metal takes or a failure it went on past, beside the over-copies ([`degrades`]); every other
+/// one is a measure of the work done.
+const DEGRADING: [&str; 17] = [
+    HELD_FOR_ROOM_CODE,
+    CACHE_WRITES_DROPPED_CODE,
+    RENDER_RECORDS_STALE_CODE,
+    RENDER_MAKES_PAST_KERNEL_BOUND_CODE,
+    PIPELINE_CACHES_REPLACED_CODE,
+    PIPELINE_CACHE_WRITES_SKIPPED_CODE,
+    CREATIONS_BEFORE_SEED_CODE,
+    EMULATED_SIMDGROUP_DISPATCHES_CODE,
+    RESOLVE_COPIES_CODE,
+    PLANE_COPIES_IN_CODE,
+    PLANE_COPIES_OUT_CODE,
+    UNREAD_TEXTURE_DECLARATIONS_CODE,
+    ATTACHMENT_READ_COPIES_CODE,
+    STENCIL_BIT_DRAWS_CODE,
+    SHARED_COHERENCE_FAILURES_CODE,
+    ALLOCATION_RETRIES_CODE,
+    OVER_COPIES_UNKEPT_KIND_CODE,
+];
+
+/// Whether the metric of the code `code`, one of [`folded_counts`]' at `at`, counts a degradation:
+/// an over-copy by its cause ([`over_copy_counts`], whose copies and bytes alternate), or one of
+/// [`DEGRADING`].
+fn degrades(at: usize, code: &str) -> bool {
+    match at {
+        0..OVER_COPY_METRICS => at.is_multiple_of(2),
+        _ => DEGRADING.contains(&code),
+    }
+}
+
+/// Counts the rise of each metric of `now` ([`folded_counts`]) over `folded` under its code, a
+/// degradation or a measure ([`degrades`]), and keeps `now` as folded.
 fn fold(folded: &mut [u64; FOLDED_METRICS], now: [(&'static str, u64); FOLDED_METRICS]) {
-    for ((code, now), was) in now.into_iter().zip(folded.iter_mut()) {
-        crate::answer::count_kind_by(code, now.saturating_sub(*was));
+    for (at, ((code, now), was)) in now.into_iter().zip(folded.iter_mut()).enumerate() {
+        let rise = now.saturating_sub(*was);
+        match degrades(at, code) {
+            true => crate::answer::count_kind_by(code, rise),
+            false => crate::answer::count_measure_by(code, rise),
+        }
         *was = now;
     }
 }
@@ -4944,7 +4981,7 @@ mod tests {
             FRAGMENT_LOWERING_NS_CODE,
         ];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5223,7 +5260,7 @@ mod tests {
         codes.push(COMMIT_TO_SCHEDULED_NS_CODE);
         codes.extend(EVENT_HOLDS_CODES);
         let counts = || -> Vec<u64> {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             (codes.iter())
                 .map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
                 .collect()
@@ -5268,7 +5305,7 @@ mod tests {
             SUBMIT_CALL_NS_DURING_FREES_CODE,
         ];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5296,7 +5333,7 @@ mod tests {
             IMPORTS_HELD_BYTES_MOST_CODE,
         ];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5326,7 +5363,7 @@ mod tests {
     fn the_tiled_fills_fold_by_their_rise() {
         let codes = [TILED_FILLS_CODE, TILED_FILL_BYTES_CODE];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5356,7 +5393,7 @@ mod tests {
             ROWS_DISPATCHES_CODE,
         ];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5385,7 +5422,7 @@ mod tests {
     #[test]
     fn the_longest_rows_content_counts_its_rise_over_the_longest_counted() {
         let count = || {
-            (crate::answer::degradation_counts().iter())
+            (crate::answer::counts().iter())
                 .find(|(c, _)| c == ROWS_CONTENT_NS_MOST_CODE)
                 .map_or(0, |&(_, n)| n)
         };
@@ -5411,7 +5448,7 @@ mod tests {
     #[test]
     fn the_longest_first_use_wait_counts_its_rise_over_the_longest_counted() {
         let count = || {
-            (crate::answer::degradation_counts().iter())
+            (crate::answer::counts().iter())
                 .find(|(c, _)| c == FIRST_USE_WAIT_MAX_NS_CODE)
                 .map_or(0, |&(_, n)| n)
         };
@@ -5433,7 +5470,7 @@ mod tests {
     #[test]
     fn the_longest_pipeline_creation_counts_its_rise_over_the_longest_counted() {
         let count = || {
-            (crate::answer::degradation_counts().iter())
+            (crate::answer::counts().iter())
                 .find(|(c, _)| c == PIPELINE_CREATION_MAX_NS_CODE)
                 .map_or(0, |&(_, n)| n)
         };
@@ -5454,7 +5491,7 @@ mod tests {
     #[test]
     fn the_longest_cache_lookup_counts_its_rise_over_the_longest_counted() {
         let count = || {
-            (crate::answer::degradation_counts().iter())
+            (crate::answer::counts().iter())
                 .find(|(c, _)| c == CACHE_LOOKUP_MAX_NS_CODE)
                 .map_or(0, |&(_, n)| n)
         };
@@ -5477,7 +5514,7 @@ mod tests {
     #[test]
     fn the_longest_unfinished_wait_counts_its_rise_over_the_longest_counted() {
         let count = || {
-            (crate::answer::degradation_counts().iter())
+            (crate::answer::counts().iter())
                 .find(|(c, _)| c == UNFINISHED_WAIT_MAX_NS_CODE)
                 .map_or(0, |&(_, n)| n)
         };
@@ -5503,7 +5540,7 @@ mod tests {
     #[test]
     fn the_longest_unsubmitted_wait_counts_its_rise_over_the_longest_counted() {
         let count = || {
-            (crate::answer::degradation_counts().iter())
+            (crate::answer::counts().iter())
                 .find(|(c, _)| c == UNSUBMITTED_NS_MOST_CODE)
                 .map_or(0, |&(_, n)| n)
         };
@@ -5535,7 +5572,7 @@ mod tests {
             PIPELINE_LINK_MAX_NS_CODE,
         ];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5685,7 +5722,7 @@ mod tests {
             ROWS_VIEWS_MOST_CODE,
         ];
         let counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             codes.map(|code| (all.iter()).find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
         };
         let before = counts();
@@ -5929,7 +5966,7 @@ mod tests {
     #[test]
     fn the_heaviest_render_stage_past_the_bound_counts_at_its_highest() {
         let count = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             (all.iter())
                 .find(|(c, _)| *c == RENDER_WEIGHT_PAST_KERNEL_BOUND_MOST_CODE)
                 .map_or(0, |&(_, n)| n)
@@ -5962,7 +5999,7 @@ mod tests {
         let platform = RtPlatform::new();
         let read = || metrics().map(|m| m.submissions);
         let over_copies = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             (all.iter())
                 .find(|(code, _)| *code == OVER_COPIES_CODE)
                 .map_or(0, |&(_, n)| n)
@@ -6153,7 +6190,7 @@ mod tests {
             .chain([Unbuilt::Icb.code(), Unbuilt::ResourceType.code()])
             .collect();
         let reserve_counts = || {
-            let all = crate::answer::degradation_counts();
+            let all = crate::answer::counts();
             let count = |code: &&str| (all.iter()).find(|(c, _)| c == code).map_or(0, |(_, n)| *n);
             reservable.iter().map(count).collect::<Vec<u64>>()
         };
@@ -6188,7 +6225,7 @@ mod tests {
             "{size} at {align}"
         );
         let counted = |code: &str| {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };

@@ -94,7 +94,7 @@
 //!   decode ran for (the decode answered no picture), the output holding its earlier bytes (a
 //!   new output's zeros). Each is counted per session, on its end line, and per process
 //!   ([`HANDED_LANDED_CODE`], [`HANDED_FAILED_CODE`], [`HANDED_UNDECODED_CODE`]), in the
-//!   degradation counts a report at the default level holds.
+//!   counts a report at the default level holds.
 //! - **The event** is a shared event, as the host signals it: the runtime holds a command
 //!   buffer's wait for it on the host until the value is reached.
 //! - **An end** ([`Drop`]) closes the landing thread's queue and waits up to [`TEARDOWN_WAIT`]
@@ -2039,7 +2039,7 @@ fn land_pictures<P: Platform>(
                 reims_vgpu_vulkan::answer::count_kind(HANDED_UNDECODED_CODE);
             }
             Some(Ok((way, hardware_failed, cpu))) => {
-                reims_vgpu_vulkan::answer::count_kind(HANDED_LANDED_CODE);
+                reims_vgpu_vulkan::answer::count_measure(HANDED_LANDED_CODE);
                 let mut counts = counts.lock();
                 if let Some(took) = cpu {
                     counts.cpu_copies += 1;

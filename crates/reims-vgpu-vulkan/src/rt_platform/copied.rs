@@ -414,7 +414,7 @@ fn gauge_rose(gauge: &[AtomicU64; 2], code: &'static str, bytes: u64) {
     let kib = now.div_ceil(1024);
     let was = most.fetch_max(kib, Ordering::AcqRel);
     if kib > was {
-        crate::answer::count_kind_by(code, kib - was);
+        crate::answer::count_measure_by(code, kib - was);
     }
 }
 
@@ -587,7 +587,7 @@ pub(super) unsafe fn import(
         } => Some(UNCHANGING_COW_KIB_CODE),
     };
     if let Some(code) = code {
-        crate::answer::count_kind_by(code, len.div_ceil(1024));
+        crate::answer::count_measure_by(code, len.div_ceil(1024));
     }
     *copied.release.lock() = Some(release);
     let copied = Arc::new(copied);
@@ -2284,9 +2284,9 @@ mod tests {
         Ok(())
     }
 
-    /// The count of `code` in the degradation counts' line.
+    /// The count of `code` on the counts lines.
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

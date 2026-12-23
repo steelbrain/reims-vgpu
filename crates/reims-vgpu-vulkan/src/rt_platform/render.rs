@@ -1872,7 +1872,7 @@ mod tests {
     const TRIANGLE_STRIP: u64 = 4;
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }
@@ -1880,7 +1880,7 @@ mod tests {
     /// Every refusal rt counted so far, under any `rt-refused-` or `rt-unbuilt-` code: what a
     /// command rt stopped counts (`blit::report`).
     fn refusals() -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .filter(|(c, _)| c.starts_with("rt-refused-") || c.starts_with("rt-unbuilt-"))
             .map(|(_, n)| n)
             .sum()
@@ -4369,7 +4369,7 @@ mod tests {
     /// The counts of rt's precision notes in the process's degradation counts, by code
     /// (`super::super::precision`).
     fn note_counts() -> Vec<(String, u64)> {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .filter(|(code, _)| code.starts_with("metal2vulkan-degrade-"))
             .collect()
     }

@@ -7102,7 +7102,7 @@ and the kext's refusal of the unchanging block (8). The host takes any value
 and only counts by it: the
 read-only blocks that are not unchanging, with their bytes and page runs, in
 the views' summary line, and the textures made over them
-(`read-only-pages-textures` in the degradation counts), each pixel
+(`read-only-pages-textures` on the counts line), each pixel
 format, size and why logged once with the bytes and page runs of its range.
 
 The bundle counts its classifications (makes, bytes by clause and by why for
@@ -7290,8 +7290,8 @@ identity leaves the guest's Metal with no message naming the buffer:
 A texture's or view's act names the buffer. From then on the GPU may reach the
 buffer through memory alone, and the host takes it as named for its life
 (`decode::escape`). The note is unwaited and changes nothing the guest
-observes: the host marks the buffer and counts the escape by its act in the
-degradation counts (`buffer-escaped-*`, beside `no-copy-buffers`, the no-copy
+observes: the host marks the buffer and counts the escape by its act on its
+counts line (`buffer-escaped-*`, beside `no-copy-buffers`, the no-copy
 buffers made), and a host that records its platform's calls
 (`REIMS_VGPU_RECORD`, docs/api.md) writes it into the stream as
 `m2v.bufferEscaped` on the buffer, for a replay player's typed stop.

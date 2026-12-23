@@ -903,7 +903,7 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
                 self.total += took;
                 self.longest = self.longest.max(took);
                 if views.is_some() {
-                    reims_vgpu_vulkan::answer::count_kind(ENCODE_FILLS_FROM_PLANE_CODE);
+                    reims_vgpu_vulkan::answer::count_measure(ENCODE_FILLS_FROM_PLANE_CODE);
                 }
                 Ok(Filled::Written(target))
             }

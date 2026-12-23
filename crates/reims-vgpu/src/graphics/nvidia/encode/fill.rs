@@ -444,7 +444,7 @@ fn copy_frame<P: Platform>(
         }
         Ok(()) => {
             if copies.iter().any(|(plane, _, _)| plane.image.is_some()) {
-                reims_vgpu_vulkan::answer::count_kind(ENCODE_FILLS_FROM_PLANE_CODE);
+                reims_vgpu_vulkan::answer::count_measure(ENCODE_FILLS_FROM_PLANE_CODE);
             }
             Copied::Written
         }

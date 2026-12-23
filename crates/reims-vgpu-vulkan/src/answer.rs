@@ -1,16 +1,19 @@
 //! The answer layer: the counts a boot logs of what the platform did otherwise than Metal's
-//! fastest path or answered as when memory runs out, and the deaths that name a selector where
-//! the platform cannot do what Metal does.
+//! fastest path or answered as when memory runs out, and of the work it did, and the deaths that
+//! name a selector where the platform cannot do what Metal does.
 //!
-//! - **Counts by code** ([`count_kind`], [`count_kind_by`], [`count_made`]): kinds the library
-//!   counts outside rt's own metrics, each under a code of its own, which the counts line
-//!   carries ([`degradation_counts`], [`write_counts`]): `reims-vgpu: degradation counts: <code>
-//!   <n>, ...`, written at a device's reset, at the process's exit ([`crate::exit_gate`]),
-//!   when the host asks (`reims-vgpu`'s `GraphicsDevice::write_counts`, the C API's
-//!   `rvg_write_counts`), and again as they change, every ten minutes and at a new kind
-//!   ([`write_changed_counts`]). It is the line a boot's degradations are read from
-//!   (docs/conventions.md). A kind's line is its caller's to log, once per kind. A code counted at
-//!   each commit, completion or chunk of work is counted by its [`Counter`], with no lock.
+//! - **Counts by code**: what the library counts, each under a code of its own, on one of two
+//!   lines, which its caller picks where it counts it. A degradation, a fallback, refusal,
+//!   failure or unsupported case ([`count_kind`], [`count_kind_by`]), is on `reims-vgpu:
+//!   degradation counts: <code> <n>, ...`, the line a boot's degradations are read from
+//!   (docs/conventions.md); a measure, how much of something a healthy boot does ([`count_measure`],
+//!   [`count_measure_by`], [`count_kinds_as`], [`count_made`], and each [`Counter`], which
+//!   counts at each commit, completion or chunk of work with no lock), on `reims-vgpu: counts:
+//!   <code> <n>, ...` after it. The two are written together ([`write_counts`]) at a device's
+//!   reset, at the process's exit ([`crate::exit_gate`]), when the host asks (`reims-vgpu`'s
+//!   `GraphicsDevice::write_counts`, the C API's `rvg_write_counts`), and again as they change,
+//!   every ten minutes and at a new kind ([`write_changed_counts`]). A degradation's own line is
+//!   its caller's to log, once per kind.
 //! - **Out of host memory** (`out_of_host_memory`, on Linux and Windows): a map, a file or
 //!   memory the host refused for want of mappings, files, memory or commit charge where Metal's
 //!   call needs none is answered as Metal's call answers when memory runs out, counted, and logged
@@ -119,7 +122,7 @@ static OUT_OF_HOST_MEMORY: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// Metal's call needs none: in strict
 /// mode the process ends there, naming `detail`, as it did before; by default the caller answers
 /// as Metal's call does when memory runs out (`KERN_NO_SPACE`, no memory, a nil object), and the
-/// answer is counted ([`out_of_host_memory_count`], [`degradation_counts`]) and logged at the
+/// answer is counted ([`out_of_host_memory_count`], [`counts`]) and logged at the
 /// first, and at each power of two, at debug after the first (`core::logging`'s once per kind).
 /// `detail` is asked only for a line.
 #[cfg(any(target_os = "linux", windows))]
@@ -150,11 +153,21 @@ pub fn out_of_host_memory_count() -> u64 {
     OUT_OF_HOST_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times. What a
-/// code counts is said where it is declared, which a search of the sources for it finds; the counts
-/// line's rules are docs/conventions.md ("Each degradation is logged once per boot, then counted").
-static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, Count)>> =
+/// The kinds counted by code ([`count_kind`], [`count_measure`]), each with how many times and
+/// which of the two it is, as its first count said. What a code counts is said where it is
+/// declared, which a search of the sources for it finds; the counts lines' rules are
+/// docs/conventions.md ("Each degradation is logged once per boot, then counted").
+static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, Count, Sort)>> =
     crate::core::sync::Mutex::new(Vec::new());
+
+/// What a code counts, which picks its counts line ([`counts_lines`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sort {
+    /// A degradation ([`count_kind`]).
+    Degradation,
+    /// A measure of what was done ([`count_measure`]).
+    Measure,
+}
 
 /// A code's count in [`COUNTED`]: the table's own, counted under its lock, or a [`Counter`]'s,
 /// counted with no lock.
@@ -197,13 +210,13 @@ fn add_to(count: &AtomicU64, n: u64) {
     count.update(Ordering::Relaxed, Ordering::Relaxed, add);
 }
 
-/// A code counted with no lock, for a count a commit, a completion or a chunk of work makes: the
-/// count is an atomic of its own, which its first count lists in the counts' table under the
+/// A measure's code counted with no lock, for a count a commit, a completion or a chunk of work
+/// makes: the count is an atomic of its own, which its first count lists in the counts' table under the
 /// table's lock, at the code's place there (the count made under the code before, by
-/// [`count_kind_by`], carried into it); each later count is one atomic add. [`count_kind_by`] and
-/// [`count_kinds_as`] of the code reach the same count through the table, and the counts line
-/// reads it there under the table's lock, so the line is the one [`count_kind_by`] alone would
-/// give. One a code, declared beside it: `static X: Counter = Counter::new(CODE)`.
+/// [`count_measure_by`], carried into it); each later count is one atomic add.
+/// [`count_measure_by`] and [`count_kinds_as`] of the code reach the same count through the table,
+/// and the counts line reads it there under the table's lock, so the line is the one
+/// [`count_measure_by`] alone would give. One a code, declared beside it: `static X: Counter = Counter::new(CODE)`.
 pub struct Counter {
     /// The code.
     code: &'static str,
@@ -234,12 +247,12 @@ impl Counter {
         each
     }
 
-    /// Counts one more ([`count_kind`]).
+    /// Counts one more ([`count_measure`]).
     pub fn count(&'static self) {
         self.count_by(1);
     }
 
-    /// Counts `n` more ([`count_kind_by`]). None is nothing.
+    /// Counts `n` more ([`count_measure_by`]). None is nothing.
     pub fn count_by(&'static self, n: u64) {
         if n == 0 {
             return;
@@ -252,20 +265,20 @@ impl Counter {
     }
 
     /// The first count, `n`: the count listed in the table under the code, where it takes the
-    /// place, and the count, of the code's entry counted by [`count_kind_by`]; then `n` added,
+    /// place, and the count, of the code's entry counted by [`count_measure_by`]; then `n` added,
     /// under the table's lock.
     #[cold]
     fn list(&'static self, n: u64) {
         let mut counted = COUNTED.lock();
         if !self.listed.load(Ordering::Relaxed) {
-            match counted.iter_mut().find(|(c, _)| *c == self.code) {
-                Some((_, own @ Count::Own(_))) => {
+            match counted.iter_mut().find(|(c, ..)| *c == self.code) {
+                Some((_, own @ Count::Own(_), _)) => {
                     add_to(&self.total, own.get());
                     *own = Count::Of(&self.total);
                 }
                 // A second counter of the code is listed apart; the line sums the two.
-                Some((_, Count::Of(_))) | None => {
-                    counted.push((self.code, Count::Of(&self.total)));
+                Some((_, Count::Of(_), _)) | None => {
+                    counted.push((self.code, Count::Of(&self.total), Sort::Measure));
                 }
             }
             self.listed.store(true, Ordering::Release);
@@ -274,36 +287,52 @@ impl Counter {
     }
 }
 
-/// Counts one more of the kind of code `code`, kept outside the runtime's and this crate's own
-/// tables, which [`degradation_counts`] gives with the rest. Its line is the caller's to log, once
+/// Counts one more of the degradation of code `code`: a fallback, refusal, failure or unsupported
+/// case, on the degradations' line ([`write_counts`]). Its own line is the caller's to log, once
 /// per kind (docs/conventions.md).
 pub fn count_kind(code: &'static str) {
     count_kind_by(code, 1);
 }
 
-/// Counts `n` more of the kind of code `code` ([`count_kind`]): a kind whose count is an amount,
-/// such as bytes, rather than how many times it was met. None is nothing.
+/// Counts `n` more of the degradation of code `code` ([`count_kind`]). None is nothing.
 pub fn count_kind_by(code: &'static str, n: u64) {
+    count_in(code, n, Sort::Degradation);
+}
+
+/// Counts one more of the measure of code `code`: something done as it should be, whose number
+/// says how much of it a boot did, on the measures' line ([`write_counts`]).
+pub fn count_measure(code: &'static str) {
+    count_measure_by(code, 1);
+}
+
+/// Counts `n` more of the measure of code `code` ([`count_measure`]): an amount, such as bytes or
+/// nanoseconds, a degradation's among them, or how many times. None is nothing.
+pub fn count_measure_by(code: &'static str, n: u64) {
+    count_in(code, n, Sort::Measure);
+}
+
+/// Counts `n` more under `code`, of `sort` where it is the code's first.
+fn count_in(code: &'static str, n: u64, sort: Sort) {
     if n == 0 {
         return;
     }
     let mut counted = COUNTED.lock();
-    match counted.iter_mut().find(|(c, _)| *c == code) {
-        Some((_, k)) => k.add(n),
-        None => counted.push((code, Count::Own(n))),
+    match counted.iter_mut().find(|(c, ..)| *c == code) {
+        Some((_, k, _)) => k.add(n),
+        None => counted.push((code, Count::Own(n), sort)),
     }
 }
 
-/// Sets each code of `values` to its value, all under one hold of the counts, so a counts line
-/// carries all of them or none: a kind whose count is a value of one event, which may fall, such
-/// as the bytes of the longest of something whose length another of them carries, where
-/// [`count_kind_by`] only adds. A value of 0 leaves the code off the line.
+/// Sets each measure's code of `values` to its value, all under one hold of the counts, so a
+/// counts line carries all of them or none: a measure whose count is a value of one event, which
+/// may fall, such as the bytes of the longest of something whose length another of them carries,
+/// where [`count_measure_by`] only adds. A value of 0 leaves the code off the line.
 pub fn count_kinds_as(values: &[(&'static str, u64)]) {
     let mut counted = COUNTED.lock();
     for &(code, n) in values {
-        match counted.iter_mut().find(|(c, _)| *c == code) {
-            Some((_, k)) => k.set(n),
-            None => counted.push((code, Count::Own(n))),
+        match counted.iter_mut().find(|(c, ..)| *c == code) {
+            Some((_, k, _)) => k.set(n),
+            None => counted.push((code, Count::Own(n), Sort::Measure)),
         }
     }
 }
@@ -328,10 +357,10 @@ static LIVE: crate::core::sync::Mutex<Vec<(&'static str, u64, u64)>> =
     crate::core::sync::Mutex::new(Vec::new());
 
 /// Counts one more made of the kind of `codes` (its `made` code), and one more live, a new most
-/// counted as its `live_most` code's rise to it ([`count_kind_by`]), so the counts line carries
-/// the most at once; [`count_gone`] counts it gone.
+/// counted as its `live_most` code's rise to it ([`count_measure_by`]), so the counts line
+/// carries the most at once; [`count_gone`] counts it gone.
 pub fn count_made(codes: MadeCodes) {
-    count_kind(codes.made);
+    count_measure(codes.made);
     let rise = {
         let mut live = LIVE.lock();
         let at = match live.iter().position(|&(code, _, _)| code == codes.made) {
@@ -347,7 +376,7 @@ pub fn count_made(codes: MadeCodes) {
         *most = (*most).max(*now);
         rise
     };
-    count_kind_by(codes.live_most, rise);
+    count_measure_by(codes.live_most, rise);
 }
 
 /// Counts one made of the kind of `codes` ([`count_made`]) gone: one fewer live.
@@ -428,23 +457,42 @@ pub fn refusing() -> Option<&'static str> {
     REFUSING.with(Cell::get)
 }
 
-/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times, in
+/// The kinds counted by code ([`count_kind`], [`count_measure`]), each with how many times, in
 /// the order each was first counted: the recorder's stats file writes them.
 pub fn counted_kinds() -> Vec<(&'static str, u64)> {
     (COUNTED.lock().iter())
-        .map(|(c, n)| (*c, n.get()))
+        .map(|(c, n, _)| (*c, n.get()))
         .collect()
 }
 
-/// Each kind this process counted, with how many times, by its code: the calls answered as when
-/// memory runs out (`out-of-host-memory`, [`out_of_host_memory_count`]) and the kinds counted by
-/// code ([`count_kind`]). Sorted by code, a code met twice summed.
-pub fn degradation_counts() -> Vec<(String, u64)> {
-    let mut all: Vec<(String, u64)> =
-        std::iter::once(("out-of-host-memory".to_owned(), out_of_host_memory_count()))
-            .chain(COUNTED.lock().iter().map(|(c, n)| (c.to_string(), n.get())))
-            .filter(|&(_, n)| n > 0)
-            .collect();
+/// Each kind this process counted, a degradation or a measure, with how many times, by its code.
+/// Sorted by code, a code met twice summed.
+pub fn counts() -> Vec<(String, u64)> {
+    let [mut degradations, measures] = counts_by_sort();
+    degradations.extend(measures);
+    summed(degradations)
+}
+
+/// The degradations this process counted, the calls answered as when memory runs out
+/// (`out-of-host-memory`, [`out_of_host_memory_count`]) among them, then its measures, each as
+/// [`counts`] gives them, read under one hold of the counts.
+fn counts_by_sort() -> [Vec<(String, u64)>; 2] {
+    let counted = COUNTED.lock();
+    let of = |sort: Sort| {
+        (counted.iter())
+            .filter(move |(.., s)| *s == sort)
+            .map(|(c, n, _)| ((*c).to_owned(), n.get()))
+    };
+    let memory = std::iter::once(("out-of-host-memory".to_owned(), out_of_host_memory_count()));
+    [
+        summed(memory.chain(of(Sort::Degradation)).collect()),
+        summed(of(Sort::Measure).collect()),
+    ]
+}
+
+/// `all` sorted by code, a code met twice summed, one of none left out.
+fn summed(mut all: Vec<(String, u64)>) -> Vec<(String, u64)> {
+    all.retain(|&(_, n)| n > 0);
     all.sort();
     all.dedup_by(|later, kept| {
         let same = later.0 == kept.0;
@@ -456,26 +504,34 @@ pub fn degradation_counts() -> Vec<(String, u64)> {
     all
 }
 
-/// The line of `counts` ([`degradation_counts`]), with its newline:
-/// `reims-vgpu: degradation counts: <code> <n>, <code> <n>, …`; `None` for none.
-fn counts_line(counts: &[(String, u64)]) -> Option<String> {
-    if counts.is_empty() {
+/// The two lines of the counts, each with its newline: `reims-vgpu: degradation counts: <code>
+/// <n>, <code> <n>, …` of `degradations`, then `reims-vgpu: counts: <code> <n>, …` of `measures`,
+/// each `none` where it has none; `None` where neither has any.
+fn counts_lines([degradations, measures]: &[Vec<(String, u64)>; 2]) -> Option<String> {
+    if degradations.is_empty() && measures.is_empty() {
         return None;
     }
-    let counts: Vec<String> = counts.iter().map(|(c, n)| format!("{c} {n}")).collect();
+    let list = |counts: &[(String, u64)]| match counts {
+        [] => "none".to_owned(),
+        _ => (counts.iter())
+            .map(|(c, n)| format!("{c} {n}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
     Some(format!(
-        "reims-vgpu: degradation counts: {}\n",
-        counts.join(", ")
+        "reims-vgpu: degradation counts: {}\nreims-vgpu: counts: {}\n",
+        list(degradations),
+        list(measures)
     ))
 }
 
-/// The line [`write_counts`] last wrote.
+/// The lines [`write_counts`] last wrote.
 static COUNTS_WRITTEN: crate::core::sync::Mutex<String> =
     crate::core::sync::Mutex::new(String::new());
 
-/// Writes, on stderr, the line of the process's [`degradation_counts`] since it began, where any
-/// and where they changed since this last wrote them: `reims-vgpu: degradation counts: <code>
-/// <n>, …` ([`counts_line`]), the line the codes of a boot's degradations are read from; and the
+/// Writes, on stderr, the lines of the process's [`counts`] since it began, where any and where
+/// they changed since this last wrote them ([`counts_lines`]): `reims-vgpu: degradation counts:
+/// <code> <n>, …`, the line a boot's degradations are read from, and its measures'; and the
 /// log's count of the lines it wrote at debug after their kind's first
 /// ([`crate::core::logging::write_repeats`]). A device's reset, the process's exit and a host's ask
 /// write them, on any thread (`reims-vgpu`'s reset and `GraphicsDevice::write_counts`,
@@ -488,23 +544,23 @@ pub fn write_counts() {
         crate::rt_platform::device::fold_metrics();
         crate::rt_platform::diag::write();
     }
-    write_counts_line(|_, written, line| written != line);
+    write_counts_lines(|_, written, lines| written != lines);
 }
 
-/// How often the library looks whether to write its counts line again
+/// How often the library looks whether to write its counts lines again
 /// ([`write_changed_counts`], on `reims-vgpu`'s thread of them): a process killed or crashed
 /// writes nothing at its end, so its log holds every kind counted up to this long before it.
 pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The looks ([`COUNTS_REWRITE`]) after its last write at which a counts line whose counts alone
-/// grew is written: ten minutes. The whole line is several KB and some count changes in every
-/// minute of a VM in use: written at each look, it alone grew the log of a VM left running by 6
-/// to 14 MB a day.
+/// The looks ([`COUNTS_REWRITE`]) after their last write at which counts lines whose counts alone
+/// grew are written: ten minutes. The two are several KB and some count changes in every minute
+/// of a VM in use: written at each look, they alone grew the log of a VM left running by 6 to
+/// 14 MB a day.
 const COUNTS_REWRITE_LOOKS: u32 = 10;
 
-/// A look at the counts line, `looks` counting them since it was last written: whether to write it
-/// now, where it `changed` since then, at once where it holds a `new` kind and else at the
-/// [`COUNTS_REWRITE_LOOKS`]th look.
+/// A look at the counts lines, `looks` counting them since they were last written: whether to
+/// write them now, where they `changed` since then, at once where they hold a `new` kind and else
+/// at the [`COUNTS_REWRITE_LOOKS`]th look.
 fn counts_due(looks: &mut u32, changed: bool, new: bool) -> bool {
     *looks = looks.saturating_add(1);
     let due = changed && (new || *looks >= COUNTS_REWRITE_LOOKS);
@@ -514,33 +570,33 @@ fn counts_due(looks: &mut u32, changed: bool, new: bool) -> bool {
     due
 }
 
-/// Writes the counts line ([`counts_line`]), rt's metrics folded in first, where it is due
-/// ([`counts_due`]), `looks` the looks since its last write, which the caller keeps, and nothing
+/// Writes the counts lines ([`counts_lines`]), rt's metrics folded in first, where they are due
+/// ([`counts_due`]), `looks` the looks since their last write, which the caller keeps, and nothing
 /// else: the repeats' line and rt's diagnostic lines, which a reset, the exit and an ask write with
-/// it ([`write_counts`]), each say what came since the last of them, and stay theirs.
+/// them ([`write_counts`]), each say what came since the last of them, and stay theirs.
 /// `reims-vgpu`'s thread of the counts asks it every [`COUNTS_REWRITE`].
 pub fn write_changed_counts(looks: &mut u32) {
     crate::rt_platform::device::fold_metrics();
-    write_counts_line(|counts, written, line| {
-        let new = (counts.iter()).any(|(code, _)| !written.contains(&format!(" {code} ")));
-        counts_due(looks, written != line, new)
+    write_counts_lines(|counts, written, lines| {
+        let new = |(code, _): &(String, u64)| !written.contains(&format!(" {code} "));
+        counts_due(looks, written != lines, counts.iter().flatten().any(new))
     });
 }
 
-/// Writes the counts line where `due` says to, given the counts, the line last written and the
-/// counts' own, after its time, in one write, so the line never interleaves with another thread's
+/// Writes the counts lines where `due` says to, given the counts, the lines last written and the
+/// counts' own, after their time, in one write, so they never interleave with another thread's
 /// (`crate::core::logging::write_stderr`).
-fn write_counts_line(due: impl FnOnce(&[(String, u64)], &str, &str) -> bool) {
-    let counts = degradation_counts();
-    let Some(line) = counts_line(&counts) else {
+fn write_counts_lines(due: impl FnOnce(&[Vec<(String, u64)>; 2], &str, &str) -> bool) {
+    let counts = counts_by_sort();
+    let Some(lines) = counts_lines(&counts) else {
         return;
     };
     let mut written = COUNTS_WRITTEN.lock();
-    if !due(&counts, &written, &line) {
+    if !due(&counts, &written, &lines) {
         return;
     }
-    crate::core::logging::write_stderr(&line);
-    *written = line;
+    crate::core::logging::write_stderr(&lines);
+    *written = lines;
 }
 
 #[cfg(test)]
@@ -548,25 +604,25 @@ mod tests {
     use super::*;
     use crate::core::testkit::capture::catch_death;
 
-    /// A kind counted outside this crate by its code ([`count_kind`]) is in the degradation
-    /// counts with how many times it was counted, as the reims-graphics device's control
-    /// completion ring's kinds reach the counts' line
+    /// A kind counted outside this crate by its code ([`count_kind`]) is in the counts with how
+    /// many times it was counted, as the reims-graphics device's control completion ring's kinds
+    /// reach the counts' line
     #[test]
-    fn a_kind_counted_by_code_is_in_the_degradation_counts() {
+    fn a_kind_counted_by_code_is_in_the_counts() {
         let code = "test-counted-by-code";
-        let counted = || (degradation_counts().into_iter()).find(|(c, _)| c == code);
+        let counted = || (counts().into_iter()).find(|(c, _)| c == code);
         assert_eq!(counted(), None);
         count_kind(code);
         count_kind(code);
         assert_eq!(counted(), Some((code.to_owned(), 2)));
     }
 
-    /// A kind set by code ([`count_kinds_as`]) is in the degradation counts with the value it was
+    /// A kind set by code ([`count_kinds_as`]) is in the counts with the value it was
     /// set to last, which may be less than before, and a value of 0 leaves it off the line
     #[test]
     fn a_kind_set_by_code_carries_its_last_value() {
         let (a, b) = ("test-set-by-code-a", "test-set-by-code-b");
-        let counted = |code: &str| (degradation_counts().into_iter()).find(|(c, _)| c == code);
+        let counted = |code: &str| (counts().into_iter()).find(|(c, _)| c == code);
         count_kinds_as(&[(a, 7), (b, 3)]);
         assert_eq!(
             (counted(a), counted(b)),
@@ -614,7 +670,7 @@ mod tests {
     }
 
     /// A kind counted by code is among the kinds counted ([`counted_kinds`]) with how many times
-    /// it was counted, as in the degradation counts
+    /// it was counted, as in the counts
     #[test]
     fn a_kind_counted_by_code_is_among_the_counted_kinds() {
         let code = "test-counted-kinds";
@@ -623,13 +679,13 @@ mod tests {
         assert!(counted_kinds().contains(&(code, 5)));
     }
 
-    /// A kind counted by an amount ([`count_kind_by`]) is in the degradation counts with the sum
+    /// A kind counted by an amount ([`count_kind_by`]) is in the counts with the sum
     /// of its amounts, a kind counted once a time added to it alike, and an amount of none counts
     /// nothing, so a kind met with none is not in them
     #[test]
     fn a_kind_counted_by_an_amount_sums_its_amounts() {
         let (code, none) = ("test-counted-by-amount", "test-counted-by-none");
-        let counted = |code: &str| (degradation_counts().into_iter()).find(|(c, _)| c == code);
+        let counted = |code: &str| (counts().into_iter()).find(|(c, _)| c == code);
         count_kind_by(code, 6);
         count_kind_by(code, 3);
         count_kind(code);
@@ -638,9 +694,39 @@ mod tests {
         assert_eq!(counted(none), None);
     }
 
-    /// The count of `code` on the counts line ([`degradation_counts`]), 0 where it is not there.
+    /// A degradation is on the degradations' line and a measure on the measures' alone, each as
+    /// its first count said, a line with none of its own reading `none`, and neither line is
+    /// written where nothing was counted
+    #[test]
+    fn a_degradation_and_a_measure_are_on_lines_of_their_own() {
+        static COUNTER: Counter = Counter::new("test-sort-counter");
+        count_kind("test-sort-degradation");
+        count_kind_by("test-sort-degradation", 2);
+        count_measure("test-sort-measure");
+        count_measure_by("test-sort-measure", 6);
+        count_kinds_as(&[("test-sort-set", 5)]);
+        COUNTER.count();
+        let own = counts_by_sort().map(|counts| {
+            (counts.into_iter())
+                .filter(|(c, _)| c.starts_with("test-sort-"))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            counts_lines(&own).as_deref(),
+            Some(
+                "reims-vgpu: degradation counts: test-sort-degradation 3\n\
+                 reims-vgpu: counts: test-sort-counter 1, test-sort-measure 7, test-sort-set 5\n"
+            )
+        );
+        let [degradations, _] = own;
+        let lines = counts_lines(&[degradations, Vec::new()]);
+        assert!(lines.is_some_and(|l| l.ends_with("reims-vgpu: counts: none\n")));
+        assert_eq!(counts_lines(&[Vec::new(), Vec::new()]), None);
+    }
+
+    /// The count of `code` on the counts lines ([`counts`]), 0 where it is not there.
     fn counted(code: &str) -> u64 {
-        (degradation_counts().into_iter())
+        (counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }
@@ -718,7 +804,7 @@ mod tests {
             });
             let mut reads = 0_u64;
             loop {
-                let all = degradation_counts();
+                let all = counts();
                 assert_eq!(read(&all, a), read(&all, SET.code));
                 reads += 1;
                 if done.load(Ordering::Acquire) {
@@ -753,18 +839,19 @@ mod tests {
         count_kinds_as(&[(EACH[1].code, 3), ("test-line-counter-c", 1)]);
         let of = |path: &str| {
             let prefix = format!("test-line-{path}-");
-            let line = (degradation_counts().into_iter())
+            let line = (counts().into_iter())
                 .filter_map(|(c, n)| Some((c.strip_prefix(&prefix)?.to_owned(), n)))
                 .collect::<Vec<_>>();
+            let line = [Vec::new(), line];
             let kinds = (counted_kinds().into_iter())
                 .filter_map(|(c, n)| Some((c.strip_prefix(&prefix)?.to_owned(), n)))
                 .collect::<Vec<_>>();
-            (counts_line(&line), kinds)
+            (counts_lines(&line), kinds)
         };
         let (line, kinds) = of("code");
         assert_eq!(
             line.as_deref(),
-            Some("reims-vgpu: degradation counts: a 2, b 11, c 1, d 3\n")
+            Some("reims-vgpu: degradation counts: none\nreims-vgpu: counts: a 2, b 11, c 1, d 3\n")
         );
         assert_eq!(
             (kinds.iter().map(|(c, _)| c.as_str())).collect::<Vec<_>>(),

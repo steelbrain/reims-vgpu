@@ -117,7 +117,7 @@ static TEXTURES_LOGGED: Mutex<BTreeSet<(u32, u32, u32, u8)>> = Mutex::new(BTreeS
 /// ([`TEXTURES_CODE`]); the first of each pixel format, size and why is logged, of at most
 /// [`TEXTURES_LOGGED_MOST`].
 pub(crate) fn note_texture(desc: &RgfxTextureDescriptor, range: &TextureRange) {
-    reims_vgpu_vulkan::answer::count_kind(TEXTURES_CODE);
+    reims_vgpu_vulkan::answer::count_measure(TEXTURES_CODE);
     let key = (desc.pixel_format, desc.width, desc.height, range.why);
     let first = {
         let mut logged = TEXTURES_LOGGED.lock();

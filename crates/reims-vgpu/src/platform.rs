@@ -398,11 +398,11 @@ pub(crate) fn test_region<P: ApiPlatform>(
 }
 
 /// This process's count of the degradation kind `code`
-/// (`reims_vgpu_vulkan::answer::degradation_counts`), which another test in it may have counted
+/// (`reims_vgpu_vulkan::answer::counts`), which another test in it may have counted
 /// before: a test reads it before and after what it checks.
 #[cfg(test)]
 pub(crate) fn counted(code: &str) -> u64 {
-    (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+    (reims_vgpu_vulkan::answer::counts().into_iter())
         .find(|(c, _)| c == code)
         .map_or(0, |(_, n)| n)
 }

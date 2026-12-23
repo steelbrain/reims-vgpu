@@ -165,7 +165,7 @@ impl<P: Platform> VtGuestEncoder<P> {
                 let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
                 reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
                 let kib = bytes.div_ceil(1024) as u64;
-                reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
+                reims_vgpu_vulkan::answer::count_measure_by(GPU_COPIED_KIB, kib);
                 Ok(())
             }
             Err(Uncopied::Declined(why)) => {

@@ -149,7 +149,7 @@ pub(crate) const MEMO: usize = 1024;
 /// The target of the pre-pass's lines.
 const LOG_TARGET: &str = "reims_vgpu::graphics::prepass";
 
-/// Codes counted ([`reims_vgpu_vulkan::answer::count_kind`]).
+/// Codes counted ([`reims_vgpu_vulkan::answer::count_measure`]).
 const HANDED: &str = "dispatch-prepass-handed";
 const NO_VARIANT: &str = "dispatch-prepass-no-variant";
 const PAST_MOST: &str = "dispatch-prepass-past-most";
@@ -357,17 +357,17 @@ impl<P: Platform> Prepass<P> {
         let waited = (!state.running.is_empty()).then(|| (now(), state.running.clone()));
         let cut = waited.is_some() && self.wait_running(&mut state);
         drop(state);
-        reims_vgpu_vulkan::answer::count_kind_by(DROPPED, untaken.len() as u64);
+        reims_vgpu_vulkan::answer::count_measure_by(DROPPED, untaken.len() as u64);
         drop(untaken);
         let Some((began, running)) = waited else {
             return;
         };
         let took = now().saturating_duration_since(began);
         let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
-        reims_vgpu_vulkan::answer::count_kind(WAITED);
-        reims_vgpu_vulkan::answer::count_kind_by(WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_measure(WAITED);
+        reims_vgpu_vulkan::answer::count_measure_by(WAIT_NS, ns);
         let was = WAIT_MOST.fetch_max(ns, Ordering::Relaxed);
-        reims_vgpu_vulkan::answer::count_kind_by(WAIT_MAX_NS, ns.saturating_sub(was));
+        reims_vgpu_vulkan::answer::count_measure_by(WAIT_MAX_NS, ns.saturating_sub(was));
         let first = running[0];
         let reset = match cut {
             true => ", until the device's reset ended the wait",
@@ -482,7 +482,7 @@ impl<P: Platform> Untaken<P> {
         if made == 0 {
             return;
         }
-        reims_vgpu_vulkan::answer::count_kind_by(MADE_ON_WALK, made);
+        reims_vgpu_vulkan::answer::count_measure_by(MADE_ON_WALK, made);
         log::debug!(
             target: LOG_TARGET,
             "command buffer {:#x}'s walk made {made} of its dispatches' pipelines no compile \
@@ -731,8 +731,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 shape,
             });
         }
-        reims_vgpu_vulkan::answer::count_kind_by(PAST_MOST, past_most);
-        reims_vgpu_vulkan::answer::count_kind_by(NO_VARIANT, no_variant);
+        reims_vgpu_vulkan::answer::count_measure_by(PAST_MOST, past_most);
+        reims_vgpu_vulkan::answer::count_measure_by(NO_VARIANT, no_variant);
         if items.is_empty() {
             return Ahead {
                 prepass: None,
@@ -740,7 +740,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
         }
         let handed = items.len();
-        reims_vgpu_vulkan::answer::count_kind_by(HANDED, handed as u64);
+        reims_vgpu_vulkan::answer::count_measure_by(HANDED, handed as u64);
         let prepass = Some(Prepass {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {

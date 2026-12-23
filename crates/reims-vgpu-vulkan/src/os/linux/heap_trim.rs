@@ -203,9 +203,9 @@ fn trim(asks: u32) {
         (Some(before), Some(after)) => before.total.saturating_sub(after.total),
         _ => 0,
     };
-    crate::answer::count_kind(TRIMS);
-    crate::answer::count_kind_by(TRIM_US, u64::try_from(took.as_micros()).unwrap_or(u64::MAX));
-    crate::answer::count_kind_by(RETURNED_KIB, returned / 1024);
+    crate::answer::count_measure(TRIMS);
+    crate::answer::count_measure_by(TRIM_US, u64::try_from(took.as_micros()).unwrap_or(u64::MAX));
+    crate::answer::count_measure_by(RETURNED_KIB, returned / 1024);
     let mib = |bytes: u64| bytes as f64 / f64::from(1u32 << 20);
     let shown = |r: Option<Resident>| match r {
         Some(r) => format!(

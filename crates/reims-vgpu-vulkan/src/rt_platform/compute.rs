@@ -114,14 +114,14 @@ static DIRECT_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// The indirect dispatches rt encoded since the last fold ([`fold_dispatches`]).
 static INDIRECT_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 
-/// Counts by code (`crate::answer::count_kind_by`) the dispatches rt encoded since the last fold,
+/// Counts by code (`crate::answer::count_measure_by`) the dispatches rt encoded since the last fold,
 /// direct ([`DISPATCHES_DIRECT_CODE`]) and indirect ([`DISPATCHES_INDIRECT_CODE`]), so the counts
 /// line carries their totals; `super::device::fold_metrics` folds them.
 pub(super) fn fold_dispatches() {
     let direct = DIRECT_DISPATCHES.swap(0, Ordering::Relaxed);
     let indirect = INDIRECT_DISPATCHES.swap(0, Ordering::Relaxed);
-    crate::answer::count_kind_by(DISPATCHES_DIRECT_CODE, direct);
-    crate::answer::count_kind_by(DISPATCHES_INDIRECT_CODE, indirect);
+    crate::answer::count_measure_by(DISPATCHES_DIRECT_CODE, direct);
+    crate::answer::count_measure_by(DISPATCHES_INDIRECT_CODE, indirect);
 }
 
 /// `id<MTLComputeCommandEncoder>` on metal2vulkan-runtime.
@@ -658,7 +658,7 @@ mod tests {
     const NUMBERED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/numbered_samplers.metallib"));
 
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

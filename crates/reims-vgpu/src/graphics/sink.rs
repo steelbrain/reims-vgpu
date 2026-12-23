@@ -3974,7 +3974,7 @@ mod tests {
         let (platform, draw, presented, drawable) = rig();
         let log = platform.call_log();
         let refused = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(code, _)| code == "display-table-refused")
                 .map_or(0, |(_, n)| n)
         };
@@ -4048,7 +4048,7 @@ mod tests {
         let log = platform.call_log();
         let cursor = drawn_cursor();
         let refused = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(code, _)| code == "display-frame-refused")
                 .map_or(0, |(_, n)| n)
         };
@@ -4315,7 +4315,7 @@ mod tests {
             }),
         });
         let refused = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(code, _)| code == VIEW_REFUSED_CODE)
                 .map_or(0, |(_, n)| n)
         };
@@ -4453,7 +4453,7 @@ mod tests {
         use super::super::direct::{DirectRoute, Took};
 
         let counts = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .filter(|(code, _)| code.starts_with("window-direct"))
                 .collect::<Vec<_>>()
         };
@@ -4901,7 +4901,7 @@ mod tests {
             ..SCANOUT
         });
         let refused = || {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(code, _)| code == VIEW_REFUSED_CODE)
                 .map_or(0, |(_, n)| n)
         };

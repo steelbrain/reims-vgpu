@@ -14,7 +14,7 @@
 //! it changes nothing. The mark changes nothing the guest observes. It is counted, by the act
 //! that noted it ([`ESCAPED_BY`]), with the escaped buffers made over a copy of their pages
 //! ([`ESCAPED_COPIES`]) and the no-copy buffers made, which the escapes are a share of
-//! ([`NO_COPY_BUFFERS`]), in the degradation counts' line (docs/conventions.md), and each act's
+//! ([`NO_COPY_BUFFERS`]), on the counts line (docs/conventions.md), and each act's
 //! first escape is logged at info. A note for an object that is no such buffer is a bad
 //! reference, and one for an object whose create the host refused is dropped, as any naming of
 //! one is ([`super::refused`]).
@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::RgfxBufferEscaped;
-use reims_vgpu_vulkan::answer::{Counter, count_kind};
+use reims_vgpu_vulkan::answer::{Counter, count_measure};
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
@@ -179,7 +179,7 @@ impl Escape {
     /// A no-copy buffer made over `over`, whose identity has not escaped, counted among those
     /// made ([`NO_COPY_BUFFERS`]).
     pub(crate) fn made(over: NoCopy) -> Self {
-        count_kind(NO_COPY_BUFFERS);
+        count_measure(NO_COPY_BUFFERS);
         Escape {
             over,
             escaped: AtomicBool::new(false),
@@ -240,9 +240,9 @@ impl Escape {
             let _ = self.listed.set(Listed::new(&escapes, copy));
         }
         recorder::buffer_escaped(buffer, act.to_u64());
-        count_kind(ESCAPED_BY[act]);
+        count_measure(ESCAPED_BY[act]);
         if self.over == NoCopy::ReadOnlyPages {
-            count_kind(ESCAPED_COPIES);
+            count_measure(ESCAPED_COPIES);
             if let Some(copies) = copies {
                 copies.fetch_add(1, Ordering::Relaxed);
                 let _ = self.copies.set(copies);
@@ -415,7 +415,7 @@ mod tests {
     /// This process's count of the kind `code`, which another test in it may have counted
     /// before.
     fn counted(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }

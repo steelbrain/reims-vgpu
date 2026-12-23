@@ -1580,7 +1580,7 @@ mod tests {
 
     /// Every refusal of rt's counted so far, by kind.
     fn refusals() -> Vec<u64> {
-        let counts = crate::answer::degradation_counts();
+        let counts = crate::answer::counts();
         let counted = |code: &str| {
             (counts.iter())
                 .find(|(c, _)| c == code)

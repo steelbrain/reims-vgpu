@@ -72,7 +72,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_PRIVATE_GIVE, RGFX_CMD_PRIVATE_TAKE, RGFX_CMD_SURFACE_DOWNLOAD,
     RGFX_CMD_SURFACE_PAGES,
 };
-use reims_vgpu_vulkan::answer::{count_kind, count_kind_by};
+use reims_vgpu_vulkan::answer::{count_measure, count_measure_by};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::overlap::{self, PoolMake};
 
@@ -580,11 +580,11 @@ fn counted(
     split: Option<Split>,
     thread: &str,
 ) -> Option<String> {
-    count_kind_by(FIRST_USE_WAITS_CODE, waits);
+    count_measure_by(FIRST_USE_WAITS_CODE, waits);
     if !makes.is_empty() {
-        count_kind(OVER_MAKE_CODE);
+        count_measure(OVER_MAKE_CODE);
         let was = OVER_MAKE_MOST.fetch_max(took_ns, Ordering::Relaxed);
-        count_kind_by(OVER_MAKE_MAX_NS_CODE, took_ns.saturating_sub(was));
+        count_measure_by(OVER_MAKE_MAX_NS_CODE, took_ns.saturating_sub(was));
     } else if split.is_none() {
         return None;
     }
@@ -625,7 +625,7 @@ mod tests {
 
     /// The process's count of `code`.
     fn count(code: &str) -> u64 {
-        (reims_vgpu_vulkan::answer::degradation_counts().iter())
+        (reims_vgpu_vulkan::answer::counts().iter())
             .find(|(c, _)| c == code)
             .map_or(0, |&(_, n)| n)
     }

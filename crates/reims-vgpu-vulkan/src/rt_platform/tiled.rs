@@ -253,7 +253,7 @@ fn take(device: &rt::Device, tiled: &[Arc<Tiled>]) -> Result<(), rt::Error> {
         }
         return Err(error);
     }
-    crate::answer::count_kind_by(TAKES_CODE, taken);
+    crate::answer::count_measure_by(TAKES_CODE, taken);
     refused
 }
 
@@ -274,7 +274,7 @@ mod tests {
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
         let taken = || {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(code, _)| *code == TAKES_CODE)
                 .map_or(0, |(_, n)| n)
         };

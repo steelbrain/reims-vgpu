@@ -3727,6 +3727,7 @@ fn said_last(path: &Path, n: usize) -> String {
         "reims-vgpu INFO ",
         "reims-vgpu: rt-diag ",
         "reims-vgpu: degradation counts:",
+        "reims-vgpu: counts:",
         "reims-vgpu: pacing",
     ];
     let said: Vec<&str> = text
@@ -4409,6 +4410,7 @@ mod tests {
             text.push_str("2026-12-22T14:04:34.5Z reims-vgpu: rt-diag memory: 0 blocks\n");
         }
         text.push_str("2026-12-22T14:04:34.6Z reims-vgpu: degradation counts: a 1\n");
+        text.push_str("2026-12-22T14:04:34.6Z reims-vgpu: counts: b 2\n");
         std::fs::write(&log, &text).unwrap();
         assert_eq!(said_last(&log, 15), format!("exec qemu\n{error}"));
         assert_eq!(said_last(&log, 1), error);

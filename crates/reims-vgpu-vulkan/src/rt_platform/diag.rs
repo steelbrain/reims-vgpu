@@ -645,7 +645,7 @@ pub fn surface_texture<T: 'static>(
     if let Some(Token(made)) = texture.and_then(token) {
         on_plane(&made, plane, usage, bytes);
         if usage & PIXEL_FORMAT_VIEW != 0 {
-            crate::answer::count_kind(PLANE_PIXEL_FORMAT_VIEW_CODE);
+            crate::answer::count_measure(PLANE_PIXEL_FORMAT_VIEW_CODE);
         }
     }
 }
@@ -670,12 +670,11 @@ pub fn plane_view(of: &Made, format: u32, made: bool) {
     if !of.of_a_plane() {
         return;
     }
-    let family = if made {
-        PLANE_VIEWS_CODE
+    if made {
+        crate::answer::count_measure(format_code(PLANE_VIEWS_CODE, format));
     } else {
-        PLANE_VIEWS_REFUSED_CODE
-    };
-    crate::answer::count_kind(format_code(family, format));
+        crate::answer::count_kind(format_code(PLANE_VIEWS_REFUSED_CODE, format));
+    }
 }
 
 /// The code `<family>-<format>`, made once a pair and kept for the process (the counts keep
@@ -3107,9 +3106,9 @@ fn say(line: &str) {
 mod tests {
     use super::*;
 
-    /// The count of `code` in the degradation counts' line.
+    /// The count of `code` on the counts lines.
     fn counted(code: &str) -> u64 {
-        (crate::answer::degradation_counts().into_iter())
+        (crate::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     }
@@ -3379,7 +3378,7 @@ mod tests {
     #[test]
     fn plane_views_count_by_format() {
         let counted = |code: &str| {
-            (crate::answer::degradation_counts().into_iter())
+            (crate::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };

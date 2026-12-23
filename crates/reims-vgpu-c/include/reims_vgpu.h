@@ -1199,10 +1199,11 @@ void rvg_graphics_device_release(RvgGraphicsDevice *device);
 // once, with the first answer. Calls back: never.
 bool rvg_quiesce_for_exit(uint64_t timeout_ms);
 
-// Writes the library's degradation counts on stderr now, as a device's reset and the process's
-// exit do: `reims-vgpu: degradation counts: <code> <n>, ...`, every kind counted since the process
-// began, where any was and where the line changed since the library last wrote it, then the log's
-// count of its repeated lines. Then two lines only the ask writes: the library's build,
+// Writes the library's counts on stderr now, as a device's reset and the process's exit do:
+// `reims-vgpu: degradation counts: <code> <n>, ...`, every degradation counted since the process
+// began, and after it `reims-vgpu: counts: <code> <n>, ...`, every measure of its work, where any
+// was counted and where either changed since the library last wrote them, then the log's count of
+// its repeated lines. Then two lines only the ask writes: the library's build,
 // `reims-vgpu: build <commit> on metal2vulkan <commit>`, and, where the ask before this one was 2
 // to 60 s earlier, the pacing line of the span between the two: presents a second, the GPU's time
 // a frame and the CPU time of the guest's vCPU threads, of the library's by role and of the rest

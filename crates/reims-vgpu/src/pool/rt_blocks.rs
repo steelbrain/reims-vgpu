@@ -682,7 +682,7 @@ mod tests {
         const LIMIT: u64 = 256 * MIB;
         const LEN: u64 = 48 * MIB;
         let counted = |code: &str| {
-            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            (reims_vgpu_vulkan::answer::counts().into_iter())
                 .find(|(c, _)| c == code)
                 .map_or(0, |(_, n)| n)
         };

@@ -1131,7 +1131,7 @@ fn a_kind_of_message_not_carried_out_is_logged_once_and_counted_each_time() {
     use reims_vgpu_vulkan::core::testkit::Step;
 
     let refused = || {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(code, _)| code == "decode-refused")
             .map_or(0, |(_, n)| n)
     };
@@ -9503,7 +9503,7 @@ fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
     use reims_vgpu_vulkan::core::logging;
 
     let count = |code: &str| {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
     };
@@ -19356,7 +19356,7 @@ fn a_private_give_is_held_by_the_giver_s_objects_alone() {
 fn rt_s_window_has_a_sink_on_vulkan() {
     use reims_vgpu_vulkan::RtPlatform;
     let refused = || {
-        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+        (reims_vgpu_vulkan::answer::counts().into_iter())
             .filter(|(c, _)| c.starts_with("rt-"))
             .collect::<Vec<_>>()
     };

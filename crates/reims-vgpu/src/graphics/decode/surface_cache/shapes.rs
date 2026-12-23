@@ -1814,8 +1814,8 @@ impl<T> ShapeTable<T> {
             shape.clean();
             counts.written_back += 1;
             counts.written_back_bytes += shape.bytes;
-            reims_vgpu_vulkan::answer::count_kind(WRITTEN_BACK);
-            reims_vgpu_vulkan::answer::count_kind_by(WRITTEN_BACK_BYTES, shape.bytes);
+            reims_vgpu_vulkan::answer::count_measure(WRITTEN_BACK);
+            reims_vgpu_vulkan::answer::count_measure_by(WRITTEN_BACK_BYTES, shape.bytes);
         }
     }
 
@@ -1828,8 +1828,8 @@ impl<T> ShapeTable<T> {
             shape.clean();
             counts.downloaded += 1;
             counts.downloaded_bytes += shape.bytes;
-            reims_vgpu_vulkan::answer::count_kind(DOWNLOADS);
-            reims_vgpu_vulkan::answer::count_kind_by(DOWNLOAD_BYTES, shape.bytes);
+            reims_vgpu_vulkan::answer::count_measure(DOWNLOADS);
+            reims_vgpu_vulkan::answer::count_measure_by(DOWNLOAD_BYTES, shape.bytes);
             if let Some(why) = shape.refused {
                 reims_vgpu_vulkan::answer::count_kind(super::why_code(DOWNLOADS_REFUSED, why).0);
             }
@@ -1990,8 +1990,8 @@ pub(crate) fn fill_after<P: Platform>(
     fold(&mut whole, ended);
     if ended.recorded() {
         for shape in table.iter_mut().filter(|s| copied.contains(&s.id())) {
-            reims_vgpu_vulkan::answer::count_kind(FILLS);
-            reims_vgpu_vulkan::answer::count_kind_by(FILL_BYTES, shape.bytes);
+            reims_vgpu_vulkan::answer::count_measure(FILLS);
+            reims_vgpu_vulkan::answer::count_measure_by(FILL_BYTES, shape.bytes);
             filled(shape, counts);
         }
     }
@@ -2397,8 +2397,8 @@ pub(crate) fn copy_overlaps<P: Platform>(
             } else {
                 (OVERLAP_SOURCES, OVERLAP_SOURCE_BYTES)
             };
-            reims_vgpu_vulkan::answer::count_kind(copies);
-            reims_vgpu_vulkan::answer::count_kind_by(moved_code, moved);
+            reims_vgpu_vulkan::answer::count_measure(copies);
+            reims_vgpu_vulkan::answer::count_measure_by(moved_code, moved);
         }
     }
     fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
@@ -2436,13 +2436,13 @@ pub(crate) fn copy_overlaps<P: Platform>(
         fold(&mut whole, encoded);
         counts.overlap_copies += 1;
         counts.overlap_bytes += width * rows * texel;
-        reims_vgpu_vulkan::answer::count_kind(OVERLAP_COPIES);
-        reims_vgpu_vulkan::answer::count_kind_by(OVERLAP_COPY_BYTES, width * rows * texel);
+        reims_vgpu_vulkan::answer::count_measure(OVERLAP_COPIES);
+        reims_vgpu_vulkan::answer::count_measure_by(OVERLAP_COPY_BYTES, width * rows * texel);
         if target.key.storage != key.storage {
             counts.order_copies += 1;
             counts.order_bytes += width * rows * texel;
             reims_vgpu_vulkan::answer::count_kind(ORDER_COPIES);
-            reims_vgpu_vulkan::answer::count_kind_by(ORDER_COPY_BYTES, width * rows * texel);
+            reims_vgpu_vulkan::answer::count_measure_by(ORDER_COPY_BYTES, width * rows * texel);
         }
     }
     fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
