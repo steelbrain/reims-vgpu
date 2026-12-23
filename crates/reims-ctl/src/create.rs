@@ -43,7 +43,7 @@ use crate::host::{Host, Profile};
 use crate::install;
 use crate::ipsw;
 use crate::opencore::{self, Identity};
-use crate::paths;
+use crate::paths::{self, file_name};
 use crate::reims_util::{self, Download};
 use crate::restore::{self, Restorer};
 use crate::vm::*;
@@ -1554,12 +1554,6 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
         usb: vec![],
         host_disks: vec![],
     }
-}
-
-fn file_name(p: &Path) -> String {
-    p.file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 fn qemu_img(profile: Profile, args: &[&std::ffi::OsStr]) -> Result<()> {

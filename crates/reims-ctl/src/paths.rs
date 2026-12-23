@@ -174,6 +174,13 @@ pub fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// The file name of `p`, for display; empty where it has none.
+pub fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// `p` with the home shown as `~`, for display, in the host's own form ([`native`]): `~/a/b`, and
 /// on Windows `~\a\b`.
 pub fn tilde(p: &Path) -> String {

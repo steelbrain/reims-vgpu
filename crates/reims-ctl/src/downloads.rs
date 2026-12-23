@@ -10,6 +10,7 @@
 
 use crate::ipsw;
 use crate::paths;
+pub(crate) use crate::reims_util::size;
 use anyhow::{Context, Result, bail};
 use reims_restore::catalog;
 use std::path::{Path, PathBuf};
@@ -93,15 +94,6 @@ pub fn what(name: &str) -> String {
         );
     }
     "a file reims-ctl didn't download".into()
-}
-
-/// Space, as the list shows it: "25.6 GB".
-pub fn size(bytes: u64) -> String {
-    if bytes >= 1_000_000_000 {
-        format!("{:.1} GB", bytes as f64 / 1e9)
-    } else {
-        format!("{} MB", bytes.div_ceil(1_000_000))
-    }
 }
 
 /// What to tell of `err`, a request's, where this computer's clock may be what is wrong

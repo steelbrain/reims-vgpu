@@ -40,7 +40,7 @@ mod qcow2;
 use crate::copy;
 use crate::host::Profile;
 use crate::install;
-use crate::paths;
+use crate::paths::{self, file_name};
 use crate::record::old_text;
 use crate::reims_util::size;
 use crate::runtime;
@@ -578,15 +578,6 @@ pub struct FullCopy {
     pub line: String,
 }
 
-/// What [`keep_raw`] says before a full copy of `name`, `bytes` of data, which is no reflink for
-/// `why`.
-fn copy_line(name: &str, bytes: u64, why: &str) -> String {
-    format!(
-        "copying {name} in full, {} of data, not as a reflink: {why}",
-        size(bytes)
-    )
-}
-
 /// Keeps each raw disk of `pairs`, (from, to), as a file of its own at `to`, which does not exist
 /// yet: a reflink or clone where the file system makes one; else a full copy of its data alone,
 /// its holes left holes (`copy::full_copy`), once the free space where `to` is was checked
@@ -657,7 +648,7 @@ fn keep_raw_with(
         for ((from, to, why), bytes) in refused.iter().zip(&bytes) {
             check_cancel(cancel)?;
             let name = file_name(from);
-            progress(&copy_line(&name, *bytes, why));
+            progress(&copy::in_full(&name, *bytes, why));
             made.push(to);
             copy::full_copy(from, to, why, progress, cancel)?;
         }
@@ -669,12 +660,6 @@ fn keep_raw_with(
         }
     }
     r
-}
-
-fn file_name(p: &Path) -> String {
-    p.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// The full copy a take of `vm` would make, where its raw disks are on a file system that makes
@@ -699,7 +684,7 @@ pub fn take_copy(vm: &Vm) -> Result<Option<FullCopy>> {
         if let Err(why) = copy::reflinks_between(d.parent().unwrap_or(&vm.dir), &root) {
             let bytes = copy::data_bytes(d)?;
             copy.bytes += bytes;
-            copy.line = copy_line(&file_name(d), bytes, &why);
+            copy.line = copy::in_full(&file_name(d), bytes, &why);
         }
     }
     Ok((copy.bytes > 0).then_some(copy))
