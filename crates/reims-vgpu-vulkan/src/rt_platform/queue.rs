@@ -6,6 +6,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::command::CommandQueue;
 use crate::core::platform::{Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
+use crate::recorder::recorded;
 
 use super::command::RtCommandBuffer;
 use super::device::RtDevice;
@@ -40,9 +41,7 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        let recorded_call = crate::recorder::rec_call!("commandBuffer", self);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(("commandBuffer", self), || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 let _ = on;
                 Ok(match self.rt.command_buffer() {
                     Ok(made) => Some(RtObj::new(RtCommandBuffer::new(
@@ -55,10 +54,7 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
                         None
                     }
                 })
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// Nothing: a label is a diagnostic, and nothing reads it back.

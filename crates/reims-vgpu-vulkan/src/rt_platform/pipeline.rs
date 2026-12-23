@@ -83,6 +83,7 @@ use crate::core::platform::{Handle, Platform};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::core::trace;
+use crate::recorder::recorded;
 
 use super::buffer::KnownBlocks;
 use super::device::RtDevice;
@@ -546,16 +547,10 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         &self,
         function: &RtObj<RtFunction>,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
-        let recorded_call =
-            crate::recorder::rec_call!("functionHandleWithFunction:", self, function);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
+        recorded!(("functionHandleWithFunction:", self, function), || -> RaiseResult<Option<<RtPlatform as Platform>::FunctionHandle>> {
                 let handle = self.rt.function_handle(function.linked());
                 Ok(handle.map(|handle| RtObj::new(RtFunctionHandle::new(handle))))
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// rt's length of the table's words.
@@ -573,9 +568,7 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         function_count: u64,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
         const SEL: &str = "newVisibleFunctionTableWithDescriptor:";
-        let recorded_call = crate::recorder::rec_call!(SEL, self, function_count);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
+        recorded!((SEL, self, function_count), || -> RaiseResult<Option<<RtPlatform as Platform>::VisibleFunctionTable>> {
                 let descriptor = rt::VisibleFunctionTableDescriptor::new(function_count);
                 let made = match take_place() {
                     Some(at) => {
@@ -596,10 +589,7 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
                         Ok(None)
                     }
                 }
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// rt's answer; 0 where rt refuses it, counted (`rt_refused_imageblock`).

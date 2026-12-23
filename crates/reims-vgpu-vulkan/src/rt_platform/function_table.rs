@@ -29,6 +29,7 @@ use crate::core::platform::Platform;
 use crate::core::platform::function_table::VisibleFunctionTable;
 use crate::core::platform::types::NsRange;
 use crate::core::raise::RaiseResult;
+use crate::recorder::recorded;
 
 use super::unbuilt::{RtRefusal, refused_as, rt_refused};
 use super::{RtObj, RtPlatform};
@@ -108,8 +109,7 @@ impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
         functions: &[Option<&<RtPlatform as Platform>::FunctionHandle>],
         range: NsRange,
     ) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!(SET_FUNCTIONS, self, functions, range);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!((SET_FUNCTIONS, self, functions, range), || -> RaiseResult<()> {
             if u64::try_from(functions.len()).ok() != Some(range.length) {
                 let why = "a list of another length than its range";
                 refused_as(SET_FUNCTIONS, RtRefusal::Refused, &why);
@@ -125,9 +125,7 @@ impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
                 rt_refused(SET_FUNCTIONS, &error);
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 }
 

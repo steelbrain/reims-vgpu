@@ -93,6 +93,7 @@ use crate::core::platform::resource::Heap;
 use crate::core::platform::values::{HeapDesc, NilCause, PagesAccess};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
+use crate::recorder::recorded;
 
 use super::buffer::{self, BIT_20, FIELDS, Naming, READ_ONLY, RtBuffer, known_at, take, unpinned};
 use super::device::RtDevice;
@@ -518,14 +519,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         options: u64,
         offset: u64,
     ) -> RaiseResult<Option<RtObj<RtBuffer>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newBufferWithLength:options:offset:",
-            self,
-            length,
-            options,
-            offset
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtBuffer>>> {
+        recorded!(("newBufferWithLength:options:offset:", self, length, options, offset), || -> RaiseResult<Option<RtObj<RtBuffer>>> {
             const SEL: &str = "newBufferWithLength:options:offset:";
             if options & !(FIELDS | BIT_20 | READ_ONLY) != 0 {
                 return Ok(refused_metal(
@@ -553,9 +547,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
             let placed = (true, self.copied.clone());
             let buffer = buffer::buffer_of(&self.device, made, self.options, placed, None);
             Ok(Some(buffer))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's texture of `descriptor` bound at `offset` in the heap (rt's `new_heap_texture`), at an
@@ -570,13 +562,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
         descriptor: &RtObj<TextureFields>,
         offset: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureWithDescriptor:offset:",
-            self,
-            descriptor,
-            offset
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureWithDescriptor:offset:", self, descriptor, offset), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             const SEL: &str = "newTextureWithDescriptor:offset:";
             let desc = descriptor.desc();
             if let Some(why) = self.misplaced(desc.resource_options, offset, None) {
@@ -605,9 +591,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                 made,
                 copied,
             ))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// The asked ones without bits 20 and 24, a default hazard tracking resolved to untracked.
@@ -617,12 +601,9 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
 
     /// `super::texture::set_purgeable`'s.
     fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        let recorded_call = crate::recorder::rec_call!("setPurgeableState:", self, state);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<u64> {
+        recorded!(("setPurgeableState:", self, state), || -> RaiseResult<u64> {
             Ok(texture::set_purgeable(&self.purgeable, state))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// Bits 4 to 7 of its resource options.

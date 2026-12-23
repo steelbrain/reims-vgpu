@@ -97,6 +97,7 @@ use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 use crate::os::{OsClock, OsThreads, OsVm};
+use crate::recorder::recorded;
 
 pub use blit::RtBlitEncoder;
 #[cfg(target_os = "linux")]
@@ -515,54 +516,35 @@ impl Platform for RtPlatform {
         on: OnFault,
         sample_count: MtlSize,
     ) -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "MTLRasterizationRateLayerDescriptor.initWithSampleCount:",
-            self,
-            sample_count
-        );
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
+        recorded!(("MTLRasterizationRateLayerDescriptor.initWithSampleCount:", self, sample_count), || -> RaiseResult<Option<Unmade<kinds::RateMapLayerDescriptor>>> {
                 let _ = (on, sample_count);
                 refuse(Unbuilt::RateMap, "initWithSampleCount:");
                 Ok(None)
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     fn texture_descriptor(&self, desc: &TextureDesc) -> RtObj<TextureFields> {
-        let recorded_call = crate::recorder::rec_call!("m2v.textureDescriptor", self, desc);
-        let recorded_answer = crate::recorder::run(|| -> RtObj<TextureFields> {
+        recorded!(("m2v.textureDescriptor", self, desc), || -> RtObj<TextureFields> {
             RtObj::new(TextureFields::new(*desc))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// Unbuilt ([`Unbuilt::RateMap`]): a descriptor that keeps nothing.
     fn rate_map_descriptor(&self, desc: &RateMapDesc) -> RtObj<RateMapFields> {
-        let recorded_call = crate::recorder::rec_call!("m2v.rateMapDescriptor", self, desc);
-        let recorded_answer = crate::recorder::run(|| -> RtObj<RateMapFields> {
+        recorded!(("m2v.rateMapDescriptor", self, desc), || -> RtObj<RateMapFields> {
             let _ = desc;
             refuse(Unbuilt::RateMap, "MTLRasterizationRateMapDescriptor");
             RtObj::new(RateMapFields)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// The process's one device ([`RtPlatform::system_default_device`]) where `registry_id` is
     /// its registry ID; `None` for any other, as Metal answers for an ID no device has.
     fn open_device(&self, registry_id: u64) -> Option<RtObj<RtDevice>> {
-        let recorded_call =
-            crate::recorder::rec_call!("MTLCreateSystemDefaultDevice", self, registry_id);
-        let recorded_answer = crate::recorder::run(|| -> Option<RtObj<RtDevice>> {
+        recorded!(("MTLCreateSystemDefaultDevice", self, registry_id), || -> Option<RtObj<RtDevice>> {
             let device = self.device_at("MTLCopyAllDevices")?;
             (device.facts().registry_id == registry_id).then_some(device)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn vm(&self) -> &dyn HostVm {

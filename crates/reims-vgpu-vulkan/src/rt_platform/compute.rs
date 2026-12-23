@@ -85,6 +85,7 @@ use crate::core::platform::types::{MtlSize, NsRange};
 use crate::core::platform::{Encoded, Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
+use crate::recorder::recorded;
 
 use super::blit::{NIL, Stop, report};
 use super::command::{Kept, OpenMark};
@@ -603,13 +604,10 @@ impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
     /// rt's command ([`Self::send`]), answering whether rt recorded it: refused where it stopped,
     /// at Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
             let _ = on;
             Ok(self.send(cmd))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's `updateFence:` ([`Self::send`]), answering whether rt recorded it.
@@ -619,13 +617,10 @@ impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
         fence: &<RtPlatform as Platform>::Fence,
     ) -> RaiseResult<Encoded> {
         let cmd = ComputeCmd::UpdateFence { fence };
-        let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
             let _ = on;
             Ok(self.send(cmd))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 }
 

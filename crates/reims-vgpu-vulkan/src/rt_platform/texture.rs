@@ -126,6 +126,7 @@ use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::raise::RaiseResult;
 use crate::core::sync::Mutex;
 use crate::first_time;
+use crate::recorder::recorded;
 
 use super::buffer::RtBuffer;
 use super::copied::Copied;
@@ -1166,11 +1167,7 @@ pub(super) fn exported_plane<S: Send + Sync + 'static>(
 ) -> Option<RtObj<RtTexture>> {
     let options = desc.resource_options.unwrap_or(0);
     let diag = |_: &Shape| Made::new(Call::SurfaceImage);
-    let recorded_call = crate::recorder::rec_call!(crate::recorder::SURFACE_PLANE, surface, at);
-    let recorded_answer =
-        crate::recorder::run(|| answered(device, sel, desc, options, None, Ok(plane), diag));
-    crate::recorder::rec_done!(recorded_call, recorded_answer);
-    recorded_answer
+    recorded!((crate::recorder::SURFACE_PLANE, surface, at), || answered(device, sel, desc, options, None, Ok(plane), diag))
 }
 
 /// An image for views, or a surface's plane (`surface_plane`), as a recording holds it: the
@@ -1188,11 +1185,7 @@ fn recorded_image(
     }
     let descriptor = RtObj::new(super::TextureFields::new(*desc));
     crate::recorder::outside_descriptor(&descriptor, desc);
-    let recorded_call =
-        crate::recorder::rec_call!("newTextureWithDescriptor:", device, &descriptor);
-    let recorded_answer = crate::recorder::run(make);
-    crate::recorder::rec_done!(recorded_call, recorded_answer);
-    recorded_answer
+    recorded!(("newTextureWithDescriptor:", device, &descriptor), make)
 }
 
 impl RtObj<RtDevice> {
@@ -1636,12 +1629,9 @@ impl GpuResource<RtPlatform> for RtObj<RtTexture> {
 
     /// [`set_purgeable`]'s.
     fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        let recorded_call = crate::recorder::rec_call!("setPurgeableState:", self, state);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<u64> {
+        recorded!(("setPurgeableState:", self, state), || -> RaiseResult<u64> {
             Ok(set_purgeable(&self.purgeable, state))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// Bits 4 to 7 of its resource options.
@@ -1711,15 +1701,13 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     /// the platform takes itself, or a view of one, takes its level 0 again at its next use
     /// instead (`super::tiled`).
     fn did_modify_data(&self) {
-        let recorded_call = crate::recorder::rec_call!("didModifyData", self);
-        crate::recorder::run(|| {
+        recorded!(("didModifyData", self), || {
             if let Some(tiled) = self.tiled() {
                 tiled.modified();
             } else if let Err(error) = self.rt().did_modify_data() {
                 super::unbuilt::rt_refused("didModifyData", &error);
             }
         });
-        crate::recorder::rec_done!(recorded_call, ());
     }
 
     /// rt's: its index and the translator's word of its format and swizzle.
@@ -1744,26 +1732,17 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     fn new_shared_texture_handle(
         &self,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::SharedTextureHandle>> {
-        let recorded_call = crate::recorder::rec_call!("newSharedTextureHandle", self);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::SharedTextureHandle>> {
+        recorded!(("newSharedTextureHandle", self), || -> RaiseResult<Option<<RtPlatform as Platform>::SharedTextureHandle>> {
                 refuse(Unbuilt::SharedTexture, "newSharedTextureHandle");
                 Ok(None)
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     fn new_texture_view(&self, pixel_format: u64) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call =
-            crate::recorder::rec_call!("newTextureViewWithPixelFormat:", self, pixel_format);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureViewWithPixelFormat:", self, pixel_format), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTextureViewWithPixelFormat:";
             Ok(self.view(sel, pixel_format, None, None, None, None, 0))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn new_texture_view_at_index(
@@ -1771,18 +1750,10 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         pixel_format: u64,
         resource_index: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureViewWithPixelFormat:resourceIndex:",
-            self,
-            pixel_format,
-            resource_index
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureViewWithPixelFormat:resourceIndex:", self, pixel_format, resource_index), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTextureViewWithPixelFormat:resourceIndex:";
             Ok(self.view(sel, pixel_format, None, None, None, None, resource_index))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn new_texture_subview(
@@ -1792,15 +1763,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         level_range: NsRange,
         slice_range: NsRange,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureViewWithPixelFormat:textureType:levels:slices:",
-            self,
-            pixel_format,
-            texture_type,
-            level_range,
-            slice_range
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:", self, pixel_format, texture_type, level_range, slice_range), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:";
             let (levels, slices) = (Some(level_range), Some(slice_range));
             Ok(self.view(
@@ -1812,9 +1775,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 None,
                 0,
             ))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn new_swizzled_texture_subview(
@@ -1825,16 +1786,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         slice_range: NsRange,
         swizzle: Swizzle,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",
-            self,
-            pixel_format,
-            texture_type,
-            level_range,
-            slice_range,
-            swizzle
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:", self, pixel_format, texture_type, level_range, slice_range, swizzle), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:";
             let (levels, slices) = (Some(level_range), Some(slice_range));
             let texture_type = Some(texture_type);
@@ -1847,9 +1799,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 Some(swizzle),
                 0,
             ))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn new_swizzled_texture_subview_at_index(
@@ -1861,17 +1811,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         swizzle: Swizzle,
         resource_index: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:",
-            self,
-            pixel_format,
-            texture_type,
-            levels,
-            slices,
-            swizzle,
-            resource_index
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:", self, pixel_format, texture_type, levels, slices, swizzle, resource_index), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel =
                 "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:";
             let (levels, slices) = (Some(levels), Some(slices));
@@ -1885,9 +1825,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 swizzle,
                 resource_index,
             ))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn new_texture_subview_at_index(
@@ -1898,16 +1836,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         slices: NsRange,
         resource_index: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:",
-            self,
-            pixel_format,
-            texture_type,
-            levels,
-            slices,
-            resource_index
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:", self, pixel_format, texture_type, levels, slices, resource_index), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:";
             let (levels, slices) = (Some(levels), Some(slices));
             let texture_type = Some(texture_type);
@@ -1920,9 +1849,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 None,
                 resource_index,
             ))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn pixel_format(&self) -> u64 {
@@ -1950,17 +1877,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         bytes_per_row: u64,
         bytes_per_image: u64,
     ) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!(
-            "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",
-            self,
-            region,
-            level,
-            slice,
-            pixel_bytes,
-            bytes_per_row,
-            bytes_per_image
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", self, region, level, slice, pixel_bytes, bytes_per_row, bytes_per_image), || -> RaiseResult<()> {
             let (Some(r), Ok(level), Ok(slice)) = (
                 rt_region(region),
                 u32::try_from(level),
@@ -1991,9 +1908,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 rt_refused(REPLACE, &error);
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// Its index (the module's docs): 0 for a texture no shader reaches.

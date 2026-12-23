@@ -52,6 +52,7 @@ use crate::core::platform::resource::{
     ExportedMemory, ExportedSurface, SurfaceDesc, SurfaceHandle, SurfaceMemory, SurfacePlaneLayout,
 };
 use crate::core::platform::values::TextureDesc;
+use crate::recorder::recorded;
 
 use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
@@ -148,17 +149,7 @@ pub(super) fn exported_surface(
     device: &RtObj<RtDevice>,
     desc: &SurfaceDesc<'_>,
 ) -> Option<ExportedSurface<RtPlatform>> {
-    let recorded_call = crate::recorder::rec_call!(
-        crate::recorder::NEW_EXPORTED_SURFACE,
-        device,
-        desc.handle,
-        desc.pitch_multiple,
-        desc.start_multiple,
-        desc.planes
-    );
-    let recorded_answer = crate::recorder::run(|| surface_memory(device, desc));
-    crate::recorder::rec_done!(recorded_call, recorded_answer);
-    let memory = recorded_answer?;
+    let memory = recorded!((crate::recorder::NEW_EXPORTED_SURFACE, device, desc.handle, desc.pitch_multiple, desc.start_multiple, desc.planes), || surface_memory(device, desc))?;
     let sel = "newExportedSurface (a plane)";
     let planes = (memory.surface.planes().iter().enumerate())
         .map(|(at, plane)| {
@@ -241,8 +232,7 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
     /// (`Surface::wait_until_ready`, at once for the copy form). Recorded as the surface's
     /// [`EXPORT_SURFACE`](crate::recorder::EXPORT_SURFACE).
     fn export(&self) -> Result<ExportedMemory, String> {
-        let recorded_call = crate::recorder::rec_call!(crate::recorder::EXPORT_SURFACE, self);
-        let recorded_answer = crate::recorder::run(|| -> Result<ExportedMemory, String> {
+        recorded!((crate::recorder::EXPORT_SURFACE, self), || -> Result<ExportedMemory, String> {
             (self.surface.wait_until_ready())
                 .map_err(|error| format!("the surface's ready wait: {}", classed(&error)))?;
             let native = (self.native.try_clone())
@@ -257,9 +247,7 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
                 length: self.size,
                 dedicated: !(self.in_place && self.handle == SurfaceHandle::Opaque),
             })
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's acquire of the planes (the module's docs, "The acquire"). Recorded as the surface's
@@ -267,13 +255,9 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
     /// picture.
     fn external_writes_done(&self) -> Result<(), String> {
         let no_bytes: Option<&[u8]> = None;
-        let recorded_call =
-            crate::recorder::rec_call!(crate::recorder::SURFACE_WRITES_DONE, self, no_bytes);
-        let recorded_answer = crate::recorder::run(|| -> Result<(), String> {
+        recorded!((crate::recorder::SURFACE_WRITES_DONE, self, no_bytes), || -> Result<(), String> {
             (self.surface.external_writes_done()).map_err(|error| error.to_string())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     fn handle(&self) -> SurfaceHandle {

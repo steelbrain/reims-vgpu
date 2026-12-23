@@ -299,6 +299,7 @@ use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 use crate::first_time;
 use crate::gpu::device::descriptor_options;
+use crate::recorder::recorded;
 
 use super::copied::Kind;
 use super::descriptor::rt_texture_descriptor;
@@ -3421,15 +3422,12 @@ impl GpuResource<RtPlatform> for RtObj<RtBuffer> {
     /// changes nothing, as Metal answers where its validation stops each (the Vulkan platform's
     /// runtime's answer).
     fn set_purgeable_state(&self, state: u64) -> RaiseResult<u64> {
-        let recorded_call = crate::recorder::rec_call!("setPurgeableState:", self, state);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<u64> {
+        recorded!(("setPurgeableState:", self, state), || -> RaiseResult<u64> {
             if self.in_heap {
                 return Ok(texture::NON_VOLATILE);
             }
             Ok(texture::set_purgeable(&self.purgeable, state))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// Bits 4 to 7 of its resource options.
@@ -3526,24 +3524,14 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         bytes_per_row: u64,
         bytes_per_image: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:",
-            self,
-            descriptor,
-            offset,
-            bytes_per_row,
-            bytes_per_image
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:", self, descriptor, offset, bytes_per_row, bytes_per_image), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let _ = bytes_per_image;
             if !over_buffer_shape(&descriptor.desc()) {
                 return Ok(None);
             }
             let sel = "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:";
             Ok(self.texture(sel, descriptor, offset, bytes_per_row))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's texture over the buffer's bytes (rt's `Buffer::new_texture`), at an index as
@@ -3556,20 +3544,11 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         offset: u64,
         bytes_per_row: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureWithDescriptor:offset:bytesPerRow:",
-            self,
-            descriptor,
-            offset,
-            bytes_per_row
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureWithDescriptor:offset:bytesPerRow:", self, descriptor, offset, bytes_per_row), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let _ = on;
             let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
             Ok(self.texture(sel, descriptor, offset, bytes_per_row))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's tiled texture over the buffer's bytes from `offset`, rows `bytes_per_row` apart (rt's
@@ -3588,14 +3567,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         offset: u64,
         bytes_per_row: u64,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTiledTextureWithDescriptor:offset:bytesPerRow:",
-            self,
-            descriptor,
-            offset,
-            bytes_per_row
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTiledTextureWithDescriptor:offset:bytesPerRow:", self, descriptor, offset, bytes_per_row), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
             let (desc, rt_device) = (descriptor.desc(), self.device.rt());
             // Of a format Metal makes no texture over a buffer of, its class counted, whatever
@@ -3643,9 +3615,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
             }
             self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
             Ok(texture)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's answer for the buffer's bytes (rt's `Buffer::texture_copy_cause`, which makes
@@ -3684,13 +3654,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// rt's acquire of what another API wrote into an exportable buffer's block
     /// (`super::export`, "The acquire"); `Err` for any other buffer, which no other API writes.
     fn external_write_done(&self) -> Result<(), String> {
-        let recorded_call = crate::recorder::rec_call!(crate::recorder::EXTERNAL_WRITE_DONE, self);
-        let recorded_answer = crate::recorder::run(|| -> Result<(), String> {
+        recorded!((crate::recorder::EXTERNAL_WRITE_DONE, self), || -> Result<(), String> {
             let exported = (self.exported.get()).ok_or("the buffer was not made exportable")?;
             exported.acquire()
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's texture over the buffer's bytes at the plane's offset, rows its bytes per row apart,
@@ -3715,13 +3682,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         descriptor: &RtObj<TextureFields>,
         plane: SurfacePlane,
     ) -> RaiseResult<Option<RtObj<RtTexture>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newTextureWithDescriptor:iosurface:plane:",
-            self,
-            descriptor,
-            plane
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtTexture>>> {
+        recorded!(("newTextureWithDescriptor:iosurface:plane:", self, descriptor, plane), || -> RaiseResult<Option<RtObj<RtTexture>>> {
             let _ = on;
             let sel = "newTextureWithDescriptor:iosurface:plane:";
             if let Some(facts) = plane.facts {
@@ -3750,9 +3711,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 }
             }
             Ok(self.texture(sel, descriptor, plane.offset, plane.bytes_per_row))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 }
 

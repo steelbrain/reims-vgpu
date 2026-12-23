@@ -165,6 +165,7 @@ use crate::core::platform::types::{MtlScissorRect, MtlViewport};
 use crate::core::platform::{Encoded, Handle};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::ReentrantMutex;
+use crate::recorder::recorded;
 
 use super::blit::{Stop, report};
 use super::command::{Kept, OpenMark};
@@ -1592,8 +1593,7 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
             let _ = on;
             let ending = matches!(cmd, RenderCmd::EndEncoding);
             let held = self.open.lock();
@@ -1621,9 +1621,7 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
             };
             naming_functions(functions, || report(sel, stop));
             Ok(Encoded::REFUSED)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// `at_once`'s, under one hold of the encoder, where it takes them; else one at a time

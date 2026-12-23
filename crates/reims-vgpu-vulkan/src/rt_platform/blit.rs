@@ -60,6 +60,7 @@ use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 use crate::first_time;
+use crate::recorder::recorded;
 
 use super::command::{Kept, OpenMark};
 use super::copied::{CHUNK, Used};
@@ -1016,8 +1017,7 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
     /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
     /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
     fn encode(&self, on: OnFault, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
-        let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
+        recorded!(crate::recorder::rec_call!(@cmd self, cmd), || -> RaiseResult<Encoded> {
             let _ = on;
             let sel = cmd.selector();
             let mut open = self.rt.lock();
@@ -1042,9 +1042,7 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
             self.kept.stopped(&stop);
             report(sel, stop);
             Ok(Encoded::REFUSED)
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// False: the device copies none of the guest's RAM.

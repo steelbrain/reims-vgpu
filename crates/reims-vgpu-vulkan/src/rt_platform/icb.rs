@@ -106,6 +106,7 @@ use crate::core::platform::made_again::take_place;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::IcbDesc;
 use crate::core::raise::RaiseResult;
+use crate::recorder::recorded;
 
 use super::blit::{NIL, Stop, report};
 use super::compute::small;
@@ -349,16 +350,13 @@ impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
     /// rt's; a range past the buffer's commands resets nothing, counted.
     fn reset_with_range(&self, location: u64, length: u64) -> RaiseResult<()> {
         let range = NsRange::new(location, length);
-        let recorded_call = crate::recorder::rec_call!("resetWithRange:", self, range);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("resetWithRange:", self, range), || -> RaiseResult<()> {
             let reset = commands(range).and_then(|range| Ok(self.rt.reset(range)?));
             if let Err(stopped) = reset {
                 report("resetWithRange:", stopped);
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// 0: rt gives the buffer no index.
@@ -554,13 +552,7 @@ impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
     /// rt's encode of the field `cmd` sets; what is refused of it is counted, and the module's
     /// docs say what the command holds then.
     fn encode(&self, cmd: IcbRenderCmd<'_, RtPlatform>) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!(
-            "indirectRenderCommandAtIndex:",
-            self.icb,
-            self.index,
-            crate::recorder::IcbCommands(std::slice::from_ref(&cmd))
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("indirectRenderCommandAtIndex:", self.icb, self.index, crate::recorder::IcbCommands(std::slice::from_ref(&cmd))), || -> RaiseResult<()> {
             let (sel, draws) = (cmd.selector(), draws(&cmd));
             let Err(stopped) = encode(&self.rt, cmd) else {
                 return Ok(());
@@ -573,9 +565,7 @@ impl IndirectRenderCommand<RtPlatform> for RtIndirectRenderCommand<'_> {
                 report(sel, Stop::Rt(error));
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// Unbuilt: 0 ([`Unbuilt::Icb`]).

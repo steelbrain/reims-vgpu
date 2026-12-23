@@ -31,6 +31,7 @@ use crate::core::platform::Handle;
 use crate::core::platform::resource::{FunctionConstant, Library};
 use crate::core::platform::types::NsErrorText;
 use crate::core::raise::{OnFault, RaiseResult};
+use crate::recorder::recorded;
 
 use super::texture::refused_metal;
 use super::unbuilt::{rt_refused, rt_refused_error, translation};
@@ -158,13 +159,10 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
         on: OnFault,
         function_name: &str,
     ) -> RaiseResult<Option<RtObj<RtFunction>>> {
-        let recorded_call = crate::recorder::rec_call!("newFunctionWithName:", self, function_name);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtFunction>>> {
+        recorded!(("newFunctionWithName:", self, function_name), || -> RaiseResult<Option<RtObj<RtFunction>>> {
             let _ = on;
             Ok(self.made("newFunctionWithName:", function_name, |f| f))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// The function specialized with `constants` (the module's docs).
@@ -174,22 +172,14 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
         function_name: &str,
         constants: &[FunctionConstant],
     ) -> RaiseResult<Option<RtObj<RtFunction>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newFunctionWithName:constantValues:error:",
-            self,
-            function_name,
-            constants
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtFunction>>> {
+        recorded!(("newFunctionWithName:constantValues:error:", self, function_name, constants), || -> RaiseResult<Option<RtObj<RtFunction>>> {
             let _ = on;
             let sel = "newFunctionWithName:constantValues:error:";
             let Some(values) = constant_values(sel, constants) else {
                 return Ok(None);
             };
             Ok(self.made(sel, function_name, |f| f.with_constants(values)))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// The function specialized, with `constants` where there are any, under `specialized_name`
@@ -202,15 +192,7 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
         options: u64,
         specialized_name: Option<&str>,
     ) -> RaiseResult<Option<RtObj<RtFunction>>> {
-        let recorded_call = crate::recorder::rec_call!(
-            "newFunctionWithDescriptor:error:",
-            self,
-            function_name,
-            constants,
-            options,
-            specialized_name
-        );
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Option<RtObj<RtFunction>>> {
+        recorded!(("newFunctionWithDescriptor:error:", self, function_name, constants, options, specialized_name), || -> RaiseResult<Option<RtObj<RtFunction>>> {
             let _ = on;
             let sel = "newFunctionWithDescriptor:error:";
             let options = u32::try_from(options).ok().map(FunctionOptions::try_from);
@@ -229,9 +211,7 @@ impl Library<RtPlatform> for RtObj<RtLibrary> {
                     None => f.with_specialized(true),
                 }
             }))
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 }
 

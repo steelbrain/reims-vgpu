@@ -5,8 +5,8 @@
 //! hooked method costs one relaxed load and a branch, and nothing else changes.
 //!
 //! - **What is recorded.** Each method of the platform's handles that core calls (the
-//!   `impl <Trait><RtPlatform>` methods of `rt_platform`) opens with [`rec_call!`] and ends with
-//!   [`rec_done!`]: one call record per call core made, the outermost call alone where the
+//!   `impl <Trait><RtPlatform>` methods of `rt_platform`) is in [`recorded!`], or opens with
+//!   [`rec_call!`] and ends with [`rec_done!`]: one call record per call core made, the outermost call alone where the
 //!   platform calls itself (a thread's depth, [`enter`]). Getters and queries are not hooked, but
 //!   for `gpuResourceID`, whose answer the program saw ([`resource_id`]).
 //!   The selector is Metal's, as the trait's `sel:` line names it, or an `m2v.` name for what
@@ -629,6 +629,26 @@ macro_rules! rec_done {
     };
 }
 pub(crate) use rec_done;
+
+/// A hooked method whole: `recorded!((selector, receiver, arguments..), || -> T { body })` opens
+/// the call ([`rec_call!`]), runs the body, closes the call with what the body answered and gives
+/// that. It takes a `rec_call!` in the tuple's place, for an encoder's command. A site that adds to
+/// the call between those steps ([`answer`], [`contents`]) writes them itself.
+macro_rules! recorded {
+    (($sel:expr, $recv:expr $(, $arg:expr)* $(,)?), $body:expr $(,)?) => {
+        $crate::recorder::recorded!(
+            $crate::recorder::rec_call!($sel, $recv $(, $arg)*),
+            $body
+        )
+    };
+    ($call:expr, $body:expr $(,)?) => {{
+        let call = $call;
+        let made = $crate::recorder::run($body);
+        $crate::recorder::rec_done!(call, made);
+        made
+    }};
+}
+pub(crate) use recorded;
 
 /// Runs a hooked method's body: a closure, so its `return`s and `?`s end the body alone.
 #[inline(always)]

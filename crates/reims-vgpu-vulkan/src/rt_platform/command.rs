@@ -196,6 +196,7 @@ use crate::core::raise::{OnFault, RaiseId, RaiseResult};
 use crate::core::rt::{SerialQueue, enter_ours};
 use crate::core::sync::{Condvar, Mutex};
 use crate::core::trace;
+use crate::recorder::recorded;
 
 use super::blit::{RtBlitEncoder, Stop};
 use super::compute::RtComputeEncoder;
@@ -1428,9 +1429,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
-        let recorded_call = crate::recorder::rec_call!("blitCommandEncoder", self);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
+        recorded!(("blitCommandEncoder", self), || -> RaiseResult<Option<<RtPlatform as Platform>::BlitEncoder>> {
                 let _ = on;
                 Ok(match self.rt.blit_command_encoder() {
                     Ok(encoder) => {
@@ -1446,10 +1445,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         None
                     }
                 })
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// Hands rt the held handlers (the module's docs), then commits, declaring its process's
@@ -1649,16 +1645,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
-        let recorded_call = crate::recorder::rec_call!("computeCommandEncoder", self);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+        recorded!(("computeCommandEncoder", self), || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
                 let _ = on;
                 let serial = rt::DispatchType::Serial;
                 Ok(self.compute_encoder_of("computeCommandEncoder", serial))
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     fn device(&self) -> Option<<RtPlatform as Platform>::Device> {
@@ -1673,9 +1664,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         event: Option<EventRef<'_, RtPlatform>>,
         value: u64,
     ) -> RaiseResult<()> {
-        let recorded_call =
-            crate::recorder::rec_call!("encodeSignalEvent:value:", self, event, value);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("encodeSignalEvent:value:", self, event, value), || -> RaiseResult<()> {
             let sel = "encodeSignalEvent:value:";
             if let Some(event) = rt_event(sel, event) {
                 match self.rt_signal(event, value) {
@@ -1689,18 +1678,14 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 }
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's wait; nothing, counted, for a nil event or one rt refuses (an encoder open, the
     /// command buffer committed); the platform's raise, counted, where a Vulkan call of its own
     /// failed (the end of the commands before the wait, for want of memory).
     fn encode_wait(&self, event: Option<EventRef<'_, RtPlatform>>, value: u64) -> RaiseResult<()> {
-        let recorded_call =
-            crate::recorder::rec_call!("encodeWaitForEvent:value:", self, event, value);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("encodeWaitForEvent:value:", self, event, value), || -> RaiseResult<()> {
             let sel = "encodeWaitForEvent:value:";
             if let Some(event) = rt_event(sel, event) {
                 match self.rt.encode_wait_for_event(event, value) {
@@ -1712,9 +1697,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 }
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's error as Metal's, the one its completed handlers learn, or the caller's failure of it
@@ -1740,10 +1723,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     ) -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
         let named = pass.recorded();
         let named = named.as_ref();
-        let recorded_call =
-            crate::recorder::rec_call!("renderCommandEncoderWithDescriptor:", self, named);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
+        recorded!(("renderCommandEncoderWithDescriptor:", self, named), || -> RaiseResult<Option<<RtPlatform as Platform>::RenderEncoder>> {
                 let _ = on;
                 let sel = "renderCommandEncoderWithDescriptor:";
                 pass.count_sample_positions();
@@ -1784,10 +1764,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         None
                     }
                 })
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// rt's status as Metal's, or the caller's failure of it (the module's docs), or an error
@@ -1827,8 +1804,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// recorder took what the command buffer's GPU work wrote
     /// ([`crate::recorder::completion_seen`]).
     fn wait_until_completed(&self, on: OnFault) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!("waitUntilCompleted", self);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("waitUntilCompleted", self), || -> RaiseResult<()> {
             let _ = on;
             if self.refused.get().is_some() {
                 return Ok(());
@@ -1853,25 +1829,20 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 }
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// rt's wait; none, counted, where rt refuses it, and none where rt refused the commit, as for
     /// [`wait_until_completed`](CommandBuffer::wait_until_completed).
     fn wait_until_scheduled(&self) -> RaiseResult<()> {
-        let recorded_call = crate::recorder::rec_call!("waitUntilScheduled", self);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        recorded!(("waitUntilScheduled", self), || -> RaiseResult<()> {
             if self.refused.get().is_none()
                 && let Err(error) = self.rt.wait_until_scheduled()
             {
                 rt_refused("waitUntilScheduled", &error);
             }
             Ok(())
-        });
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+        })
     }
 
     /// A compute encoder of the descriptor's dispatch type, serial where it sets none: nil for a
@@ -1880,10 +1851,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         &self,
         desc: &ComputePassDesc,
     ) -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
-        let recorded_call =
-            crate::recorder::rec_call!("computeCommandEncoderWithDescriptor:", self, desc);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
+        recorded!(("computeCommandEncoderWithDescriptor:", self, desc), || -> RaiseResult<Option<<RtPlatform as Platform>::ComputeEncoder>> {
                 let sel = "computeCommandEncoderWithDescriptor:";
                 let dispatch_type = match desc.dispatch_type {
                     None | Some(0) => rt::DispatchType::Serial,
@@ -1893,19 +1861,14 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     }
                 };
                 Ok(self.compute_encoder_of(sel, dispatch_type))
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// The work so far committed as a part, and the next part, where it may be cut (the
     /// module's docs); `None` otherwise, or where rt refuses the next part, counted, when it is
     /// kept whole.
     fn split(&self, on: OnFault) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        let recorded_call = crate::recorder::rec_call!("m2v.split", self);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(("m2v.split", self), || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 if self.uncuttable(0).is_some() {
                     return Ok(None);
                 }
@@ -1915,10 +1878,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 self.cut.store(true, Ordering::Relaxed);
                 self.commit(on)?;
                 Ok(Some(next))
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// Whole under the recorder, whose player knows no cut of a pass; else as the command buffer
@@ -1965,18 +1925,13 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// A part made now and not committed, where it may be cut (the module's docs); `None`
     /// otherwise, or where rt refuses it, counted.
     fn part(&self, on: OnFault) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        let recorded_call = crate::recorder::rec_call!("m2v.part", self);
-        let recorded_answer = crate::recorder::run(
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(("m2v.part", self), || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
                 let _ = on;
                 if self.uncuttable(0).is_some() {
                     return Ok(None);
                 }
                 Ok(self.next_part())
-            },
-        );
-        crate::recorder::rec_done!(recorded_call, recorded_answer);
-        recorded_answer
+            })
     }
 
     /// Committed as a part; the platform's raise, counted, where it may not be cut (the module's
