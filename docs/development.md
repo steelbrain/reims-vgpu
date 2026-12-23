@@ -73,7 +73,9 @@ LICENSE                     the license, and LICENSES/ its texts (README.md, Lic
   built on a Mac with Xcode. After a change to what they are built from, the wire header among it,
   `cargo xtask check` fails at `prebuilt-check` until a Mac has built them again, and runs its other
   steps all the same. After a change to a `.metal` source of the Vulkan crate, the library itself
-  doesn't build elsewhere until then. If you have no Mac, say so with your change.
+  doesn't build elsewhere until then. Of the wire header, only the definitions the option ROM's
+  sources use count for the ROM: `make -C firmware prebuilt-check` says whether a change reaches
+  them. If you have no Mac, say so with your change.
 
 To run a VM on the QEMU you built, name it in `REIMS_CTL_QEMU`. `make qemu` builds no `qemu-img`,
 which reims-ctl takes from beside that QEMU, so build it too:
