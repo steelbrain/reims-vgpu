@@ -7542,17 +7542,21 @@ line: the whole `COMMAND_BUFFER` message lies in a block of the process's own,
 from its queue's pool, and the ring carries a `COMMAND_BUFFER_IN_REGION`
 (region offset and length).
 - The bundle starts the message on its own heap. When it outgrows half the
-  ring, it moves to a block of the pool, of the queue's recent largest
-  message at once, and to one of twice the size after that, and the rest of
-  it is built there. The commit copies nothing.
+  ring, it goes to a block of the pool, of the queue's recent largest
+  message at once, and to one of twice the size after that. The rest of it is
+  still built on the heap, in a piece of 16 KiB: a full piece is copied to its
+  place in the block, and the commit copies the last one alone.
 - The header and the commit's `SURFACE_USE` ops go into room kept before the
   ops, so they move nothing.
-- The block is write-back. In a write-combined one, on an AMD host, which
-  applies the guest's memory type, a store still pending stalled the encoding
-  thread's next locked instruction (an app's retain or release among them) by
-  about 90 ns, and a message built on the heap and copied into one at the
-  commit took 1.1 ms for the 2.4 MB of a WebGL page's 30,000 draws
-  (`RgfxEncoder.hpp`).
+- No op is built in the block itself. In a write-combined block, on an AMD
+  host, which applies the guest's memory type, a store still pending stalled
+  the encoding thread's next locked instruction (an app's retain or release
+  among them) by about 90 ns; in a write-back one, whose lines the host read
+  last, an op cost 2 to 8 ns more. A whole message built on the heap and
+  copied at the commit took 1.1 ms for the 2.4 MB of a WebGL page's 30,000
+  draws (`RgfxEncoder.hpp`).
+- The block is write-back, as a message that outgrows its block is read back
+  out of it.
 - Where the region has no block to give, the message is built on the heap and
   copied into one at the commit; where there is none then either, the buffer
   fails with `MTLCommandBufferErrorOutOfMemory`.

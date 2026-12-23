@@ -2050,8 +2050,8 @@ void test_no_copy_write_backs_land_at_the_take()
 // A command buffer let go with no completion gives back the region block its message lies in, as
 // its completion does: one posted out of line on a queue whose completion ring nothing reads.
 // Buffer after buffer reuse one block, and the queue's going gives it back to the region;
-// one encoded past what its queue's ring takes and never committed gives back the block it was
-// built in too. (A buffer let go so used to keep its block, and the region
+// one encoded past what its queue's ring takes and never committed gives back the block its
+// message went to too. (A buffer let go so used to keep its block, and the region
 // lost one a buffer.)
 void test_buffers_let_go_give_their_blocks_back()
 {

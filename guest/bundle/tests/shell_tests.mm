@@ -16374,7 +16374,7 @@ void test_command_buffer_out_of_line()
 	CHECK(h.size == sizeof(RgfxCommandBufferInRegion));
 	RgfxCommandBufferInRegion ref = {};
 	std::memcpy(&ref, bytes.data(), sizeof(ref));
-	// Built in the block, and named where it lies there.
+	// Named where it lies in the block, past the room before it.
 	CHECK(blocks.allocated.size() == 1 && ref.region_offset >= blocks.allocated[0] &&
 	      ref.region_offset + ref.byte_length <= blocks.allocated[0] + RgfxBodyPool::kGranule);
 	CHECK(ref.byte_length > 2048 && ref.byte_length % 8 == 0 && ref.region_offset % 8 == 0);

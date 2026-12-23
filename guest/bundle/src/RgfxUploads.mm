@@ -167,7 +167,7 @@ bool RgfxBodyPool::take(uint64_t size, RgfxBodyBlock *block)
 	if (m_region == nullptr) {
 		return false;
 	}
-	// Write-back: a message is built in it (RgfxEncoder's class comment).
+	// Write-back: a message that outgrows it is read back out of it (RgfxEncoder's class comment).
 	RgfxRegion::Block made = m_region->allocate(bytes, RgfxRegion::kDefaultBlockAlign);
 	if (!made.ok) {
 		return false;

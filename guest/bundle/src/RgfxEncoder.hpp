@@ -113,15 +113,18 @@ struct RgfxRenderTargetSize {
 /// the matching encoder is open, as the host's walk expects (`decode::cmdbuf`).
 ///
 /// The message is built in a buffer of the builder's own and posted from there on its queue's
-/// ring where it fits. Once it outgrows what the ring takes it moves to a block of the queue's
-/// region pool (setMessageBlocks), is built on there, and the ring names it where it lies, so the
-/// commit copies nothing. The blocks are write-back memory, as the builder's own is: in a
-/// write-combined one, on an AMD host, which applies the guest's memory type, a store still
-/// pending stalled the thread's next locked instruction until it drained (measured with
-/// encode_probe on a 26.7.2 guest of a Ryzen host: 108 ns a setRenderPipelineState built there,
-/// 21.6 in write-back memory), and loads there are uncached. Each op takes its whole length at
-/// once (a pointer bump) and is stored with fixed-size copies. Room before the header takes the
-/// SURFACE_USE ops a commit puts first (prependSurfaceUses), so they move nothing.
+/// ring where it fits. Once it outgrows what the ring takes it goes to a block of the queue's
+/// region pool (setMessageBlocks), where the ring names it. The rest of it is still built in the
+/// builder's own buffer, a piece of kPiece bytes that stays in the CPU's nearest cache, and a full
+/// piece is copied to its place in the block in one run; the commit copies the last piece alone.
+/// No op is changed once it is made: the header and the ops a commit puts first lie at the
+/// message's start, in the block's room for them. No op is built in the block itself: the host
+/// read the block's lines last, and an op written there cost 2 to 8 ns more than in the builder's
+/// buffer (encode_probe, 10,000 calls a buffer, a 26.7.2 guest of a Ryzen host). The blocks are
+/// write-back memory, as the message is read back out of one it outgrows (roomInBlock). Each op
+/// takes its whole length at once (a pointer bump) and is stored with fixed-size copies. Room
+/// before the header takes the SURFACE_USE ops a commit puts first (prependSurfaceUses), so they
+/// move nothing.
 ///
 /// A segment (SegmentOf) is a stream of ops alone, with no header: a parallel render pass's
 /// sub-encoder writes one of its own, on its own thread, and the pass joins them into its
@@ -151,7 +154,7 @@ public:
 	RgfxEncoder(const RgfxEncoder &) = delete;
 	RgfxEncoder &operator=(const RgfxEncoder &) = delete;
 
-	/// Where the message is built from the op that outgrows the ring on: a block of `blocks`, of
+	/// Where the message goes from the op that outgrows the ring on: a block of `blocks`, of
 	/// `hint` bytes at least (the queue's guess of the message's size), so a large one is not moved
 	/// at each doubling. The builder's own buffer starts no larger than the ring's half whatever
 	/// the guess, so a message that fits the ring rides it. Where `blocks` has none to give, the
@@ -562,7 +565,8 @@ public:
 	bool fitsRing() const;
 
 	/// Whether the op stream's last op is the buffer's ask for its submission (appendSubmitted),
-	/// which the host answers at the doorbell where it need wait for nothing.
+	/// which the host answers at the doorbell where it need wait for nothing. For a message that
+	/// fits the ring (fitsRing), whose ops all lie in the builder's own buffer.
 	bool endsInAsk() const
 	{
 		RgfxOpHeader last = {};
@@ -579,23 +583,30 @@ public:
 		return RGFX_COMMAND_BUFFER_OPS_OFFSET + opBytes() + (m_timesPending ? kGuestTimesBytes : 0);
 	}
 
-	/// The bytes the message holds before it grows.
+	/// The bytes the message holds before it grows, or before it goes to a larger block.
 	size_t capacity() const
 	{
+		if (m_inBlock)
+			return static_cast<size_t>(m_block.size - m_blockOps) + RGFX_COMMAND_BUFFER_OPS_OFFSET +
+			       m_prefix;
 		return static_cast<size_t>(m_end - m_ops) + RGFX_COMMAND_BUFFER_OPS_OFFSET + m_prefix;
 	}
 
-	/// Whether the message lies in a block of the region pool, which the builder holds: from the
+	/// Whether the message goes to a block of the region pool, which the builder holds: from the
 	/// op that outgrew the ring until finish hands the block to its holder, or for good where it
 	/// is given none.
 	bool inBlock() const { return m_inBlock; }
 
 	/// The op-stream bytes appended so far (the message size less the header).
-	uint64_t opBytes() const { return static_cast<uint64_t>(m_cur - m_ops) + m_prefix; }
+	uint64_t opBytes() const { return m_sent + static_cast<uint64_t>(m_cur - m_ops) + m_prefix; }
 
-	/// The op stream built so far, opBytes() long: the surface uses put first, then the ops.
-	/// For tests and diagnostics.
-	const uint8_t *ops() const { return m_ops - m_prefix; }
+	/// Where the op stream starts, the surface uses put first, then the ops: opBytes() of it lie
+	/// there, but for a message in a block (inBlock), whose last piece joins it at finish. For
+	/// tests and diagnostics.
+	const uint8_t *ops() const
+	{
+		return (m_inBlock ? const_cast<const uint8_t *>(m_block.ptr) + m_blockOps : m_ops) - m_prefix;
+	}
 
 	// --- IOSurface copies this command buffer writes -------------------------
 
@@ -744,6 +755,9 @@ private:
 	uint8_t *prependRoom(size_t bytes);
 	/// The bytes before the header a commit's surface uses take with no move: 64 of them.
 	static constexpr size_t kHeadroom = 64 * (RGFX_OP_BODY_OFFSET + sizeof(RgfxOpSurfaceUse));
+	/// The bytes of a message in a block that are built at a time, before they are copied there:
+	/// half of the smallest first-level data cache of the hosts' CPUs, 32 KiB.
+	static constexpr size_t kPiece = 16 * 1024;
 	/// The bytes the guest's times take in the stream.
 	static constexpr size_t kGuestTimesBytes = RGFX_OP_BODY_OFFSET + sizeof(RgfxOpGuestTimes);
 	/// Puts the guest's times first where they are to go (stampGuestTimes), once: whether it did.
@@ -803,11 +817,20 @@ private:
 			std::memcpy(at + RGFX_OP_BODY_OFFSET + head_n, elems, tail);
 	}
 	// Makes room for `n` more bytes: a larger buffer of the builder's own, or, for a message past
-	// its ring, a block of the region pool, the bytes so far moved there.
+	// its ring, a block of the region pool, the bytes so far copied there and an empty piece.
 	void grow(size_t n);
-	// The storage is now the `size` bytes at `to`, whose first `used` hold what it held.
-	void moved(uint8_t *to, size_t used, size_t size);
-	// Lets the storage go: its block given back, or the builder's own buffer freed.
+	// The builder's own buffer is an empty piece, with room for an op of `n` bytes.
+	void pieceOf(size_t n);
+	// Copies the piece's ops to their place in the block, and empties it. False, and nothing done,
+	// where the block has no room and no larger one is to be had.
+	bool pieceToBlock();
+	// Makes the block hold `bytes`: where it is smaller, a larger one, the message so far copied
+	// over. False, and nothing done, where none is to be had.
+	bool roomInBlock(uint64_t bytes);
+	// The whole message back in a buffer of the builder's own, with room for `n` bytes more, the
+	// block given back.
+	void backToStore(size_t n);
+	// Lets the storage go: the builder's own buffer freed, and its block, if any, given back.
 	void freeStore();
 	// Gives back the block the builder holds, if any.
 	void giveBackBlock();
@@ -830,17 +853,20 @@ private:
 
 	RgfxRingWriter *m_ring; // null for a segment
 	RgfxCommandBuffer m_head;
-	// The storage: a buffer of the builder's own (malloc), or the region block the message moved
-	// to as it outgrew its ring (m_inBlock), from m_store, m_end the end; the op stream from m_ops
-	// (kHeadroom and the header before it, the header alone in a block the commit copied it into,
-	// none for a segment) to m_cur. The surface uses and the surface order put first lie
-	// in the m_prefix bytes before m_ops (prependRoom).
+	// The storage: a buffer of the builder's own (malloc) from m_store to m_end, the op stream in
+	// it from m_ops (kHeadroom and the header before it, none for a segment) to m_cur. The ops put
+	// first lie in the m_prefix bytes before m_ops (prependRoom). Past its ring (m_inBlock) the
+	// message lies in the region block m_block instead: its first op m_blockOps into it, the ops
+	// put first before that, m_sent bytes of ops there so far; the buffer is the piece the next ops
+	// are built in, from m_ops, its start.
 	uint8_t *m_store = nullptr;
 	uint8_t *m_ops = nullptr;
 	uint8_t *m_cur = nullptr;
 	uint8_t *m_end = nullptr;
 	size_t m_prefix = 0;
 	bool m_inBlock = false;
+	uint64_t m_blockOps = 0;
+	uint64_t m_sent = 0;
 	// The guest's times, to go first at finish while pending (stampGuestTimes).
 	bool m_timesPending = false;
 	RgfxOpGuestTimes m_times = {};
