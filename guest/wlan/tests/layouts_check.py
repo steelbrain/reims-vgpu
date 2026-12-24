@@ -126,9 +126,15 @@ EXPECTED["13"] = EXPECTED["12"] = {
 }
 # macOS 11's controller has 16 bytes more, and no other slots.
 EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
-# Methods of the family's own that answer nothing where it needs something: a kext that leaves one
-# to it panics the kernel.
-ANSWERED = {"14": {"ReimsWlan": ["__ZN9ReimsWlan16getDriverTextLogEv"]}}
+# Methods that a kext cannot leave to the family. On macOS 14 its own answers nothing where it needs
+# something, and the kernel panics. On 13 and older its own has it do the handshake of a network with
+# a password, which the host's station does, and every such join fails.
+SUPPLICANT = "__ZN9ReimsWlan21useAppleRSNSupplicantEP"
+ANSWERED = {
+    "14": {"ReimsWlan": ["__ZN9ReimsWlan16getDriverTextLogEv"]},
+    **{release: {"ReimsWlan": [SUPPLICANT + "16IO80211Interface", SUPPLICANT + "23IO80211VirtualInterface"]}
+       for release in ("13", "12", "11")},
+}
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
 

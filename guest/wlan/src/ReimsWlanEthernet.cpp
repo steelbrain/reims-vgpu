@@ -364,6 +364,10 @@ IOReturn ReimsWlan::performCountryCodeOperation(IO80211Interface *, IO80211Count
 {
 	return kIOReturnSuccess;
 }
+// The host's station has the handshake of a network with a password. The family would start a
+// supplicant of its own once the join is asked for, and macOS would take the join for failed.
+bool ReimsWlan::useAppleRSNSupplicant(IO80211Interface *) { return false; }
+bool ReimsWlan::useAppleRSNSupplicant(IO80211VirtualInterface *) { return false; }
 IOReturn ReimsWlan::enableFeature(IO80211FeatureCode, void *) { return kIOReturnUnsupported; }
 bool ReimsWlan::requiresExplicitMBufRelease() { return false; }
 bool ReimsWlan::flowIdSupported() { return false; }

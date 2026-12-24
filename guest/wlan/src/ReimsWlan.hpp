@@ -133,6 +133,8 @@ public:
 	IOReturn stopDMA() override;
 	IOReturn hardwareOutputQueueDepth(IO80211Interface *) override;
 	IOReturn performCountryCodeOperation(IO80211Interface *, IO80211CountryCodeOp) override;
+	bool useAppleRSNSupplicant(IO80211Interface *) override;
+	bool useAppleRSNSupplicant(IO80211VirtualInterface *) override;
 	IOReturn enableFeature(IO80211FeatureCode, void *) override;
 	bool requiresExplicitMBufRelease() override;
 	bool flowIdSupported() override;
