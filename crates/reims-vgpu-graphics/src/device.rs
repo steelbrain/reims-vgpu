@@ -120,11 +120,15 @@
 //! `CB_SUBMITTED`, raising the queue's vector inside the call. The buffer stays on the ring, and
 //! the service thread takes it next, as it takes any, and hands it to the host
 //! ([`Host::metal_message`]) without waiting for ring 0 again: the doorbell's thread found ring 0
-//! carried out as far as the buffer waits for. The offer is made only where nothing need be
+//! carried out as far as the buffer waits for. Buffers that do not ask may lie ahead of it on the
+//! ring, published just before it (macOS's OpenGL commits a buffer that rewrites a draw's indices
+//! ahead of the one that draws): up to `DOORBELL_BUFFERS` less one of them go to the host with it,
+//! which gives each its place among the queue's buffers first, and the service thread hands them
+//! over waiting for ring 0 no more either. The offer is made only where nothing need be
 //! waited for and nothing allocated: no lock of the device's is held elsewhere (each is tried; the
 //! queues' table, held elsewhere, is waited for as [`Device::mmio_write`] waits for it, and no
 //! offer is made), the service thread holds no message of the queue's, none answered is left for
-//! it to take, the buffer fits the thread's copy of it (`DOORBELL_MESSAGE_MAX`), at most
+//! it to take, the buffers fit the thread's copy of them (`DOORBELL_MESSAGE_MAX`), at most
 //! `DOORBELL_READS` of ring 0's messages are left to read, and every ring-0 message the buffer
 //! waits for is carried out. Otherwise the service thread takes the buffer as it takes any, so
 //! the queue's events keep its order either way. The service thread's hold on the queue's
@@ -295,7 +299,7 @@ use crate::display::cursor_color::CursorColor;
 use crate::display::{
     CursorImage, Mode, Scanout, ScanoutRoom, Screen, fixed_rate_mode, offered_modes_shaped_in,
 };
-use crate::ops::RgfxCommandBuffer;
+use crate::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer, ends_in_ask};
 use crate::region::Region;
 use crate::ring::{Consumer, Message, Posted, Producer, RingAt, sized};
 use crate::snapshot::{
@@ -882,20 +886,24 @@ pub trait Host: Send + Sync + 'static {
         let _ = (completion, message);
     }
 
-    /// Offers the host the `COMMAND_BUFFER` `message` at the head of a command queue's
-    /// submission ring, on the thread of a `DOORBELL` write through [`Device::mmio_write_taking`]
-    /// (the module doc), or on the lane's thread that ends the queue's service thread's wait for
-    /// ring 0 with the message taken, with `completion` onto the queue's completion ring. The
-    /// queue's service thread hands the message to [`Host::command_buffer`] next, as it hands
-    /// any. The host answers it here where it may post the buffer's `CB_SUBMITTED` before then,
-    /// and posts it through `completion` waiting for nothing ([`CompletionPoster::try_post`]),
-    /// keeping what it took for the buffer for the hand-over; true where it answered it, and
-    /// false, with nothing done, otherwise. It waits for nothing (no lock held elsewhere, no room
-    /// on a ring) and allocates nothing, on the guest's vCPU. A message it answered is not
-    /// offered again; one it did not may be, at a later doorbell. The default answers none.
-    fn answer_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
-        let _ = (completion, message);
-        false
+    /// Offers the host the `COMMAND_BUFFER`s `messages` at the head of a command queue's
+    /// submission ring, in ring order, on the thread of a `DOORBELL` write through
+    /// [`Device::mmio_write_taking`] (the module doc), or, one alone, on the lane's thread that
+    /// ends the queue's service thread's wait for ring 0 with the message taken, with
+    /// `completion` onto the queue's completion ring: the last asks for its `CB_SUBMITTED` as its
+    /// last op, and those before it, at most [`DOORBELL_BUFFERS`] less one, do not. The
+    /// queue's service thread hands the messages to [`Host::command_buffer`] next, as it hands
+    /// any. The host answers the last here where it may post its `CB_SUBMITTED` before then: it
+    /// gives each buffer its place among the queue's, in their order, posts the last's record
+    /// through `completion` waiting for nothing ([`CompletionPoster::try_post`]), and keeps what
+    /// it took for each for its hand-over. How many of them, from the first, it gave their
+    /// places: 0, with nothing done, where it does not answer. It waits for nothing (no lock held
+    /// elsewhere, no room on a ring) and allocates nothing, on the guest's vCPU. A message given
+    /// its place is not offered again; one that was not may be, at a later doorbell. The default
+    /// answers none.
+    fn answer_command_buffer(&self, completion: &CompletionPoster, messages: &[&[u8]]) -> usize {
+        let _ = (completion, messages);
+        0
     }
 
     /// The objects the host names IOSurface `iosurface_id` by: the live textures over its plane 0,
@@ -1199,9 +1207,15 @@ impl RingDegradation {
 }
 
 /// The largest `COMMAND_BUFFER` message a doorbell's thread offers the host
-/// ([`Device::mmio_write_taking`]): the size of the thread's copy of the message, on its stack,
-/// and a bound on the host's scans of its op stream there.
+/// ([`Device::mmio_write_taking`]), with those ahead of it that go with it: the size of the
+/// thread's copy of the messages, on its stack, and a bound on the host's scans of their op
+/// streams there.
 const DOORBELL_MESSAGE_MAX: usize = 16 << 10;
+
+/// The most command buffers a doorbell's thread offers the host at once
+/// ([`Shared::answer_on_doorbell`]): the one that asks for its `CB_SUBMITTED` and those ahead of
+/// it on its ring, which do not.
+pub const DOORBELL_BUFFERS: usize = 4;
 
 /// The device.
 pub struct Device {
@@ -2077,9 +2091,9 @@ pub(crate) struct QueueShared {
     /// Held by whoever takes the submission ring's messages or offers them to the host: the
     /// service thread, from its take of a message to its hand-over, or to the host's begin of a
     /// command buffer where the host lets it go there ([`QueueClaim`]), or a doorbell's thread,
-    /// which tries it and offers the host a message only where it holds it. It holds the `seqno`
-    /// of the message at the ring's head that the host answered on a doorbell's thread
-    /// ([`Host::answer_command_buffer`]), until the service thread takes it.
+    /// which tries it and offers the host messages only where it holds it. It holds the submission
+    /// ring's count through the last message at its head the host gave its place on a doorbell's
+    /// thread ([`Host::answer_command_buffer`]), until the service thread has taken that message.
     consuming: Mutex<Option<u64>>,
     /// The completion ring.
     complete: Mutex<Producer>,
@@ -3403,7 +3417,7 @@ impl<'a> QueueClaim<'a> {
     pub fn let_go(&mut self) {
         if self.held.take().is_some() {
             self.walking = self.shared.mark_walking(self.queue);
-            self.shared.answer_on_doorbell(self.queue);
+            let _ = self.shared.answer_on_doorbell(self.queue);
         }
     }
 
@@ -5920,9 +5934,17 @@ impl Shared {
         };
         if let Some(queue) = queue {
             if asks {
-                self.answer_on_doorbell(&queue);
+                self.answer_rung(&queue);
             }
             queue.rung(!asks);
+        }
+    }
+
+    /// [`Self::answer_on_doorbell`] for a doorbell rung for a buffer that asks, counting what kept
+    /// it from the host, or that it was answered, where the trip is timed ([`trip`]).
+    fn answer_rung(&self, queue: &Arc<QueueShared>) {
+        if let Err(kept) = self.answer_on_doorbell(queue) {
+            trip::note(kept);
         }
     }
 
@@ -6020,7 +6042,7 @@ impl Shared {
             return;
         };
         if asks && offer {
-            self.answer_on_doorbell(&queue);
+            self.answer_rung(&queue);
         }
         queue.rung(!asks);
     }
@@ -6131,48 +6153,67 @@ impl Shared {
         }
     }
 
-    /// Offers `queue`'s next message to the host on this thread, a doorbell's (the module doc),
-    /// where it is a `COMMAND_BUFFER` of at most [`DOORBELL_MESSAGE_MAX`] bytes, none answered is
+    /// Offers the host `queue`'s next message on this thread, a doorbell's (the module doc), where
+    /// it is a `COMMAND_BUFFER` that asks for its `CB_SUBMITTED` as its last op, or the first such
+    /// behind at most [`DOORBELL_BUFFERS`] less one `COMMAND_BUFFER`s that do not, with those: of
+    /// at most [`DOORBELL_MESSAGE_MAX`] bytes together, where none answered is
     /// left for the service thread to take, the device is started and the queue lives, and nothing
     /// need be waited for: `queue`'s `consuming`, its submission ring and the control submission
     /// ring are each free, at most
     /// [`DOORBELL_READS`] of ring 0's messages are left to read, which ring 0's index has room for,
-    /// and the control thread has carried out every ring-0 message the buffer waits for, as the
-    /// service thread waits for before it hands a buffer over. The message stays on the ring (but
-    /// for pads before it, which carry nothing), copied onto this thread's stack for the host;
-    /// where the host answers it, the service thread, which takes it next, hands it over waiting
-    /// for ring 0 no more. Allocates nothing.
-    fn answer_on_doorbell(&self, queue: &Arc<QueueShared>) {
-        let Some(mut consuming) = queue.consuming.try_lock() else {
-            return;
-        };
+    /// and the control thread has carried out every ring-0 message the buffers wait for, as the
+    /// service thread waits for before it hands a buffer over. The messages stay on the ring (but
+    /// for pads before the first, which carry nothing), copied onto this thread's stack for the
+    /// host; where the host gives them their places, the service thread, which takes them next,
+    /// hands them over waiting for ring 0 no more. Allocates nothing. `Err` where nothing was
+    /// offered, with what kept the buffer that asks from the host.
+    fn answer_on_doorbell(&self, queue: &Arc<QueueShared>) -> Result<(), trip::Count> {
+        let mut consuming = (queue.consuming.try_lock()).ok_or(trip::Count::AskTaking)?;
         if consuming.is_some() {
-            return;
+            return Err(trip::Count::AskBehind);
         }
-        let Some(mut submit) = queue.submit.try_lock() else {
-            return;
-        };
+        let submit = (queue.submit.try_lock()).ok_or(trip::Count::AskTaking)?;
         if !self.started() || submit.broken || self.ending() || queue.ended() {
-            return;
+            return Err(trip::Count::AskTaking);
         }
         let mut words = [0u64; DOORBELL_MESSAGE_MAX / 8];
         let bytes = words.as_mut_bytes();
-        let Ok(Some(header)) = submit.consumer.peek_into(&self.region, bytes) else {
-            return;
-        };
-        let size = header.size as usize;
-        if header.r#type != RGFX_CMD_COMMAND_BUFFER || size > bytes.len() {
-            return;
+        // Each buffer's header, the end of its bytes in `bytes` and its message's on the ring.
+        let mut found = [(RgfxMsgHeader::default(), 0, 0); DOORBELL_BUFFERS];
+        let (mut count, mut used, mut at) = (0, 0, submit.consumer.consumed());
+        loop {
+            let Ok(Some(header)) =
+                (submit.consumer).look_into(&self.region, &mut at, &mut bytes[used..])
+            else {
+                return Err(match count {
+                    0 => trip::Count::AskTaking,
+                    _ => trip::Count::AskPlain,
+                });
+            };
+            let size = header.size as usize;
+            if header.r#type != RGFX_CMD_COMMAND_BUFFER || size > bytes.len() - used {
+                return Err(trip::Count::AskLong);
+            }
+            let message = &bytes[used..used + size];
+            used += size;
+            found[count] = (header, used, at);
+            count += 1;
+            let ops = message.get(RGFX_COMMAND_BUFFER_OPS_OFFSET as usize..);
+            if ops.is_some_and(ends_in_ask) {
+                break;
+            }
+            if count == DOORBELL_BUFFERS {
+                return Err(trip::Count::AskPlain);
+            }
         }
-        // The order the service thread keeps (`take_queue_messages`), read after the peek, of as
+        let found = &found[..count];
+        // The order the service thread keeps (`take_queue_messages`), read after the looks, of as
         // much of ring 0 as a doorbell reads.
         {
-            let Some(mut control) = self.submit.try_lock() else {
-                return;
-            };
+            let mut control = (self.submit.try_lock()).ok_or(trip::Count::AskGate)?;
             let control = &mut *control;
             if !control.backlog.room_for(DOORBELL_READS) {
-                return;
+                return Err(trip::Count::AskGate);
             }
             let done = self.control_done.load(Ordering::Acquire);
             let read = (control.backlog).read(
@@ -6188,7 +6229,7 @@ impl Shared {
                 || (self.lanes).try_through(queue.context, control.backlog.own(queue.context))
                     != Some(true)
             {
-                return;
+                return Err(trip::Count::AskGate);
             }
         }
         // The host may raise inside its answer, which waits for no lock a call of the device's
@@ -6196,10 +6237,18 @@ impl Shared {
         // the service thread's hand-overs.
         drop(submit);
         let poster = self.queue_poster(queue);
-        queue.begun(&header);
-        if self.host.answer_command_buffer(&poster, &bytes[..size]) {
-            *consuming = Some(header.seqno);
+        let mut messages: [&[u8]; DOORBELL_BUFFERS] = [&[]; DOORBELL_BUFFERS];
+        let mut from = 0;
+        for (message, (header, end, _)) in messages.iter_mut().zip(found) {
+            queue.begun(header);
+            *message = &bytes[from..*end];
+            from = *end;
         }
+        let placed = (self.host).answer_command_buffer(&poster, &messages[..count]);
+        if let Some((_, _, through)) = placed.checked_sub(1).and_then(|last| found.get(last)) {
+            *consuming = Some(*through);
+        }
+        Ok(())
     }
 
     /// A `QUEUE_CREATE`'s ring pair, where its parameters are valid: each data ring a power of two
@@ -6770,7 +6819,7 @@ impl Shared {
         let timed = trip::on();
         let mut ring_free_ns = 0;
         loop {
-            let (next, room, taken_ns) = {
+            let (next, through, room, taken_ns) = {
                 let mut submit = queue.submit.lock();
                 if !self.started() || submit.broken || self.ending() || queue.ended() {
                     return true;
@@ -6792,7 +6841,7 @@ impl Shared {
                     );
                     submit.broken = true;
                 }
-                (next, room, taken_ns)
+                (next, submit.consumer.consumed(), room, taken_ns)
             };
             // Told with nothing held, on the queue's completion ring.
             if room {
@@ -6848,9 +6897,12 @@ impl Shared {
             // takes ring 0, as the control thread would ([`Self::take_for`]): it takes them with
             // ring 0's take held, as one consumer, and leaves ring 0's `consumer_idle` handshake
             // to the control thread, which alone sleeps on it. A buffer the host answered on a
-            // doorbell's thread waits no more: that thread found ring 0 carried out through what
-            // the buffer waits for.
-            let answered = consuming.take() == Some(message.header.seqno);
+            // doorbell's thread waits no more, nor one it gave its place there ahead of that one:
+            // that thread found ring 0 carried out through what the buffers wait for.
+            let answered = consuming.is_some_and(|placed| through <= placed);
+            if consuming.is_some_and(|placed| through >= placed) {
+                *consuming = None;
+            }
             let (waits_for, own) = if answered {
                 (0, 0)
             } else {
@@ -7109,7 +7161,8 @@ impl Shared {
             && self.epoch.load(Ordering::Acquire) == queue.epoch
         {
             let poster = self.queue_poster(queue);
-            self.host.answer_command_buffer(&poster, &offer.message());
+            self.host
+                .answer_command_buffer(&poster, &[&offer.message()]);
         }
         true
     }

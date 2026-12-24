@@ -51,12 +51,13 @@
 //! begun finds its context closed or its queue gone, and runs nothing.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use parking_lot::RwLock;
+use reims_vgpu_graphics::DOORBELL_BUFFERS;
 use reims_vgpu_vulkan::core::collections::KeyBuild;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -110,11 +111,13 @@ pub(crate) struct QueueCounts {
     pub(crate) completions: Arc<super::completions::Completions>,
     /// Where its command buffers' walks and commits run, each in its turn.
     pub(crate) lane: Arc<Lane>,
-    /// The command buffer at the head of its ring answered on a doorbell's thread, until its
-    /// begin takes what the answer took for it ([`super::cmdbuf::Answered`]); where it is never
-    /// begun, let go of as its context's close takes the entry out
-    /// ([`super::GraphicsDecoder::close_tables`]), else with the queue's entry.
-    pub(crate) answered: Mutex<Option<super::cmdbuf::Answered>>,
+    /// The command buffer at the head of its ring answered on a doorbell's thread, behind those
+    /// ahead of it that got their places with it, in ring order, each until its
+    /// begin takes what the answer took for it ([`super::cmdbuf::Answered`]); those never
+    /// begun are let go of as its context's close takes the entry out
+    /// ([`super::GraphicsDecoder::close_tables`]), else with the queue's entry. Made with room for
+    /// every buffer an answer places, as an answer allocates nothing.
+    pub(crate) answered: Mutex<VecDeque<super::cmdbuf::Answered>>,
 }
 
 impl QueueCounts {
@@ -133,7 +136,7 @@ impl QueueCounts {
             line: Arc::default(),
             completions: Arc::default(),
             lane,
-            answered: Mutex::default(),
+            answered: Mutex::new(VecDeque::with_capacity(DOORBELL_BUFFERS)),
         }
     }
 

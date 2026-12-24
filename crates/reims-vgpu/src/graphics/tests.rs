@@ -1891,8 +1891,9 @@ fn a_doorbell_write_answers_a_command_buffer_on_its_thread() {
 
 /// A doorbell write's answer neither allocates nor frees on the ringing thread, the guest's vCPU,
 /// where the library's allocator may purge pages in either call: each of four buffers that ask is
-/// answered inside the write, which the allocator counts, its `CB_SUBMITTED` posted and its vector
-/// raised there, then completed by its queue's thread; and a write of a buffer that does not ask,
+/// answered inside the write, which the allocator counts, with one ahead of it on the ring that does
+/// not ask, its `CB_SUBMITTED` posted and its vector
+/// raised there, then both completed by their queue's thread; and a write of a buffer that does not ask,
 /// which only wakes the queue's thread, calls the allocator no more.
 ///
 /// The write answers a buffer only where the queue's thread holds neither its take nor its ring
@@ -1958,6 +1959,7 @@ fn a_doorbell_s_answer_allocates_nothing() {
         // The queue's thread sleeps with the ring idle, as the guest rings for a buffer.
         wait_idle(&device, SUBMIT_OFF);
         ring.arm();
+        ring.publish(command_buffer(queue, cb + 1000));
         ring.publish(asking(queue, cb));
         let raises = raised.load(Ordering::SeqCst);
         let ((), calls) = crate::counted::allocator_calls_in(|| {
@@ -1985,12 +1987,15 @@ fn a_doorbell_s_answer_allocates_nothing() {
             (posted.header.r#type, posted.cb_obj_id),
             (RGFX_EVT_CB_SUBMITTED, cb)
         );
-        eventually(|| {
-            platform.world().complete_all(CompleteOn::Caller);
-            ring.has_event()
-        });
-        let done = RgfxCbComplete::read_from_bytes(&ring.event().expect("a CB_COMPLETE")).unwrap();
-        assert_eq!((done.cb_obj_id, done.status), (cb, RGFX_CB_OK));
+        for cb in [cb + 1000, cb] {
+            eventually(|| {
+                platform.world().complete_all(CompleteOn::Caller);
+                ring.has_event()
+            });
+            let done = ring.event().expect("a CB_COMPLETE");
+            let done = RgfxCbComplete::read_from_bytes(&done).unwrap();
+            assert_eq!((done.cb_obj_id, done.status), (cb, RGFX_CB_OK));
+        }
     }
     assert_eq!(answered, 4, "the writes answered {answered} buffers of 64");
     // One that does not ask, with an id the loop's buffers do not use: the write leaves it to

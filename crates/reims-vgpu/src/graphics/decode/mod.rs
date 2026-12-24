@@ -4742,7 +4742,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             // so no begin can still take such an answer ([`tables`]).
             for r in &removed {
                 if let Some(counts) = &r.entry().queue {
-                    drop(counts.answered.lock().take());
+                    drop(std::mem::take(&mut *counts.answered.lock()));
                 }
             }
             objects = removed;

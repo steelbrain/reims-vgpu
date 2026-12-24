@@ -104,6 +104,17 @@ pub const RGFX_OP_SURFACE_USE: u16 = 0x0007;
 /// the host reads it as it takes the buffer, before its other ops. The bundle puts it last, as it
 /// commits.
 pub const RGFX_OP_SUBMITTED: u16 = 0x0008;
+
+/// Whether the op stream `ops` ends in a [`RGFX_OP_SUBMITTED`], where the bundle puts it: appended
+/// as the buffer is committed, after every op it encodes (its `SURFACE_USE` and `SURFACE_ORDER`
+/// ops go before its first). Only its last 8 bytes are read, so true also where another op's body
+/// ends in such bytes, which a scan of the ops tells apart.
+pub fn ends_in_ask(ops: &[u8]) -> bool {
+    (ops.len().checked_sub(size_of::<RgfxOpHeader>()))
+        .and_then(|at| RgfxOpHeader::read_from_bytes(&ops[at..]).ok())
+        .is_some_and(|h| h.tag == RGFX_OP_SUBMITTED && h.len == RGFX_OP_BODY_OFFSET)
+}
+
 /// Op `ENCODER_BEGIN_VIDEO` ([`RgfxOpVideoPass`]): open a video encoder on the session the body
 /// names, for the [`video`] ops, until [`RGFX_OP_ENCODER_END`]. A command buffer with a video
 /// encoder has no other encoder.

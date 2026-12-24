@@ -3942,7 +3942,7 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
             let queue_left = matches!(dec.named(1), Some(ObjHandle::CommandQueue(_)));
             if queue_left {
                 assert!(
-                    dec.queue_counts(1).unwrap().answered.lock().is_none(),
+                    dec.queue_counts(1).unwrap().answered.lock().is_empty(),
                     "case {case}: an answer left on the queue"
                 );
             }

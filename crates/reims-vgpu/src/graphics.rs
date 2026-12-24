@@ -5953,46 +5953,70 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         message.len() > self.inline_walk_max.load(Ordering::Relaxed)
     }
 
-    /// [`Host::answer_command_buffer`]: answers the `COMMAND_BUFFER` `message` of the queue
-    /// `poster` posts onto `CB_SUBMITTED`, on a doorbell's thread or on the lane's thread that ends
+    /// [`Host::answer_command_buffer`]: answers the last of the `COMMAND_BUFFER`s `messages` of
+    /// the queue `poster` posts onto `CB_SUBMITTED`, on a doorbell's thread or on the lane's
+    /// thread that ends
     /// its queue's thread's wait for ring 0, before the queue's service thread hands it over,
     /// where it gets that at its take and nothing need be waited for or allocated (`decode`'s
-    /// [`Decoders::answer_at_doorbell`]): it runs on that queue, no
-    /// reset is under way, every lock it takes is free, each tried, no pipeline it names is still
+    /// [`Decoders::answer_at_doorbell`]): each runs on that queue, no
+    /// reset is under way, every lock it takes is free, each tried, no pipeline one names is still
     /// compiling but one whose equal lives ([`Pending::no_compile_named_by`]), and no no-copy
     /// buffer of its context is being made on the surface worker
     /// ([`Self::start_over_pages`]), which its begin waits for. Its `CB_SUBMITTED` is
     /// posted through `poster` waiting for nothing, and its `CB_SCHEDULED` after it where no buffer
     /// before it on its queue owes its own, once
-    /// its turn in its queue's lane and its ticket in the commit order are taken, which its begin
+    /// its turn in its queue's lane and its ticket in the commit order are taken, after those of
+    /// the buffers ahead of it, which each one's begin
     /// on the service thread takes in their place ([`Self::begin_command_buffer`]), so the
     /// guest's later buffers are committed after it as they would be had it been answered there.
-    fn answer_command_buffer(&self, poster: &CompletionPoster, message: &[u8]) -> bool {
-        // The host sees the buffer: the presents' late-show lines keep when (`present`).
+    /// How many of `messages`, from the first, took theirs.
+    fn answer_command_buffer(&self, poster: &CompletionPoster, messages: &[&[u8]]) -> usize {
+        use reims_vgpu_graphics::trip::{Count, note};
+        let Some(asker) = messages.last() else {
+            return 0;
+        };
+        // The host sees the buffers: the presents' late-show lines keep when (`present`).
         if let Some(queue) = poster.queue_obj_id() {
-            self.presents
-                .buffer_seen(queue, message_identity(message).1);
+            for message in messages {
+                self.presents
+                    .buffer_seen(queue, message_identity(message).1);
+            }
         }
-        if foreign_queue(poster, message) || !self.pending.no_compile_named_by(message) {
-            return false;
+        let left = |why| {
+            note(why);
+            0
+        };
+        if (messages.iter()).any(|message| {
+            foreign_queue(poster, message) || !self.pending.no_compile_named_by(message)
+        }) {
+            return left(Count::AskCompile);
         }
-        let context = sender_context(poster, message);
+        let context = sender_context(poster, asker);
         if (self.pages_buffers).try_any(std::iter::once(pages_context(context))) != Some(false) {
-            return false;
+            return left(Count::AskSurface);
         }
         // No reset under way: the decoder's reset lets go of what the answer keeps on the queue.
         let Some(_gate) = self.reset_gate.try_read() else {
-            return false;
+            return left(Count::AskCompile);
         };
         if poster.stale() {
-            return false;
+            return left(Count::AskCompile);
         }
-        (self.decoders).answer_at_doorbell(
+        match (self.decoders).answer_at_doorbell(
             context,
-            message,
+            messages,
             |record| poster.try_post(record),
             |seqno| poster.want_scheduled(seqno),
-        )
+        ) {
+            Ok(placed) => {
+                note(match placed == messages.len() {
+                    true => Count::Answered,
+                    false => Count::AskQueue,
+                });
+                placed
+            }
+            Err(why) => left(why),
+        }
     }
 
     /// [`Host::scheduled_ask`]: a thread of the process of the queue `poster` posts onto waits for
@@ -7240,8 +7264,8 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         stepped(|| (self.control).handle_metal(completion, Cow::Owned(message), Some(claim)));
     }
 
-    fn answer_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
-        stepped(|| self.control.answer_command_buffer(completion, message))
+    fn answer_command_buffer(&self, completion: &CompletionPoster, messages: &[&[u8]]) -> usize {
+        stepped(|| self.control.answer_command_buffer(completion, messages))
     }
 
     fn scheduled_ask(&self, completion: &CompletionPoster, message: &[u8]) {

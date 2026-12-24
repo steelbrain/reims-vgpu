@@ -295,18 +295,31 @@ impl Consumer {
         let Some(header) = self.peek_header(region)? else {
             return Ok(None);
         };
+        self.copy_at(region, self.count, header, out).map(Some)
+    }
+
+    /// The bytes of the message at count `at`, whose `header` was read and checked there, copied
+    /// into the start of `out` where they fit, and its header as copied with them; where they do
+    /// not fit, `header`, with `out` left as it was.
+    fn copy_at(
+        &self,
+        region: &Region,
+        at: u64,
+        header: RgfxMsgHeader,
+        out: &mut [u8],
+    ) -> Result<RgfxMsgHeader, Broken> {
         let Some(out) = out.get_mut(..header.size as usize) else {
-            return Ok(Some(header));
+            return Ok(header);
         };
         let broken = Broken::Size {
-            at: self.count,
+            at,
             size: header.size,
         };
-        if !region.read_into(self.at.data_at(self.count), out) {
+        if !region.read_into(self.at.data_at(at), out) {
             return Err(broken);
         }
         match RgfxMsgHeader::read_from_prefix(out) {
-            Ok((copied, _)) if copied.size == header.size => Ok(Some(copied)),
+            Ok((copied, _)) if copied.size == header.size => Ok(copied),
             _ => Err(broken),
         }
     }
@@ -316,25 +329,30 @@ impl Consumer {
     /// The header is read once and answered as it was checked: a guest that rewrites a published
     /// message changes nothing of the size the host goes by.
     fn peek_header(&mut self, region: &Region) -> Result<Option<RgfxMsgHeader>, Broken> {
+        let mut at = self.count;
+        let header = self.header_at(region, &mut at);
+        if at != self.count {
+            self.consume(region, at.wrapping_sub(self.count));
+        }
+        header
+    }
+
+    /// The header of the message at count `at`, the host's or that of a message's end past it,
+    /// `at` moved past the pads before it, nothing taken; checked as [`Self::peek_header`]'s.
+    fn header_at(&self, region: &Region, at: &mut u64) -> Result<Option<RgfxMsgHeader>, Broken> {
         loop {
-            let ahead = self.published(region)?;
+            let ahead = (self.published(region)?).saturating_sub(at.wrapping_sub(self.count));
             if ahead == 0 {
                 return Ok(None);
             }
-            let left = self.at.left_to_end(self.count);
-            let broken = |size| Broken::Size {
-                at: self.count,
-                size,
-            };
+            let left = self.at.left_to_end(*at);
+            let broken = |size| Broken::Size { at: *at, size };
             // A published message has at least its `type` and `size`, which fit before the end:
             // the bytes left there are a multiple of 8. A pad may be those 8 bytes alone, its
             // `seqno` then left 0 here.
             let mut header = RgfxMsgHeader::default();
             let held = left.min(HEADER_SIZE) as usize;
-            if !region.read_into(
-                self.at.data_at(self.count),
-                &mut header.as_mut_bytes()[..held],
-            ) {
+            if !region.read_into(self.at.data_at(*at), &mut header.as_mut_bytes()[..held]) {
                 return Err(broken(0));
             }
             let least = if header.r#type == RGFX_MSG_PAD {
@@ -347,11 +365,29 @@ impl Consumer {
                 return Err(broken(header.size));
             }
             if header.r#type == RGFX_MSG_PAD {
-                self.consume(region, size);
+                *at = at.wrapping_add(size);
                 continue;
             }
             return Ok(Some(header));
         }
+    }
+
+    /// The message at count `at`, the host's or that of a message's end past it, read ahead of
+    /// its take as [`Self::peek_into`] reads the next one, with nothing taken: its header, its
+    /// bytes in the start of `out` where they fit, and `at` moved to its end; `None` where the
+    /// guest has published nothing there. Allocates nothing.
+    pub(crate) fn look_into(
+        &self,
+        region: &Region,
+        at: &mut u64,
+        out: &mut [u8],
+    ) -> Result<Option<RgfxMsgHeader>, Broken> {
+        let Some(header) = self.header_at(region, at)? else {
+            return Ok(None);
+        };
+        let start = *at;
+        *at = at.wrapping_add(u64::from(header.size));
+        self.copy_at(region, start, header, out).map(Some)
     }
 
     /// The highest `seqno` of the messages the guest has published and the host not yet taken,

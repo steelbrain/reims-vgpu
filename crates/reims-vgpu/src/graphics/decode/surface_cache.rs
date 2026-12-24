@@ -17923,8 +17923,9 @@ pub(super) mod tests {
                 .unwrap()
                 .answered
                 .lock()
-                .take()
-                .is_some();
+                .drain(..)
+                .count()
+                > 0;
             assert_eq!(took, yes, "kept on its queue where answered");
             yes
         };

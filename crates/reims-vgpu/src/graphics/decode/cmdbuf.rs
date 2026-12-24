@@ -95,7 +95,11 @@
 //! posted. Its begin, on the service thread, takes them in place of its own
 //! ([`GraphicsDecoder::begin_taken`]), makes its command buffer and hands its walk and commit to
 //! the lane as it does any buffer's, and posts no second `CB_SUBMITTED`; so its commit, and every
-//! commit it orders, comes where it would had the answer been posted at its begin. One never begun
+//! commit it orders, comes where it would had the answer been posted at its begin. Buffers that do
+//! not ask may lie ahead of it on the ring, still to be taken (macOS's OpenGL commits a compute
+//! buffer that rewrites a draw's indices just ahead of the one that draws, and waits for the second
+//! alone): each takes its turn and its ticket there first, in ring order, where none need wait for
+//! anything at its take either, and its begin takes them the same way. One never begun
 //! (its queue gone, the device reset) lets them go with its queue's entry. A queue's command
 //! buffers made and not completed are counted ([`InFlight`]), and one is answered there only while
 //! its queue holds fewer than [`TAKE_IN_FLIGHT_MAX`], so the platform's `commandBuffer`, which
@@ -141,6 +145,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_graphics::DOORBELL_BUFFERS;
 use reims_vgpu_graphics::open_wait::{self, OpenWait};
 use reims_vgpu_graphics::ops::blit::{
     RGFX_BLIT_RESOURCE_TEXTURE, RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
@@ -179,7 +184,7 @@ use reims_vgpu_graphics::ops::{
     RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse,
     RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
     RgfxRenderPassSamplePositions, RgfxRenderPassVisibility, RgfxSurfaceOrderWait,
-    RgfxUploadWritten, op_group,
+    RgfxUploadWritten, ends_in_ask, op_group,
 };
 use reims_vgpu_graphics::trip;
 use reims_vgpu_graphics::wire::{
@@ -1378,18 +1383,6 @@ impl Take {
     }
 }
 
-/// Whether the op stream `ops` ends in a `SUBMITTED`, where the bundle puts it: appended as the
-/// buffer is committed, after every op it encodes (its `SURFACE_USE` and `SURFACE_ORDER` ops go
-/// before its first). Only its last 8 bytes are read, so true also where another op's body ends
-/// in such bytes, which the scan of the ops then tells apart; a buffer that asks with its
-/// `SUBMITTED` elsewhere is answered at its take.
-fn ends_in_ask(ops: &[u8]) -> bool {
-    let header = size_of::<RgfxOpHeader>();
-    (ops.len().checked_sub(header))
-        .and_then(|at| read::<RgfxOpHeader>(&ops[at..]))
-        .is_some_and(|h| h.tag == RGFX_OP_SUBMITTED && h.len == RGFX_OP_BODY_OFFSET)
-}
-
 /// What the host takes of the op stream `ops` ([`Take`]). The scan stops at an op it cannot step
 /// past, as the walk does. `reached` sees the waits until the first one still outstanding, and
 /// `ran` the compute states it sets until the first that never ran.
@@ -1528,7 +1521,8 @@ impl<'o> Glance<'o> {
 }
 
 /// A command buffer answered `CB_SUBMITTED` on a doorbell's thread before its queue's service
-/// thread took it ([`Decoders::answer_at_doorbell`]), kept on its queue until its begin takes it
+/// thread took it ([`Decoders::answer_at_doorbell`]), or ahead of one answered there on its ring,
+/// kept on its queue until its begin takes it
 /// ([`GraphicsDecoder::begin_taken`]): what the answer took for it in the orders its begin keeps.
 /// Let go of unbegun (its queue's entry gone, the device reset), its turn passes and its ticket
 /// is given back.
@@ -1548,8 +1542,8 @@ pub(crate) struct Answered {
     ticket: Ticket,
     /// Its turn in its queue's lane.
     turn: Turn,
-    /// Its `CB_SUBMITTED` was posted; else the queue's ring was busy or full, and its begin posts
-    /// it.
+    /// Its `CB_SUBMITTED` was posted; else it asks for none, or the queue's ring was busy or full,
+    /// and its begin posts it.
     posted: bool,
     /// Its `CB_SCHEDULED` was posted after it, no buffer begun before it on its queue owing its
     /// own; else its begin posts it where it may ([`Begun::post_at_take`]).
@@ -1569,7 +1563,8 @@ impl<P: Platform> Decoders<P> {
             && shared.surface_caches.try_downloaded(block)
     }
 
-    /// Tests: [`Self::answer_at_doorbell`], telling no one of a `SCHEDULED_WANTED`.
+    /// Tests: [`Self::answer_at_doorbell`] of `message` alone, telling no one of a
+    /// `SCHEDULED_WANTED`; whether it was answered.
     #[cfg(test)]
     pub(crate) fn answer_at_doorbell_unwanted(
         &self,
@@ -1577,10 +1572,11 @@ impl<P: Platform> Decoders<P> {
         message: &[u8],
         post: impl FnMut(&[u8]) -> bool,
     ) -> bool {
-        self.answer_at_doorbell(context, message, post, |_| {})
+        self.answer_at_doorbell(context, &[message], post, |_| {}) == Ok(1)
     }
 
-    /// Answers the `COMMAND_BUFFER` `message`, of `context`'s, at the head of its queue's ring,
+    /// Answers the last of the `COMMAND_BUFFER`s `messages`, of `context`'s, at the head of their
+    /// queue's ring, in ring order,
     /// `CB_SUBMITTED` on a doorbell's thread, before its queue's service thread takes it (the
     /// module doc), where it gets that at its take ([`Begun::submitted_at_take`]) with nothing
     /// waited for or allocated on the way: its context's work is not refused, it names a command
@@ -1594,135 +1590,154 @@ impl<P: Platform> Decoders<P> {
     /// its `COMMIT_ORDER` only buffers begun
     /// ([`super::commit_order`]), no buffer before it holds its queue, its queue holds fewer than
     /// [`TAKE_IN_FLIGHT_MAX`] command buffers made and not completed and no answered buffer not yet
-    /// begun, and each lock it takes is free, each tried. Its turn in its queue's lane and its
-    /// ticket in the commit order are taken together, or neither, and kept on its queue
-    /// ([`Answered`]), and the answer is posted through `post`, which posts a record's bytes,
+    /// begun, and each lock it takes is free, each tried. The buffers ahead of it in `messages`,
+    /// which ask for nothing, are held to the same: one that would wait at its take holds up the
+    /// last, whose place is behind it. Each one's turn in its queue's lane and its
+    /// ticket in the commit order are taken together, or neither, in ring order, and kept on its
+    /// queue
+    /// ([`Answered`]), and the last's answer is posted through `post`, which posts a record's bytes,
     /// waits for nothing and answers whether it posted it: its `CB_SUBMITTED`, then, where that
-    /// was posted and no buffer begun before it on its queue owes its `CB_SCHEDULED`
-    /// ([`Line::owes`]), its `CB_SCHEDULED`, as its take would post it
-    /// ([`Begun::post_at_take`]). False, with nothing taken, where it is not answered.
+    /// was posted and no buffer before it on its queue owes its `CB_SCHEDULED`
+    /// ([`Line::owes`], and each ahead of it here does), its `CB_SCHEDULED`, as its take would post
+    /// it ([`Begun::post_at_take`]). How many of `messages`, from the first, took their places: all
+    /// where the last is answered, and fewer where a lock was taken meanwhile. `Err`, with nothing
+    /// taken, where it is not answered, with what kept it.
     ///
-    /// `want` is told the buffer's submission seqno before its records are posted where it holds
-    /// `SCHEDULED_WANTED` ([`Take::wanted`], [`super::WantedSink`]).
+    /// `want` is told each buffer's submission seqno where it holds
+    /// `SCHEDULED_WANTED` ([`Take::wanted`], [`super::WantedSink`]), before its records are posted.
     pub(crate) fn answer_at_doorbell(
         &self,
         context: u32,
-        message: &[u8],
+        messages: &[&[u8]],
         mut post: impl FnMut(&[u8]) -> bool,
         mut want: impl FnMut(u64),
-    ) -> bool {
+    ) -> Result<usize, trip::Count> {
         let shared = &*self.0;
-        let Some(m) = read::<RgfxCommandBuffer>(message) else {
-            return false;
-        };
-        let Some(ops) = ops_of(message, &m) else {
-            return false;
-        };
-        // A stream that does not end in its ask is left to the take unread, so a buffer that
-        // does not ask costs the doorbell no scan of its ops ([`ends_in_ask`]).
-        if !ends_in_ask(ops) {
-            return false;
+        let count = messages.len();
+        if count == 0 || count > DOORBELL_BUFFERS {
+            return Err(trip::Count::AskPlain);
         }
-        let glance = Glance::of(ops);
-        if !glance.asks
-            || glance.waits
-            || context_of(m.queue_obj_id) != context
-            || shared.surface_caches.waits_for_nothing(glance.uses()) != Some(true)
-            || shared.unsettled.try_any(glance.used_blocks()) != Some(false)
-            || shared.completed_ahead.try_none_of(glance.used_blocks()) != Some(true)
-        {
-            return false;
-        }
-        if let Some(body) = glance.order {
-            let Some(order) = shared.surface_order.try_lock() else {
-                return false;
-            };
-            if !order.ready(m.queue_obj_id, Glance::order_waits(body)) {
-                return false;
+        let mut read: [Option<(RgfxCommandBuffer, Glance<'_>)>; DOORBELL_BUFFERS] =
+            [const { None }; DOORBELL_BUFFERS];
+        for (i, (message, read)) in messages.iter().zip(&mut read).enumerate() {
+            let last = i + 1 == count;
+            let m = self::read::<RgfxCommandBuffer>(message).ok_or(trip::Count::AskPlain)?;
+            let ops = ops_of(message, &m).ok_or(trip::Count::AskPlain)?;
+            // A stream that does not end in its ask is left to the take unread, so a buffer that
+            // does not ask costs the doorbell no scan of its ops ([`ends_in_ask`]).
+            if last && !ends_in_ask(ops) {
+                return Err(trip::Count::AskPlain);
             }
-        }
-        if let Some(body) = glance.commit {
-            let Some(order) = shared.surface_order.try_lock() else {
-                return false;
-            };
-            if !order.commit_begun(m.queue_obj_id, Glance::order_waits(body)) {
-                return false;
+            let glance = Glance::of(ops);
+            if last != glance.asks || context_of(m.queue_obj_id) != context {
+                return Err(trip::Count::AskPlain);
             }
+            if glance.waits {
+                return Err(trip::Count::AskEvent);
+            }
+            if shared.surface_caches.waits_for_nothing(glance.uses()) != Some(true)
+                || shared.unsettled.try_any(glance.used_blocks()) != Some(false)
+                || shared.completed_ahead.try_none_of(glance.used_blocks()) != Some(true)
+            {
+                return Err(trip::Count::AskSurface);
+            }
+            for (body, commits) in [(glance.order, false), (glance.commit, true)] {
+                let Some(body) = body else {
+                    continue;
+                };
+                let order = (shared.surface_order.try_lock()).ok_or(trip::Count::AskOrder)?;
+                let waits = Glance::order_waits(body);
+                let free = match commits {
+                    false => order.ready(m.queue_obj_id, waits),
+                    true => order.commit_begun(m.queue_obj_id, waits),
+                };
+                if !free {
+                    return Err(trip::Count::AskOrder);
+                }
+            }
+            *read = Some((m, glance));
         }
-        let Some(ranges) = shared.sequencer.ranges_asked(context, true) else {
-            return false;
-        };
+        let read = || read.iter().flatten();
+        let queue = read().next().map(|(m, _)| m.queue_obj_id);
+        let queue = queue.ok_or(trip::Count::AskPlain)?;
+        if read().any(|(m, _)| m.queue_obj_id != queue) {
+            return Err(trip::Count::AskPlain);
+        }
+        let ranges = (shared.sequencer.ranges_asked(context, true)).ok_or(trip::Count::AskQueue)?;
         // The context's table as it is now, no view taken (a view's taking allocates), with the
         // contexts' lock held, so the context is not let go of here.
-        let Some(contexts) = shared.contexts.try_lock() else {
-            return false;
-        };
-        let Some(state) = contexts.get(&context) else {
-            return false;
-        };
-        // One that uses an IOSurface and names a compute state that never ran with nothing to make
-        // is left to its take, which reads whether a dispatch waits for a make
-        // ([`super::prepass`], "Before the buffer is answered").
-        if glance.order.is_some()
-            && glance.computes
-            && state.try_all_dispatched(states_named(ops)) != Some(true)
+        let contexts = (shared.contexts.try_lock()).ok_or(trip::Count::AskQueue)?;
+        let state = contexts.get(&context).ok_or(trip::Count::AskQueue)?;
+        // One that uses an IOSurface and names a compute state that never ran with nothing to make,
+        // or is behind one that does, is left to its take, which reads whether a dispatch waits for
+        // a make ([`super::prepass`], "Before the buffer is answered").
+        if read().any(|(_, glance)| glance.order.is_some())
+            && !(read().filter(|(_, glance)| glance.computes))
+                .all(|(_, glance)| state.try_all_dispatched(states_named(glance.ops)) == Some(true))
         {
-            return false;
+            return Err(trip::Count::AskCompile);
         }
-        let answered = state.try_with_live(m.queue_obj_id, |entry| {
+        let placed = state.try_with_live(queue, |entry| {
             let (ObjHandle::CommandQueue(_), Some(counts)) = (&entry.handle, &entry.queue) else {
-                return false;
+                return 0;
             };
             if counts.held.load(Ordering::Acquire) != 0
                 || counts.compiles()
-                || counts.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX
+                || counts.in_flight.load(Ordering::Acquire) + count > TAKE_IN_FLIGHT_MAX
             {
-                return false;
+                return 0;
             }
-            let Some(mut slot) = counts.answered.try_lock() else {
-                return false;
+            let Some(mut kept) = counts.answered.try_lock() else {
+                return 0;
             };
-            if slot.is_some() {
-                return false;
+            if !kept.is_empty() {
+                return 0;
             }
-            let issue = || shared.sequencer.issue_marked(context);
-            let Some((turn, (mark, ticket))) = counts.lane.try_turn_with(issue) else {
-                return false;
-            };
-            let record = RgfxCbSubmitted {
-                header: RgfxMsgHeader::of(
-                    RGFX_EVT_CB_SUBMITTED,
-                    size_of::<RgfxCbSubmitted>(),
-                    m.header.seqno,
-                ),
-                cb_obj_id: m.cb_obj_id,
-            };
-            // Its place among the tickets is taken: a buffer that names it may take its own
-            // ([`super::commit_order`]).
-            counts.order.commit.begin(m.header.seqno);
-            if glance.wanted {
-                want(m.header.seqno);
+            for (i, (m, glance)) in read().enumerate() {
+                let issue = || shared.sequencer.issue_marked(context);
+                let Some((turn, (mark, ticket))) = counts.lane.try_turn_with(issue) else {
+                    return i;
+                };
+                // Its place among the tickets is taken: a buffer that names it may take its own
+                // ([`super::commit_order`]).
+                counts.order.commit.begin(m.header.seqno);
+                if glance.wanted {
+                    want(m.header.seqno);
+                }
+                let record = RgfxCbSubmitted {
+                    header: RgfxMsgHeader::of(
+                        RGFX_EVT_CB_SUBMITTED,
+                        size_of::<RgfxCbSubmitted>(),
+                        m.header.seqno,
+                    ),
+                    cb_obj_id: m.cb_obj_id,
+                };
+                let posted = glance.asks && post(record.as_bytes());
+                // Every buffer of the queue taken before it is begun, and counted among the owed
+                // ([`Line::owes`]) where its record is still to come; one ahead of it here owes its
+                // own.
+                let scheduled = posted
+                    && i == 0
+                    && !counts.line.owes()
+                    && post(scheduled_record(m.cb_obj_id, m.header.seqno).as_bytes());
+                kept.push_back(Answered {
+                    seqno: m.header.seqno,
+                    cb_obj_id: m.cb_obj_id,
+                    resets: shared.closed.resets(),
+                    mark,
+                    ranges,
+                    ticket,
+                    turn,
+                    posted,
+                    scheduled,
+                });
             }
-            let posted = post(record.as_bytes());
-            // Every buffer of the queue taken before it is begun, and counted among the owed
-            // ([`Line::owes`]) where its record is still to come.
-            let scheduled = posted
-                && !counts.line.owes()
-                && post(scheduled_record(m.cb_obj_id, m.header.seqno).as_bytes());
-            *slot = Some(Answered {
-                seqno: m.header.seqno,
-                cb_obj_id: m.cb_obj_id,
-                resets: shared.closed.resets(),
-                mark,
-                ranges,
-                ticket,
-                turn,
-                posted,
-                scheduled,
-            });
-            true
+            count
         });
-        answered == Some(true)
+        match placed {
+            Some(placed) if placed > 0 => Ok(placed),
+            _ => Err(trip::Count::AskQueue),
+        }
     }
 }
 
@@ -1891,15 +1906,24 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// What the answer on a doorbell's thread took for the `COMMAND_BUFFER` `message` of the
-    /// queue whose counts are `counts`, where it answered it ([`Answered`]), taken off the queue.
-    /// One kept for another buffer, or from before a reset of the device, is let go of: the
-    /// answer is of the buffer at the head of its queue's ring, so no buffer of the queue is begun
-    /// between it and its begin.
+    /// queue whose counts are `counts`, where it answered it, or gave it its place ahead of the
+    /// one it answered ([`Answered`]), taken off the queue.
+    /// One kept for another buffer, or from before a reset of the device, is let go of, with those
+    /// kept behind it: the
+    /// answer is of the buffers at the head of its queue's ring, so no buffer of the queue is begun
+    /// between it and their begins.
     fn answered_for(&self, counts: &QueueCounts, message: &[u8]) -> Option<Answered> {
-        let answered = counts.answered.lock().take()?;
-        let m = read::<RgfxCommandBuffer>(message)?;
-        let same = m.header.seqno == answered.seqno && m.cb_obj_id == answered.cb_obj_id;
-        (same && answered.resets == self.shared.closed.resets()).then_some(answered)
+        let mut kept = counts.answered.lock();
+        let answered = kept.pop_front()?;
+        let same = read::<RgfxCommandBuffer>(message)
+            .is_some_and(|m| m.header.seqno == answered.seqno && m.cb_obj_id == answered.cb_obj_id);
+        if same && answered.resets == self.shared.closed.resets() {
+            return Some(answered);
+        }
+        let behind = std::mem::take(&mut *kept);
+        drop(kept);
+        drop((answered, behind));
+        None
     }
 
     /// Begins the `COMMAND_BUFFER` `message` a queue's service thread takes off the ring of the
@@ -10961,8 +10985,7 @@ mod tests {
     /// What the answer on a doorbell's thread kept on queue 1, let go of; whether there was any.
     fn let_go_of_answer(dec: &GraphicsDecoder<FakePlatform>) -> bool {
         let counts = dec.queue_counts(1).unwrap();
-        let answered = counts.answered.lock().take();
-        answered.is_some()
+        counts.answered.lock().drain(..).count() > 0
     }
 
     /// A buffer is answered on a doorbell's thread only where it gets its `CB_SUBMITTED` at its
@@ -11130,6 +11153,86 @@ mod tests {
             );
             posted.lock().clear();
         }
+    }
+
+    /// A buffer that asks, behind one of its queue that does not and that no thread has taken, is
+    /// answered on a doorbell's thread with it, calling nothing of the platform's: its
+    /// `CB_SUBMITTED` alone, as the one ahead owes its `CB_SCHEDULED`. Each begin takes its own
+    /// place, so the platform sees the calls two decodes make, in ring order, and each gets its
+    /// other records after. Where the one ahead would wait at its take, for an event, or the queue
+    /// has room for one buffer alone, neither is answered, with nothing taken; and one let go of
+    /// takes the one behind it along.
+    #[test]
+    fn a_buffer_is_answered_at_the_doorbell_behind_one_that_does_not_ask() {
+        const SUB: u32 = RGFX_EVT_CB_SUBMITTED;
+        let (p, mut dec, posted) = posting(true);
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let plain = |cb: u64| command_buffer_message(cb, cb, &render_ops());
+        let mark = p.call_log().mark();
+        for message in [plain(100), asking(101, 101)] {
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        }
+        let decoded = p.call_log().sels_since(mark);
+        p.world().complete_all(CompleteOn::Caller);
+        let mut records = std::mem::take(&mut *posted.lock());
+        records.retain(|r| r.0 != SUB);
+        records
+            .iter_mut()
+            .for_each(|r| (r.1, r.2) = (r.1 + 2, r.2 + 2));
+
+        let answer = |dec: &GraphicsDecoder<FakePlatform>, messages: &[&[u8]]| {
+            let posted = Arc::clone(&posted);
+            dec.decoders().answer_at_doorbell(
+                0,
+                messages,
+                move |bytes| {
+                    posted.lock().push(record_of(bytes));
+                    true
+                },
+                |_| {},
+            )
+        };
+        let messages = [plain(102), asking(103, 103)];
+        let both = [&messages[0][..], &messages[1][..]];
+        let mark = p.call_log().mark();
+        assert_eq!(answer(&dec, &both), Ok(2));
+        assert!(p.call_log().sels_since(mark).is_empty(), "a platform call");
+        assert_eq!(*posted.lock(), [(SUB, 103, 103)]);
+        for message in &messages {
+            let begun = dec
+                .begin_taken(&device, message, Some(1), false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                dec.finish_command_buffer(&device, message, begun).unwrap(),
+                Ok(())
+            );
+        }
+        assert!(!let_go_of_answer(&dec), "the begins took the places");
+        assert_eq!(p.call_log().sels_since(mark), decoded);
+        p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(posted.lock()[0], (SUB, 103, 103));
+        assert_eq!(posted.lock()[1..], records);
+        posted.lock().clear();
+
+        let mut waits = event_op(RGFX_OP_WAIT_EVENT, 7, 1);
+        waits.extend(render_ops());
+        let waits = command_buffer_message(104, 104, &waits);
+        let refused = answer(&dec, &[&waits, &asking(105, 105)]);
+        assert_eq!(refused, Err(trip::Count::AskEvent));
+        assert!(!let_go_of_answer(&dec), "nothing taken");
+        let in_flight = Arc::clone(&dec.queue_counts(1).unwrap().in_flight);
+        in_flight.fetch_add(TAKE_IN_FLIGHT_MAX - 1, Ordering::AcqRel);
+        let refused = answer(&dec, &[&plain(104), &asking(105, 105)]);
+        assert_eq!(refused, Err(trip::Count::AskQueue));
+        in_flight.fetch_sub(TAKE_IN_FLIGHT_MAX - 1, Ordering::AcqRel);
+        assert!(posted.lock().is_empty() && !let_go_of_answer(&dec));
+
+        // The guest rewrote the one ahead: neither place is kept for another buffer.
+        assert_eq!(answer(&dec, &[&plain(104), &asking(105, 105)]), Ok(2));
+        assert_eq!(dec.decode(&device, &plain(106)).unwrap(), Ok(()));
+        assert!(!let_go_of_answer(&dec), "let go of together");
     }
 
     /// A buffer that asks for its `CB_SUBMITTED` and waits for nothing gets its `CB_SCHEDULED`

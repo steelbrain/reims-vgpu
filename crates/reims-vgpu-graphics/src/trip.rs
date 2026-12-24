@@ -195,10 +195,33 @@ pub enum Count {
     Depth2,
     /// ... with three or more.
     Depth3,
+    /// Command buffers answered on a doorbell's thread, before their queue's thread took them
+    /// (`Device::mmio_write_taking`), of those rung for as they ask for their `CB_SUBMITTED`.
+    Answered,
+    /// Those not offered to the host there, as the queue's thread was taking a message.
+    AskTaking,
+    /// ... as one answered before was still on the ring.
+    AskBehind,
+    /// ... as a buffer that does not ask lay ahead of it on the ring.
+    AskPlain,
+    /// ... as it is longer than a doorbell's thread reads, or lies in a block.
+    AskLong,
+    /// ... as ring 0 was not carried out as far as it waits for.
+    AskGate,
+    /// Those the host did not answer: a pipeline it names compiles still, or the device resets.
+    AskCompile,
+    /// ... it waits for an event.
+    AskEvent,
+    /// ... it waits for a copy or the pages of an IOSurface's device cache, or for a decode.
+    AskSurface,
+    /// ... a buffer of another queue it names has not finished, or is not begun.
+    AskOrder,
+    /// ... its queue holds a buffer that waits, or as many as it may, or a lock was taken.
+    AskQueue,
 }
 
 /// Every count, in the line's order.
-pub const COUNTS: [Count; 22] = [
+pub const COUNTS: [Count; 33] = [
     Count::Takes,
     Count::Serial,
     Count::Woken,
@@ -221,6 +244,17 @@ pub const COUNTS: [Count; 22] = [
     Count::Depth1,
     Count::Depth2,
     Count::Depth3,
+    Count::Answered,
+    Count::AskTaking,
+    Count::AskBehind,
+    Count::AskPlain,
+    Count::AskLong,
+    Count::AskGate,
+    Count::AskCompile,
+    Count::AskEvent,
+    Count::AskSurface,
+    Count::AskOrder,
+    Count::AskQueue,
 ];
 
 impl Count {
@@ -249,6 +283,17 @@ impl Count {
             Count::Depth1 => "depth1",
             Count::Depth2 => "depth2",
             Count::Depth3 => "depth3",
+            Count::Answered => "answered",
+            Count::AskTaking => "ask_taking",
+            Count::AskBehind => "ask_behind",
+            Count::AskPlain => "ask_plain",
+            Count::AskLong => "ask_long",
+            Count::AskGate => "ask_gate",
+            Count::AskCompile => "ask_compile",
+            Count::AskEvent => "ask_event",
+            Count::AskSurface => "ask_surface",
+            Count::AskOrder => "ask_order",
+            Count::AskQueue => "ask_queue",
         }
     }
 }
@@ -434,6 +479,13 @@ pub fn since(stage: Stage, from: u64) {
 /// Counts one of `count`.
 pub fn count(count: Count) {
     add(count, 1);
+}
+
+/// Counts one of `count`, where the trip is timed.
+pub fn note(count: Count) {
+    if on() {
+        add(count, 1);
+    }
 }
 
 /// Counts `n` of `count`.
