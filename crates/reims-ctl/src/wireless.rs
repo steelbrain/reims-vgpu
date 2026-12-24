@@ -762,9 +762,9 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
 }
 
 /// What a VM is told whose host's Wi-Fi runs on iwd, by the macOS its disk holds, `held`. macOS 15
-/// and earlier give a network's key and not its password, and iwd takes a key alone from a network
-/// saved for every user, which NetworkManager may not let this session save. macOS 26 gives the
-/// password.
+/// and earlier give a network's key and not its password. iwd takes a key alone from a network
+/// saved for every user, which NetworkManager may not let this session save, and never where the
+/// network offers WPA3. macOS 26 gives the password.
 fn no_new_networks(held: Option<&[Macos]>, nmcli: &dyn Fn(&[&str]) -> Answer) -> Option<String> {
     let new = |m: &Macos| crate::reims_util::major(&m.version) >= 26;
     if held.is_some_and(|held| !held.is_empty() && held.iter().all(new)) {
@@ -774,12 +774,15 @@ fn no_new_networks(held: Option<&[Macos]>, nmcli: &dyn Fn(&[&str]) -> Answer) ->
     let Answer::Said(permissions) = nmcli(&asked) else {
         return None;
     };
-    (permission(&permissions, SAVE_FOR_ALL) != Some("yes")).then(|| {
-        "macOS 15 and earlier can join a Wi-Fi network with a password only once this computer has \
-         joined it: this computer's Wi-Fi runs on iwd, and NetworkManager doesn't let this session \
-         save a network for every user, as iwd needs then. Join the network on this computer first"
-            .into()
-    })
+    let which = match permission(&permissions, SAVE_FOR_ALL) {
+        Some("yes") => "that offers WPA3",
+        _ => "with a password",
+    };
+    Some(format!(
+        "macOS 15 and earlier can't join a new Wi-Fi network {which}: this computer's Wi-Fi runs on \
+         iwd, which needs the password itself, and they give only a key made of it. Join the \
+         network on this computer first, and the VM uses it too"
+    ))
 }
 
 /// What the VM `name` of `profile` with wireless on is told on a host of `os` that shares its

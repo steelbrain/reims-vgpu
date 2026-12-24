@@ -265,8 +265,8 @@ fn a_second_bluetooth_adapter_is_told() {
     assert_eq!(none, None);
 }
 
-/// On iwd, a session that may save no network for every user is told what macOS 15 and earlier can't
-/// join there, and nothing where macOS gives the password or the session may.
+/// On iwd, what macOS 15 and earlier can't join there is told by what the session may save, and
+/// nothing where macOS gives the password.
 #[test]
 fn what_iwd_takes_no_key_for_is_told() {
     let macos = |version: &str| Macos {
@@ -279,11 +279,15 @@ fn what_iwd_takes_no_key_for_is_told() {
     };
     let old = [macos("26.7.5"), macos("15.8.2")];
     for held in [None, Some(&[][..]), Some(&old[..])] {
-        for may in ["no", "auth"] {
+        for (may, which) in [
+            ("no", "with a password"),
+            ("auth", "with a password"),
+            ("yes", "that offers WPA3"),
+        ] {
             let said = told(held, may).unwrap();
+            assert!(said.contains(which), "{said}");
             assert!(said.contains("on this computer first"), "{said}");
         }
-        assert_eq!(told(held, "yes"), None);
     }
     assert_eq!(told(Some(&old[..1]), "no"), None);
     assert_eq!(no_new_networks(None, &|_| Answer::Late), None);

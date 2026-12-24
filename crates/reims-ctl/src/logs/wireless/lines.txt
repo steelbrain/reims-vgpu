@@ -290,6 +290,7 @@ station: the host's NetworkManager is back
 station: the signal of the host's Wi-Fi link is -{n} dBm
 station: the host lets this user save no network: only saved ones are joined
 station: the host's Wi-Fi runs on iwd, which takes the key macOS gives only where this user may add networks for everybody: join the network on the host first
+station: iwd wants the password itself, as for a network that offers WPA3, and this macOS gives only the key: join the network on the host first
 station: the host's connection to a network the guest joined ended before the host had an address there, for NetworkManager's reason {n}
 station: the host's connection for a join of the guest failed, for NetworkManager's reason {n}
 station: a saved connection was not taken: {bus}

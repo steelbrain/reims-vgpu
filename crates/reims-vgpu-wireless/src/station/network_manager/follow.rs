@@ -1508,14 +1508,20 @@ impl Follower {
              reason {reason}");
         // iwd asks for a password once after a key was wrong, whatever its file has by then, and
         // NetworkManager gives it the master key, which is none.
-        let wants_password = reason == SUPPLICANT_FAILED
+        let wants_password = on_iwd
+            && reason == SUPPLICANT_FAILED
             && joining.asked_key
-            && matches!(joining.join.key, Key::Pmk(_))
-            && !std::mem::replace(&mut joining.again, true);
+            && matches!(joining.join.key, Key::Pmk(_));
+        let again = wants_password && std::mem::replace(&mut joining.again, true);
+        if again {
+            log::warn!(target: "reims_vgpu::station",
+                "station: iwd wants the password itself, as for a network that offers WPA3, and \
+                 this macOS gives only the key: join the network on the host first");
+        }
         let own = joining.made.is_none();
         // The user's profile may hold a key that is not the network's any more.
         let old_key = failure == JoinFailure::Key && own && !matches!(joining.join.key, Key::None);
-        if old_key || (on_iwd && wants_password && !own) {
+        if old_key || (wants_password && !again && !own) {
             self.make(now);
         } else {
             self.fail(failure);
