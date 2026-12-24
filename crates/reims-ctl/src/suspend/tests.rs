@@ -41,6 +41,39 @@ pub(crate) fn leave_suspended(vm: &Vm) {
     std::fs::write(dir.join(RECORD), toml::to_string(&record).unwrap()).unwrap();
 }
 
+/// Leaves `vm` suspended on its own files as they are, its state `memory` alone, with a QEMU kept.
+pub(crate) fn leave_with(vm: &Vm, memory: &str) {
+    let (dir, bin) = (vm.dir.join(DIR), vm.dir.join(QEMU).join("build/bin"));
+    for d in [&dir, &bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(bin.join("qemu"), "a QEMU").unwrap();
+    let mut state = std::fs::File::create(dir.join(STATE)).unwrap();
+    packed::pack(&mut memory.as_bytes(), &mut state, &AtomicU64::new(0), &GO).unwrap();
+    let files = vm.files();
+    for f in files.iter().filter(|f| !f.exists()) {
+        std::fs::write(f, "").unwrap();
+    }
+    let record = Record {
+        program: bin.join("qemu"),
+        state_bytes: state.metadata().unwrap().len(),
+        files: files.iter().map(|f| Stamp::of(f).unwrap()).collect(),
+        ..record(vm)
+    };
+    write_record(&dir.join(RECORD), &record).unwrap();
+}
+
+/// What the state of the suspended `vm` holds, whole as its start finds it, which uses it up.
+pub(crate) fn use_up(vm: &Vm) -> Result<String> {
+    let saved = open(vm)?;
+    let mut memory = Vec::new();
+    let state = std::fs::File::open(saved.dir.join(STATE))?;
+    packed::unpack(&state, &mut memory, &GO)?;
+    drop(state);
+    std::fs::remove_dir_all(saved.dir)?;
+    Ok(String::from_utf8(memory)?)
+}
+
 /// Leaves `vm` with a suspend that was cut off as it wrote its state: the directory of that.
 pub(crate) fn leave_part(vm: &Vm) -> PathBuf {
     let part = vm.dir.join(PART);
@@ -65,6 +98,7 @@ fn record(vm: &Vm) -> Record {
         tsc_frequency: 3_800_000_000,
         headless: true,
         state_bytes: 0,
+        changing: false,
         files: Vec::new(),
     }
 }

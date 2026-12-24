@@ -1017,7 +1017,7 @@ fn create_examples_on(host: Host) -> String {
 pub enum SnapshotCmd {
     /// List a VM's snapshots: when each was taken, and the space it takes
     List { name: String },
-    /// Take a snapshot of a VM that's shut down
+    /// Take a snapshot of a VM that's shut down, or of one that runs, with what's open in it
     Take {
         name: String,
         /// The snapshot's name (by default, the date and time it's taken)
@@ -1031,6 +1031,12 @@ pub enum SnapshotCmd {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Put a VM back to a snapshot taken as it ran, and go on from there, with what was open then
+    ///
+    /// Put a VM back to a snapshot that was taken as it ran, and start it: it goes on from there,
+    /// with what was open then. What it is now is kept first, in a snapshot of its own, which the
+    /// answer names, so nothing is lost. If that can't be kept, nothing is put back.
+    GoBack { name: String, snapshot: String },
     /// Give a snapshot another name
     Rename {
         name: String,
@@ -1050,8 +1056,14 @@ pub enum SnapshotCmd {
 /// What `reims-ctl snapshot --help` ends with.
 const SNAPSHOT_HELP: &str = "\
 A snapshot keeps everything a VM has on disk at one moment: its disks, its firmware's \
-variables (where its boot entries live) and its settings. It doesn't keep what's in the VM's \
-memory, so you take and restore snapshots with the VM shut down.
+variables (where its boot entries live) and its settings. Take one with the VM shut down, or as \
+it runs: then it keeps the VM's memory too, with every open app.
+
+A VM that runs stands still while its snapshot is taken, for about half a minute, and the \
+snapshot takes up to the VM's memory in space, and 2 GB. reims-ctl snapshot go-back brings such \
+a VM back to it, with what was open then, and keeps what it is now as another snapshot first. \
+This works where reims-ctl suspend does, and the VM comes back only on the GPU and graphics \
+driver it ran on. Elsewhere, shut the VM down before you take a snapshot.
 
 Taking one is instant. A qcow2 disk keeps the snapshot inside itself, and only what changes \
 after it takes new space. A raw disk, which every arm64 VM has, is cloned instead, which is \
@@ -1071,11 +1083,41 @@ deletes its snapshots too.
 
 Examples:
   reims-ctl snapshot take mac \"before the update\"
+  reims-ctl snapshot go-back mac \"before the update\"
   reims-ctl snapshot list mac
   reims-ctl snapshot restore mac \"before the update\"";
 
+/// A VM of this host's, as a snapshot of it as it runs has it suspended and started.
+struct Here<'a> {
+    vm: &'a Vm,
+    host: Host,
+}
+
+impl crate::snapshot::checkpoint::Guest for Here<'_> {
+    fn runs(&self) -> bool {
+        runtime::pid(self.vm).is_some()
+    }
+
+    fn refuse(&self) -> Result<()> {
+        crate::suspend::supported(self.vm, self.host)
+    }
+
+    fn suspend(&mut self, progress: &mut dyn FnMut(&str)) -> Result<()> {
+        let cancel = crate::suspend::cancel_flag();
+        crate::suspend::suspend(self.vm, self.host, progress, cancel).map(drop)
+    }
+
+    fn start(&mut self) -> Result<()> {
+        // The settings may be the snapshot's by now.
+        let mut vm = Vm::load(&self.vm.dir)?;
+        prepare_and_warn(&mut vm, self.host)?;
+        let extras = runtime::StartExtras::parse(None, &[])?;
+        start_and_wait(&vm, self.host, false, &extras)
+    }
+}
+
 /// `snapshot`'s commands.
-fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
+fn snapshot_cmd(action: SnapshotCmd, host: Host) -> Result<()> {
     use crate::snapshot;
     let open = |name: &str| Registry::load()?.open(name);
     match action {
@@ -1107,14 +1149,29 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
         }
         SnapshotCmd::Take { name, snapshot: s } => {
             let vm = open(&name)?;
-            snapshot::stop_at_interrupt();
-            let taken = snapshot::take(
-                &vm,
-                s.as_deref(),
-                &mut |p| crate::os::say(&format!("{name}: {p}")),
-                snapshot::cancel_flag(),
-            )?;
+            let mut say = |p: &str| crate::os::say(&format!("{name}: {p}"));
+            let taken = if runtime::pid(&vm).is_some() {
+                crate::suspend::stop_at_interrupt();
+                let mut guest = Here { vm: &vm, host };
+                let cancel = crate::suspend::cancel_flag();
+                snapshot::checkpoint::take_running(&vm, s.as_deref(), &mut guest, &mut say, cancel)?
+            } else {
+                snapshot::stop_at_interrupt();
+                snapshot::take(&vm, s.as_deref(), &mut say, snapshot::cancel_flag())?
+            };
             println!("{}", snapshot::took(&vm, &taken));
+        }
+        SnapshotCmd::GoBack { name, snapshot: s } => {
+            let vm = open(&name)?;
+            crate::suspend::stop_at_interrupt();
+            let said = snapshot::checkpoint::go_back(
+                &vm,
+                &s,
+                &mut Here { vm: &vm, host },
+                &mut |p| crate::os::say(&format!("{name}: {p}")),
+                crate::suspend::cancel_flag(),
+            )?;
+            println!("{said}");
         }
         SnapshotCmd::Restore {
             name,
@@ -1807,7 +1864,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             );
         }
         Cmd::Gpus => gpus(host),
-        Cmd::Snapshot { action } => snapshot_cmd(action)?,
+        Cmd::Snapshot { action } => snapshot_cmd(action, host)?,
         Cmd::Downloads { action } => match action {
             None => downloads(),
             Some(DownloadsCmd::Delete { names, yes }) => delete_downloads(&names, yes)?,

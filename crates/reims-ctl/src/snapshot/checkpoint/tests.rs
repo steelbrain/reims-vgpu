@@ -1,0 +1,207 @@
+use super::super::tests::{filled, leftovers, names, raw_image, x86_vm};
+use super::*;
+use crate::suspend::tests::{leave_with, use_up};
+use crate::testenv::Env;
+
+/// A VM as a checkpoint works it, without a QEMU: what its guest has in memory, and each memory
+/// a start brought back.
+struct Fake<'a> {
+    vm: &'a Vm,
+    up: bool,
+    memory: &'static str,
+    back: Vec<String>,
+    /// The starts that fail before one works.
+    fails: u32,
+    /// Set as it is suspended, as by a Ctrl-C soon after.
+    stops: Option<&'a AtomicBool>,
+}
+
+impl<'a> Fake<'a> {
+    fn new(vm: &'a Vm, memory: &'static str) -> Fake<'a> {
+        Fake {
+            vm,
+            up: true,
+            memory,
+            back: Vec::new(),
+            fails: 0,
+            stops: None,
+        }
+    }
+}
+
+impl Guest for Fake<'_> {
+    fn runs(&self) -> bool {
+        self.up
+    }
+
+    fn refuse(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn suspend(&mut self, _: &mut dyn FnMut(&str)) -> Result<()> {
+        assert!(self.up);
+        leave_with(self.vm, self.memory);
+        self.up = false;
+        if let Some(stop) = self.stops {
+            stop.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn start(&mut self) -> Result<()> {
+        assert!(!self.up);
+        if self.fails > 0 {
+            self.fails -= 1;
+            bail!("no start this time");
+        }
+        self.back.push(use_up(self.vm)?);
+        self.up = true;
+        Ok(())
+    }
+}
+
+/// No Ctrl-C.
+static GO: AtomicBool = AtomicBool::new(false);
+
+fn disk(vm: &Vm) -> Vec<u8> {
+    std::fs::read(vm.disk()).unwrap()
+}
+
+/// Takes the snapshot `one` of `vm` with `first` in its memory, whose guest then writes its disk.
+fn one_then_more(vm: &Vm, first: &'static str) {
+    let mut guest = Fake::new(vm, first);
+    let s = take_running(vm, Some("one"), &mut guest, &mut |_| {}, &GO).unwrap();
+    assert!(s.memory);
+    assert!(
+        super::super::held(vm, &s)
+            .describe()
+            .ends_with(", with its memory")
+    );
+    assert!(guest.up);
+    assert_eq!(guest.back, [first]);
+    assert!(!suspend::saved(vm));
+    raw_image(&vm.disk(), b'b');
+}
+
+/// A running VM's snapshot holds its memory and its disk at one moment, and leaves it running. The
+/// way back keeps the present the same way first, says under which name, and brings both back;
+/// and so does the way back from there, to the present that was.
+#[test]
+fn a_vm_goes_back_to_what_was_open_then_and_forth_again() {
+    let env = Env::new("checkpoint");
+    let vm = x86_vm(&env, None);
+    one_then_more(&vm, "a letter");
+    let mut guest = Fake::new(&vm, "a letter, longer");
+    let mut said = Vec::new();
+    let done = go_back(
+        &vm,
+        "one",
+        &mut guest,
+        &mut |l| said.push(l.to_string()),
+        &GO,
+    )
+    .unwrap();
+    assert_eq!(guest.back, ["a letter"]);
+    assert_eq!(disk(&vm), filled(b'a'));
+    let kept = names(&vm);
+    assert_eq!(kept.len(), 2);
+    let present = kept.iter().find(|n| *n != "one").unwrap();
+    assert!(present.starts_with("before going back "), "{present}");
+    assert!(
+        done.ends_with(&format!("kept as the snapshot {present:?}")),
+        "{done}"
+    );
+    assert!(
+        said[0].contains(&format!("as the snapshot {present:?}")),
+        "{said:?}"
+    );
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+
+    go_back(&vm, present, &mut guest, &mut |_| {}, &GO).unwrap();
+    assert_eq!(guest.back, ["a letter", "a letter, longer"]);
+    assert_eq!(disk(&vm), filled(b'b'));
+}
+
+/// Whatever fails once the VM stands still, it starts again with all that was open: where the
+/// snapshot can't be taken, or was stopped, where the old one can't be put back, and where the VM
+/// does not start from it.
+#[test]
+fn a_vm_that_was_suspended_starts_again_whatever_fails() {
+    let env = Env::new("checkpoint-fails");
+    let vm = x86_vm(&env, None);
+    let stop = AtomicBool::new(false);
+    let mut guest = Fake::new(&vm, "open");
+    guest.stops = Some(&stop);
+    let e = take_running(&vm, Some("one"), &mut guest, &mut |_| {}, &stop).unwrap_err();
+    assert!(
+        e.to_string().starts_with("the snapshot was stopped"),
+        "{e:#}"
+    );
+    assert!(guest.up && !stop.load(Ordering::SeqCst));
+    assert_eq!(guest.back, ["open"]);
+    assert!(names(&vm).is_empty());
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+
+    one_then_more(&vm, "open");
+    // The present can't be kept.
+    let mut guest = Fake::new(&vm, "unsaved");
+    guest.stops = Some(&stop);
+    let e = go_back(&vm, "one", &mut guest, &mut |_| {}, &stop).unwrap_err();
+    assert!(
+        format!("{e:#}").starts_with("t did not go back to \"one\""),
+        "{e:#}"
+    );
+    assert_eq!((guest.up, names(&vm).len()), (true, 1));
+    // The old one doesn't start.
+    guest.stops = None;
+    guest.fails = 1;
+    let e = go_back(&vm, "one", &mut guest, &mut |_| {}, &stop).unwrap_err();
+    let e = format!("{e:#}");
+    assert!(e.contains("and is as it was: no start this time"), "{e}");
+    assert_eq!((guest.up, names(&vm).len()), (true, 2));
+    // The old one can't be put back.
+    let one = find(&vm, "one").unwrap();
+    let vars = super::super::dir_of(&vm, &one.id).join("files/OVMF_VARS.fd");
+    std::fs::write(vars, "").unwrap();
+    let e = go_back(&vm, "one", &mut guest, &mut |_| {}, &stop).unwrap_err();
+    assert!(format!("{e:#}").contains("is as it was: "), "{e:#}");
+    assert!(guest.up);
+    assert_eq!(guest.back, ["unsaved"; 3]);
+    assert_eq!(disk(&vm), filled(b'b'));
+}
+
+/// What a snapshot of a running VM can't be taken of, or has no room for, is refused before the
+/// guest stands still, with how to take one of the VM shut down; and one without memory is
+/// nothing to go back to.
+#[test]
+fn a_snapshot_of_a_running_vm_that_cannot_be_is_refused_first() {
+    let env = Env::new("checkpoint-refused");
+    let mut vm = x86_vm(&env, None);
+    let none = AtomicBool::new(false);
+    take(&vm, Some("off"), &mut |_| {}, &none).unwrap();
+    let mut guest = Fake::new(&vm, "open");
+    let e = go_back(&vm, "off", &mut guest, &mut |_| {}, &none).unwrap_err();
+    assert!(
+        e.to_string().contains("keeps no memory to go back to"),
+        "{e}"
+    );
+    assert!(go_back(&vm, "none", &mut guest, &mut |_| {}, &none).is_err());
+    assert!(guest.up);
+    let one = ready(&vm, &guest, 1, u64::MAX).unwrap();
+    ready(&vm, &guest, 2, 2 * one).unwrap();
+    let e = ready(&vm, &guest, 2, 2 * one - 1).unwrap_err().to_string();
+    assert!(
+        e.contains("and as much again when you go back to it"),
+        "{e}"
+    );
+    assert!(ready(&vm, &guest, 1, one - 1).is_err());
+    drop(guest);
+    vm.config.disk = env.root.join("elsewhere.img");
+    let guest = Fake::new(&vm, "open");
+    let e = ready(&vm, &guest, 1, u64::MAX).unwrap_err().to_string();
+    assert!(
+        e.starts_with("t is running: shut it down first (reims-ctl stop t)"),
+        "{e}"
+    );
+    assert!(e.contains("elsewhere.img is not in snapshots"), "{e}");
+}

@@ -28,6 +28,7 @@ prints (`where.exe reims-ctl` on Windows).
 |---|---|
 | `list_vms`, `vm_status` | say which VMs there are and how they are |
 | `start_vm`, `stop_vm`, `suspend_vm`, `resume_vm` | the same as the commands of those names |
+| `checkpoint`, `go_back` | keep a running VM as it is, with its open apps, and put it back to that later. What it was before going back is kept too |
 | `screenshot` | a picture of a display, at the size the client asks for, or of one part of it. It can also save one to a new PNG file |
 | `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
@@ -38,10 +39,12 @@ prints (`where.exe reims-ctl` on Windows).
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
 
-It can't change a VM's settings, make or delete a VM, or run a command on your computer.
-`stop_vm` asks macOS to shut down and never cuts its power. The only files it writes are
-new pictures and recordings, where the client says; it replaces none. The only ones it reads are
-those the client names for `send_files`, each by itself: it takes no folder.
+It can't change a VM's settings, make or delete a VM or a checkpoint, or run a command on your
+computer. `reims-ctl snapshot list` shows the checkpoints and the space they take, and
+`reims-ctl snapshot delete` deletes one while the VM is shut down. `stop_vm` asks macOS to shut
+down and never cuts its power. The only files the server writes are new pictures and recordings,
+where the client says; it replaces none. The only ones it reads are those the client names for
+`send_files`, each by itself: it takes no folder.
 
 ## Good to know
 

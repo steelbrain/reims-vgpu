@@ -165,6 +165,10 @@ struct Record {
     headless: bool,
     /// The length of [`STATE`].
     state_bytes: u64,
+    /// Whether reims-ctl itself changes [`Self::files`], as it takes or puts back a snapshot, which
+    /// leaves the guest's data as it was: they are not held against what they were then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    changing: bool,
     /// The VM's files as they were.
     files: Vec<Stamp>,
 }
@@ -333,6 +337,7 @@ pub(crate) fn suspended_on(dir: &Path, files: &[PathBuf]) {
         tsc_frequency: 0,
         headless: true,
         state_bytes: 0,
+        changing: false,
         files: files.iter().map(stamp).collect(),
     };
     std::fs::create_dir_all(dir.join(DIR)).unwrap();
@@ -604,6 +609,7 @@ pub fn suspend(
         tsc_frequency,
         headless: runtime::started_headless(vm),
         state_bytes: 0,
+        changing: false,
         files: Vec::new(),
     };
 
@@ -659,7 +665,7 @@ fn not_running(vm: &Vm, status: &str) -> String {
 }
 
 /// Refuses a VM this version does not suspend.
-fn supported(vm: &Vm, host: Host) -> Result<()> {
+pub fn supported(vm: &Vm, host: Host) -> Result<()> {
     let name = vm.name();
     if vm.config.profile != Profile::Q35X86_64 {
         bail!("{name} is an arm64 VM, and only x86-64 VMs can be suspended in this version");
@@ -728,9 +734,14 @@ fn refuse_usb_storage(vm: &Vm, devices: &[crate::usb::HostDevice]) -> Result<()>
     }
 }
 
+/// The most a state of `vm` takes on the disk.
+pub fn needs(vm: &Vm) -> u64 {
+    vm.config.memory_mib.saturating_add(BESIDE_RAM_MIB) << 20
+}
+
 /// Refuses a suspend its disk has no room for, with `free` bytes free.
 fn room(vm: &Vm, free: u64) -> Result<()> {
-    let needs = vm.config.memory_mib.saturating_add(BESIDE_RAM_MIB) << 20;
+    let needs = needs(vm);
     if free < needs {
         bail!(
             "suspending {} can take {} on the disk that holds {}, which has {} free: free some \
@@ -1440,7 +1451,7 @@ pub fn open(vm: &Vm) -> Result<Saved> {
             packed::check(&state)?;
         }
         for was in &record.files {
-            if Stamp::of(&was.path)? != *was {
+            if !record.changing && Stamp::of(&was.path)? != *was {
                 bail!(
                     "{} changed since {} was suspended, and the guest, brought back, would \
                      destroy what is on it now",
@@ -1472,6 +1483,100 @@ pub fn kept(vm: &Vm, why: &anyhow::Error) -> String {
          the next start tries it again. Or reims-ctl start {name} --discard-suspended gives that \
          state up and boots it fresh, which loses what was unsaved in its open apps"
     )
+}
+
+// ------------------------------------------------------------------ in a snapshot
+
+/// Keeps the state the suspended `vm` has, and the QEMU it comes back on, in the new directory
+/// `to` of a snapshot of it: the same files by another name where the file system links them, as
+/// nothing writes them again.
+pub fn keep_in(vm: &Vm, to: &Path) -> Result<()> {
+    crate::os::create_private_dir(to)
+        .with_context(|| format!("create {}", crate::paths::tilde(to)))?;
+    for part in [DIR, QEMU] {
+        let from = vm.dir.join(part);
+        if from.is_dir() {
+            link_tree(&from, &to.join(part)).context("keep its memory")?;
+        }
+    }
+    Ok(())
+}
+
+/// The space the state kept in `from` takes ([`keep_in`]).
+pub fn kept_bytes(from: &Path) -> u64 {
+    let state = std::fs::metadata(from.join(DIR).join(STATE));
+    state.map(|m| crate::os::allocated(&m)).unwrap_or(0)
+}
+
+/// Why the state kept in `from` can't be `vm`'s again; `None` where it can. It names the VM's
+/// files by their whole paths, and so does the command it comes back on.
+pub fn unfit(vm: &Vm, from: &Path) -> Option<String> {
+    let ours = |f: &Path| f.starts_with(&vm.dir) || vm.files().iter().any(|o| o == f);
+    match read_in(from) {
+        Ok(r) if r.files.iter().all(|f| ours(&f.path)) => None,
+        Ok(_) => Some(format!("{} was moved or renamed since", vm.name())),
+        Err(e) => Some(format!("{e:#}")),
+    }
+}
+
+/// Makes `vm`, which is off and has no state, suspended with the one kept in `from`. Its files are
+/// taken as they are ([`settle`]), so they have to be as the snapshot has them. Run again after a
+/// cut, it ends the same.
+pub fn put_in(vm: &Vm, from: &Path) -> Result<()> {
+    for left in [PART, USED, QEMU, DIR] {
+        let left = vm.dir.join(left);
+        if left.exists() {
+            std::fs::remove_dir_all(&left)
+                .with_context(|| format!("remove {}", crate::paths::tilde(&left)))?;
+        }
+    }
+    let part = vm.dir.join(PART);
+    crate::os::create_private_dir(&part)?;
+    link_tree(&from.join(DIR), &part).context("put its memory back")?;
+    if from.join(QEMU).is_dir() {
+        link_tree(&from.join(QEMU), &vm.dir.join(QEMU)).context("put its QEMU back")?;
+    }
+    let mut r = read_in(from)?;
+    r.changing = true;
+    write_record(&part.join(RECORD), &r)?;
+    std::fs::rename(&part, vm.dir.join(DIR))?;
+    let _ = crate::os::sync_dir(&vm.dir);
+    Ok(())
+}
+
+/// Says that reims-ctl changes the files of the suspended `vm` from now ([`Record::changing`]), for
+/// a snapshot of it. A file another disk's data is in, which no snapshot keeps, is refused: `kept`
+/// are the VM's that one keeps.
+pub fn unsettle(vm: &Vm, kept: &[PathBuf]) -> Result<()> {
+    let mut r = read(vm)?;
+    let real = crate::paths::real;
+    let ours = |f: &Stamp| kept.iter().any(|k| real(k) == real(&f.path));
+    if let Some(f) = r.files.iter().find(|f| !ours(f)) {
+        bail!(
+            "{} has {} too, which no snapshot keeps, and it would not fit its memory later",
+            vm.name(),
+            crate::paths::tilde(&f.path)
+        );
+    }
+    r.changing = true;
+    write_record(&vm.dir.join(DIR).join(RECORD), &r)
+}
+
+/// Takes the files of the suspended `vm` as they are now for those its guest left.
+pub fn settle(vm: &Vm) -> Result<()> {
+    let mut r = read(vm)?;
+    r.changing = false;
+    for f in &mut r.files {
+        *f = Stamp::of(&f.path)?;
+    }
+    write_record(&vm.dir.join(DIR).join(RECORD), &r)
+}
+
+/// Writes `r` to a file of its own in the place of `file`, which a snapshot may have by another
+/// name.
+fn write_record(file: &Path, r: &Record) -> Result<()> {
+    crate::record::replace_private(file, toml::to_string(r)?.as_bytes())
+        .with_context(|| format!("write {}", crate::paths::tilde(file)))
 }
 
 impl Saved {

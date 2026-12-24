@@ -33,7 +33,7 @@ fn tags(disk: &Path) -> Vec<String> {
 }
 
 /// A raw image of 4 MiB: `fill` in its first 2 MiB, a hole after.
-fn raw_image(p: &Path, fill: u8) {
+pub(super) fn raw_image(p: &Path, fill: u8) {
     use crate::os::FileExt;
     let f = std::fs::File::create(p).unwrap();
     f.write_all_at(&vec![fill; 2 * MIB as usize], 0).unwrap();
@@ -97,7 +97,7 @@ fn new_qcow2(img: &Path, disk: &Path, fill: u8) {
 }
 
 /// The 4 MiB a disk holds, `fill` in its first half.
-fn filled(fill: u8) -> Vec<u8> {
+pub(super) fn filled(fill: u8) -> Vec<u8> {
     let mut v = vec![fill; 2 * MIB as usize];
     v.resize(4 * MIB as usize, 0);
     v
@@ -106,7 +106,7 @@ fn filled(fill: u8) -> Vec<u8> {
 /// An x86-64 VM `t` in the registry, on a qcow2 disk filled with `a` where `img` makes one, else
 /// on a raw one, with its OVMF variables and OpenCore image (any bytes: a snapshot reads none
 /// of them).
-fn x86_vm(env: &Env, img: Option<&Path>) -> Vm {
+pub(super) fn x86_vm(env: &Env, img: Option<&Path>) -> Vm {
     let dir = env.root.join("vms").join("t");
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = crate::vm::tests::x86_64_config();
@@ -146,7 +146,7 @@ fn register(vm: &Vm) {
 /// The files in `dir` a restore or take left beside the VM's, or in `snapshots` half made, and
 /// any a save left beside a file it wrote whole ([`crate::record::left_beside`]): the VM's
 /// settings, the restore's journal and each snapshot's record.
-fn leftovers(vm: &Vm) -> Vec<String> {
+pub(super) fn leftovers(vm: &Vm) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(&vm.dir)
         .unwrap()
         .flatten()
@@ -174,7 +174,7 @@ fn leftovers(vm: &Vm) -> Vec<String> {
     v
 }
 
-fn names(vm: &Vm) -> Vec<String> {
+pub(super) fn names(vm: &Vm) -> Vec<String> {
     list(vm).unwrap().into_iter().map(|s| s.name).collect()
 }
 

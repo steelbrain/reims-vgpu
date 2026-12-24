@@ -1,7 +1,9 @@
 //! A VM's snapshots: its persistent state at one moment, under a name, to go back to. The CLI's
 //! `snapshot` commands and the interface's snapshots view are callers of this module alone.
 //!
-//! A snapshot keeps what the VM keeps between its runs, and none of its memory or devices' state:
+//! A snapshot keeps what the VM keeps between its runs, and, where it is taken of a VM that runs
+//! ([`checkpoint`]), its memory and devices' state with it, as a suspend saves them
+//! ([`crate::suspend::keep_in`]):
 //! - each disk of its own, one in its directory: a qcow2 disk as an internal snapshot of the
 //!   image, `reims-ctl-<id>`, which `qemu-img snapshot` makes with the qemu-img reims-ctl runs
 //!   (`install::qemu_img`), instant and the same on every file system; a raw disk (every arm64
@@ -35,6 +37,7 @@
 //! a snapshot, as a newer build may write one, is left out of the list, and its snapshot kept:
 //! what tidies the disks goes by the snapshots' directories ([`tidy`]).
 
+pub mod checkpoint;
 mod qcow2;
 
 use crate::copy;
@@ -56,6 +59,9 @@ use std::time::Duration;
 
 /// The directory of a VM's snapshots, in its directory.
 pub const DIR: &str = "snapshots";
+
+/// In a snapshot's directory, the memory of the VM it was taken of as it ran.
+const MEMORY: &str = "memory";
 
 /// A snapshot's record, in its directory.
 const RECORD: &str = "snapshot.toml";
@@ -127,6 +133,11 @@ pub struct Snapshot {
     /// the later ones at the VM's next start.
     #[serde(default)]
     pub migrations: u32,
+    /// Whether it was taken of the VM as it ran, and keeps its memory: put back, the VM is
+    /// suspended with it, and goes on from there at its next start. An older reims-ctl puts the
+    /// rest back alone, as a VM whose power was cut then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory: bool,
     /// The small files it keeps, by their paths in the VM's directory.
     #[serde(default)]
     pub files: Vec<PathBuf>,
@@ -159,6 +170,8 @@ struct Parts {
     /// Its own small files that change.
     files: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
+    /// Its memory too: it is suspended.
+    memory: bool,
 }
 
 /// `p`, a path of the VM's settings, relative to its directory, where it is in it: one of the
@@ -175,6 +188,7 @@ fn parts(vm: &Vm) -> Parts {
         disks: Vec::new(),
         files: Vec::new(),
         left_out: Vec::new(),
+        memory: false,
     };
     let outside = "used in place, outside the VM's directory";
     match own(vm, &c.disk) {
@@ -284,17 +298,23 @@ pub struct Held {
     pub unknown: bool,
     /// It holds a raw disk in full, copied where the file system makes no reflink.
     pub copied: bool,
+    /// It holds the VM's memory.
+    pub memory: bool,
 }
 
 impl Held {
     /// For the list: `1.2 GB`; `20.1 GB, a full copy`; `unknown`.
     pub fn describe(&self) -> String {
-        if self.unknown {
+        let space = if self.unknown {
             "unknown".into()
         } else if self.copied {
             format!("{}, a full copy", size(self.bytes))
         } else {
             size(self.bytes)
+        };
+        match self.memory {
+            true => format!("{space}, with its memory"),
+            false => space,
         }
     }
 }
@@ -326,6 +346,10 @@ pub fn held(vm: &Vm, s: &Snapshot) -> Held {
                     .unwrap_or(0);
             }
         }
+    }
+    if s.memory {
+        h.memory = true;
+        h.bytes += crate::suspend::kept_bytes(&d.join(MEMORY));
     }
     let small = s
         .files
@@ -750,6 +774,33 @@ pub fn take(
     take_parts(vm, &parts(vm), name, progress, cancel)
 }
 
+/// [`take`] of `vm` as it is suspended, its memory with it. It stays suspended, also where the
+/// take fails.
+fn take_suspended(
+    vm: &Vm,
+    name: &str,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<Snapshot> {
+    let _busy = RUNNING.one();
+    let _held = crate::hold::with_disk(vm, "taking a snapshot of it")?;
+    refuse_cut_off(vm)?;
+    stopped(vm, "take the snapshot")?;
+    let p = Parts {
+        memory: true,
+        ..parts(vm)
+    };
+    let kept = p.disks.iter().map(|(d, _)| d).chain(&p.files);
+    let mut kept: Vec<PathBuf> = kept.map(|f| vm.dir.join(f)).collect();
+    // The firmware's code, which nothing writes.
+    kept.extend(vm.config.q35.as_ref().map(|q| vm.path(&q.firmware_code)));
+    crate::suspend::unsettle(vm, &kept)?;
+    let taken = take_parts(vm, &p, Some(name), progress, cancel);
+    // Where this fails, its record goes on saying that its files are changed by reims-ctl.
+    let _ = crate::suspend::settle(vm);
+    taken
+}
+
 /// Refuses a snapshot of an arm64 VM whose first boot is left ([`crate::first_boot::left`]): its
 /// disk needs that boot finished with the copies its restore left beside it, which the finish
 /// removes for good, so a VM put back on that disk later would never start.
@@ -777,6 +828,18 @@ fn migrations(vm: &Vm) -> Result<u32> {
     })
 }
 
+/// The name of a new snapshot of `vm`: `name`, or the time now; refused where another has it.
+fn new_name(vm: &Vm, name: Option<&str>) -> Result<String> {
+    let name = match name {
+        Some(n) => check_name(n)?,
+        None => crate::os::now_stamp("%Y-%m-%d %H:%M:%S"),
+    };
+    if list(vm)?.iter().any(|s| s.name == name) {
+        bail!("{} already has a snapshot named {name:?}", vm.name());
+    }
+    Ok(name)
+}
+
 /// [`take`] of the VM's parts `p`.
 fn take_parts(
     vm: &Vm,
@@ -785,14 +848,7 @@ fn take_parts(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
-    let existing = list(vm)?;
-    let name = match name {
-        Some(n) => check_name(n)?,
-        None => crate::os::now_stamp("%Y-%m-%d %H:%M:%S"),
-    };
-    if existing.iter().any(|s| s.name == name) {
-        bail!("{} already has a snapshot named {name:?}", vm.name());
-    }
+    let name = new_name(vm, name)?;
     let level = migrations(vm)?;
     tidy(vm, p, progress);
     let id = new_id();
@@ -894,6 +950,10 @@ fn take_into(
             how: How::Internal,
         });
     }
+    if p.memory {
+        check_cancel(cancel)?;
+        crate::suspend::keep_in(vm, &part.join(MEMORY))?;
+    }
     let s = Snapshot {
         id: id.to_string(),
         name,
@@ -902,6 +962,7 @@ fn take_into(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64),
         migrations: level,
+        memory: p.memory,
         files,
         absent,
         disks,
@@ -1166,7 +1227,7 @@ fn internal(vm: &Vm, s: &Snapshot) -> Vec<PathBuf> {
 /// copied back in full, said first through `progress`. A restore that fails, or that `cancel`
 /// stops before it puts the files in place, leaves the VM as it was; so does one of a snapshot
 /// that holds an empty file. One cut off part way (its [`Journal`] there) finishes when run
-/// again. What it did, to say.
+/// again. One that keeps the VM's memory leaves it suspended with it. What it did, to say.
 pub fn restore(
     vm: &Vm,
     name: &str,
@@ -1175,9 +1236,12 @@ pub fn restore(
 ) -> Result<String> {
     let _busy = RUNNING.one();
     let _held = crate::hold::with_disk(vm, "restoring a snapshot of it")?;
-    crate::suspend::refuse_saved(vm, "its snapshots wait")?;
-    stopped(vm, "restore the snapshot")?;
     let journal = read_journal(vm)?;
+    // The last act of a restore of a VM's memory leaves it suspended.
+    if journal.is_none() {
+        crate::suspend::refuse_saved(vm, "its snapshots wait")?;
+    }
+    stopped(vm, "restore the snapshot")?;
     let s = match &journal {
         Some(j) if j.name != name => return refuse_cut_off(vm).map(|()| String::new()),
         Some(j) => (list(vm)?.into_iter())
@@ -1206,13 +1270,22 @@ pub fn restore(
         }
     }
     migrations(vm)?;
-    let done = format!(
+    let mut done = format!(
         "{}: back as it was in {:?}, taken {}",
         vm.name(),
         s.name,
         s.taken
     );
-    match journal {
+    if s.memory {
+        done.push_str(&match unfit(vm, &s) {
+            None => format!(
+                ", and suspended with what was open then: reims-ctl start {} goes on from there",
+                vm.name()
+            ),
+            Some(why) => format!(", without what was open then, as {why}"),
+        });
+    }
+    let done = match journal {
         // Cut off once it changed a disk's data: on to the end.
         Some(mut j) if j.step >= Step::Apply => match resume(vm, &s, &settings, &mut j, progress) {
             Ok(()) => Ok(format!("{done}, the restore that was cut off finished")),
@@ -1246,7 +1319,16 @@ pub fn restore(
             };
             fresh(vm, &s, &d, &settings, &mut j, progress, cancel).map(|()| done)
         }
+    }?;
+    if s.memory && crate::suspend::saved(vm) {
+        crate::suspend::settle(vm)?;
     }
+    Ok(done)
+}
+
+/// Why the memory snapshot `s` keeps can't be `vm`'s again; `None` where it can.
+fn unfit(vm: &Vm, s: &Snapshot) -> Option<String> {
+    crate::suspend::unfit(vm, &dir_of(vm, &s.id).join(MEMORY))
 }
 
 /// A restore from its start, `j` its journal: what it changes is undone where it fails or is
@@ -1492,6 +1574,9 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
     }
     if let Some(r) = &j.replaced {
         let _ = std::fs::remove_file(vm.dir.join(r));
+    }
+    if s.memory && unfit(vm, s).is_none() {
+        crate::suspend::put_in(vm, &dir_of(vm, &s.id).join(MEMORY))?;
     }
     if s.migrations < migrations(vm)? {
         crate::migrate::defer(&vm.dir)?;
