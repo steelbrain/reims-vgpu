@@ -105,9 +105,14 @@ get() {
   say "Unpacking it into $dir"
   tar -C "$work" -xzf "$work/archive" || die "the archive did not unpack: is the disk full?"
   new=$work/$name
-  "$new/bin/reims-ctl" --version >/dev/null 2>"$work/why" ||
-    die "reims-ctl $version doesn't run on this computer, and nothing was kept: $(sed -n 1p "$work/why")
-A release needs a system as new as Ubuntu 24.04, or macOS 26. On an older Linux, build it from its source: https://github.com/steelbrain/reims-vgpu"
+  # The archive says the glibc its programs need: on an older system reims-ctl itself can still run
+  # where its QEMU doesn't.
+  needs=$(sed -n 's/^- glibc \([0-9.]*\) or later.*/\1/p' "$new/THIRD-PARTY.txt" 2>/dev/null) || needs=''
+  has=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p') || has=''
+  if [ -n "$needs" ] && [ -n "$has" ] && [ "$(printf '%s\n' "$needs" "$has" | sort -V | sed -n 1p)" != "$needs" ]; then
+    too_old "it needs glibc $needs or later, and this system has $has"
+  fi
+  "$new/bin/reims-ctl" --version >/dev/null 2>"$work/why" || too_old "$(sed -n 1p "$work/why")"
   [ "$channel" = stable ] || echo "$channel" >"$new/update-channel"
   mv "$new" "$dir"
 
@@ -185,6 +190,10 @@ desktop() {
   [ "$platform" = macos-arm64 ] || [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]
 }
 
+too_old() {
+  die "reims-ctl $version doesn't run on this computer, and nothing was kept: $1
+A release needs a system as new as Ubuntu 24.04, or macOS 26. On an older Linux, build it from its source: https://github.com/steelbrain/reims-vgpu"
+}
 say() { echo "==> $*"; }
 die() {
   echo "get.sh: $*" >&2
