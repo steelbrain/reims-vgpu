@@ -5,6 +5,9 @@
 //! setting. Each trial is a process of its own with a time limit, and after a crash, a hang or a
 //! lost card nothing more is sent to any.
 
+// A program of its own beside the library, with no platform to take a clock or threads from.
+#![allow(clippy::disallowed_methods)]
+
 use std::ffi::{OsString, c_void};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -192,7 +195,7 @@ fn every() -> Result<(), String> {
             "{} ({:04x}:{:04x}), driver {}",
             card.name, card.vendor, card.device, card.driver
         ));
-        let mut probed = |what: &str, report: &mut Report| {
+        let probed = |what: &str, report: &mut Report| {
             report.say(&format!("  encprobe's check \"{what}\": started"));
             let mut command = Command::new(&probe);
             command
@@ -595,8 +598,8 @@ impl Desc {
     }
 
     fn name(&self) -> String {
-        let units: Vec<u16> = (self.0.chunks_exact(2).take(128))
-            .map(|pair| pair.try_into().map_or(0, u16::from_le_bytes))
+        let units: Vec<u16> = (self.0.as_chunks::<2>().0.iter().take(128))
+            .map(|&pair| u16::from_le_bytes(pair))
             .take_while(|&unit| unit != 0)
             .collect();
         String::from_utf16_lossy(&units)
