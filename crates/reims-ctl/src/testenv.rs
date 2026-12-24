@@ -131,6 +131,14 @@ pub fn unattended_socket(sock: &Path) {
     }
 }
 
+/// A listener at `sock`, whose directory is made where it is not there. A VM's socket goes into the
+/// runtime directory on Windows (`Vm::qmp_socket_made`), which a start makes, and which a computer
+/// that never started a VM lacks: a bind says WSAENETDOWN there.
+fn listen(sock: &Path) -> UnixListener {
+    std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    UnixListener::bind(sock).unwrap()
+}
+
 /// A QMP server at `sock` that greets, replies to each command but qmp_capabilities with the whole
 /// reply `reply` gives for it, its `return` or QMP's `error`, and records those commands' names.
 /// Each client is served on a thread of its own, where QEMU serves one at a time (qmp.rs,
@@ -143,7 +151,7 @@ pub fn fake_qmp(
     sock: &Path,
     reply: impl Fn(&Value) -> Value + Send + 'static,
 ) -> Arc<Mutex<Vec<String>>> {
-    let listener = UnixListener::bind(sock).unwrap();
+    let listener = listen(sock);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
     let reply = Arc::new(Mutex::new(reply));
@@ -169,7 +177,7 @@ pub fn fake_qmp(
 /// A QMP server at `sock` as QEMU serves one: a client at a time, greeted and each of its
 /// commands answered, and the next accepted only once that one has left (qmp.rs).
 pub fn one_client_qmp(sock: &Path) {
-    let listener = UnixListener::bind(sock).unwrap();
+    let listener = listen(sock);
     std::thread::spawn(move || {
         for conn in listener.incoming().map_while(Result::ok) {
             serve_qmp(conn, |_| json!({ "return": {} }));
