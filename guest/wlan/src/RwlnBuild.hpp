@@ -39,6 +39,11 @@ static constexpr const char *kRwlnKernels[] = {
 // Whether `version`, the kernel's own version text, names one of them.
 inline bool rwlnKernelKnown(const char *version)
 {
+#if defined(__arm64e__)
+	// No arm64 guest has run the kext yet, and an arm64 kernel has the version text of the x86-64
+	// one of its build, up to the architecture's name.
+	return false;
+#endif
 	for (const char *known : kRwlnKernels) {
 		for (const char *at = version; *at; at++) {
 			size_t n = 0;

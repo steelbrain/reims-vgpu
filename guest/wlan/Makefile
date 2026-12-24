@@ -6,6 +6,9 @@
 # the guest's kernel collection.
 #
 #   make        build/ReimsWlan.kext, for macOS 26, and build/15/ReimsWlan15.kext, for macOS 15
+#   make ARCH_NAME=arm64e BUILD=build/arm64e
+#               macOS 26's for an arm64 guest, in a build directory of its own: it compiles and is
+#               staged, and no guest has run it, so it is in no set and starts on no kernel
 #   make test   both, with the layouts Graft holds a guest's classes to, and the native tests of
 #               the kext's own rules (tests/*.cpp, against the headers they test), for each
 #   make test-14  build/14/ReimsWlan14.kext, for macOS 14, and its tests: not finished
@@ -35,7 +38,10 @@ KEXT     = $(BUILD)/$(BUNDLE).kext
 BINARY   = $(KEXT)/Contents/MacOS/$(NAME)
 NOTICE   = $(KEXT)/Contents/Resources/NOTICE
 
-ARCH = -arch x86_64 -isysroot $(SDK) -mmacosx-version-min=11.0
+# The guest's architecture: x86_64, or arm64e, whose kexts are built for macOS 13 and later.
+ARCH_NAME ?= x86_64
+ARCH = -arch $(ARCH_NAME) -isysroot $(SDK) \
+	-mmacosx-version-min=$(if $(filter arm64e,$(ARCH_NAME)),13.0,11.0)
 GRAFT_SDK ?= ../graft/sdk
 WIRE = ../../crates/reims-vgpu-wireless/include
 

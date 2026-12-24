@@ -36,6 +36,10 @@ constexpr uint64_t buffersAt(uint32_t ring)
 constexpr uint64_t kControlSize = ringAt(RWL_RINGS);
 constexpr uint64_t kDataSize = buffersAt(RWL_RINGS);
 
+// The smaller of the guests' pages: an arm64 guest's have 16 KiB, which its headers give no
+// constant for.
+constexpr uint32_t kPage = 4096;
+
 // Lets the device read and write the machine's memory. macOS 11 has only the older method, which later
 // SDKs deprecate for its new name.
 void masterBus(IOPCIDevice *device, bool on)
@@ -49,7 +53,7 @@ void masterBus(IOPCIDevice *device, bool on)
 
 constexpr bool fits(uint32_t ring, uint32_t most)
 {
-	return kShapes[ring].size >= most && kShapes[ring].size <= PAGE_SIZE_64 &&
+	return kShapes[ring].size >= most && kShapes[ring].size <= kPage &&
 	       buffersAt(ring) % kShapes[ring].size == 0;
 }
 static_assert(fits(RWL_RING_TRANSMIT, RWL_FRAME_MAX) && fits(RWL_RING_RECEIVE, RWL_FRAME_MAX) &&
