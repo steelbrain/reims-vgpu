@@ -8924,8 +8924,9 @@ mod tests {
         }
 
         /// The byte the test writes at byte `at` of the plane's texels, laid out with no gap:
-        /// never 0, and other than its neighbours'. Below 0x7c, so no half float is a NaN, whose
-        /// bits a driver's copy of a compressed half-float image may change (RADV's does).
+        /// never 0, and other than its neighbours'. Below 0x7c, so no half float is a NaN: some
+        /// drivers copy a compressed float image as values, which changes the bits of a
+        /// signalling NaN.
         fn byte(at: u64) -> u8 {
             1 + (at % 113) as u8
         }
