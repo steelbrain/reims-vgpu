@@ -30,8 +30,8 @@ use uuid::Uuid;
 use crate::aux::{self, Nvram};
 use crate::gpt::Table;
 use crate::pipeline::{
-    self, AUX_TRIMMED, DISK, EACS_AUX, EACS_ISC, Event, MACHINE_IDENTIFIER, Restore, Restored,
-    Secrets,
+    self, AUX_TRIMMED, CONFIG, DISK, EACS_AUX, EACS_ISC, Event, MACHINE_IDENTIFIER, Restore,
+    Restored, Secrets,
 };
 use crate::plan::{Data, Entry, Node};
 use crate::tss::ApNonces;
@@ -248,8 +248,11 @@ fn path_of(inodes: &BTreeMap<u64, fs::Inode>, id: u64) -> Option<String> {
     None
 }
 
-/// What to say where a VM's Data volume can't be kept.
-fn not_kept(e: reims_apfs::Error) -> anyhow::Error {
+/// What to say where the Data volume of the VM in `dir` can't be kept. The disk of a VM that
+/// Virtualization.framework installed is encrypted with FileVault off too (measured: a 14.6.1 VM,
+/// whose volumes diskutil calls "Encrypted at rest"), and it has no [`CONFIG`]. A restore of ours
+/// writes one, and only FileVault encrypts its disk.
+fn not_kept(e: reims_apfs::Error, dir: &Path) -> anyhow::Error {
     use reims_apfs::keep::Why;
     let reims_apfs::Error::NotKept { why, what } = &e else {
         return anyhow::Error::new(e).context("read the VM's disk");
@@ -258,6 +261,11 @@ fn not_kept(e: reims_apfs::Error) -> anyhow::Error {
         Why::Unclean => anyhow!(
             "macOS was not shut down when the VM last ended, so its disk is not whole. Start the \
              VM, shut macOS down from its Apple menu, and upgrade it then"
+        ),
+        Why::Encrypted if !dir.join(CONFIG).exists() => anyhow!(
+            "Apple's own virtualization installed this VM, not reims-ctl, so its disk is encrypted \
+             even with FileVault off, and an upgrade can't keep an encrypted disk. For a newer \
+             macOS, make a new VM with `reims-ctl create`, and copy your files over to it"
         ),
         Why::Encrypted => anyhow!(
             "FileVault is on, and an upgrade can't keep an encrypted disk. Turn FileVault off in \
@@ -304,7 +312,7 @@ impl Found {
         let disk = dir.join(DISK);
         let table = table(&disk)?;
         let c = main_container(&disk, &table)?;
-        let data = keep::data(&c).map_err(not_kept)?;
+        let data = keep::data(&c).map_err(|e| not_kept(e, dir))?;
         ensure!(
             aux::policy_nonces(&aux).is_some(),
             "the VM's NVRAM holds no policy nonces"
@@ -538,16 +546,26 @@ mod tests {
     #[test]
     fn a_disk_that_cant_be_kept_is_refused_with_what_to_do() {
         use reims_apfs::keep::Why;
+        let dir = std::env::temp_dir().join(format!("reims-restore-kept-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let said = |why| {
+            let what = "something odd".to_owned();
+            not_kept(reims_apfs::Error::NotKept { why, what }, &dir).to_string()
+        };
+        // A VM without the configuration a restore of ours writes is none of ours.
+        let e = said(Why::Encrypted);
+        assert!(e.contains("make a new VM") && !e.contains("Turn"), "{e}");
+        std::fs::write(dir.join(CONFIG), b"").unwrap();
         for (why, says) in [
             (Why::Unclean, "Start the VM, shut macOS down"),
             (Why::Encrypted, "Turn FileVault off"),
             (Why::Snapshots, "tmutil deletelocalsnapshots /"),
             (Why::Unknown, "it holds something odd"),
         ] {
-            let what = "something odd".to_owned();
-            let e = not_kept(reims_apfs::Error::NotKept { why, what }).to_string();
+            let e = said(why);
             assert!(e.contains(says), "{e}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A disk whose Data volume differs in a single byte from the VM's does not pass for it.
