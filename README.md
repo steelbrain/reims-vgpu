@@ -129,7 +129,8 @@ What that does depends on how you installed `reims-ctl`:
   you still have the version you had, and running it again carries on.
 - **On Reims OS**, it updates the whole system, `reims-ctl` with it, like `sudo pacman -Syu`.
 
-`reims-ctl upgrade` is the same command. A running VM keeps the QEMU it started with.
+`reims-ctl upgrade` is the same command; with a VM's name it upgrades that VM's macOS instead (Apple
+silicon VMs). A running VM keeps the QEMU it started with.
 
 To get changes sooner, run `reims-ctl update --channel nightly`: prebuilt archives and Reims OS then
 follow the nightly releases, one for each day that has changes. A source install has the development

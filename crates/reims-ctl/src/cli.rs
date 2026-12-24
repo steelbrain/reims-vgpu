@@ -495,6 +495,27 @@ pub enum Cmd {
         #[command(subcommand)]
         action: SnapshotCmd,
     },
+    /// Upgrade the macOS of an Apple silicon VM that's shut down, keeping its files, apps, users
+    /// and settings
+    ///
+    /// Upgrade the macOS of an Apple silicon VM that's shut down, keeping its files, apps, users
+    /// and settings. The VM is kept as it was in a snapshot, to go back to. macOS can't do this
+    /// itself in such a VM; an x86-64 VM's macOS updates itself, in System Settings. Without a VM,
+    /// this is `reims-ctl update`, which updates reims-ctl.
+    #[command(after_help = UPGRADE_HELP)]
+    Upgrade {
+        /// The VM; without one, reims-ctl itself is updated
+        name: Option<String>,
+        /// The macOS to upgrade to: `latest`, a version or build, or an IPSW's path
+        #[arg(long, default_value = "latest", value_name = "MACOS", requires = "name")]
+        ipsw: String,
+        /// Do not ask
+        #[arg(long, short, requires = "name")]
+        yes: bool,
+        /// Without a VM, `reims-ctl update`'s --channel
+        #[arg(long, value_enum, hide = true, conflicts_with = "name")]
+        channel: Option<update::Channel>,
+    },
     /// List what's downloaded for new VMs (macOS installers and IPSWs) and the space each
     /// takes, or delete one
     Downloads {
@@ -516,7 +537,7 @@ pub enum Cmd {
     Report { name: String },
     /// Update reims-ctl and its QEMU: to the newest release, or from the checkout they were built
     /// from
-    #[command(visible_alias = "upgrade", after_help = update_help())]
+    #[command(after_help = update_help())]
     Update {
         /// Switch to this channel first; later updates stay on it
         #[arg(long, value_enum)]
@@ -1066,6 +1087,16 @@ pub enum SnapshotCmd {
         yes: bool,
     },
 }
+
+/// What `reims-ctl upgrade --help` ends with.
+const UPGRADE_HELP: &str = "\
+Shut macOS down inside the VM first. FileVault has to be off, and macOS's own snapshots of its \
+disk, as Time Machine makes them, deleted: the upgrade says so where they are in its way, before \
+it downloads anything. It downloads the new macOS from Apple, about 25 GB.
+
+Until the last step the VM is only read, so an upgrade that fails or is stopped leaves it as it \
+was. After it, `reims-ctl snapshot list NAME` shows the VM as it was, \"before macOS 27.3.1\", \
+and `reims-ctl snapshot restore` goes back to it.";
 
 /// What `reims-ctl snapshot --help` ends with.
 const SNAPSHOT_HELP: &str = "\
@@ -1909,6 +1940,34 @@ pub fn main(cli: Cli) -> Result<i32> {
         }
         Cmd::Gpus => gpus(host),
         Cmd::Snapshot { action } => snapshot_cmd(action, host)?,
+        Cmd::Upgrade {
+            name: None,
+            channel,
+            ..
+        }
+        | Cmd::Update { channel } => {
+            update::update(channel, |what| {
+                confirm(&format!("{what}\n\nUpdate without starting them?"))
+            })?;
+        }
+        Cmd::Upgrade {
+            name: Some(name),
+            ipsw,
+            yes,
+            ..
+        } => {
+            let vm = Registry::load()?.open(&name)?;
+            let _stops = crate::restore::stop_at_interrupt();
+            let said = crate::upgrade::run(
+                &vm,
+                &ipsw,
+                &mut |question| yes || confirm(question),
+                &mut |p| crate::os::say(&format!("{name}: {p}")),
+                &crate::restore::Pipeline,
+                crate::restore::cancel_flag(),
+            )?;
+            println!("{}", said.unwrap_or_else(|| "nothing upgraded".into()));
+        }
         Cmd::Downloads { action } => match action {
             None => downloads(),
             Some(DownloadsCmd::Delete { names, yes }) => delete_downloads(&names, yes)?,
@@ -1962,11 +2021,6 @@ pub fn main(cli: Cli) -> Result<i32> {
             if let Some(aes) = report_aes_line(&vm, crate::host::host_aes()) {
                 println!("{aes}");
             }
-        }
-        Cmd::Update { channel } => {
-            update::update(channel, |what| {
-                confirm(&format!("{what}\n\nUpdate without starting them?"))
-            })?;
         }
         Cmd::Doctor => return doctor(host),
         Cmd::Tui => unreachable!(),

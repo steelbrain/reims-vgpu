@@ -3271,6 +3271,8 @@ fn ready_to_run(
         );
     }
     crate::snapshot::finish_deletes(vm, progress);
+    // What an upgrade that was killed left.
+    crate::upgrade::tidy(vm);
     // Before the firmware reads them: its variables, where a kill cut off their rewriting.
     crate::firmware_vars::put_right(vm, progress)?;
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer
@@ -8576,7 +8578,7 @@ mod tests {
                  its own",
                 "turn off automatic updates in this macOS (System Settings, General, Software \
                  Update): macOS can't update itself inside an Apple silicon VM. For a newer macOS, \
-                 make a new VM"
+                 shut the VM down and run reims-ctl upgrade"
             ]
         );
         assert!(

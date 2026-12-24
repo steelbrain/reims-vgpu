@@ -479,6 +479,35 @@ at any other end (a stop, a signal, the window closed) the wait ends, and so it 
 command ends first, and the VM's next start finishes what that boot did. The CLI's `restore`
 names that boot, and leaves it to reims-ctl.
 
+## Upgrading a VM
+
+An upgrade (`upgrade.rs`) is a restore into a new directory, around what a VM that has started
+holds of its own. The VM is only read.
+
+- **The Data volume** stays block for block where it is. The new disk is a clone of the old one with
+  everything else punched out of it, and the main container is formed anew around the volume's
+  blocks, with the old container's UUID, the volume's slot, object ID and superblock, and a
+  transaction past the old one's. `apfs/src/keep.rs` finds the blocks: it walks the volume's object
+  map, extent-reference tree and snapshot metadata tree, and the count its superblock keeps must
+  agree.
+- **Its keybag** is one more block, which holds macOS's unlock record of each user with a secure
+  token. Neither the walk nor the superblock's count has it: only the container's keybag names it
+  (`apfs/src/keybag.rs`). An upgrade that left its block free lost the records to a log file in
+  macOS 27.3.1's first minutes **[measured]**.
+- **Every used block has an owner** known here, or nothing is written: the container's own
+  structures, its object map, the volumes, their superblocks and snapshots, the keybags, and the
+  blocks waiting to be freed add up to what the space manager marks used.
+- **Preboot's records** of the users, the login window, the network and the language are copied;
+  the rest of Preboot is the new macOS's.
+- **The ECID, NVRAM and the ean storage** are the VM's, but for the ean storage's `aptk`, the new
+  SFR manifest. The new LocalPolicies are signed for the policy nonces NVRAM has, so the first start
+  needs no change of them.
+
+There is no EACS: the Data volume is there, and macOS runs its own migration at the first start, as
+after an update of its own. Refused are an encrypted Data volume, one with snapshots, a disk whose
+guest was not shut down (its block 0 is not the newest checkpoint), and any volume role, feature,
+flag or keybag entry not known here.
+
 ## The ECID and the result
 
 The tool writes into the VM's directory `disk.img`, `aux.img`, `aux.img.trimmed`, and

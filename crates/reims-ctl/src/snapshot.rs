@@ -13,7 +13,8 @@
 //!   an x86-64 VM's OVMF variables, which hold its boot entries, and its OpenCore image, which
 //!   reims-ctl itself rewrites (`opencore::match_processor_type` refuses an image holding
 //!   internal snapshots, and `opencore::renew` replaces the file); an arm64 VM's auxiliary
-//!   storage as QEMU attaches it, which holds its NVRAM;
+//!   storage as QEMU attaches it, which holds its NVRAM, and Ambrosia's bundle for its macOS,
+//!   which an upgrade replaces;
 //! - its settings, `vm.toml`.
 //!
 //! A disk used in place, outside the VM's directory, and a disk of the host's given whole are
@@ -26,6 +27,10 @@
 //! it as `.<id>.part` and renames it into place last; a take or restore that fails or is
 //! stopped part way leaves the VM as it was ([`take`], [`restore`]). Both refuse a VM that
 //! runs. Deleting a VM deletes its directory, and with it its snapshots.
+//!
+//! An upgrade of an arm64 VM's macOS (upgrade.rs) goes in as a restore does: [`put_upgrade`] makes
+//! its files a snapshot marked `upgrade`, which only that restore uses, so one cut off part way is
+//! finished as any restore is.
 //!
 //! A record a newer reims-ctl wrote may hold keys and tables this one does not know, and so may
 //! the copy of `vm.toml`: both are written as reims-ctl's other records are
@@ -142,6 +147,10 @@ pub struct Snapshot {
     /// back lets it go ([`checkpoint::go_back`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_go_back: bool,
+    /// An upgrade's files on their way into the VM ([`put_upgrade`]), not a state it was in: they
+    /// are moved, not copied, out of it, and it goes once they are in. Its name is the upgrade's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upgrade: bool,
     /// The small files it keeps, by their paths in the VM's directory.
     #[serde(default)]
     pub files: Vec<PathBuf>,
@@ -217,12 +226,14 @@ fn parts(vm: &Vm) -> Parts {
         }
     }
     if c.vmapple.is_some() {
-        match own(vm, &vm.aux_trimmed()) {
-            Some(rel) => p.files.push(rel),
-            None => p.left_out.push(LeftOut {
-                path: vm.aux_trimmed(),
-                why: outside.into(),
-            }),
+        for f in [vm.aux_trimmed(), vm.ambrosia_config()] {
+            match own(vm, &f) {
+                Some(rel) => p.files.push(rel),
+                None => p.left_out.push(LeftOut {
+                    path: f,
+                    why: outside.into(),
+                }),
+            }
         }
     }
     for d in &c.host_disks {
@@ -257,7 +268,8 @@ pub fn took(vm: &Vm, s: &Snapshot) -> String {
 
 /// `vm`'s snapshots, in the order they were taken. A directory with no record, or whose record
 /// this build can't read as a snapshot (a newer build's), is left out; a record that is there and
-/// can't be read at all is refused ([`old_text`]).
+/// can't be read at all is refused ([`old_text`]). An upgrade's files are in it only while their
+/// way into the VM is cut off, to be finished by name.
 pub fn list(vm: &Vm) -> Result<Vec<Snapshot>> {
     let root = vm.dir.join(DIR);
     let entries = match std::fs::read_dir(&root) {
@@ -276,7 +288,13 @@ pub fn list(vm: &Vm) -> Result<Vec<Snapshot>> {
         };
         if let Ok(mut s) = toml::from_str::<Snapshot>(&text) {
             s.id = id;
-            v.push(s);
+            let here = |s: &Snapshot| {
+                let journal = read_journal(vm).ok().flatten();
+                journal.is_some_and(|j| j.id == s.id)
+            };
+            if !s.upgrade || here(&s) {
+                v.push(s);
+            }
         }
     }
     v.sort_by(|a, b| (a.taken_ms, &a.name).cmp(&(b.taken_ms, &b.name)));
@@ -422,7 +440,7 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 /// Refuses too where that can't be told ([`runtime::other_using`], [`runtime::other_suspended`]):
 /// the list of VMs can't be read, or a VM whose settings don't read runs, or is suspended with a
 /// record that doesn't read either.
-fn stopped(vm: &Vm, what: &str) -> Result<()> {
+pub(crate) fn stopped(vm: &Vm, what: &str) -> Result<()> {
     let name = vm.name();
     if let Some(p) = runtime::pid(vm) {
         bail!(
@@ -536,7 +554,8 @@ pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
 }
 
 /// Removes what a take or delete cut off part way left: the hidden directories in `snapshots`,
-/// and the internal snapshots of reims-ctl's in the VM's qcow2 disks whose id no snapshot's
+/// an upgrade's files that no restore is putting in, and the internal snapshots of reims-ctl's in
+/// the VM's qcow2 disks whose id no snapshot's
 /// directory has, saying how many of those it removed; then, where it found either, frees the
 /// clusters the cut left in use ([`reclaim`]). It goes by the directories, not the records, so a
 /// snapshot whose record this build can't read keeps its internal snapshots; where it can't read
@@ -545,13 +564,14 @@ pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
 fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
     let mut cut = false;
     let mut kept = Vec::new();
+    let restoring = journal_file(vm).exists();
     match std::fs::read_dir(vm.dir.join(DIR)) {
         Ok(entries) => {
             for e in entries {
                 let Ok(e) = e else { return };
                 let name = e.file_name().to_string_lossy().into_owned();
                 let dir = e.path().is_dir();
-                if name.starts_with('.') {
+                if name.starts_with('.') || (dir && !restoring && is_upgrade(&e.path())) {
                     if dir {
                         cut |= std::fs::remove_dir_all(e.path()).is_ok();
                     }
@@ -563,7 +583,6 @@ fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return,
     }
-    let restoring = journal_file(vm).exists();
     for (rel, format) in &p.disks {
         if *format != ImageFormat::Qcow2 {
             continue;
@@ -601,6 +620,13 @@ fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
             }
         }
     }
+}
+
+/// Whether the snapshot in `dir` is an upgrade's files ([`Snapshot::upgrade`]).
+fn is_upgrade(dir: &Path) -> bool {
+    let text = old_text(&dir.join(RECORD)).ok().flatten();
+    text.and_then(|t| toml::from_str::<Snapshot>(&t).ok())
+        .is_some_and(|s| s.upgrade)
 }
 
 /// Frees the clusters of the qcow2 disk `disk` that no table of the image refers to:
@@ -978,6 +1004,7 @@ fn take_into(
         migrations: level,
         memory: p.memory,
         by_go_back: false,
+        upgrade: false,
         files,
         absent,
         disks,
@@ -1010,14 +1037,20 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Renames `s`, a snapshot of `vm`'s, to `new` in its record, written over the file as it is
 /// ([`crate::record::text_over`]): its `name` alone changes.
 fn rename_record(vm: &Vm, s: &Snapshot, new: &str) -> Result<()> {
+    let mut renamed = s.clone();
+    renamed.name = new.to_string();
+    renamed.by_go_back = false;
+    edit_record(vm, s, renamed)
+}
+
+/// Writes `with` over the record of `s`, a snapshot of `vm`'s, as it is in the file
+/// ([`crate::record::text_over`]).
+fn edit_record(vm: &Vm, s: &Snapshot, mut with: Snapshot) -> Result<()> {
     let file = dir_of(vm, &s.id).join(RECORD);
     let old = old_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
     // The id is the directory's name, not in the record.
-    let mut renamed = s.clone();
-    renamed.id = String::new();
-    renamed.name = new.to_string();
-    renamed.by_go_back = false;
-    let text = crate::record::text_over(&renamed, &file, Some(&old), &[])?;
+    with.id = String::new();
+    let text = crate::record::text_over(&with, &file, Some(&old), &[])?;
     write_whole(&file, &text)
 }
 
@@ -1203,7 +1236,7 @@ impl Changes {
     fn undo(self) -> Vec<String> {
         let mut failed = Vec::new();
         for p in &self.placed {
-            let _ = std::fs::remove_file(p);
+            let _ = move_file(p, &beside(p, NEW));
         }
         for (from, to) in self.moved.iter().rev() {
             if let Err(e) = move_file(to, from) {
@@ -1215,13 +1248,15 @@ impl Changes {
                 failed.push(format!("{e:#}"));
             }
         }
+        // Where not all went back, the restore is run again, and an upgrade's new files are its
+        // only ones.
         if failed.is_empty() {
             for d in &self.undo {
                 let _ = qemu_img(self.profile, "-d", UNDO, d);
             }
-        }
-        for n in &self.new {
-            let _ = std::fs::remove_file(n);
+            for n in &self.new {
+                let _ = std::fs::remove_file(n);
+            }
         }
         failed
     }
@@ -1293,12 +1328,15 @@ pub fn restore(
         }
     }
     migrations(vm)?;
-    let mut done = format!(
-        "{}: back as it was in {:?}, taken {}",
-        vm.name(),
-        s.name,
-        s.taken
-    );
+    let mut done = match s.upgrade {
+        true => format!("{}: {} is in", vm.name(), s.name),
+        false => format!(
+            "{}: back as it was in {:?}, taken {}",
+            vm.name(),
+            s.name,
+            s.taken
+        ),
+    };
     if s.memory {
         done.push_str(&match unfit(vm, &s) {
             None => format!(
@@ -1345,6 +1383,9 @@ pub fn restore(
     }?;
     if s.memory && crate::suspend::saved(vm) {
         crate::suspend::settle(vm)?;
+    }
+    if s.upgrade {
+        let _ = std::fs::remove_dir_all(&d);
     }
     Ok(done)
 }
@@ -1449,18 +1490,30 @@ fn forward(
             )
         })
         .collect();
-    for (_, to) in &pairs {
-        // One a restore that stopped left, which a clone would not replace.
-        let _ = std::fs::remove_file(to);
-        c.new.push(to.clone());
-    }
-    keep_raw(&pairs, progress, cancel)?;
-    for f in &s.files {
-        check_cancel(cancel)?;
-        let to = beside(&vm.dir.join(f), NEW);
-        let _ = std::fs::remove_file(&to);
-        c.new.push(to.clone());
-        copy::file(&d.join("files").join(f), &to, progress)?;
+    let small: Vec<(PathBuf, PathBuf)> = (s.files.iter())
+        .map(|f| (d.join("files").join(f), beside(&vm.dir.join(f), NEW)))
+        .collect();
+    if s.upgrade {
+        for (from, to) in pairs.iter().chain(&small) {
+            c.new.push(to.clone());
+            // Moved already where this restore was cut off before.
+            if from.exists() || !to.exists() {
+                move_file(from, to).with_context(|| format!("move {}", from.display()))?;
+            }
+        }
+    } else {
+        for (_, to) in &pairs {
+            // One a restore that stopped left, which a clone would not replace.
+            let _ = std::fs::remove_file(to);
+            c.new.push(to.clone());
+        }
+        keep_raw(&pairs, progress, cancel)?;
+        for (from, to) in &small {
+            check_cancel(cancel)?;
+            let _ = std::fs::remove_file(to);
+            c.new.push(to.clone());
+            copy::file(from, to, progress)?;
+        }
     }
     for n in &c.new {
         sync_file(n)?;
@@ -1607,6 +1660,129 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
     cut("finish")?;
     std::fs::remove_file(journal_file(vm))
         .with_context(|| format!("remove {}", journal_file(vm).display()))
+}
+
+// ------------------------------------------------------------------ an upgrade's files
+
+/// The small files of an arm64 VM that an upgrade of its macOS writes: its auxiliary storage as
+/// QEMU attaches it, and Ambrosia's bundle.
+fn upgrades_files(vm: &Vm) -> [PathBuf; 2] {
+    [vm.aux_trimmed(), vm.ambrosia_config()]
+}
+
+/// A name for a new snapshot of `vm`: `base`, or `base` with the first number from 2 no other has.
+pub fn free_name(vm: &Vm, base: &str) -> Result<String> {
+    let had: Vec<String> = list(vm)?.into_iter().map(|s| s.name).collect();
+    let numbered = (2..).map(|n| format!("{base} ({n})"));
+    let mut names = std::iter::once(base.to_string()).chain(numbered);
+    Ok(names.find(|n| !had.contains(n)).expect("a number is free"))
+}
+
+/// Gives each snapshot of `vm`'s that has none Ambrosia's bundle, as an older reims-ctl's do: the
+/// VM's now, which each of them starts with until an upgrade replaces it.
+fn keep_bundles(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    let live = vm.ambrosia_config();
+    let Some(rel) = own(vm, &live) else {
+        return Ok(());
+    };
+    for s in list(vm)? {
+        if s.files.contains(&rel) || s.absent.contains(&rel) {
+            continue;
+        }
+        let d = dir_of(vm, &s.id);
+        let mut with = s.clone();
+        if live.exists() {
+            let to = d.join("files").join(&rel);
+            if let Some(p) = to.parent() {
+                std::fs::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;
+            }
+            // One a run of this that was cut off left.
+            let _ = std::fs::remove_file(&to);
+            copy::file(&live, &to, progress)?;
+            with.files.push(rel.clone());
+        } else {
+            with.absent.push(rel.clone());
+        }
+        edit_record(vm, &s, with)?;
+    }
+    Ok(())
+}
+
+/// Puts the files of an upgrade of the stopped arm64 `vm`, which are in `built` under the names
+/// reims-restore gives them, in place of the VM's: its disk, its auxiliary storage and its bundle.
+/// Its settings stay. They go in as a restore of a snapshot named `name`, one of theirs alone: a
+/// failure or a stop leaves the VM as it was, and one cut off part way is finished by that restore
+/// run again. The VM's other snapshots are given its bundle of now first ([`keep_bundles`]).
+pub fn put_upgrade(
+    vm: &Vm,
+    built: &Path,
+    name: &str,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use reims_restore::pipeline::{AUX_TRIMMED, CONFIG, DISK};
+    let _busy = RUNNING.one();
+    let _held = crate::hold::with_disk(vm, "upgrading its macOS")?;
+    refuse_waiting(vm)?;
+    stopped(vm, "upgrade it")?;
+    let level = migrations(vm)?;
+    keep_bundles(vm, progress)?;
+    let ours = |p: &Path| own(vm, p).with_context(|| format!("{} is not the VM's", p.display()));
+    let disk = ours(&vm.config.disk)?;
+    let [aux, bundle] = upgrades_files(vm);
+    let files = [(AUX_TRIMMED, ours(&aux)?), (CONFIG, ours(&bundle)?)];
+    let id = new_id();
+    let root = vm.dir.join(DIR);
+    let part = root.join(format!(".{id}.part"));
+    let r = (|| {
+        let to = part.join("disks").join(&disk);
+        let moves = std::iter::once((DISK, to)).chain(
+            (files.iter()).map(|(from, rel)| (*from, part.join("files").join(rel))),
+        );
+        for (from, to) in moves {
+            if let Some(p) = to.parent() {
+                std::fs::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;
+            }
+            move_file(&built.join(from), &to).with_context(|| format!("move {from}"))?;
+        }
+        copy::file(&vm.dir.join(CONFIG_FILE), &part.join(CONFIG_FILE), progress)?;
+        let s = Snapshot {
+            id: id.clone(),
+            name: name.to_string(),
+            taken: crate::os::now_stamp("%Y-%m-%d %H:%M:%S"),
+            taken_ms: 0,
+            migrations: level,
+            memory: false,
+            upgrade: true,
+            files: files.into_iter().map(|(_, rel)| rel).collect(),
+            absent: Vec::new(),
+            disks: vec![Disk {
+                path: disk.clone(),
+                how: How::Clone,
+            }],
+            left_out: Vec::new(),
+        };
+        write_record(&part.join(RECORD), &s)?;
+        crate::os::rename_held(&part, &root.join(&id), crate::os::HELD_FOLDER)
+            .with_context(|| format!("write {}", root.join(&id).display()))?;
+        let _ = crate::os::sync_dir(&root);
+        let d = dir_of(vm, &id);
+        let file = d.join(CONFIG_FILE);
+        let text = old_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
+        let mut j = Journal {
+            id: id.clone(),
+            name: name.to_string(),
+            step: Step::Prepare,
+            replaced: None,
+        };
+        fresh(vm, &s, &d, &text, &mut j, progress, cancel)
+    })();
+    // While the journal is there, what is left of them is that restore's to finish with.
+    if !journal_file(vm).exists() {
+        let _ = std::fs::remove_dir_all(&part);
+        let _ = std::fs::remove_dir_all(dir_of(vm, &id));
+    }
+    r
 }
 
 // ------------------------------------------------------------------ rename and delete

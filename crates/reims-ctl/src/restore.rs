@@ -95,7 +95,7 @@ impl Restorer for Pipeline {
 }
 
 /// Shows a step, and a progress line a whole percent on, and logs them; a note is only logged.
-fn on_event(
+pub fn on_event(
     e: reims_restore::pipeline::Event,
     shown: &mut Shown,
     log: &mut Log,
@@ -118,13 +118,13 @@ fn on_event(
 }
 
 /// The restore's log ([`LOG`]): a write that fails is left out, as the restore goes on.
-struct Log {
+pub struct Log {
     file: std::io::BufWriter<std::fs::File>,
     start: Instant,
 }
 
 impl Log {
-    fn create(path: &Path) -> Result<Log> {
+    pub fn create(path: &Path) -> Result<Log> {
         let file = std::fs::File::create(path).with_context(|| format!("{}", path.display()))?;
         Ok(Log {
             file: std::io::BufWriter::new(file),
@@ -177,14 +177,19 @@ pub fn space_needed(ipsw_len: u64) -> u64 {
     ipsw_len + ipsw_len / 4 + (64 << 20)
 }
 
+/// What a create can do for space beside freeing some ([`check_download_space`]).
+pub const ON_ANOTHER_DISK: &str = ", or put the VM on another disk (--dir)";
+
 /// Refuses to download an IPSW of `total` bytes, `have` of which a stopped download left in
-/// `downloads`, and restore it into `dir`, where the space free is short of what both write.
+/// `downloads`, and restore it into `dir`, where the space free is short of what both write. `or`
+/// is what else than freeing space would do, such as [`ON_ANOTHER_DISK`], or nothing.
 pub fn check_download_space(
     what: &str,
     total: u64,
     have: u64,
     downloads: &Path,
     dir: &Path,
+    or: &str,
 ) -> Result<()> {
     let rest = total.saturating_sub(have) + (64 << 20);
     let restore = space_needed(total);
@@ -194,8 +199,8 @@ pub fn check_download_space(
         if free_vm < rest + restore {
             bail!(
                 "downloading {what} and restoring it needs about {} free where the VM goes ({}): \
-                 {} for the rest of its IPSW and {} for the VM, and there are {}: free some space, \
-                 or put the VM on another disk (--dir)",
+                 {} for the rest of its IPSW and {} for the VM, and there are {}: free some \
+                 space{or}",
                 size(rest + restore),
                 paths::tilde(dir),
                 size(rest),
@@ -216,7 +221,7 @@ pub fn check_download_space(
     if free_vm < restore {
         bail!(
             "restoring {what} needs about {} free where the VM goes ({}) for the VM, and there \
-             are {}: free some space, or put the VM on another disk (--dir)",
+             are {}: free some space{or}",
             size(restore),
             paths::tilde(dir),
             size(free_vm)
@@ -353,6 +358,7 @@ mod tests {
             big,
             &dir.join("dl"),
             &dir.join("vm"),
+            ON_ANOTHER_DISK,
         )
         .unwrap_err()
         .to_string();
@@ -363,7 +369,9 @@ mod tests {
         // In GB, as the list of downloads and the computer's file manager say it.
         assert!(e.contains(&size(space_needed(big))), "{e}");
         assert!(!e.contains("GiB"), "{e}");
-        assert!(check_download_space("m", 1 << 20, 0, &dir.join("dl"), &dir.join("vm")).is_ok());
+        assert!(e.ends_with("free some space, or put the VM on another disk (--dir)"), "{e}");
+        let small = check_download_space("m", 1 << 20, 0, &dir.join("dl"), &dir.join("vm"), "");
+        assert!(small.is_ok());
         assert!(same_file_system(&dir.join("a/b"), &dir));
         let _ = std::fs::remove_dir_all(&dir);
     }

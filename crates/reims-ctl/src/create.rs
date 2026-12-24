@@ -794,7 +794,8 @@ fn create_vmapple(
                 &format!("the IPSW of {what} is {}", gib(total)),
                 DOWNLOAD_ELSEWHERE,
             )?;
-            restore::check_download_space(&what, total, have, &ipsw::dir(), &dir)?;
+            let or = restore::ON_ANOTHER_DISK;
+            restore::check_download_space(&what, total, have, &ipsw::dir(), &dir, or)?;
             restorer
                 .ipsws()
                 .download(&entry, progress, cancel)
@@ -1012,7 +1013,7 @@ const PUT_ELSEWHERE: &str = "put the VM on another file system (--dir)";
 
 /// What a refusal of a download into the installers directory, on a file system that can't hold
 /// it, says to do.
-const DOWNLOAD_ELSEWHERE: &str = "move it to another file system for the download";
+pub const DOWNLOAD_ELSEWHERE: &str = "move it to another file system for the download";
 
 /// The largest file the file system the host names `fs` holds, where that is FAT's
 /// ([`FAT_LARGEST`]): Linux's vfat, msdos and fat, macOS's msdos, Windows' FAT and FAT32. None for
@@ -1043,7 +1044,7 @@ fn too_large(fs: &str, dir: &Path, size: u64, what: &str, then: &str) -> Option<
 /// failure ([`crate::runtime::DiskFull`]), so a VM whose disk grew past it would see its writes
 /// fail, and macOS's installer fail part way. Where the host names no file system for `dir` or
 /// the nearest directory above it that exists, `dir` is taken to hold it.
-fn check_fits(dir: &Path, size: u64, what: &str, then: &str) -> Result<()> {
+pub fn check_fits(dir: &Path, size: u64, what: &str, then: &str) -> Result<()> {
     match file_system(dir).and_then(|fs| too_large(&fs, dir, size, what, then)) {
         Some(why) => bail!("{why}"),
         None => Ok(()),

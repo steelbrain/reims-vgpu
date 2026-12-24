@@ -61,6 +61,7 @@ mod suspend;
 mod testenv;
 mod tui;
 mod update;
+mod upgrade;
 mod usb;
 mod view;
 mod vm;

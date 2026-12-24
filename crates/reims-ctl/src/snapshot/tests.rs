@@ -9,13 +9,13 @@ thread_local! {
     /// that fails part way ([`qemu_img`]).
     pub(super) static FAIL: RefCell<Option<(String, PathBuf)>> = const { RefCell::new(None) };
     /// Where a restore is cut off, as a host that dies there would cut it ([`cut`]).
-    pub(super) static CUT: RefCell<Option<String>> = const { RefCell::new(None) };
+    pub(crate) static CUT: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// A restore cut off by a test ([`CUT`]): nothing after the cut runs, as nothing would on a host
 /// that died there.
 #[derive(Debug)]
-pub(super) struct Cut;
+pub(crate) struct Cut;
 
 impl std::fmt::Display for Cut {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -33,7 +33,7 @@ fn tags(disk: &Path) -> Vec<String> {
 }
 
 /// A raw image of 4 MiB: `fill` in its first 2 MiB, a hole after.
-pub(super) fn raw_image(p: &Path, fill: u8) {
+pub(crate) fn raw_image(p: &Path, fill: u8) {
     use crate::os::FileExt;
     let f = std::fs::File::create(p).unwrap();
     f.write_all_at(&vec![fill; 2 * MIB as usize], 0).unwrap();
@@ -146,7 +146,7 @@ fn register(vm: &Vm) {
 /// The files in `dir` a restore or take left beside the VM's, or in `snapshots` half made, and
 /// any a save left beside a file it wrote whole ([`crate::record::left_beside`]): the VM's
 /// settings, the restore's journal and each snapshot's record.
-pub(super) fn leftovers(vm: &Vm) -> Vec<String> {
+pub(crate) fn leftovers(vm: &Vm) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(&vm.dir)
         .unwrap()
         .flatten()
@@ -942,7 +942,7 @@ fn a_raw_disk_where_no_reflink_is_made_is_copied_in_full_or_refused() {
 }
 
 /// An arm64 VM past its first boot, with a raw disk and its auxiliary storage.
-fn arm64_vm(env: &Env) -> Vm {
+pub(crate) fn arm64_vm(env: &Env) -> Vm {
     let dir = env.root.join("vms").join("t");
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = crate::vm::tests::x86_64_config();
@@ -970,13 +970,16 @@ fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
     let vm = arm64_vm(&env);
     let cancel = AtomicBool::new(false);
     let first = take(&vm, Some("restored"), &mut |_| {}, &cancel).unwrap();
-    assert_eq!(first.absent, [PathBuf::from("aux.img.trimmed")]);
+    assert_eq!(first.absent, ["aux.img.trimmed", "config.cpio"].map(PathBuf::from));
     std::fs::write(vm.aux_trimmed(), b"nvram one").unwrap();
+    std::fs::write(vm.ambrosia_config(), b"a bundle").unwrap();
     let booted = take(&vm, Some("booted"), &mut |_| {}, &cancel).unwrap();
-    assert_eq!(booted.files, [PathBuf::from("aux.img.trimmed")]);
+    assert_eq!(booted.files, ["aux.img.trimmed", "config.cpio"].map(PathBuf::from));
     std::fs::write(vm.aux_trimmed(), b"nvram two").unwrap();
+    std::fs::write(vm.ambrosia_config(), b"another").unwrap();
     restore(&vm, "booted", &mut |_| {}, &cancel).unwrap();
     assert_eq!(std::fs::read(vm.aux_trimmed()).unwrap(), b"nvram one");
+    assert_eq!(std::fs::read(vm.ambrosia_config()).unwrap(), b"a bundle");
     restore(&vm, "restored", &mut |_| {}, &cancel).unwrap();
     assert!(!vm.aux_trimmed().exists());
     assert_eq!(leftovers(&vm), Vec::<String>::new());

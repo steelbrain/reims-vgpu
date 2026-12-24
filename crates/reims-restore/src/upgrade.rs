@@ -87,13 +87,42 @@ pub(crate) struct Old {
 }
 
 /// Whether the VM in `dir` can be upgraded, as far as its files tell, for a caller to ask before it
-/// downloads an IPSW.
+/// downloads an IPSW: the version and build of the macOS it has.
 ///
 /// # Errors
 ///
 /// It can't: the sentence says why, and what to do where something can be done.
-pub fn check(dir: &Path) -> Result<()> {
-    Found::read(dir).map(drop)
+pub fn check(dir: &Path) -> Result<(String, String)> {
+    let found = Found::read(dir)?;
+    let volumes = found.main.volumes()?;
+    let g = pipeline::upper(Uuid::from_bytes(found.data.group));
+    // The restore's own record of what it restored.
+    pipeline::release_in(preboot(&volumes)?, &format!("{g}/{RESTORED}"))
+        .context("the VM's disk does not say which macOS it has")
+}
+
+/// Where a restore of macOS records its version, under the volume group's directory in Preboot.
+const RESTORED: &str = "restore/SystemVersion.plist";
+
+/// The Preboot volume of a main container's `volumes`.
+fn preboot<'a, 'c>(volumes: &'a [Volume<'c>]) -> Result<&'a Volume<'c>> {
+    (volumes.iter())
+        .find(|v| v.role() == apfs::ROLE_PREBOOT)
+        .context("the main container has no Preboot volume")
+}
+
+/// The version and build of the macOS `ipsw` holds.
+///
+/// # Errors
+///
+/// It does not read as an IPSW.
+pub fn release_of(ipsw: &Path) -> Result<(String, String)> {
+    let m = crate::ipsw::Ipsw::open(ipsw)?.read("BuildManifest.plist")?;
+    let m = crate::manifest::BuildManifest::parse(&m)?;
+    Ok((
+        m.product_version()?.to_owned(),
+        m.build_version()?.to_owned(),
+    ))
 }
 
 /// Runs an upgrade. `events` hears its steps; setting `cancel` stops it between steps. On success
@@ -307,10 +336,7 @@ impl Old {
         } = Found::read(dir)?;
         let g = pipeline::upper(Uuid::from_bytes(data.group));
         let volumes = c.volumes()?;
-        let preboot = (volumes.iter())
-            .find(|v| v.role() == apfs::ROLE_PREBOOT)
-            .context("the main container has no Preboot volume")?;
-        let records = records(preboot, &g).context("read the VM's Preboot volume")?;
+        let records = records(preboot(&volumes)?, &g).context("read the VM's Preboot volume")?;
         let digest = keep::digest(&c, &data.kept.blocks).context("read the VM's Data volume")?;
         Ok(Self {
             disk,
@@ -379,6 +405,10 @@ mod tests {
 
     const GROUP: Uuid = Uuid::from_u128(0xbf30_4653);
 
+    const OLD_MACOS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProductBuildVersion</key><string>98A1</string>
+<key>ProductVersion</key><string>98.1</string></dict></plist>"#;
+
     fn vol(name: &'static str, role: u16, group: Uuid, items: &[(&str, Option<&str>)]) -> Vol {
         Vol {
             name,
@@ -418,6 +448,8 @@ mod tests {
             (at("var/other"), Some("not a record")),
             (at("usr"), None),
             (at("usr/shared"), Some("not a record either")),
+            (at("restore"), None),
+            (at(RESTORED), Some(OLD_MACOS)),
         ];
         let preboot: Vec<_> = preboot.iter().map(|(p, b)| (p.as_str(), *b)).collect();
         let vols = vec![
@@ -441,6 +473,7 @@ mod tests {
         let old = Old::read(&d).unwrap();
         assert_eq!(old.table, t);
         assert_eq!(old.ecid, 7);
+        assert_eq!(check(&d).unwrap(), ("98.1".into(), "98A1".into()));
         let s = old.secrets().unwrap();
         assert_eq!(
             (s.ecid, s.nvram.group, s.nvram.container),

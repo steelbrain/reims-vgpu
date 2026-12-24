@@ -1076,7 +1076,13 @@ fn restored_release(dir: &Path) -> Option<(String, String)> {
     let len = f.metadata().ok()?.len();
     let c = reims_apfs::Container::open(Arc::new(f), 0, len).ok()?;
     let preboot = isc_preboot(&c).ok()?;
-    let bytes = preboot.read_file("SFR/current/SystemVersion.plist").ok()?;
+    release_in(&preboot, "SFR/current/SystemVersion.plist")
+}
+
+/// The version and build the SystemVersion.plist at `path` of `v` names. `None` where it can't be
+/// read.
+pub(crate) fn release_in(v: &reims_apfs::Volume<'_>, path: &str) -> Option<(String, String)> {
+    let bytes = v.read_file(path).ok()?;
     let v = Value::from_reader(std::io::Cursor::new(bytes)).ok()?;
     let d = v.as_dictionary()?;
     let text = |k: &str| d.get(k).and_then(Value::as_string).map(str::to_owned);

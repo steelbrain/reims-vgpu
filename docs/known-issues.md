@@ -1109,12 +1109,26 @@ So that macOS doesn't try by itself, choose "Only Download Automatically" on Set
 is already set up, open System Settings, then General, Software Update and Automatic Updates, and
 turn all of them off.
 
-To move to a newer macOS, make a new VM of that release with `reims-ctl create`, and copy your files
-over from the old one: into your host, and from there into the new VM (see "A VM has no shared
-folder, and your network can't see it"). Keep the old VM until you have everything you need.
+To move to a newer macOS, shut the VM down and run `reims-ctl upgrade NAME`. It downloads the new
+macOS from Apple, about 25 GB, and puts it around the VM's files, apps, users and settings. The VM
+as it was becomes a snapshot, such as "before macOS 27.3.1", and `reims-ctl snapshot restore` goes
+back to it. An upgrade that fails or is stopped leaves the VM as it was. We have upgraded VMs from
+macOS 26.6.2 to 27.3.1. It refuses, before the download:
+
+- a VM with FileVault on. Turn it off in System Settings, under Privacy & Security, wait until the
+  disk is decrypted, and shut the VM down.
+- a VM whose macOS was not shut down, but ended with the VM. Start it, and shut macOS down from its
+  Apple menu.
+- a VM whose macOS keeps snapshots of its own disk, as Time Machine does. Delete them in Terminal
+  with `tmutil deletelocalsnapshots /`.
+
+It takes the releases that Apple offers as an IPSW, which are fewer than Software Update's: of macOS
+26, the last is 26.6.2, so 26.7.5 is out of its reach.
+
 Our display driver shows a picture only on releases it knows, macOS 14 to 27.3, so `reims-ctl
-create` refuses a newer one. For a macOS newer than 27.3, run `reims-ctl update` first: until then
-`--ipsw latest` takes the newest one it knows, and tells you that a newer one is out.
+create` and `reims-ctl upgrade` refuse a newer one. For a macOS newer than 27.3, run `reims-ctl
+update` first: until then `--ipsw latest` takes the newest one it knows, and tells you that a newer
+one is out.
 
 ## On a Mac
 
