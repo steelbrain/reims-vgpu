@@ -50,9 +50,10 @@ pub struct Kext {
 /// The guest's drivers for QEMU's Wi-Fi card, `reims-wlan`, each for macOS releases of its own, as
 /// their Darwin versions say: the kexts of the set only a VM with wireless on ([`crate::wireless`])
 /// has in its OpenCore image. An arm64 VM's is [`AMBROSIA_WIFI`].
-pub const WIFI_KEXTS: [&str; 5] = [
+pub const WIFI_KEXTS: [&str; 6] = [
     "ReimsWlan.kext",
     "ReimsWlan15.kext",
+    "ReimsWlan14.kext",
     "ReimsWlan13.kext",
     "ReimsWlan12.kext",
     "ReimsWlan11.kext",
@@ -592,6 +593,16 @@ mod tests {
             files: &[
                 ("Contents/Info.plist", b"<plist>w15</plist>"),
                 ("Contents/MacOS/ReimsWlan15", b"\xcf\xfa\xed\xfe w15"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan14.kext",
+            executable: Some("Contents/MacOS/ReimsWlan14"),
+            min_kernel: Some("23.6.0"),
+            max_kernel: Some("23.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w14</plist>"),
+                ("Contents/MacOS/ReimsWlan14", b"\xcf\xfa\xed\xfe w14"),
             ],
         },
         Kext {
@@ -1271,7 +1282,7 @@ mod tests {
     }
 
     /// No macOS is given two of the set's Wi-Fi kexts, which are one source built for each of
-    /// macOS 26, 15 and 13 to 11 (guest/wlan): two would match the one device.
+    /// macOS 26 and 15 to 11 (guest/wlan): two would match the one device.
     #[test]
     fn a_release_is_given_one_wifi_kext_at_most() {
         let Some(set) = super::SET else { return };

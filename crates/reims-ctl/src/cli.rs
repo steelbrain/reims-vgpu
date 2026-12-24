@@ -1375,7 +1375,7 @@ pub struct Settings {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub network: Option<bool>,
     /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). Linux hosts:
-    /// Wi-Fi in macOS 11 to 13, 15 and 26, or an arm64 VM's 26.6.2, where NetworkManager runs it;
+    /// Wi-Fi in macOS 11 to 15 and 26, or an arm64 VM's 26.6.2, where NetworkManager runs it;
     /// Bluetooth in x86-64 VMs, once the sharing service is installed (reims-ctl bluetooth-sharing
     /// install). Windows hosts: x86-64 VMs only, Wi-Fi only, in macOS 15 and 26
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]

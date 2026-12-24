@@ -7,8 +7,8 @@
 # System kernel collection's libraries, and RgfxGate (rgfxgate/), a Graft
 # client that carries the Metal bundle (bundle/). Both sets hold
 # ReimsWlan (wlan/) too, the driver of QEMU's Wi-Fi device reims-wlan, dormant
-# as well: a kext for macOS 26, and in the x86-64 set one each for macOS 15, 13, 12
-# and 11 too; reims-ctl gives them to no VM without that device. Builds on a Mac
+# as well: a kext for macOS 26, and in the x86-64 set one each for macOS 15 to
+# 11 too; reims-ctl gives them to no VM without that device. Builds on a Mac
 # with Xcode alone: no KDK and nothing fetched.
 #
 #   make set [OUT=build/set]

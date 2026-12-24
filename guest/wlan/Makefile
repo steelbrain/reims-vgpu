@@ -1,17 +1,17 @@
-# ReimsWlan, the guest's Wi-Fi kext for macOS 26, 15 and 13 to 11 on x86-64, and 26 on arm64: an
+# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 to 11 on x86-64, and 26 on arm64: an
 # adapter of macOS's own Wi-Fi family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
 # ../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h). Builds on a Mac with Xcode's clang
 # and ld against the macOS SDK's Kernel.framework, and stages the kext with Graft's consumer rules
 # (../graft/sdk/consumer.mk, src/graft.json): dormant, for Graft to bind to the Wi-Fi family of
 # the guest's kernel collection.
 #
-#   make        build/ReimsWlan.kext, for macOS 26, and for macOS 15, 13, 12 and 11 one each,
+#   make        build/ReimsWlan.kext, for macOS 26, and for macOS 15 to 11 one each,
 #               build/15/ReimsWlan15.kext and so on
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
 #               macOS 26's alone, for an arm64 guest, in a build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
-#   make test-15  one release's alone; so too macOS 14's, which is not finished
+#   make test-15  one release's alone
 #   make clean  remove build/
 #
 # The family's classes have other sizes and slots on each release, which a kext derived from
@@ -108,7 +108,7 @@ FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
-OLDER = 15 13 12 11
+OLDER = 15 14 13 12 11
 all: $(OLDER:%=all-%)
 $(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all
@@ -116,13 +116,6 @@ $(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 test: $(OLDER:%=test-%)
 $(OLDER:%=test-%): test-%: all-%
 	$(MAKE) $(FOR_$*) test
-
-# macOS 14's, whose network interface does not come up yet, so neither `all` nor the prebuilt set
-# has it.
-all-14: $(GRAFT_KEXT)
-	$(MAKE) $(FOR_14) all
-test-14: all-14
-	$(MAKE) $(FOR_14) test
 endif
 
 clean:
