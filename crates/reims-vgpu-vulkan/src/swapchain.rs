@@ -62,11 +62,12 @@
 //! present at all, so a window's draws wait for nothing until it has told of the first one shown.
 //! The log says so once it has.
 //!
-//! KosmicKrisp's surface makes three images whatever the number asked for, waits up to a second in
-//! `vkAcquireNextImageKHR` where the layer has no drawable free, whatever the timeout asked, and
-//! ends the wait for a present as its drawable is shown (`addPresentedHandler`; **read from
-//! code**, as above). With at most two frames of three on their way to the screen, the take finds a
-//! drawable free.
+//! On macOS no draw waits so, and no present carries a number ([`takes_turns`]): what a short queue
+//! does there to the frames on the screen is not measured. KosmicKrisp's surface makes three images
+//! whatever the number asked for, so two frames at most wait behind the one shown as it is. It
+//! waits up to a second in `vkAcquireNextImageKHR` where the layer has no drawable free, whatever
+//! the timeout asked, and ends the wait for a present as its drawable is shown
+//! (`addPresentedHandler`; **read from code**, as above).
 //!
 //! **A compositor on another GPU (measured).** The swapchain is made on the runtime's device.
 //! Where the compositor composites on another GPU (a GPU in an eGPU enclosure or an x4 slot beside
@@ -684,6 +685,13 @@ impl Turn {
     }
 }
 
+/// Whether the draws of a window that presents with `mode` wait for their turn ([`Turn`]), on a
+/// device that waits for a present to show or not (`waits`): with FIFO alone, and where the OS has
+/// its queue kept short.
+pub(crate) fn takes_turns(mode: vk::PresentModeKHR, waits: bool) -> bool {
+    mode == vk::PresentModeKHR::FIFO && waits && crate::os::SHORT_FIFO
+}
+
 /// The present mode of a swapchain over a surface offering `modes` (the module doc): MAILBOX
 /// where offered, else FIFO, which every surface offers.
 pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
@@ -900,6 +908,16 @@ mod tests {
         );
         let small = caps((u32::MAX, u32::MAX), (64, 64), (4096, 4096));
         assert_eq!(pixels(extent_for((10, 5000), &small)), Some((64, 4096)));
+    }
+
+    /// A window's draws wait for their turn with FIFO alone, where the device waits for a present
+    /// to show, and on macOS never
+    #[test]
+    fn a_window_s_draws_take_turns_with_fifo_and_not_on_macos() {
+        let (fifo, mailbox) = (vk::PresentModeKHR::FIFO, vk::PresentModeKHR::MAILBOX);
+        assert_eq!(takes_turns(fifo, true), !cfg!(target_os = "macos"));
+        assert!(!takes_turns(fifo, false));
+        assert!(!takes_turns(mailbox, true));
     }
 
     /// A refresh of the screens below, in nanoseconds.

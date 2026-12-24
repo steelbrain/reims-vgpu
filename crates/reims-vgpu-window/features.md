@@ -1068,7 +1068,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   the screen has shown 16 s of frames in step; a frame shown late has two
   wait again. While the screen shows none of them, no more are presented,
   so none is held with the guest's work behind it. Until the driver has
-  told of a first frame shown, the window waits for none. `manual`,
+  told of a first frame shown, the window waits for none, and on macOS it
+  never does. `manual`,
+  `test: reims-vgpu-vulkan::swapchain::a_window_s_draws_take_turns_with_fifo_and_not_on_macos`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_draws_its_next_frame_as_the_last_one_shows`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_one_shows_late`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_some_show_a_little_late`,

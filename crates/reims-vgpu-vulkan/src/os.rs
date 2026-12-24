@@ -155,6 +155,8 @@ pub use macos::msg;
 /// What the library's choice of device reads of one physical device, from an instance of the
 /// caller's (the rt platform's, `crate::rt_platform`).
 pub(crate) use wsi::seen;
+/// Whether a FIFO window keeps its queue of frames short on this OS.
+pub(crate) use host_os::SHORT_FIFO;
 /// The window system's extensions of the rt platform's instance and device
 /// (`crate::rt_platform::device`).
 pub(crate) use wsi::{PRESENT_WAIT, rt_instance_extensions, rt_present_fences};

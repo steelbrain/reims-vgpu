@@ -52,6 +52,10 @@ pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 3] = [
     ash::khr::xlib_surface::NAME,
 ];
 
+/// Whether a window that presents with FIFO keeps its queue of frames short where the device waits
+/// for a present to show (`crate::swapchain`'s module doc, "The queue in FIFO").
+pub(crate) const SHORT_FIFO: bool = true;
+
 /// The clocks.
 pub type OsClock = LinuxClock;
 /// The threads.

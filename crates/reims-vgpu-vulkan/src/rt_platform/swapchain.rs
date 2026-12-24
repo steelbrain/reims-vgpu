@@ -140,7 +140,7 @@ use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, Early, FORMAT, Fences, Frame, Present, Presents, RETIRED,
     Refused, Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
-    image_usage, images_for, present_mode, refused, remake, take_image,
+    image_usage, images_for, present_mode, refused, remake, take_image, takes_turns,
 };
 
 use super::RtObj;
@@ -361,8 +361,8 @@ pub struct RtSwapchain {
     presents: Presents,
     /// The presents' fences, where the device has present fences.
     fences: Option<Fences>,
-    /// `VK_KHR_present_wait`'s commands, where the swapchain presents with FIFO and the device has
-    /// them: each present then carries its number, and a draw waits for its turn ([`Turn`]).
+    /// `VK_KHR_present_wait`'s commands, where the window's draws wait for their turn
+    /// ([`takes_turns`]): each present then carries its number.
     present_wait: Option<khr::present_wait::Device>,
     /// When a draw may take its image, where it waits for that.
     turn: Turn,
@@ -491,7 +491,7 @@ impl RtSwapchain {
             .map_err(|e| destroy(refused("vkCreateFence", e)))?;
         drop(wsi);
         let fences = device.has_present_fences().then(Fences::default);
-        let waits = mode == vk::PresentModeKHR::FIFO && device.has_present_wait();
+        let waits = takes_turns(mode, device.has_present_wait());
         let present_wait = waits.then(|| {
             let raw = device.rt().raw();
             khr::present_wait::Device::new(raw.instance, raw.device)
@@ -769,10 +769,9 @@ impl RtSwapchain {
         }
     }
 
-    /// Waits for the draw's turn, where the swapchain presents with FIFO and the device waits for
-    /// a present to show ([`Turn`]), in the window system in calls of at most [`TAKE_NS`], as
-    /// [`take_image`]: whether it came, and the device is not lost. The wait counts as the window
-    /// system's ([`RtSwapchain::behind`]).
+    /// Waits for the draw's turn ([`Turn`]), where the window's draws do ([`takes_turns`]), in the
+    /// window system in calls of at most [`TAKE_NS`], as [`take_image`]: whether it came, and the
+    /// device is not lost. The wait counts as the window system's ([`RtSwapchain::behind`]).
     fn wait_turn(&mut self) -> bool {
         let (Some(api), Some(chain)) = (&self.present_wait, &self.chain) else {
             return true;
@@ -2326,7 +2325,8 @@ mod tests {
 
     /// A swapchain that presents with FIFO on a device that waits for a present to show numbers its
     /// presents and has each draw wait for its turn, a remake's first draw for no present of the
-    /// swapchain before; one that presents with MAILBOX does neither
+    /// swapchain before; one that presents with MAILBOX does neither, nor does one on macOS, where
+    /// the test has it wait all the same
     #[test]
     fn a_fifo_window_waits_for_its_last_frame_to_show_on_vulkan() {
         let before = refusals();
@@ -2336,7 +2336,7 @@ mod tests {
         let fifo = !swapchain.is_mailbox();
         assert_eq!(
             swapchain.present_wait.is_some(),
-            fifo && device.has_present_wait()
+            fifo && device.has_present_wait() && crate::os::SHORT_FIFO
         );
         if !device.has_present_wait() {
             eprintln!("skipped: the device waits for no present to show");

@@ -33,6 +33,10 @@ pub(crate) use vm::tests::{PAGE, mapped, writable};
 /// `VK_KHR_surface`, each asked for where the loader lists it (`crate::os`'s `wsi`): Win32's.
 pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 1] = [ash::khr::win32_surface::NAME];
 
+/// Whether a window that presents with FIFO keeps its queue of frames short where the device waits
+/// for a present to show (`crate::swapchain`'s module doc, "The queue in FIFO").
+pub(crate) const SHORT_FIFO: bool = true;
+
 /// The clocks.
 pub type OsClock = WindowsClock;
 /// The threads.

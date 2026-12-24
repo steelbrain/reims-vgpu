@@ -58,6 +58,11 @@ pub(crate) fn pool_pop(token: *mut c_void) {
 /// window's `CAMetalLayer`.
 pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 1] = [ash::ext::metal_surface::NAME];
 
+/// Whether a window that presents with FIFO keeps its queue of frames short where the device waits
+/// for a present to show (`crate::swapchain`'s module doc, "The queue in FIFO"): not here, where
+/// what a short one does to the frames on the screen is not measured.
+pub(crate) const SHORT_FIFO: bool = false;
+
 /// A compile-pool make ended after `took` of wall time: nothing on macOS. Handing back the heap a
 /// heavy make left free is glibc's on Linux (`os/linux/heap_trim.rs`); macOS's allocator differs,
 /// and is out of its scope.
