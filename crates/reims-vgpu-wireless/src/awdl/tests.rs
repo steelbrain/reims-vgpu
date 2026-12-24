@@ -475,3 +475,29 @@ fn a_reset_forgets_the_guest() {
     guest.events.clear();
     guest.turn_on(TWO);
 }
+
+#[test]
+fn a_frame_left_out_is_counted_until_the_device_is_reset() {
+    let counted = |guest: &Guest| {
+        let state = guest.awdl.shared.state.lock();
+        let now = state.left_out().into_iter().zip(state.before);
+        now.filter(|((_, now), before)| now + before > 0)
+            .map(|((what, now), before)| (what, now, before))
+            .collect::<Vec<_>>()
+    };
+    let hub = Hub::new(6, 0);
+    let mut guest = Guest::on(&hub, 1);
+    let arp = [&TWO[..], &ONE[..], &[8, 6], &[0; 28]].concat();
+    guest.awdl.send(&arp);
+    let off = "the guest's frames while AWDL was off";
+    assert_eq!(counted(&guest), [(off, 1, 0)]);
+    guest.turn_on(ONE);
+    guest.awdl.send(&arp);
+    guest.awdl.send(&arp);
+    let other = "the guest's frames that aren't plain IPv6";
+    assert_eq!(counted(&guest), [(off, 0, 1), (other, 2, 0)]);
+    guest.turn_on(TWO);
+    assert_eq!(counted(&guest), [(off, 0, 1), (other, 0, 2)]);
+    guest.awdl.reset();
+    assert!(counted(&guest).is_empty());
+}

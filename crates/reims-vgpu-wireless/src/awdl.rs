@@ -48,6 +48,8 @@ const MOST_ANSWERS: usize = 256;
 const IDLE: Duration = Duration::from_secs(1);
 /// An Ethernet frame's bytes before its packet.
 const ETHERNET: usize = 14;
+/// How many kinds of things [`State::left_out`] counts.
+const LEFT_OUT: usize = 14;
 /// The longest Ethernet frame [`Awdl::receive`] gives.
 pub const FRAME_MAX: usize = ETHERNET + LONGEST_PACKET;
 
@@ -214,8 +216,12 @@ struct State {
     frames: VecDeque<Vec<u8>>,
     /// The end may hold more than found room in these two.
     held: bool,
-    /// What was left out as the log last said so.
-    said: Counts,
+    /// The guest's frames that came while AWDL was off.
+    early: u64,
+    /// What was left out since AWDL came on, as the log last looked, in [`State::left_out`]'s order.
+    said: [u64; LEFT_OUT],
+    /// The same of every time before, since the device's last reset.
+    before: [u64; LEFT_OUT],
     /// What the log has said once each, as why the guest had no radio: it asks again and again.
     warned: Vec<&'static str>,
     /// The device is gone, and the thread is to end.
@@ -281,7 +287,9 @@ impl Awdl {
                 events: VecDeque::new(),
                 frames: VecDeque::new(),
                 held: false,
-                said: Counts::default(),
+                early: 0,
+                said: [0; LEFT_OUT],
+                before: [0; LEFT_OUT],
                 warned: Vec::new(),
                 over: false,
             }),
@@ -314,7 +322,7 @@ impl Awdl {
     }
 
     /// Sends one of the guest's Ethernet frames. The link carries IPv6 from the guest's own
-    /// address, and nothing else: any other frame is dropped.
+    /// address, and nothing else: any other frame is dropped and counted, by its cause.
     pub fn send(&self, frame: &[u8]) {
         self.shared.with(|state, _| state.send(frame));
     }
@@ -334,6 +342,7 @@ impl Awdl {
     pub fn reset(&self) {
         self.shared.with(|state, _| {
             state.off();
+            state.log_all();
             state.events.clear();
             state.frames.clear();
         });
@@ -345,6 +354,7 @@ impl Drop for Awdl {
         *self.shared.wake.lock() = None;
         let mut state = self.shared.state.lock();
         state.off();
+        state.log_all();
         state.over = true;
         drop(state);
         self.shared.sooner.notify_all();
@@ -491,13 +501,17 @@ impl State {
         }
         self.warned.push(why);
         let error = error.map_or_else(String::new, |e| format!(": {e}"));
-        log::warn!(target: "reims_vgpu::awdl", "awdl: {why}{error}");
+        log::warn!(target: "reims_vgpu::awdl", kind:% = why; "awdl: {why}{error}");
     }
 
     /// Ends the link, and says nothing of it to the guest.
     fn off(&mut self) {
         self.log_counts();
-        self.said = Counts::default();
+        for (all, n) in self.before.iter_mut().zip(self.said) {
+            *all = all.saturating_add(n);
+        }
+        self.said = [0; LEFT_OUT];
+        self.early = 0;
         self.power = Power::Off;
         if let Some(link) = self.write.take() {
             (link.close)();
@@ -668,17 +682,10 @@ impl State {
     }
 
     fn send(&mut self, frame: &[u8]) {
-        let Power::On { end, start } = &mut self.power else {
-            return;
-        };
-        let Some((head, packet)) = frame.split_first_chunk::<ETHERNET>() else {
-            return;
-        };
-        let [t0, t1, t2, t3, t4, t5, f0, f1, f2, f3, f4, f5, p0, p1] = *head;
-        let to = Address([t0, t1, t2, t3, t4, t5]);
-        let from = Address([f0, f1, f2, f3, f4, f5]);
-        if u16::from_be_bytes([p0, p1]) == IPV6 && from == end.address() {
-            end.packet(to, packet, micros(*start, now()));
+        if let Power::On { end, start } = &mut self.power {
+            end.ethernet(frame, micros(*start, now()));
+        } else {
+            self.early = self.early.saturating_add(1);
         }
     }
 
@@ -769,32 +776,53 @@ impl State {
         self.held = self.events.len() >= MOST_READY || self.frames.len() >= MOST_READY;
     }
 
+    /// What was left out since AWDL came on, each kind with how often.
+    fn left_out(&self) -> [(&'static str, u64); LEFT_OUT] {
+        let c = match &self.power {
+            Power::On { end, .. } => end.counts(),
+            Power::Off | Power::Asked { .. } => Counts::default(),
+        };
+        [
+            ("frames that don't add up", c.broken),
+            ("data that isn't IPv6", c.protocol),
+            ("nodes past the most kept", c.crowded),
+            ("data from unknown nodes", c.strangers),
+            ("events the guest left", c.events),
+            ("the guest's frames while AWDL was off", self.early),
+            ("the guest's frames too short for a header", c.guest_short),
+            ("the guest's frames that aren't plain IPv6", c.guest_protocol),
+            ("the guest's frames from another address", c.guest_source),
+            ("the guest's packets of a wrong length", c.guest_length),
+            ("the guest's packets past the queue", c.full),
+            ("the guest's packets whose node didn't come", c.late),
+            ("frames the radio lost", c.lost),
+            ("times that jumped", c.time),
+        ]
+    }
+
     /// Logs the first of each kind of thing left out since AWDL came on.
     fn log_counts(&mut self) {
-        let Power::On { end, .. } = &self.power else {
-            return;
-        };
-        let (new, old) = (end.counts(), self.said);
-        let kinds = [
-            ("frames that don't add up", new.broken, old.broken),
-            ("data that isn't IPv6", new.protocol, old.protocol),
-            ("nodes past the most kept", new.crowded, old.crowded),
-            ("data from unknown nodes", new.strangers, old.strangers),
-            ("events the guest left", new.events, old.events),
-            ("the guest's packets past the queue", new.full, old.full),
-            (
-                "the guest's packets whose node didn't come",
-                new.late,
-                old.late,
-            ),
-            ("frames the radio lost", new.lost, old.lost),
-            ("times that jumped", new.time, old.time),
-        ];
-        for (what, now, before) in kinds {
-            if before == 0 && now > 0 {
-                log::warn!(target: "reims_vgpu::awdl", "awdl: left out: {what}");
+        let new = self.left_out();
+        for ((what, n), said) in new.into_iter().zip(self.said) {
+            if said == 0 && n > 0 {
+                log::warn!(target: "reims_vgpu::awdl", kind:% = what; "awdl: left out: {what}");
             }
         }
-        self.said = new;
+        self.said = new.map(|(_, n)| n);
+    }
+
+    /// Logs how often each kind was left out since the last such line, once AWDL is off, and
+    /// nothing where none was.
+    fn log_all(&mut self) {
+        let all: Vec<_> = self
+            .left_out()
+            .iter()
+            .zip(std::mem::take(&mut self.before))
+            .filter(|(_, n)| *n > 0)
+            .map(|((what, _), n)| format!("{what} ({n})"))
+            .collect();
+        if !all.is_empty() {
+            log::info!(target: "reims_vgpu::awdl", "awdl: left out in all: {}", all.join(", "));
+        }
     }
 }

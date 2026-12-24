@@ -141,6 +141,15 @@ pub struct Counts {
     pub full: u64,
     /// The guest's data whose node didn't come in its time.
     pub late: u64,
+    /// The guest's frames too short for Ethernet's header.
+    pub guest_short: u64,
+    /// The guest's frames whose type isn't IPv6's: those of another protocol, and any whose header
+    /// isn't Ethernet's own.
+    pub guest_protocol: u64,
+    /// The guest's frames from another address than its own.
+    pub guest_source: u64,
+    /// The guest's packets that are empty, or longer than the link carries.
+    pub guest_length: u64,
     /// Frames the radio gave no outcome of.
     pub lost: u64,
     /// Times that the followed node's frames couldn't be right, or jumped.
@@ -379,11 +388,28 @@ impl End {
         Ok(Ok(()))
     }
 
+    /// Sends the packet of one of the guest's Ethernet frames, as [`Self::packet`] does. The link
+    /// carries IPv6 from the guest's own address: any other frame is counted, by its cause, and gone.
+    pub fn ethernet(&mut self, frame: &[u8], now: u64) {
+        let Some((head, packet)) = frame.split_first_chunk::<14>() else {
+            self.counts.guest_short = self.counts.guest_short.saturating_add(1);
+            return;
+        };
+        let [t0, t1, t2, t3, t4, t5, f0, f1, f2, f3, f4, f5, p0, p1] = *head;
+        if u16::from_be_bytes([p0, p1]) != frame::IPV6 {
+            self.counts.guest_protocol = self.counts.guest_protocol.saturating_add(1);
+        } else if Address([f0, f1, f2, f3, f4, f5]) != self.address {
+            self.counts.guest_source = self.counts.guest_source.saturating_add(1);
+        } else {
+            self.packet(Address([t0, t1, t2, t3, t4, t5]), packet, now);
+        }
+    }
+
     /// Sends an IPv6 packet to `to`, once that node is here. One that finds the queue full, or
     /// whose node doesn't come in [`DATA_WAITS`], is counted and gone, as on any network.
     pub fn packet(&mut self, to: Address, packet: &[u8], now: u64) {
         if packet.len() > frame::LONGEST_PACKET || packet.is_empty() {
-            self.counts.protocol = self.counts.protocol.saturating_add(1);
+            self.counts.guest_length = self.counts.guest_length.saturating_add(1);
         } else if !self.room() {
             self.counts.full = self.counts.full.saturating_add(1);
         } else {

@@ -383,3 +383,43 @@ fn an_aggregate_gives_the_guest_its_own_packets_alone() {
     };
     assert_eq!(events(&mut end, 1), [packet]);
 }
+
+#[test]
+fn a_guest_s_frame_that_can_t_go_is_counted_by_its_cause() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(ALL.slots, 0, 0), 0, true, None);
+    let frame = |from: Address, protocol: u16, packet: &[u8]| {
+        let mut f = [PEER.0, from.0].concat();
+        f.extend(protocol.to_be_bytes());
+        f.extend(packet);
+        f
+    };
+    let packet = [0x60; 60];
+    // A frame with the link's own header in it, as macOS 13 hands them over: a length for a type.
+    let mut wrapped = frame(ME, 68, &[0xaa, 0xaa, 3, 0x00, 0x17, 0xf2, 8, 0, 3, 4, 0, 0, 0, 0]);
+    wrapped.extend([0x86, 0xdd]);
+    wrapped.extend(packet);
+    for bad in [
+        vec![2; 13],
+        wrapped,
+        frame(ME, 0x0800, &packet),
+        frame(PEER, frame::IPV6, &packet),
+        frame(ME, frame::IPV6, &[]),
+        frame(ME, frame::IPV6, &[0x60; frame::LONGEST_PACKET + 1]),
+    ] {
+        end.ethernet(&bad, 0);
+    }
+    let counts = Counts {
+        guest_short: 1,
+        guest_protocol: 2,
+        guest_source: 1,
+        guest_length: 2,
+        ..Counts::default()
+    };
+    assert_eq!(end.counts(), counts);
+    assert!(sends(&mut end, &mut 0, ROUND).is_empty());
+
+    end.ethernet(&frame(ME, frame::IPV6, &packet), ROUND);
+    assert_eq!(sends(&mut end, &mut { ROUND }, 2 * ROUND).len(), 1);
+    assert_eq!(end.counts(), counts, "one that goes counts for nothing");
+}
