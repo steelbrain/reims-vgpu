@@ -1911,6 +1911,28 @@ high speed):
 - While the guest has it, QEMU takes it from the host's driver: its disk
   (`/dev/sda`) leaves the host, and comes back once the VM stops.
 
+**Measured** with USB 3 storage, a macOS 26.7.2 guest on `vmware-svga` whose
+Linux host (kernel 7.3.1) was a KVM guest itself, its USB devices emulated by
+the QEMU outside it: a USB 3 stick (`usb-storage` on `qemu-xhci`), a USB 3 SSD
+that speaks UAS (`usb-uas`), and a USB 2 stick (`usb-storage` on `usb-ehci`) to
+compare with, all three given at once, so the guest had two controllers. No
+real USB 3 device has been given to a guest, and a speed measured there says
+nothing of a real one's:
+- macOS names a link of 5 Gb/s for the USB 3 devices (`USBSpeed` 4 in `ioreg`)
+  and 480 Mb/s for the USB 2 one (3). It drives the SSD with
+  IOUSBMassStorageUASDriver and the sticks with IOUSBMassStorageDriver.
+- macOS formatted each and wrote 96 MiB on it, and read the same back after an
+  unmount. So it did with the devices in the VM's settings before the start,
+  after `reims-ctl usb --remove` and `--add` while it ran, and after all three
+  were unplugged and plugged in again, the SSD at another port. The host read
+  the same files once the VM stopped.
+- A stick ejected in macOS, taken back and given again without being unplugged
+  came back with no disk in it, the USB 2 one too, until it was unplugged. That
+  is QEMU's emulated stick: its medium stays out over a USB reset
+  (`usb_msd_handle_reset`). `usb-host` resets a device as it lets go of it.
+  Whether a real stick has its medium again then is its own firmware's matter,
+  and not measured.
+
 **A USB audio device.** macOS sets an audio interface's alternate setting as a
 stream starts and stops, a call of 0.2 to 7.9 ms on the host's usbfs, which
 holds the device's lock. So `usb-host` makes the call on a worker, not under
@@ -2011,11 +2033,10 @@ that runs, which reims-ctl marks by serial number; a usbmuxd that runs for
 another Apple device still takes them. `crates/reims-ctl/src/usb.rs`
 (`UDEV_HOLD_RULE`, `hold_ios`) says how. None of this has run on a device,
 and no x86-64 guest has been given one.
-**Unknown**: a guest's view of a device on a USB 3 port, on any
-controller; whether macOS 12 to 15 guests drive a controller with 14 ports
-as 11.7.11 and 26.7.2 do (above); a guest's boot with more than two
-controllers or more than one device passed through, of which the paused
-realize above checks QEMU's side alone.
+**Unknown**: a real USB 3 device in a guest (above: emulated ones); whether
+macOS 12 to 15 guests drive a controller with 14 ports as 11.7.11 and 26.7.2
+do (above); a guest's boot with more than two controllers, of which the
+paused realize above checks QEMU's side alone.
 
 ### x86-64 macOS guests: USB passthrough on Windows hosts
 
