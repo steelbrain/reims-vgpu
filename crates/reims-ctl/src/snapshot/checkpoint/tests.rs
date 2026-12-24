@@ -129,6 +129,39 @@ fn a_vm_goes_back_to_what_was_open_then_and_forth_again() {
     assert_eq!(disk(&vm), filled(b'b'));
 }
 
+/// The snapshots to go back to are listed the newest first, each with its time and space. One
+/// taken with the VM shut down is not among them, and one whose memory does not read says so.
+#[test]
+fn the_snapshots_to_go_back_to_are_listed() {
+    let env = Env::new("checkpoint-listed");
+    let vm = x86_vm(&env, None);
+    assert!(listed(&vm).unwrap().is_empty());
+    take(&vm, Some("off"), &mut |_| {}, &GO).unwrap();
+    one_then_more(&vm, "a letter");
+    // The list goes by milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut guest = Fake::new(&vm, "more");
+    take_running(&vm, Some("two"), &mut guest, &mut |_| {}, &GO).unwrap();
+    let lines = listed(&vm).unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, name) in lines.iter().zip(["two", "one"]) {
+        let taken = find(&vm, name).unwrap().taken;
+        assert!(
+            line.starts_with(&format!("{name}: taken {taken}, ")),
+            "{line}"
+        );
+        assert!(line.ends_with(", with its memory"), "{line}");
+    }
+    let one = find(&vm, "one").unwrap();
+    let memory = super::super::dir_of(&vm, &one.id).join(super::super::MEMORY);
+    std::fs::remove_dir_all(memory).unwrap();
+    let lines = listed(&vm).unwrap();
+    assert!(
+        lines[1].contains(". It can't be gone back to: "),
+        "{lines:?}"
+    );
+}
+
 /// Whatever fails once the VM stands still, it starts again with all that was open: where the
 /// snapshot can't be taken, or was stopped, where the old one can't be put back, and where the VM
 /// does not start from it.

@@ -208,6 +208,25 @@ fn present_name(vm: &Vm) -> Result<String> {
     free.next().context("no name is free")
 }
 
+/// `vm`'s snapshots to go back to, the newest first: each one's name, when it was taken, its space,
+/// and why it can't be gone back to where that is known.
+pub fn listed(vm: &Vm) -> Result<Vec<String>> {
+    let to_go_back_to = list(vm)?.into_iter().rev().filter(|s| s.memory);
+    let line = |s: Snapshot| {
+        let mut line = format!(
+            "{}: taken {}, {}",
+            s.name,
+            s.taken,
+            super::held(vm, &s).describe()
+        );
+        if let Some(why) = super::unfit(vm, &s) {
+            line.push_str(&format!(". It can't be gone back to: {why}"));
+        }
+        line
+    };
+    Ok(to_go_back_to.map(line).collect())
+}
+
 /// The names of `vm`'s snapshots that keep its memory.
 fn with_memory(vm: &Vm) -> Result<Vec<String>> {
     let named = list(vm)?.into_iter().filter(|s| s.memory);

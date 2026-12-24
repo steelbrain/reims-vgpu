@@ -28,7 +28,7 @@ prints (`where.exe reims-ctl` on Windows).
 |---|---|
 | `list_vms`, `vm_status` | say which VMs there are and how they are |
 | `start_vm`, `stop_vm`, `suspend_vm`, `resume_vm` | the same as the commands of those names. In an Intel Mac guest `start_vm` answers with a picture once macOS shows its login window or desktop, or after 45 seconds unless told otherwise |
-| `checkpoint`, `go_back` | keep a running VM as it is, with its open apps, and put it back to that later. What it was before going back is kept too |
+| `checkpoint`, `list_checkpoints`, `go_back` | keep a running VM as it is, with its open apps, name those kept, and put it back to one later. What it was before going back is kept too |
 | `screenshot` | a picture of a display, at the size the client asks for, or of one part of it. It can also save one to a new PNG file |
 | `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
@@ -44,10 +44,10 @@ Checkpoints and `suspend_vm` work for Intel Mac guests on Linux with an AMD or I
 saved.
 
 It can't make a VM, change its settings, or delete a VM or a checkpoint, and it can't run a command
-on your computer. `reims-ctl snapshot list` shows the checkpoints and the space they take, and
-`reims-ctl snapshot delete` deletes one while the VM is shut down. The only files the server writes
-are new pictures and recordings, where the client says; it replaces none. The only ones it reads are
-those the client names for `send_files`, each by itself: it takes no folder.
+on your computer. `reims-ctl snapshot delete` deletes a checkpoint while the VM is shut down. The
+only files the server writes are new pictures and recordings, where the client says; it replaces
+none. The only ones it reads are those the client names for `send_files`, each by itself: it takes
+no folder.
 
 `stop_vm` asks macOS to shut down and never cuts its power. macOS lets your apps ask about unsaved
 work first, and takes no such request at its login window, a locked screen or Setup Assistant. The
