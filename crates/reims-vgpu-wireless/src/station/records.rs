@@ -40,6 +40,19 @@ impl From<JoinFailure> for Failed {
     }
 }
 
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Failed::Radio(JoinFailure::Other) => "the host gave no reason the guest knows",
+            Failed::Radio(JoinFailure::Key) => "the network refused the key",
+            Failed::Radio(JoinFailure::NotFound) => "no such network answers",
+            Failed::Radio(JoinFailure::Timeout) => "the network did not answer in time",
+            Failed::Radio(JoinFailure::Security) => "the host does not offer its security",
+            Failed::Replaced => "something newer took its place",
+        })
+    }
+}
+
 /// Why a link went down.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Down {
@@ -49,6 +62,16 @@ pub(super) enum Down {
     Host,
     /// The guest turned its Wi-Fi off.
     Power,
+}
+
+impl std::fmt::Display for Down {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Down::Left => "the guest left the network",
+            Down::Host => "the host's connection ended or moved",
+            Down::Power => "the guest turned its Wi-Fi off",
+        })
+    }
 }
 
 /// The `N` bytes at `at` of a record that has them.

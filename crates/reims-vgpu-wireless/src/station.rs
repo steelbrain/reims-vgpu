@@ -660,7 +660,7 @@ impl State {
             }
             Some(_) if self.powered && self.chosen() => {
                 self.give_up_join();
-                self.push(records::join_failed(id, JoinFailure::Other.into()));
+                self.join_failed(id, JoinFailure::Other.into());
                 self.show_choice();
             }
             Some(join) if self.powered => {
@@ -672,10 +672,10 @@ impl State {
                 // It takes over from a join that runs.
                 self.radio.join(join);
             }
-            Some(_) => self.push(records::join_failed(id, JoinFailure::Other.into())),
+            Some(_) => self.join_failed(id, JoinFailure::Other.into()),
             None => {
                 self.give_up_join();
-                self.push(records::join_failed(id, JoinFailure::Security.into()));
+                self.join_failed(id, JoinFailure::Security.into());
             }
         }
     }
@@ -794,8 +794,14 @@ impl State {
     /// The guest's join, where one runs, ends without a link.
     fn end_join(&mut self, reason: records::Failed) {
         if let Some(join) = self.joining.take() {
-            self.push(records::join_failed(join.id, reason));
+            self.join_failed(join.id, reason);
         }
+    }
+
+    /// Tells the guest that its join `id` failed, and the log why, without the network's name.
+    fn join_failed(&mut self, id: u32, reason: records::Failed) {
+        log::info!(target: "reims_vgpu::station", "station: the guest's join failed: {reason}");
+        self.push(records::join_failed(id, reason));
     }
 
     /// Tells the guest of the connection there is, as the answer to its join `id` or, with 0,
@@ -807,12 +813,16 @@ impl State {
             let event = records::link_up(id, &Connection { network, quality });
             self.told = true;
             self.push(event);
+            if id != 0 {
+                log::info!(target: "reims_vgpu::station", "station: the guest joined a network");
+            }
         }
     }
 
     /// Tells the guest that the connection it knows of is gone.
     fn untell(&mut self, reason: records::Down) {
         if std::mem::take(&mut self.told) {
+            log::info!(target: "reims_vgpu::station", "station: the guest's link ended: {reason}");
             self.push(records::link_down(reason));
         }
     }
@@ -952,7 +962,7 @@ impl State {
                 0
             }
             Some(join) => {
-                self.push(records::join_failed(join.id, records::Failed::Replaced));
+                self.join_failed(join.id, records::Failed::Replaced);
                 0
             }
             None => 0,

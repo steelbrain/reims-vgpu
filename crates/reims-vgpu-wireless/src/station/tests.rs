@@ -492,6 +492,7 @@ fn a_scan_that_runs_answers_a_newer_one_for_the_same() {
 
 #[test]
 fn a_join_is_answered_by_its_link_or_its_failure() {
+    crate::test_log::start();
     let p = Played::on();
     p.station.request(&open(1, "cafe"));
     p.report(connection("cafe", 6));
@@ -513,6 +514,15 @@ fn a_join_is_answered_by_its_link_or_its_failure() {
     assert_eq!(p.events(), [], "the failure of no join of the guest's");
     p.report(connection("cafe", 6));
     assert_eq!(p.events(), [Seen::Up { id: 0, channel: 6 }]);
+    // The log has each result, and no network's name.
+    assert_eq!(
+        crate::test_log::lines(),
+        [
+            "station: the guest joined a network",
+            "station: the guest's link ended: the host's connection ended or moved",
+            "station: the guest's join failed: the network refused the key",
+        ]
+    );
 }
 
 #[test]

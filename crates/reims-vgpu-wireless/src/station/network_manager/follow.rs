@@ -1424,6 +1424,9 @@ impl Follower {
             }
             _ => return,
         };
+        log::info!(target: "reims_vgpu::station",
+            "station: the host's connection for a join of the guest failed, for NetworkManager's \
+             reason {reason}");
         // The user's profile may hold a key that is not the network's any more.
         if failure == JoinFailure::Key
             && joining.made.is_none()
