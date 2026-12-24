@@ -584,7 +584,8 @@ pub struct RwlAwdlSend {
     pub within: u32,
 }
 
-/// [`RWL_AWDL_REQUEST_ROLE`].
+/// [`RWL_AWDL_REQUEST_ROLE`]. The host writes the election's record from this in the frames, whose
+/// records the guest gives without one.
 #[repr(C)]
 pub struct RwlAwdlRole {
     /// The header.
@@ -595,6 +596,16 @@ pub struct RwlAwdlRole {
     pub master: [u8; 6],
     /// The master at the top of the tree.
     pub top: [u8; 6],
+    /// The top master's metric.
+    pub top_metric: u32,
+    /// The guest's own.
+    pub metric: u32,
+    /// The election's number.
+    pub election: u16,
+    /// How many masters there are up to the top one: 0 where the guest is it.
+    pub depth: u8,
+    /// The election's flags.
+    pub flags: u8,
 }
 
 /// Where a node is in a window.
@@ -708,7 +719,7 @@ const _: () = {
     assert!(size_of::<RwlAwdlTemplate>() == 20);
     assert!(size_of::<RwlAwdlRepeat>() == 24);
     assert!(size_of::<RwlAwdlSend>() == 36);
-    assert!(size_of::<RwlAwdlRole>() == 32);
+    assert!(size_of::<RwlAwdlRole>() == 44);
     assert!(size_of::<RwlAwdlChannel>() == 4);
     assert!(size_of::<RwlAwdlSequence>() == 84);
     assert!(size_of::<RwlAwdlState>() == 28);

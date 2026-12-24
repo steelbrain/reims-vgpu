@@ -484,7 +484,8 @@ typedef struct {
   uint32_t windows;
 } RwlAwdlRepeat;
 
-// [`RWL_AWDL_REQUEST_ROLE`].
+// [`RWL_AWDL_REQUEST_ROLE`]. The host writes the election's record from this in the frames, whose
+// records the guest gives without one.
 typedef struct {
   // The header.
   RwlHeader header;
@@ -494,6 +495,16 @@ typedef struct {
   uint8_t master[6];
   // The master at the top of the tree.
   uint8_t top[6];
+  // The top master's metric.
+  uint32_t top_metric;
+  // The guest's own.
+  uint32_t metric;
+  // The election's number.
+  uint16_t election;
+  // How many masters there are up to the top one: 0 where the guest is it.
+  uint8_t depth;
+  // The election's flags.
+  uint8_t flags;
 } RwlAwdlRole;
 
 // [`RWL_AWDL_REQUEST_SEND`], whose `id` the guest gives. The host adds no record to the guest's.
