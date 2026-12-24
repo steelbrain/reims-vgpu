@@ -476,6 +476,11 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
     let none = [qemu("install Homebrew (https://brew.sh), then run"), vulkan];
     assert_eq!(mends(&none), [Some(Mend::GetHomebrew), None]);
     assert_eq!(mends(&["ok   qemu: 11.1".to_string()]), [None]);
+    let other = "FAIL vulkan: run brew install zstd".to_string();
+    let checks = checks_of(&[here[0].clone(), here[1].clone(), other]);
+    let with_first: Vec<bool> = checks.iter().map(|c| c.mended_with(&checks[0])).collect();
+    assert_eq!(with_first, [true, true, false], "glib and mesa are there");
+    assert!(!checks[0].mended_with(&checks[1]), "it mends nothing");
 
     told(&mut desk, Event::Checks(checks_of(&here)));
     told(&mut desk, Event::Ask(Ask::Focus(false)));
@@ -493,6 +498,7 @@ fn a_macs_missing_packages_are_installed_from_the_window() {
     told(&mut desk, Event::Ask(Ask::Focus(false)));
     told(&mut desk, Event::Ask(Ask::Focus(true)));
     assert!(desk.checks.is_some(), "nothing is missing any more");
+    assert_eq!(desk.board().status, None, "no command runs any more");
 }
 
 /// The screen that shows is looked at often while its VM starts, seldom from then on, and without

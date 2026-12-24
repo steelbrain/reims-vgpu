@@ -24,9 +24,15 @@ pub fn welcome(board: &Board) -> E<'_> {
     .max_width(560);
     // What stands in a VM's way comes before the button that makes one.
     if !bad.is_empty() {
-        let list = (bad.iter()).map(|c| {
-            let said = problem(&format!("{}: {}", named(&c.what), c.detail));
-            column![said]
+        let mends = bad.iter().find(|c| c.mend.is_some());
+        let told = |c: &&&Check| !mends.is_some_and(|m| *m != **c && c.mended_with(m));
+        let list = bad.iter().filter(told).map(|c| {
+            let what = named(&c.what);
+            let said = match c.detail.starts_with(&what) {
+                true => c.detail.clone(),
+                false => format!("{what}: {}", c.detail),
+            };
+            column![problem(&said)]
                 .spacing(10)
                 .push(turn_on(board, c))
                 .push(mend(c))

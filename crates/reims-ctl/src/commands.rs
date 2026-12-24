@@ -48,6 +48,21 @@ pub fn of(said: &str) -> Vec<String> {
     all
 }
 
+/// `said` without the command it ends with, for where [`of`] shows that below it: "…that this Mac
+/// doesn't have, mesa: run brew install mesa" ends in "mesa.".
+pub fn sentence(said: &str) -> String {
+    let before = of(said)
+        .iter()
+        .find_map(|c| said.strip_suffix(c.as_str())?.strip_suffix("run "));
+    match before {
+        Some(b) => match b.strip_suffix(": ") {
+            Some(whole) => format!("{whole}."),
+            None => format!("{b}run this:"),
+        },
+        None => said.to_string(),
+    }
+}
+
 /// Whether a command begins where `rest` does.
 fn starts(rest: &str) -> bool {
     let program = |r: &str| PROGRAMS.contains(&ended(r.split(' ').next().unwrap_or(r)));
@@ -88,7 +103,7 @@ fn ended(word: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::of;
+    use super::{of, sentence};
     use crate::disks::{HostDisk, fix, user};
     use crate::host::{Arch, Host, Os, kvm_fix};
     use crate::{install, runtime};
@@ -97,6 +112,24 @@ mod tests {
     #[track_caller]
     fn names(said: &str, commands: &[&str]) {
         assert_eq!(of(said), commands, "{said}");
+    }
+
+    /// A sentence leaves out the command it ends with, and stays whole where it goes on after one.
+    #[test]
+    fn a_command_shown_below_its_sentence_is_not_in_it_too() {
+        let short = |said: &str, to: &str| assert_eq!(sentence(said), to);
+        short("it lacks mesa: run brew install mesa", "it lacks mesa.");
+        short(
+            "install Homebrew (https://brew.sh), then run brew install glib mesa",
+            "install Homebrew (https://brew.sh), then run this:",
+        );
+        for whole in [
+            "run brew install mesa vulkan-loader (VMs run on mesa's driver)",
+            "add yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again",
+            "nothing to run",
+        ] {
+            short(whole, whole);
+        }
     }
 
     /// Every sentence of reims-ctl's own that names a command for this computer, as the code that

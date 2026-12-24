@@ -176,7 +176,16 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         mend: Some(mend),
     };
     let mut lacks = empty.clone();
-    lacks.checks = Some(vec![mac("run", Mend::Install(brew.into()))]);
+    let vulkan = Check {
+        ok: false,
+        what: "vulkan".into(),
+        detail: "the driver's file is missing: run brew install mesa vulkan-loader (VMs run on \
+                 mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)"
+            .into(),
+        can_turn_on: false,
+        mend: None,
+    };
+    lacks.checks = Some(vec![mac("run", Mend::Install(brew.into())), vulkan]);
     add("05-welcome-mac-packages", lacks.clone(), &same);
     let how = "install Homebrew (https://brew.sh), then run";
     lacks.checks = Some(vec![mac(how, Mend::GetHomebrew)]);

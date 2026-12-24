@@ -14,7 +14,7 @@ use crate::theme::{self, MONO, STRONG, Tones, tones};
 use crate::widget::{Look as Button, inert, press};
 use iced::widget::{column, container, row, scrollable, space, stack, text};
 use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
-use reims_ctl::desktop::{Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone};
+use reims_ctl::desktop::{Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone, sentence};
 
 type E<'a> = Element<'a, Message>;
 
@@ -405,7 +405,7 @@ fn problem<'a>(s: &str) -> E<'a> {
 
 /// A [`problem`] with what mends it below.
 fn problem_with<'a>(s: &str, mend: Option<E<'a>>) -> E<'a> {
-    let said = column![body(capital(s)).width(Fill)]
+    let said = column![body(capital(&sentence(s))).width(Fill)]
         .spacing(10)
         .push(commands(s))
         .push(mend);
@@ -413,7 +413,7 @@ fn problem_with<'a>(s: &str, mend: Option<E<'a>>) -> E<'a> {
 }
 
 fn error<'a>(s: &str) -> E<'a> {
-    let said = column![body(capital(s)).width(Fill)]
+    let said = column![body(capital(&sentence(s))).width(Fill)]
         .spacing(10)
         .push(commands(s));
     notice(icon::ALERT, |t| t.bad, said)
