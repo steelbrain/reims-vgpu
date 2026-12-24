@@ -126,6 +126,9 @@ fn main_button(card: &Card) -> E<'_> {
         (Button::Main, icon::PLAY, "Start", VmCommand::Start)
     } else if has(card, VmCommand::Stop) {
         (Button::Plain, icon::POWER, "Shut down", VmCommand::Stop)
+    } else if let Some((c, label)) = (card.menu.first()).filter(|_| card.look == Look::Broken) {
+        // All that can be done with one that doesn't read, or whose folder is not there.
+        return button(Button::Plain, None, label).on(told(card, *c)).into();
     } else {
         return space().into();
     };

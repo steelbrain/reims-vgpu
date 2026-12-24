@@ -10,7 +10,7 @@
 
 use crate::host::Profile;
 use crate::paths;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -1653,8 +1653,47 @@ pub struct Vm {
     pub config: VmConfig,
 }
 
+/// Whether `dir`, a VM's directory, is not there: deleted or moved by hand, or on a drive that isn't
+/// attached. False where the host can't tell, as of a share that doesn't answer.
+pub fn gone(dir: &Path) -> bool {
+    std::fs::metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether `dir`, which is [`gone`], may only be out of reach, on a drive that isn't attached: the
+/// outermost directory on its path that isn't there is where a drive goes ([`drive`]), or is a
+/// link, to somewhere that isn't there.
+pub fn away(dir: &Path) -> bool {
+    (dir.ancestors().take_while(|p| gone(p)).last())
+        .is_some_and(|first| drive(first) || first.is_symlink())
+}
+
+/// Whether `p` is where a host puts a drive: on Windows a drive's root, on macOS a directory in
+/// /Volumes, and on Linux one in /mnt, /media or /run/media, or in a user's in the last two.
+fn drive(p: &Path) -> bool {
+    if cfg!(windows) {
+        return p.parent().is_none();
+    }
+    let below = |base: &str| {
+        p.strip_prefix(base)
+            .map_or(0, |rest| rest.components().count())
+    };
+    let one = below("/Volumes") == 1 || below("/mnt") == 1;
+    one || matches!(below("/media"), 1 | 2) || matches!(below("/run/media"), 1 | 2)
+}
+
+/// What to do about the VM `name`, whose directory is [`gone`], as a command says it.
+pub fn ways_on_gone(name: &str) -> String {
+    format!(
+        "attach the drive it is on, or put the folder back; or take {name} off the list with \
+         reims-ctl delete {name}"
+    )
+}
+
 impl Vm {
     pub fn load(dir: &Path) -> Result<Vm> {
+        if gone(dir) {
+            bail!("its folder, {}, is not there", paths::tilde(dir));
+        }
         let file = dir.join(CONFIG_FILE);
         let text =
             std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
@@ -1994,10 +2033,22 @@ impl Registry {
         self.vms.iter().find(|e| e.name == name)
     }
 
-    pub fn add(&mut self, name: &str, dir: &Path) -> Result<()> {
-        if self.find(name).is_some() {
-            bail!("a VM named {name} already exists");
+    /// Refuses `name` for a new VM where one on the list has it, also one whose directory is
+    /// [`gone`], as it may be on a drive that isn't attached: the refusal says what to do then.
+    pub fn check_free(&self, name: &str) -> Result<()> {
+        match self.find(name) {
+            Some(e) if gone(&e.dir) => bail!(
+                "a VM named {name} is on the list already, and its folder, {}, is not there: {}",
+                paths::tilde(&e.dir),
+                ways_on_gone(name)
+            ),
+            Some(_) => bail!("a VM named {name} already exists"),
+            None => Ok(()),
         }
+    }
+
+    pub fn add(&mut self, name: &str, dir: &Path) -> Result<()> {
+        self.check_free(name)?;
         self.vms.push(Entry {
             name: name.into(),
             dir: dir.to_path_buf(),
@@ -2019,7 +2070,11 @@ impl Registry {
 
     /// The VM named `name`.
     pub fn open(&self, name: &str) -> Result<Vm> {
-        Vm::load(&self.entry(name)?.dir)
+        let dir = &self.entry(name)?.dir;
+        Vm::load(dir).map_err(|e| match gone(dir) {
+            true => anyhow!("{name} can't be used: {e:#}: {}", ways_on_gone(name)),
+            false => e,
+        })
     }
 }
 
@@ -2151,6 +2206,36 @@ fn changing(wait: Option<Duration>, progress: &mut dyn FnMut(&str)) -> Result<Op
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A directory that isn't there may be on a drive that isn't attached where the first that
+    /// isn't is the drive's own, or a link; a directory deleted from one that is there is not.
+    #[test]
+    fn a_folder_on_a_drive_that_is_not_attached_is_told_from_a_deleted_one() {
+        let env = crate::testenv::Env::new("folder-gone");
+        let dir = env.root.join("vms/x");
+        assert!(gone(&dir) && !away(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!gone(&dir) && !away(&dir));
+        #[cfg(windows)]
+        assert!(drive(Path::new(r"D:\")) && !drive(Path::new(r"D:\vms")));
+        #[cfg(unix)]
+        {
+            for (p, is) in [
+                ("/Volumes/USB", true),
+                ("/Volumes/USB/vms", false),
+                ("/mnt/data", true),
+                ("/media/me", true),
+                ("/run/media/me/USB", true),
+                ("/run/media/me/USB/vms", false),
+                ("/home/me", false),
+            ] {
+                assert_eq!(drive(Path::new(p)), is, "{p}");
+            }
+            let link = env.root.join("drive");
+            std::os::unix::fs::symlink(env.root.join("not-attached"), &link).unwrap();
+            assert!(gone(&link.join("vms/x")) && away(&link.join("vms/x")));
+        }
+    }
 
     /// A qcow2 image's version is read from its header, 2 or 3; a raw image, a file shorter than
     /// the header and a missing file have none.

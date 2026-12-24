@@ -170,7 +170,7 @@ pub enum Look {
     Suspended,
     /// Work of this program for it is under way, or it is being suspended.
     Busy,
-    /// Its settings do not read.
+    /// Its settings do not read, or its directory is not there.
     Broken,
 }
 
@@ -1061,6 +1061,7 @@ impl Desk {
         let step = app.activity.get(&r.name);
         let (look, word) = match (step, &r.vm) {
             (Some(step), _) => (Look::Busy, plain(step)),
+            (None, Err(_)) if r.missing() => (Look::Broken, "missing".into()),
             (None, Err(_)) => (Look::Broken, "can't be read".into()),
             (None, Ok(vm)) => {
                 let state = State::of(vm, r.pid.is_some(), r.paused.is_some());
@@ -1104,6 +1105,11 @@ impl Desk {
                 return More {
                     state: e.clone(),
                     facts: vec![("directory".into(), paths::tilde(&r.dir))],
+                    problems: r
+                        .missing()
+                        .then(|| MISSING.to_string())
+                        .into_iter()
+                        .collect(),
                     ..More::default()
                 };
             }

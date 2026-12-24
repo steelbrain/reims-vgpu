@@ -341,7 +341,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
 mod tests {
     use super::*;
     use iced_test::simulator::Simulator;
-    use reims_ctl::desktop::Ask;
+    use reims_ctl::desktop::{Ask, VmCommand};
 
     fn window(app: &App) -> Simulator<'_, Message> {
         Simulator::with_size(iced::Settings::default(), app.size, app.view())
@@ -443,6 +443,21 @@ mod tests {
         click(&mut app, "This computer");
         click(&mut app, "Discard");
         assert_eq!(app.page, Page::Host);
+    }
+
+    /// A VM whose folder is gone has the way off the list in sight.
+    #[test]
+    fn a_missing_vm_can_be_taken_off_the_list() {
+        let mut board = samples::vm();
+        let card = &mut board.vms[0];
+        (card.look, card.word) = (Look::Broken, "missing".into());
+        card.menu = vec![(VmCommand::Delete, "Take off the list…".into())];
+        let mut app = app(board, Mode::Dark);
+        let said = click(&mut app, "Take off the list…");
+        assert!(
+            matches!(&said[..], [Message::Ask(Ask::Vm(n, VmCommand::Delete))] if n == "tahoe"),
+            "{said:?}"
+        );
     }
 
     /// A question takes the clicks: none reaches the page behind it.

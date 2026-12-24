@@ -495,9 +495,7 @@ fn create_until(
     }
     let graphics = spec.graphics.unwrap_or_default();
     spec.display.check_on(graphics)?;
-    if Registry::load()?.find(&spec.name).is_some() {
-        bail!("a VM named {} already exists", spec.name);
-    }
+    Registry::load()?.check_free(&spec.name)?;
     Registry::changeable()?;
     let profile = match spec.profile {
         Some(p) => p,

@@ -193,6 +193,40 @@ fn a_question_says_which_answer_loses_something() {
     assert_eq!(desk.board().dialog, None);
 }
 
+/// A VM whose folder was deleted by hand shows as missing, with what to do, and is taken off the
+/// list by an answer that loses nothing.
+#[test]
+fn a_vm_whose_folder_is_gone_is_taken_off_the_list() {
+    let env = Env::new("desktop-missing");
+    let mut reg = Registry::default();
+    reg.add("tahoe", &env.root.join("tahoe")).unwrap();
+    reg.save().unwrap();
+    let (mut desk, _rx) = session(linux());
+    let board = desk.board();
+    let card = &board.vms[0];
+    assert_eq!((card.look, card.word.as_str()), (Look::Broken, "missing"));
+    assert_eq!(
+        card.menu,
+        [(VmCommand::Delete, "Take off the list…".to_string())]
+    );
+    let more = card.more.as_ref().unwrap();
+    assert!(more.state.contains("is not there"), "{}", more.state);
+    assert_eq!(more.problems, [MISSING]);
+
+    let ask = Ask::Vm("tahoe".into(), VmCommand::Delete);
+    told(&mut desk, Event::Ask(ask));
+    let Some(Dialog::Question { title, answers, .. }) = desk.board().dialog else {
+        panic!("no question");
+    };
+    assert!(answers.len() == 2 && !answers[1].grave);
+    told(&mut desk, Event::Ask(Ask::Answer(title, 1)));
+    let board = desk.board();
+    assert!(board.vms.is_empty());
+    let (said, _) = board.status.unwrap();
+    assert!(said.starts_with("tahoe is off the list"), "{said}");
+    assert!(Registry::load().unwrap().vms.is_empty());
+}
+
 #[test]
 fn the_doctor_s_lines_are_checks() {
     let lines = [

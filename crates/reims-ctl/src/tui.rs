@@ -196,6 +196,11 @@ struct VmRow {
 }
 
 impl VmRow {
+    /// Whether its directory is not there ([`crate::vm::gone`]).
+    fn missing(&self) -> bool {
+        self.vm.is_err() && crate::vm::gone(&self.dir)
+    }
+
     /// Reads its QEMU's pid and what its device's reset waits for, and answers whether the QEMU
     /// it had has ended. Why its guest stands still is kept while the same QEMU runs.
     fn read(&mut self) -> bool {
@@ -1885,6 +1890,24 @@ impl App {
             let s = format!("{name} is running: stop it first");
             return self.say_state(&s, Level::Warn, &name, Some(p));
         }
+        if row.missing() {
+            self.overlay = Some(Overlay::Confirm {
+                title: format!("Take {name} off the list?"),
+                body: crate::cli::gone_question(&name, &row.dir),
+                options: vec![
+                    ("Cancel", Action::None),
+                    (
+                        "Take it off the list",
+                        Action::Delete {
+                            vm: name,
+                            keep_files: true,
+                        },
+                    ),
+                ],
+                choice: 0,
+            });
+            return;
+        }
         let dir = paths::tilde(&row.dir);
         let lost = crate::cli::also_lost(&row.dir);
         self.overlay = Some(Overlay::Confirm {
@@ -2962,6 +2985,9 @@ impl App {
         }
         crate::vm::check_name(&name)?;
         if self.rows.iter().any(|r| r.name == name) {
+            // Refused by the list, with what to do where that VM's directory is gone; by the row
+            // where it has gone off the list just now.
+            Registry::load()?.check_free(&name)?;
             bail!("a VM named {name} already exists");
         }
         let mut s = Spec::new(&name);
@@ -3241,6 +3267,7 @@ impl App {
                 let fg = |c| Style::new().fg(c);
                 let (state, style) = match (self.activity.get(&r.name), &r.vm) {
                     (Some(a), _) => (a.as_str(), fg(Color::Yellow)),
+                    (None, Err(_)) if r.missing() => ("missing", fg(Color::Red)),
                     (None, Err(_)) => ("broken", fg(Color::Red)),
                     (None, Ok(vm)) => {
                         let state = State::of(vm, r.pid.is_some(), r.paused.is_some());
@@ -3321,7 +3348,10 @@ impl App {
             Some(r) => match &r.vm {
                 Err(e) => vec![
                     Line::from(Span::styled(e.clone(), Style::new().fg(Color::Red))),
-                    Line::from(format!("directory {}", paths::tilde(&r.dir))),
+                    match r.missing() {
+                        true => Line::from(MISSING),
+                        false => Line::from(format!("directory {}", paths::tilde(&r.dir))),
+                    },
                 ],
                 Ok(vm) => {
                     let mut settings =
@@ -3493,13 +3523,21 @@ fn release_offer(
     }
 }
 
+/// What there is to do about a VM whose directory is not there.
+const MISSING: &str =
+    "Attach the drive it is on, or put the folder back. Or take the VM off the list.";
+
 /// A VM's menu: what can be done with it as it is now, each with its label. A VM whose
 /// settings do not load can only be deleted. With `all`, every command, whatever the VM's
 /// state: one that cannot be done now says why on the status line.
 fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)> {
     let vm = row.vm.as_ref().ok();
+    let delete = match row.missing() {
+        true => "Take off the list…",
+        false => "Delete…",
+    };
     if vm.is_none() && !all {
-        return vec![(VmCommand::Delete, "Delete…")];
+        return vec![(VmCommand::Delete, delete)];
     }
     let running = row.pid.is_some();
     let x86_64 = vm.is_some_and(|vm| vm.config.q35.is_some());
@@ -3537,7 +3575,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::ViewLogs => ("View logs", true),
                 VmCommand::Report => ("Write a bug report", true),
                 VmCommand::UpdateOpencore => ("Make a new OpenCore image…", !running && x86_64),
-                VmCommand::Delete => ("Delete…", !running),
+                VmCommand::Delete => (delete, !running),
             };
             (all || now).then_some((c, label))
         })
@@ -5705,11 +5743,18 @@ mod tests {
                 .iter()
                 .any(|it| it.0 == Suspend)
         );
-        let broken = VmRow {
+        let mut broken = VmRow {
             vm: Err("parse vm.toml".into()),
             ..vm_row("t")
         };
         assert_eq!(commands(&broken), [Delete]);
+        // Its directory is not there, as it is not for any row a test makes.
+        assert_eq!(
+            vm_menu(&broken, false, LINUX),
+            [(Delete, "Take off the list…")]
+        );
+        broken.dir = std::env::temp_dir();
+        assert_eq!(vm_menu(&broken, false, LINUX), [(Delete, "Delete…")]);
 
         let mut row = vm_row("t");
         assert!(vm_menu(&row, false, LINUX).contains(&(ToggleLogs, "Turn logs on")));

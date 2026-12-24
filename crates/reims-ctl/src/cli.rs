@@ -2298,6 +2298,15 @@ fn stopped_why(vm: &Vm) -> Option<String> {
     runtime::stopped_why(vm)
 }
 
+/// The state of a VM whose settings don't read, and what to do where its directory is not there.
+fn unread_state(e: &vm::Entry) -> (&'static str, Option<String>) {
+    if !vm::gone(&e.dir) {
+        return ("broken", None);
+    }
+    let why = format!("Its folder is not there: {}", vm::ways_on_gone(&e.name));
+    ("missing", Some(why))
+}
+
 fn list(json: bool) -> Result<()> {
     let reg = Registry::load()?;
     // A running VM's pid, why it stands still where it does, and the VM's state.
@@ -2321,7 +2330,10 @@ fn list(json: bool) -> Result<()> {
                     let headless = running && runtime::started_headless(&vm);
                     (state.word(), pid, why, headless)
                 }
-                Err(_) => ("broken", None, None, false),
+                Err(_) => {
+                    let (state, why) = unread_state(e);
+                    (state, None, why, false)
+                }
             };
             let mut v =
                 serde_json::json!({ "name": e.name, "dir": e.dir, "state": state, "pid": pid });
@@ -2371,7 +2383,11 @@ fn list(json: bool) -> Result<()> {
                     paths::tilde(&e.dir)
                 );
             }
-            Err(err) => println!("{:<20} {:<10} {err:#}", e.name, "broken"),
+            Err(err) => {
+                let (state, why) = unread_state(e);
+                println!("{:<20} {state:<10} {err:#}", e.name);
+                notes.extend(why.map(|why| format!("{} is missing. {why}", e.name)));
+            }
         }
     }
     for n in notes {
@@ -2669,6 +2685,7 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
     if let Some(p) = runtime::pid_at(&vm::pidfile_in(&entry.dir)) {
         bail!("{name} is running (pid {p}): stop it first");
     }
+    let gone = vm::gone(&entry.dir);
     if !keep_files
         && entry.dir.join(vm::CONFIG_FILE).is_file()
         && let Some((other, file)) = used_inside(&reg, name, &entry.dir)?
@@ -2686,6 +2703,11 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
         Ok(reg.remove(name))
     })?;
     let dir = paths::tilde(&entry.dir);
+    if gone {
+        return Ok(format!(
+            "{name} is off the list; its folder, {dir}, was not there{notes}"
+        ));
+    }
     if keep_files {
         return Ok(format!("{name} deleted; its files stay in {dir}{notes}"));
     }
@@ -2710,7 +2732,7 @@ pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
 
 /// A VM other than `name` that `dir` holds, or one of whose files it holds (a disk used in
 /// place, say): the VM, and its directory or that file. An error where it finds none and another
-/// VM's settings don't read, whose files could be there.
+/// VM's settings don't read, whose files could be there; a VM whose directory was deleted has none.
 fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String, PathBuf)>> {
     let shown = paths::tilde(dir);
     let dir = paths::real(dir);
@@ -2718,8 +2740,9 @@ fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String,
     for e in reg.vms.iter().filter(|e| e.name != name) {
         let files = match Vm::load(&e.dir) {
             Ok(vm) => vm.files(),
+            Err(_) if vm::gone(&e.dir) && !vm::away(&e.dir) => continue,
             Err(err) => {
-                unread.get_or_insert((&e.name, err));
+                unread.get_or_insert((e, err));
                 Vec::new()
             }
         };
@@ -2728,12 +2751,17 @@ fn used_inside(reg: &Registry, name: &str, dir: &Path) -> Result<Option<(String,
             return Ok(Some((e.name.clone(), p)));
         }
     }
-    if let Some((other, err)) = unread {
+    if let Some((e, err)) = unread {
+        let other = &e.name;
+        let first = match vm::gone(&e.dir) {
+            true => "attach the drive it is on",
+            false => "put them right",
+        };
         // A parse error's first line names the file and the place; the rest quotes the line.
         let err = format!("{err:#}");
         bail!(
             "can't tell whether {shown} holds a file of {other}'s, whose settings can't be read \
-             ({}): put them right, or take {other} off the list (reims-ctl delete {other} \
+             ({}): {first}, or take {other} off the list (reims-ctl delete {other} \
              --keep-files), and delete {name} then; or delete {name} and keep its files",
             err.lines().next().unwrap_or_default()
         );
@@ -2757,9 +2785,29 @@ pub fn also_lost(dir: &Path) -> String {
     lost
 }
 
+/// What is asked before the VM `name` goes off the list, whose directory, `dir`, is not there.
+pub fn gone_question(name: &str, dir: &Path) -> String {
+    format!(
+        "Its folder, {}, is not there. If it is on a drive that isn't attached, attach that \
+         instead: reims-ctl has no command that puts a VM back on the list. Taking {name} off the \
+         list deletes no file.",
+        paths::tilde(dir)
+    )
+}
+
 fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     let reg = Registry::load()?;
     let entry = reg.entry(name)?.clone();
+    if !yes && vm::gone(&entry.dir) {
+        let what = gone_question(name, &entry.dir);
+        if !confirm(&format!("{what} Take {name} off the list?")) {
+            println!("nothing deleted");
+            return Ok(());
+        }
+        // Its files are not deleted unasked where the drive came meanwhile.
+        println!("{}", delete_vm(name, true)?);
+        return Ok(());
+    }
     if !yes {
         let what = if keep_files {
             "keeping its files".to_string()
@@ -4776,6 +4824,53 @@ mod tests {
         delete_vm("a", true).unwrap();
         assert!(Registry::load().unwrap().find("a").is_none());
         assert!(shared.is_file());
+    }
+
+    /// A VM whose folder was deleted by hand is on the list still. Deleting it takes it off, its
+    /// name is refused for a new VM with what to do, and it holds back the delete of no other VM,
+    /// even of one its folder was in; one whose folder is behind a link to a drive that isn't
+    /// attached does, as it may use a disk there.
+    #[test]
+    fn a_vm_whose_folder_is_gone_is_deleted_and_in_no_ones_way() {
+        let env = Env::new("delete-gone");
+        let config = config("");
+        let (a, b) = (env.root.join("a"), env.root.join("a/b"));
+        let c = env.root.join("c");
+        for (name, dir) in [("a", &a), ("b", &b), ("c", &c)] {
+            register(name, dir, &config);
+        }
+        std::fs::remove_dir_all(&b).unwrap();
+        let e = format!("{:#}", Registry::load().unwrap().open("b").unwrap_err());
+        assert!(e.contains("is not there: attach the drive"), "{e}");
+        let e = (Registry::load().unwrap().check_free("b")).unwrap_err();
+        assert!(e.to_string().ends_with("reims-ctl delete b"), "{e}");
+        let list = Registry::load().unwrap();
+        let (state, why) = unread_state(list.entry("b").unwrap());
+        assert_eq!(state, "missing");
+        assert!(why.unwrap().ends_with("reims-ctl delete b"));
+        delete_vm("a", false).unwrap();
+        assert!(!a.exists());
+        let said = delete_vm("b", false).unwrap();
+        assert!(said.starts_with("b is off the list; its folder"), "{said}");
+        let list = Registry::load().unwrap();
+        assert!(list.check_free("b").is_ok() && list.find("c").is_some());
+
+        #[cfg(unix)]
+        {
+            let link = env.root.join("drive");
+            std::os::unix::fs::symlink(env.root.join("not-attached"), &link).unwrap();
+            let mut list = list;
+            list.add("d", &link.join("d")).unwrap();
+            list.save().unwrap();
+            let e = format!("{:#}", delete_vm("c", false).unwrap_err());
+            assert!(
+                e.contains("attach the drive it is on, or take d off"),
+                "{e}"
+            );
+            assert!(c.is_dir());
+            delete_vm("d", false).unwrap();
+            delete_vm("c", false).unwrap();
+        }
     }
 
     /// A VM's settings, for tests: `graphics` its graphics line, or empty for none.
