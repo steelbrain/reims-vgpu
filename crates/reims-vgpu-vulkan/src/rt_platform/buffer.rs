@@ -4847,6 +4847,7 @@ mod tests {
             );
             let buffer = make();
             assert!(charge() <= LIMIT, "rt's charge {} past {LIMIT}", charge());
+            assert_eq!(device.memory_room(), Some(LIMIT - charge()));
             match buffer {
                 Ok(buffer) => made.push(buffer),
                 Err(cause) => break cause,

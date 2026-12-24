@@ -2630,14 +2630,15 @@
 #define RGFX_CMD_HEAP_OVER_POOL 572
 
 // Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of
-// `obj_id`, any buffer or heap of the sender's, answered by an [`RgfxPagesAnswer`], an
-// [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`] and the address the object lies at. That
+// `obj_id`, any buffer, heap or texture of the sender's, answered by an [`RgfxPagesAnswer`], an
+// [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`] and the address the object lies at, 0
+// for a texture, whose guest asks only whether it was made ([`RgfxRingHeader::memory_room`]). It
 // is the host's own pick for a pages buffer where the guest took
 // [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], for a region buffer whose create named none, and for a
 // Private buffer or heap whose create named an address in no block of the sender's.
 // [`RGFX_STATUS_REFUSED`] and 0 for an object whose create the host refused;
-// [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no buffer or heap of the sender's (another
-// context's object among them); [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short.
+// [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no such object of the sender's (another
+// context's among them); [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short.
 // Carried out after the sender's messages before it, the object's create among them, which for a
 // pages buffer waits for its block's view's address: the answer comes once the buffer lies there.
 // Makes nothing.
@@ -6697,12 +6698,12 @@ typedef struct {
   uint64_t gpu_address;
 } RgfxPagesAnswer;
 
-// `PAGES_BUFFER_ADDRESS`: the GPU address of buffer or heap `obj_id`, answered by an
+// `PAGES_BUFFER_ADDRESS`: the GPU address of `obj_id`, answered by an
 // [`RgfxPagesAnswer`].
 typedef struct {
   // [`RGFX_CMD_PAGES_BUFFER_ADDRESS`].
   RgfxMsgHeader header;
-  // The buffer or heap, one of the sender's.
+  // The buffer, heap or texture, one of the sender's.
   uint64_t obj_id;
 } RgfxPagesBufferAddress;
 
@@ -7434,8 +7435,16 @@ typedef struct {
   // [`RGFX_CONSUMER_WALKING`] while a queue's consumer carries out a command buffer and comes
   // back to the ring after it, 0 while it takes the ring; written by the consumer.
   uint32_t consumer_idle;
+  // On the control submission ring (ring 0): the memory the host has left for the guest's GPU
+  // objects, in MiB, plus 1, written by the host whenever it found the ring empty, before it
+  // sleeps; 0 where it holds them to no limit, and until the first write. Past it the host
+  // refuses a texture, buffer or heap that needs memory of its own, so a guest that finds
+  // little left asks whether an object was made ([`RGFX_CMD_PAGES_BUFFER_ADDRESS`]). It falls
+  // and rises with every process's objects, and memory a refusal would free counts as taken.
+  // 0 on every other ring.
+  uint32_t memory_room;
   // The rest of `consumer_idle`'s line.
-  uint8_t reserved_84[60];
+  uint8_t reserved_88[56];
   // 1 when the guest wants an interrupt, set by the guest on a completion ring and cleared by
   // the host as it raises one; the host sets it again where the guest had taken every message
   // as the host cleared it.

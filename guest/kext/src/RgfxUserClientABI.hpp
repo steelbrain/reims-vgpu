@@ -93,7 +93,7 @@ enum {
 	// MANAGED_BUFFER_CREATE, BUFFER_DID_MODIFY_RANGE and BUFFER_ESCAPED), each whole (its
 	// header's type and size set, the size its type's; the kext stamps its seqno) and of an
 	// object in the client's context, at most kRgfxSubmitBatchBytes in all; out: how many were
-	// posted, in their order, each as kRgfxAccelMethodSubmit posts it (a destroy of one of the
+	// posted, with the memory the device has left (rgfxSubmitBatchOut), in their order, each as kRgfxAccelMethodSubmit posts it (a destroy of one of the
 	// client's command queues ends the queue as Submit's does, after the messages before it; an
 	// object made for a context closed since is destroyed behind it). None is posted where any is
 	// not such a message (kIOReturnBadArgument). Succeeds with fewer than all only where the
@@ -444,6 +444,23 @@ enum {
 enum {
 	kRgfxSubmitBatchBytes = 4096,
 };
+
+// The first output of a kRgfxAccelMethodSubmitBatch: how many messages it posted, in the low half,
+// and in the high half the control ring's `memory_room` as the kext then read it, the memory the
+// device has left for GPU objects in MiB, plus 1, or 0 where it tells none
+// (reims_graphics_wire.h's RgfxRingHeader).
+static inline uint64_t rgfxSubmitBatchOut(uint32_t posted, uint32_t memoryRoom)
+{
+	return (uint64_t)posted | (uint64_t)memoryRoom << 32;
+}
+static inline uint32_t rgfxSubmitBatchPosted(uint64_t out)
+{
+	return (uint32_t)out;
+}
+static inline uint32_t rgfxSubmitBatchRoom(uint64_t out)
+{
+	return (uint32_t)(out >> 32);
+}
 
 // kRgfxAccelMethodSubmit's flags, its optional scalar in.
 enum {

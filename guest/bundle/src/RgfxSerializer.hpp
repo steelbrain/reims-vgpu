@@ -553,6 +553,10 @@ public:
 	/// such buffer of the process's.
 	uint64_t pagesBufferAddress(RgfxObjId buffer);
 
+	/// The memory the device has left for GPU objects, as the kext's last batch told it
+	/// (rgfxSubmitBatchOut): MiB, plus 1, 0 where it tells none.
+	void setMemoryRoom(uint32_t told) { m_memoryRoom.store(told, std::memory_order_relaxed); }
+
 	/// Whether the host laid the Managed texture `texture` over its CPU copy (`*over`), or keeps it
 	/// in two copies, asked of the host (MANAGED_TEXTURE_PLACE), which answers once it has made the
 	/// texture and waits for none of the GPU's work. What the control ring holds is posted first,
@@ -628,7 +632,10 @@ public:
 	/// device-placed at a picked GPU address, whose range holds `span` bytes (its
 	/// allocatedSize), as a buffer's holds its length; otherwise it lies at
 	/// `heap_offset` in `heap`. A resource id is picked either way. No one waits for it: held
-	/// where the control ring batches, as createBufferAtOffset's buffer is.
+	/// where the control ring batches, as createBufferAtOffset's buffer is. Where the device has
+	/// little memory left, a device-placed one's create asks whether it was made, and one the
+	/// host refused is no object, every field 0 (setMemoryRoom); so do createManagedTexture's
+	/// and createSharedTexture's.
 	RgfxCreated createTexture(const RgfxTextureDescriptor &desc, RgfxObjId heap = RGFX_OBJ_NONE,
 	                          uint64_t heap_offset = 0, uint64_t align = kDefaultAddressAlign,
 	                          uint64_t span = 1);
@@ -674,7 +681,7 @@ public:
 	/// storage, of the host's own address and index, and the texture a view over all of it at a
 	/// picked resource id. No GPU address is picked. Posted at once, so the kext's name of it,
 	/// which follows on the control ring, finds it.
-	RgfxCreated createSharedTexture(const RgfxTextureDescriptor &desc);
+	RgfxCreated createSharedTexture(const RgfxTextureDescriptor &desc, uint64_t span);
 
 	/// An id and a resource id for a texture another process's handle opens, which the kext's
 	/// import makes (SHARED_TEXTURE_IMPORT): nothing is posted, `posted` false, so refused() gives
@@ -1014,6 +1021,16 @@ private:
 	// `created`, a Private buffer or heap whose pick lies in no block the host gave, at the address
 	// the host made it at, or no object where the host refused it (createBuffer).
 	RgfxCreated atHostAddress(const RgfxCreated &created);
+	// `created`, or no object where the host refused it, as Metal answers where memory runs out:
+	// its id destroyed, its pick and resource id given back. `*answer` is the host's
+	// (askAddress), its type 0 where none came.
+	RgfxCreated madeOrNone(const RgfxCreated &created, RgfxPagesAnswer *answer);
+	// `created`, a texture of `bytes` whose memory is its own. The host refuses one it has no
+	// memory for, which it can only where the device has little left (setMemoryRoom): this asks
+	// whether the texture was made (madeOrNone) once the process's textures since its last ask
+	// come to more than half of that, so with 5 GiB left once in 2.5 GiB of textures, and with
+	// less than a MiB at each.
+	RgfxCreated asTold(const RgfxCreated &created, uint64_t bytes);
 	// Asks the host where the process's buffer or heap `object` lies (PAGES_BUFFER_ADDRESS), what
 	// the control ring holds posted first, the object's create among it. False where no asker is
 	// set, the route refused a held message or no answer came.
@@ -1022,6 +1039,9 @@ private:
 	// Each keyed library's content key (setLibraryKey), by its id, under m_libraryKeysLock.
 	std::mutex m_libraryKeysLock;
 	std::unordered_map<RgfxObjId, RgfxLibraryContentKey> m_libraryKeys;
+	// setMemoryRoom, and the bytes of the textures made since the last ask (asTold).
+	std::atomic<uint32_t> m_memoryRoom{0};
+	std::atomic<uint64_t> m_texturesUnasked{0};
 	// Posts the pipeline create of `type`, the `head_n` bytes at `head` then `tail`, zeros to a
 	// multiple of 8, into `out`: against `post`'s known pipelines, then the kext's answers of
 	// every process, where it can. Nothing where the message is larger than the control ring takes.

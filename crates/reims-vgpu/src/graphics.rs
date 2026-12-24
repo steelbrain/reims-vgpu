@@ -6237,7 +6237,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// A `PAGES_BUFFER_ADDRESS` from ring 0, answered at once through `poster` with the GPU
-    /// address of the sender's buffer or heap it names
+    /// address of the sender's buffer or heap it names, or whether its texture was made
     /// ([`GraphicsDecoder::pages_buffer_address`]). It is carried out after the sender's
     /// messages before it: the object's create in ring order, and a pages buffer's make on
     /// the surface worker ([`Self::wait_for_pages_buffers`]), which waits for its block's view's
@@ -7086,6 +7086,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn pool_range(&self) -> (u64, u64) {
         (self.control.shared_pool.as_ref()).map_or((0, 0), PoolLedger::range)
+    }
+
+    fn memory_room(&self) -> Option<u64> {
+        P::memory_room(&self.control.device)
     }
 
     fn pool_taken(&self) {

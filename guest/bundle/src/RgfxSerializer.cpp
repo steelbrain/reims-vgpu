@@ -487,24 +487,47 @@ RgfxCreated RgfxSerializer::createBuffer(uint64_t length, uint32_t options, uint
 
 RgfxCreated RgfxSerializer::atHostAddress(const RgfxCreated &created)
 {
-	if (!created.posted)
-		return created; // the caller gives the pick back (refused)
-	RgfxCreated out = created;
 	RgfxPagesAnswer answer = {};
-	if (!askAddress(created.obj_id, &answer))
-		return out;
-	const uint64_t pick = created.gpu_address;
-	if (answer.status == RGFX_STATUS_REFUSED) {
-		destroy(created.obj_id, [this, pick] { releaseAddress(pick); });
-		return RgfxCreated{};
-	}
-	if (answer.status == RGFX_STATUS_OK && answer.gpu_address != 0) {
+	RgfxCreated out = madeOrNone(created, &answer);
+	if (out.obj_id != 0 && answer.status == RGFX_STATUS_OK && answer.gpu_address != 0) {
 		// Nothing lies at the pick.
-		releaseAddress(pick);
+		releaseAddress(out.gpu_address);
 		out.gpu_address = answer.gpu_address;
 		out.sharesAddress = true;
 	}
 	return out;
+}
+
+RgfxCreated RgfxSerializer::madeOrNone(const RgfxCreated &created, RgfxPagesAnswer *answer)
+{
+	*answer = {};
+	// One not posted, the caller gives back (refused).
+	if (!created.posted)
+		return created;
+	if (!askAddress(created.obj_id, answer)) {
+		*answer = {};
+		return created;
+	}
+	if (answer->status != RGFX_STATUS_REFUSED)
+		return created;
+	destroy(created.obj_id, [this, address = created.gpu_address, id = created.resource_id] {
+		releaseAddress(address);
+		releaseResourceId(id);
+	});
+	return RgfxCreated{};
+}
+
+RgfxCreated RgfxSerializer::asTold(const RgfxCreated &created, uint64_t bytes)
+{
+	bytes = std::max<uint64_t>(bytes, 1);
+	const uint32_t told = m_memoryRoom.load(std::memory_order_relaxed);
+	const uint64_t unasked =
+	    m_texturesUnasked.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+	if (told == 0 || unasked <= (uint64_t{told} - 1) << 19)
+		return created;
+	m_texturesUnasked.store(0, std::memory_order_relaxed);
+	RgfxPagesAnswer answer = {};
+	return madeOrNone(created, &answer);
 }
 
 RgfxCreated RgfxSerializer::createBufferOverHostMemory(uint64_t length, uint32_t options,
@@ -769,7 +792,8 @@ RgfxCreated RgfxSerializer::createTexture(const RgfxTextureDescriptor &desc, Rgf
 		msg.heap_offset = heap_offset;
 	}
 	out.posted = postUnwaited(RGFX_CMD_TEXTURE_CREATE, &msg, sizeof(msg), &out.seqno);
-	return out;
+	// One placed in a heap takes the heap's memory.
+	return heap == RGFX_OBJ_NONE ? asTold(out, span) : out;
 }
 
 bool RgfxSerializer::bufferDidModifyRange(RgfxObjId buffer, uint64_t location, uint64_t length)
@@ -991,7 +1015,7 @@ RgfxCreated RgfxSerializer::createManagedTexture(const RgfxTextureDescriptor &de
 	msg.flags = flags;
 	msg.desc = desc;
 	out.posted = postUnwaited(RGFX_CMD_MANAGED_TEXTURE_CREATE, &msg, sizeof(msg), &out.seqno);
-	return out;
+	return asTold(out, span);
 }
 
 bool RgfxSerializer::textureReplaceRegion(RgfxObjId texture, uint32_t level, uint32_t slice,
@@ -1036,7 +1060,7 @@ RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t o
 	return out;
 }
 
-RgfxCreated RgfxSerializer::createSharedTexture(const RgfxTextureDescriptor &desc)
+RgfxCreated RgfxSerializer::createSharedTexture(const RgfxTextureDescriptor &desc, uint64_t span)
 {
 	RgfxCreated out = takeTextureIds();
 	if (out.resource_id == 0)
@@ -1046,7 +1070,7 @@ RgfxCreated RgfxSerializer::createSharedTexture(const RgfxTextureDescriptor &des
 	msg.resource_id = out.resource_id;
 	msg.desc = desc;
 	post(RGFX_CMD_SHARED_TEXTURE_CREATE, msg, out);
-	return out;
+	return asTold(out, span);
 }
 
 RgfxCreated RgfxSerializer::takeTextureIds()

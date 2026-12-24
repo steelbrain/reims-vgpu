@@ -161,6 +161,14 @@ pub trait ApiPlatform: Platform {
         let _ = bytes;
     }
 
+    /// The bytes of the host's memory `device` may still take for the guest before it refuses an
+    /// object for memory ([`Self::limit_host_memory`]); `None` where it has no limit. It waits for
+    /// nothing. `None` by default.
+    fn memory_room(device: &Self::Device) -> Option<u64> {
+        let _ = device;
+        None
+    }
+
     /// Copies the whole of `texture` into `dst`: `height` rows of `width * 4` bytes, each
     /// `bytes_per_row` after the last, for the tests. The caller has checked that `dst` holds them.
     #[cfg(test)]
@@ -401,6 +409,10 @@ mod fake {
 
     use super::*;
 
+    /// The memory a fake device says it has left for the guest ([`ApiPlatform::memory_room`]):
+    /// more than any test makes.
+    pub(crate) const FAKE_MEMORY_ROOM: u64 = 7 << 30;
+
     thread_local! {
         /// Each test thread's process.
         static PLATFORM: Arc<FakePlatform> = Arc::new(FakePlatform::new());
@@ -530,6 +542,11 @@ mod fake {
             HOST_MEMORY_LIMITS.with(|told| told.borrow_mut().push((bytes, asked)));
         }
 
+        /// [`FAKE_MEMORY_ROOM`].
+        fn memory_room(_device: &Self::Device) -> Option<u64> {
+            Some(FAKE_MEMORY_ROOM)
+        }
+
         #[cfg(test)]
         fn read_pixels(
             &self,
@@ -596,7 +613,8 @@ mod fake {
 pub(crate) use fake::fake_exported_plane;
 #[cfg(test)]
 pub(crate) use fake::{
-    fake_block_source, fake_host_memory_limits, fake_imports_write_pages, fake_view_imports,
+    FAKE_MEMORY_ROOM, fake_block_source, fake_host_memory_limits, fake_imports_write_pages,
+    fake_view_imports,
 };
 
 #[cfg(test)]

@@ -1233,6 +1233,80 @@ void test_buffer_over_pages_at_the_host_s_address_later()
 	CHECK(!ring.next(&h, &bytes));
 }
 
+// Where the device tells how much memory it has left (setMemoryRoom), a texture's create asks
+// whether the host made it (PAGES_BUFFER_ADDRESS) once the textures since the last ask come to
+// more than half of that, and at each where less than a MiB is left. One the host refused is no
+// texture: destroyed on the host, its address and resource id given back. One it made is as any
+// other, as one is where no answer comes; and none asks where the device tells nothing, or is
+// placed in a heap, whose memory it takes.
+void test_textures_ask_whether_they_were_made_where_little_memory_is_left()
+{
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	PagesAddressAsker asker;
+	ser.setAsker(&PagesAddressAsker::ask, &asker);
+	RgfxTextureDescriptor desc = {};
+	desc.pixel_format = 80;
+	desc.texture_type = 2;
+	desc.width = desc.height = desc.depth = 1;
+	desc.mipmap_level_count = desc.array_length = desc.sample_count = 1;
+	const uint64_t mib = 1u << 20;
+	auto make = [&](uint64_t span, RgfxObjId heap = RGFX_OBJ_NONE) {
+		const RgfxCreated t = ser.createTexture(desc, heap, 0, 256, span);
+		(void)expectMessage<RgfxTextureCreate>(ring, RGFX_CMD_TEXTURE_CREATE);
+		return t;
+	};
+	// Nothing told: none asks, however large.
+	CHECK(make(64 * 1024 * mib).posted && asker.asked.empty());
+	// Asked for once, for all before it; then 100 MiB left, 50 of them unasked.
+	ser.setMemoryRoom(101);
+	const RgfxCreated first = make(mib);
+	CHECK(first.posted && first.obj_id != 0 && asker.asked.size() == 1 &&
+	      asker.asked[0].obj_id == first.obj_id);
+	CHECK(make(30 * mib).posted && make(20 * mib).posted && asker.asked.size() == 1);
+	CHECK(make(64 * mib, 0x77).posted && asker.asked.size() == 1);
+	// No answer: as made.
+	asker.answers = false;
+	CHECK(make(1).posted && asker.asked.size() == 2);
+	asker.answers = true;
+	// Refused, with nothing left: no texture, and its ids are free again.
+	ser.setMemoryRoom(1);
+	asker.status = RGFX_STATUS_REFUSED;
+	uint64_t resource = 0;
+	for (int i = 0; i < 3; i++) {
+		const RgfxCreated none =
+		    i == 0   ? ser.createTexture(desc, RGFX_OBJ_NONE, 0, 256, mib)
+		    : i == 1 ? ser.createManagedTexture(desc, 9, 4, 1, 1, 0, 256, mib)
+		             : ser.createSharedTexture(desc, mib);
+		CHECK(!none.posted && none.obj_id == 0 && none.gpu_address == 0 && none.resource_id == 0);
+		RgfxObjId obj = 0;
+		uint64_t id = 0;
+		if (i == 0) {
+			const auto m = expectMessage<RgfxTextureCreate>(ring, RGFX_CMD_TEXTURE_CREATE);
+			obj = m.obj_id, id = m.resource_id;
+		} else if (i == 1) {
+			const auto m =
+			    expectMessage<RgfxManagedTextureCreate>(ring, RGFX_CMD_MANAGED_TEXTURE_CREATE);
+			obj = m.obj_id, id = m.resource_id;
+		} else {
+			const auto m =
+			    expectMessage<RgfxSharedTextureCreate>(ring, RGFX_CMD_SHARED_TEXTURE_CREATE);
+			obj = m.obj_id, id = m.resource_id;
+		}
+		CHECK(asker.asked.back().obj_id == obj && asker.asked.size() == 3u + i);
+		CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id == obj);
+		CHECK(resource == 0 || resource == id);
+		resource = id;
+	}
+	// Made: a texture, its resource id the one the refused ones gave back.
+	asker.status = RGFX_STATUS_OK;
+	CHECK(make(1).resource_id == resource && asker.asked.size() == 6);
+}
+
 // Where the host makes Managed buffers at their copies (MANAGED_AT_COPY), a Managed buffer's
 // create posts its CPU copy's address, with no pick of the process's: the answer's address less
 // the offset its caller gives, so the buffer's is still the answer's plus the offset, and it
@@ -6517,6 +6591,7 @@ int main(int argc, char **argv)
 	test_host_resource_options();
 	test_buffer_over_pages_at_the_host_s_address();
 	test_buffer_over_pages_at_the_host_s_address_later();
+	test_textures_ask_whether_they_were_made_where_little_memory_is_left();
 	test_managed_texture_place();
 	test_caps_features();
 	test_feature_profile_for_guest();

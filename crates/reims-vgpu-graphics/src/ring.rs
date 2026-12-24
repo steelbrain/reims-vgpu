@@ -73,6 +73,8 @@ pub(crate) const GUEST_CLOCK_OFFSET: u64 = 0x18;
 pub(crate) const GUEST_CLOCK_BOUND: u64 = 0x20;
 const CONSUMER: u64 = 0x40;
 const CONSUMER_IDLE: u64 = 0x80;
+/// [`RgfxRingHeader::memory_room`](crate::wire::RgfxRingHeader::memory_room)'s.
+const MEMORY_ROOM: u64 = 0x84;
 const ARMED: u64 = 0xc0;
 const RAISE_ALL: u64 = 0xc4;
 /// Where the byte ring starts, after the header.
@@ -117,7 +119,8 @@ impl std::fmt::Display for Broken {
 
 impl RingAt {
     /// Writes the header of a ring nothing has passed through: both counts 0, `armed`,
-    /// `producer_waiting` and the guest's clock offset and its bound 0, and `consumer_idle`
+    /// `producer_waiting`, the guest's clock offset and its bound and the host's `memory_room` 0,
+    /// and `consumer_idle`
     /// [`RGFX_CONSUMER_ASLEEP`] where `consumer_idle`, else 0. A quiet ring's `raise_all`, the
     /// guest's word, stays as it is: one left nonzero costs raises alone.
     pub(crate) fn initialize(&self, region: &Region, consumer_idle: bool) {
@@ -147,6 +150,9 @@ impl RingAt {
             },
             Ordering::Release,
         );
+        region
+            .atomic_u32(self.header + MEMORY_ROOM)
+            .store(0, Ordering::Release);
         region
             .atomic_u32(self.header + ARMED)
             .store(0, Ordering::Release);
@@ -469,6 +475,17 @@ impl Consumer {
             idle.store(0, Ordering::SeqCst);
         }
         pending
+    }
+
+    /// Tells the guest the memory left for its GPU objects (`memory_room`): `room` bytes in whole
+    /// MiB, plus 1, and 0 for no limit.
+    pub(crate) fn tell_memory_room(&self, region: &Region, room: Option<u64>) {
+        let told = room.map_or(0, |bytes| {
+            u32::try_from(bytes >> 20).map_or(u32::MAX, |mib| mib.saturating_add(1))
+        });
+        region
+            .atomic_u32(self.at.header + MEMORY_ROOM)
+            .store(told, Ordering::Release);
     }
 
     /// After a take: a full fence, then whether the guest's
@@ -1170,6 +1187,28 @@ mod tests {
         Guest { count: 0 }.write(&region, &message(1, 1, 16));
         assert!(consumer.sleep_or_pending(&region));
         assert_eq!(region.atomic_u32(CONSUMER_IDLE).load(Ordering::Acquire), 0);
+    }
+
+    /// The memory left goes to the guest in whole MiB, plus 1: 1 for less than one, 0 for no
+    /// limit, and the most a word holds past it; a ring set up anew tells none
+    #[test]
+    fn the_memory_left_is_told_in_mib_plus_one() {
+        let region = Region::new(4096).unwrap();
+        let mut consumer = Consumer::new(AT);
+        let told = || region.atomic_u32(MEMORY_ROOM).load(Ordering::Acquire);
+        for (room, word) in [
+            (Some(0), 1),
+            (Some((1 << 20) - 1), 1),
+            (Some(5 << 30), 5121),
+            (Some(u64::MAX), u32::MAX),
+            (None, 0),
+            (Some(1 << 20), 2),
+        ] {
+            consumer.tell_memory_room(&region, room);
+            assert_eq!(told(), word, "{room:?}");
+        }
+        consumer.reset(&region);
+        assert_eq!(told(), 0);
     }
 
     /// A walk marks the ring walking, not asleep, so the guest rings only for what asks to be

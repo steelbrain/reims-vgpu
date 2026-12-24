@@ -2934,6 +2934,7 @@ own 64-byte line:
 | 0x20 | `guest_clock_bound_ns`: u32, how far that offset may be off; 0 while the guest holds none, stored after it with release | guest (ring 0) |
 | 0x40 | `consumer`: u64, free-running byte count | consumer |
 | 0x80 | `consumer_idle`: u32, 1 (`RGFX_CONSUMER_ASLEEP`) while the consumer sleeps, 2 (`RGFX_CONSUMER_WALKING`) while a queue's consumer walks a command buffer | consumer |
+| 0x84 | `memory_room`: u32, on ring 0's submission ring the MiB the host has left for the guest's GPU objects, plus 1; 0 for no limit, and before the first write | host (ring 0) |
 | 0xc0 | `armed`: u32, 1 when the guest wants an interrupt | guest (completion rings) |
 
 - A message starts with `type: u32`, `size: u32` (bytes including this
@@ -4522,6 +4523,24 @@ into this stream. The host reads the stream and drives the library's `Platform`
 message → handle-table lookup/insert → `Platform` call → completion. The
 bundle's serialiser is the mirror of that decoder.
 
+**A texture the host has no memory for** is nil at its create, as Metal's is,
+without each create waiting for the host. The host refuses one for memory only
+past the limit it holds the guest's GPU objects to (accuracy-ledger.md, "The
+guest's host-memory bound"), and tells how far that is: its control thread
+writes the bytes left, in MiB plus 1, to ring 0's `memory_room` before each
+sleep, 0 where there is no limit, and `SubmitBatch` answers the word in the
+upper 32 bits of its count of messages posted, where an older kext answers 0. A
+texture's create is held for that call ("Destroys and creates no one waits for
+go together"), so the word is there with no call or message of its own. The
+bundle adds up the bytes of the textures it makes, but for those placed in a
+heap, and where they come to more than half of the memory left since it last
+asked, asks the host whether the last was made (`PAGES_BUFFER_ADDRESS`, `OK` or
+`REFUSED`) and waits for the answer: with 5 GiB left once in 2.5 GiB of
+textures, with less than a MiB left at each (`RgfxSerializer::asTold`). One
+refused is destroyed, its address and resource id go back, and the app gets
+nil. A create that did not ask may still have been refused, as other processes
+take of the same memory: it stands for a refused object, as below.
+
 **Guest input the host refuses.** Everything on the wire comes from the guest,
 which the host does not trust, and no guest input ends QEMU. A message the host
 cannot carry out (one shorter than its record, a span it does not cover, an
@@ -5471,10 +5490,11 @@ device took the feature.
   would lie had the answer carried the address: what `gpuAddress` answers is
   unchanged. The bundle learns the address only where the process asks for it,
   with `PAGES_BUFFER_ADDRESS` (ring 0, `0x23d`), answered by an
-  `RgfxPagesAnswer` once the buffer is made. The same ask answers any buffer
-  or heap of the sender's, `REFUSED` where the host refused its create: the
-  bundle asks it of a Private buffer or heap it had no block for ("Refused",
-  above), and of its copy reserve ("Managed storage"), of which it keeps only
+  `RgfxPagesAnswer` once the buffer is made. The same ask answers any buffer,
+  heap or texture of the sender's, `REFUSED` where the host refused its create:
+  the bundle asks it of a Private buffer or heap it had no block for ("Refused",
+  above), of a texture where the host has little memory left ("A texture the
+  host has no memory for"), and of its copy reserve ("Managed storage"), of which it keeps only
   that the host made it, so a resumed VM's reserve may lie at another
   address. A host offers the bit only where its platform imports the views as
   blocks it knows (`ViewImports`), as the Vulkan platform does. A Windows

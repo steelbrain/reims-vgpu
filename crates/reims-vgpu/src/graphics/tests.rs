@@ -7242,6 +7242,41 @@ fn a_region_buffer_s_address_is_answered_after_its_create() {
     assert_eq!(ask(&mut guest, obj(2, 4)), (RGFX_STATUS_NOT_FOUND, 0));
 }
 
+/// The memory the platform's device has left for the guest stands in ring 0's header once the
+/// control thread has found the ring empty (`memory_room`: MiB, plus 1). A guest that finds little
+/// left asks behind a texture's create, with `PAGES_BUFFER_ADDRESS`, whether the texture was made:
+/// `OK` with no address, and `REFUSED` where the platform had no memory for it
+#[test]
+fn a_guest_told_of_little_memory_learns_whether_a_texture_was_made() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let ask = |guest: &mut Guest, obj_id| {
+        let m = RgfxPagesBufferAddress {
+            header: RgfxMsgHeader::of(RGFX_CMD_PAGES_BUFFER_ADDRESS, 0, 0),
+            obj_id,
+        };
+        guest.send(&device, m.as_bytes().to_vec());
+        let answer = RgfxPagesAnswer::read_from_bytes(&guest.event().expect("an answer")).unwrap();
+        (answer.status, answer.gpu_address)
+    };
+    guest.send(&device, resource_id_chunk(1, 0));
+    guest.send(&device, texture_create(obj(1, 1), 1));
+    assert_eq!(ask(&mut guest, obj(1, 1)), (RGFX_STATUS_OK, 0));
+    platform
+        .script()
+        .push("newTextureWithDescriptor:", Step::OutOfMemory);
+    guest.send(&device, texture_create(obj(1, 2), 2));
+    assert_eq!(ask(&mut guest, obj(1, 2)), (RGFX_STATUS_REFUSED, 0));
+    let at = RGFX_CONTROL_SUBMIT_OFFSET + std::mem::offset_of!(RgfxRingHeader, memory_room) as u64;
+    let told = || (device.control.region.atomic_u32(at)).load(Ordering::Acquire);
+    let room = u32::try_from(crate::platform::FAKE_MEMORY_ROOM >> 20).unwrap() + 1;
+    assert!(eventually(|| told() == room), "{} told, not {room}", told());
+}
+
 /// A `TEXTURE_FROM_BUFFER` of more than one level, WindowServer's 54 x 54 BGRA8 of 6 levels at
 /// 256 bytes a row, is made by the platform's tiled form with the offset and the bytes per row
 /// the guest asked, and one of one level by the public form

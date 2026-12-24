@@ -3216,10 +3216,11 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     /// it names lies at, one of the sender's (a pages buffer's `gpuAddress` where the guest took
     /// `IMPORT_ADDRESSES_LATER`; the host's own for a region buffer the guest gave none, the
     /// guest's bundle's copy reserve, and for a Private buffer or heap whose pin lay in no block of
-    /// the sender's); [`RGFX_STATUS_REFUSED`] where the host refused the object's create,
-    /// [`RGFX_STATUS_NOT_FOUND`] where the id names no buffer or heap the sender may name (another
-    /// context's object among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body too short,
-    /// each with 0. `None` for a message too short to carry its seqno, which no one can be answered
+    /// the sender's), or [`RGFX_STATUS_OK`] and 0 for a texture the host made;
+    /// [`RGFX_STATUS_REFUSED`] where the host refused the object's create,
+    /// [`RGFX_STATUS_NOT_FOUND`] where the id names no such object the sender may name (another
+    /// context's among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body too short, each with
+    /// 0. `None` for a message too short to carry its seqno, which no one can be answered
     /// by. The caller carries it out after the sender's messages before it, the object's create
     /// among them.
     pub(crate) fn pages_buffer_address(&self, message: &[u8]) -> Option<RgfxPagesAnswer> {
@@ -3252,6 +3253,7 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             }
             Some(super::ObjHandle::Buffer(buffer)) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
             Some(super::ObjHandle::Heap(heap)) => answer(RGFX_STATUS_OK, heap.gpu_address()),
+            Some(super::ObjHandle::Texture(_)) => answer(RGFX_STATUS_OK, 0),
             _ => answer(RGFX_STATUS_NOT_FOUND, 0),
         })
     }

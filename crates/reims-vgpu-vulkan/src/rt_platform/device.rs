@@ -869,6 +869,8 @@ pub struct RtDevice {
     /// The fills of the stages rt refuses for a compile not in its store (`super::stage`), which
     /// its encoders' dispatches wait for.
     stage_fills: Arc<StageFills<StageKey>>,
+    /// rt's `DeviceOptions::host_memory_limit` it was opened with.
+    memory_limit: Option<u64>,
 }
 
 /// Where a device's GPU lies on the host, as Vulkan answers it, which the host's video opens its
@@ -891,6 +893,15 @@ impl RtDevice {
     /// rt's device.
     pub fn rt(&self) -> &rt::Device {
         &self.rt
+    }
+
+    /// The bytes of the host's memory it may still take for the guest before rt refuses an
+    /// allocation (`Limit::HostMemory`): its limit less what it holds (`Gauges::host_bytes`), idle
+    /// allocations, which rt frees at a refusal, among it. `None` where it has no limit. On a GPU
+    /// with memory of its own what still fits there comes on top.
+    pub fn memory_room(&self) -> Option<u64> {
+        let held = self.rt.counters().gauges().host_bytes;
+        self.memory_limit.map(|limit| limit.saturating_sub(held))
     }
 
     /// What the platform read of it.
@@ -1243,7 +1254,8 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         }
         limit => limit,
     };
-    let shared_limit = options.host_memory_limit.filter(|_| shares);
+    let memory_limit = options.host_memory_limit;
+    let shared_limit = memory_limit.filter(|_| shares);
     let device = rt::Device::new(physical, options)?;
     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
     // from its files from the first (`buffer`'s docs, "Pages no pin takes").
@@ -1348,6 +1360,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         host_gpu,
         loss,
         stage_fills,
+        memory_limit,
     }))
 }
 

@@ -340,6 +340,11 @@ static void features()
 	// after them.
 	CHECK(kRgfxAccelMethodSubmitBatch == 5);
 	CHECK(kRgfxSubmitBatchBytes == 4096);
+	// Its count out, with the device's memory room above it.
+	CHECK(rgfxSubmitBatchOut(170, 0) == 170);
+	CHECK(rgfxSubmitBatchOut(3, 5121) == 0x140100000003);
+	CHECK(rgfxSubmitBatchPosted(rgfxSubmitBatchOut(3, UINT32_MAX)) == 3);
+	CHECK(rgfxSubmitBatchRoom(rgfxSubmitBatchOut(UINT32_MAX, 5121)) == 5121);
 	CHECK(kRgfxAccelMethodTakeAnswers == 7);
 	CHECK(kRgfxSubmitDeferred == 1);
 	CHECK(kRgfxSubmitShared == 2);

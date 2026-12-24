@@ -328,6 +328,15 @@ bool rgfxKextSubmitAnswered(void *context, const void *message, uint32_t size,
 	return true;
 }
 
+// How many messages a SubmitBatch that answered `out` posted, the memory the device has left handed
+// to the serializer (rgfxSubmitBatchOut).
+uint32_t rgfxKextBatchPosted(RgfxKextLink *link, uint64_t out)
+{
+	if (link->serializer != nullptr)
+		link->serializer->setMemoryRoom(rgfxSubmitBatchRoom(out));
+	return rgfxSubmitBatchPosted(out);
+}
+
 // The control ring's batch (RgfxRingWriter::setBatch): the messages it held (destroys, and the
 // creates and writes no one waits for that name no block), posted in one call
 // (kRgfxAccelMethodSubmitBatch), which they go before: how many the kext posted, from the first.
@@ -340,7 +349,7 @@ uint32_t rgfxKextSubmitBatch(void *context, const void *messages, uint32_t bytes
 	                        &posted, &outCount, nullptr, nullptr) != KERN_SUCCESS ||
 	    outCount != 1)
 		return 0;
-	return static_cast<uint32_t>(posted);
+	return rgfxKextBatchPosted(link, posted);
 }
 
 // The control ring's batch with a queue's publish after it (RgfxRingWriter::setBatchPublish):
@@ -362,7 +371,7 @@ uint32_t rgfxKextSubmitBatchPublish(void *context, const void *messages, uint32_
 	    outCount != 2)
 		return 0;
 	*out_published = out[1] == 1;
-	return static_cast<uint32_t>(out[0]);
+	return rgfxKextBatchPosted(link, out[0]);
 }
 
 // The serializer's queries: the kext posts the message on the control ring, stamping its seqno,

@@ -789,7 +789,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 // (RgfxAccelerator::postRun), and each queue's destroy routed as submitMethod routes it
 // (destroyQueueIfTracked) after the run before it. An object made for a context that closed
 // since the check is destroyed behind it, as submitMethod does
-// (rgfxSubmitDestroysBehind). The count out says how many went: all of them, but where a run met
+// (rgfxSubmitDestroysBehind). The count out, with the memory the device has left beside it
+// (rgfxSubmitBatchOut), says how many went: all of them, but where a run met
 // a ring that stayed full or a device that stopped. With a queue, its producer and the publish's
 // flags in, the queue's ring is published after them once all went, and the second output says
 // whether it was (RgfxQueuePublish.hpp).
@@ -887,7 +888,7 @@ IOReturn RgfxAcceleratorUserClient::submitBatchMethod(IOExternalMethodArguments 
 		        ? 1
 		        : 0;
 	}
-	a->scalarOutput[0] = done;
+	a->scalarOutput[0] = rgfxSubmitBatchOut(done, owner->memoryRoom());
 	return kIOReturnSuccess;
 }
 

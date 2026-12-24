@@ -367,6 +367,9 @@ public:
 	// A process's batch (kRgfxAccelMethodSubmitBatch) and the block releases go so.
 	IOReturn postRun(UInt32 type, const void *messages, UInt32 size, UInt32 count,
 	                 UInt64 *const *waiterSeqnos, UInt32 *posted);
+	// The control ring's `memory_room`, the memory the host has left for GPU objects in MiB, plus
+	// 1; 0 where it tells none. Any thread.
+	UInt32 memoryRoom() const;
 	// A lifecycle message (a CONTEXT_CLOSE) no thread waits for here, its COMPLETE handed to the
 	// setReleaseAnswer hook: as postLifecycle with `replyType` 0, but it writes the seqno into
 	// *waiterSeqno before the message is published, so the answer, however soon it comes, finds

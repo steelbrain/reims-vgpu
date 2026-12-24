@@ -1650,7 +1650,7 @@ RGFX_ANSWERS(NSUInteger, bufferOffset,
 	                                                RgfxSerializer::kDefaultAddressAlign,
 	                                                rgfxTextureBytes(desc));
 	if (created.resource_id == 0) {
-		return nil; // no resource id left: no texture, as Metal answers one it cannot make
+		return nil; // no resource id left, or the host had no memory: Metal's answer to both
 	}
 	if (serializer->refused(created))
 		return nil; // the device never got it
@@ -1673,9 +1673,9 @@ RGFX_ANSWERS(NSUInteger, bufferOffset,
 	    descriptor.storageMode != MTLStorageModePrivate)
 		return nil;
 	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
-	RgfxCreated created = serializer->createSharedTexture(desc);
+	RgfxCreated created = serializer->createSharedTexture(desc, rgfxTextureBytes(desc));
 	if (created.resource_id == 0)
-		return nil; // no resource id left
+		return nil; // no resource id left, or the host had no memory
 	if (serializer->refused(created))
 		return nil; // the device never got it
 	RgfxTexture *t = [[RgfxTexture alloc] initWithObjId:created.obj_id

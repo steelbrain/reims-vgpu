@@ -683,6 +683,8 @@ public:
 	// (ReimsGraphics::postRun): *posted those posted.
 	IOReturn postRun(UInt32 type, const void *messages, UInt32 size, UInt32 count,
 	                 UInt32 *posted);
+	// ReimsGraphics::memoryRoom, 0 with no framebuffer.
+	UInt32 memoryRoom();
 	// The deferred pipeline creates (ReimsGraphics::postDeferred, takeDeferred, dropDeferred,
 	// forgetDeferred).
 	IOReturn postDeferred(UInt32 context, UInt32 type, const void *message, UInt32 size,

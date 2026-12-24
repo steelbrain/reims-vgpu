@@ -128,6 +128,11 @@ impl ApiPlatform for RtPlatform {
         self.set_host_memory_limit(bytes);
     }
 
+    /// `RtDevice::memory_room`.
+    fn memory_room(device: &Self::Device) -> Option<u64> {
+        device.memory_room()
+    }
+
     /// The platform's let-go of the process's rt device (`RtPlatform::let_go_of_device`): where
     /// nothing beyond the platform held it, rt tears it down on the calling thread before this
     /// returns, so that no device of rt's is live as the process exits.

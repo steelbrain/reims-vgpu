@@ -81,6 +81,7 @@ IOReturn noSuchMode(RgfxModeCall call)
 constexpr UInt32 kRingProducer = __builtin_offsetof(RgfxRingHeader, producer);
 constexpr UInt32 kRingConsumer = __builtin_offsetof(RgfxRingHeader, consumer);
 constexpr UInt32 kRingConsumerIdle = __builtin_offsetof(RgfxRingHeader, consumer_idle);
+constexpr UInt32 kRingMemoryRoom = __builtin_offsetof(RgfxRingHeader, memory_room);
 constexpr UInt32 kRingProducerWaiting = __builtin_offsetof(RgfxRingHeader, producer_waiting);
 constexpr UInt32 kRingArmed = __builtin_offsetof(RgfxRingHeader, armed);
 constexpr UInt32 kRingGuestClockOffset = __builtin_offsetof(RgfxRingHeader, guest_clock_offset_ns);
@@ -3808,6 +3809,11 @@ IOReturn ReimsGraphics::postReleases(const RgfxBlockRelease *releases, UInt32 co
 	              "a release is not a whole message");
 	return postRun(RGFX_CMD_BLOCK_RELEASE, releases, sizeof(*releases), count, waiterSeqnos,
 	               posted);
+}
+
+UInt32 ReimsGraphics::memoryRoom() const
+{
+	return rings ? load32(rings + RGFX_CONTROL_SUBMIT_OFFSET + kRingMemoryRoom) : 0;
 }
 
 IOReturn ReimsGraphics::postRun(UInt32 type, const void *messages, UInt32 size, UInt32 count,

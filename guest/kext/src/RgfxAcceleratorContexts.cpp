@@ -4110,6 +4110,14 @@ IOReturn RgfxAccelerator::postRun(UInt32 type, const void *messages, UInt32 size
 	return r;
 }
 
+UInt32 RgfxAccelerator::memoryRoom()
+{
+	ReimsGraphics *fb = copyFramebuffer();
+	const UInt32 room = fb ? fb->memoryRoom() : 0;
+	OSSafeReleaseNULL(fb);
+	return room;
+}
+
 IOReturn RgfxAccelerator::postDeferred(UInt32 context, UInt32 type, const void *message,
                                        UInt32 size, UInt64 *seqno, const UInt8 *key)
 {

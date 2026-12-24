@@ -532,6 +532,15 @@ pub trait Host: Send + Sync + 'static {
         (0, 0)
     }
 
+    /// The bytes of memory the host has left for the guest's GPU objects before it refuses one,
+    /// which the control thread tells the guest whenever it found ring 0 empty
+    /// ([`RgfxRingHeader::memory_room`](crate::wire::RgfxRingHeader::memory_room)); `None` where
+    /// it holds them to no limit. Called before each sleep of the thread, so it waits for
+    /// nothing. The default is no limit.
+    fn memory_room(&self) -> Option<u64> {
+        None
+    }
+
     /// The guest's driver took [`RGFX_FEATURE_POOL`] (a `DRIVER_FEATURES` write): its processes'
     /// `POOL_TAKE`s may come from now on, and a host with a pool makes room ahead of the first.
     /// Called on the writing thread, inside the write, each time the bit goes from not taken to
@@ -5275,15 +5284,18 @@ impl Shared {
             }
             self.tell_reset(None);
             self.take_messages(None);
+            let room = self.host.memory_room();
             // Asleep with `consumer_idle` set only while the device takes the ring.
             let (idle, epoch) = {
                 let mut submit = self.submit.lock();
                 let epoch = self.epoch.load(Ordering::Acquire);
                 if !self.started() || submit.broken {
                     (false, epoch)
-                } else if submit.consumer.sleep_or_pending(&self.region) {
-                    continue;
                 } else {
+                    submit.consumer.tell_memory_room(&self.region, room);
+                    if submit.consumer.sleep_or_pending(&self.region) {
+                        continue;
+                    }
                     submit.asleep = true;
                     (true, epoch)
                 }
