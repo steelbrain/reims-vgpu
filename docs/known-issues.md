@@ -424,7 +424,8 @@ slower drive can take longer.
 With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth ([Wi-Fi and Bluetooth in a
 VM](wireless.md)):
 
-- It works on Linux hosts only, for now. On a Mac, a VM has no Wi-Fi card.
+- It works on Linux hosts, and on Windows hosts for Intel Mac guests only, with Wi-Fi but no
+  Bluetooth. On a Mac, a VM has no Wi-Fi card.
 - Wi-Fi works in macOS 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on Intel Mac guests, and in macOS
   26.6.2 on Apple silicon guests. In any other macOS, macOS 27 among them, the guest shows no Wi-Fi,
   and stays online over its wired network. If you update macOS to a release this reims-vgpu doesn't

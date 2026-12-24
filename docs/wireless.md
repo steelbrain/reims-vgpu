@@ -1,7 +1,8 @@
 # Wi-Fi and Bluetooth in a VM
 
 On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and an Apple
-silicon VM its Wi-Fi. Your computer goes on using both:
+silicon VM its Wi-Fi. On a Windows host, an Intel Mac VM can use its Wi-Fi
+([below](#on-a-windows-host)). Your computer goes on using both:
 
 ```sh
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
@@ -14,14 +15,15 @@ until you update reims-vgpu.
 
 An Apple silicon VM has these limits for now:
 
-- On a Mac it has no Wi-Fi card. The card finds and joins networks through NetworkManager, which only
-  Linux has. The VM is online over its wired network.
+- On a Mac it has no Wi-Fi card, and is online over its wired network. On a Windows host `reims-ctl`
+  refuses `--wireless` for it, as nobody has tried it there yet.
 - macOS 27 shows no Wi-Fi. Its Wi-Fi system differs from macOS 26's, and we have no driver for it
   yet. If you let `reims-ctl` pick the newest macOS for the VM, you get 27.
 - It has no Bluetooth.
 
-macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, through
-NetworkManager. There's one connection for both, so what you do in the VM can change your computer's:
+macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, on Linux
+through NetworkManager. There's one connection for both, so what you do in the VM can change your
+computer's:
 
 - If your computer is on a Wi-Fi network, the VM shows that one.
 - If you join another network in the VM, your computer moves to it too. It saves the network, and may
@@ -31,18 +33,35 @@ NetworkManager. There's one connection for both, so what you do in the VM can ch
 - If you turn Wi-Fi off in the VM, your computer stays connected.
 
 While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it comes back about
-5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either. Start the VM from your
-computer's own desktop: over SSH, the system doesn't let it change networks. If NetworkManager isn't
-running when the VM starts, the VM has no Wi-Fi until you start it again.
+5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either.
+
+On Linux, start the VM from your computer's own desktop: over SSH, the system doesn't let it change
+networks. If NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it
+again.
 
 The first start after you turn wireless on makes an Intel Mac VM a new OpenCore image, which adds the
 Wi-Fi driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own,
 what you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
 
-Bluetooth needs a small system service, which `reims-ctl` offers to install when you turn wireless
-on. It says first what it installs, and asks for your password once. Your computer keeps its
-Bluetooth devices, but they drop for a few seconds when a VM starts to share them, and again when the
-service ends, 5 minutes after the last VM stopped.
+## On a Windows host
+
+On a Windows host, the same command gives an Intel Mac VM your PC's Wi-Fi, through Windows' own
+Wi-Fi service. Bluetooth stays with your PC, and an Apple silicon VM can't have wireless yet.
+
+We have tried joining a network from a VM on Windows only on made-up test networks so far, not on a
+real one.
+
+Wi-Fi networks tell where a PC is, so Windows 11 shows them only to programs that may use your
+location. Windows may ask whether QEMU, which runs the VM, may use it. If macOS finds no networks,
+open Windows' Settings, Privacy & security > Location, and check that location is on, for desktop
+apps and for QEMU. You don't have to restart the VM: macOS looks again by itself.
+
+## Bluetooth
+
+Bluetooth, on Linux hosts, needs a small system service, which `reims-ctl` offers to install when
+you turn wireless on. It says first what it installs, and asks for your password once. Your computer
+keeps its Bluetooth devices, but they drop for a few seconds when a VM starts to share them, and
+again when the service ends, 5 minutes after the last VM stopped.
 
 The VM can connect to Bluetooth devices you paired with your computer, such as headphones or a phone,
 without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
