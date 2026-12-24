@@ -27,7 +27,7 @@ use crate::view::encode::{base64, png};
 use crate::view::keys::Mods;
 use crate::vm::{Registry, Vm};
 use crate::{paths, runtime};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -424,12 +424,35 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
     })
 }
 
+/// The first text of a step's `content`.
+fn words(content: &[Value]) -> String {
+    content[0]["text"].as_str().unwrap_or_default().to_string()
+}
+
+/// An error, `why`, whose answer shows more: `content`, which says it too.
+#[derive(Debug)]
+struct Failed {
+    why: String,
+    content: Vec<Value>,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Failed {}
+
 /// The answer to the call `id`: what the tool gave, or its error as a result the client's model
 /// reads.
 fn answered(id: &Value, content: Result<Vec<Value>>) -> Value {
     let (content, failed) = match content {
         Ok(c) => (c, false),
-        Err(e) => (vec![text(format!("{e:#}"))], true),
+        Err(e) => match e.downcast::<Failed>() {
+            Ok(failed) => (failed.content, true),
+            Err(e) => (vec![text(format!("{e:#}"))], true),
+        },
     };
     json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": failed } })
 }
@@ -800,7 +823,8 @@ fn tools() -> Vec<Value> {
             false,
             "Do several steps in one call, with one picture after the last: faster and cheaper than \
              a call for each where you know them. It stops at the first that fails and says which. \
-             A find among them waits for what the next step needs, and fails where it does not come",
+             A find among them waits for what the next step needs, and fails where it does not \
+             come. A click right after it that names no x and y clicks what it found",
             json!({
                 "vm": vm,
                 "view": { "type": "integer", "description":
@@ -1114,8 +1138,8 @@ struct Logs {
 
 /// The tool and arguments of `step`, one of a `do` on `vm` whose positions are in `view` where it
 /// names none. Read here as its call will read them, so that a wrong step is known before the
-/// first runs.
-fn step(step: Value, vm: &str, view: Option<u64>) -> Result<(String, Value)> {
+/// first runs. A click `after_find`, on what that finds, needs no `x` and `y`.
+fn step(step: Value, vm: &str, view: Option<u64>, after_find: bool) -> Result<(String, Value)> {
     let Value::Object(mut args) = step else {
         bail!("a step is an object");
     };
@@ -1136,6 +1160,13 @@ fn step(step: Value, vm: &str, view: Option<u64>) -> Result<(String, Value)> {
     if let (Some(view), "click" | "move" | "drag" | "scroll" | "find") = (view, *tool) {
         args.entry("view").or_insert(json!(view));
     }
+    if *tool == "click" && !args.contains_key("x") && !args.contains_key("y") {
+        if !after_find {
+            bail!("a click names x and y, but for one right after a find");
+        }
+        read::<Click>(tool, on_found(args.clone().into(), 0))?;
+        return Ok((tool.to_string(), Value::Object(args)));
+    }
     let args = Value::Object(args);
     let given = args.clone();
     match *tool {
@@ -1152,6 +1183,13 @@ fn step(step: Value, vm: &str, view: Option<u64>) -> Result<(String, Value)> {
         _ => drop(read::<Wait>(tool, given)?),
     }
     Ok((tool.to_string(), args))
+}
+
+/// The arguments `args` of a click that names no `x` and `y`, whose find looked for a piece of
+/// `view`.
+fn on_found(mut args: Value, view: u64) -> Value {
+    (args["view"], args["x"], args["y"]) = (json!(view), json!(0), json!(0));
+    args
 }
 
 /// A picture a client was given: what a point of it is on the display.
@@ -1349,14 +1387,9 @@ impl Server {
             "screenshot" => self.screenshot(read(name, args)?),
             "click" => {
                 let a: Click = read(name, args)?;
-                let count = within("count", a.count, 1, 3)?;
-                let mods = held(a.modifiers.as_deref())?;
                 let (view, vm) = self.view(a.view, &a.vm)?;
                 let at = view.spot(a.x, a.y)?;
-                self.hands(&vm, &view, stop)?
-                    .click(at, a.button, count, mods)?;
-                let (then, max) = ((a.wait, a.picture), a.max_width);
-                self.acted(&vm, view.display, then, max, "clicked", stop)
+                self.click(a, &vm, &view, at, stop)
             }
             "move" => {
                 let a: Move = read(name, args)?;
@@ -1793,17 +1826,16 @@ impl Server {
         let of = now.of;
         let size = self.views.back().map_or(of, |v| v.size);
         content.push(text(match came {
-            Ok((which, places)) if places.is_empty() => which,
-            Ok((_, places)) if a.or.is_empty() => where_it_is(&places, of, size),
-            Ok((which, places)) => format!("{which}. {}", where_it_is(&places, of, size)),
+            Ok(s) if s.places.is_empty() => s.which,
+            Ok(s) if a.or.is_empty() => where_it_is(&s.places, of, size),
+            Ok(s) => format!("{}. {}", s.which, where_it_is(&s.places, of, size)),
             Err(none) => none,
         }));
         self.seen = Some((a.vm, display, now));
         Ok(content)
     }
 
-    /// Waits for what `a` seeks: its VM and display, the picture that ended the wait, and which
-    /// piece came, with the places it is at where it is not one that went, or that none did.
+    /// Waits for what `a` seeks: its VM and display, the picture that ended the wait, and what came.
     fn look_for(&self, a: &Find, stop: &dyn Fn() -> bool) -> Result<(Vm, u32, Picture, Sighted)> {
         let limit = seconds("seconds", a.seconds, 10.0, screen::LONGEST_WAIT)?;
         let (x, y, width, height) = (a.x, a.y, a.width, a.height);
@@ -1848,11 +1880,14 @@ impl Server {
         let took = began.elapsed().as_secs_f64();
         let came = match came {
             Some((i, places)) => {
-                let is = nth(i, asked.len());
-                match asked[i].gone {
-                    true => Ok((format!("{is} gone, after {took:.1} s"), Vec::new())),
-                    false => Ok((format!("{is} there, after {took:.1} s"), places)),
-                }
+                let (is, gone) = (nth(i, asked.len()), asked[i].gone);
+                let how = if gone { "gone" } else { "there" };
+                Ok(Sight {
+                    which: format!("{is} {how}, after {took:.1} s"),
+                    view: a.view,
+                    piece: pieces.swap_remove(i),
+                    places,
+                })
             }
             None if asked.len() > 1 => {
                 let n = asked.len();
@@ -1869,8 +1904,11 @@ impl Server {
         if !(1..=MOST_STEPS).contains(&a.steps.len()) {
             bail!("steps are 1 to {MOST_STEPS}, not {}", a.steps.len());
         }
+        let mut after_find = false;
         let read = |(i, s): (usize, Value)| {
-            step(s, &a.vm, a.view).with_context(|| format!("step {}, so none was run", i + 1))
+            let find = s["tool"] == "find";
+            let read = step(s, &a.vm, a.view, std::mem::replace(&mut after_find, find));
+            read.with_context(|| format!("step {}, so none was run", i + 1))
         };
         let steps = a.steps.into_iter().enumerate().map(read);
         let steps = steps.collect::<Result<Vec<_>>>()?;
@@ -1887,9 +1925,9 @@ impl Server {
         // Each step looks for itself.
         let before = self.before.take();
         let Some(to) = to else {
-            let said = self.run_steps(steps, stop)?;
+            let said = self.run_steps(steps, stop);
             self.before = before;
-            return self.after(&vm, display, a.picture, a.max_width, &said, stop);
+            return self.after_steps(&vm, display, (a.picture, a.max_width), said, stop);
         };
         let how = How {
             display,
@@ -1911,13 +1949,36 @@ impl Server {
                 film.unwrap_or_else(|e| format!("no recording: {e:#}")),
             )
         });
-        match said {
-            Ok(said) => {
-                let said = format!("{said}\n{film}");
-                self.before = before;
-                self.after(&vm, display, a.picture, a.max_width, &said, stop)
-            }
-            Err(e) => bail!("{e:#}\n{film}"),
+        self.before = before;
+        let said = match said {
+            Ok(said) => Ok(format!("{said}\n{film}")),
+            Err(e) => Err(anyhow!("{e:#}\n{film}")),
+        };
+        self.after_steps(&vm, display, (a.picture, a.max_width), said, stop)
+    }
+
+    /// The answer to the steps of a `do`, which `said` how they went: a step that failed is shown
+    /// too, as the picture before it is no help with it.
+    fn after_steps(
+        &mut self,
+        vm: &Vm,
+        display: u32,
+        (picture, max_width): (Option<bool>, Option<u32>),
+        said: Result<String>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Value>> {
+        let (why, failed) = match said {
+            Ok(said) => (said, false),
+            Err(e) => (format!("{e:#}"), true),
+        };
+        if failed && stop() {
+            bail!(why);
+        }
+        let content = self.after(vm, display, picture, max_width, &why, stop);
+        match content {
+            Ok(content) if failed => bail!(Failed { why, content }),
+            Err(_) if failed => bail!(why),
+            content => content,
         }
     }
 
@@ -1927,7 +1988,7 @@ impl Server {
         steps: Vec<(String, Value)>,
         stop: &dyn Fn() -> bool,
     ) -> Result<String> {
-        let mut said = Vec::new();
+        let (mut said, mut found) = (Vec::new(), None);
         for (i, (tool, args)) in steps.into_iter().enumerate() {
             if i > 0 {
                 std::thread::sleep(BETWEEN);
@@ -1939,11 +2000,14 @@ impl Server {
             let ran = match &tool[..] {
                 // The picture after the last step shows where it is.
                 "find" => read(&tool, args).and_then(|a| match self.look_for(&a, stop)?.3 {
-                    Ok((which, _)) => Ok(which),
+                    Ok(s) => Ok(found.insert(s).which.clone()),
                     Err(none) => bail!(none),
                 }),
-                _ => (self.run(&tool, args, stop))
-                    .map(|c| c[0]["text"].as_str().unwrap_or_default().to_string()),
+                "click" if args["x"].is_null() => {
+                    let clicked = self.click_found(args, found.as_ref(), stop);
+                    clicked.map(|c| words(&c))
+                }
+                _ => self.run(&tool, args, stop).map(|c| words(&c)),
             };
             match ran {
                 Ok(c) => said.push(format!("{n}. {tool}: {c}")),
@@ -2037,6 +2101,48 @@ impl Server {
         self.before = Some(now);
         screen::bring_pointer(&target, vm.name(), stop)?;
         Ok(Hands::on(target, stop))
+    }
+
+    fn click(
+        &mut self,
+        a: Click,
+        vm: &Vm,
+        view: &View,
+        at: Spot,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Value>> {
+        let count = within("count", a.count, 1, 3)?;
+        let mods = held(a.modifiers.as_deref())?;
+        self.hands(vm, view, stop)?
+            .click(at, a.button, count, mods)?;
+        let (then, max) = ((a.wait, a.picture), a.max_width);
+        self.acted(vm, view.display, then, max, "clicked", stop)
+    }
+
+    /// Clicks the middle of what the find before it `found`, where that is in one place and is
+    /// there still.
+    fn click_found(
+        &mut self,
+        args: Value,
+        found: Option<&Sight>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Value>> {
+        let found = found.filter(|f| !f.places.is_empty());
+        let found = found.context("what the find ended with is gone, and nothing to click")?;
+        let a: Click = read("click", on_found(args, found.view))?;
+        let [place] = found.places[..] else {
+            bail!(
+                "it is in {} places, and which one is meant can't be told: name x and y",
+                found.places.len()
+            );
+        };
+        let (view, vm) = self.view(found.view, &a.vm)?;
+        let now = screen::picture(&vm, view.display, &Cut::default(), &self.dir)?;
+        if found.piece.places(&now) != [place] {
+            bail!("it is not where it was found any more");
+        }
+        let at = Spot::of(place.x + place.w / 2, place.y + place.h / 2, now.of)?;
+        self.click(a, &vm, &view, at, stop)
     }
 
     /// Looks at `vm`'s display `display` before an action, for what the action changes there. A
@@ -2203,8 +2309,19 @@ fn nth(i: usize, all: usize) -> String {
     }
 }
 
-/// Which piece a [`Find`] ended with, and where it is, no place for one that went; or that none came.
-type Sighted = std::result::Result<(String, Vec<Area>), String>;
+/// The piece a [`Find`] ended with.
+struct Sight {
+    /// Which it was, and that it is there or gone.
+    which: String,
+    /// The find's view.
+    view: u64,
+    piece: Piece,
+    /// Where it is; nowhere where it went.
+    places: Vec<Area>,
+}
+
+/// The piece that came, or that none did.
+type Sighted = std::result::Result<Sight, String>;
 
 /// What `find` says of the `places` it found on a display of `of`, in the pixels of a picture of it
 /// of `size`.
@@ -2607,14 +2724,14 @@ mod tests {
     #[test]
     fn a_steps_arguments_are_its_tools() {
         let click = json!({ "tool": "click", "x": 1, "y": 2 });
-        let (tool, args) = step(click.clone(), "mac", Some(4)).unwrap();
+        let (tool, args) = step(click.clone(), "mac", Some(4), false).unwrap();
         assert_eq!(tool, "click");
         let all = json!({ "vm": "mac", "view": 4, "picture": false, "x": 1, "y": 2 });
         assert_eq!(args, all);
         let own = json!({ "tool": "move", "x": 1, "y": 2, "view": 3 });
-        assert_eq!(step(own, "mac", Some(4)).unwrap().1["view"], 3);
+        assert_eq!(step(own, "mac", Some(4), false).unwrap().1["view"], 3);
         let keys = json!({ "tool": "press_keys", "keys": "return" });
-        let (_, args) = step(keys, "mac", Some(4)).unwrap();
+        let (_, args) = step(keys, "mac", Some(4), false).unwrap();
         assert!(args.get("view").is_none());
         for (wrong, words) in [
             (json!("click"), "is an object"),
@@ -2627,11 +2744,17 @@ mod tests {
                 "no modifier",
             ),
             (json!({ "tool": "click", "x": 1 }), "missing field"),
+            (json!({ "tool": "click", "spot": 1 }), "unknown field"),
         ] {
-            let e = format!("{:#}", step(wrong, "mac", Some(4)).unwrap_err());
+            let e = format!("{:#}", step(wrong, "mac", Some(4), true).unwrap_err());
             assert!(e.contains(words), "{e}");
         }
-        let e = step(click, "mac", None).unwrap_err().to_string();
+        let found = json!({ "tool": "click", "count": 2 });
+        let (_, args) = step(found.clone(), "mac", Some(4), true).unwrap();
+        assert!(args["x"].is_null());
+        let e = step(found, "mac", Some(4), false).unwrap_err().to_string();
+        assert!(e.contains("one right after a find"), "{e}");
+        let e = step(click, "mac", None, false).unwrap_err().to_string();
         assert!(e.contains("missing field `view`"), "{e}");
     }
 
@@ -2919,6 +3042,97 @@ mod tests {
         }
     }
 
+    /// A picture of 80x40 with the same button, of 16x10, at each of `lefts` and 10 down.
+    #[cfg(unix)]
+    fn buttons_at(lefts: &[u32]) -> Vec<u8> {
+        let mut ppm = b"P6\n80 40\n255\n".to_vec();
+        for (y, x) in (0..40).flat_map(|y| (0..80).map(move |x| (y, x))) {
+            let on = lefts.iter().find(|l| (**l..**l + 16).contains(&x));
+            let on = on.filter(|_| (10..20).contains(&y));
+            ppm.extend([on.map_or(200, |l| ((x - l) * 37 + y * 91) as u8); 3]);
+        }
+        ppm
+    }
+
+    /// A click that names no place, after a `find`, is on the middle of what that found. Where that
+    /// is in several places, or not there any more, nothing is clicked, and the error has a picture.
+    #[cfg(unix)]
+    #[test]
+    fn a_click_after_a_find_is_on_what_it_found() {
+        let env = Env::new("mcp-click-found");
+        let vm = register(&env, "mac");
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        // Where the buttons are, the pictures until they go, how far across the pointer is, and was
+        // at each press.
+        type Shows = (Vec<u32>, u32, Value, Vec<Value>);
+        let state = Arc::new(Mutex::new(
+            (vec![20], u32::MAX, Value::Null, Vec::new()) as Shows
+        ));
+        let shown = state.clone();
+        fake_qmp(&socket, move |asked| {
+            let mut now = shown.lock().unwrap();
+            match asked["execute"].as_str().unwrap() {
+                "screendump" => {
+                    let there: &[u32] = if now.1 > 0 { &now.0 } else { &[] };
+                    let ppm = buttons_at(there);
+                    now.1 = now.1.saturating_sub(u32::from(now.1 < u32::MAX));
+                    std::fs::write(asked["arguments"]["filename"].as_str().unwrap(), ppm).unwrap();
+                }
+                "input-send-event" => {
+                    for e in asked["arguments"]["events"].as_array().unwrap() {
+                        match (&e["type"], &e["data"]) {
+                            (t, d) if t == "abs" && d["axis"] == "x" => now.2 = d["value"].clone(),
+                            (t, d) if t == "btn" && d["down"] == true => {
+                                let at = now.2.clone();
+                                now.3.push(at);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            json!({ "return": {} })
+        });
+        let mut server = server(&["mac"]);
+        let steps = json!([
+            { "tool": "find", "x": 20, "y": 10, "width": 16, "height": 10, "seconds": 0.5 },
+            { "tool": "click", "wait": false }
+        ]);
+        let mut call = |tool: &str, args: Value| {
+            answered(&json!(1), server.call(tool, args, &|| false))["result"].take()
+        };
+        call("screenshot", json!({ "vm": "mac" }));
+        let mut run = |buttons: &[u32], left: u32| {
+            *state.lock().unwrap() = (buttons.to_vec(), left, Value::Null, Vec::new());
+            let done = call("do", json!({ "vm": "mac", "view": 1, "steps": steps }));
+            (done.to_string(), state.lock().unwrap().3.clone())
+        };
+        let moved = run(&[50], u32::MAX);
+        let two = run(&[5, 50], u32::MAX);
+        // The find takes two pictures alike, and the click looks once more.
+        let went = run(&[50], 2);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        assert!(moved.0.contains("2. click: clicked"), "{}", moved.0);
+        let middle = (58.5f64 / 80.0 * 32767.0).round() as u64;
+        assert_eq!(moved.1, [middle]);
+        for ((said, presses), why) in [
+            (two, "it is in 2 places"),
+            (went, "it is not where it was found any more"),
+        ] {
+            assert!(
+                said.contains(why) && said.contains("\"isError\":true"),
+                "{said}"
+            );
+            assert!(said.contains("image/png"), "{said}");
+            assert!(presses.is_empty(), "{presses:?}");
+        }
+    }
+
     /// A `find` among a `do`'s steps waits for its piece to come or go before the next step, and
     /// ends them where it does not.
     #[cfg(unix)]
@@ -2937,12 +3151,7 @@ mod tests {
             match asked["execute"].as_str().unwrap() {
                 "screendump" => {
                     now.0 = now.0.saturating_sub(u32::from(now.0 < u32::MAX));
-                    let mut ppm = b"P6\n80 40\n255\n".to_vec();
-                    let button = |x: u32, y: u32| (20..36).contains(&x) && (10..20).contains(&y);
-                    for (y, x) in (0..40).flat_map(|y| (0..80).map(move |x| (y, x))) {
-                        let on = now.0 > 0 && button(x, y);
-                        ppm.extend([if on { (x * 37 + y * 91) as u8 } else { 200 }; 3]);
-                    }
+                    let ppm = buttons_at(if now.0 > 0 { &[20] } else { &[] });
                     std::fs::write(asked["arguments"]["filename"].as_str().unwrap(), ppm).unwrap();
                 }
                 "input-send-event" => {
