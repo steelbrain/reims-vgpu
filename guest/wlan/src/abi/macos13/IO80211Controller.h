@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "IONetworkController.h"
+
 #include <IOKit/network/IOEthernetController.h>
 #include <stdint.h>
 
