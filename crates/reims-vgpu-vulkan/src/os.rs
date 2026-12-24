@@ -148,6 +148,10 @@ pub(crate) fn pool_push() -> *mut std::ffi::c_void {
 /// An autorelease pool's pop: nothing where no Objective-C runs.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn pool_pop(_token: *mut std::ffi::c_void) {}
+/// A window that is never shown, which the tests of a window's swapchain present to on Windows
+/// (`os/windows/hidden_window.rs`).
+#[cfg(all(test, windows))]
+pub(crate) use host_os::HiddenWindow;
 /// Whether a window waits no longer for its frames than it must on this OS.
 pub(crate) use host_os::SHORT_WAITS;
 /// The Objective-C message layer the window's AppKit side sends through, on macOS

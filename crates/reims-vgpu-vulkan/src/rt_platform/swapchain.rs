@@ -2419,6 +2419,168 @@ mod tests {
         assert_eq!(refusals(), before);
     }
 
+    /// What stands for a display's window in a test that resizes it, and its surface: on Windows a
+    /// window that is never shown, whose surface has its size.
+    #[cfg(windows)]
+    struct Stage(crate::os::HiddenWindow);
+
+    #[cfg(windows)]
+    impl Stage {
+        fn new(device: &RtDevice, size: (i32, i32)) -> Option<(Stage, vk::SurfaceKHR)> {
+            let window = crate::os::HiddenWindow::new(size);
+            let (entry, instance) = device.instance().raw();
+            let made = khr::win32_surface::Instance::new(entry, instance);
+            // SAFETY: a live window, on rt's live instance, which enabled the extension.
+            let surface = unsafe { made.create_win32_surface(&window.surface_info(), None) };
+            let surface = surface.expect("a surface over the hidden window");
+            let surfaces = khr::surface::Instance::new(entry, instance);
+            let raw = device.rt().raw();
+            let (physical, family) = (raw.physical_device, raw.queue_family_index);
+            // SAFETY: the surface and the physical device are live, of one instance.
+            let presents =
+                unsafe { surfaces.get_physical_device_surface_support(physical, family, surface) };
+            assert_eq!(presents, Ok(true));
+            Some((Stage(window), surface))
+        }
+
+        fn fit(&self, size: (i32, i32)) {
+            self.0.fit(size);
+        }
+    }
+
+    /// What stands for a display's window in a test that resizes it, and its surface: a headless
+    /// surface, which takes any size; `None` where [`headless_surface`] is.
+    #[cfg(not(windows))]
+    struct Stage;
+
+    #[cfg(not(windows))]
+    impl Stage {
+        fn new(device: &RtDevice, _size: (i32, i32)) -> Option<(Stage, vk::SurfaceKHR)> {
+            headless_surface(device).map(|surface| (Stage, surface))
+        }
+
+        fn fit(&self, _size: (i32, i32)) {}
+    }
+
+    /// A window resized at each frame, while the frame before it still renders on the GPU: the new
+    /// size's image is there before that frame has ended, and every frame holds its clear once it
+    /// has. Each frame clears its drawable behind fills of a buffer that take about 50 ms, and is
+    /// presented before they end. On macOS a new size waits for the old frames.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a measurement of the GPU's work
+    fn a_resize_takes_its_next_image_while_the_old_frame_renders_on_vulkan() {
+        const PRIVATE: u64 = 2 << 4;
+        const FILL: u64 = 64 << 20;
+        const FRAMES: usize = 12;
+        if !crate::os::SHORT_WAITS {
+            eprintln!("skipped: a window of a new size waits for its old frames on this OS");
+            return;
+        }
+        let before = refusals();
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let sizes = [(64, 48), (80, 40)];
+        let Some((stage, surface)) = Stage::new(&device, sizes[0]) else {
+            return;
+        };
+        // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
+        let made = unsafe { RtSwapchain::new(&device, surface) };
+        let mut swapchain = made.expect("a swapchain over the surface");
+        let queue = device.new_command_queue().expect("a command queue");
+        let filled = device.new_buffer_of_length(FILL, PRIVATE);
+        let filled = filled.expect("a Private buffer");
+        let fills = |to: &RtObj<RtCommandBuffer>, count: u64| {
+            let mut blit = to.rt().blit_command_encoder().expect("a blit encoder");
+            for n in 0..count {
+                let value = u8::try_from(n % 251).unwrap();
+                (blit.fill_buffer(filled.rt(), 0..FILL, value)).expect("a fill");
+            }
+            blit.end_encoding();
+        };
+        let t0 = std::time::Instant::now();
+        let timed = queue.command_buffer().expect("a command buffer");
+        fills(&timed, 16);
+        assert_eq!(timed.commit(), Ok(()));
+        timed.wait_until_completed();
+        let per_fill = t0.elapsed().as_secs_f64() / 16.0;
+        let count = (0.05 / per_fill.max(1e-6)).clamp(16.0, 4096.0) as u64;
+
+        let mut frames = Vec::new();
+        let mut behind = 0;
+        for n in 0..FRAMES {
+            let (width, height) = sizes[n % 2];
+            stage.fit((width, height));
+            let (width, height) = (width.unsigned_abs(), height.unsigned_abs());
+            let size = (u64::from(width), u64::from(height));
+            let frame = take(&mut swapchain, size);
+            assert_eq!(swapchain.extent(), Some(size), "frame {n}");
+            if let Some((last, ..)) = frames.last() {
+                let last: &RtObj<RtCommandBuffer> = last;
+                behind += usize::from(last.status() != CommandBufferStatus::COMPLETED);
+            }
+            let texture = swapchain.texture(frame).expect("the frame's drawable");
+            let length = size.0 * size.1 * 4;
+            let read = device.new_buffer_of_length(length, 0);
+            let read = read.expect("a Shared buffer");
+            let made = queue.command_buffer().expect("a command buffer");
+            fills(&made, count);
+            let mut pass = rt::RenderPassDescriptor::default();
+            let attachment = &mut pass.color_attachments[0];
+            attachment.texture = Some(texture.rt().clone());
+            attachment.load_action = rt::LoadAction::Clear;
+            attachment.clear_color = rt::ClearColor {
+                red: 1.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 1.0,
+            };
+            let clear = made.rt().render_command_encoder(&pass);
+            clear.expect("a clear of the drawable").end_encoding();
+            let mut blit = made.rt().blit_command_encoder().expect("a blit encoder");
+            let copied = blit.copy_from_texture_to_buffer(
+                texture.rt(),
+                rt::TexturePlace::default(),
+                [width, height, 1],
+                read.rt(),
+                rt::BufferLayout {
+                    offset: 0,
+                    bytes_per_row: size.0 * 4,
+                    bytes_per_image: length,
+                },
+            );
+            copied.expect("a copy out of the drawable");
+            blit.end_encoding();
+            assert!(swapchain.encode_ready(frame, &made), "frame {n}");
+            assert_eq!(made.commit(), Ok(()));
+            assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
+            frames.push((made, read, length));
+        }
+        for (n, (made, read, length)) in frames.iter().enumerate() {
+            made.wait_until_completed();
+            assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
+            let at: HostPtr = read.contents();
+            let length = usize::try_from(*length).expect("a small frame");
+            // SAFETY: a live Shared buffer's contents, `length` bytes long.
+            let bytes = unsafe { std::slice::from_raw_parts(at.as_ptr::<u8>(), length) };
+            // `BGRA8Unorm`: opaque red.
+            assert!(bytes.chunks(4).all(|p| p == [0, 0, 255, 255]), "frame {n}");
+        }
+        let (mode, images) = (swapchain.mode, swapchain.chain.as_ref().map(|c| c.images.len()));
+        println!(
+            "resized with the frame before running: {behind} of {} times, {count} fills a frame, \
+             {mode:?}, {images:?} images, present fences {}, a present wait {}",
+            FRAMES - 1,
+            swapchain.has_present_fences(),
+            device.has_present_wait()
+        );
+        // Past `RETIRED` old swapchains a take waits for the oldest's frames, or without present
+        // fences for the queue to idle.
+        assert!(behind >= RETIRED, "{behind} of {} times", FRAMES - 1);
+        drop(swapchain);
+        assert!(!device.is_lost());
+        assert_eq!(refusals(), before);
+    }
+
     /// An image whose fence does not signal in time is a retry and stays taken: each draw waits for
     /// its fence again, the first after it signals presents it, a draw at another size makes the
     /// swapchain again with the fence settled, and so does the swapchain's end

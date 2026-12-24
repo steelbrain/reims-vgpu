@@ -7,6 +7,8 @@
 
 mod app_data;
 mod clock;
+#[cfg(test)]
+mod hidden_window;
 mod hints;
 mod lease;
 mod thread_times;
@@ -21,6 +23,8 @@ pub use threads::WindowsThreads;
 pub use vm::WindowsVm;
 
 pub(crate) use app_data::cache_directory;
+#[cfg(test)]
+pub(crate) use hidden_window::HiddenWindow;
 pub(crate) use thread_times::{thread_cpu_ns, thread_times};
 #[cfg(test)]
 pub(crate) use vm::allocate_aliasable;

@@ -73,5 +73,14 @@ sha2.workspace = true
 # crates do.
 reims-vgpu-vulkan = { path = ".", features = ["testkit"] }
 
+# The hidden window the tests of a window's swapchain present to on Windows
+# (`os/windows/hidden_window.rs`).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [lints]
 workspace = true
