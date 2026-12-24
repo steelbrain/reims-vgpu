@@ -3573,9 +3573,9 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
 fn wireless_field(on: bool, os: Os) -> Field {
     let help = match os {
         Os::Windows => {
-            "This host's Wi-Fi, which the host goes on using, in macOS 26. Windows may ask whether \
-             QEMU, which runs the VM, may use your location: without a yes, macOS finds no networks. \
-             Bluetooth stays the host's own."
+            "This host's Wi-Fi, which the host goes on using, in macOS 15 and 26. Windows may ask \
+             whether QEMU, which runs the VM, may use your location: without a yes, macOS finds no \
+             networks. Bluetooth stays the host's own."
         }
         _ => {
             "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and \
