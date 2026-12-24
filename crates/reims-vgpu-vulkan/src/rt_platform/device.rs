@@ -1234,8 +1234,9 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         ));
     };
     let (mut options, fences) = shared_options(&instance, physical);
-    // rt's pool allocations, counted and timed as rt makes them.
-    options.block_mappings = Some(Arc::new(super::fault::Allocations));
+    // rt's pool allocations, counted and timed as rt makes them, and kept for a loss's lines.
+    let allocations = super::fault::Allocations::default();
+    options.block_mappings = Some(Arc::new(allocations.clone()));
     options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
     // The guest's RAM, where a graphics device stated it (`RtPlatform::set_host_memory_limit`):
@@ -1340,7 +1341,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
             .map(super::fault::Recent::from)
             .collect()
     };
-    let watch = super::fault::FaultWatch::new(recent);
+    let watch = super::fault::FaultWatch::new(recent, allocations);
     let loss = Arc::new(DeviceLoss::watching(gpu, watch).on_adapter(host_gpu.luid));
     let order = || Arc::clone(loss.flights());
     let stage_fills = Arc::new(super::stage::fills(device.clone(), uuid));

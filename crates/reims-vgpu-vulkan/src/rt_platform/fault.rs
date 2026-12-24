@@ -25,6 +25,14 @@
 //!   objects; each named as at the loss, with when it was released, in seconds since 1970 on the
 //!   wall clock, and how long before the loss that was, or after it, for one released as the
 //!   line was made.
+//! - **Two other addresses of an access that lies in nothing** ([`mistaken`]), each on a line of
+//!   its own, only where it lies in something: 4 GiB above the access's, where a shader's sum
+//!   that lost the carry into its high 32 bits would have gone, and the access's low 40 bits,
+//!   which AMD's image descriptors and target registers hold apart from the bits above them. Each
+//!   is placed among the live objects, the released ranges and the live allocations of rt's pool
+//!   ([`Allocations`]), where the images rt places in blocks lie. An image with memory of its own
+//!   has no address Vulkan tells, so none is found there. Such a line names what may have been
+//!   meant: other memory can lie there by chance.
 //! - **Each instruction pointer**, placed as an access is, with the note that none of the ranges
 //!   the host sees holds shader code: a pipeline's code lies in the driver's own memory, of which
 //!   the host sees nothing, so the placement says only what lies around the address.
@@ -1860,12 +1868,35 @@ pub fn heap_parts(context: u32, id: u64, gone: bool, heap: &RtObj<RtHeap>) -> Pa
     }
 }
 
+/// A live allocation of rt's pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolAllocation {
+    /// Its number (rt's `AllocationId::get`), by which rt's own lines name it.
+    pub id: u64,
+    /// The storage mode of its blocks.
+    pub class: rt::MemoryClass,
+    /// Its first byte's GPU address.
+    pub gpu_address: u64,
+    /// Its length in bytes.
+    pub len: u64,
+}
+
 /// The device's `BlockMappings` (`DeviceOptions::block_mappings`), which maps nothing and refuses
 /// nothing: rt tells it of each allocation of its pool before it hands out a block of it, and it
 /// counts the allocation on the thread rt made it on (`super::buffer`'s
 /// `pool_allocation_made_here`) and notes when its make began and ended, its length, storage mode
-/// and thread (`super::overlap::pool_made`).
-pub struct Allocations;
+/// and thread (`super::overlap::pool_made`). It keeps the live ones for a lost device's lines
+/// ([`mistaken`]), under a lock of its own that is held for one push, removal or copy. A handle:
+/// its clones are the same list.
+#[derive(Clone, Default)]
+pub struct Allocations(Arc<Mutex<Vec<PoolAllocation>>>);
+
+impl Allocations {
+    /// The live allocations, in the order rt made them.
+    fn live(&self) -> Vec<PoolAllocation> {
+        self.0.lock().clone()
+    }
+}
 
 impl rt::BlockMappings for Allocations {
     fn map(&self, allocation: &rt::AllocationInfo) -> bool {
@@ -1876,10 +1907,88 @@ impl rt::BlockMappings for Allocations {
             allocation.len,
             allocation.class,
         );
+        self.0.lock().push(PoolAllocation {
+            id: allocation.id.get(),
+            class: allocation.class,
+            gpu_address: allocation.gpu_address,
+            len: allocation.len,
+        });
         true
     }
 
-    fn unmap(&self, _allocation: rt::AllocationId) {}
+    fn unmap(&self, allocation: rt::AllocationId) {
+        self.0.lock().retain(|kept| kept.id != allocation.get());
+    }
+}
+
+/// The bits of an address below those an AMD image descriptor or target register holds apart.
+const LOW_40: u64 = (1 << 40) - 1;
+
+/// Every place `address` lies in among `objects`, `released` and `pool`, as a line says them, each
+/// with the address's offset in it; empty where it lies in none.
+fn holders(
+    address: u64,
+    objects: &[LiveObject],
+    released: &[Release],
+    pool: &[PoolAllocation],
+    loss: u64,
+) -> Vec<String> {
+    let mut held = Vec::new();
+    for (object, offset) in place(address, 1, objects).objects {
+        held.push(format!("{} at offset {offset:#x}", object_text(object)));
+    }
+    if let Some((release, offset)) = history(address, released).held {
+        let release = release_text(release, loss);
+        held.push(format!("the released {release}, at offset {offset:#x}"));
+    }
+    for at in pool {
+        if let Some(offset) = offset_in(at.gpu_address, at.len, address) {
+            held.push(format!(
+                "rt's pool allocation {} ({:?}, length {:#x}, at {:#x}) at offset {offset:#x}",
+                at.id, at.class, at.len, at.gpu_address
+            ));
+        }
+    }
+    held
+}
+
+/// What an access at `address` that lies in nothing may have been meant for, a line's text for
+/// each of the two other addresses that lies in something (the module's docs): the address plus
+/// 4 GiB, and its low 40 bits where it has others. None where `address` itself lies in
+/// something.
+fn mistaken(
+    address: u64,
+    objects: &[LiveObject],
+    released: &[Release],
+    pool: &[PoolAllocation],
+    loss: u64,
+) -> Vec<String> {
+    let holders = |at| holders(at, objects, released, pool, loss);
+    if !holders(address).is_empty() {
+        return Vec::new();
+    }
+    let higher = address.checked_add(1 << 32).map(|at| {
+        let what = format!("4 GiB above the access at {address:#x}, at {at:#x}, is");
+        (at, what, "may have lost 4 GiB from its address")
+    });
+    let low = (address > LOW_40).then(|| {
+        let at = address & LOW_40;
+        let what = format!("at the low 40 bits of the access at {address:#x}, {at:#x}, is");
+        (
+            at,
+            what,
+            "may have the bits of its address above those wrong",
+        )
+    });
+    (higher.into_iter().chain(low))
+        .filter_map(|(at, what, meaning)| {
+            let held = holders(at);
+            (!held.is_empty()).then(|| {
+                let held = held.join("; and ");
+                format!("{what} {held}: the access {meaning}")
+            })
+        })
+        .collect()
 }
 
 /// A read of rt's record of a device's last command buffers ([`Recent`]), as the device has it
@@ -1899,6 +2008,8 @@ pub struct FaultWatch {
     /// The read of rt's record of the device's last command buffers, which the lines name where
     /// rt read no report of the fault; none in a default watch (`FaultWatch::default`).
     recent: Option<ReadRecent>,
+    /// The live allocations of rt's pool.
+    pool: Allocations,
 }
 
 /// The note on an instruction pointer's line (the module's docs).
@@ -1928,12 +2039,16 @@ fn rt_place_line(
 impl FaultWatch {
     /// A watch whose lines, where rt read no report, name rt's record of the device's last command
     /// buffers as `recent` reads it (rt's `Device::recent_command_buffers`), called only then,
-    /// once a loss's lines are written.
-    pub fn new(recent: impl Fn() -> Vec<Recent> + Send + Sync + 'static) -> FaultWatch {
+    /// once a loss's lines are written, and whose rt tells `pool` of its pool's allocations.
+    pub fn new(
+        recent: impl Fn() -> Vec<Recent> + Send + Sync + 'static,
+        pool: Allocations,
+    ) -> FaultWatch {
         FaultWatch {
             releases: Releases::default(),
             tables: Arc::default(),
             recent: Some(Arc::new(recent)),
+            pool,
         }
     }
 
@@ -1998,6 +2113,17 @@ impl FaultWatch {
         }
         for at in &fault.accesses {
             lines.push(format!("{head}access {}\n", placed(at)));
+        }
+        // What an access in nothing may have been meant for. One in a range of rt's own (an
+        // import's, its parameter ring's) is not in nothing.
+        let pool = self.pool.live();
+        for at in &fault.accesses {
+            let known = (fault.places.iter())
+                .any(|place| place.address == at.address && !place.holders.is_empty());
+            if !known {
+                let texts = mistaken(at.address, &objects, &released, &pool, loss);
+                lines.extend(texts.iter().map(|text| format!("{head}{text}\n")));
+            }
         }
         // rt's own placement of each address among its ranges, live and recently freed, with
         // the tables' objects in each exported block it names.
@@ -2296,7 +2422,7 @@ mod tests {
             read.fetch_add(1, Ordering::Relaxed);
             Vec::new()
         };
-        let watch = FaultWatch::new(recent);
+        let watch = FaultWatch::new(recent, Allocations::default());
         let in_export = exported(12, ObjectKind::Texture, 0x1_0000_0004, 0x100, 0x800);
         watch.watch(Arc::new(Tables {
             objects: vec![buffer(0x9, 0x1000, 0x1000)],
@@ -2390,6 +2516,88 @@ mod tests {
             reads.load(Ordering::Relaxed),
             0,
             "rt's record read beside a report"
+        );
+    }
+
+    /// An access that lies in nothing names what lies 4 GiB above it and at its low 40 bits, each
+    /// only where something does: a live object, a released range or an allocation of rt's pool.
+    /// One that lies in something names neither.
+    #[test]
+    fn an_access_in_nothing_names_what_lies_4_gib_above_and_at_its_low_40_bits() {
+        let pool = Allocations::default();
+        let allocation = |id, class, gpu_address| PoolAllocation {
+            id,
+            class,
+            gpu_address,
+            len: 0x100_0000,
+        };
+        pool.0.lock().extend([
+            allocation(3, rt::MemoryClass::Private, 0x3_03a0_0000),
+            allocation(4, rt::MemoryClass::Private, 0x3_0500_0000),
+        ]);
+        let watch = FaultWatch::new(Vec::new, pool);
+        watch.watch(Arc::new(Tables {
+            objects: vec![buffer(0x1_0000_0001, 0x3_03a0_8000, 0x4000)],
+            exported: Vec::new(),
+            unwalked: Vec::new(),
+            live: true,
+        }));
+        let lines = |address| {
+            let fault = rt::DeviceFault {
+                description: String::new(),
+                accesses: vec![rt::FaultAddress {
+                    kind: Kind::READ_INVALID,
+                    address,
+                    precision: 0x1000,
+                }],
+                instructions: Vec::new(),
+                vendor: Vec::new(),
+                places: Vec::new(),
+                recent: Vec::new(),
+            };
+            let lines = watch.lines("GPU (1002:73df)", Some(&fault), LOSS);
+            // The report's line, the access's and what the placement saw stand around them.
+            lines[2..lines.len() - 1].to_vec()
+        };
+        let head = "reims-vgpu: the rt platform's device on GPU (1002:73df) faulted: ";
+        assert_eq!(
+            lines(0x2_03a0_8000),
+            [format!(
+                "{head}4 GiB above the access at 0x203a08000, at 0x303a08000, is buffer \
+                 0x100000001 of context 3 (Private, length 0x4000, at 0x303a08000) at offset 0x0; \
+                 and rt's pool allocation 3 (Private, length 0x1000000, at 0x303a00000) at offset \
+                 0x8000: the access may have lost 4 GiB from its address\n"
+            )]
+        );
+        assert_eq!(
+            lines(0x7f03_056c_2000),
+            [format!(
+                "{head}at the low 40 bits of the access at 0x7f03056c2000, 0x3056c2000, is rt's \
+                 pool allocation 4 (Private, length 0x1000000, at 0x305000000) at offset 0x6c2000: \
+                 the access may have the bits of its address above those wrong\n"
+            )]
+        );
+        // Nothing lies at either; and one in the pool's own memory lies in something.
+        assert!(lines(0x7f03_096c_2000).is_empty());
+        assert!(lines(u64::MAX).is_empty());
+        watch
+            .pool
+            .0
+            .lock()
+            .push(allocation(5, rt::MemoryClass::Shared, 0x2_03a0_0000));
+        assert!(lines(0x2_03a0_8000).is_empty());
+        // A range released before the loss is named too.
+        watch.releases().push_at(release(
+            ObjectKind::Heap,
+            0x1_0000_0009,
+            2,
+            (0x3_0900_0000, 0x1000),
+        ));
+        let released = lines(0x2_0900_0010);
+        assert_eq!(released.len(), 1, "{released:?}");
+        assert!(
+            released[0].contains("is the released heap 0x100000009"),
+            "{released:?}"
         );
     }
 
@@ -3463,7 +3671,7 @@ mod tests {
             read.fetch_add(1, Ordering::Relaxed);
             kept.clone()
         };
-        let watch = FaultWatch::new(recent);
+        let watch = FaultWatch::new(recent, Allocations::default());
         assert_eq!(
             reads.load(Ordering::Relaxed),
             0,
@@ -3490,7 +3698,7 @@ mod tests {
             ]
         );
         // An empty record: the one line.
-        let empty = FaultWatch::new(Vec::new);
+        let empty = FaultWatch::new(Vec::new, Allocations::default());
         assert_eq!(empty.lines("GPU (1002:744c)", None, LOSS), lines[..1]);
     }
 }
