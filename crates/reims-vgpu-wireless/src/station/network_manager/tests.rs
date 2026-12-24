@@ -1306,10 +1306,7 @@ fn the_guests_own_way_from_one_network_to_another_is_not_the_hosts_users() {
     played.join_loft(&saved("Loft"));
     played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
     played.connects(JOINED, LOFT);
-    for (name, point, path, old) in [
-        ("Attic", ATTIC, LATER, JOINED),
-        ("Loft", LOFT, HOME, LATER),
-    ] {
+    for (name, point, path, old) in [("Attic", ATTIC, LATER, JOINED), ("Loft", LOFT, HOME, LATER)] {
         played.reports();
         played.join(name, Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
         let calls = played.calls();
