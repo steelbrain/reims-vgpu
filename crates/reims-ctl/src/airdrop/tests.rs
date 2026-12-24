@@ -142,21 +142,17 @@ fn an_install_without_a_part_says_nothing_of_it() {
         crate::testenv::program(&env.root.join(name).join(NAME), script);
     };
     qemu("whole", "awdl");
-    assert_eq!(card_on(on(Os::Linux), &bin("whole")), None);
+    assert_eq!(super::card(on(Os::Linux), &bin("whole")), None);
     service("whole");
-    assert_eq!(card_on(on(Os::Linux), &bin("whole")), Some(card(true)));
+    assert_eq!(super::card(on(Os::Linux), &bin("whole")), Some(card(true)));
     for os in [Os::Mac, Os::Windows] {
-        assert_eq!(card_on(on(os), &bin("whole")), None);
+        assert_eq!(super::card(on(os), &bin("whole")), None);
     }
     qemu("older", "wired");
     service("older");
-    assert_eq!(card_on(on(Os::Linux), &bin("older")), None);
+    assert_eq!(super::card(on(Os::Linux), &bin("older")), None);
     let x86 = Profile::Q35X86_64;
     let arm64 = here(Profile::VmappleArm64, on(Os::Linux), &bin("whole"), BOTH);
     assert_eq!(arm64.unwrap().given, Err(No::Arm64));
     assert_eq!(here(x86, on(Os::Linux), &bin("older"), BOTH), None);
-}
-
-fn card_on(host: Host, qemu: &Path) -> Option<Card> {
-    super::card(host, qemu)
 }
