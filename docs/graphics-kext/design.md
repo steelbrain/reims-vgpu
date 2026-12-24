@@ -1137,7 +1137,16 @@ It was built in stages, which the sections are named after:
       sessions in its own software, which takes 2vuy as it is. A Windows host
       without NVENC tries its encoder as the device opens and may not know yet:
       there the device sits in a slot unless the trial has found no encoder
-      by then (`GraphicsVideo::on_later_codec`). An arm64 guest's
+      by then (`GraphicsVideo::on_later_codec`). A host that answered
+      low-latency H.264 alone, as such a Windows one did until its encoder took
+      ordinary sessions, had macOS's encoder process, VTEncoderXPCService, end
+      at each ordinary session the driver refused: malloc stopped it at a free
+      of AppleGVA's own that was not valid. macOS then coded the session in its
+      software and lost no picture, but left a crash report each time, 8 of
+      them in a run with the device "built in" and 19 in the same run in a
+      slot. A session AppleGVA refuses by the size the caps list, of 7680x4320,
+      8192x8192 or 48x48, leaves none (**measured**, macOS 26.7.2 guest, Radeon
+      780M host, 2026-12-24). An arm64 guest's
       device keeps "built in", as Metal gives a location to Intel Macs' GPUs
       alone.
     - **The GPU is named GFX0.** AppleGVA's video routing finds the GPU by
