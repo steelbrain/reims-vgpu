@@ -17,8 +17,10 @@ void sequences()
 	d[0] = 1;
 	d[9] = 0xff;
 	check(!rwlnReadAwdlSequence(d, s), "a sequence of no channel");
-	d[5] = 17;
-	check(!rwlnReadAwdlSequence(d, s), "one longer than a round");
+	d[5] = 33;
+	check(!rwlnReadAwdlSequence(d, s), "one longer than its block");
+	d[5] = 20;
+	check(rwlnReadAwdlSequence(d, s) && s.windows[15].channel == 0, "one longer than a round");
 	d[5] = 4;
 	const uint32_t channels[4][2] = {{6, 0x0a}, {0, 0}, {44, 0x410}, {5, 0x2002}};
 	for (int i = 0; i < 4; i++) {
@@ -58,7 +60,15 @@ void roles()
 	          std::memcmp(role.master, kOther, 6) == 0,
 	      "another's, whatever the state");
 	std::memcpy(d + 0x16, kOther, 6);
-	check(std::memcmp(rwlnAwdlTop(d), kOther, 6) == 0, "the top one");
+	rwlnPut<uint8_t>(d, 0x10, 1);
+	rwlnPut<uint16_t>(d, 0x12, 0x0203);
+	rwlnPut<uint8_t>(d, 0x14, 2);
+	rwlnPut<uint32_t>(d, 0x1c, 500);
+	rwlnPut<uint32_t>(d, 0x20, 60);
+	rwlnReadAwdlElection(d, role);
+	check(std::memcmp(role.top, kOther, 6) == 0 && role.flags == 1 && role.election == 0x0203 &&
+	          role.depth == 2 && role.top_metric == 500 && role.metric == 60,
+	      "the election as it stands");
 	uint8_t e[kRwlnAwdlEnabledSize];
 	rwlnPutAwdlEnabled(e, true);
 	check(rwlnAwdlEnabled(e) && e[0] == 1 && e[8] == 1, "on");
@@ -87,12 +97,17 @@ void records()
 	rwlnPut<uint16_t>(d, 0x28, 116);
 	rwlnPut<uint32_t>(d, 0x0c, 3000);
 	rwlnPut<uint32_t>(d, 0x10, 0x8001);
+	check(rwlnAwdlPeer(d, kSelf) == nullptr, "a frame for all");
+	std::memcpy(d + 0x16, kSelf, 6);
+	check(rwlnAwdlPeer(d, kSelf) == nullptr, "nor for itself");
 	std::memcpy(d + 0x16, kOther, 6);
 	const RwlnAwdlRecords r = rwlnAwdlIndication(d);
 	check(r.good && r.length == 100 && r.bytes == tlvs.data() + 16, "the records behind a header");
 	check(rwlnAwdlOffset(d) == 3000 && rwlnAwdlWindows(d) == 0x8001 &&
-	          std::memcmp(rwlnAwdlPeer(d), kOther, 6) == 0,
+	          rwlnAwdlPeer(d, kSelf) == d + 0x16,
 	      "when they go out, and to whom");
+	std::memcpy(d + 4, kOther, 6);
+	check(rwlnAwdlPeer(d, kSelf) == d + 4, "by the first of its two addresses");
 	rwlnPut<uint16_t>(d, 0x28, RWL_AWDL_RECORDS_MAX + 16);
 	check(rwlnAwdlIndication(d).length == RWL_AWDL_RECORDS_MAX, "the most behind one");
 	rwlnPut<uint16_t>(d, 0x28, RWL_AWDL_RECORDS_MAX + 17);

@@ -6,6 +6,7 @@
 
 #include "ReimsWlan.hpp"
 #include "RwlnPackets.hpp"
+#include "abi/IO80211PeerManager.h"
 
 #include <IOKit/IOLib.h>
 #include <net/ethernet.h>
@@ -109,10 +110,10 @@ bool ReimsWlanAwdl::makeTimers()
 		static_cast<ReimsWlanAwdl *>(owner)->onWindow();
 	});
 	retryTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
-		auto *self = static_cast<ReimsWlanAwdl *>(owner);
-		if (self->wanted && !self->on)
-			self->turn(true);
-		self->serviceSoon();
+		auto *made = static_cast<ReimsWlanAwdl *>(owner);
+		if (made->wanted && !made->on)
+			made->turn(true);
+		made->serviceSoon();
 	});
 	reportTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		static_cast<ReimsWlanAwdl *>(owner)->report();
@@ -295,6 +296,7 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 		return 0;
 	RwlnProducer &ring = side->transmit;
 	const bool carries = on && side->running();
+	bool one = false; // a frame for one peer
 	uint32_t n = 0;
 	for (; n < count && sentCount < kDepth; n++) {
 		IOSkywalkPacket *packet = packets[n];
@@ -305,6 +307,7 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 		const uint32_t length =
 		    carries ? rwlnTakeFrame(packet, side->transmitBuffer(ring.slot())) : 0;
 		if (length) {
+			one = one || !(side->transmitBuffer(ring.slot())[0] & 1);
 			ring.filled(length);
 			counters.sent++;
 		} else {
@@ -314,6 +317,8 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 	}
 	if (ring.publish())
 		side->ring(1u << RWL_RING_TRANSMIT);
+	if (IO80211PeerManager *const peers = one ? getP2PSkywalkPeerMgr() : nullptr)
+		peers->setLastUnicastTxLinkActivity(mach_absolute_time());
 	bool again = sentCount != 0;
 	if (n < count) {
 		stalled = true;
@@ -352,23 +357,28 @@ void ReimsWlanAwdl::restartTransmit()
 bool ReimsWlanAwdl::takeFrames()
 {
 	RwlnConsumer &ring = side->receive;
-	bool more = false;
+	bool more = false, one = false;
 	for (uint32_t n = 0; ring.ready() != 0; n++) {
 		if (n == kReceiveBudget) {
 			more = true;
 			break;
 		}
 		const uint32_t length = ring.length();
+		const uint8_t *const frame = side->receiveBuffer(ring.slot());
 		if (!enabled || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX)
 			counters.refusedFrames++;
-		else if (rwlnGiveFrame(pool, receivedQueue, side->receiveBuffer(ring.slot()), length))
-			counters.received++;
-		else
+		else if (!rwlnGiveFrame(pool, receivedQueue, frame, length))
 			counters.dry++; // lost, as on the air
+		else {
+			counters.received++;
+			one = one || !(frame[0] & 1);
+		}
 		ring.taken();
 	}
 	if (ring.giveBack())
 		side->ring(1u << RWL_RING_RECEIVE);
+	if (IO80211PeerManager *const peers = one ? getP2PSkywalkPeerMgr() : nullptr)
+		peers->setLastUnicastRxLinkActivity(mach_absolute_time());
 	return more;
 }
 
@@ -716,6 +726,7 @@ IOReturn ReimsWlanAwdl::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(
 		if (!rwlnReadAwdlSequence(data, read))
 			return kIOReturnBadArgument;
 		memcpy(keptSequence, static_cast<const void *>(data), sizeof(keptSequence));
+		setProperty("Sequence", keptSequence, 0x30);
 		if (!read.master.channel)
 			read.master = sequence.master;
 		sequence = read;
@@ -785,10 +796,30 @@ IOReturn ReimsWlanAwdl::setAWDL_ELECTION_PARAMS(apple80211_awdl_election_params 
 	RWLN_TAKE(setAWDL_ELECTION_PARAMS);
 	return gated([this, data] {
 		memcpy(keptElection, static_cast<const void *>(data), sizeof(keptElection));
-		memcpy(role.top, rwlnAwdlTop(data), 6);
+		rwlnReadAwdlElection(data, role);
 		set(kRole);
 		return kIOReturnSuccess;
 	});
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_ELECTION_METRIC(apple80211_awdl_election_metric *data)
+{
+	RWLN_TAKE(setAWDL_ELECTION_METRIC);
+	return gated([this, data] {
+		role.metric = rwlnGet<uint32_t>(data, 4);
+		if (role.role == RWL_AWDL_MASTER)
+			role.top_metric = role.metric;
+		set(kRole);
+		return kIOReturnSuccess;
+	});
+}
+
+// The windows' measures, which are the host's and the same everywhere: only noted.
+IOReturn ReimsWlanAwdl::setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data)
+{
+	RWLN_TAKE(setAWDL_SYNC_PARAMS);
+	setProperty("SyncParams", data, 0x18);
+	return kIOReturnSuccess;
 }
 
 IOReturn ReimsWlanAwdl::setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *data)
@@ -817,6 +848,7 @@ IOReturn ReimsWlanAwdl::setAWDL_OOB_AUTO_REQUEST(apple80211_awdl_oob_request *da
 		if (records.length)
 			memcpy(frameRepeat, records.bytes, records.length);
 		repeatLength = records.length;
+		setProperty("Repeat", data, kRwlnAwdlIndicationSize - sizeof(void *));
 		offset = rwlnAwdlOffset(data);
 		windows = rwlnAwdlWindows(data);
 		counters.repeats++;
@@ -829,7 +861,6 @@ IOReturn ReimsWlanAwdl::setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *data)
 {
 	RWLN_TAKE(setAWDL_OOB_REQUEST);
 	return gated([this, data]() -> IOReturn {
-		static const uint8_t kNone[6] = {};
 		const RwlnAwdlRecords records = rwlnAwdlIndication(data);
 		if (!records.good)
 			return kIOReturnBadArgument;
@@ -837,15 +868,15 @@ IOReturn ReimsWlanAwdl::setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *data)
 			return kIOReturnSuccess;
 		if (!on)
 			return kIOReturnNotReady;
-		const uint8_t *const peer = rwlnAwdlPeer(data);
-		const bool one = memcmp(peer, kNone, 6) != 0 && memcmp(peer, self, 6) != 0 && !(peer[0] & 1);
+		const uint8_t *const peer = rwlnAwdlPeer(data, self);
 		RwlAwdlSend send = {};
-		memcpy(send.to, one ? peer : kEveryone, 6);
+		memcpy(send.to, peer ? peer : kEveryone, 6);
 		send.subtype = kRwlnAwdlIndication;
-		send.when = one ? RWL_AWDL_SEND_PEER : RWL_AWDL_SEND_NOW;
+		send.when = peer ? RWL_AWDL_SEND_PEER : RWL_AWDL_SEND_NOW;
 		const uint32_t id = nextId();
 		if (!post(&send, RWL_AWDL_REQUEST_SEND, sizeof(send), id, records.bytes, records.length))
 			return kIOReturnNoResources;
+		setProperty("Sent", data, kRwlnAwdlIndicationSize - sizeof(void *));
 		sends[id % kSends].id = id;
 		memcpy(sends[id % kSends].to, send.to, 6);
 		counters.sends++;

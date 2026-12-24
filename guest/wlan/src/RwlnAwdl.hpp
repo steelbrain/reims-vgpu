@@ -21,10 +21,12 @@
 
 // How much of each block is read and written.
 static constexpr size_t kRwlnAwdlEnabledSize = 0x0c, kRwlnAwdlMasterChannelSize = 0x08,
-                        kRwlnAwdlSyncStateSize = 0x0e, kRwlnAwdlElectionSize = 0x24;
+                        kRwlnAwdlSyncStateSize = 0x18, kRwlnAwdlElectionSize = 0x24,
+                        kRwlnAwdlSequenceSize = 0x190, kRwlnAwdlIndicationSize = 0x38;
 static constexpr size_t kRwlnAwdlSequenceEntries = 0x0c, kRwlnAwdlEntrySize = 0x0c;
-static constexpr size_t kRwlnAwdlSequenceSize =
-    kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize;
+static_assert(kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize <=
+                  kRwlnAwdlSequenceSize,
+              "a round's channels do not fit their block");
 
 inline bool rwlnAwdlEnabled(const void *data) { return rwlnGet<uint32_t>(data, 8) != 0; }
 inline void rwlnPutAwdlEnabled(void *data, bool on)
@@ -57,11 +59,13 @@ inline uint32_t rwlnAwdlFlags(const RwlAwdlChannel &at)
 	                               : 0x0a;
 }
 
-// The channel sequence, one entry a window; one with fewer entries comes round sooner.
+// The channel sequence, one entry a window: a round takes the first 16, and fewer come
+// round sooner.
 inline bool rwlnReadAwdlSequence(const void *data, RwlAwdlSequence &sequence)
 {
 	const uint32_t entries = rwlnGet<uint8_t>(data, 5);
-	if (entries == 0 || entries > RWL_AWDL_WINDOWS)
+	if (entries == 0 ||
+	    kRwlnAwdlSequenceEntries + entries * kRwlnAwdlEntrySize > kRwlnAwdlSequenceSize)
 		return false;
 	const uint8_t master = rwlnGet<uint8_t>(data, 9); // 0xff: none
 	for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++) {
@@ -87,8 +91,16 @@ inline bool rwlnReadAwdlState(const void *data, const uint8_t self[6], RwlAwdlRo
 	memcpy(role.master, other ? master : self, 6);
 	return true;
 }
-// The master at the top of the tree, of the election's block.
-inline const uint8_t *rwlnAwdlTop(const void *data) { return static_cast<const uint8_t *>(data) + 0x16; }
+// The election as it stands: the master at the top of the tree, and both metrics.
+inline void rwlnReadAwdlElection(const void *data, RwlAwdlRole &role)
+{
+	role.flags = rwlnGet<uint8_t>(data, 0x10);
+	role.election = rwlnGet<uint16_t>(data, 0x12);
+	role.depth = rwlnGet<uint8_t>(data, 0x14);
+	memcpy(role.top, static_cast<const uint8_t *>(data) + 0x16, 6);
+	role.top_metric = rwlnGet<uint32_t>(data, 0x1c);
+	role.metric = rwlnGet<uint32_t>(data, 0x20);
+}
 
 // The records of a frame a request points to. An action header ahead of them, which the host writes,
 // is left out.
@@ -131,9 +143,16 @@ static constexpr uint8_t kRwlnAwdlIndication = 3; // that frame's subtype
 static constexpr uint32_t kRwlnAwdlPeriod = 448;  // the synchronisation frame's, in TU: 7 windows
 inline uint32_t rwlnAwdlOffset(const void *data) { return rwlnGet<uint32_t>(data, 0x0c); }
 inline uint32_t rwlnAwdlWindows(const void *data) { return rwlnGet<uint32_t>(data, 0x10); }
-inline const uint8_t *rwlnAwdlPeer(const void *data)
+// Whom it is for, where it is for one: the block has room for two addresses.
+inline const uint8_t *rwlnAwdlPeer(const void *data, const uint8_t self[6])
 {
-	return static_cast<const uint8_t *>(data) + 0x16;
+	static const uint8_t kNone[6] = {};
+	for (size_t at = 0x04; at <= 0x16; at += 0x12) {
+		const uint8_t *const peer = static_cast<const uint8_t *>(data) + at;
+		if (!(peer[0] & 1) && memcmp(peer, kNone, 6) != 0 && memcmp(peer, self, 6) != 0)
+			return peer;
+	}
+	return nullptr;
 }
 
 // --- The messages -------------------------------------------------------------------------------

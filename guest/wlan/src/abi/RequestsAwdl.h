@@ -46,12 +46,12 @@
 	X(REFUSE, getLLW_PARAMS, apple80211_llw_params *) /* 533 */ \
 	X(ACCEPT, setSSID, apple80211_ssid_data *) /* 534 */ \
 	X(ACCEPT, setCHANNEL, apple80211_channel_data *) /* 535 */ \
-	X(ACCEPT, setAWDL_SYNC_PARAMS, apple80211_awdl_sync_params *) /* 536 */ \
+	X(ANSWER, setAWDL_SYNC_PARAMS, apple80211_awdl_sync_params *) /* 536 */ \
 	X(ANSWER, setAWDL_SYNC_ENABLED, apple80211_awdl_sync_enabled *) /* 537 */ \
 	X(ACCEPT, setAWDL_EXTENSION_STATE_MACHINE_PARAMETERS, apple80211_awdl_extension_state_machine_parameter *) /* 538 */ \
 	X(ACCEPT, setAWDL_ELECTION_ID, apple80211_awdl_election_id *) /* 539 */ \
 	X(ACCEPT, setAWDL_BSSID, apple80211_awdl_bssid *) /* 540 */ \
-	X(ACCEPT, setAWDL_ELECTION_METRIC, apple80211_awdl_election_metric *) /* 541 */ \
+	X(ANSWER, setAWDL_ELECTION_METRIC, apple80211_awdl_election_metric *) /* 541 */ \
 	X(ANSWER, setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE, apple80211_awdl_sync_channel_sequence *) /* 542 */ \
 	X(ANSWER, setAWDL_MASTER_CHANNEL, apple80211_awdl_master_channel *) /* 543 */ \
 	X(ANSWER, setAWDL_SYNC_STATE, apple80211_awdl_sync_state *) /* 544 */ \

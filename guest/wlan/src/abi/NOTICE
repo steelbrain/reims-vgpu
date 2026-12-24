@@ -26,8 +26,8 @@ the values they give macOS, written for a device of our own:
 - ReimsWlanRequests.cpp: the values of the answers about the link, its channel and its rates.
 
 AWDL's are from mt7925-macos-wifi (branch main, commit df14530), under the Clear BSD licence below:
-the declarations of IO80211VirtualInterface, IO80211AWDLProtocol with its requests, IO80211Buffer and
-its pool; the layouts of the requests' blocks and the messages in ../RwlnAwdl.hpp; and in
+the declarations of IO80211VirtualInterface, IO80211AWDLProtocol with its requests, IO80211PeerManager,
+IO80211Buffer and its pool; the layouts of the requests' blocks and the messages in ../RwlnAwdl.hpp; and in
 ../ReimsWlanAwdl.cpp the order in which the interface is made with the values of its registration,
 which requests it takes, and how a frame heard is given to macOS.
 

@@ -156,7 +156,6 @@ private:
 	} sends[kSends];
 
 	uint8_t record[RWL_AWDL_EVENT_MAX]; // the event being read
-	uint8_t requestRecord[RWL_AWDL_REQUEST_MAX];
 
 	struct Counters {
 		uint32_t sent, dropped, received, refusedFrames, dry;
