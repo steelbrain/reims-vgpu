@@ -260,8 +260,10 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setWIFI_BT_5G_POLICY, apple80211_wifi_bt_5g_policy_t *) /* 602 */ \
 	RWLN_REQUESTS_6(X) \
 	X(REFUSE, setMWS_ACCESSORY_POWER_LIMIT_WIFI_ENH, apple80211_mws_accessory_power_limit *) /* 656 */
-#else
+#elif RWLN_MACOS >= 14
 #include "Requests14.h"
+#else
+#include "Requests13.h"
 #endif
 // clang-format on
 

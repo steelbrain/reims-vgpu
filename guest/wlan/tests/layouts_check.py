@@ -3,10 +3,10 @@
 
     python3 -I -B tests/layouts_check.py RELEASE LAYOUTS
 
-RELEASE is the macOS the kext is for, 26, 15 or 14; LAYOUTS is the layouts.json of its build. Graft
+RELEASE is the macOS the kext is for, 26, 15, 14, 13 or 12; LAYOUTS is the layouts.json of its build. Graft
 refuses a guest whose classes have other sizes or slot counts than these, and calls none by name,
 so a wrong declaration would show only in a guest. The numbers here are the test's own, as read of
-macOS 26.7.2, 15.8.2 and 14.8.9, with slots counted from a class's first method.
+macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8 and 12.7.6, with slots counted from a class's first method.
 """
 
 import json
@@ -105,6 +105,23 @@ EXPECTED = {
         }),
     },
 }
+# The older kind, whose requests come by number, with nothing pure.
+EXPECTED["13"] = EXPECTED["12"] = {
+    "IO80211Controller": (0x418, 457, {
+        310: CONTROLLER + "6enableEP18IONetworkInterface",
+        314: CONTROLLER + "15createInterfaceEv",
+        403: CONTROLLER + "16apple80211_ioctlEP16IO80211InterfaceP23IO80211VirtualInterfaceP7__ifnetmPv",
+        408: CONTROLLER + "24apple80211SkywalkRequestEjiP23IO80211SkywalkInterfacePv",
+        429: CONTROLLER + "11inputPacketEP6__mbuf",
+        440: CONTROLLER + "7disableEP23IO80211SkywalkInterface",
+    }),
+    "IO80211Interface": (0x340, 363, {
+        267: "__ZN16IO80211Interface4initEP19IONetworkController",
+        300: "__ZN16IO80211Interface14performCommandEP19IONetworkControllermPvS2_",
+        342: "__ZN16IO80211Interface12setLinkStateE16IO80211LinkStatej",
+        346: "__ZN16IO80211Interface14handleDebugCmdEP24apple80211_debug_command",
+    }),
+}
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
 
@@ -131,8 +148,9 @@ def main(argv):
         for slot, want in slots.items():
             have = layout["slots"][slot] if slot < len(layout["slots"]) else "nothing"
             check(have == want, f"{name}'s slot {slot} is {have}, not {want}")
-    requests = built.get("IO80211InfraProtocol", {"slots": []})["slots"][REQUESTS[release]:]
-    check(requests and set(requests) == {PURE}, "a request is not pure")
+    if release in REQUESTS:
+        requests = built.get("IO80211InfraProtocol", {"slots": []})["slots"][REQUESTS[release]:]
+        check(requests and set(requests) == {PURE}, "a request is not pure")
     for error in errors:
         print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)
     if errors:

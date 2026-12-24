@@ -49,7 +49,7 @@ const Place kPlaces[] = {
     {"setBTCOEX_EXT_PROFILE", 662, 0},
     {"setMITIGATE_INTERFERENCE", 667, 0},
 };
-#else
+#elif RWLN_MACOS >= 14
 struct Place14 {
 	const char *method;
 	uint32_t slot;
@@ -78,6 +78,7 @@ const Place14 kPlaces[] = {
 };
 #endif
 
+#if RWLN_SKYWALK
 uint32_t slotOf(const char *method)
 {
 	uint32_t found = 0;
@@ -89,14 +90,37 @@ uint32_t slotOf(const char *method)
 	}
 	return found;
 }
+#else
+// macOS 13 and 12 name a request by its number, whose table is the one the kext answers by.
+struct Number {
+	const char *method;
+	uint32_t number;
+};
+const Number kNumbers[] = {
+#define RWLN_NUMBER(kind, method, argument, number) {#method, number},
+    RWLN_NUMBERED(RWLN_NUMBER)
+#undef RWLN_NUMBER
+};
+#endif
 
 } // namespace
 
 int main()
 {
+#if RWLN_SKYWALK
 	check(kRwlnRequests == kCount, "how many requests there are");
 	for (const auto &place : kPlaces)
 		check(slotOf(place.method) == in(place), place.method);
+#else
+	constexpr uint32_t kCount = sizeof(kNumbers) / sizeof(kNumbers[0]);
+	check(kRwlnRequests == kCount, "each request has a number");
+	for (uint32_t i = 0; i < kCount && i < kRwlnRequests; i++) {
+		check(std::strcmp(kNames[i], kNumbers[i].method) == 0, kNumbers[i].method);
+		for (uint32_t j = 0; j < i; j++)
+			check(kNumbers[i].number != kNumbers[j].number || kNames[i][0] != kNames[j][0],
+			      "no number stands for two requests");
+	}
+#endif
 	std::printf("requests_test: OK (%d checks)\n", checks);
 	return 0;
 }

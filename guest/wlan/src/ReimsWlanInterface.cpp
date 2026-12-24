@@ -14,8 +14,13 @@
 #include <string.h>
 #include <sys/sockio.h>
 
+#if RWLN_SKYWALK
 #define super IO80211InfraProtocol
 OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
+#else
+#define super IO80211Interface
+OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211Interface)
+#endif
 
 #if RWLN_MACOS >= 15
 // The way for a driver to make a request of macOS's Wi-Fi itself, a member of the interface that no
@@ -48,8 +53,10 @@ template <typename T> void drop(T *&object)
 	object = nullptr;
 }
 
+#if RWLN_SKYWALK
 // The block the network stack takes an Ethernet interface by, whose layout no header gives.
 constexpr size_t kRegistrationSize = 0x130;
+#endif
 
 // The session that has the console: twice its ID, and one more once its login is done; 0 where
 // there is none. IOKit keeps the sessions at the registry's root; no name is read of one.
@@ -110,6 +117,7 @@ uint64_t ReimsWlanInterface::uptimeMs()
 
 // --- Making it ----------------------------------------------------------------------------------
 
+#if RWLN_SKYWALK
 ReimsWlanInterface *ReimsWlanInterface::withController(ReimsWlan *controller, RwlnDevice *device)
 {
 	auto *made = OSTypeAlloc(ReimsWlanInterface);
@@ -181,6 +189,7 @@ bool ReimsWlanInterface::makeQueues()
 	    this, 0);
 	return made && sentQueue && receivedQueue;
 }
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanEthernet.cpp
 
 bool ReimsWlanInterface::makeSources()
 {
@@ -249,6 +258,7 @@ bool ReimsWlanInterface::makeSources()
 	return true;
 }
 
+#if RWLN_SKYWALK
 bool ReimsWlanInterface::publish()
 {
 	uint8_t block[kRegistrationSize] = {};
@@ -317,6 +327,7 @@ bool ReimsWlanInterface::publish()
 	}
 	return true;
 }
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanEthernet.cpp
 
 bool ReimsWlanInterface::startDevice()
 {
@@ -344,10 +355,12 @@ void ReimsWlanInterface::unpublish()
 	gated([this] {
 		published = enabled = false;
 		device->stop();
+#if RWLN_SKYWALK
 		while (sentCount && sentQueue && sentQueue->enqueuePackets(&sent[sentCount - 1], 1, 0) ==
 		                                     kIOReturnSuccess)
 			sentCount--;
 		sentCount = 0;
+#endif
 		return kIOReturnSuccess;
 	});
 	if (sleepInterest) {
@@ -366,6 +379,7 @@ void ReimsWlanInterface::unpublish()
 	for (IOTimerEventSource *timer : timers)
 		if (timer)
 			timer->cancelTimeout();
+#if RWLN_SKYWALK
 	IOSkywalkPacketQueue *queues[kSubmissions + 2];
 	for (uint32_t i = 0; i < kSubmissions; i++)
 		queues[i] = submissions[i];
@@ -374,25 +388,30 @@ void ReimsWlanInterface::unpublish()
 	for (IOSkywalkPacketQueue *each : queues)
 		if (each)
 			each->disable();
+#endif
 	IOEventSource *sources[] = {interrupt, passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOEventSource *source : sources)
 		if (source && source->getWorkLoop())
 			queue->removeEventSource(source);
+#if RWLN_SKYWALK
 	for (IOSkywalkPacketQueue *each : queues)
 		if (each && each->getWorkLoop())
 			queue->removeEventSource(each);
+#endif
 	drop(interrupt);
 	drop(passTimer);
 	drop(scanTimer);
 	drop(joinTimer);
 	drop(retryTimer);
 	drop(reportTimer);
+#if RWLN_SKYWALK
 	for (IOSkywalkTxSubmissionQueue *&each : submissions)
 		drop(each);
 	drop(sentQueue);
 	drop(receivedQueue);
 	drop(unusedQueue);
 	drop(pool);
+#endif
 	drop(queue);
 }
 
@@ -416,6 +435,7 @@ void ReimsWlanInterface::free()
 
 // --- What the family looks up -------------------------------------------------------------------
 
+#if RWLN_SKYWALK
 CCLogStream *ReimsWlanInterface::getLogger() const
 {
 	return controller ? controller->getLogger() : nullptr;
@@ -563,6 +583,7 @@ void ReimsWlanInterface::restartTransmit()
 	for (IOSkywalkTxSubmissionQueue *each : submissions)
 		each->requestDequeue(nullptr, 1);
 }
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanEthernet.cpp
 
 ReimsWlanInterface::Frames ReimsWlanInterface::takeFrames()
 {
@@ -585,9 +606,13 @@ ReimsWlanInterface::Frames ReimsWlanInterface::takeFrames()
 	}
 	if (ring.giveBack())
 		device->ring(1u << RWL_RING_RECEIVE);
+#if !RWLN_SKYWALK
+	flushInputQueue();
+#endif
 	return result;
 }
 
+#if RWLN_SKYWALK
 // Gives macOS one frame; false where it has no packet or no room for it now.
 bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
 {
@@ -633,6 +658,7 @@ bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
 	counters.received++;
 	return true;
 }
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanEthernet.cpp
 
 // --- The device's side --------------------------------------------------------------------------
 
@@ -762,21 +788,27 @@ void ReimsWlanInterface::tell(uint32_t code, void *data, size_t length)
 #else
 	// Two words of what a message says, of those that say how a scan, a join or a link ended.
 	uint32_t said[2] = {};
-	if (code == kRwlnJoinEnd)
+	if (code == kRwlnJoinEnd && data)
 		memcpy(said, static_cast<const uint8_t *>(data) + 8, sizeof(said));
 	else if (code == kRwlnScanDone || code == kRwlnAssociated || code == kRwlnAuthenticated)
 		memcpy(said, data, length < sizeof(said) ? length : sizeof(said));
 	noted('m', code, said[0], said[1]);
+#if RWLN_SKYWALK
 	controller->postMessage(code, data, length, getInterfaceId(), nullptr);
+#else
+	postMessage(code, data, length);
+#endif
 #endif
 }
 
 #if RWLN_MACOS < 15
+#if RWLN_SKYWALK
 IOReturn ReimsWlanInterface::postMessage(uint32_t code, void *data, unsigned long length, bool wait)
 {
 	noted('f', code);
 	return super::postMessage(code, data, length, wait);
 }
+#endif
 
 void ReimsWlanInterface::noted(char what, uint32_t number, uint32_t first, uint32_t second)
 {
@@ -823,8 +855,12 @@ void ReimsWlanInterface::onScanDone(uint32_t status)
 #if RWLN_MACOS < 15
 	heardNetworks->ends(status == RWL_SCAN_OK);
 #endif
+#if RWLN_SKYWALK
 	uint32_t failed = status == RWL_SCAN_OK ? 0 : 1;
 	tell(kRwlnScanDone, &failed, sizeof(failed));
+#else
+	tell(kRwlnScanDone, nullptr, 0);
+#endif
 	reportSoon();
 }
 
@@ -1008,8 +1044,10 @@ inline void ReimsWlanInterface::setState(bool up)
 	const auto state = static_cast<IO80211LinkState>(up ? 2 : 1);
 #if RWLN_MACOS >= 26
 	setLinkState(state, 0, false, 0, 0);
-#else
+#elif RWLN_SKYWALK
 	setLinkState(state, 0, false, 0);
+#else
+	setLinkState(state, 0);
 #endif
 }
 
@@ -1241,6 +1279,7 @@ IOReturn ReimsWlanInterface::setMacAddress(ether_addr &wanted)
 
 #endif
 
+#if RWLN_SKYWALK
 // macOS also sets the interface's address past setMacAddress, and macOS 14 only so.
 IOReturn ReimsWlanInterface::processBSDCommand(__ifnet *netif, uint32_t command, void *data)
 {
@@ -1249,6 +1288,7 @@ IOReturn ReimsWlanInterface::processBSDCommand(__ifnet *netif, uint32_t command,
 		followAddress(netif);
 	return result;
 }
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanEthernet.cpp
 
 void ReimsWlanInterface::followAddress(__ifnet *netif)
 {

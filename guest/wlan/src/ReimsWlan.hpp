@@ -17,11 +17,17 @@
 #pragma once
 
 #include "RwlnDevice.hpp"
+#include "abi/Release.h"
+#if RWLN_SKYWALK
 #include "abi/CoreCapture.h"
 #include "abi/IO80211Controller.h"
+#else
+#include "abi/macos13/IO80211Controller.h"
+#endif
 
 class ReimsWlanInterface;
 
+#if RWLN_SKYWALK
 class ReimsWlan : public IO80211Controller {
 	OSDeclareDefaultStructors(ReimsWlan)
 
@@ -91,3 +97,64 @@ public:
 	uint32_t reporterAsked; // how often macOS asked for the fault reporter
 #endif
 };
+#else
+// macOS 13's and 12's, in ReimsWlanEthernet.cpp: a network driver as IOKit has them.
+class ReimsWlan : public IO80211Controller {
+	OSDeclareDefaultStructors(ReimsWlan)
+
+public:
+	IOService *probe(IOService *provider, SInt32 *score) override;
+	bool start(IOService *provider) override;
+	void stop(IOService *provider) override;
+	void free() override;
+	bool createWorkLoop() override;
+	IOWorkLoop *getWorkLoop() const override;
+	IONetworkInterface *createInterface() override;
+	IOOutputQueue *createOutputQueue() override;
+	IOReturn enable(IONetworkInterface *which) override;
+	IOReturn disable(IONetworkInterface *which) override;
+	UInt32 outputPacket(mbuf_t frame, void *) override;
+	IOReturn getHardwareAddress(IOEthernetAddress *address) override;
+	IOReturn setHardwareAddress(const IOEthernetAddress *address) override;
+	IOReturn setPromiscuousMode(bool on) override;
+	IOReturn setMulticastMode(bool on) override;
+	IOReturn setMulticastList(IOEthernetAddress *list, UInt32 count) override;
+	IOReturn selectMedium(const IONetworkMedium *medium) override;
+	const OSString *newVendorString() const override;
+	const OSString *newModelString() const override;
+
+	using IO80211Controller::apple80211_ioctl;
+	IOReturn apple80211Request(uint32_t command, int number, IO80211Interface *which,
+	                           void *data) override;
+	IOReturn apple80211_ioctl(IO80211Interface *which, __ifnet *netif, unsigned long command,
+	                          void *data) override;
+	IOReturn monitorModeSetEnabled(IO80211Interface *, bool, uint32_t) override;
+	IOReturn stopDMA() override;
+	IOReturn hardwareOutputQueueDepth(IO80211Interface *) override;
+	IOReturn performCountryCodeOperation(IO80211Interface *, IO80211CountryCodeOp) override;
+	IOReturn enableFeature(IO80211FeatureCode, void *) override;
+	bool requiresExplicitMBufRelease() override;
+	bool flowIdSupported() override;
+	IOReturn getLogPipes(CCPipe **, CCPipe **, CCPipe **) override;
+	IOReturn enablePacketTimestamping() override;
+	IOReturn disablePacketTimestamping() override;
+	bool isAssociatedToMovingNetwork() override;
+
+	// Writes how often macOS asked for each request the adapter does not take into the registry
+	// ("RefusedCommands"), where that changed.
+	void reportRefused();
+	uint32_t reporterAsked; // nobody asks for a fault reporter here
+
+private:
+	void dropInterface();
+
+	RwlnDevice device;
+	IOWorkLoop *loop;
+	ReimsWlanInterface *interface;
+	uint32_t power;     // as macOS last set it
+	uint8_t country[3]; // as macOS last set it
+	static constexpr uint32_t kCommands = 0x240;
+	uint16_t refused[2][kCommands]; // of a get and of a set
+	uint32_t refusedChanged;
+};
+#endif

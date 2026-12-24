@@ -41,13 +41,24 @@
 #endif
 #include "RwlnLink.hpp"
 #include "RwlnPayloads.hpp"
+#if RWLN_SKYWALK
 #include "abi/IO80211InfraProtocol.h"
 #include "abi/IO80211WorkQueue.h"
 #include "abi/IOSkywalkPackets.h"
+using RwlnInterfaceBase = IO80211InfraProtocol;
+using RwlnQueue = IO80211WorkQueue;
+#else
+#include <IOKit/network/IOBasicOutputQueue.h>
+
+#include "abi/Requests.h"
+#include "abi/macos13/IO80211Interface.h"
+using RwlnInterfaceBase = IO80211Interface;
+using RwlnQueue = IOWorkLoop;
+#endif
 
 class ReimsWlan;
 
-class ReimsWlanInterface : public IO80211InfraProtocol {
+class ReimsWlanInterface : public RwlnInterfaceBase {
 	OSDeclareDefaultStructors(ReimsWlanInterface)
 
 public:
@@ -62,6 +73,7 @@ public:
 
 	void stop(IOService *provider) override;
 	void free() override;
+#if RWLN_SKYWALK
 	IOReturn enable(uint32_t options) override;
 	IOReturn disable(uint32_t options) override;
 	IOReturn enableDatapath() override;
@@ -93,8 +105,23 @@ public:
 	// The family's own messages, which it posts on the interface: only noted.
 	IOReturn postMessage(uint32_t code, void *data, unsigned long length, bool wait) override;
 #endif
+#else
+	SInt32 performCommand(IONetworkController *of, unsigned long command, void *first,
+	                      void *second) override;
+
+	// The controller's: a request of macOS's by its number; the frames to send; whether the network
+	// stack has the interface up.
+	IOReturn answer(int number, bool set, void *data);
+	uint32_t send(mbuf_t frame);
+	void setEnabled(bool on);
+	bool setAddress(const uint8_t address[6]);
+#endif
 	// Every request of the protocol, in ReimsWlanRequests.cpp.
+#if RWLN_SKYWALK
 #define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
+#else
+#define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data);
+#endif
 	RWLN_REQUESTS(RWLN_OVERRIDE)
 #undef RWLN_OVERRIDE
 
@@ -132,7 +159,9 @@ private:
 	bool takeEvents();
 	Frames takeFrames();
 	bool deliver(const uint8_t *frame, uint32_t length);
+#if RWLN_SKYWALK
 	uint32_t submit(IOSkywalkPacket *const *packets, uint32_t count);
+#endif
 	void completeSent();
 	void restartTransmit();
 	void deviceFailed(const char *what);
@@ -179,19 +208,23 @@ private:
 
 	ReimsWlan *controller; // not held: the controller owns the interface
 	RwlnDevice *device;
-	IO80211WorkQueue *queue;
+	RwlnQueue *queue;
 
+#if RWLN_SKYWALK
 	IOSkywalkPacketBufferPool *pool;
 	IOSkywalkTxSubmissionQueue *submissions[kSubmissions];
 	IOSkywalkTxCompletionQueue *sentQueue;
 	IOSkywalkRxCompletionQueue *receivedQueue;
 	IOSkywalkRxSubmissionQueue *unusedQueue; // made as WTLWireless makes it, and never registered
+#endif
 	IOInterruptEventSource *interrupt;
 	IOTimerEventSource *passTimer, *scanTimer, *joinTimer, *retryTimer, *reportTimer;
 
+#if RWLN_SKYWALK
 	// Packets copied to the device and not yet given back to macOS.
 	IOSkywalkPacket *sent[kTransmitDepth];
 	uint32_t sentCount;
+#endif
 	bool stalled; // the submission queues wait for room
 
 	bool published; // registered, and the device started

@@ -49,19 +49,28 @@ CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
 CFLAGS   = $(FLAGS) -std=c11
 
 HEADERS = $(wildcard src/*.hpp src/abi/*.h) $(WIRE)/reims_wlan_wire.h
-OBJECTS = $(BUILD)/obj/ReimsWlan.o $(BUILD)/obj/ReimsWlanInterface.o \
+# macOS 13's and 12's controller, and its interface's data path, are of another kind.
+OBJECTS = $(BUILD)/obj/$(if $(filter 12 13,$(RWLN_MACOS)),ReimsWlanEthernet,ReimsWlan).o $(BUILD)/obj/ReimsWlanInterface.o \
 	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o
 
 all: $(BINARY) $(NOTICE)
 
-# macOS 14 lacks a class of the family that the kext makes on the later releases.
-GRAFT_DECL = src/graft$(filter 14,$(RWLN_MACOS)).json
+# macOS 14 lacks a class of the family that the kext makes on the later releases, and 13 and 12
+# have another kind of adapter, in a family with an ID of its own.
+GRAFT_DECL = src/graft$(if $(filter 12 13,$(RWLN_MACOS)),13,$(filter 14,$(RWLN_MACOS))).json
+
+# macOS 13's and 12's kext is linked against that family, and against neither Skywalk nor the
+# capture of Wi-Fi faults.
+LIBRARIES_13 = -e '/com.apple.driver.corecapture/,/<string>/d' \
+	-e '/com.apple.iokit.IOSkywalkFamily/,/<string>/d' \
+	-e 's/IO80211Family</IO80211FamilyLegacy</' -e 's/1200.13.1/600.0/'
 
 # The kext's Info.plist, with its ID and the release it is for.
 GRAFT_INFO_PLIST = $(BUILD)/Info.plist
 $(GRAFT_INFO_PLIST): src/Info.plist Makefile
 	@mkdir -p $(@D)
-	sed -e 's/@BUNDLE_ID@/ai.aneesiqbal.$(BUNDLE)/' -e 's/@MACOS@/$(RWLN_MACOS)/' $< > $@
+	sed -e 's/@BUNDLE_ID@/ai.aneesiqbal.$(BUNDLE)/' -e 's/@MACOS@/$(RWLN_MACOS)/' \
+		$(if $(filter 12 13,$(RWLN_MACOS)),$(LIBRARIES_13)) $< > $@
 
 $(BUILD)/obj/%.o: src/%.cpp $(HEADERS) Makefile
 	@mkdir -p $(@D)
@@ -84,6 +93,8 @@ include tests.mk
 
 # macOS 15's, with the tool that staged macOS 26's.
 ifeq ($(RWLN_MACOS),26)
+FOR_12 = RWLN_MACOS=12 BUILD=$(BUILD)/12 GRAFT_KEXT=$(GRAFT_KEXT)
+FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
@@ -100,9 +111,15 @@ all-14: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_14) all
 test-14: all-14
 	$(MAKE) $(FOR_14) test
+
+# macOS 13's and 12's, of which the same is true.
+all-13 all-12: all-%: $(GRAFT_KEXT)
+	$(MAKE) $(FOR_$*) all
+test-13 test-12: test-%: all-%
+	$(MAKE) $(FOR_$*) test
 endif
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all all-14 all-15 test-14 test-15 clean
+.PHONY: all all-12 all-13 all-14 all-15 test-12 test-13 test-14 test-15 clean

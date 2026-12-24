@@ -3,10 +3,16 @@
 // there is a kext for each (../../Makefile), and RWLN_MACOS says which one this is.
 //
 // On 15 and 26 the family has a Wi-Fi core of its own (WCL), which keeps what a scan heard, picks
-// the access point of a join and holds the link. On 14 the driver does that itself.
+// the access point of a join and holds the link. On 14 the driver does that itself. On 13 and 12 it
+// does too, and is another kind of driver: a network driver as IOKit has them, with frames in mbufs,
+// whose requests come by number (macos13). RWLN_SKYWALK says which kind it is.
 
 #pragma once
 
-#if !defined(RWLN_MACOS) || (RWLN_MACOS != 14 && RWLN_MACOS != 15 && RWLN_MACOS != 26)
+#if !defined(RWLN_MACOS) ||                                                                     \
+    (RWLN_MACOS != 12 && RWLN_MACOS != 13 && RWLN_MACOS != 14 && RWLN_MACOS != 15 &&               \
+     RWLN_MACOS != 26)
 #error "RWLN_MACOS is not a release whose Wi-Fi classes are declared here"
 #endif
+
+#define RWLN_SKYWALK (RWLN_MACOS >= 14)

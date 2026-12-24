@@ -8,7 +8,7 @@
 
 #pragma once
 
-static constexpr size_t kRwlnScanResultSize = 0x4cc;
+static constexpr size_t kRwlnScanResultSize = RWLN_MACOS >= 14 ? 0x4cc : 0x48c;
 
 // The name of the network joined (SSID).
 static constexpr size_t kRwlnNameSize = 0x28;
@@ -140,6 +140,11 @@ inline void rwlnPutJoinEnd(void *data, const uint8_t bssid[6], const RwlnOutcome
 template <typename Tell>
 inline void rwlnTellJoined(void *, const RwlNetwork &network, const void *, Tell tell)
 {
+#if RWLN_MACOS < 14
+	// Its end alone, with no word of how: macOS asks for that (ASSOCIATION_STATUS).
+	tell(kRwlnJoinEnd, nullptr, 0);
+	return;
+#endif
 	uint8_t data[kRwlnJoinEndSize] = {};
 	tell(kRwlnAuthenticated, data, kRwlnAuthenticatedSize);
 	uint32_t associated[2] = {0, 0};
@@ -152,6 +157,10 @@ inline void rwlnTellJoined(void *, const RwlNetwork &network, const void *, Tell
 template <typename Tell>
 inline void rwlnTellJoinFailed(const uint8_t bssid[6], uint32_t reason, Tell tell)
 {
+#if RWLN_MACOS < 14
+	tell(kRwlnJoinEnd, nullptr, 0);
+	return;
+#endif
 	const RwlnOutcome outcome = rwlnJoinFailure(reason);
 	uint32_t associated[2] = {1, 0};
 	tell(kRwlnAssociated, associated, sizeof(associated));

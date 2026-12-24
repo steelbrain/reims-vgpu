@@ -16,7 +16,11 @@ struct Expected {
 constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c, true};
 constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18, false};
 constexpr Expected k14 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x14, false}; // 15's, but the last
-constexpr Expected kIs = RWLN_MACOS == 26 ? k26 : RWLN_MACOS == 15 ? k15 : k14;
+constexpr Expected k13 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x0e, false}; // and 12's
+constexpr Expected kIs = RWLN_MACOS == 26   ? k26
+                         : RWLN_MACOS == 15 ? k15
+                         : RWLN_MACOS == 14 ? k14
+                                            : k13;
 
 RwlNetwork network(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
 {
@@ -371,8 +375,9 @@ void link()
 	check(a[0] == 3 && a[8] == 1 && rwlnGet<uint32_t>(a, 0x10) == 0xe0821803, "the adapter is there");
 	std::vector<uint8_t> can(kIs.capabilities + 1, 0xee);
 	rwlnPutCapabilities(can.data());
-	const size_t end = RWLN_MACOS >= 15 ? 0x18 : 0x14;
-	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == (RWLN_MACOS >= 26 ? 0x0a : 0x02) && can[end - 1] == 0,
+	const size_t end = RWLN_MACOS >= 15 ? 0x18 : kIs.capabilities;
+	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == (RWLN_MACOS >= 26 ? 0x0a : 0x02) &&
+	          can[end - 1] == (end == 0x0e ? 0x02 : 0),
 	      "what the adapter can do");
 	check(can[end] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past the smallest block");
 	const auto does = [&](uint32_t bit) { return (can[4 + bit / 8] >> bit % 8 & 1) != 0; };

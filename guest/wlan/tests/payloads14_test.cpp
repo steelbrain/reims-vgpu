@@ -1,4 +1,4 @@
-// What the kext writes for macOS 14 alone (RwlnPayloads14.hpp), at the offsets that release has.
+// What the kext writes for macOS 14, 13 and 12 alone (RwlnPayloads14.hpp), at their offsets.
 #include "RwlnPayloads.hpp"
 #include "check.hpp"
 
@@ -7,6 +7,9 @@
 #include <vector>
 
 namespace {
+
+// How long a scan's result is.
+constexpr size_t kResult = RWLN_MACOS >= 14 ? 0x4cc : 0x48c;
 
 RwlNetwork network(uint32_t elements)
 {
@@ -34,7 +37,7 @@ constexpr uint32_t kWhole = sizeof(kElements) - 1;
 
 void results()
 {
-	std::vector<uint8_t> d(0x4cc + 1, 0xee);
+	std::vector<uint8_t> d(kResult + 1, 0xee);
 	rwlnPutScanResult(d.data(), network(sizeof(kElements)), kElements);
 	check(rwlnGet<uint32_t>(d.data(), 0) == 1 && rwlnGet<uint32_t>(d.data(), 4) == 1 &&
 	          rwlnGet<uint32_t>(d.data(), 8) == 44 && rwlnGet<uint32_t>(d.data(), 0xc) == 0x410,
@@ -50,7 +53,7 @@ void results()
 	check(rwlnGet<uint16_t>(d.data(), 0x8a) == kWhole &&
 	          std::memcmp(&d[0x8c], kElements, kWhole) == 0 && d[0x8c + kWhole] == 0,
 	      "its whole elements");
-	check(d[0x4cb] == 0 && d[0x4cc] == 0xee, "the result, and nothing past it");
+	check(d[kResult - 1] == 0 && d[kResult] == 0xee, "the result, and nothing past it");
 
 	// More elements than there is room for, and more rates.
 	std::vector<uint8_t> many;
@@ -60,8 +63,9 @@ void results()
 	}
 	rwlnPutScanResult(d.data(), network(static_cast<uint32_t>(many.size())), many.data());
 	check(d[0x22] == 15 && d[0x24 + 4 * 15] == 7, "15 rates, and then the name");
-	check(rwlnGet<uint16_t>(d.data(), 0x8a) <= 0x440 && rwlnGet<uint16_t>(d.data(), 0x8a) == 4 * 262 + 10 &&
-	          d[0x4cc] == 0xee,
+	const uint16_t all = rwlnGet<uint16_t>(d.data(), 0x8a);
+	check(all <= kResult - 0x8c && all == (RWLN_MACOS >= 14 ? 4 * 262 + 10 : 3 * 262 + 20) &&
+	          d[kResult] == 0xee,
 	      "as many elements as there is room for");
 }
 
@@ -99,6 +103,12 @@ void ends()
 		told.emplace_back(bytes, bytes + length);
 	};
 	const RwlNetwork n = network(0);
+#if RWLN_MACOS < 14
+	rwlnTellJoined(nullptr, n, nullptr, tell);
+	rwlnTellJoinFailed(n.bssid, RWL_JOIN_FAILED_KEY, tell);
+	check(codes == std::vector<uint32_t>({9, 9}) && told[0].empty() && told[1].empty(),
+	      "a join's end alone, with no word of how");
+#else
 	rwlnTellJoined(nullptr, n, nullptr, tell);
 	check(codes == std::vector<uint32_t>({0x4a, 0x4e, 9}), "a join's steps, and its end");
 	check(told[0] == std::vector<uint8_t>(0x68) && told[1] == std::vector<uint8_t>(8), "that worked");
@@ -111,6 +121,7 @@ void ends()
 	check(codes == std::vector<uint32_t>({0x4e, 9}) && told[0][0] == 1 && told[1][8] == 1 &&
 	          told[1][0xc] == 15,
 	      "a refused key ends the join");
+#endif
 	uint8_t a[0xb8];
 	check(kRwlnAvailableSize == sizeof(a) && kRwlnScanDone == 0xa, "macOS 14's own sizes and numbers");
 	rwlnPutAvailable(a);

@@ -615,7 +615,7 @@ static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a pa
 static constexpr uint32_t kRwlnSixGhzBand = 94;      // the 6 GHz band
 inline void rwlnPutCapabilities(void *data)
 {
-	static constexpr uint8_t kBits[RWLN_MACOS >= 15 ? 0x14 : 0x10] = {0x6f, 0xe6, 0x73, 0x04, 0,
+	static constexpr uint8_t kBits[RWLN_MACOS >= 15 ? 0x14 : RWLN_MACOS >= 14 ? 0x10 : 0x0a] = {0x6f, 0xe6, 0x73, 0x04, 0,
 	                                                                  0x41, 0x04, 0,    0x01, 0x02};
 	auto *bits = static_cast<uint8_t *>(data) + 4;
 	rwlnPut<uint32_t>(data, 0, 1);

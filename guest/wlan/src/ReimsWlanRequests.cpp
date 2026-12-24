@@ -401,7 +401,11 @@ IOReturn ReimsWlanInterface::setSET_MAC_ADDRESS(apple80211_set_mac_address *data
 	RWLN_TAKE(setSET_MAC_ADDRESS);
 	ether_addr address;
 	memcpy(&address, reinterpret_cast<const uint8_t *>(data) + 4, 6);
+#if RWLN_SKYWALK
 	return setHardwareAddress(&address);
+#else
+	return setAddress(address.octet) ? kIOReturnSuccess : kIOReturnBadArgument;
+#endif
 }
 #endif
 
