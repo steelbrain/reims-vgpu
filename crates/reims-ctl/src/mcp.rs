@@ -78,7 +78,7 @@ const BETWEEN: Duration = Duration::from_millis(100);
 const LEAD: Duration = Duration::from_millis(500);
 
 /// The tools a step of `do` can be.
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
     "click",
     "move",
     "drag",
@@ -86,6 +86,7 @@ const STEPS: [&str; 7] = [
     "type_text",
     "press_keys",
     "wait",
+    "find",
 ];
 
 /// What the answer adds to a picture of a whole display that is black, as macOS leaves it where it
@@ -785,7 +786,8 @@ fn tools() -> Vec<Value> {
             "do",
             false,
             "Do several steps in one call, with one picture after the last: faster and cheaper than \
-             a call for each where you know them. It stops at the first that fails and says which",
+             a call for each where you know them. It stops at the first that fails and says which. \
+             A find among them waits for what the next step needs, and fails where it does not come",
             json!({
                 "vm": vm,
                 "view": { "type": "integer", "description":
@@ -1016,8 +1018,8 @@ struct Find {
     max_width: Option<u32>,
 }
 
-/// A further piece of a [`Find`].
-#[derive(Deserialize)]
+/// A piece of a [`Find`].
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AskedPiece {
     view: u64,
@@ -1115,8 +1117,10 @@ fn step(step: Value, vm: &str, view: Option<u64>) -> Result<(String, Value)> {
         bail!("{k} is do's to give, not a step's");
     }
     args.insert("vm".into(), json!(vm));
-    args.insert("picture".into(), json!(false));
-    if let (Some(view), "click" | "move" | "drag" | "scroll") = (view, *tool) {
+    if *tool != "find" {
+        args.insert("picture".into(), json!(false));
+    }
+    if let (Some(view), "click" | "move" | "drag" | "scroll" | "find") = (view, *tool) {
         args.entry("view").or_insert(json!(view));
     }
     let args = Value::Object(args);
@@ -1131,6 +1135,7 @@ fn step(step: Value, vm: &str, view: Option<u64>) -> Result<(String, Value)> {
             .keys
             .parse::<Chord>()
             .map(drop)?,
+        "find" => drop(read::<Find>(tool, given)?),
         _ => drop(read::<Wait>(tool, given)?),
     }
     Ok((tool.to_string(), args))
@@ -1763,6 +1768,25 @@ impl Server {
     }
 
     fn find(&mut self, a: Find, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
+        let (vm, display, now, came) = self.look_for(&a, stop)?;
+        let max = (Some(a.max_width.unwrap_or(WIDTH_AFTER)), None);
+        let own = a.max_width.is_none();
+        let mut content = self.show(&vm, display, &now, max, own)?;
+        let of = now.of;
+        let size = self.views.back().map_or(of, |v| v.size);
+        content.push(text(match came {
+            Ok((which, places)) if places.is_empty() => which,
+            Ok((_, places)) if a.or.is_empty() => where_it_is(&places, of, size),
+            Ok((which, places)) => format!("{which}. {}", where_it_is(&places, of, size)),
+            Err(none) => none,
+        }));
+        self.seen = Some((a.vm, display, now));
+        Ok(content)
+    }
+
+    /// Waits for what `a` seeks: its VM and display, the picture that ended the wait, and which
+    /// piece came, with the places it is at where it is not one that went, or that none did.
+    fn look_for(&self, a: &Find, stop: &dyn Fn() -> bool) -> Result<(Vm, u32, Picture, Sighted)> {
         let limit = seconds("seconds", a.seconds, 10.0, screen::LONGEST_WAIT)?;
         let (x, y, width, height) = (a.x, a.y, a.width, a.height);
         let mut asked = vec![AskedPiece {
@@ -1776,7 +1800,7 @@ impl Server {
         if a.or.len() > MOST_PIECES {
             bail!("or is at most {MOST_PIECES} pieces, not {}", a.or.len());
         }
-        asked.extend(a.or);
+        asked.extend(a.or.iter().copied());
         let (view, vm) = self.view(a.view, &a.vm)?;
         let mut pieces = Vec::new();
         for p in &asked {
@@ -1804,30 +1828,22 @@ impl Server {
         let began = Instant::now();
         let (now, came) = piece::first(&sought, limit, stop, look)?;
         let took = began.elapsed().as_secs_f64();
-        let max = (Some(a.max_width.unwrap_or(WIDTH_AFTER)), None);
-        let own = a.max_width.is_none();
-        let mut content = self.show(&vm, view.display, &now, max, own)?;
-        let of = now.of;
-        let size = self.views.back().map_or(of, |v| v.size);
-        let said = match came {
-            Some((i, places)) => match asked[i].gone {
-                true => format!("{} gone, after {took:.1} s", nth(i, asked.len())),
-                false if asked.len() == 1 => where_it_is(&places, limit, of, size),
-                false => format!(
-                    "{} there. {}",
-                    nth(i, asked.len()),
-                    where_it_is(&places, limit, of, size)
-                ),
-            },
-            None if asked.len() > 1 => {
-                format!("none of the {} came, after {took:.1} s", asked.len())
+        let came = match came {
+            Some((i, places)) => {
+                let is = nth(i, asked.len());
+                match asked[i].gone {
+                    true => Ok((format!("{is} gone, after {took:.1} s"), Vec::new())),
+                    false => Ok((format!("{is} there, after {took:.1} s"), places)),
+                }
             }
-            None if a.gone => format!("it is still there, after {took:.1} s"),
-            None => where_it_is(&[], limit, of, size),
+            None if asked.len() > 1 => {
+                let n = asked.len();
+                Err(format!("none of the {n} came, after {took:.1} s"))
+            }
+            None if a.gone => Err(format!("it is still there, after {took:.1} s")),
+            None => Err(format!("it is not on the display, after {took:.1} s")),
         };
-        content.push(text(said));
-        self.seen = Some((a.vm, view.display, now));
-        Ok(content)
+        Ok((vm, view.display, now, came))
     }
 
     /// The steps of a `do`, one after another up to the first that fails, and the picture after.
@@ -1902,11 +1918,17 @@ impl Server {
                 bail!("cancelled");
             }
             let n = i + 1;
-            match self.run(&tool, args, stop) {
-                Ok(c) => said.push(format!(
-                    "{n}. {tool}: {}",
-                    c[0]["text"].as_str().unwrap_or_default()
-                )),
+            let ran = match &tool[..] {
+                // The picture after the last step shows where it is.
+                "find" => read(&tool, args).and_then(|a| match self.look_for(&a, stop)?.3 {
+                    Ok((which, _)) => Ok(which),
+                    Err(none) => bail!(none),
+                }),
+                _ => (self.run(&tool, args, stop))
+                    .map(|c| c[0]["text"].as_str().unwrap_or_default().to_string()),
+            };
+            match ran {
+                Ok(c) => said.push(format!("{n}. {tool}: {c}")),
                 Err(e) => {
                     said.push(format!(
                         "{n}. {tool} failed, and the steps after it were not run: {e:#}"
@@ -2163,16 +2185,19 @@ fn nth(i: usize, all: usize) -> String {
     }
 }
 
-/// What `find` says of the `places` it found in `limit` on a display of `of`, in the pixels of a
-/// picture of it of `size`.
-fn where_it_is(places: &[Area], limit: Duration, of: (u32, u32), size: (u32, u32)) -> String {
+/// Which piece a [`Find`] ended with, and where it is, no place for one that went; or that none came.
+type Sighted = std::result::Result<(String, Vec<Area>), String>;
+
+/// What `find` says of the `places` it found on a display of `of`, in the pixels of a picture of it
+/// of `size`.
+fn where_it_is(places: &[Area], of: (u32, u32), size: (u32, u32)) -> String {
     let told = places.iter().map(|p| {
         let Area { x, y, w, h } = in_picture(*p, of, size);
         format!("{},{} ({x},{y} {w}x{h})", x + w / 2, y + h / 2)
     });
     let told = told.collect::<Vec<_>>();
     match &told[..] {
-        [] => format!("it is not on the display, after {} s", limit.as_secs_f64()),
+        [] => String::new(),
         [one] => format!("found: its middle is at {one} in this picture"),
         [first, others @ ..] => format!(
             "found {} of it: the middle of the one most like it is at {first} in this picture, \
@@ -2523,13 +2548,11 @@ mod tests {
         let piece = server.views[0].piece(area(4, 4, 6, 4)).unwrap();
         let places = piece.places(&shown(40, 20));
         assert_eq!(places, [area(38, 18, 12, 8)]);
-        let said =
-            |places: &[Area]| where_it_is(places, Duration::from_millis(1500), (64, 32), (32, 16));
+        let said = |places: &[Area]| where_it_is(places, (64, 32), (32, 16));
         assert_eq!(
             said(&places),
             "found: its middle is at 22,11 (19,9 6x4) in this picture"
         );
-        assert_eq!(said(&[]), "it is not on the display, after 1.5 s");
         let two = said(&[places[0], area(0, 0, 12, 8)]);
         assert!(two.starts_with("found 2 of it: "), "{two}");
         let ends = " at 22,11 (19,9 6x4) in this picture, the others' at 3,2 (0,0 6x4)";
@@ -2851,6 +2874,75 @@ mod tests {
         for new in [between.unwrap(), later.unwrap()] {
             assert!(new.starts_with("shown after "), "{new}");
         }
+    }
+
+    /// A `find` among a `do`'s steps waits for its piece to come or go before the next step, and
+    /// ends them where it does not.
+    #[cfg(unix)]
+    #[test]
+    fn a_find_among_steps_waits_for_what_the_next_needs() {
+        let env = Env::new("mcp-find-step");
+        let vm = register(&env, "mac");
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        // The pictures left until the button goes, and the keys pressed.
+        let state = Arc::new(Mutex::new((u32::MAX, 0u32)));
+        let shown = state.clone();
+        fake_qmp(&socket, move |asked| {
+            let mut now = shown.lock().unwrap();
+            match asked["execute"].as_str().unwrap() {
+                "screendump" => {
+                    now.0 = now.0.saturating_sub(u32::from(now.0 < u32::MAX));
+                    let mut ppm = b"P6\n80 40\n255\n".to_vec();
+                    let button = |x: u32, y: u32| (20..36).contains(&x) && (10..20).contains(&y);
+                    for (y, x) in (0..40).flat_map(|y| (0..80).map(move |x| (y, x))) {
+                        let on = now.0 > 0 && button(x, y);
+                        ppm.extend([if on { (x * 37 + y * 91) as u8 } else { 200 }; 3]);
+                    }
+                    std::fs::write(asked["arguments"]["filename"].as_str().unwrap(), ppm).unwrap();
+                }
+                "input-send-event" => {
+                    now.1 += 1;
+                    now.0 = now.0.min(6);
+                }
+                _ => {}
+            }
+            json!({ "return": {} })
+        });
+        let mut server = server(&["mac"]);
+        let mut said = |tool: &str, mut args: Value| {
+            args["vm"] = json!("mac");
+            let c = server.call(tool, args, &|| false);
+            c.map(|c| c.last().unwrap()["text"].as_str().unwrap().to_string())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let looked = said("screenshot", json!({}));
+        let key = json!({ "tool": "press_keys", "keys": "tab", "wait": false });
+        let find = |gone: bool, seconds: f64| {
+            json!({
+                "tool": "find", "x": 20, "y": 10, "width": 16, "height": 10, "gone": gone,
+                "seconds": seconds
+            })
+        };
+        let went = json!({ "view": 1, "picture": false, "steps": [key, find(true, 20.0), key] });
+        let went = said("do", went);
+        let keys = state.lock().unwrap().1;
+        let none = json!({ "view": 1, "steps": [find(false, 0.5), key] });
+        let none = said("do", none);
+        let after = state.lock().unwrap().1;
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        looked.unwrap();
+        let went = went.unwrap();
+        assert!(went.contains("\n2. find: it is gone, after "), "{went}");
+        assert!(went.contains("\n3. press_keys: pressed"), "{went}");
+        let none = none.unwrap_err();
+        let stopped =
+            "1. find failed, and the steps after it were not run: it is not on the display";
+        assert!(none.starts_with(stopped), "{none}");
+        assert_eq!(after, keys, "a key pressed after it");
     }
 
     /// macOS is up once its display shows more than the boot screen it had as the driver started:
