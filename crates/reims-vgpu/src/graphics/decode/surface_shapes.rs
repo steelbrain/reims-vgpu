@@ -5997,7 +5997,12 @@ mod tests {
         let done = download(&r, BLOCK);
         use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
         assert!(!done.load(Ordering::SeqCst), "on its way");
+        // An image over the pages would show the command buffer these bytes, not the shader's.
+        let pages = ram_bytes(&r, 1, 2 * r.page, None);
+        assert!(pages[..1024].iter().all(|&b| b == 0x11), "the old bytes");
         assert!(made.lock().is_empty(), "no image in place asked for");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(shapes.moved_in_place, 0, "the shape on its own image");
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst), "answered");
         let calls = r.p.call_log().since(mark);
