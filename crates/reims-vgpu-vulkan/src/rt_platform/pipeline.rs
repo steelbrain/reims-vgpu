@@ -72,6 +72,8 @@ use metal2vulkan::pipeline::{
     LinkedFunction, LinkedFunctions, StageEntries, StageInputAttributeDescriptor,
     StageInputDescriptor, StageInputLayoutDescriptor,
 };
+use metal2vulkan_air::abi::{AbiInt, ParamRole};
+use metal2vulkan_air::budget::Meter;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::compute::Dispatch;
@@ -94,8 +96,8 @@ use super::stage::{StageKey, UNFILLED_AT_MAKE, counted, stage_of};
 use super::state::value;
 use super::texture::OwnIndices;
 use super::unbuilt::{
-    RtRefusal, naming_functions, refused_error_as, rt_refused, rt_refused_error, stage_function,
-    translation,
+    RtRefusal, Unbuilt, naming_functions, refused_error_as, refused_error_with, rt_refused,
+    rt_refused_error, stage_function, translation,
 };
 use super::{RtObj, RtPlatform};
 
@@ -108,6 +110,15 @@ pub const WITH_DESCRIPTOR: &str = "newComputePipelineStateWithDescriptor:options
 /// What the first line of a precision note names where a make ahead's variant brought it
 /// (`super::precision`): no selector of Metal's makes one.
 const MADE_AHEAD: &str = "a dispatch's make ahead";
+
+/// The buffer indices rt's encoders bind, `0..BUFFER_INDICES`: Metal's own argument table, which
+/// a pipeline state of OpenCL mode may pass on Metal. rt has no name for it at its pin; it is
+/// named here alone.
+const BUFFER_INDICES: u64 = 31;
+
+/// How far past the index its kernel states a buffer of a pipeline state of OpenCL mode is bound:
+/// Metal puts three hidden buffers before the kernel's own (metal2vulkan-air's `canon::opencl`).
+const HIDDEN_BUFFERS: u64 = 3;
 
 /// `MTLBufferLayoutStrideDynamic`: a layout whose stride the encoder binds the buffer with.
 const STRIDE_DYNAMIC: u64 = u64::MAX;
@@ -315,7 +326,76 @@ pub fn of_descriptor(
     d.support_indirect_command_buffers = fields.support_indirect_command_buffers;
     d.max_call_stack_depth = word(fields.max_call_stack_depth);
     d.open_cl_mode_enabled = fields.open_cl_mode;
+    if fields.open_cl_mode {
+        buffers_bound(WITH_DESCRIPTOR, &d.kernel)?;
+    }
     make(device, WITH_DESCRIPTOR, &d)
+}
+
+/// Refuses, by the creator `sel`, a pipeline state of OpenCL mode of `kernel` where rt has no
+/// index for a buffer it reads or writes ([`Unbuilt::KernelBuffers`]), so the guest's app gets
+/// OpenCL's error. rt makes the state of a kernel whose last buffers are at its indices 28 to 30,
+/// and refuses each bind of them, at 31 to 33, which leaves the dispatch to run with no buffer
+/// there: a refused bind fails no command buffer. A buffer the kernel never uses is let by: the
+/// dispatch gives the same answer with nothing bound for it. A module the reader refuses is left
+/// to rt's own refusal of it.
+fn buffers_bound(sel: &'static str, kernel: &rt::StageSource) -> Result<(), NsErrorText> {
+    let rt::StageSource::Function(stage) = kernel else {
+        return Ok(());
+    };
+    let Some(declared) = declared_buffers(&stage.function) else {
+        return Ok(());
+    };
+    if declared.used_end + HIDDEN_BUFFERS <= BUFFER_INDICES {
+        return Ok(());
+    }
+    let named = stage_function(kernel).map(|kernel| vec![("kernel", kernel)]);
+    let why = format!(
+        "{} buffers, the last one used at index {}",
+        declared.count,
+        declared.used_end + HIDDEN_BUFFERS - 1
+    );
+    Err(naming_functions(named.unwrap_or_default(), || {
+        refused_error_with(Unbuilt::KernelBuffers, sel, &why)
+    }))
+}
+
+/// The buffers a function's AIR declares as its arguments ([`declared_buffers`]).
+#[derive(Debug, PartialEq, Eq)]
+struct DeclaredBuffers {
+    /// How many arguments are buffers.
+    count: usize,
+    /// One past the last index of those the function uses, as its AIR states them; 0 for none.
+    used_end: u64,
+}
+
+/// The buffers of `function`'s arguments, as its AIR lists them, whatever their indices:
+/// metal2vulkan's own reflection of a pipeline refuses a kernel that declares one past Metal's
+/// table. None where the module does not decode or names no such entry.
+fn declared_buffers(function: &metal2vulkan::library::Function) -> Option<DeclaredBuffers> {
+    let mut meter = Meter::new(&Budget::standard());
+    let decoded = metal2vulkan_air::decode(function.bitcode(), &mut meter).ok()?;
+    let name = function.info().name;
+    let entry = (decoded.abi.entries.iter()).find(|entry| entry.name.to_string() == name)?;
+    let mut declared = DeclaredBuffers {
+        count: 0,
+        used_end: 0,
+    };
+    for param in &entry.params {
+        let (ParamRole::Buffer(buffer) | ParamRole::ArgumentBuffer(buffer)) = &param.role else {
+            continue;
+        };
+        declared.count += 1;
+        let (AbiInt::Const(index), AbiInt::Const(count)) =
+            (buffer.location.index, buffer.location.count)
+        else {
+            continue;
+        };
+        if !param.unused {
+            declared.used_end = declared.used_end.max(u64::from(index) + u64::from(count));
+        }
+    }
+    Some(declared)
 }
 
 /// Whether Metal makes a state of `stage` by the creator `sel`: none of a function made

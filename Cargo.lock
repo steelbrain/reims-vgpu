@@ -467,6 +467,7 @@ dependencies = [
  "log",
  "mach2",
  "metal2vulkan",
+ "metal2vulkan-air",
  "metal2vulkan-runtime",
  "objc2",
  "objc2-foundation",
