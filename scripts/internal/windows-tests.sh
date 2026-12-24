@@ -77,7 +77,8 @@ if [ -n "$job" ]; then
     # Cargo's own directory: a job may have no HOME, and MSYS then makes one of its own.
     cargo_dir=$(cygpath -u "${CARGO_HOME:-$USERPROFILE\\.cargo}")
     for db in "$cargo_dir"/git/db/metal2vulkan-*; do
-      [ -d "$db" ] && { git -C "$db" fetch -q "$POTLUCK_MIRROR_metal2vulkan" "$rev:refs/windows-tests/m2v" || true; }
+      # The +: a commit need not descend from the last run's, and git -q refuses such a one unsaid.
+      [ -d "$db" ] && { git -C "$db" fetch -q "$POTLUCK_MIRROR_metal2vulkan" "+$rev:refs/windows-tests/m2v" || true; }
     done
   fi
   args=()
