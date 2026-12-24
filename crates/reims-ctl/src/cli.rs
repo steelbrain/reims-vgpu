@@ -347,7 +347,7 @@ pub enum Cmd {
     ///
     /// Give a running VM copies of files. macOS shows them on a disc named Files, in Finder and at
     /// /Volumes/Files, which can only be read; nothing is installed in it. It takes files, not
-    /// folders, each smaller than 4 GiB. Sending again asks macOS to eject the last disc.
+    /// folders, each smaller than 4 GiB. Eject the disc in macOS before you send again.
     Send {
         name: String,
         #[arg(required = true, value_name = "FILE")]

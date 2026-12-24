@@ -1,6 +1,7 @@
 use super::*;
 use crate::testenv::{Env, SocketDir, fake_qmp};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn at(image: &[u8], sector: u32) -> &[u8] {
     &image[sector as usize * SECTOR..]
@@ -58,7 +59,8 @@ fn read(image: &[u8], kind: u8) -> Vec<(Vec<u8>, Vec<u8>, [u8; 7])> {
 
 /// A disc holds each file whole under its own name, Unicode ones too, in both its folders, in the
 /// order of the names, with the day it last changed; so do the many files whose folder is longer
-/// than a sector, and one with nothing in it.
+/// than a sector, and one with nothing in it. After them it is empty up to a DVD's size, and takes
+/// no space for that.
 #[test]
 fn a_disc_holds_the_files() {
     let env = Env::new("disc-files");
@@ -79,8 +81,17 @@ fn a_disc_holds_the_files() {
         f.changed = 1_786_000_000;
     }
     let to = dir.join("disc.iso");
-    write(&mut files, File::create(&to).unwrap(), 0, &|| false).unwrap();
-    let image = std::fs::read(&to).unwrap();
+    write(&mut files, blank(&to).unwrap(), 0, &|| false).unwrap();
+    let is = std::fs::metadata(&to).unwrap();
+    // QEMU has a CD in the drive up to this many bytes.
+    assert!(is.len() > 80 * 60 * 75 * 2048, "a CD of {} bytes", is.len());
+    assert!(crate::os::bytes_on_disk(&to).unwrap() < 16 << 20);
+    let mut image = Vec::new();
+    let mut start = File::open(&to).unwrap().take(1 << 20);
+    start.read_to_end(&mut image).unwrap();
+    let all = u32_at(at(&image, 16), 80) as usize * SECTOR;
+    assert!(image[all..].iter().all(|b| *b == 0));
+    image.truncate(all);
     let long = read(&image, 2);
     wanted.sort_by_key(|(name, _)| ucs2(name));
     assert_eq!(long.len(), wanted.len());
@@ -178,14 +189,14 @@ fn a_file_that_is_not_whole_is_refused() {
 }
 
 /// A VM gets a drive with its first disc, whole before macOS sees it, and each further disc in
-/// that drive: once macOS has ejected the last, by itself or as it is asked, and not while it is
-/// in use there. A suspend takes the drive out where it is empty alone.
+/// that drive once the last was ejected in macOS; before that it is refused, with nothing changed.
+/// A suspend takes the drive out where it is empty alone.
 #[test]
-fn a_second_disc_waits_for_the_first_to_be_ejected() {
+fn a_second_disc_goes_in_once_the_first_is_ejected() {
     let dir = SocketDir::new("disc-qmp");
     let socket = dir.0.join("qmp.sock");
-    // The drive: none, or whether it has a disc and its tray is open; and if macOS lets go of it.
-    let drive = Arc::new(Mutex::new((None::<(bool, bool)>, true)));
+    // The drive: none, or whether it has a disc and its tray is open.
+    let drive = Arc::new(Mutex::new(None::<(bool, bool)>));
     let state = drive.clone();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let noted = asked.clone();
@@ -195,7 +206,7 @@ fn a_second_disc_waits_for_the_first_to_be_ejected() {
         let mut answer = json!({});
         match command.as_str() {
             "query-block" => {
-                answer = match s.0 {
+                answer = match *s {
                     None => json!([{ "qdev": "/machine/peripheral/system" }]),
                     Some((disc, open)) => json!([{
                         "qdev": DRIVE, "tray_open": open,
@@ -203,12 +214,11 @@ fn a_second_disc_waits_for_the_first_to_be_ejected() {
                     }]),
                 };
             }
-            "qom-set" => s.0 = Some((true, false)),
-            "blockdev-open-tray" if s.1 => s.0 = Some((true, true)),
-            "blockdev-remove-medium" => s.0 = Some((false, true)),
-            "blockdev-insert-medium" => s.0 = Some((true, true)),
-            "blockdev-close-tray" => s.0 = s.0.map(|d| (d.0, false)),
-            "device_del" => s.0 = None,
+            "qom-set" => *s = Some((true, false)),
+            "blockdev-remove-medium" => *s = Some((false, true)),
+            "blockdev-insert-medium" => *s = Some((true, true)),
+            "blockdev-close-tray" => *s = s.map(|d| (d.0, false)),
+            "device_del" => *s = None,
             _ => {}
         }
         if command != "query-block" {
@@ -227,7 +237,7 @@ fn a_second_disc_waits_for_the_first_to_be_ejected() {
     steps();
     let bus = |_: &mut Qmp| Ok("xhci.0".to_string());
     let never = |_: &mut Qmp| -> Result<String> { panic!("a second drive") };
-    insert(&mut q, "mac", image, bus, &|| false).unwrap();
+    insert(&mut q, "mac", image, bus).unwrap();
     assert_eq!(
         steps(),
         [
@@ -246,19 +256,14 @@ fn a_second_disc_waits_for_the_first_to_be_ejected() {
         "blockdev-insert-medium files",
         "blockdev-close-tray files",
     ];
-    insert(&mut q, "mac", image, never, &|| false).unwrap();
-    let asked_first = [&["blockdev-open-tray files"][..], &swap].concat();
-    assert_eq!(steps(), asked_first);
-    // Ejected in macOS.
-    drive.lock().unwrap().0 = Some((true, true));
-    insert(&mut q, "mac", image, never, &|| false).unwrap();
+    let e = insert(&mut q, "mac", image, never).unwrap_err().to_string();
+    assert!(e.ends_with("eject it in macOS, then send again"), "{e}");
+    assert!(steps().is_empty());
+    // Ejected there.
+    *drive.lock().unwrap() = Some((true, true));
+    insert(&mut q, "mac", image, never).unwrap();
     assert_eq!(steps(), swap);
-    // In use there.
-    drive.lock().unwrap().1 = false;
-    let e = insert(&mut q, "mac", image, never, &|| true).unwrap_err();
-    assert_eq!(e.to_string(), "cancelled");
-    assert_eq!(steps(), ["blockdev-open-tray files"]);
-    drive.lock().unwrap().0 = Some((false, true));
+    *drive.lock().unwrap() = Some((false, true));
     take_out(&mut q, "mac").unwrap();
     assert_eq!(steps(), ["device_del files-usb", "blockdev-del "]);
     take_out(&mut q, "mac").unwrap();

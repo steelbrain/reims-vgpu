@@ -1,11 +1,16 @@
 //! Files of this computer handed to a running VM on a disc: `reims-ctl send` and the MCP server's
 //! `send_files`.
 //!
-//! The files a user names are copied to an image of a CD, and the VM gets a USB CD drive with it
-//! in: macOS mounts the disc as it does any, read-only, in Finder and at `/Volumes/Files`, so
-//! nothing in the guest takes part, and nothing the guest does reaches the files. A VM has one such
-//! drive, and one disc at a time: the next files go on a new disc, for which macOS is asked to
-//! eject the old one, as by the button of a real drive, and is never made to.
+//! The files a user names are copied to an image of a DVD, and the VM gets a USB drive with it in:
+//! macOS mounts the disc as it does any, read-only, in Finder and at `/Volumes/Files`, so nothing
+//! in the guest takes part, and nothing the guest does reaches the files. A VM has one such drive,
+//! and one disc at a time: the next files go on a new disc once the old one was ejected in macOS.
+//! Asking macOS for that, as a real drive's button does, comes to nothing: it locks a disc it has,
+//! and looks at its drive for no request until the disc is out.
+//!
+//! The image is a DVD's by its size alone, by which QEMU tells the two ([`DVD`]). A CD's bytes
+//! macOS reads with a command QEMU's USB drive has not, READ CD, and it calls such a disc
+//! unreadable; a DVD's it reads as a disk's.
 //!
 //! The image is ISO 9660 with Joliet's second directory, whose names are Unicode: every macOS
 //! reads it, and it is written from its start to its end. Its files lie flat in the disc's one
@@ -20,7 +25,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 const SECTOR: usize = 2048;
 /// The most of one file, whose length has 32 bits, in whole sectors.
@@ -29,6 +34,9 @@ const LONGEST: u64 = u32::MAX as u64 / SECTOR as u64 * SECTOR as u64;
 const LONGEST_NAME: usize = 103;
 /// The most files of one disc.
 const MOST_FILES: usize = 500;
+/// The least size of a DVD's image, a sector past what QEMU takes for a CD (`CD_MAX_BYTES`, 80
+/// minutes of 75 sectors a second).
+const DVD: u64 = (80 * 60 * 75 + 1) * SECTOR as u64;
 /// The disc's name, and its folder in macOS's `/Volumes`.
 pub const NAME: &str = "Files";
 
@@ -36,8 +44,6 @@ pub const NAME: &str = "Files";
 const USB: &str = "files-usb";
 const DRIVE: &str = "files";
 const DISC: &str = "files-disc";
-/// How long macOS has to eject a disc it is asked for.
-const TO_EJECT: Duration = Duration::from_secs(10);
 /// How the name of an image's directory begins, in the VM's. It is the user's alone, as a file
 /// may be.
 const IMAGE: &str = "files-disc-";
@@ -296,6 +302,16 @@ fn refuse_no_room(files: &[Sent], dir: &Path, free: u64) -> Result<()> {
     Ok(())
 }
 
+/// Makes a disc's image at `path`, as long as a DVD's at least: a hole, which takes no space where
+/// the file system keeps one.
+fn blank(path: &Path) -> std::io::Result<File> {
+    let file = File::create(path)?;
+    // One that keeps none has to have the space, or says so next.
+    let _ = reims_restore::sys::set_sparse(&file);
+    file.set_len(DVD)?;
+    Ok(file)
+}
+
 /// Writes a disc of `files` to `to`. An error where a file holds less or more by then than its
 /// length said, as those of `/proc` do, whose length is 0, or where `cut` ends it.
 fn write(files: &mut [Sent], to: File, now: i64, cut: &dyn Fn() -> bool) -> Result<()> {
@@ -351,31 +367,25 @@ pub fn take_out(q: &mut Qmp, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses another disc while the last one is in the VM of `q`, named `name`.
+fn refuse_a_second(q: &mut Qmp, name: &str) -> Result<()> {
+    if drive(q)?.is_some_and(|d| has_disc(&d)) {
+        bail!("{name} still has the disc {NAME} you sent it: eject it in macOS, then send again");
+    }
+    Ok(())
+}
+
 /// Puts the disc `image` in the VM of `q`, named `name`: in a new drive on the USB bus `bus`
-/// gives, or in the one it has, from which macOS is asked to eject the last. `cut` ends the wait
-/// for that.
+/// gives, or in the one it has, once macOS has ejected the last.
 fn insert(
     q: &mut Qmp,
     name: &str,
     image: &Path,
     bus: impl FnOnce(&mut Qmp) -> Result<String>,
-    cut: &dyn Fn() -> bool,
 ) -> Result<()> {
+    refuse_a_second(q, name)?;
     let had = drive(q)?;
-    if let Some(d) = &had {
-        if has_disc(d) {
-            q.execute("blockdev-open-tray", Some(json!({ "id": DRIVE })))?;
-            let asked = Instant::now();
-            while drive(q)?.is_some_and(|d| has_disc(&d)) {
-                if asked.elapsed() > TO_EJECT {
-                    bail!(
-                        "{name} still uses the disc {NAME} it was sent before: eject it in macOS, \
-                         then send again"
-                    );
-                }
-                crate::screen::rest(Duration::from_millis(200), cut)?;
-            }
-        }
+    if had.is_some() {
         let _ = q.execute("blockdev-remove-medium", Some(json!({ "id": DRIVE })));
         let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
     }
@@ -436,11 +446,15 @@ pub fn send(vm: &Vm, paths: &[PathBuf], cut: &dyn Fn() -> bool) -> Result<String
         }
     }
     refuse_no_room(&files, dir, reims_restore::pipeline::free_space(dir)?)?;
+    // Before the copy, which can take long.
+    let mut q = Qmp::connect(&vm.qmp_socket(), crate::qmp::ANSWER)?;
+    refuse_a_second(&mut q, name)?;
+    drop(q);
     let now = std::time::SystemTime::now();
     let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let own = dir.join(format!("{IMAGE}{}", now.as_millis()));
     let image = own.join("disc.iso");
-    let file = crate::os::create_private_dir(&own).and_then(|()| File::create(&image));
+    let file = crate::os::create_private_dir(&own).and_then(|()| blank(&image));
     let file = file.with_context(|| format!("write {}", crate::paths::tilde(&image)))?;
     let bus = |q: &mut Qmp| match vm.config.profile {
         Profile::VmappleArm64 => Ok(crate::usb::controller_bus(Profile::VmappleArm64, 0)),
@@ -449,7 +463,7 @@ pub fn send(vm: &Vm, paths: &[PathBuf], cut: &dyn Fn() -> bool) -> Result<String
     };
     let done = write(&mut files, file, now.as_secs() as i64, cut).and_then(|()| {
         let mut q = Qmp::connect(&vm.qmp_socket(), crate::qmp::ANSWER)?;
-        insert(&mut q, name, &image, bus, cut)
+        insert(&mut q, name, &image, bus)
     });
     // QEMU has it open, and it is gone from the disk once QEMU closes it.
     let _ = std::fs::remove_dir_all(&own);
