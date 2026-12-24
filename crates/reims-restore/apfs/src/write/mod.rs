@@ -161,7 +161,8 @@ pub fn container(
     let g = geometry::Geometry::with_max_volumes(block_count, max_volumes);
     let (xid, held) = kept.map_or((space::XID, &[][..]), |k| (k.xid, &k.blocks[..]));
     assert!(
-        held.iter().all(|r| r.start >= g.first_free && r.end <= block_count),
+        held.iter()
+            .all(|r| r.start >= g.first_free && r.end <= block_count),
         "a kept block in the container's own structures"
     );
     let mut alloc = tree::Alloc::new(g.first_free, block_count, xid, held);
@@ -327,9 +328,16 @@ mod tests {
 
     /// The blocks of a container that holds no volume.
     fn bare_container(block_count: u64) -> Vec<(u64, Vec<u8>)> {
-        super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, Vec::new(), None)
-            .unwrap()
-            .blocks
+        super::container(
+            block_count,
+            [0x33; 16],
+            super::FORMAT_TIME,
+            OS,
+            Vec::new(),
+            None,
+        )
+        .unwrap()
+        .blocks
     }
 
     // A bare container the writer builds opens as an APFS container with no volumes, its object
@@ -606,8 +614,15 @@ mod tests {
         let built = super::fsbuild::build(items, super::FORMAT_TIME).unwrap();
         let stream_items = built.stream_items.clone();
         let def = super::VolumeDef::of("Files", [0x44; 16], crate::ondisk::apfs::ROLE_NONE, built);
-        let formed =
-            super::container(block_count, [0x55; 16], super::FORMAT_TIME, OS, vec![def], None).unwrap();
+        let formed = super::container(
+            block_count,
+            [0x55; 16],
+            super::FORMAT_TIME,
+            OS,
+            vec![def],
+            None,
+        )
+        .unwrap();
         let mut blocks: HashMap<u64, Vec<u8>> = formed.blocks.into_iter().collect();
         for (s, runs) in formed.stream_blocks[0].iter().enumerate() {
             let data = &bytes[stream_items[s]];
@@ -663,9 +678,8 @@ mod tests {
         change: impl Fn(&mut Vec<u8>),
     ) -> HashMap<u64, Vec<u8>> {
         use crate::ondisk::{apfs, obj};
-        let built = |i: &[super::fsbuild::Item]| {
-            super::fsbuild::build(i, super::FORMAT_TIME).unwrap()
-        };
+        let built =
+            |i: &[super::fsbuild::Item]| super::fsbuild::build(i, super::FORMAT_TIME).unwrap();
         let mut system =
             super::VolumeDef::of("Macintosh HD", [0x11; 16], apfs::ROLE_SYSTEM, built(items));
         (system.system, system.group) = (true, [0x77; 16]);
@@ -732,9 +746,15 @@ mod tests {
         let of = built.stream_items.clone();
         let new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
         let kept = Some(&d.kept);
-        let formed =
-            super::container(block_count, [0; 16], super::FORMAT_TIME, OS, vec![new], kept)
-                .unwrap();
+        let formed = super::container(
+            block_count,
+            [0; 16],
+            super::FORMAT_TIME,
+            OS,
+            vec![new],
+            kept,
+        )
+        .unwrap();
         blocks.extend(formed.blocks);
         put(&mut blocks, &formed.stream_blocks[0], &of, &bytes);
         for at in d.kept.blocks.iter().cloned().flatten() {
@@ -756,7 +776,7 @@ mod tests {
             }
         }
         // And what was formed can be kept from again.
-        assert_eq!(crate::keep::blocks(&vols[1]).unwrap(), crate::keep::blocks(&old.volumes().unwrap()[1]).unwrap());
+        assert_eq!(crate::keep::data(&c).unwrap().blocks, d.blocks);
     }
 
     // What the walk doesn't know, or doesn't agree with, is refused.
@@ -769,7 +789,10 @@ mod tests {
             let b = guests(block_count, &items, &bytes, |b| {
                 b[at..at + 8].copy_from_slice(&v.to_le_bytes());
             });
-            crate::keep::data(&opened(block_count, &b)).map(|_| ()).unwrap_err().to_string()
+            crate::keep::data(&opened(block_count, &b))
+                .map(|_| ())
+                .unwrap_err()
+                .to_string()
         };
         assert!(with(apfs::FS_FLAGS, 0).contains("encrypted"));
         assert!(with(apfs::FS_FLAGS, apfs::FS_ONEKEY).contains("encrypted"));
@@ -779,16 +802,16 @@ mod tests {
         assert!(with(apfs::VOLUME_GROUP_ID, 5).contains("group"));
         assert!(with(apfs::ALLOC_COUNT, 7).contains("says it owns 7 blocks"));
 
-        // A block of its marked free, and a first block that is not the newest state.
+        // A chunk whose bitmap and count differ, and a first block that is not the newest state.
         let blocks = guests(block_count, &items, &bytes, |_| {});
         let c = opened(block_count, &blocks);
         let at = crate::keep::data(&c).unwrap().blocks.last().unwrap().start;
-        let g = super::geometry::Geometry::of(block_count);
+        let g = super::geometry::Geometry::with_max_volumes(block_count, 2);
         let mut freed = blocks.clone();
-        let bitmap = freed.get_mut(&(g.pool_base + g.cib_count + at / 32768)).unwrap();
-        bitmap[(at % 32768 / 8) as usize] &= !(1 << (at % 8));
+        let bitmap = g.pool_base + g.cib_count + at / 32768;
+        freed.get_mut(&bitmap).unwrap()[(at % 32768 / 8) as usize] &= !(1 << (at % 8));
         let e = crate::keep::data(&opened(block_count, &freed)).unwrap_err();
-        assert!(e.to_string().contains("marked"), "{e}");
+        assert!(e.to_string().contains("count of free blocks"), "{e}");
         let mut unclean = blocks;
         let zero = unclean.get_mut(&0).unwrap();
         zero[16] = 0;
@@ -804,7 +827,8 @@ mod tests {
         assert_eq!(a.block(), Some(11));
         assert_eq!(a.runs(7), Some(vec![15..20, 25..27]));
         assert_eq!((a.count(), a.xid()), (8, 7));
-        assert_eq!(a.used(), [5..27]);
+        assert_eq!(a.used().first(), Some(&(5..27)));
+        assert_eq!(a.used().len(), 1);
         assert_eq!(a.runs(0), Some(vec![]));
         assert_eq!(a.runs(4), None);
         assert_eq!(a.block(), None);
@@ -866,8 +890,15 @@ mod tests {
         };
         let def =
             super::VolumeDef::sealed("Macintosh HD", [0x44; 16], [0x77; 16], built.counts, seal);
-        let formed =
-            super::container(block_count, [0x55; 16], super::FORMAT_TIME, OS, vec![def], None).unwrap();
+        let formed = super::container(
+            block_count,
+            [0x55; 16],
+            super::FORMAT_TIME,
+            OS,
+            vec![def],
+            None,
+        )
+        .unwrap();
         let mut blocks: HashMap<u64, Vec<u8>> = formed.blocks.into_iter().collect();
         for (s, runs) in formed.stream_blocks[0].iter().enumerate() {
             let blks: Vec<u64> = runs.iter().flat_map(|r| r.clone()).collect();

@@ -5,8 +5,11 @@
 //! names, its extent-reference tree and every extent there, and its snapshot metadata tree. Two
 //! records made by the guest's kernel must agree with the walk, or nothing is kept: the count of
 //! blocks the volume's superblock says it owns, and the space manager's bitmaps, which must mark
-//! every block of it used. The new container then keeps every block the old one marks used past
-//! its own structures, the Data volume's among them, so a block the walk could miss stays too.
+//! every block of it used. On the disks of macOS 26.6.2 guests the walk of every volume without
+//! snapshots found exactly as many blocks as its superblock counts **\[measured\]**.
+//!
+//! The new container keeps those blocks, and the container's keybags where it has any. The other
+//! volumes' are free in it.
 
 use crate::ondisk::{NxSuperblock, ObjHeader, apfs, nx, obj, omap};
 use crate::read::{Addressing, Container, Tree};
@@ -180,7 +183,9 @@ pub fn data(c: &Container) -> Result<Data> {
         crate::write::geometry::BLOCK_SIZE,
     );
     if laid != has {
-        return Err(refused("a container laid out another way than reims-restore's"));
+        return Err(refused(
+            "a container laid out another way than reims-restore's",
+        ));
     }
 
     let volumes = c.volumes()?;
@@ -198,7 +203,10 @@ pub fn data(c: &Container) -> Result<Data> {
             _ => Err(refused(format!("not one {what} volume"))),
         }
     };
-    let (system, d) = (one(apfs::ROLE_SYSTEM, "System")?, one(apfs::ROLE_DATA, "Data")?);
+    let (system, d) = (
+        one(apfs::ROLE_SYSTEM, "System")?,
+        one(apfs::ROLE_DATA, "Data")?,
+    );
     if d.sb.fs_flags != apfs::FS_UNENCRYPTED {
         return Err(refused(format!(
             "a Data volume that is encrypted, or of unknown flags ({:#x})",
@@ -224,11 +232,14 @@ pub fn data(c: &Container) -> Result<Data> {
         return Err(refused("a Data volume outside the System volume's group"));
     }
     if d.sb.fs_index as usize != d.index {
-        return Err(corrupt(0, "the Data volume is in another slot than its own"));
+        return Err(corrupt(
+            0,
+            "the Data volume is in another slot than its own",
+        ));
     }
 
     let used = c.used_runs()?;
-    if first_outside(&[0..g.first_free], &used).is_some() {
+    if used.first().is_none_or(|r| r.start > 0 || r.end < g.first_free) {
         return Err(corrupt(0, "a container's own structures are marked free"));
     }
     let (xid, v) = c
@@ -237,17 +248,21 @@ pub fn data(c: &Container) -> Result<Data> {
     let mut own = blocks(d)?;
     own.push(v.paddr..v.paddr + 1);
     let own = merged(own);
-    if own.first().is_none_or(|r| r.start < g.first_free) {
-        return Err(corrupt(0, "the Data volume holds one of the container's own blocks"));
+    // The container's keybag and its media keybag, each a first block and a count.
+    let keybags = [nx::KEYLOCKER, nx::MKB_LOCKER].map(|at| {
+        let first = field(at);
+        first..first.saturating_add(field(at + 8))
+    });
+    let kept = merged([&own[..], &keybags[..]].concat());
+    if kept.first().is_none_or(|r| r.start < g.first_free) {
+        return Err(corrupt(
+            0,
+            "the Data volume holds one of the container's own blocks",
+        ));
     }
-    if let Some(at) = first_outside(&own, &used) {
+    if let Some(at) = first_outside(&kept, &used) {
         return Err(corrupt(at, "a block of the Data volume is marked free"));
     }
-    let kept: Vec<Run> = used
-        .iter()
-        .map(|r| r.start.max(g.first_free)..r.end)
-        .filter(|r| r.start < r.end)
-        .collect();
     let sixteen = |at: usize| <[u8; 16]>::try_from(&sb[at..at + 16]).unwrap();
     Ok(Data {
         kept: Kept {

@@ -500,13 +500,17 @@ impl Container {
                     return Err(corrupt(cib_addr, "a chunk out of order"));
                 }
                 chunk += 1;
-                if bitmap == 0 {
-                    continue; // all free
+                let bm = match bitmap {
+                    0 => vec![0; 4096], // all free
+                    at => self.read_block(at)?,
+                };
+                let marked = (0..count).filter(|b| bm[(b / 8) as usize] >> (b % 8) & 1 == 1);
+                if marked.count() as u64 + free != count {
+                    return Err(corrupt(
+                        cib_addr,
+                        "a chunk's bitmap marks other than its count of free blocks",
+                    ));
                 }
-                if free == count {
-                    continue;
-                }
-                let bm = self.read_block(bitmap)?;
                 let mut b = 0u64;
                 while b < count {
                     if bm[(b / 8) as usize] >> (b % 8) & 1 == 1 {
@@ -522,7 +526,10 @@ impl Container {
             }
         }
         if chunk != chunk_count || chunk != block_count.div_ceil(bpc) {
-            return Err(corrupt(sm_paddr, "the space manager's chunks do not cover the container"));
+            return Err(corrupt(
+                sm_paddr,
+                "the space manager's chunks do not cover the container",
+            ));
         }
         Ok(used)
     }
