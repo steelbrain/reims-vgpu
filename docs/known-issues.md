@@ -301,6 +301,11 @@ blocks of 0.085 s. That driver tells macOS a delay of about 2 ms, whatever the h
 macOS the real one needs a driver of ours in the guest, which we don't have yet. We don't know of a
 workaround.
 
+## A recording made in a VM on a busy computer has short gaps
+
+When all of your computer's processors are busy, as during a large build, what an app in a macOS VM
+records can have gaps of about 0.01 s, more so while the VM also plays sound.
+
 ## Windows can stop a prebuilt archive's programs
 
 The programs in our Windows archive aren't signed, and Windows checks unsigned programs in two ways:
