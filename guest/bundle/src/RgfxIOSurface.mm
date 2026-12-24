@@ -717,6 +717,7 @@ struct RgfxSurfaceShadow {
 	bool shared = false;        // the plane's shared block, else this process's own
 	bool inPlace = false;       // the GPU uses the surface's pages; the block holds no copy
 	bool cached = false;        // in place, and its GPU copy is the host's device cache
+	bool beside = false;        // a copy of this process's own while its view lies in place (misfits)
 	std::atomic<bool> keepVolatile{false}; // a texture over it set it volatile or empty: unkept
 	// The keep stamps (RgfxEncoder::keepStamp) of the command buffers that last named the view
 	// as used (a cached one, rgfxIOSurfaceNoteUse) and as synced at its commit (a copy): each
@@ -1169,16 +1170,18 @@ namespace {
 struct Registry {
 	std::mutex lock;
 	std::map<uint32_t, std::weak_ptr<RgfxSurfaceShadow>> shadows;
+	std::map<uint32_t, std::weak_ptr<RgfxSurfaceShadow>> beside; // the copies beside one in place
 	size_t sweepAt = 64; // how many entries it holds before the dead copies' go
 	// Drops the entries of dead copies, each of which keeps its copy's memory, once there are
 	// twice as many as the last sweep left. Caller holds the lock.
 	void sweep()
 	{
-		if (shadows.size() < sweepAt)
+		if (shadows.size() + beside.size() < sweepAt)
 			return;
-		for (auto it = shadows.begin(); it != shadows.end();)
-			it = it->second.expired() ? shadows.erase(it) : std::next(it);
-		sweepAt = std::max<size_t>(64, 2 * shadows.size());
+		for (auto *held : {&shadows, &beside})
+			for (auto it = held->begin(); it != held->end();)
+				it = it->second.expired() ? held->erase(it) : std::next(it);
+		sweepAt = std::max<size_t>(64, 2 * (shadows.size() + beside.size()));
 	}
 };
 
@@ -1269,11 +1272,23 @@ void logStaleView(const RgfxSurfaceShadow &view, IOSurfaceRef asked, const char 
 	            fourCharacters(IOSurfaceGetPixelFormat(asked)).c_str());
 }
 
+/// Whether plane `plane` of `view`, in place, lies at whole texels of `texel` bytes: not where a
+/// view made for smaller texels (copyMultiple) meets rows no whole number of these.
+bool misfits(const RgfxSurfaceShadow &view, size_t plane, uint64_t texel)
+{
+	const ShadowPlane &p = view.planes[plane];
+	return view.inPlace && (p.offset % texel != 0 || p.pitch % texel != 0);
+}
+
 /// The process's GPU view of every plane of `surface`, made (and, a copy, synced) on first use,
-/// for a texture over plane `viewed` of `texel` bytes a texel (viewTexel).
+/// for a texture over plane `viewed` of `texel` bytes a texel (viewTexel). `beside`: the copy in a
+/// block of the process's own that such a texture takes where the view in place does not fit it
+/// (misfits). It syncs through the pages: before a commit, from what the GPU wrote in place in
+/// command buffers committed before; and as a buffer that writes it completes, under a read-write
+/// lock, so the command buffers committed after take its bytes in place (rgfxIOSurfaceWriteBack).
 std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed, uint64_t texel,
                                              RgfxRegion *region, id<MTLDevice> device,
-                                             RgfxSerializer *serializer)
+                                             RgfxSerializer *serializer, bool beside = false)
 {
 	// Every holder lays a copy out alike, from the surface's shape alone: each plane's rows in
 	// plane order, then the header, then the writers.
@@ -1299,6 +1314,7 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed
 	const uint64_t ownLength = alignUp(IOSurfaceGetAllocSize(surface), kSurfacePage);
 	uint32_t surfaceId = IOSurfaceGetID(surface);
 	Registry &r = registry();
+	auto &views = beside ? r.beside : r.shadows;
 	// A view the registry held for the id that does not describe the surface (describes); before
 	// `shadow`, so it is let go after the registry's lock.
 	std::shared_ptr<RgfxSurfaceShadow> stale;
@@ -1312,8 +1328,8 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed
 		// lay out the surface's planes as they are now is not given: a new view takes its place
 		// in the registry, and it lives on for the textures that hold it.
 		for (int found = 0; found < 2; found++) {
-			auto it = r.shadows.find(surfaceId);
-			shadow = it != r.shadows.end() ? it->second.lock() : nullptr;
+			auto it = views.find(surfaceId);
+			shadow = it != views.end() ? it->second.lock() : nullptr;
 			if (shadow == nullptr || shadow == stale)
 				break;
 			// Its maker may be making its block and buffer still: once it lets go, the buffer
@@ -1339,13 +1355,14 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed
 		shadow->surface = (IOSurfaceRef)CFRetain(surface);
 		shadow->surfaceId = surfaceId;
 		shadow->region = region;
+		shadow->beside = beside;
 		shadow->madePlaneCount = IOSurfaceGetPlaneCount(surface);
 		shadow->madeAlloc = IOSurfaceGetAllocSize(surface);
 		shadow->madeFormat = IOSurfaceGetPixelFormat(surface);
 		shadow->madeNs = nowNs();
 		making = std::unique_lock<std::mutex>(shadow->making);
 		r.sweep();
-		r.shadows[surfaceId] = shadow;
+		views[surfaceId] = shadow;
 	}
 	// The registry's lock is let go: the kext's asks below wire a new surface's pages and wait for
 	// the host, and hold up only the threads that want this view.
@@ -1357,9 +1374,9 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed
 	if (!region->hasSurfacePages()) {
 		countCopy(kRgfxSurfaceCopiedUnsupported, surface);
 		notInPlace = "the device uses no surface in place";
-	} else if (!placeInPlace(surface, &own, region->surfacePagesAlignment(),
-	                         gCacheEvery.load(std::memory_order_relaxed), viewed, texel,
-	                         &notInPlace)) {
+	} else if (beside || !placeInPlace(surface, &own, region->surfacePagesAlignment(),
+	                                   gCacheEvery.load(std::memory_order_relaxed), viewed, texel,
+	                                   &notInPlace)) {
 		countCopy(kRgfxSurfaceCopiedAlignment, surface);
 	} else {
 		// The bundle asks a device cache for every surface, of any planes and format, as a
@@ -1417,10 +1434,14 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed
 		uint64_t size =
 		    alignUp(writersAt + sizeof(RgfxSurfaceWriters), RgfxRegion::kDefaultBlockAlign);
 		// The kext finds the surface's shared block by plane 0's pages, which no other
-		// surface holds.
+		// surface holds. A copy beside the view in place asks none: the surface's is in place.
 		const PlaneShape &first = planes[0].shape;
-		sharedBlock =
-		    region->acquireSurface(planeBase(surface, 0), first.rowBytes * first.rows, size);
+		if (beside)
+			notInPlace = format("its rows in place are no whole texels of %llu bytes",
+			                    (unsigned long long)texel);
+		else
+			sharedBlock = region->acquireSurface(planeBase(surface, 0),
+			                                     first.rowBytes * first.rows, size);
 		if (!sharedBlock.block.ok) {
 			shadow->block = region->allocate(size);
 		}
@@ -1862,6 +1883,16 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 		                    (unsigned long)plane, shadow->planes.size()));
 		return nil;
 	}
+	// Rows in place that are no whole texels of this one's: a copy beside, whose rows any fit.
+	if (misfits(*shadow, plane, texel)) {
+		shadow = shadowFor(surface, plane, texel, region, device, serializer, true);
+		if (shadow == nullptr)
+			return nil;
+		if (plane >= shadow->planes.size()) {
+			logNoTexture(surface, "view", "a copy beside the view in place, of fewer planes");
+			return nil;
+		}
+	}
 	// The guest sees the shape it asked for; the host's texture lies over the Shared
 	// buffer of its view, so it is Shared.
 	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
@@ -1881,16 +1912,6 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 		             format("%llux%llu at (%lu, %lu) of plane %lu, past the plane",
 		                    (unsigned long long)width, (unsigned long long)height,
 		                    (unsigned long)origin.x, (unsigned long)origin.y, (unsigned long)plane));
-		return nil;
-	}
-	// A view in place for texels the plane's rows are whole numbers of (copyMultiple) takes no
-	// texture of larger ones they are not: the host's copies could not address its rows.
-	if (shadow->inPlace && ((p.offset + offset) % texel != 0 || p.pitch % texel != 0)) {
-		logNoTexture(surface, "texel",
-		             format("plane %lu at %llu, rows of %llu bytes, in place: not whole texels of "
-		                    "%llu bytes",
-		                    (unsigned long)plane, (unsigned long long)(p.offset + offset),
-		                    (unsigned long long)p.pitch, (unsigned long long)texel));
 		return nil;
 	}
 	const RgfxSurfaceFacts facts = shadow->facts();
@@ -2574,7 +2595,11 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
 			continue;
 		}
 		done.push_back(s);
+		// A copy beside the view in place: under a read-write lock, which has the device cache's
+		// next use take the pages. The kext was named none of its writes, so the lock waits for none
+		// of them; it is taken before the view's own lock.
+		CopyWriteLock cpu(s->surface, s->beside);
 		ViewLock g(s->lock);
-		s->writeBack();
+		s->writeBack(s->beside ? &cpu : nullptr);
 	}
 }

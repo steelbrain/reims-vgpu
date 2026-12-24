@@ -25602,8 +25602,10 @@ void test_iosurface_cache_every_alignment()
 // 356 whose rows are 356 bytes apart, a multiple of 4 and of each plane's elements but not of 16,
 // lies in place where the device caches every surface, both planes at their own places and rows,
 // with no copy made and no address of the context's named. A texture of a texel its rows are no
-// whole number of (RGBA32Float's 16 bytes) is a copy for alignment where it is the first over a
-// surface, as before, and none, with nothing sent, over a surface already in place.
+// whole number of (RGBA32Float's 16 bytes) is over a copy for alignment: the surface's shared one
+// where it is the first over a surface, as before, and one of the process's own beside a view in
+// place, which stays so. What the GPU writes in that one goes into the pages under a read-write
+// lock, which moves the surface's seed.
 void test_iosurface_unpadded_rows_in_place()
 {
 	Fixture fx;
@@ -25612,6 +25614,7 @@ void test_iosurface_unpadded_rows_in_place()
 	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0);
 	RgfxRegion region(mem.data(), mem.size());
 	BlockLog blocks;
+	blocks.next = RGFX_ALLOCATIONS_OFFSET + 0x100000; // past the blocks of `src`
 	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
 	struct Source {
 		uint64_t offset = RGFX_ALLOCATIONS_OFFSET + 0x20000;
@@ -25689,7 +25692,7 @@ void test_iosurface_unpadded_rows_in_place()
 	rgfxIOSurfaceSetCacheEvery(true);
 	const uint64_t before = copied();
 
-	// Both planes in place, and then no texture of 16-byte texels.
+	// Both planes in place, and then a texture of 16-byte texels over a copy beside them.
 	IOSurfaceRef s = unpadded();
 	@autoreleasepool {
 		RgfxIOSurfaceTexture *luma = over(s, 0, MTLPixelFormatR8Unorm, kSide, kSide);
@@ -25705,7 +25708,37 @@ void test_iosurface_unpadded_rows_in_place()
 			CHECK(made.texture.buffer_obj_id == buffer.obj_id && made.texture.plane == plane &&
 			      made.texture.offset == plane * kChroma && made.texture.bytes_per_row == kSide);
 		}
-		CHECK(over(s, 0, MTLPixelFormatRGBA32Float, 16, 16) == nil && ringEmpty(fx.ring));
+		auto *pages = static_cast<uint8_t *>(IOSurfaceGetBaseAddress(s));
+		IOSurfaceLock(s, 0, nullptr);
+		for (uint64_t i = 0; i < kChroma; i++)
+			pages[i] = static_cast<uint8_t>(i % 251);
+		IOSurfaceUnlock(s, 0, nullptr);
+		RgfxIOSurfaceTexture *wide = over(s, 0, MTLPixelFormatRGBA32Float, 16, 16);
+		CHECK(wide != nil && src.asked == 1 && src.copies == 0 && blocks.allocated.size() == 1 &&
+		      copied() == before + 1);
+		auto beside =
+		    expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
+		CHECK(beside.region_offset == blocks.allocated.back() && beside.gpu_address == 0);
+		auto made =
+		    expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		const uint64_t kPitch = 512;
+		CHECK(made.texture.buffer_obj_id == beside.obj_id && made.texture.offset == 0 &&
+		      made.texture.bytes_per_row == kPitch);
+		uint8_t *copy = mem.data() + beside.region_offset;
+		CHECK(std::memcmp(copy + 3 * kPitch, pages + 3 * kSide, kSide) == 0);
+		// The GPU writes the copy, and its command buffer completes.
+		const uint32_t seed = IOSurfaceGetSeed(s);
+		std::memset(copy + 3 * kPitch, 0xc3, 16);
+		RgfxEncoder enc(fx.writer, 1, 2);
+		rgfxIOSurfaceNoteWrite(&enc, wide);
+		rgfxIOSurfaceWriteBack(enc.takeSurfaceWrites());
+		CHECK(pages[3 * kSide] == 0xc3 && pages[3 * kSide + 15] == 0xc3 &&
+		      pages[3 * kSide + 16] == (3 * kSide + 16) % 251 && IOSurfaceGetSeed(s) != seed);
+		// A later texture its rows fit is over the view in place still.
+		CHECK(over(s, 0, MTLPixelFormatR8Unorm, kSide, kSide) != nil && src.asked == 1 &&
+		      blocks.allocated.size() == 1);
+		made = expectMessage<RgfxSurfaceTextureMessage>(fx.ring, RGFX_CMD_TEXTURE_FROM_IOSURFACE);
+		CHECK(made.texture.buffer_obj_id == buffer.obj_id);
 	}
 	rgfxIOSurfaceKeepFlush(); // the views kept past their textures go too
 	drainRing(fx.ring);
@@ -25715,7 +25748,7 @@ void test_iosurface_unpadded_rows_in_place()
 	s = unpadded();
 	@autoreleasepool {
 		CHECK(over(s, 0, MTLPixelFormatRGBA32Float, 16, 16) != nil);
-		CHECK(src.asked == 1 && src.copies == 1 && copied() == before + 1);
+		CHECK(src.asked == 1 && src.copies == 1 && copied() == before + 2);
 		auto buffer =
 		    expectMessage<RgfxBufferOverHostMemory>(fx.ring, RGFX_CMD_BUFFER_OVER_HOST_MEMORY);
 		CHECK(buffer.region_offset == src.copyOffset && buffer.gpu_address == 0);

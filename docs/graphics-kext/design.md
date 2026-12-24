@@ -5500,8 +5500,17 @@ guest keeps it only as the fallback, counted by why.
   there, by copies that address them in texels of the view's format, and a
   copy's place in a buffer is a multiple of 4 on a queue that only copies
   (`kShapeCopyAlign`). Rows with no padding lie so: a HEIC's pictures 356
-  across, decoded at 356 bytes a row. A later texture of a larger texel that
-  the rows in place are not whole numbers of is nil, logged. The buffer over
+  across, decoded at 356 bytes a row. A later texture of a larger texel, of
+  which the rows in place are no whole number, lies over a copy of the
+  process's own beside the view in place, counted for alignment. Metal is
+  taken to make such a texture: over a plane it checks the descriptor alone,
+  not the plane's rows (measured on both x86 Macs, `dgpu-oracle.md`, Q20,
+  with textures wider than their plane and of another format's bytes; no
+  case had rows of no whole number of texels, so that is inferred). The copy
+  syncs through the pages: before a commit, with what the GPU wrote in place
+  in command buffers committed before; and, written by the GPU, at its
+  buffer's completion, for the command buffers committed after. Between the
+  two within one command buffer it does not follow. The buffer over
   a copy names no GPU address, as one over a surface in place names none: the
   host would not keep it, so the textures over either answer 0.
 - **What the guest sees.** No Metal answer changes: a texture over a surface
