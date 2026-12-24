@@ -1,6 +1,6 @@
 //! This computer: the welcome while there is no VM, and what reims-ctl doctor finds.
 
-use super::{E, body, button, capital, card, heading, problem, quiet, small, title};
+use super::{E, body, button, card, heading, named, problem, quiet, small, title};
 use crate::app::Message;
 use crate::icon;
 use crate::theme::STRONG;
@@ -46,14 +46,6 @@ pub fn welcome(board: &Board) -> E<'_> {
         .height(Fill)
         .style(crate::theme::scroll)
         .into()
-}
-
-/// What reims-ctl doctor calls `what`, as a person writes it.
-fn named(what: &str) -> String {
-    match what {
-        "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
-        _ => capital(what),
-    }
 }
 
 fn ready<'a>() -> E<'a> {

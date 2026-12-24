@@ -430,6 +430,16 @@ fn fact<'a>(label: impl text::IntoFragment<'a>, value: impl text::IntoFragment<'
     .into()
 }
 
+/// What reims-ctl calls `what` in its lists, as a person writes it.
+fn named(what: &str) -> String {
+    match what {
+        "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
+        "cpus" => "CPU cores".into(),
+        "opencore" => "OpenCore".into(),
+        _ => capital(what),
+    }
+}
+
 /// `s` with its first letter a capital.
 fn capital(s: &str) -> String {
     let mut c = s.chars();

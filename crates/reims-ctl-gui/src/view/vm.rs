@@ -2,7 +2,7 @@
 //! in it while that is to do, and behind one switch all the rest.
 
 use super::{
-    E, body, button, capital, card, error, fact, heading, problem, progress, quiet, small, title,
+    E, body, button, capital, card, error, fact, heading, named, problem, progress, quiet, small, title,
 };
 use crate::app::{App, Message};
 use crate::icon::{self, Icon};
@@ -154,8 +154,10 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
             .into()
         }
     };
+    // As high as leaves what there is to do with the VM in sight below it.
     let framed = container(shown)
         .width(Fill)
+        .max_height((app.size.height - 330.0).max(250.0))
         .style(|theme: &Theme| container::Style {
             background: Some(theme::SCREEN.into()),
             border: border::rounded(10).width(1).color(tones(theme).line),
@@ -306,7 +308,7 @@ fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
         });
     let facts = std::iter::once(("state", more.state.as_str()))
         .chain(more.facts.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .map(|(k, v)| fact(capital(k), v));
+        .map(|(k, v)| fact(named(k), v));
     column![
         open,
         row(buttons).spacing(10).wrap().vertical_spacing(10),

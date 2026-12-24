@@ -201,15 +201,14 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
                     .on(Message::Ask(Ask::Reload)),
             );
     }
-    tools = tools
-        .push(space().width(Fill))
-        .push(button(Look::Main, None, "Done").on(Message::Ask(Ask::Close)));
     let about = match kind {
         TextOf::Log { .. } => "Its last 2000 lines.",
-        _ => "What reims-ctl starts for this VM. launch.sh goes into the VM's folder.",
+        _ => {
+            "What reims-ctl starts this VM with. Save as launch.sh puts it into the VM's folder."
+        }
     };
     column![
-        column![title(name), quiet(about)].spacing(3),
+        head(name.into(), about),
         tools,
         text_editor(content)
             .font(MONO)
