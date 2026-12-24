@@ -263,8 +263,6 @@ pub unsafe extern "C" fn rvg_awdl_receive(awdl: *mut RvgAwdl, buf: *mut u8, cap:
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use reims_vgpu_wireless::station::wire::{RWL_AWDL_EVENT_MAX, RWL_AWDL_EVENT_STATE};
-
     use super::*;
 
     /// Counts AWDL's wakes in its `ctx`.
@@ -296,6 +294,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn create_turn_on_release() {
+        use reims_vgpu_wireless::station::wire::{RWL_AWDL_EVENT_MAX, RWL_AWDL_EVENT_STATE};
+
         let wakes = AtomicUsize::new(0);
         let cb = callbacks(&wakes);
         let c = config(&cb);
