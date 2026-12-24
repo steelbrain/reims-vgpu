@@ -40,6 +40,7 @@ mod mcp;
 mod migrate;
 mod opencore;
 mod os;
+mod outbox;
 mod paths;
 mod piece;
 mod prebuilt;

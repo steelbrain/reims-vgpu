@@ -595,6 +595,7 @@ pub fn suspend(
     let mut until = None;
     while_it_passes(&mut until, cancel, progress, |_| refuse_now(&mut q, name))?;
     crate::disc::take_out(&mut q, name)?;
+    crate::outbox::take_out(&mut q, name)?;
     let tsc_frequency = tsc_frequency(&mut q)?;
     for left in [PART, USED] {
         let _ = std::fs::remove_dir_all(vm.dir.join(left));

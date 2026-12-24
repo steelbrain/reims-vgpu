@@ -354,6 +354,17 @@ pub enum Cmd {
         #[arg(required = true, value_name = "FILE")]
         files: Vec<PathBuf>,
     },
+    /// Save files of a running VM on this computer, from a disk it gives macOS
+    ///
+    /// Save files of a running VM on this computer. The first time, the VM gets an empty disk named
+    /// OUTBOX, in Finder and at /Volumes/OUTBOX, for up to 4 GB; nothing is installed in it. Copy
+    /// files and folders to it in macOS, eject it there, and run the command again: it saves them
+    /// in FOLDER. It replaces nothing: a name that is there already is refused.
+    Receive {
+        name: String,
+        #[arg(value_name = "FOLDER")]
+        to: PathBuf,
+    },
     /// Record a running VM's screen, without sound, as an animated PNG, which browsers play
     ///
     /// Record a running VM's screen as an animated PNG, which browsers and most picture viewers
@@ -1791,6 +1802,15 @@ pub fn main(cli: Cli) -> Result<i32> {
             runtime::refuse_silent(&vm)?;
             crate::os::set_at_interrupt(&INTERRUPTED);
             println!("{}", crate::disc::send(&vm, &files, &interrupted)?);
+        }
+        Cmd::Receive { name, to } => {
+            let vm = Registry::load()?.open(&name)?;
+            if runtime::pid(&vm).is_none() {
+                bail!("{name} is not running: reims-ctl start {name} starts it");
+            }
+            runtime::refuse_silent(&vm)?;
+            crate::os::set_at_interrupt(&INTERRUPTED);
+            println!("{}", crate::outbox::receive(&vm, &to, &interrupted)?);
         }
         Cmd::Record {
             name,

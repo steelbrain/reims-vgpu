@@ -35,6 +35,7 @@ prints (`where.exe reims-ctl` on Windows).
 | `wait` | waits for what comes later, such as a download's end: until the screen shows something new and stands still |
 | `find` | finds a button, an icon or a word from an earlier picture again, wherever it is now, or waits until it comes or goes. It can watch for several, and ends at the first |
 | `send_files` | gives the VM copies of files the client names, on a read-only disc that shows up in Finder |
+| `receive_files` | saves files of the VM in a folder the client names: it gives macOS an empty disk, and saves what was copied to it once it is ejected |
 | `do` | several of the steps above in one call, with one picture at the end |
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
@@ -45,9 +46,10 @@ saved.
 
 It can't make a VM, change its settings, or delete a VM or a checkpoint, and it can't run a command
 on your computer. `reims-ctl snapshot delete` deletes a checkpoint while the VM is shut down. The
-only files the server writes are new pictures and recordings, where the client says; it replaces
-none. The only ones it reads are those the client names for `send_files`, each by itself: it takes
-no folder.
+only files the server writes are new pictures and recordings, and what `receive_files` takes out of
+the VM, where the client says; it replaces none. What comes out of a VM is as trustworthy as what
+runs in it: open it as you would a download. The only files the server reads are those the client
+names for `send_files`, each by itself: it takes no folder.
 
 `stop_vm` asks macOS to shut down and never cuts its power. macOS lets your apps ask about unsaved
 work first, and takes no such request at its login window, a locked screen or Setup Assistant. The
@@ -94,6 +96,7 @@ reims-ctl find mac button.png --seconds 60     # waits for what the picture show
 reims-ctl type mac "hello"
 reims-ctl key mac cmd+space
 reims-ctl send mac notes.txt photos.zip        # copies of them, on a disc in Finder
+reims-ctl receive mac ~/from-mac               # an empty disk in Finder; once ejected, again to save
 reims-ctl record mac --seconds 20 -o demo.png  # an animated PNG: open it in a browser
 reims-ctl wait mac settle --seconds 30         # until the screen stands still
 ```
