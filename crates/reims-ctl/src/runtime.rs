@@ -3917,7 +3917,7 @@ fn request_at(timeout: Option<Duration>) -> Option<Duration> {
 /// (docs/graphics-kext/design.md, "The stop request"). QMP's error where the guest's drivers do
 /// not take the request (older drivers), the device is VMware SVGA, or QEMU
 /// predates the property.
-fn request_stop(sock: &Path) -> Result<()> {
+pub fn request_stop(sock: &Path) -> Result<()> {
     qmp::Qmp::connect(sock, qmp::ANSWER)?.set_display(STOP_REQUEST_PROPERTY, json!(true))
 }
 

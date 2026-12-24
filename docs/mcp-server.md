@@ -45,10 +45,14 @@ saved.
 
 It can't make a VM, change its settings, or delete a VM or a checkpoint, and it can't run a command
 on your computer. `reims-ctl snapshot list` shows the checkpoints and the space they take, and
-`reims-ctl snapshot delete` deletes one while the VM is shut down. `stop_vm` asks macOS to shut
-down and never cuts its power. The only files the server writes are new pictures and recordings,
-where the client says; it replaces none. The only ones it reads are those the client names for
-`send_files`, each by itself: it takes no folder.
+`reims-ctl snapshot delete` deletes one while the VM is shut down. The only files the server writes
+are new pictures and recordings, where the client says; it replaces none. The only ones it reads are
+those the client names for `send_files`, each by itself: it takes no folder.
+
+`stop_vm` asks macOS to shut down and never cuts its power. macOS lets your apps ask about unsaved
+work first, and takes no such request at its login window, a locked screen or Setup Assistant. The
+client can then have it shut down without asking. What wasn't saved is lost, so the client is told
+to ask you first where someone is logged in.
 
 ## Good to know
 

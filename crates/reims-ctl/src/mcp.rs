@@ -453,7 +453,11 @@ fn tools() -> Vec<Value> {
             json!({
                 "vm": vm,
                 "wait": { "type": "integer", "minimum": 0, "maximum": 300, "description":
-                    "How many seconds to wait for it to be off (default 45)" }
+                    "How many seconds to wait for it to be off (default 45)" },
+                "discard_unsaved": { "type": "boolean", "description":
+                    "Shut down without asking about unsaved work, which is lost (default false). \
+                     At the login window, a locked screen or Setup Assistant macOS takes no other \
+                     request. Where someone is logged in, ask your user first" }
             }),
             &["vm"],
         ),
@@ -748,6 +752,8 @@ struct Start {
 struct Stop {
     vm: String,
     wait: Option<u64>,
+    #[serde(default)]
+    discard_unsaved: bool,
 }
 
 #[derive(Deserialize)]
@@ -1381,6 +1387,11 @@ impl Server {
     /// Asks `a.vm` to shut down, and waits as long as asked. The command it runs is told to wait
     /// for good, as one with a timeout powers the VM off at its end, and is ended here. A VM that
     /// is off already is no error: it is what the call is for.
+    ///
+    /// The keys and the power button that command sends do nothing at the login window and at a
+    /// locked screen (macOS 11.7.11 and 26.7.2, 2026-12-24), nor in Setup Assistant. With
+    /// `a.discard_unsaved` the guest is asked to run macOS's own `shutdown` first
+    /// ([`runtime::request_stop`]), which works at each and asks nobody about unsaved work.
     fn stop(&self, a: &Stop, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         let wait = a.wait.unwrap_or(STOP_WAIT);
         if wait > 300 {
@@ -1390,7 +1401,12 @@ impl Server {
             let state = self.list(Some(&a.vm))?;
             return Ok(vec![text(format!("nothing to shut down\n{state}"))]);
         }
-        self.running(&a.vm)?;
+        let vm = self.running(&a.vm)?;
+        if a.discard_unsaved {
+            runtime::request_stop(&vm.qmp_socket()).context(
+                "macOS isn't up yet, or its reims-vgpu driver doesn't take this request",
+            )?;
+        }
         // Time to reach macOS, however short the wait.
         let limit = Duration::from_secs(wait.max(3));
         let (ended, said) = self.ctl(&["stop", &a.vm, "--timeout", "0"], limit, stop)?;
@@ -1401,8 +1417,9 @@ impl Server {
         Ok(vec![text(match ended {
             Some(_) => format!("{said}\n{state}"),
             None => format!(
-                "{said}\nstill shutting down after {wait} s: an open app may be asking to save, \
-                 which a screenshot shows\n{state}"
+                "{said}\nstill running after {wait} s. A screenshot shows what holds it up: an \
+                 open app may be asking to save. At the login window, a locked screen or Setup \
+                 Assistant, stop_vm with discard_unsaved shuts it down\n{state}"
             ),
         })])
     }
@@ -2262,8 +2279,12 @@ mod tests {
             ctl,
             ..server(&["mac"])
         };
-        let (vm, wait) = ("mac".to_string(), None);
-        let said = server.stop(&Stop { vm, wait }, &|| false).unwrap();
+        let off = Stop {
+            vm: "mac".into(),
+            wait: None,
+            discard_unsaved: true,
+        };
+        let said = server.stop(&off, &|| false).unwrap();
         assert_eq!(said[0]["text"], "nothing to shut down\nmac: suspended");
     }
 
@@ -2323,6 +2344,56 @@ mod tests {
         vm.config.logs.enabled = true;
         vm.save().unwrap();
         assert!(said("serial").contains("no such log yet"));
+    }
+
+    /// A stop asks the guest's driver for a shutdown that skips the questions about unsaved work
+    /// only where the call says to discard it, and one that the driver refuses says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_skips_the_questions_only_where_told() {
+        let env = Env::new("mcp-discard");
+        let vm = register(&env, "mac");
+        let ctl = env.root.join("ctl");
+        std::fs::write(&ctl, "#!/bin/sh\necho '[]'\n").unwrap();
+        crate::os::set_mode(&ctl, 0o755).unwrap();
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let takes = Arc::new(AtomicBool::new(true));
+        let taking = takes.clone();
+        let seen = fake_qmp(&socket, move |_| match taking.load(Ordering::SeqCst) {
+            true => json!({ "return": {} }),
+            false => json!({ "error": { "class": "GenericError", "desc": "no driver" } }),
+        });
+        let server = Server {
+            ctl,
+            ..server(&["mac"])
+        };
+        let ask = |discard_unsaved| {
+            let vm = "mac".into();
+            let a = Stop {
+                vm,
+                wait: None,
+                discard_unsaved,
+            };
+            server.stop(&a, &|| false).map_err(|e| format!("{e:#}"))
+        };
+        let asked = || seen.lock().unwrap().iter().any(|c| c == "qom-set");
+        let plain = ask(false);
+        let first = asked();
+        let told = ask(true);
+        let second = asked();
+        takes.store(false, Ordering::SeqCst);
+        let refused = ask(true);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        plain.unwrap();
+        assert!(!first, "a plain stop skips no question");
+        told.unwrap();
+        assert!(second);
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("macOS isn't up yet"), "{refused}");
     }
 
     /// A display's picture comes at the size asked, with the view number a click on it takes, and
