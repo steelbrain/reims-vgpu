@@ -2,8 +2,13 @@
     "layer": "bottom",
     "position": "top",
     "spacing": 0,
-    "modules-left": ["sway/workspaces", "sway/mode", "custom/keys"],
+    "modules-left": ["sway/workspaces", "custom/terminal", "sway/mode", "custom/keys"],
     "modules-right": ["network", "pulseaudio", "battery", "clock"],
+    "custom/terminal": {
+        "format": ">_ Terminal",
+        "tooltip": false,
+        "on-click": "foot"
+    },
     "custom/keys": {
         "format": "Windows+Enter: terminal    Windows+D: open an app    Windows+Shift+Q: close window    Windows+Shift+E: log out, shut down",
         "tooltip": false

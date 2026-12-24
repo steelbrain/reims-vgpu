@@ -167,9 +167,18 @@ keys exit -k Return
 check "the shell's end closes the terminal" soon count 0
 picture 4-background
 
+# The bar's Terminal button, beside the first workspace's.
+click() { as swaymsg "seat - cursor set $1 $2, seat - cursor press button1, seat - cursor release button1" > /dev/null; }
+check "the bar is up" soon pgrep -u check -x waybar
+sleep 2
+click 80 12
+check "the bar's Terminal button opens a terminal" soon in_front foot
+picture 4-bar-terminal
+keys exit -k Return
+check "which closes" soon count 0
+
 keys -M logo -k Return -m logo
 check "Windows+Enter opens a terminal" soon in_front foot
-
 
 keys -M logo -k d -m logo
 check "Windows+D opens the list of apps" soon pgrep -u check -x wofi

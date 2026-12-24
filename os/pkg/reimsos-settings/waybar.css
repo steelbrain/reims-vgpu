@@ -22,6 +22,18 @@ window#waybar {
     color: #ffffff;
 }
 
+/* A button: it stands out from the text beside it, and shows that it takes a click. */
+#custom-terminal {
+    margin: 3px 6px;
+    padding: 1px 10px;
+    border-radius: 4px;
+    background: #4a4a4a;
+}
+
+#custom-terminal:hover {
+    background: #285577;
+}
+
 #mode,
 #custom-keys,
 #network,

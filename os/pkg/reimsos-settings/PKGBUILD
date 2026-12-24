@@ -43,7 +43,7 @@
 #   window at the whole screen's size, with a tab for each; the terminal it starts in, which runs
 #   /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell; the notice of a migration that
 #   failed, /usr/lib/reimsos/reimsos-notice; the bar, /usr/lib/reimsos/reimsos-bar with
-#   waybar.json and waybar.css, which names the keys; the list of apps, in which
+#   waybar.json and waybar.css, which has a button for a terminal and names the keys; the list of apps, in which
 #   /usr/share/applications/reims-ctl.desktop puts reims-ctl; and /usr/lib/reimsos/reimsos-leave,
 #   the question that logs out, restarts or shuts down, and names the VMs macOS runs in.
 # - /usr/lib/reimsos/reimsos-no-password, which sets a system up to ask for no password. The
