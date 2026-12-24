@@ -1998,6 +1998,9 @@ struct Segments {
     next: u32,
     file: Option<std::fs::File>,
     written: u64,
+    /// A make or a write of a segment was refused, and logged: once, as the stream has a hole from
+    /// there on, however many follow.
+    short: bool,
 }
 
 impl Segments {
@@ -2008,6 +2011,7 @@ impl Segments {
             next: 0,
             file: None,
             written: 0,
+            short: false,
         }
     }
 
@@ -2038,19 +2042,30 @@ impl Segments {
             let path = PathBuf::from(format!("{}.{:04}.m2vr", self.base.display(), self.next));
             self.next += 1;
             self.file = std::fs::File::create(&path)
-                .inspect_err(|e| {
-                    log::warn!("{}: {e}", path.display());
-                })
+                .inspect_err(|e| self.lost(e))
                 .ok();
             self.written = 0;
-            if let Some(f) = self.file.as_mut() {
-                let _ = f.write_all(&format::HEADER);
-                self.written += format::HEADER.len() as u64;
-            }
+            self.append(&format::HEADER);
         }
-        if let Some(f) = self.file.as_mut() {
-            let _ = f.write_all(bytes);
-            self.written += bytes.len() as u64;
+        self.append(bytes);
+    }
+
+    /// Writes `bytes` at the end of the segment open, none where none is.
+    fn append(&mut self, bytes: &[u8]) {
+        let Some(f) = self.file.as_mut() else {
+            return;
+        };
+        if let Err(e) = f.write_all(bytes) {
+            self.lost(&e);
+        }
+        self.written += bytes.len() as u64;
+    }
+
+    /// Logs the first make or write of a segment refused, with `e`.
+    fn lost(&mut self, e: &std::io::Error) {
+        if !std::mem::replace(&mut self.short, true) {
+            let stream = self.base.display();
+            log::warn!("{stream}: {e}: the recording lacks what follows");
         }
     }
 }
@@ -2077,6 +2092,8 @@ struct State {
     /// does not, by its stream id: what each later segment starts with. Taken under `stream`.
     identities: Mutex<BTreeMap<u64, Call>>,
     stats: Stats,
+    /// A write of the stats file was refused, and logged, once.
+    stats_refused: AtomicBool,
 }
 
 impl State {
@@ -2099,6 +2116,7 @@ impl State {
             selectors: Mutex::new(BTreeMap::new()),
             identities: Mutex::new(BTreeMap::new()),
             stats: Stats::default(),
+            stats_refused: AtomicBool::new(false),
         }
     }
 
@@ -2391,7 +2409,11 @@ impl State {
             let _ = writeln!(out, "selector {n} {sel}");
         }
         let path = PathBuf::from(format!("{}.stats.txt", self.base.display()));
-        let _ = std::fs::write(path, out);
+        if let Err(e) = std::fs::write(&path, out)
+            && !self.stats_refused.swap(true, Ordering::Relaxed)
+        {
+            log::warn!("{}: {e}", path.display());
+        }
     }
 
     /// Gives the object `made` its stream id: its information first, then its pointer's id, so
@@ -2513,14 +2535,19 @@ impl State {
         }
     }
 
-    /// Writes `data` once into the blob directory, as the hex of its SHA-256: its hash.
+    /// Writes `data` once into the blob directory, as the hex of its SHA-256: its hash. One the
+    /// host refuses to write is logged, as the stream then names a library no file holds, and
+    /// tried again at the library's next make.
     fn blob_file(&self, data: &[u8]) -> Hash {
         let hash = format::sha256(data);
         let path = self.blobs_dir.join(hex(&hash));
         if !path.exists() {
             let tmp = (self.blobs_dir).join(format!("{}.{}", hex(&hash), std::process::id()));
-            if std::fs::write(&tmp, data).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            let kept = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, &path));
+            if let Err(e) = kept {
+                let _ = std::fs::remove_file(&tmp);
+                let (path, bytes) = (path.display(), data.len());
+                log::warn!("{path}: {e}: the recording lacks this library of {bytes} bytes");
             }
         }
         hash
@@ -4707,6 +4734,41 @@ mod tests {
             8,
             "the identity counts as a call"
         );
+    }
+
+    /// A library the host refuses to write is logged with its file's name, so a recording short
+    /// of it says so, and is written at its next make once the host takes it; a segment refused
+    /// is logged once, however many writes follow.
+    #[test]
+    fn a_refused_write_of_a_recording_is_logged() {
+        let dir = std::env::temp_dir().join(format!("rvg-recorder-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = State::new(dir.join("streams"));
+        let logs = crate::core::testkit::logs::capture();
+        let warned = |of: &std::path::Path| {
+            let of = of.display().to_string();
+            (logs.take().iter())
+                .filter(|(level, _, line)| *level == log::Level::Warn && line.contains(&of))
+                .count()
+        };
+        // No blob directory yet: the write is refused.
+        let library = b"a library's bytes";
+        let hash = state.blob_file(library);
+        let file = dir.join("blobs").join(hex(&hash));
+        assert_eq!((warned(&file), file.exists()), (1, false), "refused");
+        std::fs::create_dir_all(dir.join("blobs")).unwrap();
+        assert_eq!(state.blob_file(library), hash);
+        assert_eq!(warned(&file), 0, "written");
+        assert_eq!(std::fs::read(&file).unwrap(), library);
+
+        // The segments' directory is not there.
+        let base = dir.join("missing").join("stream");
+        let mut segments = Segments::new(base.clone(), 256);
+        segments.write(b"one");
+        segments.write(b"two");
+        assert_eq!(warned(&base), 1, "one line for the stream");
+        drop(logs);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The marker that makes a run of a test that records its own process the child, which
