@@ -45,6 +45,18 @@ pub struct Field {
 }
 
 impl Field {
+    /// Whether `o` is this field with the same thing filled in or picked, whatever else it offers.
+    pub fn same(&self, o: &Field) -> bool {
+        self.key == o.key
+            && match (&self.value, &o.value) {
+                (Value::Text { text: a, .. }, Value::Text { text: b, .. }) => a.trim() == b.trim(),
+                (Value::Choice { options, index }, Value::Choice { options: o, index: i }) => {
+                    options.get(*index).map(|o| &o.0) == o.get(*i).map(|o| &o.0)
+                }
+                (a, b) => a == b,
+            }
+    }
+
     pub fn text(key: &'static str, label: &str, value: &str, help: &str) -> Field {
         Field {
             key,

@@ -54,16 +54,20 @@ pub enum Ask {
     Submit(Form),
     /// Closes what is open; the work a form started goes on.
     Close,
-    /// Answers the open question with the answer of that place.
-    Answer(usize),
-    /// Gives the VM the open list's device or disk of that place, or takes it back.
-    Give(usize),
+    /// Answers the open question of that title with the answer of that place.
+    Answer(String, usize),
+    /// Gives the VM the open list's device or disk of that [`Device::key`], or takes it back.
+    Give(String),
     TakeSnapshot,
-    RestoreSnapshot(usize),
-    RenameSnapshot(usize),
-    DeleteSnapshot(usize),
+    /// This and the next two are of the open list's snapshot of that name.
+    RestoreSnapshot(String),
+    RenameSnapshot(String),
+    DeleteSnapshot(String),
     Downloads,
-    DeleteDownload(usize),
+    /// Asks whether to delete the open list's file of that name.
+    DeleteDownload(String),
+    /// Takes away what was last said.
+    Hush,
     /// The open log's other one: the serial console, or QEMU's log.
     OtherLog,
     /// Reads what is open, and the VMs, again.
@@ -172,6 +176,9 @@ pub struct Card {
     pub word: String,
     /// It is not made yet: the work under way is its create.
     pub making: bool,
+    /// It is being shut down, and macOS may ask the person in its window whether to save what is
+    /// unsaved: how many seconds from the start of that it is shut down without asking.
+    pub save_within: Option<u64>,
     pub running: bool,
     /// Its start gives back its disk's space first, and [`Ask::StartNow`] ends that.
     pub start_now: bool,
@@ -275,6 +282,8 @@ pub struct Answer {
 /// A USB device or a disk of this computer's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
+    /// What it is told from every other by: the list is read again while it is open.
+    pub key: String,
     pub name: String,
     pub what: String,
     pub notes: Vec<String>,
@@ -398,6 +407,11 @@ struct Desk {
     offered: bool,
     /// A picture is being taken: a process takes one at a time ([`screen::FrameDir`]).
     picturing: bool,
+    /// The one asked for meanwhile, as [`Ask::Picture`] asks.
+    picture_next: Option<(String, bool)>,
+    /// The VMs being shut down, when that began, and how long until the guest is no longer asked
+    /// but told to.
+    stopping: BTreeMap<String, (Instant, Duration)>,
     checks: Option<Vec<Check>>,
 }
 
@@ -486,6 +500,8 @@ impl Desk {
             under: None,
             offered: false,
             picturing: false,
+            picture_next: None,
+            stopping: BTreeMap::new(),
             checks: None,
         }
     }
@@ -539,6 +555,9 @@ impl Desk {
                     // A VM that starts or ends has no picture to take: nothing is wrong.
                     Err(_) => {}
                 }
+                if let Some((vm, asked)) = self.picture_next.take() {
+                    self.picture(vm, asked);
+                }
             }
             Event::Checks(c) => self.checks = Some(c),
             Event::Ask(ask) => {
@@ -546,6 +565,8 @@ impl Desk {
                 self.on_no_terminal();
             }
         }
+        let works = &self.app.activity;
+        self.stopping.retain(|vm, _| works.contains_key(vm));
     }
 
     /// Closes what is open. A form whose work runs is kept, which opens again where that fails.
@@ -624,6 +645,8 @@ impl Desk {
             }
             Ask::Reload => self.reload(),
             Ask::Create(_) | Ask::Downloads => self.put_away(),
+            // The window asked to close again, while that is asked.
+            Ask::Quit if self.asks_to_quit() => return,
             Ask::Quit if !self.app.activity.is_empty() && self.under.is_none() => {
                 let open = self.app.overlay.take();
                 if let Some(Overlay::Form(kind, f)) = &open
@@ -647,7 +670,16 @@ impl Desk {
             }
             Ask::Vm(name, VmCommand::View) => self.in_terminal(&["view", &name]),
             Ask::Vm(name, VmCommand::ViewLogs) => app.open_log(&name, false),
-            Ask::Vm(name, c) => app.menu_command(&name, c),
+            Ask::Vm(name, c) => {
+                app.menu_command(&name, c);
+                if c == VmCommand::Stop
+                    && app.activity.contains_key(&name)
+                    && let Some(vm) = app.vm_named(&name)
+                    && let Some(asked_for) = runtime::told_after(&vm)
+                {
+                    self.stopping.insert(name, (Instant::now(), asked_for));
+                }
+            }
             Ask::Eject(name) => self.eject(&name),
             Ask::Picture { vm, asked } => self.picture(vm, asked),
             // The one Ctrl-C the terminal interface has for it.
@@ -679,8 +711,9 @@ impl Desk {
                 self.go_back();
                 self.app.open_waiting();
             }
-            Ask::Answer(i) => {
-                if let Some(Overlay::Confirm { options, .. }) = &app.overlay
+            Ask::Answer(to, i) => {
+                if let Some(Overlay::Confirm { title, options, .. }) = &app.overlay
+                    && *title == to
                     && let Some((_, action)) = options.get(i).cloned()
                 {
                     app.overlay = None;
@@ -692,28 +725,40 @@ impl Desk {
                     self.app.open_waiting();
                 }
             }
-            Ask::Give(i) => match app.overlay.take() {
-                Some(Overlay::Usb { vm, devices, .. }) => {
-                    let at = app.usb_rows(&vm, &devices).get(i).cloned();
-                    app.usb_key(KeyCode::Char(' ').into(), vm, devices, at);
+            // One that is no longer in the list, as it was pulled out or given meanwhile, is left:
+            // the list says so by now.
+            Ask::Give(key) => match app.overlay.take() {
+                Some(Overlay::Usb { vm, devices, at }) => {
+                    let mut rows = app.usb_rows(&vm, &devices).into_iter();
+                    match rows.find(|r| r.key() == key) {
+                        Some(r) => app.usb_key(KeyCode::Char(' ').into(), vm, devices, Some(r)),
+                        None => app.overlay = Some(Overlay::Usb { vm, devices, at }),
+                    }
                 }
-                Some(Overlay::Disks { vm, found, own, .. }) => {
-                    let at = app.disks_rows(&vm, &found).get(i).cloned();
-                    app.disks_key(KeyCode::Char(' ').into(), vm, found, own, at);
+                Some(Overlay::Disks { vm, found, own, at }) => {
+                    let mut rows = app.disks_rows(&vm, &found).into_iter();
+                    match rows.find(|r| r.key() == key) {
+                        Some(r) => app.disks_key(KeyCode::Char(' ').into(), vm, found, own, Some(r)),
+                        None => app.overlay = Some(Overlay::Disks { vm, found, own, at }),
+                    }
                 }
                 other => app.overlay = other,
             },
-            Ask::TakeSnapshot => self.snapshot_key(KeyCode::Char('t'), 0),
-            Ask::RestoreSnapshot(i) => self.snapshot_key(KeyCode::Enter, i),
-            Ask::RenameSnapshot(i) => self.snapshot_key(KeyCode::Char('n'), i),
-            Ask::DeleteSnapshot(i) => self.snapshot_key(KeyCode::Char('d'), i),
+            Ask::TakeSnapshot => self.snapshot_key(KeyCode::Char('t'), None),
+            Ask::RestoreSnapshot(s) => self.snapshot_key(KeyCode::Enter, Some(&s)),
+            Ask::RenameSnapshot(s) => self.snapshot_key(KeyCode::Char('n'), Some(&s)),
+            Ask::DeleteSnapshot(s) => self.snapshot_key(KeyCode::Char('d'), Some(&s)),
             Ask::Downloads => app.open_downloads(),
-            Ask::DeleteDownload(i) => match app.overlay.take() {
-                Some(Overlay::Downloads { items, .. }) => {
+            Ask::DeleteDownload(name) => {
+                if let Some(Overlay::Downloads { items, .. }) = &app.overlay
+                    && let Some(i) = items.iter().position(|i| i.name() == name)
+                {
+                    let items = items.clone();
+                    app.overlay = None;
                     app.downloads_key(KeyCode::Char('d').into(), items, i);
                 }
-                other => app.overlay = other,
-            },
+            }
+            Ask::Hush => app.status = None,
             Ask::OtherLog => {
                 if let Some(Overlay::Text {
                     kind: TextKind::Log { vm, serial },
@@ -778,14 +823,32 @@ impl Desk {
         }
     }
 
-    /// The key `code` on the open list of snapshots, the one at `i` selected.
-    fn snapshot_key(&mut self, code: KeyCode, i: usize) {
-        match self.app.overlay.take() {
-            Some(Overlay::Snapshots { vm, items, .. }) => {
-                self.app.snapshots_key(code.into(), vm, items, i);
+    /// The key `code` on the open list of snapshots, the one named `name` selected; nothing where
+    /// it has none of that name.
+    fn snapshot_key(&mut self, code: KeyCode, name: Option<&str>) {
+        if let Some(Overlay::Snapshots { vm, items, .. }) = &self.app.overlay
+            && let Some(i) = match name {
+                Some(name) => items.iter().position(|(s, _)| s.name == name),
+                None => Some(0),
             }
-            other => self.app.overlay = other,
+        {
+            let (vm, items) = (vm.clone(), items.clone());
+            self.app.overlay = None;
+            self.app.snapshots_key(code.into(), vm, items, i);
         }
+    }
+
+    /// Whether the open question is the one that closing the window asks while work runs.
+    fn asks_to_quit(&self) -> bool {
+        matches!(&self.app.overlay, Some(Overlay::Confirm { options, .. })
+            if options.iter().any(|(_, a)| matches!(a, Action::Quit)))
+    }
+
+    /// In how many seconds from its start the VM `name`'s shutdown no longer waits for what macOS
+    /// asks of unsaved work, while that is to come.
+    fn save_within(&self, name: &str) -> Option<u64> {
+        let (began, after) = self.stopping.get(name)?;
+        (self.app.activity.contains_key(name) && began.elapsed() < *after).then(|| after.as_secs())
     }
 
     fn eject(&mut self, name: &str) {
@@ -811,7 +874,12 @@ impl Desk {
         let Some(vm) = self.app.vm_named(&name) else {
             return;
         };
-        if self.picturing || !self.app.runs(&name) {
+        if !self.app.runs(&name) {
+            return;
+        }
+        if self.picturing {
+            let asked = asked || self.picture_next.take().is_some_and(|n| n.1 && n.0 == name);
+            self.picture_next = Some((name, asked));
             return;
         }
         self.picturing = true;
@@ -960,6 +1028,7 @@ impl Desk {
             look,
             word,
             making: false,
+            save_within: self.save_within(&r.name),
             running: r.pid.is_some(),
             start_now: step.is_some_and(|s| s.contains(crate::compact::NOW)),
             cpus: config.map_or(0, |c| c.cpus),
@@ -1113,6 +1182,7 @@ fn given(vm: &str, disks: bool, v: GivenView) -> Dialog {
         none: v.none.as_deref().map(plain),
         rows: (v.rows.into_iter())
             .map(|r| Device {
+                key: r.key,
                 name: r.name,
                 what: r.what,
                 notes: r.notes.iter().map(|n| plain(n)).collect(),

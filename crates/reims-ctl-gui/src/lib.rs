@@ -9,9 +9,12 @@
 //! (reims_ctl::desktop).
 
 pub mod app;
+mod commands;
 pub mod icon;
 #[cfg(any(test, feature = "shots"))]
 pub mod pages;
+#[cfg(target_os = "macos")]
+mod quit;
 mod reveal;
 pub mod theme;
 pub mod view;

@@ -172,13 +172,21 @@ fn a_question_says_which_answer_loses_something() {
         ],
         choice: 0,
     });
-    let Some(Dialog::Question { body, answers, .. }) = desk.board().dialog else {
+    let Some(Dialog::Question {
+        title,
+        body,
+        answers,
+    }) = desk.board().dialog
+    else {
         panic!("no question");
     };
     assert_eq!(body, "Stop first.");
     assert!(answers[0].cancels && !answers[0].grave);
     assert!(answers[1].grave && !answers[1].cancels);
-    desk.event(Event::Ask(Ask::Answer(0)), &mut (Box::new(|_| {}) as Sink));
+    // One given to another question, which was there until just now, answers nothing.
+    told(&mut desk, Event::Ask(Ask::Answer("Another?".into(), 1)));
+    assert!(desk.board().dialog.is_some());
+    told(&mut desk, Event::Ask(Ask::Answer(title, 0)));
     assert_eq!(desk.board().dialog, None);
 }
 
@@ -230,9 +238,13 @@ fn a_form_whose_work_runs_is_found_again() {
     let _env = Env::new("desktop-found");
     let (mut desk, _rx) = session(linux());
     let form = making(&mut desk, "mac", 7);
+    // Closed twice, it asks once.
     told(&mut desk, Event::Ask(Ask::Quit));
-    assert!(matches!(desk.board().dialog, Some(Dialog::Question { .. })));
-    told(&mut desk, Event::Ask(Ask::Answer(0)));
+    told(&mut desk, Event::Ask(Ask::Quit));
+    let Some(Dialog::Question { title, .. }) = desk.board().dialog else {
+        panic!("no question");
+    };
+    told(&mut desk, Event::Ask(Ask::Answer(title, 0)));
     assert_eq!(open_form(&desk).unwrap().0, form);
 
     told(&mut desk, Event::Ask(Ask::Create("vmapple-arm64")));
@@ -269,4 +281,80 @@ fn a_vm_without_a_name_is_not_refused_for_it() {
     };
     assert!(error.is_some_and(|e| e.starts_with("CPU cores: a number")));
     assert_eq!(form.text("name"), "");
+}
+
+/// What was last said goes when it is closed, and shows again when it is said again.
+#[test]
+fn what_was_said_can_be_closed_and_said_again() {
+    let _env = Env::new("desktop-hush");
+    let (mut desk, _rx) = session(linux());
+    for _ in 0..2 {
+        desk.app.say("tahoe is not running", Level::Info);
+        assert!(desk.board().status.is_some());
+        told(&mut desk, Event::Ask(Ask::Hush));
+        assert_eq!(desk.board().status, None);
+    }
+}
+
+/// While a VM shuts down its card says how long the person has to save, and no longer once macOS is
+/// told to, or once another work of it runs.
+#[test]
+fn a_vm_shutting_down_says_how_long_there_is_to_save() {
+    let _env = Env::new("desktop-save");
+    let (mut desk, _rx) = session(linux());
+    let began = Instant::now();
+    let after = Duration::from_secs(30);
+    desk.stopping.insert("tahoe".into(), (began, after));
+    assert_eq!(desk.save_within("tahoe"), None);
+    (desk.app.activity).insert("tahoe".into(), "shutting down".into());
+    assert_eq!(desk.save_within("tahoe"), Some(30));
+    if let Some(past) = began.checked_sub(after) {
+        desk.stopping.insert("tahoe".into(), (past, after));
+        assert_eq!(desk.save_within("tahoe"), None);
+    }
+    desk.app.activity.clear();
+    told(&mut desk, Event::Ask(Ask::Hush));
+    assert!(desk.stopping.is_empty());
+}
+
+/// A device goes by what it is, not by its place in a list that is read again meanwhile.
+#[cfg(not(windows))]
+#[test]
+fn a_device_that_is_gone_is_not_given_nor_its_neighbour() {
+    let env = Env::new("desktop-give");
+    let dir = env.root.join("vms/tahoe");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut vm = super::super::tests::vm_row("tahoe").vm.unwrap();
+    vm.dir = dir.clone();
+    vm.save().unwrap();
+    let mut reg = Registry::default();
+    reg.add("tahoe", &dir).unwrap();
+    reg.save().unwrap();
+    let (mut desk, _rx) = session(linux());
+    let device = |port: &str, product| usb::HostDevice {
+        vendor: 0x0781,
+        product,
+        port: port.into(),
+        bus: 1,
+        address: 2,
+        name: format!("stick {port}"),
+        kinds: Vec::new(),
+        held: false,
+        serial: None,
+    };
+    let list = |devices| Overlay::Usb {
+        vm: "tahoe".into(),
+        devices,
+        at: None,
+    };
+    desk.app.overlay = Some(list(vec![device("1-1", 1), device("1-2", 2)]));
+    let Some(Dialog::Given { rows, .. }) = desk.board().dialog else {
+        panic!("no list");
+    };
+    assert_ne!(rows[0].key, rows[1].key);
+    desk.app.overlay = Some(list(vec![device("1-2", 2)]));
+    told(&mut desk, Event::Ask(Ask::Give(rows[0].key.clone())));
+    let usb = desk.app.vm_named("tahoe").unwrap().config.usb;
+    assert!(usb.is_empty(), "{usb:?}");
+    assert!(matches!(desk.board().dialog, Some(Dialog::Given { .. })));
 }

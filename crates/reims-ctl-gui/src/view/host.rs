@@ -1,6 +1,6 @@
 //! This computer: the welcome while there is no VM, and what reims-ctl doctor finds.
 
-use super::{E, body, button, card, heading, named, problem, quiet, small, title};
+use super::{E, body, button, card, commands, heading, named, problem, quiet, small, title};
 use crate::app::Message;
 use crate::icon;
 use crate::theme::STRONG;
@@ -93,12 +93,14 @@ fn check(c: &Check) -> E<'_> {
     } else {
         (icon::ALERT, |t| t.bad)
     };
+    let detail = small(c.detail.as_str())
+        .width(Fill)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    let commands = (!c.ok).then(|| commands(&c.detail)).flatten();
     row![
         icon::small(i, 18.0, color),
         text(named(&c.what)).font(STRONG).size(13).width(170),
-        small(c.detail.as_str())
-            .width(Fill)
-            .wrapping(text::Wrapping::WordOrGlyph),
+        column![detail].spacing(10).push(commands),
         space(),
     ]
     .spacing(12)

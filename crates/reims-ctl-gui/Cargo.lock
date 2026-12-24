@@ -3943,6 +3943,7 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "iced_test",
+ "objc2 0.6.5",
  "png 0.18.1",
  "reims-ctl",
  "rfd",

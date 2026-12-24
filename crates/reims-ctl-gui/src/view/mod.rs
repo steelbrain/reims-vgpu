@@ -10,7 +10,7 @@ mod vm;
 
 use crate::app::{App, Message, Page};
 use crate::icon::{self, Icon};
-use crate::theme::{self, STRONG, Tones, tones};
+use crate::theme::{self, MONO, STRONG, Tones, tones};
 use crate::widget::{Look as Button, inert, press};
 use iced::widget::{column, container, row, scrollable, space, stack, text};
 use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
@@ -28,6 +28,7 @@ pub fn window(app: &App) -> E<'_> {
         column![main(app, board), status(app, board)]
     ];
     let over = match &board.dialog {
+        _ if app.leaving.is_some() => Some(leaving()),
         Some(Dialog::Question {
             title,
             body,
@@ -199,9 +200,6 @@ fn status<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     let Some((said, tone)) = &board.status else {
         return space().into();
     };
-    if app.hushed.as_ref() == Some(said) {
-        return space().into();
-    }
     let (i, color): (Icon, fn(&Tones) -> Color) = match tone {
         Tone::Ok => (icon::CHECK, |t| t.good),
         Tone::Info => (icon::RIGHT, |t| t.quiet),
@@ -213,7 +211,7 @@ fn status<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         text(said.as_str()).size(13).width(Fill),
         press(Button::Quiet, icon::small(icon::CLOSE, 16.0, |t| t.quiet))
             .padding(5)
-            .on(Message::Hush),
+            .on(Message::Ask(Ask::Hush)),
     ]
     .spacing(10)
     .align_y(Center);
@@ -234,7 +232,7 @@ fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
             _ => Button::Plain,
         };
         button(look, None, &a.label)
-            .on(Message::Ask(Ask::Answer(i)))
+            .on(Message::Ask(Ask::Answer(title.to_string(), i)))
             .into()
     });
     let body = scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
@@ -242,6 +240,22 @@ fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
         title,
         container(body).max_height(360).into(),
         row(buttons).spacing(10).wrap().vertical_spacing(10).into(),
+    )
+}
+
+/// Whether to lose what was filled in ([`App::leaving`]).
+fn leaving<'a>() -> E<'a> {
+    boxed(
+        "Discard your changes?",
+        body("What you filled in on this page isn't saved.")
+            .width(Fill)
+            .into(),
+        row![
+            button(Button::Plain, None, "Keep editing").on(Message::Leave(false)),
+            button(Button::Grave, None, "Discard").on(Message::Leave(true)),
+        ]
+        .spacing(10)
+        .into(),
     )
 }
 
@@ -361,12 +375,37 @@ fn notice<'a>(i: Icon, color: fn(&Tones) -> Color, inner: impl Into<E<'a>>) -> E
         .into()
 }
 
-fn problem<'a>(s: impl text::IntoFragment<'a>) -> E<'a> {
-    notice(icon::ALERT, |t| t.warn, body(s).width(Fill))
+fn problem<'a>(s: impl Into<String>) -> E<'a> {
+    let s = s.into();
+    let commands = commands(&s);
+    let said = column![body(s).width(Fill)].spacing(10).push(commands);
+    notice(icon::ALERT, |t| t.warn, said)
 }
 
 fn error<'a>(s: &str) -> E<'a> {
-    notice(icon::ALERT, |t| t.bad, body(capital(s)).width(Fill))
+    let said = column![body(capital(s)).width(Fill)]
+        .spacing(10)
+        .push(commands(s));
+    notice(icon::ALERT, |t| t.bad, said)
+}
+
+/// The commands that `said` names, each with a button that copies it.
+fn commands<'a>(said: &str) -> Option<E<'a>> {
+    let all = crate::commands::of(said);
+    let rows = all.iter().map(|c| {
+        row![
+            text(c.clone())
+                .font(MONO)
+                .size(13)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            button(Button::Plain, None, "Copy").on(Message::Copy(c.clone())),
+        ]
+        .spacing(12)
+        .align_y(Center)
+        .into()
+    });
+    (!all.is_empty()).then(|| column(rows).spacing(8).into())
 }
 
 /// The dot of a VM's state.

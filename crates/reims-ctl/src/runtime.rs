@@ -3989,6 +3989,17 @@ fn request_at(timeout: Option<Duration>) -> Option<Duration> {
     timeout.map(|t| t / 3)
 }
 
+/// How long a stop of `vm` waits for a guest that asks the person about unsaved work, before it is
+/// told to shut down without asking ([`request_at`]), or, on VMware SVGA, whose guest can't be told,
+/// is powered off; None where it waits as long as that takes.
+pub fn told_after(vm: &Vm) -> Option<Duration> {
+    let timeout = vm.config.stop_timeout();
+    match vm.config.graphics().library() {
+        true => request_at(timeout),
+        false => timeout,
+    }
+}
+
 /// Asks the guest on QMP's `sock` to shut down through its display device: the reims-graphics
 /// device posts the request to the guest's kext, and a launchd job RgfxGate writes runs
 /// macOS's own `/sbin/shutdown -h now`, which Setup Assistant does not hold up

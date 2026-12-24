@@ -246,6 +246,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         &same,
     );
     let device = |name: &str, what: &str, notes: &[&str], given, here| Device {
+        key: what.into(),
         name: name.into(),
         what: what.into(),
         notes: notes.iter().map(ToString::to_string).collect(),
@@ -409,7 +410,7 @@ mod tests {
         w.click("Cancel").unwrap();
         let said: Vec<Message> = w.into_messages().collect();
         assert!(
-            matches!(said[..], [Message::Ask(Ask::Answer(0))]),
+            matches!(said[..], [Message::Ask(Ask::Answer(_, 0))]),
             "{said:?}"
         );
     }

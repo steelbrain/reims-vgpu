@@ -54,8 +54,9 @@ pub fn snapshots<'a>(
         E::from(card(quiet("No snapshots yet.")))
     } else {
         rows(
-            (shots.iter().enumerate())
-                .map(|(i, s)| {
+            (shots.iter())
+                .map(|s| {
+                    let named = |ask: fn(String) -> Ask| Message::Ask(ask(s.name.clone()));
                     row![
                         column![
                             text(s.name.as_str()).font(STRONG).size(14),
@@ -64,11 +65,11 @@ pub fn snapshots<'a>(
                         .spacing(2)
                         .width(Fill),
                         button(Look::Plain, None, "Go back to it")
-                            .on_maybe((!running).then_some(Message::Ask(Ask::RestoreSnapshot(i)))),
+                            .on_maybe((!running).then(|| named(Ask::RestoreSnapshot))),
                         button(Look::Quiet, None, "Rename")
-                            .on(Message::Ask(Ask::RenameSnapshot(i))),
+                            .on(named(Ask::RenameSnapshot)),
                         press(Look::Quiet, icon::small(icon::TRASH, 18.0, |t| t.bad))
-                            .on(Message::Ask(Ask::DeleteSnapshot(i))),
+                            .on(named(Ask::DeleteSnapshot)),
                     ]
                     .spacing(8)
                     .align_y(Center)
@@ -104,8 +105,8 @@ pub fn given<'a>(
     }
     if !devices.is_empty() {
         all = all.push(rows(
-            (devices.iter().enumerate())
-                .map(|(i, d)| {
+            (devices.iter())
+                .map(|d| {
                     let mut about = d.what.clone();
                     if !d.here {
                         about.push_str(" · not here now");
@@ -123,7 +124,7 @@ pub fn given<'a>(
                         column![text(d.name.as_str()).font(STRONG).size(14), small(about)]
                             .spacing(2)
                             .width(Fill),
-                        button(Look::Plain, None, label).on(Message::Ask(Ask::Give(i))),
+                        button(Look::Plain, None, label).on(Message::Ask(Ask::Give(d.key.clone()))),
                     ]
                     .spacing(12)
                     .align_y(Center)
@@ -149,8 +150,8 @@ pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
         all.push(card(quiet("Nothing is downloaded.")))
     } else {
         all.push(rows(
-            (files.iter().enumerate())
-                .map(|(i, d)| {
+            (files.iter())
+                .map(|d| {
                     row![
                         column![
                             text(d.what.as_str()).font(STRONG).size(14),
@@ -160,7 +161,7 @@ pub fn downloads<'a>(files: &'a [Download], total: &'a str) -> E<'a> {
                         .width(Fill),
                         text(d.size.as_str()).size(14),
                         press(Look::Quiet, icon::small(icon::TRASH, 18.0, |t| t.bad))
-                            .on(Message::Ask(Ask::DeleteDownload(i))),
+                            .on(Message::Ask(Ask::DeleteDownload(d.name.clone()))),
                     ]
                     .spacing(12)
                     .align_y(Center)

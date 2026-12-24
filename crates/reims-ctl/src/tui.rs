@@ -499,6 +499,8 @@ struct App {
     ipsws_asked: bool,
     /// The works `spawn` started: the last one's id.
     spawned: u64,
+    /// The settings of the VM whose edit form opened last, as that form, by its id, shows them.
+    opened: Option<(u64, crate::vm::Config)>,
     /// The forms closed while the work they started runs, by its id: one whose work fails
     /// opens again.
     closed_forms: BTreeMap<u64, (FormKind, Form)>,
@@ -555,6 +557,7 @@ impl App {
             ipsw_catalog: None,
             ipsws_asked: false,
             spawned: 0,
+            opened: None,
             closed_forms: BTreeMap::new(),
             failed_forms: Vec::new(),
             failed_errors: Vec::new(),
@@ -2786,6 +2789,7 @@ impl App {
             ""
         };
         let form = Form::new(&format!("Edit {}{note}", c.name), "save", fields);
+        self.opened = Some((form.id, c.clone()));
         self.overlay = Some(Overlay::Form(FormKind::Edit(c.name.clone()), form));
     }
 
@@ -2849,7 +2853,15 @@ impl App {
             }
             FormKind::Edit(name) => {
                 let was = Registry::load()?.open(name)?;
+                let opened = self.opened.as_ref().filter(|o| o.0 == f.id);
                 let (mut vm, (installer, picker, image, wireless)) = Vm::change(&was.dir, |vm| {
+                    // Each field is saved: one that a command changed meanwhile would go back.
+                    if opened.is_some_and(|(_, shown)| *shown != vm.config) {
+                        bail!(
+                            "{name}'s settings changed since you opened them here: close this, and \
+                             open them again"
+                        );
+                    }
                     let installer = installer_change(vm, f)?;
                     let picker = picker_change(vm, f)?;
                     let graphics = vm.config.graphics();
@@ -2878,6 +2890,8 @@ impl App {
                     }
                     Ok((installer, picker, image, wireless))
                 })?;
+                // Submitted again, after a failure of what follows, it finds its own changes.
+                self.opened = None;
                 if wireless {
                     self.wireless_on = Some(name.clone());
                 }
@@ -4297,6 +4311,8 @@ struct GivenView {
 /// A row of [`GivenView`]: a device's or a disk's name, its IDs or its file, what to say of it,
 /// whether the VM has it, and whether this host does.
 struct GivenRow {
+    /// What the row is told from every other by, in another read of the list too.
+    key: String,
     name: String,
     what: String,
     notes: Vec<String>,
@@ -4333,6 +4349,7 @@ fn usb_view(
         none: (rows.is_empty() || unlisted.is_some()).then(|| usb::none_listed(unlisted)),
         rows: (rows.iter())
             .map(|r| GivenRow {
+                key: r.key(),
                 name: r.name().into(),
                 what: r.id(),
                 notes: r.notes(devices),
@@ -4376,6 +4393,7 @@ fn disks_view(
         none: (rows.is_empty()).then(|| "This host has no disks to list.".into()),
         rows: (rows.iter())
             .map(|r| GivenRow {
+                key: r.key(),
                 name: r.name(),
                 what: r.path().display().to_string(),
                 notes: r.notes(own),
@@ -5379,7 +5397,7 @@ mod tests {
     }
 
     /// A stopped VM's row, whose files do not exist.
-    fn vm_row(name: &str) -> VmRow {
+    pub(super) fn vm_row(name: &str) -> VmRow {
         let config = format!(
             r#"
             name = "{name}"
@@ -5515,6 +5533,44 @@ mod tests {
         assert_eq!(saved.memory_mib, 6144);
         let controller = saved.q35.unwrap().disk_controller;
         assert_eq!(controller, Some(DiskController::Nvme));
+    }
+
+    /// An edit form left open while a command changes the VM's settings saves nothing over them,
+    /// and says so; one opened after it saves.
+    #[test]
+    fn an_edit_puts_back_nothing_that_changed_meanwhile() {
+        let env = crate::testenv::Env::new("tui-edit-meanwhile");
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        vm.save().unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let mut app = App::with(LINUX);
+        app.reload().unwrap();
+        app.table.select(Some(0));
+        app.open_edit();
+        let Some(Overlay::Form(kind, mut f)) = app.overlay.take() else {
+            panic!("no form");
+        };
+        vm.config.memory_mib = 6144;
+        vm.save().unwrap();
+        f.set_text("cpus", "3");
+        let e = app.submit(&kind, &mut f).unwrap_err().to_string();
+        assert!(e.contains("changed since you opened them"), "{e}");
+        assert_ne!(Vm::load(&dir).unwrap().config.cpus, 3);
+
+        app.reload().unwrap();
+        app.open_edit();
+        let Some(Overlay::Form(kind, mut f)) = app.overlay.take() else {
+            panic!("no form");
+        };
+        f.set_text("cpus", "3");
+        app.submit(&kind, &mut f).unwrap();
+        let saved = Vm::load(&dir).unwrap().config;
+        assert_eq!((saved.cpus, saved.memory_mib), (3, 6144));
     }
 
     /// A start of a paused VM says that R resumes it, but where the hypervisor failed on it,

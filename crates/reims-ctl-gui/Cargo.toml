@@ -39,6 +39,10 @@ reims-ctl = { path = "../reims-ctl" }
 # The system's own dialogs to choose a file, by the desktop portal on Linux.
 rfd = { version = "0.18.0", default-features = false, features = ["wayland", "xdg-portal"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The app menu's Quit (src/quit.rs); winit and rfd have it too.
+objc2 = "0.6.5"
+
 [dev-dependencies]
 iced_test = "0.14.0"
 reims-ctl = { path = "../reims-ctl", features = ["samples"] }

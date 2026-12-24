@@ -7,7 +7,7 @@ use iced::futures::{SinkExt, StreamExt, channel::mpsc};
 use iced::theme::Mode;
 use iced::widget::{image, operation, text_editor};
 use iced::{Element, Event, Size, Subscription, Task, Theme, event, keyboard, window};
-use reims_ctl::desktop::{self, Ask, Board, Dialog, Form, Purpose, Session, TextOf, Value};
+use reims_ctl::desktop::{self, Ask, Board, Dialog, Field, Form, Purpose, Session, TextOf, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -83,7 +83,8 @@ pub enum Message {
     Explain(&'static str),
     /// Opens or closes the VM's advanced part.
     Advanced,
-    Hush,
+    /// Goes on with what would lose what was filled in, or not ([`App::leaving`]).
+    Leave(bool),
     Copy(String),
     Log(text_editor::Action),
     Key(Key),
@@ -93,6 +94,20 @@ pub enum Message {
     /// The mouse came to the window.
     Entered,
     CloseAsked,
+}
+
+impl Message {
+    /// Whether it goes away from the open form.
+    fn leaves(&self) -> bool {
+        matches!(
+            self,
+            Message::Select(_)
+                | Message::Page(_)
+                | Message::CloseAsked
+                | Message::Key(Key::Escape)
+                | Message::Ask(Ask::Close | Ask::Create(_) | Ask::Downloads | Ask::Quit)
+        )
+    }
 }
 
 /// A key that no widget took.
@@ -118,8 +133,8 @@ pub struct App {
     pub every: bool,
     pub explained: BTreeSet<&'static str>,
     pub advanced: bool,
-    /// The status the person closed.
-    pub hushed: Option<String>,
+    /// What the person did that would lose what they filled in, while they are asked whether to.
+    pub leaving: Option<Box<Message>>,
     pub size: Size,
     /// The program to run in this one's place, once the window closed.
     pub next: Option<PathBuf>,
@@ -162,6 +177,10 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if self.leaving.is_none() && self.unsaved() && message.leaves() {
+            self.leaving = Some(Box::new(message));
+            return Task::none();
+        }
         match message {
             Message::Started(s) => self.session = Some(s),
             Message::Told(desktop::Update::Board(b)) => self.told(*b),
@@ -239,10 +258,13 @@ impl App {
                 }
             }
             Message::Advanced => self.advanced = !self.advanced,
-            Message::Hush => {
-                self.hushed = (self.board.as_ref())
-                    .and_then(|b| b.status.as_ref())
-                    .map(|s| s.0.clone());
+            Message::Leave(on) => {
+                if let Some(message) = self.leaving.take()
+                    && on
+                {
+                    self.filling = None;
+                    return self.update(*message);
+                }
             }
             Message::Copy(s) => return iced::clipboard::write(s),
             Message::Log(action) => {
@@ -263,6 +285,8 @@ impl App {
                 }
             }
             Message::Opened(id, s) => {
+                #[cfg(target_os = "macos")]
+                crate::quit::closes_the_window();
                 self.size = s;
                 return window::monitor_size(id).then(move |screen| match screen {
                     Some(screen) if !fits(screen) => window::maximize(id, true),
@@ -284,7 +308,28 @@ impl App {
         self.ask(Ask::Picture { vm, asked: false });
     }
 
+    /// Whether the open form of a VM holds what the person changed; one whose work runs is kept.
+    fn unsaved(&self) -> bool {
+        let open = self.board.as_ref().and_then(|b| b.dialog.as_ref());
+        let idle = matches!(open, Some(Dialog::Form { busy: None, .. }));
+        let of_a_vm = |f: &&Filling| !matches!(f.purpose, Purpose::Snapshot { .. });
+        idle && self.filling.as_ref().filter(of_a_vm).is_some_and(|f| {
+            let same = |was: &Field| f.form.fields.iter().any(|now| now.same(was));
+            !f.was.fields.iter().all(same)
+        })
+    }
+
     fn key(&mut self, k: Key) -> Task<Message> {
+        if self.leaving.is_some() {
+            // The question lies over the page: Escape stays, and Tab goes on to its buttons.
+            match k {
+                Key::Escape => self.leaving = None,
+                Key::Next => return operation::focus_next(),
+                Key::Previous => return operation::focus_previous(),
+                Key::New => {}
+            }
+            return Task::none();
+        }
         match k {
             Key::Next => return operation::focus_next().chain(crate::reveal::focused()),
             Key::Previous => {
@@ -299,9 +344,9 @@ impl App {
                 }
             }
             Key::Escape => match self.board.as_ref().and_then(|b| b.dialog.as_ref()) {
-                Some(Dialog::Question { answers, .. }) => {
+                Some(Dialog::Question { title, answers, .. }) => {
                     match answers.iter().position(|a| a.cancels) {
-                        Some(i) => self.ask(Ask::Answer(i)),
+                        Some(i) => self.ask(Ask::Answer(title.clone(), i)),
                         None => self.ask(Ask::Close),
                     }
                 }
@@ -350,6 +395,9 @@ impl App {
             // A question over a form is of the session's own; the form is gone with it.
             _ => self.filling = None,
         }
+        if self.filling.is_none() {
+            self.leaving = None;
+        }
         self.log = match &board.dialog {
             Some(Dialog::Text {
                 text,
@@ -374,10 +422,6 @@ impl App {
             },
             _ => None,
         };
-        let status = board.status.as_ref().map(|s| &s.0);
-        if self.hushed.is_some() && self.hushed.as_ref() != status {
-            self.hushed = None;
-        }
         // The VM that is shown runs now, or another one is shown.
         let shown = |b: &Board| {
             let card = b.vms.iter().find(|v| Some(&v.name) == b.selected.as_ref());

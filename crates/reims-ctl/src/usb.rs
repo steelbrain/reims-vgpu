@@ -433,6 +433,16 @@ impl Row {
         }
     }
 
+    /// What tells it from every other row, in another read of the devices too; one that was given
+    /// or taken back meanwhile is another.
+    pub fn key(&self) -> String {
+        let given = self.chosen.is_some();
+        match &self.device {
+            Some(d) => format!("{} {} {given}", d.port, d.id()),
+            None => format!("{:?}", self.chosen),
+        }
+    }
+
     pub fn name(&self) -> &str {
         match (&self.device, &self.chosen) {
             (Some(d), _) => &d.name,

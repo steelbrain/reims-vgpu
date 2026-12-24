@@ -491,6 +491,16 @@ impl Row {
         }
     }
 
+    /// What tells it from every other row, in another read of the disks too, as [`Row::same`]
+    /// does; one that was given or taken back meanwhile is another.
+    pub fn key(&self) -> String {
+        let given = self.chosen.is_some();
+        match &self.disk {
+            Some(d) => format!("{} {} {} {given}", d.path.display(), d.name, d.bytes),
+            None => format!("{:?}", self.chosen),
+        }
+    }
+
     pub fn name(&self) -> String {
         match (&self.disk, &self.chosen) {
             (Some(d), _) => d.label(),
