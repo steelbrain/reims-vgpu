@@ -233,11 +233,16 @@ hardware with `kVTDecodeFrame_EnableAsynchronousDecompression` set handed 60 of 
 each of its 60 frames −19092 (**measured** 2026-12-02, potluck job 78509). x86-64 guests
 stay off the service.
 
-With no service, the same guest on the 780M lists AppleGVA's `h264.gva` and `hevc.gva` among its
-hardware decoders and encoders, decodes H.264 and HEVC and HEIC's tiles and encodes H.264 and
-HEVC on the host, and its hardware H.264 and HEVC decodes equal the software decoder's pictures
-(**measured** 2026-12-02, potluck job 77840). It has no AV1 or VP9 decoder: a session of
-either fails −12906, whether it requires hardware or not.
+With no service, the same guest on the 780M lists AppleGVA's `h264.gva` and `hevc.gva` among
+its hardware decoders and encoders, decodes H.264 and HEVC and HEIC's tiles and encodes H.264
+and HEVC on the host, and its hardware H.264 and HEVC decodes equal the software decoder's
+pictures (**measured** 2026-12-02, potluck job 77840). A session of AV1 or VP9 fails −12906,
+whether it requires hardware or not. For AV1 that is macOS's own rule, and no GPU driver is
+asked: the guest lists Apple's software decoder (`com.apple.videotoolbox.videodecoder.av1.sw`),
+but macOS gives it only to its own programs. An M3's macOS 27.0.1 lists the same decoder, and
+answers −12906 to a session that allows no hardware (**measured** 2026-12-23, in x86-64 guests
+of macOS 15.8.2 and 26.7.5, potluck job 116527, and on the M3). What an Intel Mac without an
+AV1 decoder in its GPU answers an app's session is not measured.
 
 The service was offered to x86-64 guests on the strength of a run under WHPX: on an x86-64
 macOS 26.7.1 guest (iMac20,1, on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1),

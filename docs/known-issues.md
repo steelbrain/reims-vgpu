@@ -153,18 +153,18 @@ Your GPU may decode or encode video formats that the guest doesn't get from it. 
 we found no way in macOS to hand the work to our virtual GPU, so the guest uses its own software,
 or has no player for them at all:
 
-- **VP9 and AV1 decoding on Intel Mac guests.** macOS 26.7.2 sends VP9 to a GPU driver like
-  ours, but never tells it where to put each decoded picture, and it has no AV1 decoder that a GPU
-  driver can serve. Intel macOS 26 also has the route arm64 guests use for these. We tried it on
-  an NVIDIA and an AMD GPU: it took H.264 decoding and encoding off your GPU, and every video it
-  took failed to decode. So our virtual GPU doesn't offer that route to Intel Mac guests: macOS
-  there has no AV1 decoder of its own, and Safari decodes VP9 in its own software
-  ([video/devices.md](video/devices.md), "VideoToolbox's paravirtual path on x86-64 guests").
-  Safari would use the route only where macOS knows it runs in a virtual machine, and the
-  virtual machines reims-ctl makes hide that from macOS for now.
+- **VP9 and AV1 decoding on Intel Mac guests.** macOS 26.7.2 sends VP9 to a GPU driver like ours,
+  but never tells it where to put each decoded picture, and it asks no GPU driver to decode AV1.
+  Intel macOS 26 also has the route arm64 guests use for these. We tried it on an NVIDIA and an
+  AMD GPU: it took H.264 decoding and encoding off your GPU, and every video it took failed to
+  decode. So our virtual GPU doesn't offer that route to Intel Mac guests: macOS there has a
+  software AV1 decoder but gives it only to its own programs, and Safari decodes VP9 in its own
+  software ([video/devices.md](video/devices.md), "VideoToolbox's paravirtual path on x86-64
+  guests"). Safari would use the route only where macOS knows it runs in a virtual machine, and
+  the virtual machines reims-ctl makes hide that from macOS for now.
 - **VP9 and AV1 on arm64 guests on a Mac.** On a Mac host, our virtual GPU decodes H.264 and HEVC
-  only, and macOS in a virtual machine has no VP9 or AV1 decoder of its own. So VP9 and AV1 videos
-  have no player in the guest there.
+  only, and macOS in a virtual machine gives apps no VP9 or AV1 decoder of its own. So VP9 and AV1
+  videos have no player in the guest there.
 - **AV1 at 4:4:4, 4:2:2 or 12 bits on arm64 guests.** On a Linux host, arm64 guests decode AV1 on
   your GPU in its common form: 4:2:0 colour at 8 or 10 bits. Other AV1 videos have no player in
   the guest: your GPU's AV1 decoder doesn't decode 4:4:4 or 4:2:2, and its 12-bit pictures would

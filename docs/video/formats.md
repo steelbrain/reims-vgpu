@@ -130,11 +130,11 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   and 77247. VideoToolbox's paravirtual service, which x86-64 guests are kept off, decoded
   VP9 for an asynchronous caller and failed a synchronous one ([devices.md](devices.md),
   "VideoToolbox's paravirtual path on x86-64 guests"; boot 78509, Radeon 780M).
-- **F4. AV1 decode on x86-64 guests.** Neither AppleGVA nor the x86-64 plug-ins have an AV1
-  decoder ([devices.md](devices.md), "AV1 on arm64 guests"). VideoToolbox's paravirtual service,
-  which x86-64 guests are kept off, decoded AV1 for an asynchronous caller and failed a
-  synchronous one ([devices.md](devices.md), "VideoToolbox's paravirtual path on x86-64 guests";
-  boot 78509, Radeon 780M).
+- **F4. AV1 decode on x86-64 guests.** AppleGVA has no AV1 decoder, and macOS keeps its software
+  one from apps ([devices.md](devices.md), "VideoToolbox's paravirtual path on x86-64 guests").
+  VideoToolbox's paravirtual service, which x86-64 guests are kept off, decoded AV1 for an
+  asynchronous caller and failed a synchronous one ([devices.md](devices.md), "VideoToolbox's
+  paravirtual path on x86-64 guests"; boot 78509, Radeon 780M).
 - **F5. MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1 and VP8 decode; VP9 and AV1 encode; H.264 High 4:4:4
   and Stereo encode.** On either guest, no key or codec entry in the guest's frameworks lets a GPU
   driver take these ([known-issues.md](../known-issues.md), "Some video formats don't use your
@@ -155,9 +155,9 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
     decode (`UVCFrameProcessorMJPEGDecodeGVA`), which first asks `AVFJPG_GetJPEGDecodeAvailability`.
     No route here brings a camera to a guest. Evidence: that Mac's registry,
     in potluck job 78260.
-- **F7. AV1 beyond 4:2:0 at 8 and 10 bits.** The guest's AV1 decoder takes 4:2:0 at 8 and 10
-  bits. A 12-bit picture would lose two bits on its way to the guest, and macOS in a VM has no AV1
-  decoder of its own ([known-issues.md](../known-issues.md)).
+- **F7. AV1 beyond 4:2:0 at 8 and 10 bits.** The guest's AV1 decoder takes 4:2:0 at 8 and 10 bits.
+  A 12-bit picture would lose two bits on its way to the guest, and macOS in a VM gives apps no
+  AV1 decoder of its own ([known-issues.md](../known-issues.md)).
 - **F8. VP9 4:2:2 on iHD.** iHD's profile 1 and 3 decoders make 4:2:2 render targets but list no
   4:2:2 surfaces, and they fail a 4:2:2 frame's decode into any surface ([devices.md](devices.md),
   "VP9's profiles 1 and 3 on arm64 guests").
