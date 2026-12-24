@@ -3095,6 +3095,25 @@ memory is over a page. With 16 KiB pages that takes 256 entries, which
 which `vmapple` does not offer, has 64. The guest's driver and its memory are
 the same under KVM, where the stall was not looked for.
 
+### arm64 guests: a request to a running vCPU
+
+QEMU's main loop stops the guest's CPUs, or runs work on one of them, and
+waits until they have answered: at a pause, a restart and the end of a VM, for
+the counter's step after the Mac has slept (`hvf_host_woke`,
+target/arm/hvf/hvf.c), and for each read of the guest's registers or memory
+through the monitor. Under HVF it asks with `hv_vcpus_exit()`. With the vGIC,
+a request that comes while the vCPU's own exit is on its way back, as after an
+access to a device, counts as answered by that exit, and the next
+`hv_vcpu_run()` runs the guest on. So `hvf_arch_vcpu_exec` reads
+`exit_request`, which QEMU sets before it asks, before each run, as KVM's loop
+does. QEMU's `tests/qtest/hvf-vcpu-exit-test.c` holds it.
+
+**Measured** without that read, under HVF on an M3 Max, macOS 27.3,
+2026-12-24: the fifth `xp` after a login got no answer in 136 s. The main loop
+waited in `run_on_cpu()` for vCPU 0, which ran the guest all that time, and a
+login over ssh got no answer either, as the guest's network goes through the
+main loop.
+
 ### arm64 guests: USB passthrough
 
 On a Linux host, an arm64 VM takes the host's USB devices as an x86-64 VM
