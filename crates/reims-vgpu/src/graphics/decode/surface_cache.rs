@@ -15023,6 +15023,14 @@ pub(super) mod tests {
         Arc::clone(&r.dec.caches().now)
     }
 
+    /// Has at least `count` of the rig's kept pieces idle, those it lacks made here.
+    pub(crate) fn idle_pieces(r: &Rig, count: usize) {
+        let spares = Arc::clone(&r.dec.caches().spares);
+        let pieces = spares.pieces(&r.device, &vec![1; count], true, &clock(r));
+        give_back(pieces.unwrap());
+        assert!(spares.held().0.len() >= count, "kept, not let go of");
+    }
+
     /// The id of the staging piece the rig's next copy of a cache takes: its caches' one idle kept
     /// piece, made here where there is none yet. Copies in flight at once take others.
     pub(crate) fn pages_id(r: &Rig) -> u64 {

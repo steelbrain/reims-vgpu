@@ -517,9 +517,9 @@ mod tests {
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_generation, cache_id, complete_one,
         complete_round, complete_staged, copies, counted, download, download_answered,
-        encoder_message, encoder_with, eventually, fail_one, fail_staged, failed, lock_while_read,
-        pages_id, queues, ram_at, ram_bytes, reading, release, surface_texture, surface_texture_as,
-        surface_textures, surfaces_message, use_flagged, use_surfaces, ways,
+        encoder_message, encoder_with, eventually, fail_one, fail_staged, failed, idle_pieces,
+        lock_while_read, pages_id, queues, ram_at, ram_bytes, reading, release, surface_texture,
+        surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces, ways,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
     use super::*;
@@ -3055,7 +3055,8 @@ mod tests {
 
     /// A release whose copy goes through a buffer that holds no memory has it made on the
     /// releases' pace's thread, once, so the ring-0 thread that asked it waits for no make, though
-    /// a kept piece is idle for the copy
+    /// a kept piece is idle for each the copy takes: the pages' fill of the buffer, which lacks
+    /// them, and the copy out
     #[test]
     fn a_releases_buffer_memory_is_made_off_its_ring() {
         use reims_vgpu_vulkan::core::testkit::impls::device::SCRATCH_BUFFER;
@@ -3066,6 +3067,7 @@ mod tests {
         write(&mut r, 0x100, 21, (32, 8));
         complete_staged(&r);
         assert_eq!(r.p.call_log().count(MAKE_MEMORY), 0, "filled straight");
+        idle_pieces(&r, 2);
         let mark = r.p.call_log().mark();
         let released = release(&r, BLOCK);
         assert!(eventually(|| {
