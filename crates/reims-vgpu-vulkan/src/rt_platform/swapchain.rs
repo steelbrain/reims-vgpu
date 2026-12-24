@@ -2083,12 +2083,13 @@ mod tests {
             assert_eq!(work.commit(), Ok(()));
             work
         };
-        // Work for about 200 ms on the GPU at hand, sized from 16 fills timed first.
-        let t0 = std::time::Instant::now();
+        // Work for about 200 ms on the GPU at hand, sized from the time 16 fills ran there first:
+        // the test's own wait for them also counts what a busy host adds.
         let timed = fills(16);
         timed.wait_until_completed();
-        let per_fill = t0.elapsed().as_secs_f64() / 16.0;
-        let count = (0.2 / per_fill.max(1e-6)).clamp(64.0, 16384.0) as u64;
+        let (start, end) = (timed.rt().gpu_start_time(), timed.rt().gpu_end_time());
+        let sixteen = end.saturating_sub(start).max(1);
+        let count = (16 * 200_000_000 / sixteen).clamp(64, 16384);
         let submissions = || device.rt().counters().metrics().submissions;
         let before = submissions();
         let work = fills(count);
