@@ -45,7 +45,8 @@ struct Programs {
 impl Programs {
     fn here() -> Option<Programs> {
         let exe = crate::install::this_exe()?;
-        let named = |name: &str| exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let named =
+            |name: &str| exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         Some(Programs {
             ctl: named("reims-ctl"),
             gui: Some(named("reims-ctl-gui")).filter(|g| g.is_file()),
@@ -176,7 +177,11 @@ fn write_all(
         _ => "computer",
     };
     let hidden = programs.gui.is_some();
-    let mut entries = vec![("reims-vgpu.desktop", &programs.ctl, Opens::Terminal { hidden })];
+    let mut entries = vec![(
+        "reims-vgpu.desktop",
+        &programs.ctl,
+        Opens::Terminal { hidden },
+    )];
     if let Some(gui) = &programs.gui {
         entries.push(("reims-ctl-gui.desktop", gui, Opens::Window));
     }
@@ -266,7 +271,10 @@ fn write_app(app: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
         }
     }
     let quoted = path.replace('\'', r"'\''");
-    put(&program, format!("#!/bin/sh\nexec '{quoted}' \"$@\"\n").as_bytes())?;
+    put(
+        &program,
+        format!("#!/bin/sh\nexec '{quoted}' \"$@\"\n").as_bytes(),
+    )?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -396,7 +404,12 @@ pub fn keep() {
     };
     let dir = crate::paths::apps_dir();
     #[cfg(target_os = "linux")]
-    write_all(&dir, &crate::paths::data_dir().join("icon.png"), &programs, false);
+    write_all(
+        &dir,
+        &crate::paths::data_dir().join("icon.png"),
+        &programs,
+        false,
+    );
     #[cfg(not(target_os = "linux"))]
     if let Some(gui) = &programs.gui {
         let _ = write_one(&app(&dir).0, gui, false);
@@ -441,7 +454,11 @@ mod tests {
         assert!(!gui.contains("NoDisplay"), "{gui}");
         let hidden = Opens::Terminal { hidden: true };
         let vms = text(Path::new("/b/reims-ctl"), hidden, "/i.png").unwrap();
-        for line in ["Terminal=true", "NoDisplay=true", "StartupWMClass=reims-vgpu"] {
+        for line in [
+            "Terminal=true",
+            "NoDisplay=true",
+            "StartupWMClass=reims-vgpu",
+        ] {
             assert!(vms.lines().any(|l| l == line), "{line}: {vms}");
         }
     }

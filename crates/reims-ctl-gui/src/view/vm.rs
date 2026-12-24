@@ -29,8 +29,13 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     ]
     .spacing(16)
     .align_y(Center);
-    let none = More::default();
-    let more = card.more.as_ref().unwrap_or(&none);
+    static NONE: More = More {
+        state: String::new(),
+        facts: Vec::new(),
+        problems: Vec::new(),
+        guide: None,
+    };
+    let more = card.more.as_ref().unwrap_or(&NONE);
     let mut all = column![].spacing(18);
     if card.look == Look::Busy {
         all = all.push(super::card(progress(&card.word)));
