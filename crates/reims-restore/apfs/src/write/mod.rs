@@ -744,7 +744,8 @@ mod tests {
 
         let built = super::fsbuild::build(&items, super::FORMAT_TIME).unwrap();
         let of = built.stream_items.clone();
-        let new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
+        let mut new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
+        (new.system, new.group) = (true, [0x77; 16]);
         let kept = Some(&d.kept);
         let formed = super::container(
             block_count,
