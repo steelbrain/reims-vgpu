@@ -298,12 +298,16 @@ mod tests {
         assert!(sorted, "oldest first, each release once");
     }
 
-    /// README.md names the table's releases, for a user who reads it before the tool.
+    /// docs/using-reims-ctl.md names the table's releases, for a user who reads it before the tool.
     #[test]
-    fn the_readme_names_the_tables_releases() {
-        let readme = include_str!("../../../README.md");
+    fn the_docs_name_the_tables_releases() {
+        let doc = include_str!("../../../docs/using-reims-ctl.md");
         for r in RELEASES {
-            assert!(readme.contains(r.version), "README.md: {}", r.version);
+            assert!(
+                doc.contains(r.version),
+                "docs/using-reims-ctl.md: {}",
+                r.version
+            );
         }
     }
 

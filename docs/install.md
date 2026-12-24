@@ -1,0 +1,89 @@
+# Installing and updating reims-ctl
+
+What your computer needs, how to install `reims-ctl`, and how to keep it up to date.
+[using-reims-ctl.md](using-reims-ctl.md) goes on from there.
+
+## Which macOS runs where
+
+x86-64 macOS needs an x86-64 Linux host or an x86-64 Windows PC. Our drivers load on macOS 11
+and later; we've tested macOS 26 on an RTX 5080 laptop GPU and a Radeon 780M on Linux, and on an
+Intel UHD 630 on Windows 11, and booted macOS 11 to 15 on Linux. A contributor has also booted x86-64
+macOS 27 to its desktop on a Windows host with a Radeon 780M; we haven't run it ourselves yet.
+
+On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kernel hands an AMD
+GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
+an older kernel, and `reims-ctl doctor` shows the kernel it found.
+
+If your host's CPU gives VMs no AES instructions (AES-NI turned off in its firmware settings, or a
+host that is itself a VM), macOS does its encryption in software and uses more CPU; `reims-ctl`
+tells you at each start.
+
+arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, and the same virtual
+GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
+x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much slower;
+we've checked macOS 14, 15 and 26 that way. An x86-64 Windows PC runs them emulated the same way,
+also much slower. On Windows we have only a contributor's report so far: macOS 27.2.1 restored and
+booted to its desktop on Windows 11, on a laptop with a 12th-generation Intel Core i7 and an RTX
+3060 Laptop GPU; we haven't run one there ourselves yet. `reims-ctl` makes an arm64 VM by restoring
+macOS from an IPSW, Apple's restore image, onto a new disk, and boots it with Ambrosia, which adds
+our drivers to the guest as it starts. [qemu.md](qemu.md), "arm64 guests", has the
+details.
+
+## Before your first VM
+
+You need KVM (`/dev/kvm`) and a Vulkan driver; `reims-ctl gpus` lists the GPUs a
+VM can be given. The guest's memory reaches the GPU through `/dev/udmabuf`, whatever your GPU,
+so you need to be able to open it: without it the guest can crash at higher resolutions, at 4K
+even at its desktop. That means being in the group that owns it (usually `kvm`, the same group
+as `/dev/kvm`); a desktop session may let you open it anyway, but a VM started over ssh needs
+the group. `scripts/install-ctl.sh` offers to add you, and `reims-ctl` warns when you can't.
+
+On an NVIDIA GPU, raising `vm.max_map_count` makes things faster: past a point the GPU gets
+copies of the guest's memory instead of the memory itself. `reims-ctl doctor` and the
+installer tell you the value that avoids the copies, if yours is lower. It's optional: the
+guest works at your distribution's default.
+
+On Windows there's nothing to prepare once the installer has turned on the Windows Hypervisor
+Platform and you've restarted, and on a Mac there's nothing to prepare at all.
+
+## Install
+
+On Linux and Windows, download the archive for your computer from the
+[releases page](https://github.com/steelbrain/reims-vgpu/releases), unpack it into a folder of
+yours, and keep that folder whole. There's nothing else to install: run `bin/reims-ctl` in it. Its
+`THIRD-PARTY.txt` lists what it needs from your system, and `reims-ctl doctor` checks your computer
+and the install. The examples in these docs say `reims-ctl` alone, as if that `bin` folder were on
+your `PATH`.
+
+On a Mac, or to build it yourself anywhere, see [install-from-source.md](install-from-source.md).
+
+The releases also have an installer ISO for Reims OS, our Arch-based Linux system with
+`reims-ctl` on it.
+
+## Update
+
+```sh
+reims-ctl update
+```
+
+What that does depends on how you installed `reims-ctl`:
+
+- **From source**, it pulls the checkout, builds and installs again.
+- **From a prebuilt archive**, it downloads the newest weekly release, checks it against the
+  release's checksums and puts it in the same folder. It never builds. If it's stopped partway,
+  you still have the version you had, and running it again carries on.
+- **On Reims OS**, it updates the whole system, `reims-ctl` with it, like `sudo pacman -Syu`.
+
+`reims-ctl upgrade` is the same command; with a VM's name it upgrades that VM's macOS instead (Apple
+silicon VMs). A running VM keeps the QEMU it started with.
+
+To get changes sooner, run `reims-ctl update --channel nightly`: prebuilt archives and Reims OS then
+follow the nightly releases, one for each day that has changes. A source install has the development
+branch for that: `reims-ctl update --channel development`. `--channel stable` goes back. If your
+nightly is newer than the newest weekly, it stays until a newer weekly is out.
+
+If `reims-ctl update` in an archive says there's no install record, that archive is from before it
+could update itself. Replace it by hand once: download a newer archive and use its folder instead of
+the old one. Your VMs aren't in it, so they stay as they are.
+
+To uninstall, see [uninstall.md](uninstall.md); your VMs are in one of the folders it lists.

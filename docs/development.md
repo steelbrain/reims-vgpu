@@ -1,8 +1,42 @@
 # Developing reims-vgpu
 
 The repository's layout, its tests, and the Rust library's crates, commands, build profiles and
-features. [README.md](../README.md) lists what working on the code needs and the `make` targets,
-and [AGENTS.md](../AGENTS.md) has the rules for changing it.
+features. [AGENTS.md](../AGENTS.md) has the rules for changing it.
+
+## How the parts fit together
+
+The reims-graphics device (PCI `1234:5247`) and everything on both sides of it are ours. In the
+guest, our kexts drive the device, and our Metal bundle turns macOS's Metal calls into the
+device's command stream. On the host, QEMU's `reims-graphics-pci` hands that stream to the
+library, which runs it on Vulkan through [`metal2vulkan`](https://github.com/steelbrain/metal2vulkan)
+and draws the guest's display into a window of its own. On a Mac the library runs on Vulkan too,
+on Mesa's KosmicKrisp driver rather than on Metal, and the guest's side is built there. x86-64 VMs
+run on Linux and Windows hosts, and arm64 VMs under HVF on Apple silicon Macs, under KVM on arm64
+Linux and under TCG on x86-64 Linux and Windows ([qemu.md](qemu.md), "arm64 guests").
+
+The library's C API (`crates/reims-vgpu-c/include/reims_vgpu.h`, specified in [api.md](api.md)) is
+its interface to QEMU: `cargo xtask dist` writes the library, the header and a pkg-config package
+into `target/dist-vulkan`, which QEMU links. `scripts/install-ctl.sh` installs what it needs itself;
+working on the code needs what "What you need", below, lists.
+
+- The library: `crates/`. Core holds the behavior, generic over its platform; beside it are the
+  Vulkan platform, which runs on metal2vulkan, the reims-graphics device's host side
+  (`crates/reims-vgpu-graphics`), a display's window, host video on VA-API and NVDEC/NVENC, the Rust
+  API and the C API ("Crates", below).
+- The guest's side: `guest/`, the kexts that drive the device and the Metal bundle that turns the
+  guest's Metal calls into its command stream. `guest/prebuilt` holds the built set, which
+  reims-ctl puts in each VM's OpenCore image.
+- QEMU: `vendor/qemu` tracks
+  [`steelbrain/qemu-reims-vgpu@steelbrain/reims-vgpu-v11.2.0`](https://github.com/steelbrain/qemu-reims-vgpu/tree/steelbrain/reims-vgpu-v11.2.0):
+  `reims-graphics-pci` in C on the C API, which finds the library through pkg-config and links it
+  statically.
+- The option ROM: `firmware/`, the device's UEFI driver, in C, which the guest's firmware runs.
+  `firmware/prebuilt` holds the built ROM, which reims-ctl gives the device. `firmware/ambrosia`
+  is the device's driver module for Ambrosia, which gives an arm64 guest's firmware an early
+  console on the device, with our configuration of Ambrosia and the check of a guest's boot on it.
+- The Vulkan platform's runtime: metal2vulkan's public repository, at the commit the workspace's
+  `Cargo.toml` names.
+- VMs: `reims-ctl` (`crates/reims-ctl`) creates, boots and manages them.
 
 ## Repo layout
 
@@ -33,8 +67,16 @@ docs/
                             settings and environment variables
   architecture.md           how the code is built
   conventions.md            the conventions the code follows
-  development.md            this file: the layout, the tests, the crates
-                            and their commands
+  development.md            this file: what working on the code needs, the
+                            layout, the tests, the crates and their commands
+  install.md                what a user's computer needs, installing a
+                            release, updating
+  install-from-source.md    building and installing it instead
+  using-reims-ctl.md        creating and running VMs, and their windows
+  uninstall.md              what an install leaves where
+  known-issues.md           what a user can meet that is wrong today
+  wireless.md               Wi-Fi, Bluetooth and AirDrop in a VM
+  mcp-server.md             letting an AI client use a VM
   testing.md                how the code is tested, and the tags a claim
                             about Metal carries
   qemu.md                   QEMU on the library: its build, VM boots and
@@ -50,12 +92,75 @@ docs/
   video/                    the device's host video: what it answers, its
                             arms, the video crate and the open bugs
 assets/readme/              the README's screenshots
-LICENSE                     the license, and LICENSES/ its texts (README.md, License)
+LICENSE                     the license, and LICENSES/ its texts ("License", below)
 ```
+
+## What you need
+
+- A Linux host for the library and for VMs (on x86-64, x86-64 VMs under KVM and arm64 VMs under TCG;
+  on arm64, arm64 VMs under KVM; VMs on our GPU need Linux 7.2 or later), and an Apple silicon Mac
+  for the metallibs and the guest's kexts, where arm64 VMs run under HVF. Every Rust binary built on
+  the Mac is arm64 (`aarch64-apple-darwin`): rustc's arm64e target has no pointer authentication,
+  and its binaries crash before `main` (`rust-toolchain.toml`). An x86-64 Windows PC runs x86-64 VMs
+  under WHPX and arm64 VMs under TCG, with the library and QEMU built in MSYS2's CLANG64 shell
+  (`scripts/install.ps1`).
+- The toolchain `rust-toolchain.toml` pins: nightly-2026-11-03 with rustfmt and clippy, for rustc's
+  parallel front end (`-Zthreads`, in `.cargo/config.toml`). rustup installs it on first use.
+- `cargo-nextest`, which runs the tests in `cargo xtask check`
+  (`cargo install --locked cargo-nextest`).
+- cbindgen 0.29.4, for `cargo xtask header` (`cargo install --locked cbindgen --version 0.29.4`).
+- On the Mac, Xcode's clang, for objc2's exception helper (which the `cc` crate builds), Xcode's
+  Metal toolchain, with which the Vulkan platform's crate compiles its metallibs as it builds
+  (`xcodebuild -downloadComponent MetalToolchain`), and Homebrew's `vulkan-loader` and `mesa`,
+  whose KosmicKrisp, on macOS 26 and later, is the Vulkan driver the library runs on there. The
+  guest's kexts build with Xcode alone (`guest/Makefile`).
+- clang and lld for the option ROM and the Ambrosia module (`firmware/`; on a Mac, Homebrew's
+  `lld`). reims-ctl's build makes the module itself with clang and the Rust toolchain's own lld.
+- For `make qemu`: the `vendor/qemu` submodule (`git submodule update --init vendor/qemu`) and
+  QEMU's build dependencies (`meson`, `ninja`, `pkg-config`, `glib`, `pixman` and so on).
+
+On x86-64 Linux the library builds on the Vulkan platform alone, with no Mac and no Xcode. It needs
+the toolchain above (cargo fetches metal2vulkan at the commit the workspace's `Cargo.toml` names),
+CMake and a C compiler for SDL3, which the build compiles from its pinned source, and `make` for
+jemalloc, the allocator the library uses, which the build also compiles.
+
+## Building
+
+```sh
+make              # the library (cargo xtask dist), in target/dist-vulkan
+make qemu         # qemu-system-x86_64 with reims-graphics-pci on the library, in build/qemu
+make clean        # remove build/
+make -C guest test     # the guest side's tests, on a Mac
+make -C firmware       # the option ROM, in firmware/build
+make -C firmware/ambrosia bundle   # the Ambrosia module and a bundle that starts it, in firmware/ambrosia/build
+make -C firmware/ambrosia config-bundle GRAFT=... REIMS_GRAPHICS=... RGFXGATE=...
+                                   # our configuration: the module, Graft and our kexts (arm64e builds)
+```
+
+The Makefile's header describes every target and its variables. `make` runs `cargo`, which you can
+drive directly.
+
+If you have [kache](https://github.com/kunobi-ninja/kache) installed, run
+`. scripts/internal/dev-env.sh` before cargo and your builds go through it, so a new worktree reuses
+what other worktrees on your machine already compiled. It's optional: without kache, builds are
+cargo's own. "Building through kache", below, has the setup.
+
+The Vulkan platform's shaders are metallibs, which only Apple's compiler makes. A Mac compiles its
+own as it builds; any other host copies those a Mac compiled, committed in
+`crates/reims-vgpu-vulkan/metallibs`, once their `metallibs.toml` names each with the sha256 of the
+commands and sources this tree compiles it from (`crates/reims-vgpu-vulkan/build.rs`).
+
+```sh
+cargo xtask metallibs   # on a Mac: compile them into crates/reims-vgpu-vulkan/metallibs
+```
+
+A change to a `.metal` source of the Vulkan crate, `shaders.metal` among them, commits
+the metallibs `cargo xtask metallibs` writes with it: until then a test of `cargo xtask check` fails
+on the Mac (`the_committed_metallibs_are_this_trees`), and the build fails on Linux.
 
 ## From a checkout to a VM
 
-[README.md](../README.md) lists the tools. What a first build meets besides:
+What a first build meets besides:
 
 - **SDL3's headers on Linux.** The library compiles SDL3 from source, and SDL's build stops where
   the development packages of X11 or Wayland are missing. `LIBRARY_APT` in
@@ -554,7 +659,7 @@ cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their
 | `header [--check]` | `include/reims_vgpu.h` from cbindgen; `--check` fails when the committed header drifts from cbindgen's output |
 | `dist` | the library as a plain library, below |
 | `metallibs` | the Vulkan platform's metallibs and their record, `metallibs.toml`, compiled on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which every build takes them from, but a Mac's where a shader's source changed since |
-| `check` | the paths' and the testkit's checks, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--lints` runs every step but the tests, and `--tests` the tests alone |
+| `check` | the paths', the testkit's and README.md's checks, `header --check`, the records of the prebuilt option ROM and kext set, rustfmt, clippy and the tests ([architecture.md](architecture.md) 13.1); `--lints` runs every step but the tests, and `--tests` the tests alone |
 
 `cargo xtask check` tests with the testkit features, and lints with every feature too. On a Mac it also clippy-checks the Linux target,
 and on the Mac and on Linux the Windows target, `x86_64-pc-windows-gnullvm`; it adds both to the
@@ -702,3 +807,15 @@ each with its reasons in [architecture.md](architecture.md) 2.3.
 
 [api.md](api.md) section 2 lists the device's settings and the environment variables the library
 reads.
+
+## License
+
+The repository is free software under the GNU General Public License, version 2 or later, or the
+GNU Lesser General Public License, version 3 or later, at the recipient's choice:
+`GPL-2.0-or-later OR LGPL-3.0-or-later`, the workspace's `license` in `Cargo.toml`.
+[LICENSE](../LICENSE) says so, and `LICENSES/` holds the texts, the GPL's version 3 among them, since
+the LGPL's version 3 adds its permissions to it.
+
+QEMU (`vendor/qemu`) keeps QEMU's licenses. The crates the build takes keep their own:
+metal2vulkan's, which the Vulkan platform links, and SDL3's sources, which the window crate builds
+and links statically, among them.

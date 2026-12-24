@@ -1211,8 +1211,8 @@ sound broke, at worst about twice a second.
 
 ## Windows hosts
 
-`scripts/install.ps1` installs reims-ctl on a Windows host as README.md says
-("Windows hosts: installing", below). The Windows host this chapter names is a
+`scripts/install.ps1` installs reims-ctl on a Windows host as
+[install-from-source.md](install-from-source.md) says ("Windows hosts: installing", below). The Windows host this chapter names is a
 Mac mini 2018 (Windows 11 26H2, i7-8700B, 64 GiB, Intel UHD 630). QEMU builds
 there in MSYS2's CLANG64 environment (clang and lld; QEMU builds on Windows
 only with MinGW, `vendor/qemu/docs/about/build-platforms.rst`), and runs x86-64

@@ -1,0 +1,169 @@
+# Using reims-ctl
+
+How to create a VM, run it, and what its window does. [install.md](install.md) installs
+`reims-ctl`, and [known-issues.md](known-issues.md) lists what we know is wrong right now.
+
+## Create a VM
+
+We don't ship disk images: macOS comes straight from Apple. `reims-ctl` downloads the installer from
+Apple and sets the VM up for you, or uses a disk that already has macOS on it.
+
+Run `reims-ctl`, press `n`, pick a macOS version and press Ctrl-S. It downloads
+the installer from Apple and makes the VM's OpenCore image and disk; then press `s` to start it.
+Or from a shell:
+
+```sh
+# About 1 GB; installs the newest Tahoe
+reims-ctl create mac --macos tahoe --start
+# One exact release, 13 to 20 GB; with no network, its installer downloads no update
+reims-ctl create mac --macos 26.6.2 --offline --network false --start
+```
+
+The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
+(`--prev-lang en-US:0` at create picks one for it). Open Disk Utility, erase the VM's disk
+(the QEMU NVMe Ctrl Media, about 137 GB on a new VM; the others are the installer and
+OpenCore's) as APFS, and pick Reinstall macOS; with the offline installer, run
+`sh /Volumes/Installer/install-macos.sh` in Terminal instead. Once macOS is installed,
+`reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
+the VM first, and `reims-ctl set mac --network` turns the network of one made without it on
+again. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
+(delete them there to get the space back, once your VMs' installers are ejected), and an
+interrupted one picks up where it stopped.
+
+### From a disk that has macOS
+
+`--disk` uses a disk that already has macOS on it, copied or in place. The copy is instant where the
+disk and the VM's folder are on one file system that makes reflinks, such as btrfs or XFS;
+otherwise reims-ctl copies it in full, and says so, with its size, before it starts. Where the
+OpenCore image it booted with sits beside it as `opencore.qcow2`, as in a VM's folder, the VM's
+new image presents that same Mac; `--opencore` copies an image of yours instead, with OVMF beside
+it, which keeps its Mac too. With neither, or when you copy the disk of one of your reims-ctl
+VMs, which can then run beside it, the VM is a new Mac to that macOS, so it opens Setup Assistant
+once at its first boot; finish it in the window, since it won't shut down until you do.
+`--installer` takes an installer of your own.
+
+### An Apple silicon VM
+
+An arm64 VM comes from an IPSW, Apple's restore image. On a Mac or arm64 Linux that's what `create`
+makes; on x86-64 Linux and Windows, `--ipsw` asks for one:
+
+```sh
+reims-ctl create mac --ipsw latest --start   # downloads the current macOS's IPSW, about 25 GB
+reims-ctl create mac --ipsw 15.6.1           # an earlier macOS, about 17 GB
+reims-ctl create mac --ipsw ~/Downloads/UniversalMac_14.5_23F79_Restore.ipsw
+```
+
+Earlier versions download by number: `--ipsw 15.6.1`, or `--ipsw 15` for the newest macOS 15
+on offer. They are 14.6.1, 15.6.1, 26.6.2, 27.2.1 and 27.3.1, and the interface lists them too.
+For any other, give an IPSW you have. Apple decides which versions can still be installed, so
+reims-ctl asks it before a download, and tells you if one no longer can. The download is kept
+for your next VM.
+
+The VM's first start makes macOS's Data volume (about two minutes on an Apple silicon Mac, far
+longer on an x86-64 host), then restarts the VM on its own to finish it. Keep
+`reims-ctl start` (or the interface) open until then; if it's closed first, `reims-ctl start`
+finishes the VM the next time.
+
+## Day to day
+
+`reims-ctl` with no command opens its interactive interface: create a VM, start it (each of its
+displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
+edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
+logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
+host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has
+threads gets one for each thread.
+
+```sh
+reims-ctl list                  # the VMs and whether they run
+reims-ctl suspend mac           # save it to disk with its open apps and end it; start brings it back
+reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
+reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
+reims-ctl command mac           # a shell script that starts it as start does, with the QEMU command it runs
+reims-ctl screenshot mac        # save what its screen shows as a PNG
+reims-ctl mcp-server mac        # let an AI client use its screen, mouse and keyboard: docs/mcp-server.md
+reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
+reims-ctl update                # see install.md, "Update"
+```
+
+`reims-ctl help` lists every command; every option takes `--name value` or `--name=value`.
+
+On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
+where the Wi-Fi card can do it. On a Windows host, an x86-64 VM can use your PC's Wi-Fi. See
+[wireless.md](wireless.md).
+
+### Suspend a VM
+
+`reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and
+ends it. The next `reims-ctl start` brings it back as it was, its open apps and unsaved documents
+with it. It works on Linux with an AMD or Intel GPU; in the interface, `z` suspends the selected VM.
+Where it can't save a VM it says why and what to do, and the VM runs on;
+[known issues](known-issues.md#some-vms-cant-be-suspended) lists the cases. Until the save is
+done, closing the window doesn't turn the VM off and `reims-ctl stop` waits; only `stop --force`
+gives the save up. The saved state comes back only on the same graphics and driver, so start the VM
+again before you update this computer's graphics driver. If it's too late for that, `reims-ctl start
+mac --discard-suspended` boots the VM fresh, and what was unsaved in its open apps is lost. An
+update of reims-vgpu alone doesn't matter: the VM keeps the version it was suspended with until its
+next boot. On Reims OS, `reims-ctl update` updates the graphics driver too, so it names the suspended
+VMs and asks before it goes on.
+
+## The window takes your keyboard shortcuts
+
+Each of the guest's displays opens in a window the library owns (`crates/reims-vgpu-window`).
+While the window has the keyboard, your shortcuts go to the guest instead of the host. On Linux
+the window grabs the whole keyboard (SDL3's window, on Wayland or X11), so the compositor's
+shortcuts, Super and Alt+Tab among them, reach the guest; on Windows the Windows key, Alt+Tab and
+Alt+F4 do too. Keys reach the guest by position, so the guest's own layout applies, and the Super
+key (the Windows key on Windows) is the guest's ⌘. There's nothing to click first, and the mouse
+moves in and out of the window freely, unless a game holds it (below). The window resizes as any
+other does, and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** together
+(**Ctrl+Alt+Win** on Windows) gives the host its shortcuts back until you next switch to the
+window; the title names those keys while the window holds the keyboard.
+
+On Linux and Windows, **Ctrl+Alt+Enter** takes the window into full screen, without a title bar,
+and out of it again, and the guest's resolution follows. It works on a window that opened
+borderless too. On a Mac, use the window's green button or ⌃⌘F.
+
+On a Mac, every ⌘ shortcut but ⌃⌘F goes to the guest while its window is in front, ⌘Q among them, so
+quit the VM from the menu or by closing its window. Some keys never reach the guest, because the
+system keeps them before any app sees them: Ctrl+Alt+Del and Win+L on Windows, and on a Mac ⌘Space,
+⌘Tab, Mission Control and the screenshot keys.
+
+When a game hides the guest's cursor to steer by the mouse, the window holds the pointer still
+and hands the guest the mouse's motion, while the window has the keyboard and the pointer is over
+the picture. The title then names the keys that let the pointer go: Ctrl+Alt+Super, Ctrl+Alt+Win
+on Windows, ⌃⌥⌘ on a Mac.
+
+Losing focus, those keys or closing the window sends a key-up for every key still down, so
+nothing sticks. Closing a window first asks "Turn off the VM?": Turn Off powers the VM off at
+once, as if its power were cut, and Cancel keeps it running.
+
+Fn/Globe does not reach the guest (QEMU's USB keyboard cannot carry it), and there is no HDR output.
+[`crates/reims-vgpu-window/features.md`](../crates/reims-vgpu-window/features.md) lists everything the
+window does: its sizing, HiDPI, pointer, scrolling and cursor, each entry with its guard.
+
+## The size of a window
+
+Each window opens at its size of QEMU's `reims-graphics-pci` property `resolution=` (1920x1080 by
+default), which `reims-ctl`'s resolution setting sets: one size for every display, or one for each
+display, comma-separated, so `reims-ctl set mac --resolution 2560x1440,1920x1080` gives a VM's two
+displays a size each. The guest follows each window as you resize it. The guest's Displays settings
+also list a few smaller sizes of the window's shape: pick one and the window keeps its size, showing
+the guest's picture scaled up to fill it. [api.md](api.md) section 2 lists every setting and
+variable.
+
+A display can also keep a shape instead of a size: `reims-ctl set mac --resolution 16:9` opens
+its window at 1920x1080 (smaller if your screen is), and wherever you drag its edges, it ends
+exactly 16:9, in whole steps of 32x18 pixels, so the guest's picture fills it edge to edge.
+Sizes and shapes mix, one per display: `--resolution 16:9,2560x1440`. In full screen or
+maximized, you get the largest 16:9 picture that fits, centred between black bars.
+
+## Environment variables
+
+Set in QEMU's environment (`reims-ctl set <vm> --env KEY=VALUE`). Every one is optional; the library
+reads them once per process, and an unset or unparsable value is the default.
+
+| Variable | Effect |
+|---|---|
+| `REIMS_VGPU_LOG=info` | the library's log lines to stderr, filtered by a level and `target=level` pairs (`warn,reims_vgpu_graphics=debug`); unset, nowhere. `reims-ctl set <vm> --log-level` sets it |
+| `REIMS_VGPU_WINDOW=0` | QEMU stays headless under `-display none` (QEMU reads it, not the library). `reims-ctl start <vm> --headless` starts a VM so for that start alone, and `reims-ctl view <vm>` shows its screen |
+| `REIMS_VGPU_WINDOW_BORDERLESS=1` | a borderless window that fills its screen |

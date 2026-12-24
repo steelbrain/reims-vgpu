@@ -1,5 +1,5 @@
-# reims-ctl: creates, boots and manages macOS VMs on QEMU with reims-vgpu (README.md). It links
-# nothing of the library: it runs the QEMU that scripts/install-ctl.sh builds on it, with the
+# reims-ctl: creates, boots and manages macOS VMs on QEMU with reims-vgpu
+# (docs/using-reims-ctl.md). It links nothing of the library: it runs the QEMU that scripts/install-ctl.sh builds on it, with the
 # option ROM and guest kexts it carries (src/prebuilt.rs). Its own workspace, so it builds
 # without the rest of the tree (or the metal2vulkan the library's workspace fetches).
 [package]
