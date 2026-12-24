@@ -16217,8 +16217,8 @@ mod tests {
     /// A paced walk's wait ends at once where a reset of the device begins, its queue ends, a part
     /// out fails or [`PACE_WAIT_MOST`] passes, none of its parts seen complete; it then walks on
     /// unpaced to its end, cutting and committing the rest as a walk did before it was paced, so
-    /// nothing is left half-committed. The guest has one `CB_COMPLETE`, after its last part, with
-    /// the failed part's error.
+    /// nothing is left half-committed. A part of a second does not end it. The guest has one
+    /// `CB_COMPLETE`, after its last part, with the failed part's error.
     #[test]
     fn a_paced_walk_s_wait_ends_at_a_reset_its_queue_s_end_a_fault_or_its_bound() {
         use reims_vgpu_vulkan::core::platform::types::NsErrorText;
@@ -16257,7 +16257,18 @@ mod tests {
                         }),
                         CompleteOn::Caller
                     )),
-                    PaceEnd::Bound => p.virtual_clock().advance(PACE_WAIT_MOST),
+                    PaceEnd::Bound => {
+                        // A part may run for a second on a slow GPU: the walk still waits for it.
+                        let second = Duration::from_secs(1);
+                        p.virtual_clock().advance(second);
+                        let looks = decoders.pace_waits();
+                        let looked = || decoders.pace_waits() > looks + 1;
+                        assert!(
+                            crate::graphics::tests::eventually(looked),
+                            "a part of a second ended the wait"
+                        );
+                        p.virtual_clock().advance(PACE_WAIT_MOST - second);
+                    }
                 }
                 assert_eq!(walk.join().unwrap(), Ok(()), "{end:?}");
             });

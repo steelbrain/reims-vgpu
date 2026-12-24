@@ -431,10 +431,13 @@ pub(crate) const PACE_UNKNOWN_WALK: Duration = Duration::from_millis(1);
 /// The longest a walk waits at one cut with none of its parts seen complete ("How far ahead of
 /// the GPU"), after which it goes on unpaced to its end, as a walk did before it was paced: a
 /// bound on a wait whose completion never comes. A part's own GPU time is what a wait for it
-/// needs, and on the UHD Graphics 630 of a Mac mini 2018 host one compute encoder of an ML burst,
-/// which no cut divides, took 267 ms (lane splitcut, job 38307); twice that. Chosen, not
+/// needs. On a UHD Graphics 630 under Windows, a part of the image analysis that macOS runs
+/// after a start took 523 and 526 ms: with a bound of 500 ms the walk went on unpaced, filled its
+/// queue ([`TAKE_IN_FLIGHT_MAX`](super::cmdbuf::TAKE_IN_FLIGHT_MAX)) and committed all the rest as
+/// one part, of 1.1 and 1.4 s, for which WindowServer's buffers waited (measured). 2 s is as long
+/// as Windows lets one piece of GPU work run by default before it resets the GPU. Chosen, not
 /// measured.
-pub(crate) const PACE_WAIT_MOST: Duration = Duration::from_millis(500);
+pub(crate) const PACE_WAIT_MOST: Duration = Duration::from_secs(2);
 
 /// What a walk in parts estimates a part's GPU time from ("How far ahead of the GPU").
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1288,7 +1291,7 @@ mod tests {
         assert_eq!(progress.since(3, at(1_400)), ms(400));
         assert_eq!(progress.since(4, at(1_450)), ms(0), "a part seen complete");
         assert_eq!(progress.since(4, at(1_900)), ms(450));
-        assert_eq!(progress.since(4, at(1_950)), PACE_WAIT_MOST);
+        assert_eq!(progress.since(4, at(3_450)), PACE_WAIT_MOST);
     }
 
     /// A walk whose parts' estimate says they are close to the GPU waits while the oldest of them
