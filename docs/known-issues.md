@@ -693,6 +693,10 @@ where your GPU's driver can do it. An app that draws shapes as points with `glPo
 `GL_POINT` then gets one pixel for each corner, and `glPointSize` doesn't change that. Points an app
 draws as points keep their size.
 
+With an AMD GPU on Linux, a shader that asks which side of a shape it draws (`gl_FrontFacing`) is
+told "the front" for both sides of shapes drawn as points or lines, because of a fault in the GPU's
+driver, Mesa.
+
 ## LuxMark's heaviest scenes stop with an error
 
 LuxMark renders 3D scenes with very large OpenCL programs. Builds from December 25 on run the
