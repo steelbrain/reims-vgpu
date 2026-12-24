@@ -1233,6 +1233,39 @@ void test_buffer_over_pages_at_the_host_s_address_later()
 	CHECK(!ring.next(&h, &bytes));
 }
 
+// A buffer over a pages block asks whether the host made it (PAGES_BUFFER_ADDRESS) where the
+// device tells less memory left than its length (setMemoryRoom), as the host may have to copy the
+// pages: refused, it is no buffer, destroyed on the host. None asks where the device has the room
+// or tells nothing, and one the host made is as any other.
+void test_a_buffer_over_pages_asks_whether_it_was_made_where_a_copy_would_not_fit()
+{
+	TestRing ring(0x8000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	PagesAddressAsker asker;
+	ser.setAsker(&PagesAddressAsker::ask, &asker);
+	const uint64_t mib = 1u << 20;
+	RgfxObjId made = 0;
+	auto make = [&](uint64_t length) {
+		const RgfxCreated b = ser.createBufferOverPagesLater(length, 0, 0x60000, length, 0);
+		made = expectMessage<RgfxBufferOverPages>(ring, RGFX_CMD_BUFFER_OVER_PAGES).obj_id;
+		return b;
+	};
+	CHECK(make(64 * 1024 * mib).posted && asker.asked.empty());
+	ser.setMemoryRoom(4);
+	CHECK(make(3 * mib).posted && asker.asked.empty());
+	const RgfxCreated kept = make(3 * mib + 1);
+	CHECK(kept.posted && kept.obj_id == made && kept.gpu_address == 0);
+	CHECK(asker.asked.size() == 1 && asker.asked[0].obj_id == made);
+	asker.status = RGFX_STATUS_REFUSED;
+	const RgfxCreated none = make(3 * mib + 1);
+	CHECK(!none.posted && none.obj_id == 0 && asker.asked.size() == 2);
+	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id == made);
+}
+
 // Where the device tells how much memory it has left (setMemoryRoom), a texture's create asks
 // whether the host made it (PAGES_BUFFER_ADDRESS) once the textures since the last ask come to
 // more than half of that, and at each where less than a MiB is left. One the host refused is no
@@ -6591,6 +6624,7 @@ int main(int argc, char **argv)
 	test_host_resource_options();
 	test_buffer_over_pages_at_the_host_s_address();
 	test_buffer_over_pages_at_the_host_s_address_later();
+	test_a_buffer_over_pages_asks_whether_it_was_made_where_a_copy_would_not_fit();
 	test_textures_ask_whether_they_were_made_where_little_memory_is_left();
 	test_managed_texture_place();
 	test_caps_features();

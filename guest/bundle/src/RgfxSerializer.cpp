@@ -659,7 +659,13 @@ RgfxCreated RgfxSerializer::createBufferOverPagesLater(uint64_t length, uint32_t
 		return out;
 	out.obj_id = m_ids.allocObjId();
 	postBufferOverPages(out, length, options, block_offset, block_size, offset);
-	return out;
+	// Over the app's pages it takes no memory; a copy of them, which the host makes where its GPU
+	// takes no import of them, does.
+	const uint32_t told = m_memoryRoom.load(std::memory_order_relaxed);
+	if (told == 0 || length <= (uint64_t{told} - 1) << 20)
+		return out;
+	RgfxPagesAnswer answer = {};
+	return madeOrNone(out, &answer);
 }
 
 uint64_t RgfxSerializer::pagesBufferAddress(RgfxObjId buffer)

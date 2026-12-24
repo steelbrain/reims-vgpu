@@ -4539,7 +4539,12 @@ asked, asks the host whether the last was made (`PAGES_BUFFER_ADDRESS`, `OK` or
 textures, with less than a MiB left at each (`RgfxSerializer::asTold`). One
 refused is destroyed, its address and resource id go back, and the app gets
 nil. A create that did not ask may still have been refused, as other processes
-take of the same memory: it stands for a refused object, as below.
+take of the same memory: it stands for a refused object, as below. A no-copy
+buffer over the app's pages takes none of this memory where the host's GPU
+imports the pages, and is refused only where the host has to copy them and has
+no memory for the copy. So its create asks where its length is more than the
+memory left, and one refused goes the way of pages the kext makes no block of:
+over a range of the process's slabs, and nil where the pool refuses that too.
 
 **Guest input the host refuses.** Everything on the wire comes from the guest,
 which the host does not trust, and no guest input ends QEMU. A message the host

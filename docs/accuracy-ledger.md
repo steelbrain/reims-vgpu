@@ -433,9 +433,10 @@ sampler, depth/stencil state, event, fence, video session, or a pipeline equal t
 accepted) and that the platform then refuses leaves the guest holding an object that names nothing
 on the host, where Metal would have made it or answered nil at the call. A Private buffer or heap
 the host gave no block for is not one of them, as its create asks and answers nil where refused;
-nor is a texture whose create asks, as the bundle's do where the host has little memory left
-(`docs/graphics-kext/design.md`, "A texture the host has no memory for"). What names it is dropped, each
-use counted `refused-object-named`, and the rest of the command buffer runs. Where the platform
+nor is a texture or a no-copy buffer whose create asks, as the bundle's do where the host has
+little memory left (`docs/graphics-kext/design.md`, "A texture the host has no memory for"). What
+names it is dropped, each use counted `refused-object-named`, and the rest of the command buffer
+runs. Where the platform
 completes the buffer with no error of its own, the buffer fails with
 `MTLCommandBufferErrorOutOfMemory` (8) where an object it named was refused for memory (rt out of
 device or host memory, or refusing an import of the guest's memory), else with

@@ -541,7 +541,8 @@ public:
 	/// block's answer carries none), with no pick: its message names `gpu_address` 0, which the
 	/// host places at the block's view's address plus `offset`. The answer's `gpu_address` is 0;
 	/// the buffer's is asked of the host (pagesBufferAddress). No object where the buffer's end
-	/// would wrap.
+	/// would wrap, nor where the host refused it, as it can where it copies the pages and has no
+	/// memory for the copy: asked here where the device has less left than `length` (setMemoryRoom).
 	RgfxCreated createBufferOverPagesLater(uint64_t length, uint32_t options,
 	                                       uint64_t block_offset, uint64_t block_size,
 	                                       uint64_t offset);
