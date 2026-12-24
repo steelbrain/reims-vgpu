@@ -998,6 +998,171 @@ void source()
 	      "it posts the chain without waiting, and records it once it went out", "source");
 }
 
+// ---- The user's curve ----
+
+// The DISPLAY_COLOR the user's curve asks for, where one is due, and its entries.
+bool userPost(RgfxDisplayColor *m, RgfxColorEntry entries[kRgfxICCUserEntries])
+{
+	uint8_t part[kRgfxColorPartMax];
+	uint32_t changes = 0;
+	const uint32_t size = rgfxICCUserColor(&state, 3, part, &changes);
+	if (!size)
+		return false;
+	std::memcpy(m, part, sizeof(*m));
+	check(size == sizeof(*m) + m->part_entries * sizeof(RgfxColorEntry) && m->header.size == size &&
+	          m->header.type == RGFX_CMD_DISPLAY_COLOR && m->display == 3 &&
+	          m->stage == RGFX_COLOR_POST_GAMMA && m->entry_count == m->part_entries &&
+	          m->first_entry == 0,
+	      "the display's last stage, whole in one part", "user post");
+	std::memcpy(entries, part + sizeof(*m), m->part_entries * sizeof(RgfxColorEntry));
+	state.user.posted = changes;
+	check(!rgfxICCUserDue(&state), "once posted, nothing is due", "user post");
+	return true;
+}
+
+// Whether each channel's entries are `want(ch, input)`, held to [0, 1], to within a 16-bit step's
+// half.
+template <typename Want>
+bool userIs(const RgfxColorEntry entries[kRgfxICCUserEntries], Want want)
+{
+	for (uint32_t k = 0; k < kRgfxICCUserEntries; k++) {
+		const uint32_t bits[3] = {entries[k].x, entries[k].y, entries[k].z};
+		for (int ch = 0; ch < 3; ch++) {
+			float v = 0;
+			std::memcpy(&v, &bits[ch], sizeof(v));
+			const double w = want(ch, k / (kRgfxICCUserEntries - 1.0));
+			if (std::fabs(static_cast<double>(v) - std::fmin(std::fmax(w, 0), 1)) > 0.5 / 65535)
+				return false;
+		}
+	}
+	return true;
+}
+
+// The table block of `entries` floats at `address` for the channels of `mask`, and whether the
+// display would read it from the caller.
+bool userTable(uint32_t mask, uint32_t entries, uint64_t address, float most = 1)
+{
+	uint8_t data[kCurveBytes];
+	curveBlock(data, kRgfxICCCurveTable, kZeros);
+	putFloat(data, 0x28, most);
+	put32(data, 0x2c, entries);
+	put32(data, 0x30, static_cast<uint32_t>(address));
+	put32(data, 0x34, static_cast<uint32_t>(address >> 32));
+	put32(data, 0x38, entries * 4);
+	const uint64_t scalars[4] = {swapId, kRgfxICCCurveUserGammaAdjustment, mask, 0};
+	uint64_t at = 0;
+	uint32_t n = 0, channels = 0;
+	if (!rgfxICCUserTable(&state, state.release.curveBlock, 0, scalars, 4, data,
+	                      state.release.curveBlockSize, &at, &n, &channels))
+		return false;
+	check(at == address && n == entries && channels == mask,
+	      "a table's address, entries and channels", "user table");
+	return true;
+}
+
+// The curve an app sets over the display (CGSetDisplayTransferByFormula and ByTable), as
+// WindowServer sends it, a block a channel (measured on 27.0.1), goes to the host as its last
+// colour stage. A display with no curve set sends the host nothing, so it shows what it showed.
+void userCurve()
+{
+	RgfxDisplayColor m{};
+	RgfxColorEntry e[kRgfxICCUserEntries];
+	const auto user = [](uint32_t mask, uint32_t type, const float p[7]) {
+		return curve(kRgfxICCCurveUserGammaAdjustment, mask, 0, type, p);
+	};
+	fresh(27, "user");
+	state.user.host = true;
+	// A login: the straight line on each channel.
+	const float one[7] = {1, 1, 0, 0, 0, 0, 0};
+	for (uint32_t mask : {1u, 2u, 4u})
+		check(user(mask, kRgfxICCCurveType2, one), "the straight line is taken", "user none");
+	check(user(7, kRgfxICCCurveBypass, kZeros), "and Bypass", "user none");
+	check(!userPost(&m, e), "nothing is sent to the host with no curve set", "user none");
+
+	// The formula 0.1, 0.9, 1.5 on red: (0.8^(1/1.5) x)^1.5 + 0.1; half of green.
+	const float red[7] = {1.5f, 0.861774f, 0, 0.1f, 0, 0, 0};
+	const float half[7] = {1, 0.5f, 0, 0, 0, 0, 0};
+	check(user(1, kRgfxICCCurveType2, red) && user(2, kRgfxICCCurveType2, half) &&
+	          user(4, kRgfxICCCurveType2, one),
+	      "a formula's curves are taken", "user formula");
+	check(userPost(&m, e) && m.entry_count == kRgfxICCUserEntries,
+	      "a formula's curves are sent, once", "user formula");
+	check(userIs(e, [](int ch, double x) {
+		      return ch == 0 ? 0.8 * std::pow(x, 1.5) + 0.1 : ch == 1 ? x / 2 : x;
+	      }),
+	      "each channel has its own", "user formula");
+	check(!userPost(&m, e), "nothing again until it changes", "user formula");
+
+	// A table, of 1024 entries and of as many as the host takes: straight between its entries.
+	for (uint32_t n : {1024u, 256u, 2u}) {
+		float table[1024];
+		for (uint32_t i = 0; i < n; i++)
+			table[i] = 0.9f * static_cast<float>(i) / static_cast<float>(n - 1) + 0.05f;
+		uint32_t bits[1024];
+		std::memcpy(bits, table, n * sizeof(float));
+		check(userTable(7, n, 0x16fdfe000ull) && rgfxICCUserTableTake(&state, 7, bits, n),
+		      "a table is taken", "user table");
+		check(userPost(&m, e) && userIs(e, [](int, double x) { return 0.9 * x + 0.05; }),
+		      "its values are the host's", "user table");
+	}
+	float dim[1024];
+	for (int i = 0; i < 1024; i++)
+		dim[i] = 0.3f * static_cast<float>(std::pow(i / 1023.0, 1.2));
+	uint32_t bits[1024];
+	std::memcpy(bits, dim, sizeof(dim));
+	check(rgfxICCUserTableTake(&state, 7, bits, 1024) && userPost(&m, e) &&
+	          userIs(e, [](int, double x) { return 0.3 * std::pow(x, 1.2); }),
+	      "a table of 1024 entries keeps its curve", "user table");
+
+	const float over[7] = {1, 1.5f, 0, -0.1f, 0, 0, 0};
+	check(user(7, kRgfxICCCurveType2, over) && userPost(&m, e) &&
+	          userIs(e, [](int, double x) { return 1.5 * x - 0.1; }),
+	      "a curve past [0, 1] is held to it", "user over");
+	check(rgfxICCUserTableTake(&state, 7, bits, 1024) && userPost(&m, e), "and the table again",
+	      "user over");
+
+	// A block the display cannot read: refused, and its channels show their values as they are.
+	const uint32_t nan = 0x7fc00000u;
+	bits[7] = nan;
+	check(!rgfxICCUserTableTake(&state, 7, bits, 1024), "a table with a NaN is refused",
+	      "user refused");
+	check(!userTable(7, 1, 0x1000) && !userTable(7, 1u << 20, 0x1000) && !userTable(7, 1024, 0) &&
+	          !userTable(7, 1024, 0x1000, 2) && !userTable(8, 1024, 0x1000),
+	      "nor is one of one entry, too many, no address, another range or channel read",
+	      "user refused");
+	check(!user(1, kRgfxICCCurveTable, kZeros) && userPost(&m, e) &&
+	          userIs(e, [](int ch, double x) { return ch == 0 ? x : 0.3 * std::pow(x, 1.2); }),
+	      "a refused block drops its channel's curve alone", "user refused");
+
+	// The restore: the straight line again, and the host's stage off.
+	for (uint32_t mask : {1u, 2u, 4u})
+		check(user(mask, kRgfxICCCurveType2, one), "the line is taken", "user restored");
+	check(userPost(&m, e) && m.entry_count == 0, "the host's stage goes off", "user restored");
+	check(!userPost(&m, e), "and nothing more is sent", "user restored");
+
+	// Black over the whole range, as a fade ends.
+	const uint32_t black[2] = {0, 0};
+	check(rgfxICCUserTableTake(&state, 7, black, 2) && userPost(&m, e) &&
+	          userIs(e, [](int, double) { return 0.0; }),
+	      "a curve to black is black", "user black");
+
+	// A release whose location was not measured keeps the refusal, and shows nothing changed; so
+	// does a host that took no colour.
+	fresh(25, "user 26");
+	state.user.host = true;
+	check(!user(7, kRgfxICCCurveType2, half) && !userTable(7, 1024, 0x1000) && !userPost(&m, e),
+	      "a location not measured on the release is refused", "user 26");
+	fresh(27, "user no colour");
+	check(!user(7, kRgfxICCCurveType2, half) && !userTable(7, 1024, 0x1000) && !userPost(&m, e),
+	      "a host without the colour stages is sent nothing", "user no colour");
+	// 14.6.1's own number for it.
+	fresh(23, "user 14");
+	state.user.host = true;
+	check(curve(15, 7, 0, kRgfxICCCurveType2, half) && userPost(&m, e) &&
+	          userIs(e, [](int, double x) { return x / 2; }),
+	      "14.6.1's curve (15) is taken", "user 14");
+}
+
 } // namespace
 
 int main()
@@ -1014,6 +1179,7 @@ int main()
 	pairs();
 	others();
 	cursorChain();
+	userCurve();
 	source();
 	std::printf("mobile_icc_test: %d checks passed\n", checks);
 	return 0;

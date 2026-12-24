@@ -494,12 +494,18 @@ It was built in stages, which the sections are named after:
       where the host took `CURSOR_COLOR` the display takes each block of
       layer 1's chain it reads, and the host converts the cursor's image
       through it ("The cursor's colour"); where it did not, layer 1 is
-      judged as the others are. It refuses the rest, as the class does:
-      user gamma (the curves CG's transfer formulas and tables set), and
-      what it cannot read (RgfxMobileICC.hpp). So a login logs no "Failed
-      to set ICC" line where it logged 32 before (one, the cursor's matrix,
-      on a host without `CURSOR_COLOR`), and the host's colour stages stay
-      off: the accessibility matrix stays alone in the matrix stage.
+      judged as the others are. User gamma, the curve an app sets over the
+      display with CGSetDisplayTransferByFormula or ByTable, comes a block
+      a channel: a formula as a Type2, a table as 1024 floats in the
+      caller's memory (measured on 27.0.1). The display takes it where the
+      host took `DISPLAY_COLOR`, and the next swap sends it as the last
+      colour stage, 256 values a channel; the straight line, which
+      WindowServer sends where no app set a curve, turns the stage off. The
+      display refuses the rest, as the class does (RgfxMobileICC.hpp). So
+      a login logs no "Failed to set ICC" line where it logged 32 before
+      (one, the cursor's matrix, on a host without `CURSOR_COLOR`), and the
+      host's colour stages stay off: the accessibility matrix stays alone
+      in the matrix stage.
 14. **IOSurfaces follow the discrete model.** IOSurface.kext allocates
     surfaces in guest RAM, CAMetalLayer drawables and window backing stores
     included. The accelerator gets a per-surface device cache with a sync

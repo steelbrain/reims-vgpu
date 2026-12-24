@@ -79,9 +79,10 @@
 // - a first block the display cannot read is refused, and so is every second block of its pair
 //   until a first block the display reads is held again;
 // - user gamma (UserGammaAdjustment, the curves CGSetDisplayTransferByFormula and
-//   CGSetDisplayTransferByTable set, measured) is refused, whatever it holds: where the display
-//   would apply it is not known (WindowServer sends Type2 2.2/1/0/0 with the display's own profile
-//   and 1/1/0/0 with Generic RGB, with no transfer set);
+//   CGSetDisplayTransferByTable set, measured) is taken where the display reads it and the host
+//   took RGFX_FEATURE_DISPLAY_COLOR: a curve a channel, over the values the display shows
+//   (RgfxICCUser below), which the host applies as its last stage from the next swap on. One the
+//   display cannot read is refused, and its channels show their values as they are;
 // - a block at any other location is taken where it is the identity by itself, within
 //   kRgfxICCTolerance;
 // - a block of another type than the release's two, any block of a release rgfxICCReleaseOf does
@@ -91,13 +92,16 @@
 // The tolerance, 2^-14, is above the floats' rounding in what WindowServer sends (2.2e-5 at most,
 // measured) and a sixteenth of an 8-bit step.
 //
-// Our own code; it depends on nothing but <stddef.h>, <stdint.h> and the wire header.
+// Our own code; it depends on nothing but <stddef.h>, <stdint.h>, the wire header and the colour
+// messages' (RgfxPipeColor.hpp, RgfxMobileColor.hpp).
 #ifndef RGFX_MOBILE_ICC_HPP_
 #define RGFX_MOBILE_ICC_HPP_
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "RgfxMobileColor.hpp"
+#include "RgfxPipeColor.hpp"
 #include "reims_graphics_wire.h"
 
 // The matrix block's size, on every release measured.
@@ -130,9 +134,9 @@ enum : uint32_t {
 	kRgfxICCCurveLocations = 19,
 };
 
-// The curve types (QuartzCore's) the display evaluates; the rest (6 PQEngamma, 7 PQDegamma,
-// 8 Table, 9 NonUniformTable, 10 and 11 the fixed HLG and PQ, 12 Polynomial and the tone map's) it
-// refuses.
+// The curve types (QuartzCore's) the display evaluates, and Table, which it reads as user gamma
+// alone; the rest (6 PQEngamma, 7 PQDegamma, 9 NonUniformTable, 10 and 11 the fixed HLG and PQ,
+// 12 Polynomial and the tone map's) it refuses.
 enum : uint32_t {
 	kRgfxICCCurveBypass = 0,
 	kRgfxICCCurveType0 = 1,
@@ -140,6 +144,7 @@ enum : uint32_t {
 	kRgfxICCCurveType2 = 3,
 	kRgfxICCCurveType3 = 4,
 	kRgfxICCCurveType4 = 5,
+	kRgfxICCCurveTable = 8,
 };
 
 // A release's numbering of the blocks: their types, the curve block's size, the curve location
@@ -524,14 +529,35 @@ struct RgfxICCCursor {
 	RgfxICCCurve blendQ[3];
 };
 
+// The entries of the user's curve the host is sent: one DISPLAY_COLOR part's.
+constexpr uint32_t kRgfxICCUserEntries = RGFX_COLOR_PART_ENTRIES;
+
+// The most entries a curve's table has: WindowServer sends 1024 (measured on 27.0.1).
+constexpr uint32_t kRgfxICCTableMax = 4096;
+
+// The curve an app set over the display's values (CGSetDisplayTransferByFormula and ByTable, and
+// what a program that dims or tints the screen sets), for the host's last colour stage: the value
+// of each channel at kRgfxICCUserEntries inputs spread over [0, 1], as floats. A channel that is
+// not `curved` shows its values as they are, and where none is, the stage is off, so a display no
+// app set a curve on is shown as without the stage. `host` says the host took
+// RGFX_FEATURE_DISPLAY_COLOR; `changes` and `posted` are as the cursor's.
+struct RgfxICCUser {
+	bool host;
+	bool curved[3];
+	uint32_t changes;
+	uint32_t posted;
+	RgfxColorEntry value[kRgfxICCUserEntries];
+};
+
 // A display's pairs: each layer's (Src2XYZ, XYZ2Blend) and the display's (Blend2XYZ,
-// XYZ2Device), its release's numbering (rgfxICCReleaseOf), and the cursor layer's chain. Zeroed,
-// it holds nothing and takes nothing.
+// XYZ2Device), its release's numbering (rgfxICCReleaseOf), the cursor layer's chain, and the
+// user's curve. Zeroed, it holds nothing and takes nothing.
 struct RgfxICCState {
 	RgfxICCPair layer[kRgfxICCLayers];
 	RgfxICCPair display;
 	RgfxICCRelease release;
 	RgfxICCCursor cursor;
+	RgfxICCUser user;
 };
 
 // Records a matrix block of the cursor's chain into `bits` and `q`, from its data as
@@ -633,6 +659,117 @@ inline void rgfxICCCursorPosted(RgfxICCState *state, uint32_t changes)
 inline void rgfxICCCursorChanged(RgfxICCCursor *c)
 {
 	__atomic_store_n(&c->changes, c->changes + 1, __ATOMIC_RELAXED);
+}
+
+// The input of entry `k`, in Q32.
+inline int64_t rgfxICCUserInput(uint32_t k)
+{
+	return kRgfxQ32One * k / (kRgfxICCUserEntries - 1);
+}
+
+// Sets the user's curve of each channel of `mask`: `at(k)` is its value, in Q32, at input
+// k / (kRgfxICCUserEntries - 1), held to [0, 1]; `line` says the curve is the straight line. A line
+// where there was no curve changes nothing.
+template <typename At>
+inline void rgfxICCUserSet(RgfxICCUser *user, uint32_t mask, bool line, At at)
+{
+	bool changed = false;
+	for (uint32_t ch = 0; ch < 3; ch++)
+		if (mask & (1u << ch)) {
+			changed = changed || !line || user->curved[ch];
+			user->curved[ch] = !line;
+		}
+	if (!changed)
+		return;
+	// The first curve leaves the channels it does not name the line.
+	const uint32_t others = user->changes == 0 ? ~mask : 0;
+	for (uint32_t k = 0; k < kRgfxICCUserEntries; k++) {
+		const int64_t input = rgfxICCUserInput(k), v = line ? input : at(k);
+		const uint32_t bits =
+		    rgfxFixed32ToFloatBits(v < 0 ? 0 : v > kRgfxQ32One ? kRgfxQ32One : v);
+		uint32_t *value[3] = {&user->value[k].x, &user->value[k].y, &user->value[k].z};
+		for (uint32_t ch = 0; ch < 3; ch++)
+			if (mask & (1u << ch))
+				*value[ch] = bits;
+			else if (others & (1u << ch))
+				*value[ch] = rgfxFixed32ToFloatBits(input);
+	}
+	__atomic_store_n(&user->changes, user->changes + 1, __ATOMIC_RELAXED);
+}
+
+// Whether the block is a user curve WindowServer gives as a table: the address of its entries in
+// the caller's memory, how many (each a float), and its channels. A table block carries them past
+// the parameters: its largest input at 0x28, 1.0, the entries' count at 0x2c, their address at 0x30
+// and their bytes at 0x38 (measured on 27.0.1: 1024 entries).
+inline bool rgfxICCUserTable(const RgfxICCState *state, uint32_t type, uint32_t offset,
+                             const uint64_t *scalars, uint32_t count, const uint8_t *data,
+                             size_t size, uint64_t *address, uint32_t *entries, uint32_t *mask)
+{
+	const RgfxICCRelease &release = state->release;
+	uint32_t location = 0;
+	if (!state->user.host || !release.curveBlock || type != release.curveBlock || offset != 0 ||
+	    !scalars || count < 4 || !data || size != release.curveBlockSize || size < 0x40 ||
+	    rgfxICCWord(data, 0x00) != 1 || rgfxICCWord(data, 0x04) != 0 ||
+	    rgfxICCWord(data, 0x08) != kRgfxICCCurveTable ||
+	    !rgfxICCCurveLocation(release, scalars[1], &location) ||
+	    location != kRgfxICCCurveUserGammaAdjustment || scalars[2] == 0 || scalars[2] > 7)
+		return false;
+	*entries = rgfxICCWord(data, 0x2c);
+	*address = rgfxICCWord(data, 0x30) | uint64_t(rgfxICCWord(data, 0x34)) << 32;
+	*mask = static_cast<uint32_t>(scalars[2]);
+	return rgfxICCWord(data, 0x28) == 0x3f800000u && *address != 0 && *entries >= 2 &&
+	       *entries <= kRgfxICCTableMax &&
+	       (rgfxICCWord(data, 0x38) | uint64_t(rgfxICCWord(data, 0x3c)) << 32) >= *entries * 4ull;
+}
+
+// Takes the table of `entries` floats' bits rgfxICCUserTable found, read from the caller, as the
+// curve of the channels of `mask`, straight between two entries; false for one with an entry that
+// is not a finite float below 2^31.
+inline bool rgfxICCUserTableTake(RgfxICCState *state, uint32_t mask, const uint32_t *table,
+                                 uint32_t entries)
+{
+	bool line = true;
+	for (uint32_t i = 0; i < entries; i++) {
+		int64_t v = 0;
+		if (!rgfxFloatBitsToQ32(table[i], &v))
+			return false;
+		const int64_t off = v - static_cast<int64_t>((uint64_t(i) << 32) / (entries - 1));
+		line = line && off <= kRgfxICCTolerance && off >= -kRgfxICCTolerance;
+	}
+	rgfxICCUserSet(&state->user, mask, line, [=](uint32_t k) {
+		constexpr int64_t steps = kRgfxICCUserEntries - 1;
+		const uint32_t place = k * (entries - 1), i = place / steps;
+		const int64_t part = place % steps;
+		int64_t a = 0, b = 0;
+		rgfxFloatBitsToQ32(table[i], &a);
+		rgfxFloatBitsToQ32(table[part ? i + 1 : i], &b);
+		a = a < 0 ? 0 : a > kRgfxQ32One ? kRgfxQ32One : a;
+		b = b < 0 ? 0 : b > kRgfxQ32One ? kRgfxQ32One : b;
+		return (a * (steps - part) + b * part) / steps;
+	});
+	return true;
+}
+
+// Whether the user's curve has a change the host was not sent; read with no lock held.
+inline bool rgfxICCUserDue(const RgfxICCState *state)
+{
+	return __atomic_load_n(&state->user.changes, __ATOMIC_RELAXED) !=
+	       __atomic_load_n(&state->user.posted, __ATOMIC_RELAXED);
+}
+
+// Fills `*part` (room for kRgfxColorPartMax bytes) with the DISPLAY_COLOR of display `display` that
+// carries the user's curve, the stage off where no channel has one, and `*changes` with the count
+// of changes it carries: its size in bytes, 0 where nothing is due.
+inline uint32_t rgfxICCUserColor(const RgfxICCState *state, uint32_t display, uint8_t *part,
+                                 uint32_t *changes)
+{
+	if (!rgfxICCUserDue(state))
+		return 0;
+	const RgfxICCUser &user = state->user;
+	*changes = user.changes;
+	const bool on = user.curved[0] || user.curved[1] || user.curved[2];
+	return rgfxColorPart(part, display, 0, RGFX_COLOR_POST_GAMMA, on ? kRgfxICCUserEntries : 0,
+	                     reinterpret_cast<const uint8_t *>(user.value), 0);
 }
 
 // A pair's second matrix: taken where it inverts the first held, or nothing is held.
@@ -748,8 +885,15 @@ inline bool rgfxICCTake(RgfxICCState *state, uint32_t type, uint32_t offset,
 		}
 		return read;
 	}
-	if (!read)
+	if (!read) {
+		// A user curve the display cannot read leaves its channels their values as they are.
+		if (!isMatrix && state->user.host && type == state->release.curveBlock && scalars &&
+		    count >= 4 && rgfxICCCurveLocation(state->release, scalars[1], &location) &&
+		    location == kRgfxICCCurveUserGammaAdjustment)
+			rgfxICCUserSet(&state->user, static_cast<uint32_t>(scalars[2]) & 7, true,
+			               rgfxICCUserInput);
 		return false;
+	}
 	// The cursor's blend space, kept for the host where it converts the cursor: taken, whatever it
 	// holds.
 	RgfxICCCursor &cursor = state->cursor;
@@ -782,7 +926,11 @@ inline bool rgfxICCTake(RgfxICCState *state, uint32_t type, uint32_t offset,
 	case kRgfxICCCurveXYZ2Device:
 		return rgfxICCSecondCurve(state->display, mask, c);
 	case kRgfxICCCurveUserGammaAdjustment:
-		return false;
+		if (!state->user.host)
+			return false;
+		rgfxICCUserSet(&state->user, mask, rgfxICCCurvesAreIdentity(c, nullptr),
+		               [&](uint32_t k) { return rgfxICCCurveAt(c, rgfxICCUserInput(k)); });
+		return true;
 	default:
 		return rgfxICCCurvesAreIdentity(c, nullptr);
 	}

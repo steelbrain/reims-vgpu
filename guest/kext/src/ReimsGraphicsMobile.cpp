@@ -52,6 +52,7 @@
 
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOUserClient.h>
 #include <kern/clock.h>
 #include <kern/task.h>
@@ -188,6 +189,7 @@ enum MobileCall : unsigned {
 	kSwapCursor,
 	kCursorRefused,
 	kCursorColor,
+	kUserColor,
 	kDisplayChanged,
 	kMobileCalls,
 };
@@ -233,11 +235,13 @@ bool ReimsGraphics::startMobile()
 	const bool iccKnown = rgfxICCReleaseOf(version_major, &iccRelease);
 	if (mobileICC && mobileICCLock) {
 		IOLockLock(mobileICCLock);
-		*mobileICC = RgfxICCState();
+		memset(mobileICC, 0, sizeof(*mobileICC));
 		if (iccKnown)
 			mobileICC->release = iccRelease;
 		// The cursor layer's chain is the host's to apply where it took CURSOR_COLOR.
 		mobileICC->cursor.host = cursorColorTaken;
+		// The user's curve is the host's too, where it took DISPLAY_COLOR.
+		mobileICC->user.host = displayColor();
 		IOLockUnlock(mobileICCLock);
 	}
 	if (!iccKnown)
@@ -1065,6 +1069,7 @@ void ReimsGraphics::beginMobileSwaps()
 		// host first, so the cursor's image is converted from this swap on.
 		OSObject *surface = static_cast<OSObject *>(queue.surface(swap, 0));
 		postMobileCursorColor();
+		postMobileUserColor();
 		if (queue.hasLayer(swap, 1)) {
 			OSObject *cursor = static_cast<OSObject *>(queue.surface(swap, 1));
 			int32_t x = 0, y = 0;
@@ -1219,6 +1224,28 @@ void ReimsGraphics::postMobileCursorColor()
 	if (logged(kCursorColor))
 		IOLog("ReimsGraphics: the cursor's colour chain (%u changes) posted: %s\n", changes,
 		      c.on ? "on" : "off");
+}
+
+// DISPLAY_COLOR where WindowServer changed the user's curve since the last one went out
+// (RgfxICCUser): the present that follows shows it. Never waits, as the cursor's chain does not.
+void ReimsGraphics::postMobileUserColor()
+{
+	if (!mobileICC || !mobileICCLock || !rgfxICCUserDue(mobileICC))
+		return;
+	UInt8 *part = static_cast<UInt8 *>(IOMalloc(kRgfxColorPartMax));
+	if (!part)
+		return;
+	uint32_t changes = 0;
+	IOLockLock(mobileICCLock);
+	const uint32_t size = rgfxICCUserColor(mobileICC, displayId, part, &changes);
+	IOLockUnlock(mobileICCLock);
+	const bool posted = size && tryPost(RGFX_CMD_DISPLAY_COLOR, part, size, nullptr);
+	if (posted)
+		__atomic_store_n(&mobileICC->user.posted, changes, __ATOMIC_RELAXED);
+	IOFree(part, kRgfxColorPartMax);
+	if (posted && logged(kUserColor))
+		IOLog("ReimsGraphics: the user's curve (%u changes) posted: %s\n", changes,
+		      size > sizeof(RgfxDisplayColor) ? "on" : "off");
 }
 
 // MOVE_CURSOR where the cursor's place or visibility changes: the hot spot at the swap's position
@@ -1623,24 +1650,57 @@ RgfxIOMFBWord ReimsGraphics::set_parameter(IOMFBParameterName name, const uint64
 	return answer;
 }
 
+// The `entries` floats' bits at `address` in the memory of `owner`, or null where they cannot be
+// read; the caller frees them.
+static uint32_t *copyCurveTable(task *owner, uint64_t address, uint32_t entries)
+{
+	const IOByteCount bytes = entries * sizeof(uint32_t);
+	uint32_t *table = static_cast<uint32_t *>(IOMalloc(bytes));
+	IOMemoryDescriptor *source =
+	    table && owner
+	        ? IOMemoryDescriptor::withAddressRange(address, bytes, kIODirectionOut, owner)
+	        : nullptr;
+	bool read = false;
+	if (source && source->prepare() == kIOReturnSuccess) {
+		read = source->readBytes(0, table, bytes) == bytes;
+		source->complete();
+	}
+	OSSafeReleaseNULL(source);
+	if (read || !table)
+		return table;
+	IOFree(table, bytes);
+	return nullptr;
+}
+
 // The ICC matrices and curves WindowServer sets by IOMobileFramebufferSetBlock (RgfxMobileICC.hpp):
 // a block that leaves the display's chain the identity, which is what the display shows, is
 // answered 0, and so is a block of the cursor layer's chain the display reads where the host
-// converts the cursor; the rest kIOReturnUnsupported, as the class answers every block. The
-// cursor's chain goes to the host at the next swap (postMobileCursorColor); nothing else is
-// posted: the host's colour stages stay as they are. The user client calls it ungated, in
-// WindowServer's thread, as it calls swap_set_color_matrix (measured on 27.0.1); the pairs it
-// holds are the framebuffer's, under their lock, and a framebuffer without them refuses every
-// block.
+// converts the cursor, and a user curve the display reads; the rest kIOReturnUnsupported, as the
+// class answers every block. The cursor's chain and the user's curve go to the host at the next
+// swap (postMobileCursorColor, postMobileUserColor); nothing else is posted: the host's other
+// colour stages stay as they are. The user client calls it ungated, in WindowServer's thread, as
+// it calls swap_set_color_matrix (measured on 27.0.1); the pairs it holds are the framebuffer's,
+// under their lock, and a framebuffer without them refuses every block.
 RgfxIOMFBWord ReimsGraphics::set_block(task *owner, uint32_t type, uint32_t offset,
                                        const uint64_t *scalars, uint32_t count, const uint8_t *data,
                                        size_t size)
 {
 	bool took = false;
 	if (mobileICC && mobileICCLock) {
+		// The release's numbering and what the host took are set before WindowServer runs. A
+		// table is read before the lock is taken, as the read may wait for the caller's pages.
+		uint64_t address = 0;
+		uint32_t entries = 0, mask = 0;
+		uint32_t *table = nullptr;
+		if (rgfxICCUserTable(mobileICC, type, offset, scalars, count, data, size, &address,
+		                     &entries, &mask))
+			table = copyCurveTable(owner, address, entries);
 		IOLockLock(mobileICCLock);
-		took = rgfxICCTake(mobileICC, type, offset, scalars, count, data, size);
+		took = (table && rgfxICCUserTableTake(mobileICC, mask, table, entries)) ||
+		       rgfxICCTake(mobileICC, type, offset, scalars, count, data, size);
 		IOLockUnlock(mobileICCLock);
+		if (table)
+			IOFree(table, entries * sizeof(uint32_t));
 	}
 	if (logged(kSetBlock))
 		IOLog("ReimsGraphics: set_block(0x%x, offset %u, %u scalars: 0x%llx 0x%llx 0x%llx 0x%llx, "
