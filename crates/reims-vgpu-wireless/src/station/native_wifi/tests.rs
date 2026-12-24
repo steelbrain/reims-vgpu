@@ -35,6 +35,37 @@ struct World {
     given: String,
     /// The calls that fail, by their names, and "all".
     fails: HashMap<&'static str, Code>,
+    /// What came of the acts, which the radio is told next.
+    acted: Vec<Acted>,
+    /// Windows is still at the try before, and takes no act: the last one waits.
+    busy: bool,
+    waits: Option<(Act, u32)>,
+}
+
+impl World {
+    /// Does what the radio had it asked to, unless it is busy.
+    fn take(&mut self) {
+        let Some((act, number)) = self.waits.take_if(|_| !self.busy) else {
+            return;
+        };
+        let (call, what) = match &act {
+            Act::By(profile) => ("connect", profile.as_str()),
+            Act::ByNew(xml) => {
+                self.given = String::from_utf8(xml.bytes().to_vec()).unwrap();
+                ("connect new", "")
+            }
+            Act::End => ("disconnect", ""),
+        };
+        self.asked
+            .push(format!("{call} {what}").trim_end().to_owned());
+        let code = self.fails.get(call).or(self.fails.get("all")).copied();
+        self.acted.push(Acted {
+            number,
+            name: act.name(),
+            took: Duration::ZERO,
+            result: code.map_or(Ok(()), Err),
+        });
+    }
 }
 
 struct Service(Arc<Mutex<World>>);
@@ -112,15 +143,10 @@ impl Calls for Service {
         })
     }
 
-    fn connect(&mut self, _: Id, profile: &str) -> Result<(), Code> {
-        self.asked("connect", profile, |_| Ok(()))
-    }
-
-    fn connect_by(&mut self, _: Id, xml: &Secret) -> Result<(), Code> {
-        self.asked("connect new", "", |world| {
-            world.given = String::from_utf8(xml.bytes().to_vec()).unwrap();
-            Ok(())
-        })
+    fn act(&mut self, _: Id, act: Act, number: u32) {
+        let mut world = self.0.lock();
+        world.waits = Some((act, number));
+        world.take();
     }
 
     fn keep(&mut self, _: Id, profile: &str) -> Result<(), Code> {
@@ -130,10 +156,6 @@ impl Calls for Service {
                 .insert(0, (profile.into(), world.given.clone()));
             Ok(())
         })
-    }
-
-    fn disconnect(&mut self, _: Id) -> Result<(), Code> {
-        self.asked("disconnect", "", |_| Ok(()))
     }
 }
 
@@ -294,15 +316,50 @@ impl Played {
 
     fn notice(&mut self, notice: Notice) {
         self.follower.notice(RADIO, notice, self.now);
+        self.settle();
+    }
+
+    /// The radio hears what came of what it had Windows do.
+    fn settle(&mut self) {
+        loop {
+            let acted = std::mem::take(&mut self.world.lock().acted);
+            if acted.is_empty() {
+                return;
+            }
+            for acted in acted {
+                self.follower.notice(RADIO, Notice::Acted(acted), self.now);
+            }
+        }
     }
 
     fn later(&mut self, seconds: u64) {
         self.now += Duration::from_secs(seconds);
         self.follower.due(self.now);
+        self.settle();
     }
 
     fn scan(&mut self) {
         self.follower.scan(None, self.now);
+        self.settle();
+    }
+
+    fn give_up_join(&mut self) {
+        self.follower.give_up_join(self.now);
+        self.settle();
+    }
+
+    fn leave(&mut self) {
+        self.follower.leave(self.now);
+        self.settle();
+    }
+
+    /// Windows is done with the try before, and does what it was asked last.
+    fn is_free(&mut self) {
+        let mut world = self.world.lock();
+        world.busy = false;
+        world.take();
+        drop(world);
+        self.settle();
     }
 
     fn join(&mut self, name: &str, security: Security, key: Key) {
@@ -313,6 +370,7 @@ impl Played {
             key,
         };
         self.follower.join(join, self.now);
+        self.settle();
     }
 
     /// Joins a network with a key made of the guest's password.
@@ -367,8 +425,9 @@ fn a_scan() {
     let name = Name::new(b"Attic").unwrap();
     played.follower.scan(Some(&name), played.now);
     assert_eq!(played.asked(), ["scan Attic"]);
-    played.notice(Notice::ScanFailed);
-    assert_eq!(played.reports(), ["scan failed"]);
+    // What Windows knows answers one that fails too.
+    played.notice(Notice::ScanFailed(1));
+    assert_eq!(played.reports(), ["heard Attic Loft Shed"]);
 
     played.scan();
     played.follower.stop_scan();
@@ -417,7 +476,7 @@ fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {
     assert_eq!(asks(&mut played, None), 1);
 
     // Another program's scan counts too, also one that failed.
-    for notice in [Notice::Scanned, Notice::ScanFailed] {
+    for notice in [Notice::Scanned, Notice::ScanFailed(0)] {
         played.now += Duration::from_secs(50);
         played.notice(notice);
         played.now += Duration::from_secs(50);
@@ -603,8 +662,18 @@ fn a_scan_windows_refused_is_asked_for_again() {
     for _ in 0..2 {
         played.scan();
         assert_eq!(played.asked(), ["scan"]);
-        assert_eq!(played.reports(), ["scan failed"]);
+        assert_eq!(
+            played.reports(),
+            ["heard Attic Loft Shed"],
+            "what Windows knows"
+        );
     }
+    // Nothing is known: macOS goes by what it has itself.
+    let mut nothing = Played::on(false);
+    nothing.world.lock().points.clear();
+    nothing.world.lock().fails.insert("scan", 87);
+    nothing.scan();
+    assert_eq!(nothing.reports(), ["scan failed"]);
 }
 
 /// A network macOS could not ask the key of is shown where the host is on it, and only there
@@ -664,6 +733,41 @@ fn the_log_tells_why_nothing_is_heard() {
     };
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(gone.contains("no network near") && back.contains("a network near"));
+}
+
+/// A radio whose scans go on failing, as one whose driver has failed, is named in the log once, and
+/// once more when it is well again. The guest's scans go on as before, and work at once then.
+#[test]
+fn a_radio_that_hears_nothing_for_minutes() {
+    let mut played = Played::on(false);
+    played.world.lock().points.clear();
+    crate::test_log::start();
+    let told = || {
+        let mut lines = crate::test_log::lines();
+        lines.retain(|line| line.contains("this computer's Wi-Fi"));
+        lines
+    };
+    // One that fails alone is nothing to tell the user.
+    played.notice(Notice::ScanFailed(0xc000_0001));
+    played.later(600);
+    played.notice(Notice::Scanned);
+    for minute in 0..5 {
+        assert_eq!(told().len(), usize::from(minute > 2), "{minute}");
+        played.reports();
+        played.scan();
+        played.notice(Notice::ScanFailed(0xc000_0001));
+        assert_eq!(played.reports(), ["scan failed"]);
+        played.later(60);
+    }
+    let lines = told();
+    assert!(lines[0].ends_with("every scan of Windows has failed, reason 0xc0000001"));
+    for _ in 0..2 {
+        played.scan();
+        played.notice(Notice::Scanned);
+        assert_eq!(told().len(), 2);
+    }
+    assert!(told()[1].ends_with("this computer's Wi-Fi looks for networks again"));
+    assert_ne!(played.reports(), ["scan failed", "scan failed"]);
 }
 
 /// What the log was told of whether Windows lets this process see networks.
@@ -889,11 +993,155 @@ fn why_a_join_fails() {
     // Windows says nothing at all.
     let mut played = Played::on(false);
     played.join("Shed", Security::Open, Key::None);
-    played.later(27);
+    played.later(7);
     assert_eq!(played.reports(), NOTHING);
     played.later(1);
     assert_eq!(played.reports(), ["join failed: timeout"]);
     assert_eq!(played.asked(), ["connect new", "disconnect"]);
+}
+
+/// What a Windows 11 PC did with a join of a network that has WPA2 and WPA3, whose driver failed in
+/// the second try: its log has the times
+#[test]
+fn a_driver_that_fails_in_a_join() {
+    const CANCELLED: u32 = 0x3_8001;
+    const NOT_THERE: u32 = 0x2_800b;
+    let mut with = world(false);
+    with.profiles.clear();
+    with.points = vec![heard("Loft", &[2, 8]), heard("Shed", &[])];
+    let mut played = Played::with(with);
+    let join = |played: &mut Played| {
+        let password = Key::Password(Secret::new(b"correct horse"));
+        played.join("Loft", Security::Wpa2Wpa3, password);
+    };
+    let named = |played: &mut Played| {
+        let name = Name::new(b"Loft").unwrap();
+        played.follower.scan(Some(&name), played.now);
+        played.settle();
+    };
+    played.scan();
+    played.notice(Notice::Scanned);
+    assert_eq!(played.reports(), ["heard Loft Shed"]);
+
+    join(&mut played);
+    played.started("Loft", "Loft", Mode::Given);
+    assert_eq!(played.asked(), ["scan", "connect new"]);
+    played.later(3);
+    let tried = attempt("Loft", "Loft", Mode::Given, 0);
+    played.notice(Notice::TryFailed(tried));
+    // From here on Windows takes nothing more, and the driver hears nothing.
+    played.world.lock().busy = true;
+    played.world.lock().points.clear();
+    played.later(4);
+    assert_eq!(played.reports(), NOTHING);
+    played.later(1);
+    assert_eq!(played.reports(), ["join failed: timeout"], "after 8 s");
+
+    // macOS looks and asks once more: each has its answer, and nothing waits for Windows.
+    named(&mut played);
+    assert_eq!(played.reports(), ["heard Loft Shed"], "at once");
+    join(&mut played);
+    played.later(8);
+    assert_eq!(played.reports(), ["join failed: timeout"]);
+    join(&mut played);
+    played.later(4);
+    played.give_up_join();
+    assert_eq!(played.asked(), NOTHING);
+
+    // 33 s after its start the first is over: of all that was asked meanwhile the end alone is left.
+    played.later(13);
+    played.failed("Loft", "Loft", Mode::Given, CANCELLED);
+    played.is_free();
+    assert_eq!(played.asked(), ["disconnect"]);
+    assert_eq!(played.reports(), NOTHING);
+
+    // Each scan fails, for a minute.
+    for _ in 0..4 {
+        played.later(20);
+        named(&mut played);
+        assert_eq!(played.asked(), ["scan Loft"]);
+        played.notice(Notice::ScanFailed(1));
+        assert_eq!(
+            played.reports(),
+            ["scan failed"],
+            "it was heard too long ago"
+        );
+    }
+    join(&mut played);
+    played.started("Loft", "Loft", Mode::Given);
+    played.failed("Loft", "Loft", Mode::Given, NOT_THERE);
+    assert_eq!(played.reports(), ["join failed: not found"]);
+    assert_eq!(played.asked(), ["connect new"]);
+
+    // The driver is back, with the radio or without a word of it.
+    for goes in [true, false] {
+        let mut world = played.world.lock();
+        world.points = vec![heard("Loft", &[2, 8])];
+        let adapters = if goes { vec![] } else { world.adapters.clone() };
+        let there = std::mem::replace(&mut world.adapters, adapters);
+        drop(world);
+        if goes {
+            played.notice(Notice::Went);
+            played.scan();
+            assert_eq!(played.reports(), ["scan failed"]);
+            played.world.lock().adapters = there;
+            played.follower.notice(RADIO, Notice::Came, played.now);
+        }
+        played.scan();
+        played.notice(Notice::Scanned);
+        assert_eq!(played.reports(), ["heard Loft"]);
+        join(&mut played);
+        played.started("Loft", "Loft", Mode::Given);
+        played.connected("Loft", "Loft", Mode::Given);
+        assert_eq!(played.reports(), ["up Loft"]);
+        assert_eq!(played.asked(), ["scan", "connect new", "keep Loft"]);
+        played.world.lock().profiles.clear();
+        played.leave();
+        played.ended("Loft", 0);
+        assert_eq!(played.reports(), ["down"]);
+        assert_eq!(played.asked(), ["disconnect"]);
+    }
+}
+
+/// Windows says of a join that is over what it says of a connection its user makes
+#[test]
+fn what_windows_says_of_a_join_that_is_over() {
+    // Given up before it began: the next is not taken for the host's own.
+    let mut played = Played::on(false);
+    played.join("Shed", Security::Open, Key::None);
+    played.join_with_key("Loft");
+    played.started("Shed", "Shed", Mode::Given);
+    played.failed("Shed", "Shed", Mode::Given, 0x3_8001);
+    assert_eq!(played.reports(), NOTHING);
+    played.started("Loft", "Loft", Mode::Saved);
+    played.connected("Loft", "Loft", Mode::Saved);
+    assert_eq!(played.reports(), ["up Loft"]);
+
+    // And after it no join is refused for a choice nobody made.
+    let mut played = Played::on(false);
+    played.join("Shed", Security::Open, Key::None);
+    played.give_up_join();
+    played.started("Shed", "Shed", Mode::Given);
+    played.join_with_key("Loft");
+    assert_eq!(played.reports(), NOTHING);
+    assert_eq!(
+        played.asked(),
+        ["connect new", "disconnect", "connect Loft"]
+    );
+
+    // It comes about after all: the host does not stay there.
+    let mut played = Played::on(false);
+    played.join("Shed", Security::Open, Key::None);
+    played.started("Shed", "Shed", Mode::Given);
+    played.later(8);
+    played.connected("Shed", "Shed", Mode::Given);
+    played.ended("Shed", 0);
+    assert_eq!(played.reports(), ["join failed: timeout"]);
+    assert_eq!(played.asked(), ["connect new", "disconnect", "disconnect"]);
+    // One the host's user makes later is theirs.
+    played.started("Shed", "Shed", Mode::Saved);
+    played.connected("Shed", "Shed", Mode::Saved);
+    assert_eq!(played.reports(), ["up Shed"]);
 }
 
 #[test]
@@ -903,7 +1151,7 @@ fn a_join_that_fails_has_the_earlier_connection_made_again() {
     played.ended("Attic", 0);
     assert_eq!(played.reports(), ["down"], "the guest's own doing");
     played.started("Loft", "Loft", Mode::Saved);
-    played.later(15);
+    played.later(8);
     assert_eq!(played.reports(), ["join failed: timeout"]);
     assert_eq!(played.asked(), ["connect Loft", "connect Attic"]);
     // The join's own end, then the way back.
@@ -914,7 +1162,7 @@ fn a_join_that_fails_has_the_earlier_connection_made_again() {
 
     // Given up before Windows has ended anything; its end is still the guest's doing.
     played.join_with_key("Loft");
-    played.follower.give_up_join(played.now);
+    played.give_up_join();
     played.ended("Attic", 0);
     played.started("Attic", "Attic", Mode::Saved);
     played.connected("Attic", "Attic", Mode::Saved);
@@ -967,18 +1215,18 @@ fn a_join_of_a_network_that_is_not_heard_costs_no_connection() {
 #[test]
 fn a_leave() {
     let mut played = Played::on(true);
-    played.follower.leave(played.now);
+    played.leave();
     assert_eq!(played.asked(), ["disconnect"]);
     assert_eq!(played.reports(), NOTHING);
     played.ended("Attic", 0);
     assert_eq!(played.reports(), ["down"], "and it is not the user's");
-    played.follower.leave(played.now);
+    played.leave();
     assert_eq!(played.asked(), NOTHING, "there is nothing to leave");
 
     // A join is over with it, and the host does not go back.
     let mut played = Played::on(true);
     played.join_with_key("Loft");
-    played.follower.leave(played.now);
+    played.leave();
     played.ended("Attic", 0);
     played.failed("Loft", "Loft", Mode::Saved, 0x3_8001);
     assert_eq!(played.asked(), ["connect Loft", "disconnect"]);
@@ -987,7 +1235,7 @@ fn a_leave() {
     // Where Windows refuses it, the connection is told of again.
     let mut played = Played::on(true);
     played.world.lock().fails.insert("disconnect", DENIED);
-    played.follower.leave(played.now);
+    played.leave();
     assert_eq!(played.reports(), ["up Attic"]);
     played.ended("Attic", 0);
     assert_eq!(played.reports(), ["down", "left"]);
@@ -1301,5 +1549,33 @@ fn nothing_secret_is_logged() {
         for name in ["Attic", "Loft", "Shed"] {
             assert!(!line.contains(name), "{line}");
         }
+    }
+}
+
+/// A join that fails is explained by the log: each step Windows tells of, and each call
+#[test]
+fn the_log_has_the_steps_of_a_join() {
+    let mut played = Played::on(false);
+    crate::test_log::start();
+    played.join("Shed", Security::Open, Key::None);
+    played.started("Shed", "Shed", Mode::Given);
+    let tried = attempt("Shed", "Shed", Mode::Given, 0x3_8003);
+    played.notice(Notice::TryFailed(tried));
+    played.failed("Shed", "Shed", Mode::Given, 0x3_8001);
+    played.scan();
+    played.notice(Notice::ScanFailed(9));
+    played.scan();
+    played.notice(Notice::ScanFailed(9));
+    let lines = crate::test_log::lines();
+    let said = [
+        "took 0 ms for a join by a new profile: error 0",
+        "says that a connection begins, reason 0x0",
+        "says that a try of a connection failed, reason 0x38003",
+        "says that a connection failed, reason 0x38001",
+        "says that a scan failed, reason 0x9",
+    ];
+    assert_eq!(lines.len(), said.len(), "{lines:?}");
+    for (line, said) in lines.iter().zip(said) {
+        assert!(line.ends_with(said), "{line}");
     }
 }

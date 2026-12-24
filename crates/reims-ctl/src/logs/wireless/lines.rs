@@ -269,6 +269,23 @@ mod tests {
             "station: the signal of the host's Wi-Fi link is -52 dBm",
             { Some("station: the signal of the host's Wi-Fi link is -52 dBm") },
         );
+        for (line, named) in [
+            (
+                "station: Windows says that a connection failed, reason 0x38001",
+                "station: Windows says that a connection to cafe failed, reason 0x38001",
+            ),
+            (
+                "station: Windows took 23012 ms for the end of a connection: error 0",
+                "station: Windows took 23012 ms for cafe: error 0",
+            ),
+            (
+                "station: Windows did not answer for the signal: error 87",
+                "station: Windows did not answer for cafe: error 87",
+            ),
+        ] {
+            says("qemu", line, Some(line));
+            says("qemu", named, None);
+        }
         for kind in shapes()["kind"].iter().filter(|k| !k.contains('{')) {
             let line = format!("bt arbiter: {kind} (first; later ones counted)");
             says("bluetooth", &line, Some(&line));

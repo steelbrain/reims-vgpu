@@ -828,42 +828,58 @@ fn missing(halves: Halves) -> Vec<String> {
 const REFUSED: &str = "Windows doesn't let this process see Wi-Fi networks";
 const SHOWN: &str = "Windows lets this process see Wi-Fi networks now";
 
+/// The same of a Wi-Fi adapter whose every scan fails, as after its driver has failed, and of one
+/// that is well again.
+const DEAF: &str = "this computer's Wi-Fi can't look for networks";
+const HEARS: &str = "this computer's Wi-Fi looks for networks again";
+
 /// Where the user looks for Windows' location switches.
 const LOCATION: &str = "in Windows' Settings, under Privacy & security > Location";
 
 /// [`no_networks`] of `vm`, by the log of its last run.
 fn no_networks_of(vm: &Vm, location: Option<bool>) -> Option<String> {
     let log = std::fs::File::open(vm.qemu_log());
-    no_networks(location, log.is_ok_and(|log| refuses(BufReader::new(log))))
+    let (refused, deaf) = log.map_or((false, false), |log| last_said(BufReader::new(log)));
+    no_networks(location, refused, deaf)
 }
 
 /// Whether the later of [`REFUSED`] and [`SHOWN`] in the last run of `log`, a VM's QEMU log, is the
-/// refusal. The whole log is read, as a yes may come at any time of a run.
-fn refuses(log: impl BufRead) -> bool {
+/// refusal, and whether that of [`DEAF`] and [`HEARS`] is the failure. The whole log is read, as
+/// either may end at any time of a run.
+fn last_said(log: impl BufRead) -> (bool, bool) {
     let lines = log.split(b'\n').map_while(Result::ok);
-    lines.fold(false, |refused, line| {
+    lines.fold((false, false), |(refused, deaf), line| {
         let line = String::from_utf8_lossy(&line);
         // The command's end: what follows is of a later run.
-        let ends = line.contains(SHOWN) || line.trim() == "----";
-        line.contains(REFUSED) || (refused && !ends)
+        let begins = line.trim() == "----";
+        let now = |was, starts, ends| {
+            line.contains(starts) || (was && !begins && !line.contains(ends))
+        };
+        (now(refused, REFUSED, SHOWN), now(deaf, DEAF, HEARS))
     })
 }
 
 /// Why macOS may find no networks with a Windows host's Wi-Fi there, and what to look at: Windows
-/// `refused` them to the VM's last run and has not shown them since, or its `location` is off
-/// ([`crate::os::wifi_location`]).
-fn no_networks(location: Option<bool>, refused: bool) -> Option<String> {
+/// `refused` them to the VM's last run and has not shown them since, its `location` is off
+/// ([`crate::os::wifi_location`]), or the PC's own Wi-Fi is `deaf`.
+fn no_networks(location: Option<bool>, refused: bool, deaf: bool) -> Option<String> {
     if location == Some(false) {
         return Some(format!(
             "Windows' location is off, and without it Windows may show macOS no Wi-Fi networks: \
              turn it on {LOCATION}, for desktop apps too"
         ));
     }
-    refused.then(|| {
-        format!(
+    if refused {
+        return Some(format!(
             "Windows showed the VM no Wi-Fi networks in its last run: check {LOCATION}, that \
              location is on, for desktop apps and for QEMU"
-        )
+        ));
+    }
+    deaf.then(|| {
+        "This PC's own Wi-Fi couldn't look for networks in the VM's last run, so macOS found none: \
+         see whether Windows itself finds networks, and if not, turn Wi-Fi off and on in Windows' \
+         Settings, or restart the PC"
+            .into()
     })
 }
 

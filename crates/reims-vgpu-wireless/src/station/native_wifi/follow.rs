@@ -10,8 +10,8 @@ use super::super::{
 };
 use super::Refusal;
 use super::calls::{
-    Adapter, Attempt, BAD_PROFILE, Calls, Code, DENIED, Id, Link, Mode, NOT_CONNECTED, Notice,
-    is_gone,
+    Act, Acted, Adapter, Attempt, BAD_PROFILE, Calls, Code, DENIED, Id, Link, Mode, NOT_CONNECTED,
+    Notice, is_gone,
 };
 use super::points::{self, Heard, Ways, dbm, heard};
 use super::profile::{New, Saved, free_name};
@@ -19,11 +19,20 @@ use super::profile::{New, Saved, free_name};
 /// A scan is answered after this long with what is known: a driver is to be done within 4 s, by
 /// the documentation of `WlanScan`.
 const SCAN_WITHIN: Duration = Duration::from_secs(10);
-/// A join has failed after this long: the guest's kext waits for 30 s.
-const JOIN_WITHIN: Duration = Duration::from_secs(28);
-/// And after this long where the join costs the host a connection: longer than a network that is
-/// heard takes to let a station in, and no longer than the host has to be without.
-const REPLACE_WITHIN: Duration = Duration::from_secs(15);
+/// A join has failed after this long: macOS gives one up 10.2 s after it asked (**measured**, on
+/// 26.7.2 alone), and the guest is to be told before. Windows' own second try of a network came 3.3 s
+/// after the first (**measured**).
+const JOIN_WITHIN: Duration = Duration::from_secs(8);
+/// A join that is over is no more Windows' business after this long: a driver that had failed ended
+/// one 33 s after its start (**measured**).
+const ENDS_WITHIN: Duration = Duration::from_secs(40);
+/// For this long after the radio heard a network last, a scan on no network that fails is answered
+/// with it, and for as long after a join that failed one that misses it: after a join that a driver
+/// failed in, the scans heard nothing (**measured**). It is no longer, as the network may be gone.
+const HEARD_FOR: Duration = Duration::from_secs(30);
+/// The log says that the radio finds no networks once its scans have failed for this long, none
+/// between them well. Windows itself scans once a minute where it is on no network (**measured**).
+const DEAF_AFTER: Duration = Duration::from_mins(2);
 const QUALITY_EVERY: Duration = Duration::from_secs(5);
 /// A connection Windows starts by itself is over or up after this long.
 const HOSTS_WITHIN: Duration = Duration::from_secs(30);
@@ -67,6 +76,8 @@ struct Joining {
     join: Join,
     due: Instant,
     way: Way,
+    /// It took the place of a try that Windows may still be at.
+    over: bool,
     /// Windows has started on it: what it told before was of another.
     started: bool,
     /// Why a try of it failed.
@@ -80,6 +91,17 @@ impl Joining {
             Way::New(_) => attempt.mode == Mode::Given && attempt.name == self.join.name.bytes(),
         }
     }
+}
+
+/// What the last [`Act`] is for.
+enum Doing {
+    Join,
+    /// The way back to the connection from before the joins.
+    Back,
+    /// The end of a join.
+    End,
+    /// The end of the connection, which the guest left.
+    Leave,
 }
 
 /// The connection the station was told of.
@@ -101,17 +123,32 @@ pub(super) struct Follower {
     quality: Option<Instant>,
     /// Whether Windows' location setting lets this process see networks, once a call has shown it.
     seen: Option<bool>,
-    /// The other codes a scan failed with, which the log has once each.
-    codes: Vec<Code>,
+    /// The errors of Windows' calls, and the reasons of scans that failed, which the log has once
+    /// each.
+    errors: Vec<(&'static str, Code)>,
     /// Whether the last scan heard any network, once one was read.
     any: Option<bool>,
+    /// When the first scan failed since one ended well, and whether the log has been told
+    /// ([`DEAF_AFTER`]).
+    deaf: Option<(Instant, bool)>,
     /// When the scan that runs is answered with what is known.
     scan: Option<Instant>,
     scans: Scans,
     kept: Kept,
+    /// What the radio has heard of the networks that are offered, and when Windows' list had it
+    /// last.
+    heard: Vec<(Network, Instant)>,
+    /// Scans may miss a network until then, as a join has failed.
+    misses: Option<Instant>,
     /// The network the last scan for the guest broke the link to, until the host is on one again.
     broken: Option<Name>,
     join: Option<Joining>,
+    /// A join that is over while Windows is still at it, until then: what Windows tells of it is
+    /// not its user's doing.
+    ended: Option<(Joining, Instant)>,
+    /// The last [`Act`], by its number.
+    doing: Option<(u32, Doing)>,
+    acts: u32,
     /// The profile of the connection the host had before the guest's joins, to go back to where
     /// they fail. It is kept until the host is connected again or the guest leaves, as a join may
     /// follow a failed one before the host is back.
@@ -137,13 +174,19 @@ impl Follower {
             told: None,
             quality: None,
             seen: None,
-            codes: Vec::new(),
+            errors: Vec::new(),
             any: None,
+            deaf: None,
             scan: None,
             scans: Scans::default(),
             kept: Kept::default(),
+            heard: Vec::new(),
+            misses: None,
             broken: None,
             join: None,
+            ended: None,
+            doing: None,
+            acts: 0,
             earlier: None,
             back: None,
             hosts: None,
@@ -170,9 +213,10 @@ impl Follower {
         self.radio.map(|_| ()).ok_or(Refusal::NoRadio)
     }
 
-    /// Asks Windows about or of the radio. What fails with the service ends all there is.
+    /// Asks Windows about or of the radio, for `what`. What fails with the service ends all there is.
     fn ask<T>(
         &mut self,
+        what: &'static str,
         now: Instant,
         ask: impl FnOnce(&mut dyn Calls, Id) -> Result<T, Code>,
     ) -> Result<T, Code> {
@@ -181,15 +225,48 @@ impl Follower {
         };
         let answer = ask(calls.as_mut(), radio);
         if let Err(code) = answer
-            && is_gone(code)
+            && !self.gone(code, now)
+            && !matches!(code, DENIED | NOT_CONNECTED)
+            && self.is_new(what, code)
         {
+            log::warn!(target: "reims_vgpu::station", code:% = code;
+                "station: Windows did not answer for {what}: error {code}");
+        }
+        answer
+    }
+
+    /// Whether the log has not had this error of `what` yet.
+    fn is_new(&mut self, what: &'static str, code: Code) -> bool {
+        let new = !self.errors.contains(&(what, code));
+        if new {
+            self.errors.push((what, code));
+        }
+        new
+    }
+
+    /// Whether `code` says that the service is gone, which ends all there is.
+    fn gone(&mut self, code: Code, now: Instant) -> bool {
+        let gone = is_gone(code);
+        if gone {
             log::warn!(target: "reims_vgpu::station", code:% = code;
                 "station: Windows' Wi-Fi service is gone: no Wi-Fi until it is back");
             self.calls = None;
             self.lose();
             self.again = Some(now + AGAIN);
         }
-        answer
+        gone
+    }
+
+    /// Has Windows do `act`, in the place of what it has not begun. How that went comes as a notice
+    /// ([`Follower::acted`]).
+    fn act(&mut self, act: Act, doing: Doing) -> Result<(), JoinFailure> {
+        let (Some(calls), Some(radio)) = (&mut self.calls, self.radio) else {
+            return Err(JoinFailure::Other);
+        };
+        self.acts = self.acts.wrapping_add(1);
+        self.doing = Some((self.acts, doing));
+        calls.act(radio, act, self.acts);
+        Ok(())
     }
 
     /// The radio is gone, or the service, and all that ran on it.
@@ -199,6 +276,9 @@ impl Follower {
         self.back = None;
         self.hosts = None;
         self.again = None;
+        self.ended = None;
+        self.doing = None;
+        self.heard.clear();
         self.scans.forget();
         if self.scan.take().is_some() {
             self.report(Report::ScanFailed);
@@ -269,7 +349,7 @@ impl Follower {
     /// Reads the connection and tells of it where it is another.
     fn look(&mut self, now: Instant) {
         self.again = None;
-        match self.ask(now, |calls, radio| calls.link(radio)) {
+        match self.ask("the connection", now, |calls, radio| calls.link(radio)) {
             Ok(link) => self.up(&link, now),
             Err(code) if is_gone(code) => {}
             Err(NOT_CONNECTED) => self.down(),
@@ -317,6 +397,10 @@ impl Follower {
         if self.join.is_none() {
             self.earlier = None;
         }
+        if joined {
+            self.ended = None;
+        }
+        self.misses = None;
         let quality = points::quality(&network, link);
         let quality = Quality {
             signal: network.signal,
@@ -342,7 +426,7 @@ impl Follower {
 
     /// The access point of a connection, as the radio hears it or else as the connection has it.
     fn network(&mut self, link: &Link, now: Instant) -> Option<Network> {
-        let points = self.ask(now, |calls, radio| calls.points(radio));
+        let points = self.ask("its networks", now, |calls, radio| calls.points(radio));
         let on = points.unwrap_or_default().into_iter().find(|point| {
             point.bssid == link.bssid && (point.name == link.name || point.name.is_empty())
         });
@@ -353,7 +437,9 @@ impl Follower {
         if on.is_some() {
             return on;
         }
-        let channel = self.ask(now, |calls, radio| calls.channel(radio)).ok()?;
+        let channel = self
+            .ask("the channel", now, |calls, radio| calls.channel(radio))
+            .ok()?;
         points::unheard(link, channel)
     }
 
@@ -378,10 +464,10 @@ impl Follower {
 
     /// Saves the new profile by which the host is connected now.
     fn keep(&mut self, profile: &str, now: Instant) {
-        if let Err(code) = self.ask(now, |calls, radio| calls.keep(radio, profile)) {
-            log::warn!(target: "reims_vgpu::station", code:% = code;
-                "station: Windows did not save the network the guest joined: error {code}");
-        }
+        // Windows' error is in the log.
+        let _ = self.ask("the saving of a joined network", now, |calls, radio| {
+            calls.keep(radio, profile)
+        });
     }
 
     // What Windows tells.
@@ -402,9 +488,11 @@ impl Follower {
             }
             return;
         }
+        note(&notice);
         match notice {
             Notice::Scanned => {
                 self.scans.ended(now);
+                self.hears();
                 // Another's scan leaves what is kept: to read the networks each time would show
                 // the user that the location is used, though the guest looks for none.
                 if self.scan.take().is_some() {
@@ -412,13 +500,18 @@ impl Follower {
                     if self.broken.is_none() {
                         self.kept.clear();
                     }
-                    self.networks(now);
+                    self.networks(true, now);
                 }
             }
-            Notice::ScanFailed => {
+            Notice::ScanFailed(reason) => {
                 self.scans.ended(now);
+                if self.is_new("a scan", reason) {
+                    log::warn!(target: "reims_vgpu::station", reason;
+                        "station: Windows says that a scan failed, reason 0x{reason:x}");
+                }
+                self.hears_nothing(reason, now);
                 if self.scan.take().is_some() {
-                    self.report(Report::ScanFailed);
+                    self.networks(false, now);
                 }
             }
             Notice::Started(attempt) => self.started(&attempt, now),
@@ -438,7 +531,47 @@ impl Follower {
                 self.lose();
                 self.choose(now);
             }
+            Notice::Acted(acted) => self.acted(&acted, now),
         }
+    }
+
+    /// Windows has begun what [`Follower::act`] asked, or has refused it.
+    fn acted(&mut self, acted: &Acted, now: Instant) {
+        let doing = self.doing.take_if(|(number, _)| *number == acted.number);
+        let Err(code) = acted.result else {
+            return;
+        };
+        if self.gone(code, now) {
+            return;
+        }
+        match doing {
+            Some((_, Doing::Join)) => {
+                if let Some(joining) = self.join.take() {
+                    self.refuse(unmade(code), joining.over, now);
+                }
+            }
+            Some((_, Doing::Back)) => {
+                self.back = None;
+                self.earlier = None;
+            }
+            // The guest is to hear of a connection that is still there.
+            Some((_, Doing::Leave)) => {
+                self.leaving = false;
+                self.tell();
+            }
+            Some((_, Doing::End)) | None => {}
+        }
+    }
+
+    /// Whether Windows may still be at a join that is over.
+    fn ends(&self, now: Instant) -> bool {
+        self.ended.as_ref().is_some_and(|(_, until)| now < *until)
+    }
+
+    /// Whether a notice is of that one.
+    fn is_ended(&self, attempt: &Attempt, now: Instant) -> bool {
+        let ended = self.ended.as_ref();
+        self.ends(now) && ended.is_some_and(|(joining, _)| joining.is(attempt))
     }
 
     /// Whether the connection being made is the earlier one.
@@ -448,20 +581,20 @@ impl Follower {
 
     fn started(&mut self, attempt: &Attempt, now: Instant) {
         let back = self.is_back(attempt);
-        match &mut self.join {
-            Some(joining) if joining.is(attempt) => {
-                joining.started = true;
-                return;
-            }
-            // The join takes the place of what Windows starts by itself.
-            Some(_) if attempt.mode == Mode::Auto => return,
+        if let Some(joining) = self.join.as_mut().filter(|joining| joining.is(attempt)) {
+            joining.started = true;
+            return;
+        }
+        match &self.join {
+            // The join takes the place of what Windows starts by itself, and of the one before.
+            Some(_) if attempt.mode == Mode::Auto || self.is_ended(attempt, now) => return,
             // The host's user has chosen another network: theirs is the one that counts.
             Some(_) => {
                 self.join = None;
                 self.report(Report::JoinFailed(JoinFailure::Other));
                 self.chosen = true;
             }
-            None if back => return,
+            None if back || self.is_ended(attempt, now) => return,
             None => {}
         }
         self.earlier = None;
@@ -471,6 +604,15 @@ impl Follower {
 
     fn completed(&mut self, attempt: &Attempt, now: Instant) {
         let up = attempt.reason == SUCCESS;
+        if self.join.is_none() && self.is_ended(attempt, now) {
+            self.ended = None;
+            // It came about after all: the host is not to stay on it, whatever Windows did first.
+            if up && self.back.is_none() {
+                self.leaving = true;
+                let _ = self.act(Act::End, Doing::End);
+            }
+            return;
+        }
         let Some(joining) = &mut self.join else {
             self.hosts = None;
             if self.is_back(attempt) {
@@ -503,11 +645,12 @@ impl Follower {
         let other = matches!(joining.way, Way::Saved(_)) && !matches!(joining.join.key, Key::None);
         let joining = self.join.take_if(|_| other && failure == JoinFailure::Key);
         let made = match joining {
-            Some(Joining { join, due, .. }) => self.make(join, due, now),
+            Some(Joining { join, due, .. }) => self.make(join, due, false, now),
             None => Err(failure),
         };
         if let Err(failure) = made {
             self.join = None;
+            self.misses = Some(now + HEARD_FOR);
             self.report(Report::JoinFailed(failure));
             self.back(now);
         }
@@ -515,6 +658,7 @@ impl Follower {
 
     fn disconnected(&mut self, attempt: &Attempt, now: Instant) {
         let Some(told) = &self.told else {
+            self.leaving = false;
             return;
         };
         if attempt.name != told.connection.network.name.bytes() && !attempt.name.is_empty() {
@@ -544,12 +688,12 @@ impl Follower {
 
     /// The access points the radio hears.
     fn points(&mut self, now: Instant) -> Result<Vec<Heard>, Code> {
-        let points = self.ask(now, |calls, radio| calls.points(radio))?;
+        let points = self.ask("its networks", now, |calls, radio| calls.points(radio))?;
         Ok(points.iter().filter_map(heard).collect())
     }
 
-    /// Answers a scan with what the radio has heard.
-    fn networks(&mut self, now: Instant) {
+    /// Answers a scan with what the radio has heard: in the scan, or before where that has failed.
+    fn networks(&mut self, scanned: bool, now: Instant) {
         let points = match self.points(now) {
             Ok(points) => points,
             Err(code) => {
@@ -561,27 +705,62 @@ impl Follower {
         self.any(!points.is_empty());
         let on = self.told.as_ref().map(|told| &told.connection.network);
         let mut networks: Vec<Network> = Vec::new();
+        self.heard.retain(|(_, last)| now < *last + HEARD_FOR);
         for heard in points {
             let network = heard.network;
+            if heard.offered {
+                self.heard.retain(|(known, _)| !known.is(&network));
+                self.heard.push((network.clone(), now));
+            }
             let shown = heard.offered || on.is_some_and(|on| on.is(&network));
             if shown && !networks.iter().any(|known| known.is(&network)) {
                 networks.push(network);
             }
         }
-        let on = on.map(|on| &on.name);
-        let networks = self.kept.with(networks, on);
-        self.report(Report::Networks(networks));
+        if on.is_none() && (!scanned || self.misses.is_some_and(|until| now < until)) {
+            let missed = |known: &&Network| !networks.iter().any(|network| network.is(known));
+            let known = self.heard.iter().map(|(known, _)| known);
+            let missed: Vec<Network> = known.filter(missed).cloned().collect();
+            networks.extend(missed);
+        }
+        if on.is_some() || self.broken.is_some() {
+            let on = on.map(|on| &on.name);
+            networks = self.kept.with(networks, on);
+        }
+        self.report(if scanned || !networks.is_empty() {
+            Report::Networks(networks)
+        } else {
+            Report::ScanFailed
+        });
     }
 
     fn unscanned(&mut self, code: Code) {
         if code == DENIED {
             self.denied();
-        } else if !self.codes.contains(&code) {
-            self.codes.push(code);
-            log::warn!(target: "reims_vgpu::station", code:% = code;
-                "station: Windows does not scan or tell what it heard: error {code}");
+            self.heard.clear();
         }
         self.report(Report::ScanFailed);
+    }
+
+    /// A scan failed. Once they have for long, the log says so, once: a driver that has failed can
+    /// stay so until the adapter or the host starts again (**measured**).
+    fn hears_nothing(&mut self, reason: Code, now: Instant) {
+        let (since, said) = self.deaf.get_or_insert((now, false));
+        if !*said && now.duration_since(*since) >= DEAF_AFTER {
+            *said = true;
+            log::warn!(target: "reims_vgpu::station", reason;
+                "station: this computer's Wi-Fi can't look for networks: for two minutes every scan \
+                 of Windows has failed, reason 0x{reason:x}");
+        }
+    }
+
+    /// A scan ended well: said where the log has that they fail, at the same level, as reims-ctl
+    /// warns by the later of the two lines.
+    fn hears(&mut self) {
+        if self.deaf.take().is_some_and(|(_, said)| said) {
+            log::warn!(target: "reims_vgpu::station",
+                "station: this computer's Wi-Fi looks for networks again");
+        }
     }
 
     /// Says when Windows starts and ends telling of no network at all: one that keeps them from
@@ -627,11 +806,7 @@ impl Follower {
         {
             join.security = Security::Wpa2Wpa3;
         }
-        let within = match self.earlier {
-            Some(_) => REPLACE_WITHIN,
-            None => JOIN_WITHIN,
-        };
-        let due = now + within;
+        let due = now + JOIN_WITHIN;
         let mut saved = self.saved(&join.name, now).into_iter();
         let fits = |saved: &(String, Option<Security>)| {
             saved
@@ -639,14 +814,14 @@ impl Follower {
                 .is_some_and(|security| admits(security, join.security))
         };
         let Some((profile, _)) = saved.find(fits) else {
-            return self.make(join, due, now);
+            return self.make(join, due, running, now);
         };
-        self.ask(now, |calls, radio| calls.connect(radio, &profile))
-            .map_err(unmade)?;
+        self.act(Act::By(profile.clone()), Doing::Join)?;
         self.join = Some(Joining {
             join,
             due,
             way: Way::Saved(profile),
+            over: running,
             started: false,
             reason: SUCCESS,
         });
@@ -655,11 +830,13 @@ impl Follower {
 
     /// The user's profiles for a network, the one Windows likes best first, and how each gets in.
     fn saved(&mut self, name: &Name, now: Instant) -> Vec<(String, Option<Security>)> {
-        let profiles = self.ask(now, |calls, radio| calls.profiles(radio));
+        let profiles = self.ask("its profiles", now, |calls, radio| calls.profiles(radio));
         let mut saved = Vec::new();
         for profile in profiles.unwrap_or_default() {
             // One whose settings Windows does not show is not used.
-            let xml = self.ask(now, |calls, radio| calls.profile(radio, &profile));
+            let xml = self.ask("a profile", now, |calls, radio| {
+                calls.profile(radio, &profile)
+            });
             if let Some(read) = xml.ok().and_then(|xml| Saved::read(&xml))
                 && read.is_for(name)
             {
@@ -670,7 +847,13 @@ impl Follower {
     }
 
     /// Joins by a new profile with the guest's key.
-    fn make(&mut self, mut join: Join, due: Instant, now: Instant) -> Result<(), JoinFailure> {
+    fn make(
+        &mut self,
+        mut join: Join,
+        due: Instant,
+        over: bool,
+        now: Instant,
+    ) -> Result<(), JoinFailure> {
         let points = self.points(now).unwrap_or_default();
         let named: Vec<&Heard> = points
             .iter()
@@ -703,7 +886,7 @@ impl Follower {
             join.security = Security::Wpa3;
         }
         let taken = self
-            .ask(now, |calls, radio| calls.profiles(radio))
+            .ask("its profiles", now, |calls, radio| calls.profiles(radio))
             .map_err(|_| JoinFailure::Other)?;
         let name = free_name(&join.name, &taken);
         let xml = New {
@@ -713,12 +896,12 @@ impl Follower {
             auto,
         }
         .xml()?;
-        self.ask(now, |calls, radio| calls.connect_by(radio, &xml))
-            .map_err(unmade)?;
+        self.act(Act::ByNew(xml), Doing::Join)?;
         self.join = Some(Joining {
             join,
             due,
             way: Way::New(name),
+            over,
             started: false,
             reason: SUCCESS,
         });
@@ -727,9 +910,30 @@ impl Follower {
 
     /// The join that runs has failed, and Windows still tries it.
     fn fail(&mut self, failure: JoinFailure, now: Instant) {
-        if self.join.take().is_some() {
+        if let Some(joining) = self.join.take() {
             self.report(Report::JoinFailed(failure));
+            self.drop(joining, now);
+        }
+    }
+
+    /// Windows is to make nothing of `joining`, which it may be at.
+    fn drop(&mut self, joining: Joining, now: Instant) {
+        self.ended = Some((joining, now + ENDS_WITHIN));
+        self.misses = Some(now + HEARD_FOR);
+        self.end(now);
+    }
+
+    /// A join that Windows was not asked for, or refused. Where it was to take the place of another
+    /// one (`over`), that is over with it.
+    fn refuse(&mut self, failure: JoinFailure, over: bool, now: Instant) {
+        self.report(Report::JoinFailed(failure));
+        if over {
             self.end(now);
+        } else if self.told.is_some() {
+            // The connection was not given up for it.
+            self.earlier = None;
+        } else {
+            self.back(now);
         }
     }
 
@@ -737,9 +941,9 @@ impl Follower {
     fn end(&mut self, now: Instant) {
         if self.earlier.is_some() {
             self.back(now);
-        } else if let Err(code) = self.ask(now, |calls, radio| calls.disconnect(radio)) {
-            log::warn!(target: "reims_vgpu::station", code:% = code;
-                "station: Windows did not end a join that is over: error {code}");
+        } else {
+            // Without a service there is nothing to end.
+            let _ = self.act(Act::End, Doing::End);
         }
     }
 
@@ -749,13 +953,9 @@ impl Follower {
         let Some(profile) = self.earlier.clone() else {
             return;
         };
-        match self.ask(now, |calls, radio| calls.connect(radio, &profile)) {
+        match self.act(Act::By(profile), Doing::Back) {
             Ok(()) => self.back = Some(now + HOSTS_WITHIN),
-            Err(code) => {
-                self.earlier = None;
-                log::warn!(target: "reims_vgpu::station", code:% = code;
-                    "station: Windows does not go back to the network it was on: error {code}");
-            }
+            Err(_) => self.earlier = None,
         }
     }
 
@@ -789,7 +989,7 @@ impl Follower {
             }
         }
         if self.scan.take_if(|due| *due <= now).is_some() {
-            self.networks(now);
+            self.networks(false, now);
         }
         if let Some(joining) = self.join.as_ref().filter(|joining| joining.due <= now) {
             // Windows may have told of a try that failed, and still make more.
@@ -812,7 +1012,7 @@ impl Follower {
     /// Says how the connection does. The rates are those from its start: Windows shows that it
     /// uses the location as often as the connection itself is read.
     fn measure(&mut self, now: Instant) {
-        let signal = self.ask(now, |calls, radio| calls.signal(radio));
+        let signal = self.ask("the signal", now, |calls, radio| calls.signal(radio));
         if signal == Err(NOT_CONNECTED) {
             // Its end was not told: nothing says whose doing it was.
             self.down();
@@ -833,28 +1033,37 @@ impl Does for Follower {
     fn scan(&mut self, name: Option<&Name>, now: Instant) {
         self.scan = None;
         let name = name.filter(|name| !name.bytes().is_empty());
-        // Also while it is about to be.
+        // Also while it is about to be, or Windows still ends a join.
         let on = self.told.is_some()
             || self.join.is_some()
             || self.back.is_some()
-            || self.hosts.is_some();
+            || self.hosts.is_some()
+            || self.ends(now);
         let heard = name.is_some_and(|name| {
             let points = self.points(now).unwrap_or_default();
             let mut offered = points.iter().filter(|heard| heard.offered);
+            // Of the one the host is on, what was heard is not told.
+            let last = |(known, last): &(Network, Instant)| {
+                known.name == *name && now < *last + HEARD_FOR && self.on() != Some(name)
+            };
             offered.any(|heard| heard.network.name == *name)
                 || self.kept.of(name, self.on()).next().is_some()
+                || self.heard.iter().any(last)
         });
         if !self.scans.due(on, name, heard, now) {
-            self.networks(now);
+            self.networks(true, now);
             return;
         }
         self.broken = None;
         let name = name.map(Name::bytes);
-        match self.ask(now, |calls, radio| calls.scan(radio, name)) {
+        match self.ask("a scan", now, |calls, radio| calls.scan(radio, name)) {
             Ok(()) => self.scan = Some(now + SCAN_WITHIN),
             Err(code) => {
                 self.scans.forget();
-                self.unscanned(code);
+                match code {
+                    DENIED => self.unscanned(code),
+                    _ => self.networks(false, now),
+                }
             }
         }
     }
@@ -869,45 +1078,62 @@ impl Does for Follower {
             self.report(Report::JoinFailed(JoinFailure::Other));
             return;
         }
-        let running = self.join.take().is_some() || self.back.take().is_some();
-        let Err(failure) = self.start(join, running, now) else {
-            return;
-        };
-        self.report(Report::JoinFailed(failure));
-        if running {
-            self.end(now);
-        } else if self.told.is_some() {
-            // The connection was not given up for it.
-            self.earlier = None;
-        } else {
-            self.back(now);
+        let before = self.join.take();
+        let running = before.is_some() || self.back.take().is_some();
+        if let Some(before) = before {
+            self.ended = Some((before, now + ENDS_WITHIN));
+        }
+        if let Err(failure) = self.start(join, running, now) {
+            self.refuse(failure, running, now);
         }
     }
 
     fn give_up_join(&mut self, now: Instant) {
-        if self.join.take().is_some() {
-            self.end(now);
+        if let Some(joining) = self.join.take() {
+            self.drop(joining, now);
         }
     }
 
     /// Ends the connection, and any join, as a user does by hand. One that Windows makes for the
     /// host's user is left alone.
     fn leave(&mut self, now: Instant) {
-        let running = self.join.take().is_some() || self.back.take().is_some();
+        let joining = self.join.take();
+        let running = joining.is_some() || self.back.take().is_some();
+        if let Some(joining) = joining {
+            self.ended = Some((joining, now + ENDS_WITHIN));
+        }
         self.earlier = None;
         self.leaving = self.told.is_some();
-        if !running && !self.leaving {
-            return;
-        }
-        if self
-            .ask(now, |calls, radio| calls.disconnect(radio))
-            .is_err()
-        {
-            self.leaving = false;
-            // The guest is to hear of a connection that is still there.
-            self.tell();
+        if running || self.leaving {
+            // Without a service there is no connection either.
+            let _ = self.act(Act::End, Doing::Leave);
         }
     }
+}
+
+/// Writes a notice of a connection to the log, by its kind and number: a join that fails is then
+/// explained by the log.
+fn note(notice: &Notice) {
+    let (what, reason) = match notice {
+        Notice::Started(attempt) => ("a connection begins", attempt.reason),
+        Notice::TryFailed(attempt) => ("a try of a connection failed", attempt.reason),
+        Notice::Completed(attempt) if attempt.reason == SUCCESS => ("a connection is up", SUCCESS),
+        Notice::Completed(attempt) => ("a connection failed", attempt.reason),
+        Notice::Disconnected(attempt) => ("a connection ended", attempt.reason),
+        Notice::Came => ("the radio came", SUCCESS),
+        Notice::Went => ("the radio went", SUCCESS),
+        Notice::Acted(acted) => {
+            let (name, ms) = (acted.name, acted.took.as_millis());
+            let code = acted.result.err().unwrap_or(SUCCESS);
+            log::info!(target: "reims_vgpu::station", code;
+                "station: Windows took {ms} ms for {name}: error {code}");
+            return;
+        }
+        // One failure of a scan of each reason is told where it is dealt with.
+        Notice::Scanned | Notice::ScanFailed(_) => return,
+    };
+    log::info!(target: "reims_vgpu::station", reason;
+        "station: Windows says that {what}, reason 0x{reason:x}");
 }
 
 /// Why a join failed, by the reason Windows gives.

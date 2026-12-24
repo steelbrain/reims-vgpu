@@ -1,12 +1,15 @@
 //! The host's own Wi-Fi radio, through Windows' Native Wifi API: a [`Radio`] on wlanapi.dll,
 //! which any user's process may use, on Windows 10 and later.
 //!
-//! What is said here of Windows was read in its documentation, and three things of it are **not
+//! **The location setting.** Windows tells networks only to a process its location setting lets have
+//! the location, and answers the others `ERROR_ACCESS_DENIED`. A scan then fails, a connection that
+//! stands is not told of, and both work once the setting lets this process. All the rest is to work
+//! without it, the radio's start above all, so nothing here may ask for more than it needs: the
+//! notices of Windows' media specific module (`WLAN_NOTIFICATION_SOURCE_MSM`), which would say how far
+//! a join is, are refused then, and the others with them (**measured**, on Windows 11).
+//!
+//! Most of what is said here of Windows was read in its documentation, and two things of it are **not
 //! measured**:
-//! - *whether a process is let scan.* Windows tells networks only to a process its location
-//!   setting lets have the location, and answers the others `ERROR_ACCESS_DENIED`. A scan then
-//!   fails, a connection that stands is not told of, and both work once the setting lets this
-//!   process;
 //! - *the reason Windows gives where a network refuses a key.* The documented ones that may say so
 //!   are all taken for that (`follow`'s `failure`);
 //! - *whether a network that is left stays left.* `WlanDisconnect` is what "Disconnect" is on the
@@ -15,7 +18,9 @@
 //! The radio's thread makes the calls, which may wait for Windows' service, and hears Windows'
 //! notices, so a connection the host's user makes or ends reaches the guest as one the guest
 //! makes. It does nothing by the clock but say every 5 s how a connection does, end a scan or a
-//! join that is not answered, and look for a service that has stopped.
+//! join that is not answered, and look for a service that has stopped. A second thread has Windows
+//! connect and disconnect (`acts`): those calls may wait for the try before, and what the
+//! guest asks meanwhile is not to.
 //!
 //! **A scan** is the radio's own once a minute at most while the host is on a network, and else
 //! answered with the networks Windows knows (`host`'s `Scans`): a scan costs some radios their
@@ -38,9 +43,17 @@
 //! no WPA3. One that hears the network on 6 GHz has it, and the new profile is for WPA3.
 //!
 //! Which access point of the network to use, Windows chooses. It ends a radio's connection as it
-//! starts another. So a join that fails, or is given up, has the earlier connection made again; it
-//! has less time than one that costs no connection; and one of a network the radio does not hear
-//! is refused before it costs any.
+//! starts another. So a join that fails, or is given up, has the earlier connection made again; and
+//! one of a network the radio does not hear is refused before it costs any.
+//!
+//! **A join that fails** is over after 8 s, before macOS gives it up, and Windows is told to end it.
+//! What Windows does with the network may take longer. Of a new profile for WPA2 it makes WPA3 where
+//! the network has both, and tries WPA2 after that (**measured**, on Windows 11). There a driver of
+//! 2022 failed in the second try. Windows ended that try 33 s after its start, had no answer for a
+//! join meanwhile, and its scans found nothing for a minute and more after it. So a join does not
+//! wait for the end of the one before, and a scan that fails or misses a network is answered with
+//! what the radio heard in the last 30 s. The log has what each connection came to, by the numbers
+//! Windows gives.
 //!
 //! **What the host's user does** comes first. Windows does not say who ended a connection: the
 //! reason in the notice of an end is documented to tell nothing. So an end the radio did not ask
@@ -57,6 +70,7 @@
 //!
 //! Names, addresses and keys are never logged; of Windows' errors the number is.
 
+mod acts;
 mod calls;
 mod follow;
 mod points;
@@ -183,6 +197,11 @@ fn run(mut follower: Follower, hears: &Receiver<Told>, waiting: &Mutex<Waiting>)
             None => hears.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(due) => hears.recv_timeout(due.saturating_duration_since(now())),
         };
+        // What the guest asked comes before what Windows says, so that a join which is given up does
+        // not come about in between. The lock is not held meanwhile: a report may take the
+        // station's, under which the station asks.
+        let waits = std::mem::take(&mut *waiting.lock());
+        waits.carry_out(&mut follower, now());
         let ends = match heard {
             Ok(Told::Asked) | Err(RecvTimeoutError::Timeout) => false,
             Ok(Told::Notice(radio, notice)) => {
@@ -192,10 +211,6 @@ fn run(mut follower: Follower, hears: &Receiver<Told>, waiting: &Mutex<Waiting>)
             Ok(Told::End) | Err(RecvTimeoutError::Disconnected) => true,
         };
         follower.due(now());
-        // The lock is not held meanwhile: a report may take the station's, under which the station
-        // asks.
-        let waits = std::mem::take(&mut *waiting.lock());
-        waits.carry_out(&mut follower, now());
         if ends {
             follower.give_up_join(now());
             return;

@@ -9,7 +9,9 @@ use std::ops::Deref;
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, ERROR_PROC_NOT_FOUND, HANDLE};
+use windows_sys::Win32::Foundation::{
+    ERROR_MOD_NOT_FOUND, ERROR_NOT_ENOUGH_MEMORY, ERROR_PROC_NOT_FOUND, HANDLE,
+};
 use windows_sys::Win32::NetworkManagement::WiFi::{
     DOT11_BSS_TYPE, DOT11_SSID, L2_NOTIFICATION_DATA, WLAN_API_VERSION_2_0, WLAN_BSS_ENTRY,
     WLAN_BSS_LIST, WLAN_CONNECTION_ATTRIBUTES, WLAN_CONNECTION_MODE,
@@ -30,7 +32,10 @@ use windows_sys::core::{BOOL, GUID, PCWSTR, PWSTR};
 
 use super::super::Secret;
 use super::Tell;
-use super::calls::{Adapter, Attempt, Calls, Code, Id, Link, Mode, NOT_FOUND, Notice, Point};
+use super::acts::{Acts, Task};
+use super::calls::{
+    Act, Adapter, Attempt, Calls, Code, Id, Link, Mode, NOT_FOUND, Notice, Point, is_gone,
+};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -157,6 +162,7 @@ impl<T> Drop for Given<T> {
 
 /// An open handle to the service, whose notices go to `tell`.
 struct Service {
+    acts: Acts,
     functions: &'static Functions,
     handle: HANDLE,
     /// What the callback is called with: this one's own, from `Box::into_raw`.
@@ -165,22 +171,33 @@ struct Service {
     here: PhantomData<*const ()>,
 }
 
-/// Opens the service.
-pub(super) fn open(tell: &Tell) -> Result<Box<dyn Calls>, Code> {
-    let functions = functions()?;
+/// A handle to the service, for its caller to close.
+fn open_handle(functions: &Functions) -> Result<HANDLE, Code> {
     let mut handle = null_mut();
     let mut version = 0;
     // SAFETY: the out-pointers are to live locals.
     done(unsafe {
         (functions.open_handle)(WLAN_API_VERSION_2_0, null(), &mut version, &mut handle)
     })?;
+    Ok(handle)
+}
+
+/// Opens the service.
+pub(super) fn open(tell: &Tell) -> Result<Box<dyn Calls>, Code> {
+    let functions = functions()?;
+    let acts = Acts::start(move || carries_out(functions), tell.clone())
+        .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+    let handle = open_handle(functions)?;
     // From here on its drop closes the handle.
     let service = Service {
+        acts,
         functions,
         handle,
         tell: Box::into_raw(Box::new(tell.clone())),
         here: PhantomData,
     };
+    // Not the MSM's notices, which say more of a connection: a process that Windows' location setting
+    // keeps from networks is refused those, and with them all (**measured**, on Windows 11).
     // SAFETY: an open handle, and a context that lives until the handle is closed.
     done(unsafe {
         (functions.register_notification)(
@@ -214,6 +231,58 @@ impl Drop for Service {
             (self.functions.close_handle)(self.handle, null());
             drop(Box::from_raw(self.tell));
         }
+    }
+}
+
+/// A handle for the calls that may wait: the thread that makes them has its own.
+struct Own(HANDLE, &'static Functions);
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        // SAFETY: an open handle, not used again.
+        unsafe { (self.1.close_handle)(self.0, null()) };
+    }
+}
+
+/// What makes those calls, by a handle that is opened with the first, and anew once the service was
+/// gone.
+fn carries_out(functions: &'static Functions) -> impl FnMut(Id, &Act) -> Result<(), Code> {
+    let mut own: Option<Own> = None;
+    move |radio, act| {
+        let handle = match &own {
+            Some(own) => own.0,
+            None => own.insert(Own(open_handle(functions)?, functions)).0,
+        };
+        let result = carry_out(functions, handle, radio, act);
+        if result.is_err_and(is_gone) {
+            own = None;
+        }
+        result
+    }
+}
+
+/// Has Windows do `act`.
+fn carry_out(functions: &Functions, handle: HANDLE, radio: Id, act: &Act) -> Result<(), Code> {
+    let connect = |mode: WLAN_CONNECTION_MODE, profile: PCWSTR| {
+        let parameters = WLAN_CONNECTION_PARAMETERS {
+            wlanConnectionMode: mode,
+            strProfile: profile,
+            pDot11Ssid: null_mut(),
+            pDesiredBssidList: null_mut(),
+            dot11BssType: dot11_BSS_type_infrastructure,
+            dwFlags: 0,
+        };
+        // SAFETY: an open handle; the parameters and the profile's text live over the call.
+        done(unsafe { (functions.connect)(handle, &guid(radio), &parameters, null()) })
+    };
+    match act {
+        Act::By(profile) => connect(wlan_connection_mode_profile, wide(profile).as_ptr()),
+        Act::ByNew(xml) => {
+            let xml = Wide::new(xml);
+            connect(wlan_connection_mode_temporary_profile, xml.as_ptr())
+        }
+        // SAFETY: an open handle.
+        Act::End => done(unsafe { (functions.disconnect)(handle, &guid(radio), null()) }),
     }
 }
 
@@ -334,20 +403,6 @@ impl Service {
         }
         // SAFETY: the DLL's own memory, of as many bytes at least; the types asked for are plain.
         Ok(unsafe { data.0.cast::<T>().as_ptr().read_unaligned() })
-    }
-
-    /// Starts to connect by a profile: its name, or its XML.
-    fn start(&self, radio: Id, mode: WLAN_CONNECTION_MODE, profile: PCWSTR) -> Result<(), Code> {
-        let parameters = WLAN_CONNECTION_PARAMETERS {
-            wlanConnectionMode: mode,
-            strProfile: profile,
-            pDot11Ssid: null_mut(),
-            pDesiredBssidList: null_mut(),
-            dot11BssType: dot11_BSS_type_infrastructure,
-            dwFlags: 0,
-        };
-        // SAFETY: an open handle; the parameters and the profile's text live over the call.
-        done(unsafe { (self.functions.connect)(self.handle, &guid(radio), &parameters, null()) })
     }
 }
 
@@ -477,13 +532,8 @@ impl Calls for Service {
         Ok(String::from_utf16_lossy(&units))
     }
 
-    fn connect(&mut self, radio: Id, profile: &str) -> Result<(), Code> {
-        self.start(radio, wlan_connection_mode_profile, wide(profile).as_ptr())
-    }
-
-    fn connect_by(&mut self, radio: Id, xml: &Secret) -> Result<(), Code> {
-        let xml = Wide::new(xml);
-        self.start(radio, wlan_connection_mode_temporary_profile, xml.as_ptr())
+    fn act(&mut self, radio: Id, act: Act, number: u32) {
+        self.acts.put(Task { radio, act, number });
     }
 
     fn keep(&mut self, radio: Id, profile: &str) -> Result<(), Code> {
@@ -501,11 +551,6 @@ impl Calls for Service {
                 null(),
             )
         })
-    }
-
-    fn disconnect(&mut self, radio: Id) -> Result<(), Code> {
-        // SAFETY: an open handle.
-        done(unsafe { (self.functions.disconnect)(self.handle, &guid(radio), null()) })
     }
 }
 
@@ -577,7 +622,8 @@ unsafe fn notice(data: &L2_NOTIFICATION_DATA) -> Option<Notice> {
     )]
     Some(match i32::try_from(data.NotificationCode).ok()? {
         wlan_notification_acm_scan_complete => Notice::Scanned,
-        wlan_notification_acm_scan_fail => Notice::ScanFailed,
+        // SAFETY: the caller's.
+        wlan_notification_acm_scan_fail => Notice::ScanFailed(unsafe { reason(data) }),
         wlan_notification_acm_connection_start => Notice::Started(attempt()?),
         wlan_notification_acm_connection_attempt_fail => Notice::TryFailed(attempt()?),
         wlan_notification_acm_connection_complete => Notice::Completed(attempt()?),
@@ -586,6 +632,18 @@ unsafe fn notice(data: &L2_NOTIFICATION_DATA) -> Option<Notice> {
         wlan_notification_acm_interface_removal => Notice::Went,
         _ => return None,
     })
+}
+
+/// Why a scan failed, by the reason in its notice, 0 where there is none.
+///
+/// # Safety
+/// As [`notice`]'s.
+unsafe fn reason(data: &L2_NOTIFICATION_DATA) -> u32 {
+    if data.pData.is_null() || (data.dwDataSize as usize) < size_of::<u32>() {
+        return 0;
+    }
+    // SAFETY: the caller's, and it is as long.
+    unsafe { data.pData.cast_const().cast::<u32>().read_unaligned() }
 }
 
 /// The connection a notice is about.
@@ -653,6 +711,7 @@ mod tests {
         about.strProfileName[0] = 0x4c;
         about.dot11Ssid = ssid(b"Loft");
         about.wlanReasonCode = 0x3_8006;
+        let mut reason = 0x1_0002u32;
         let mut data = L2_NOTIFICATION_DATA {
             NotificationSource: WLAN_NOTIFICATION_SOURCE_ACM,
             NotificationCode: wlan_notification_acm_connection_complete as u32,
@@ -669,12 +728,23 @@ mod tests {
             data.pData = null_mut();
             data.NotificationCode = wlan_notification_acm_scan_complete as u32;
             told(&mut data, tell);
+            data.NotificationCode = wlan_notification_acm_scan_fail as u32;
+            told(&mut data, tell);
+            data.pData = (&raw mut reason).cast();
+            data.dwDataSize = size_of::<u32>() as u32;
+            told(&mut data, tell);
             data.NotificationSource = WLAN_NOTIFICATION_SOURCE_NONE;
             told(&mut data, tell);
             told(null_mut(), tell);
         }
         let heard = std::mem::take(&mut *heard.lock());
-        let [(9, Notice::Completed(attempt)), (9, Notice::Scanned)] = &heard[..] else {
+        let [
+            (9, Notice::Completed(attempt)),
+            (9, Notice::Scanned),
+            (9, Notice::ScanFailed(0)),
+            (9, Notice::ScanFailed(0x1_0002)),
+        ] = &heard[..]
+        else {
             panic!("{} notices", heard.len());
         };
         assert!(attempt.mode == Mode::Given && attempt.reason == 0x3_8006);

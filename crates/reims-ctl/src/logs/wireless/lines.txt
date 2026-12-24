@@ -315,12 +315,13 @@ station: Windows' Wi-Fi service does not open: error {n}
 station: Windows' Wi-Fi service is gone: no Wi-Fi until it is back
 station: Windows doesn't let this process see Wi-Fi networks: its location setting is off for desktop apps
 station: Windows lets this process see Wi-Fi networks now
-station: Windows did not save the network the guest joined: error {n}
-station: Windows does not scan or tell what it heard: error {n}
+station: Windows did not answer for {call}: error {n}
+station: Windows says that {told}, reason 0x{hex}
+station: this computer's Wi-Fi can't look for networks: for two minutes every scan of Windows has failed, reason 0x{hex}
+station: this computer's Wi-Fi looks for networks again
+station: Windows took {n} ms for {act}: error {n}
 station: Windows tells of a network near the host
 station: Windows tells of no network near the host
-station: Windows did not end a join that is over: error {n}
-station: Windows does not go back to the network it was on: error {n}
 wireless: first request: {asked}
 wireless: bluetooth commands: {asks}
 wireless: bluetooth resets: {asks}
@@ -332,6 +333,31 @@ reims-wlan: Wi-Fi stopped: {stop}
 reims-wlan: AWDL stopped: {stop}
 reims-wlan: the guest's Wi-Fi finds no network until the VM starts again: the host's cannot be used: {status}
 usb-reims-bt: host-address-file: {hidden}
+
+[call]
+a profile
+a scan
+its networks
+its profiles
+the channel
+the connection
+the saving of a joined network
+the signal
+
+[told]
+a connection begins
+a connection ended
+a connection failed
+a connection is up
+a scan failed
+a try of a connection failed
+the radio came
+the radio went
+
+[act]
+a join by a new profile
+a join by a saved profile
+the end of a connection
 
 [stop]
 a buffer to fill is no memory

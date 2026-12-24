@@ -415,16 +415,16 @@ fn windows_own_ways_are_told_once() {
 #[test]
 fn a_location_that_is_off_is_told() {
     for location in [None, Some(true)] {
-        assert_eq!(no_networks(location, false), None);
+        assert_eq!(no_networks(location, false, false), None);
         assert_eq!(
-            no_networks(location, true).unwrap(),
+            no_networks(location, true, true).unwrap(),
             "Windows showed the VM no Wi-Fi networks in its last run: check in Windows' Settings, \
              under Privacy & security > Location, that location is on, for desktop apps and for QEMU"
         );
     }
     for refused in [false, true] {
         assert_eq!(
-            no_networks(Some(false), refused).unwrap(),
+            no_networks(Some(false), refused, refused).unwrap(),
             "Windows' location is off, and without it Windows may show macOS no Wi-Fi networks: \
              turn it on in Windows' Settings, under Privacy & security > Location, for desktop apps \
              too"
@@ -434,7 +434,8 @@ fn a_location_that_is_off_is_told() {
 
 /// The library's line of Windows' refusal, in QEMU's log of the VM's last run, has the warning name
 /// the location switch though the switches read as on; no such line, or one of a run before, or the
-/// line after it that Windows shows the networks now, none.
+/// line after it that Windows shows the networks now, none. The line of an adapter whose scans fail
+/// is read the same way.
 #[test]
 fn a_refusal_in_the_vms_log_names_the_location_switch() {
     let env = crate::testenv::Env::new("wifi-refused");
@@ -462,6 +463,14 @@ fn a_refusal_in_the_vms_log_names_the_location_switch() {
     let run = format!("qemu -M q35\n----\n{refused}{counts}{shown}{counts}");
     assert_eq!(said(&run), None);
     assert!(said(&format!("{run}{refused}")).is_some());
+    // So it is with an adapter that can't look for networks, whose sentence is another.
+    let deaf = "reims-vgpu: station: this computer's Wi-Fi can't look for networks: for two \
+                minutes every scan of Windows has failed, reason 0xc0000001\n";
+    let hears = "reims-vgpu: station: this computer's Wi-Fi looks for networks again\n";
+    let names = said(&format!("----\n{deaf}more\n")).unwrap();
+    assert!(names.contains("turn Wi-Fi off and on"), "{names}");
+    assert_eq!(said(&format!("----\n{deaf}{hears}more\n")), None);
+    assert_eq!(said(&format!("----\n{deaf}----\nready\n")), None);
 }
 
 /// The two addresses follow the network card's in its last byte, past its end too, in QEMU's

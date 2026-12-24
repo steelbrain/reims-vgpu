@@ -1,6 +1,8 @@
 //! What the radio asks of Windows and hears from it, in this crate's own types: `wlan` carries it
 //! out on wlanapi.dll, and the tests play a Windows of their own behind it.
 
+use std::time::Duration;
+
 use super::super::Secret;
 
 /// A Wi-Fi radio, by its interface's GUID.
@@ -87,11 +89,45 @@ pub(super) struct Attempt {
     pub(super) reason: u32,
 }
 
+/// What Windows is to do with a radio's connection.
+pub(super) enum Act {
+    /// Connect by a saved profile.
+    By(String),
+    /// Connect by the profile of this XML, which Windows does not save.
+    ByNew(Secret),
+    /// End the connection, or the try of one that runs.
+    End,
+}
+
+impl Act {
+    /// What the log calls it.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Act::By(_) => "a join by a saved profile",
+            Act::ByNew(_) => "a join by a new profile",
+            Act::End => "the end of a connection",
+        }
+    }
+}
+
+/// What came of an [`Act`].
+#[derive(Clone)]
+pub(super) struct Acted {
+    /// The number [`Calls::act`] was given.
+    pub(super) number: u32,
+    /// Its [`Act::name`].
+    pub(super) name: &'static str,
+    /// How long Windows' call took.
+    pub(super) took: Duration,
+    pub(super) result: Result<(), Code>,
+}
+
 /// What Windows tells of a radio.
 #[derive(Clone)]
 pub(super) enum Notice {
     Scanned,
-    ScanFailed,
+    /// A scan failed, for this `WLAN_REASON_CODE`.
+    ScanFailed(u32),
     /// Windows starts to connect.
     Started(Attempt),
     /// One try of a connection failed, of which Windows may make more.
@@ -101,6 +137,8 @@ pub(super) enum Notice {
     Disconnected(Attempt),
     Came,
     Went,
+    /// Windows has done, or refused, what [`Calls::act`] asked.
+    Acted(Acted),
 }
 
 /// Windows' Wi-Fi service. It tells its notices until it is dropped.
@@ -119,11 +157,10 @@ pub(super) trait Calls {
     fn profiles(&mut self, radio: Id) -> Result<Vec<String>, Code>;
     /// A profile's XML, its key encrypted.
     fn profile(&mut self, radio: Id, profile: &str) -> Result<String, Code>;
-    /// Starts to connect by a saved profile.
-    fn connect(&mut self, radio: Id, profile: &str) -> Result<(), Code>;
-    /// Starts to connect by the profile `xml`, which Windows does not save.
-    fn connect_by(&mut self, radio: Id, xml: &Secret) -> Result<(), Code>;
-    /// Saves the profile of the connection made by [`Calls::connect_by`], for this user alone.
+    /// Has Windows do `act`, and returns at once: Windows' own calls for it may wait until it is
+    /// done with the try before. One that Windows has not begun is dropped for this one. Answered
+    /// by [`Notice::Acted`] with `number`, where it is not dropped.
+    fn act(&mut self, radio: Id, act: Act, number: u32);
+    /// Saves the profile of the connection made by [`Act::ByNew`], for this user alone.
     fn keep(&mut self, radio: Id, profile: &str) -> Result<(), Code>;
-    fn disconnect(&mut self, radio: Id) -> Result<(), Code>;
 }
