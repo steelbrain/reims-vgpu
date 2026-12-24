@@ -14,6 +14,7 @@ const GUEST: &str = r#"
     opencore = "opencore.qcow2"
     firmware_code = "OVMF_CODE.fd"
     firmware_vars = "OVMF_VARS.fd"
+    disk_controller = "nvme"
     installer = "/installers/macOS-Tahoe-26-online-installer.dmg"
 "#;
 
