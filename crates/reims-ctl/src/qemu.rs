@@ -1147,9 +1147,12 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     let backend = audio_backend(vm, ctx);
     let audio = &vm.config.audio;
     let output_off = audio.output.is_off();
-    // The input records silence where the microphone is off, or on DirectSound with no recording
-    // device.
-    let input_none = audio.input.is_off() || input_apart(backend, ctx.sound);
+    // The input records silence where the microphone is off, where it is pinned to a device this
+    // backend can't pin (so the guest never records a different microphone than the one chosen,
+    // [`stream_fallback`]), or on DirectSound with no recording device.
+    let input_none = audio.input.is_off()
+        || (audio.input.pinned().is_some() && !backend_pins(backend))
+        || input_apart(backend, ctx.sound);
     let pin = |dir: &str, s: &crate::vm::AudioStream| {
         s.pinned()
             .map_or(String::new(), |d| pin_opt(backend, dir, d))
@@ -1201,15 +1204,23 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     a
 }
 
-/// The warning a start and `show` give where a stream `s` is pinned to a host device but the VM's
-/// audio `backend` cannot pin one ([`backend_pins`]): the stream follows the system default
-/// instead. `which` names the stream to the user ("microphone" or "speaker"). None where the
-/// stream is off or follows the default, or where the backend can pin.
+/// The warning a start and `show` give where a VM arrives with a stream pinned to a host device
+/// but its audio `backend` cannot pin one ([`backend_pins`]): a `set` on a host that can pin made
+/// the pin, and the VM then started on one that cannot (`coreaudio`, `dsound`). The microphone is
+/// turned off there, never moved to another device, so the guest records silence rather than a
+/// microphone the person did not choose; the speaker falls back to the system default. `which` is
+/// "microphone" or "speaker". None where the stream is off or follows the default, or where the
+/// backend can pin.
 pub fn stream_fallback(which: &str, backend: &str, s: &crate::vm::AudioStream) -> Option<String> {
     let device = s.pinned().filter(|_| !backend_pins(backend))?;
+    let effect = if which == "microphone" {
+        "so the microphone is off and the guest records silence rather than another device"
+    } else {
+        "so the speaker uses the system default"
+    };
     Some(format!(
-        "this host's {backend} audio backend can't pin a device, so the VM's {which} uses the \
-         system default, not {device:?}; a Linux host with PipeWire, PulseAudio or ALSA can pin one"
+        "this host's {backend} audio backend can't pin a device, {effect}, not {device:?}; a \
+         Linux host with PipeWire, PulseAudio or ALSA can pin one"
     ))
 }
 
@@ -1220,6 +1231,18 @@ pub fn stream_notes(backend: &str, audio: &crate::vm::Audio) -> Vec<String> {
         .into_iter()
         .filter_map(|(which, s)| stream_fallback(which, backend, s))
         .collect()
+}
+
+/// Whether a VM with audio backend `backend` (its own, or none for the host's default) can pin a
+/// host device on `host` now: a named backend that pins ([`backend_pins`]), or, with none named,
+/// only a Linux host (its default is PipeWire, PulseAudio or ALSA; macOS's coreaudio and Windows'
+/// dsound always follow the system default). Used to refuse a device at `set` time, where the pin
+/// would never be honoured.
+pub fn host_can_pin(backend: &Option<String>, host: Host) -> bool {
+    match backend {
+        Some(b) => backend_pins(b),
+        None => host.os == Os::Linux,
+    }
 }
 
 /// What a start and `show` say where macOS refused the VM's QEMU, whose log is `log`, the
@@ -3707,29 +3730,74 @@ pub(crate) mod tests {
         );
     }
 
-    /// A device pinned on a backend that can't pin (coreaudio, dsound) names no device: the stream
-    /// follows the system default, and the start warns of it ([`stream_fallback`]). The backends
-    /// that pin build the name.
+    /// A device pinned on a backend that can't pin (coreaudio, dsound): the microphone is turned
+    /// off, so the guest records silence rather than a device the person did not choose, and the
+    /// speaker falls back to the system default; the start warns of each ([`stream_fallback`]).
+    /// The Linux backends pin, and `host_can_pin` says where a `set` may name one.
     #[test]
-    fn a_pin_the_backend_cannot_honour_falls_back_to_the_default() {
+    fn a_pin_the_backend_cannot_honour_is_off_for_the_mic_and_default_for_the_speaker() {
         use crate::vm::AudioStream::Device;
         for backend in ["coreaudio", "dsound"] {
             assert!(!backend_pins(backend));
             assert_eq!(pin_opt(backend, "out", "thing"), "");
-            let note = stream_fallback("speaker", backend, &Device("thing".into())).unwrap();
+            let mic = stream_fallback("microphone", backend, &Device("thing".into())).unwrap();
             assert!(
-                note.contains("system default") && note.contains(backend),
-                "{note}"
+                mic.contains("microphone is off")
+                    && mic.contains("silence")
+                    && mic.contains(backend),
+                "{mic}"
+            );
+            let spk = stream_fallback("speaker", backend, &Device("thing".into())).unwrap();
+            assert!(
+                spk.contains("system default") && spk.contains(backend),
+                "{spk}"
             );
         }
         for backend in ["pipewire", "pa", "alsa"] {
             assert!(backend_pins(backend));
+            assert!(stream_fallback("microphone", backend, &Device("thing".into())).is_none());
             assert!(stream_fallback("speaker", backend, &Device("thing".into())).is_none());
         }
         // Off and default never warn, on any backend.
         assert!(stream_fallback("speaker", "coreaudio", &crate::vm::AudioStream::Off).is_none());
         assert!(
             stream_fallback("speaker", "coreaudio", &crate::vm::AudioStream::Default).is_none()
+        );
+        // host_can_pin: a Linux host (or a named Linux backend) pins; macOS and Windows do not.
+        let h = |os| Host {
+            os,
+            arch: Arch::X86_64,
+        };
+        assert!(host_can_pin(&None, h(Os::Linux)));
+        assert!(!host_can_pin(&None, h(Os::Mac)));
+        assert!(!host_can_pin(&None, h(Os::Windows)));
+        assert!(host_can_pin(&Some("pipewire".into()), h(Os::Mac)));
+        assert!(!host_can_pin(&Some("dsound".into()), h(Os::Linux)));
+    }
+
+    /// A microphone pinned on a backend that can't pin (a VM set on Linux, started on macOS or
+    /// Windows) records silence on its own `none` audiodev -- never another device. The speaker
+    /// pinned there falls back to the shared backend audiodev with no device name.
+    #[test]
+    fn an_unpinnable_microphone_is_off_not_another_device() {
+        use crate::vm::AudioStream::{Default, Device};
+        let mut vm = arm64_vm();
+        vm.config.audio.enabled = true;
+        vm.config.audio.backend = Some("coreaudio".into());
+        vm.config.audio.input = Device("Some USB Mic".into());
+        vm.config.audio.output = Default;
+        let a = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("Some USB Mic")), "{a:?}");
+        assert!(
+            has(
+                &a,
+                &[
+                    "-device",
+                    "virtio-sound-pci,id=audioin,audiodev=sndin,streams=1,input-streams=1"
+                ]
+            ),
+            "{a:?}"
         );
     }
 

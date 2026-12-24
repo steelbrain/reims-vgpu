@@ -1665,7 +1665,8 @@ pub struct SetArgs {
     /// The VM's microphone: off (it records silence), default (the host's default recording
     /// device), or the name of a host device to pin it to (reims-ctl audio-devices lists them).
     /// Pinning a device needs a Linux host (PipeWire, PulseAudio or ALSA); macOS and Windows
-    /// always use the system default. A device named off or default can't be pinned
+    /// always use the system default. A device named off or default can't be pinned. On PipeWire
+    /// a pinned microphone can move to the default device if it is unplugged while the VM runs
     #[arg(long, value_name = "off|default|DEVICE")]
     pub audio_input: Option<String>,
     /// The VM's speaker: off (it plays silence), default (the host's default output device), or
@@ -3293,7 +3294,13 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Gives `vm` the settings `a` names: its GPU is `gpu`, the one `a` names, and a sound backend is
 /// refused where it is not among `backends`, those of the VM's QEMU.
-fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]) -> Result<()> {
+fn apply_set(
+    vm: &mut Vm,
+    a: &SetArgs,
+    gpu: Option<vm::Gpu>,
+    backends: &[String],
+    host: Host,
+) -> Result<()> {
     let c = &mut vm.config;
     let given = &a.settings;
     if let Some(n) = given.cpus {
@@ -3346,6 +3353,25 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
     }
     if let Some(s) = &a.audio_output {
         c.audio.output = s.parse().expect("AudioStream::from_str is infallible");
+    }
+    // A device pin only works on a Linux backend (pipewire/pa/alsa). Refuse one given now where
+    // this host can't honour it, so no one chooses a microphone and the guest records a different
+    // one; off and default are always fine.
+    if !crate::qemu::host_can_pin(&c.audio.backend, host) {
+        for (flag, given) in [
+            ("--audio-input", &a.audio_input),
+            ("--audio-output", &a.audio_output),
+        ] {
+            if let Some(v) = given
+                && v.parse::<vm::AudioStream>().unwrap().pinned().is_some()
+            {
+                bail!(
+                    "this host's audio backend can't pin a device, so {flag} {v:?} is refused: \
+                     set it to off or default. Pinning a device needs a Linux host with PipeWire, \
+                     PulseAudio or ALSA."
+                );
+            }
+        }
     }
     if let Some(b) = given.network {
         c.network.enabled = b;
@@ -3410,7 +3436,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             crate::usb::refuse_in_use_here(&pinned)?;
             crate::webcam::refuse_taken(vm)?;
         }
-        apply_set(vm, &a, gpu, &backends)?;
+        apply_set(vm, &a, gpu, &backends, host)?;
         if a.settings.wireless == Some(true) {
             crate::wireless::check_vm(vm, host)?;
         }
@@ -5159,19 +5185,44 @@ mod tests {
     }
 
     /// `set --audio-input`/`--audio-output` take off, default, or a device name, and leave a
-    /// stream alone where the flag is not given. `--audio false` stays the master switch.
+    /// stream alone where the flag is not given. `--audio false` stays the master switch. A device
+    /// name is refused on a host whose backend can't pin (macOS, Windows), so no one chooses a
+    /// microphone and the guest records a different one.
     #[test]
     fn set_takes_the_microphone_and_speaker_off_default_or_a_device() {
         use vm::AudioStream::{Default, Device, Off};
-        let apply = |argv: &[&str]| {
+        let linux = Host {
+            os: crate::host::Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let mac = Host {
+            os: crate::host::Os::Mac,
+            arch: crate::host::Arch::Aarch64,
+        };
+        let try_apply = |argv: &[&str], host| {
             let a = set_args(argv);
             let mut vm = Vm {
                 dir: "/vms/t".into(),
                 config: toml::from_str(&config("")).unwrap(),
             };
-            apply_set(&mut vm, &a, None, &[]).unwrap();
-            vm.config.audio
+            apply_set(&mut vm, &a, None, &[], host).map(|()| vm.config.audio)
         };
+        let apply = |argv: &[&str]| try_apply(argv, linux).unwrap();
+
+        // A device pin is refused where the host can't honour it (macOS here), and accepted on
+        // Linux; off and default are fine on any host.
+        let e =
+            try_apply(&["reims-ctl", "set", "t", "--audio-input", "Built-in"], mac).unwrap_err();
+        assert!(format!("{e:#}").contains("can't pin a device"), "{e:#}");
+        assert!(try_apply(&["reims-ctl", "set", "t", "--audio-input", "off"], mac).is_ok());
+        assert!(try_apply(&["reims-ctl", "set", "t", "--audio-output", "default"], mac).is_ok());
+        assert!(
+            try_apply(
+                &["reims-ctl", "set", "t", "--audio-input", "Built-in"],
+                linux
+            )
+            .is_ok()
+        );
         // Nothing given: the streams keep the config's defaults (both follow the host default).
         let a = apply(&["reims-ctl", "set", "t"]);
         assert_eq!((a.input, a.output), (Default, Default));

@@ -3093,6 +3093,23 @@ impl App {
                     if vm.config.webcam != was.config.webcam {
                         crate::webcam::refuse_taken(vm)?;
                     }
+                    // A device pin only works on a Linux backend (pipewire/pa/alsa); refuse saving
+                    // one where this host can't honour it, so no one chooses a microphone and the
+                    // guest records a different one.
+                    if !crate::qemu::host_can_pin(&vm.config.audio.backend, self.host) {
+                        for (label, s) in [
+                            ("Microphone", &vm.config.audio.input),
+                            ("Speaker", &vm.config.audio.output),
+                        ] {
+                            if let Some(d) = s.pinned() {
+                                bail!(
+                                    "this host's audio backend can't pin a device, so {label} \
+                                     {d:?} can't be saved: set it to off or default. Pinning a \
+                                     device needs a Linux host with PipeWire, PulseAudio or ALSA."
+                                );
+                            }
+                        }
+                    }
                     let wireless = vm.config.wireless && !wireless;
                     if wireless {
                         (self.host_wireless.check)(vm, self.host)?;

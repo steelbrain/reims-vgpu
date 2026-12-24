@@ -2193,12 +2193,32 @@ stays the master switch that gives the VM no sound devices at all.
 - `default` follows the host's default device on the chosen backend, as a
   live stream does.
 - a named device pins the stream to it (`in.name`/`out.name` on pipewire and pa,
-  `in.dev`/`out.dev` on alsa). Only the Linux backends name a device; `coreaudio`
-  (macOS) and `dsound` (Windows) always follow the system default, so a start on
-  them uses the default and warns (`stream_fallback` in
-  `crates/reims-ctl/src/qemu.rs`). Where the speaker is live, the input shares
-  `snd0`; where the speaker is off, a live microphone gets a backend audiodev of
-  its own, `sndin`.
+  `in.dev`/`out.dev` on alsa). Only the Linux backends name a device, so
+  `reims-ctl set` and the interface refuse a device on a host whose backend can't
+  pin one (`coreaudio` on macOS, `dsound` on Windows), naming why. Where the
+  speaker is live, the input shares `snd0`; where the speaker is off, a live
+  microphone gets a backend audiodev of its own, `sndin`.
+
+A microphone must never record a device the person did not choose. So a VM that
+was given a pinned microphone on a Linux host and then started on one whose
+backend can't pin (`coreaudio`, `dsound`) starts with that microphone **off**
+(the guest records silence), not moved to the system default; the speaker there
+falls back to the default. Each is said in one line (`stream_fallback` in
+`crates/reims-ctl/src/qemu.rs`).
+
+When a pinned device is unplugged while the VM runs, the backend decides whether
+the stream moves. **Read from the backends' code** (vendor/qemu's `audio/*.c`;
+no device has been unplugged in a test yet): PulseAudio pins with
+`PA_STREAM_DONT_MOVE`, so its stream never moves to another device; ALSA opens a
+fixed PCM and does not reroute; both are safe. PipeWire alone connects with
+`PW_STREAM_FLAG_AUTOCONNECT` and a `PW_KEY_TARGET_OBJECT`, with no
+`node.dont-reconnect`, so **on PipeWire a pinned microphone can move to the
+default device if it is unplugged while the VM runs** — the one case where a
+pinned microphone could record another device. Giving QEMU's PipeWire backend
+`PW_KEY_NODE_DONT_RECONNECT` (and not falling back when the target is absent at
+the start) closes it; that is a change to QEMU
+(`vendor/qemu/audio/pwaudio.c`), built and booted on its own, not to reims-ctl,
+landing right behind this.
 
 **Why two devices.** macOS's plug-in makes one Core Audio device of each
 virtio-snd device, with all of its streams, and starts them together. On one
