@@ -385,9 +385,9 @@ It was built in stages, which the sections are named after:
     macOS: ReimsWlan.kext for macOS 26, then ReimsWlan15.kext to
     ReimsWlan11.kext. The image build has ReimsWlanAwdl.kext and
     ReimsWlan15Awdl.kext too, each before its macOS's plain one, for a VM
-    whose host offers AWDL. An arm64 VM's Ambrosia
-    bundle has the arm64e set's in the same order, with ReimsWlan.kext,
-    ReimsWlan15.kext and ReimsWlan14.kext all for the Wi-Fi device: each starts on its own macOS
+    whose host offers AWDL. An arm64 VM's Ambrosia bundle has the arm64e
+    set's in the same order, with ReimsWlan.kext, ReimsWlan15.kext and
+    ReimsWlan14.kext all for the Wi-Fi device: each starts on its own macOS
     alone.
     OpenCore injects it from Darwin 20 (macOS 11), the releases whose
     x86-64 matrix row passes in full (`MIN_KERNEL` in
