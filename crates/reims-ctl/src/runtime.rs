@@ -2881,9 +2881,7 @@ impl StartExtras {
         };
         let mut entries = Vec::new();
         for kv in env {
-            let (k, v) = kv
-                .split_once('=')
-                .with_context(|| format!("--env takes KEY=VALUE, not {kv:?}"))?;
+            let (k, v) = crate::vm::key_value(kv, "--env")?;
             crate::vm::check_env_name(k)?;
             entries.push((k.to_string(), (!v.is_empty()).then(|| v.to_string())));
         }

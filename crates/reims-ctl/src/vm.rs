@@ -1476,6 +1476,13 @@ pub fn check_env_name(k: &str) -> Result<()> {
     Ok(())
 }
 
+/// The two halves of `kv`, KEY=VALUE, split at its first `=`; `what` names the flag or field that
+/// takes it where it has none.
+pub fn key_value<'a>(kv: &'a str, what: &str) -> Result<(&'a str, &'a str)> {
+    kv.split_once('=')
+        .with_context(|| format!("{what} takes KEY=VALUE, not {kv:?}"))
+}
+
 /// The words of `text`, one shell-quoted string as `--extra-args` and the interface's fields take
 /// it, read as `sh` reads them. A backslash is taken only between single quotes, where it is
 /// itself: outside quotes the shell's quoting drops it, and between double quotes it takes one
@@ -1965,12 +1972,15 @@ impl Registry {
         Some(self.vms.remove(i))
     }
 
+    /// The entry of the VM named `name`; where there is none, the refusal says what lists them.
+    pub fn entry(&self, name: &str) -> Result<&Entry> {
+        self.find(name)
+            .with_context(|| format!("no VM named {name} (reims-ctl list shows them)"))
+    }
+
     /// The VM named `name`.
     pub fn open(&self, name: &str) -> Result<Vm> {
-        let e = self
-            .find(name)
-            .with_context(|| format!("no VM named {name} (reims-ctl list shows them)"))?;
-        Vm::load(&e.dir)
+        Vm::load(&self.entry(name)?.dir)
     }
 }
 

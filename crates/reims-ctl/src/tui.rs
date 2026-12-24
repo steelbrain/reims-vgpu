@@ -190,6 +190,22 @@ struct VmRow {
     problems: Option<Vec<String>>,
 }
 
+impl VmRow {
+    /// Reads its QEMU's pid and what its device's reset waits for, and answers whether the QEMU
+    /// it had has ended. Why its guest stands still is kept while the same QEMU runs.
+    fn read(&mut self) -> bool {
+        let had = self.pid;
+        self.pid = self.vm.as_ref().ok().and_then(runtime::pid);
+        if self.pid != had {
+            self.paused = None;
+        }
+        self.reset = (self.vm.as_ref().ok())
+            .filter(|_| self.pid.is_some())
+            .and_then(runtime::reset_waiting);
+        had.is_some() && self.pid.is_none()
+    }
+}
+
 /// A VM's state as a status line states it: the VM, and its QEMU's pid, or None where it is
 /// stopped, as [`VmRow::pid`] reads it.
 struct Stated {
@@ -649,27 +665,18 @@ impl App {
             .vms
             .iter()
             .map(|e| {
-                let vm = Vm::load(&e.dir).map_err(|err| format!("{err:#}"));
-                let pid = vm.as_ref().ok().and_then(runtime::pid);
                 let before = self.rows.iter().find(|r| r.name == e.name);
-                ended |= before.is_some_and(|r| r.pid.is_some()) && pid.is_none();
-                // As the last answer had it, while the same QEMU runs.
-                let paused = before
-                    .filter(|r| pid.is_some() && r.pid == pid)
-                    .and_then(|r| r.paused.clone());
-                let problems = before.and_then(|r| r.problems.clone());
-                let reset = (vm.as_ref().ok())
-                    .filter(|_| pid.is_some())
-                    .and_then(runtime::reset_waiting);
-                VmRow {
+                let mut row = VmRow {
                     name: e.name.clone(),
                     dir: e.dir.clone(),
-                    vm,
-                    pid,
-                    paused,
-                    reset,
-                    problems,
-                }
+                    vm: Vm::load(&e.dir).map_err(|err| format!("{err:#}")),
+                    pid: before.and_then(|r| r.pid),
+                    paused: before.and_then(|r| r.paused.clone()),
+                    reset: None,
+                    problems: before.and_then(|r| r.problems.clone()),
+                };
+                ended |= row.read();
+                row
             })
             .collect();
         self.rows = rows;
@@ -693,15 +700,7 @@ impl App {
     fn refresh_state(&mut self) {
         let mut ended = false;
         for r in &mut self.rows {
-            let pid = r.vm.as_ref().ok().and_then(runtime::pid);
-            ended |= r.pid.is_some() && pid.is_none();
-            if pid != r.pid {
-                r.paused = None;
-            }
-            r.pid = pid;
-            r.reset = (r.vm.as_ref().ok())
-                .filter(|_| pid.is_some())
-                .and_then(runtime::reset_waiting);
+            ended |= r.read();
         }
         if ended {
             give_back_usb();
@@ -818,14 +817,23 @@ impl App {
         }
     }
 
+    /// Whether the VM named `vm` runs; where it does, says to shut it down before `then`.
+    fn runs_first(&mut self, vm: &str, then: &str) -> bool {
+        let runs = self.runs(vm);
+        if runs {
+            let s = format!("{vm} is running: shut it down first (x), then {then}");
+            self.say(&s, Level::Warn);
+        }
+        runs
+    }
+
     /// Takes a snapshot of the VM named `vm`, by `name` or the time it is taken. Where its raw
     /// disk is on a file system that makes no reflink, the full copy that takes is asked about
     /// first, unless `copy` agreed to it.
     fn take_snapshot(&mut self, vm: &str, name: Option<String>, copy: bool) {
         let Some(v) = self.vm_named(vm) else { return };
-        if self.runs(vm) {
-            let s = format!("{vm} is running: shut it down first (x), then take the snapshot");
-            return self.say(&s, Level::Warn);
+        if self.runs_first(vm, "take the snapshot") {
+            return;
         }
         if !copy {
             match crate::snapshot::take_copy(&v) {
@@ -882,11 +890,7 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('r') => return self.open_snapshots_of(&vm),
             KeyCode::Char('t') => {
-                if self.runs(&vm) {
-                    let s =
-                        format!("{vm} is running: shut it down first (x), then take the snapshot");
-                    self.say(&s, Level::Warn);
-                } else {
+                if !self.runs_first(&vm, "take the snapshot") {
                     let field = Field::text(
                         "name",
                         "Name",
@@ -918,12 +922,7 @@ impl App {
             }
             KeyCode::Enter => {
                 if let Some(s) = selected {
-                    if self.runs(&vm) {
-                        let m = format!(
-                            "{vm} is running: shut it down first (x), then restore the snapshot"
-                        );
-                        self.say(&m, Level::Warn);
-                    } else {
+                    if !self.runs_first(&vm, "restore the snapshot") {
                         let copy = self
                             .vm_named(&vm)
                             .and_then(|v| crate::snapshot::restore_copy(&v, &s))
@@ -1570,7 +1569,7 @@ impl App {
         match c {
             VmCommand::Start => self.start(),
             VmCommand::View => self.view_screen(),
-            VmCommand::Stop => self.stop(false),
+            VmCommand::Stop => self.stop(),
             VmCommand::Suspend => self.suspend(),
             VmCommand::Resume => self.resume(),
             VmCommand::PowerOff => self.ask_force_stop(),
@@ -1730,20 +1729,19 @@ impl App {
         });
     }
 
-    fn stop(&mut self, force: bool) {
+    /// Says that the VM named `name` is not running.
+    fn not_running(&mut self, name: &str) {
+        self.say_state(&format!("{name} is not running"), Level::Info, name, None);
+    }
+
+    fn stop(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         if !runtime::running(&vm) {
-            let s = format!("{} is not running", vm.name());
-            return self.say_state(&s, Level::Info, vm.name(), None);
+            return self.not_running(vm.name());
         }
         let timeout = vm.config.stop_timeout();
-        let first = if force {
-            "powering off"
-        } else {
-            "shutting down"
-        };
-        self.spawn(&vm.config.name.clone(), first, move |p| {
-            runtime::stop(&vm, force, timeout, |s| p(s))?;
+        self.spawn(&vm.config.name.clone(), "shutting down", move |p| {
+            runtime::stop(&vm, false, timeout, |s| p(s))?;
             let s = format!("{}: stopped", vm.name());
             Ok(Said::stating(s, vm.name(), None))
         });
@@ -1754,8 +1752,7 @@ impl App {
     fn suspend(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         if !runtime::running(&vm) {
-            let s = format!("{} is not running", vm.name());
-            return self.say_state(&s, Level::Info, vm.name(), None);
+            return self.not_running(vm.name());
         }
         let host = self.host;
         self.spawn(&vm.config.name.clone(), "suspending", move |p| {
@@ -1777,7 +1774,7 @@ impl App {
         let Some(row) = self.selected() else { return };
         if row.pid.is_none() {
             let n = row.name.clone();
-            return self.say_state(&format!("{n} is not running"), Level::Info, &n, None);
+            return self.not_running(&n);
         }
         let name = row.name.clone();
         let saving = (row.vm.as_ref()).is_ok_and(crate::suspend::under_way);
@@ -2270,7 +2267,7 @@ impl App {
         }
     }
 
-    /// The selected VM's QEMU log, then its serial console, for the run loop to show in less.
+    /// Has the run loop show the selected VM's screen in this terminal, where it runs.
     fn view_screen(&mut self) {
         let Some(r) = self.selected() else { return };
         if r.pid.is_none() {
@@ -2281,6 +2278,7 @@ impl App {
         self.pending_view = self.selected_vm();
     }
 
+    /// The selected VM's QEMU log, then its serial console, for the run loop to show in less.
     fn view_logs(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
         let files: Vec<PathBuf> = [vm.qemu_log(), vm.serial_log()]
@@ -2342,18 +2340,15 @@ impl App {
             ));
         }
         let help = if self.gpus.is_none() {
-            "Looking for the host's GPUs…"
+            "Looking for the host's GPUs…".to_string()
         } else {
-            concat!(
+            format!(
                 "The GPU the library draws on. Automatic takes the only GPU, or, of several, a \
-                 discrete GPU before an integrated one. ",
-                // cli::CROSSING, which concat! cannot name.
-                "If your screen is plugged into a different GPU than the VM's, the window system \
-                 copies every frame across to it over the VM's GPU's link: an RTX 3090 in a PCIe \
-                 3.0 x4 slot spends about 16 ms a frame on it at 3648 x 2039."
+                 discrete GPU before an integrated one. {}",
+                crate::cli::CROSSING
             )
         };
-        Field::choice("gpu", "GPU", options, &selected, help)
+        Field::choice("gpu", "GPU", options, &selected, &help)
     }
 
     /// The form of a new VM, or, where the host runs VMs of two profiles (x86-64 and arm64 VMs on
@@ -2463,7 +2458,7 @@ impl App {
             Field::choice("installer_kind", "Installer", opts(&[("online", "Online, about 1 GB"), ("offline", "Offline, 13 to 20 GB")]), "online", "Online is Apple's recovery image: macOS downloads the newest release as it installs. Offline holds one release whole, and installs with no network. Either is kept for the next VM, and a stopped download picks up where it stopped.").show_if("source", &["download"]),
             Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").placeholder("the newest").show_if("installer_kind", &["offline"]),
             Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").show_if("source", &["installer"]),
-            Field::text("disk_size", "Disk size", "128G", "The new disk's size; it takes only what the guest writes.").show_if("source", &["download", "installer"]),
+            Field::text("disk_size", "Disk size", &format_mib(create::DEFAULT_DISK_MIB), "The new disk's size; it takes only what the guest writes.").show_if("source", &["download", "installer"]),
             Field::path("disk_path", "Disk image", "", "A disk image (Tab completes): qcow2 or raw, or another qemu-img reads, such as a VDI or VMDK, converted to qcow2 in the VM's directory.").show_if("source", &["disk"]),
             Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts. An image neither qcow2 nor raw is converted, in either case, and left as it was.")
                 .show_if("source", &["disk"]),
@@ -3698,9 +3693,7 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     }
     c.extra_env.clear();
     for kv in crate::vm::split_args(&f.text("extra_env"), "extra environment")? {
-        let (k, v) = kv
-            .split_once('=')
-            .with_context(|| format!("extra environment takes KEY=VALUE, not {kv:?}"))?;
+        let (k, v) = crate::vm::key_value(&kv, "extra environment")?;
         c.extra_env.insert(k.into(), v.into());
     }
     c.check()
@@ -3716,11 +3709,6 @@ fn ssh_port_field(f: &Form) -> Result<Option<u16>> {
     Ok(crate::vm::ssh_port(p))
 }
 
-/// The line a start from this interface ends with: QEMU's pid, and that the VM's window is open
-/// once it shows the VM's screen ([`runtime::Started::window`]); else that it runs without one, as
-/// on a host where no window can open, with why where reims-vgpu said (as for a GPU that presents
-/// to no window system of the desktop), or that its window has not shown yet, and the key that
-/// shows its screen in this terminal.
 /// Waits on the first boot of `vm`, which the interface's start just started, on a thread of its
 /// own, as the command line's start does ([`crate::first_boot::wait`]), telling the interface each
 /// line. The VM is not busy meanwhile, so it can be stopped; where the interface quits first, the
@@ -3751,6 +3739,11 @@ fn watch_first_boot(vm: Vm, host: Host, tx: Sender<Msg>) {
     });
 }
 
+/// The line a start from this interface ends with: QEMU's pid, and that the VM's window is open
+/// once it shows the VM's screen ([`runtime::Started::window`]); else that it runs without one, as
+/// on a host where no window can open, with why where reims-vgpu said (as for a GPU that presents
+/// to no window system of the desktop), or that its window has not shown yet, and the key that
+/// shows its screen in this terminal.
 fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
     let view = VmCommand::View.key();
     match window {

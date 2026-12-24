@@ -1566,9 +1566,7 @@ fn script_command(
     };
     let mut env = Vec::new();
     for kv in set {
-        let (k, v) = kv
-            .split_once('=')
-            .with_context(|| format!("--set takes KEY=VALUE, not {kv:?}"))?;
+        let (k, v) = vm::key_value(kv, "--set")?;
         env.push((k.to_string(), v.to_string()));
     }
     Ok(qemu::Invocation {
@@ -2008,10 +2006,7 @@ fn offer_min_ttl_off(file: &Path) -> String {
 
 pub fn delete_vm(name: &str, keep_files: bool) -> Result<String> {
     let reg = Registry::load()?;
-    let entry = reg
-        .find(name)
-        .cloned()
-        .with_context(|| format!("no VM named {name}"))?;
+    let entry = reg.entry(name)?.clone();
     let held = crate::hold::of_dir(name, &entry.dir, "deleting it")?;
     // From its pid file alone: a VM whose vm.toml does not read (a typo, or a downgrade's) may
     // still run.
@@ -2108,10 +2103,7 @@ pub fn also_lost(dir: &Path) -> String {
 
 fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     let reg = Registry::load()?;
-    let entry = reg
-        .find(name)
-        .cloned()
-        .with_context(|| format!("no VM named {name}"))?;
+    let entry = reg.entry(name)?.clone();
     if !yes {
         let what = if keep_files {
             "keeping its files".to_string()
@@ -2562,9 +2554,7 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
         c.set_serial(s)?;
     }
     for kv in &a.env {
-        let (k, v) = kv
-            .split_once('=')
-            .with_context(|| format!("--env takes KEY=VALUE, not {kv:?}"))?;
+        let (k, v) = vm::key_value(kv, "--env")?;
         if v.is_empty() {
             c.extra_env.remove(k);
         } else {
@@ -4009,6 +3999,23 @@ mod tests {
         let mut reg = Registry::load().unwrap();
         reg.add(name, dir).unwrap();
         reg.save().unwrap();
+    }
+
+    /// A name no VM has is refused with what lists the VMs, by a delete, before it asks anything,
+    /// as by the commands that read the VM
+    #[test]
+    fn a_name_no_vm_has_is_refused_with_what_lists_them() {
+        let _env = Env::new("no-such-vm");
+        for e in [
+            delete("x", false, false).unwrap_err(),
+            delete_vm("x", false).unwrap_err(),
+            Registry::load().unwrap().open("x").map(drop).unwrap_err(),
+        ] {
+            assert_eq!(
+                format!("{e:#}"),
+                "no VM named x (reims-ctl list shows them)"
+            );
+        }
     }
 
     #[test]
