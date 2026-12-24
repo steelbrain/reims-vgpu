@@ -430,10 +430,11 @@ VM](wireless.md)):
   no Wi-Fi card.
 - On a Windows host whose location setting is off, the guest finds no Wi-Fi networks and can't join
   one ([what to turn on](wireless.md#on-a-windows-host)).
-- Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on Intel
-  Mac guests, and in macOS 26.6.2 on Apple silicon guests. In any other macOS, macOS 14 and 27 among
-  them, the guest shows no Wi-Fi, and stays online over its wired network. If you update macOS to a
-  release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you update reims-vgpu.
+- Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5
+  on Intel Mac guests, and in macOS 26.6.2 on Apple silicon guests. In any other macOS, macOS 27
+  among them, the guest shows no Wi-Fi, and stays online over its wired network. If you update macOS
+  to a release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you update
+  reims-vgpu.
 - Apple silicon guests have no Bluetooth, for now. Their Wi-Fi has been tried on an emulated
   processor only, not yet on an arm64 computer.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
@@ -469,7 +470,7 @@ VM](wireless.md)):
   5 seconds after the guest leaves Wi-Fi.
 - For about 5 seconds after your computer moves between access points of one network, the guest can't
   join a different network.
-- We've tried Wi-Fi in macOS 11 to 13 with simulated networks only, not with real ones, and without
+- We've tried Wi-Fi in macOS 11 to 14 with simulated networks only, not with real ones, and without
   your computer's 6 GHz connection. The same goes for some things in the later releases: in macOS 26
   joining a WPA3-only network and one on 6 GHz, in macOS 15 using your computer's 6 GHz connection,
   and in both staying connected while your computer moves between access points of one network.

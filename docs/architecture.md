@@ -570,22 +570,22 @@ messages an adapter's firmware causes.
   has 190 requests for 26's 199, which a class derived from them has compiled in. `RWLN_MACOS`
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
-  to 24.99.99). `ReimsWlan13.kext`, `ReimsWlan12.kext` and `ReimsWlan11.kext` are for macOS 13, 12
-  and 11, each from the Darwin of its release's last versions. The set has none for macOS 14. An
-  arm64 guest has macOS 26's alone, built for arm64e: Ambrosia places it on any macOS, so it must
-  link on each, and Graft keeps it off the others.
-- **macOS 13 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
+  to 24.99.99). `ReimsWlan14.kext`, `ReimsWlan13.kext`, `ReimsWlan12.kext` and `ReimsWlan11.kext`
+  are for macOS 14 to 11, each from the Darwin of its release's last versions. An arm64 guest has
+  macOS 26's alone, built for arm64e: Ambrosia places it on any macOS, so it must link on each, and
+  Graft keeps it off the others.
+- **macOS 14 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
   answers what network is joined and how a join ended, and tells of its end itself
   (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio
   scans all of them once, and that scan answers the parts that follow within 5 s.
-- **They have another kind of driver**, a network driver as IOKit has them, with frames in mbufs
-  (`ReimsWlanEthernet.cpp`, an `IO80211Controller` and an `IO80211Interface`), in the family
-  `IO80211FamilyLegacy`, on macOS 11 the one family there is. Its requests come by number with a
-  block of the caller's, often on the caller's stack and shorter than a later release's. So the kext
-  answers in a block of its own and copies as much as `RwlnBlocks.hpp` has for the number, and
-  refuses every number that is not there. It tells macOS that the adapter is there once a second,
-  for a minute at most, until macOS has set its power. The family asks the driver whether it is to
-  do the WPA handshake itself; the kext says no, as the host's station does it.
+- **macOS 13 and older have another kind of driver**, a network driver as IOKit has them, with
+  frames in mbufs (`ReimsWlanEthernet.cpp`, an `IO80211Controller` and an `IO80211Interface`), in
+  the family `IO80211FamilyLegacy`, on macOS 11 the one family there is. Its requests come by number
+  with a block of the caller's, often on the caller's stack and shorter than a later release's. So
+  the kext answers in a block of its own and copies as much as `RwlnBlocks.hpp` has for the number,
+  and refuses every number that is not there. It tells macOS that the adapter is there once a
+  second, for a minute at most, until macOS has set its power. The family asks the driver whether it
+  is to do the WPA handshake itself; the kext says no, as the host's station does it.
 - **An arm64 kernel checks each call** through a class's table by a number made of the method's name
   and class, so a declaration with another name than the kernel's own panics at its first call, where
   an x86-64 guest runs. `make -C guest/wlan kernel-check` holds an arm64e build to a table of one
@@ -601,10 +601,10 @@ messages an adapter's firmware causes.
 - **It loads dormant**, for Graft to bind to the guest's Wi-Fi family with SIP on, and starts on the
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
-  wake; macOS 15.8.2, 13.7.8, 12.7.6 and 11.7.11 through the same, and 15.7.9 through a login, a
-  join, and Wi-Fi off and on, all of these on made-up networks and with no real radio; and arm64
-  macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, on made-up networks too. On
-  another one, Graft refuses it by name where a class has another size or slot count, or its
+  wake; macOS 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 through the same, and 15.7.9 through a
+  login, a join, and Wi-Fi off and on, all of these on made-up networks and with no real radio; and
+  arm64 macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, on made-up networks
+  too. On another one, Graft refuses it by name where a class has another size or slot count, or its
   unanswered requests are in another order than in Apple's own Wi-Fi driver, whose classes
   `src/graft.json` names as siblings. Where all of that is the same the kext refuses by itself, as
   neither can tell that a request's data is laid out the same: the kernel's version is then on the
