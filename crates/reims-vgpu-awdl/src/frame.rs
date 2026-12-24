@@ -265,6 +265,22 @@ pub fn write_data(to: Address, from: Address, count: u16, packet: &[u8]) -> Vec<
     b
 }
 
+/// The data frame `bytes`, which is for a group, as a copy for the one node at `to`. The IPv6 packet
+/// in it stays the group's. None where it isn't such a frame.
+pub fn copy_for(bytes: &[u8], to: Address) -> Option<Vec<u8>> {
+    let is = read(bytes).ok()?.is;
+    let Is::Data(Data { packets, .. }) = is else {
+        return None;
+    };
+    // An aggregate has further addresses inside, and is for one node.
+    if bytes.first() != Some(&0x08) || !packets.first()?.0.is_group() || !to.is_one_node() {
+        return None;
+    }
+    let mut copy = bytes.to_vec();
+    copy.get_mut(4..10)?.copy_from_slice(&to.0);
+    Some(copy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +411,19 @@ mod tests {
                 let _ = read(&frame[..len]);
             }
         }
+    }
+
+    #[test]
+    fn a_group_s_data_can_go_to_one_node_alone() {
+        let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
+        let packet = [&[0x60; 24][..], &[0xff, 2], &[0; 13], &[0xfb]].concat();
+        let sent = write_data(group, A, 9, &packet);
+        let copy = copy_for(&sent, B).unwrap();
+        assert_eq!(copy, write_data(B, A, 9, &packet));
+        assert_eq!(copy_for(&copy, B), None, "one node's already");
+        assert_eq!(copy_for(&sent, group), None, "for a group again");
+        let action = write_action(Address::ALL, A, &begin_body(0));
+        assert_eq!(copy_for(&action, B), None, "a node's state");
+        assert_eq!(copy_for(&sent[..30], B), None);
     }
 }

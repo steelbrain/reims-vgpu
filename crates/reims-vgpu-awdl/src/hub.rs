@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use crate::Address;
 use crate::air::{Air, is_from};
 use crate::end::Send;
+use crate::frame::copy_for;
 use crate::sequence::Slots;
 use crate::service::{Channels, Inbox, Order, Plan, Report};
 use crate::template::Served;
@@ -37,6 +38,8 @@ struct State {
     channel: u8,
     /// What a guest is told to plan for.
     plan: Plan,
+    /// Whether data for a group goes to each node by its own address.
+    copies: bool,
     streams: BTreeMap<u32, UnixStream>,
     addresses: BTreeMap<u32, Address>,
     passed: Passed,
@@ -57,6 +60,7 @@ impl Hub {
                 channels: Channels::of(channel),
                 ..Plan::default()
             },
+            copies: false,
             streams: BTreeMap::new(),
             addresses: BTreeMap::new(),
             passed: Passed::default(),
@@ -73,6 +77,12 @@ impl Hub {
             // LDPC, and for each way the rates 0 to 8 of two streams.
             state.plan.vht = [0x10, 0, 0, 0, 0xf5, 0xff, 0, 0, 0xf5, 0xff, 0, 0];
         }
+    }
+
+    /// Has data for a group go to each node as a copy for it alone, as the service of a host's own
+    /// card sends it.
+    pub fn copies(&self) {
+        self.0.lock().copies = true;
     }
 
     /// What passed so far.
@@ -175,12 +185,29 @@ impl State {
                     .get(4..10)
                     .and_then(|a| a.try_into().ok())
                     .map(Address);
-                let send = Send {
+                let mut sends = vec![Send {
                     number: frame,
                     one: to.filter(|_| one),
                     bytes,
-                };
-                let heard = ours && self.air.send(number, &send, 0);
+                }];
+                if self.copies {
+                    let others = self.addresses.iter().filter(|(n, _)| **n != number);
+                    let copies = others.filter_map(|(_, a)| {
+                        Some(Send {
+                            number: frame,
+                            one: Some(*a),
+                            bytes: copy_for(&sends.first()?.bytes, *a)?,
+                        })
+                    });
+                    let copies: Vec<_> = copies.collect();
+                    if !copies.is_empty() {
+                        sends = copies;
+                    }
+                }
+                let mut heard = false;
+                for send in &sends {
+                    heard |= ours && self.air.send(number, send, 0);
+                }
                 self.passed.sent = self.passed.sent.saturating_add(1);
                 if !heard {
                     self.passed.unheard = self.passed.unheard.saturating_add(1);
@@ -300,6 +327,35 @@ mod tests {
                 unheard: 1
             }
         );
+    }
+
+    #[test]
+    fn data_for_a_group_goes_to_each_guest_by_its_own_address() {
+        let hub = Hub::new(44, 0);
+        hub.copies();
+        let mut all: Vec<_> = (1..=3).map(|n| Guest::new(&hub, n)).collect();
+        for (guest, n) in all.iter_mut().zip(1..) {
+            guest.say(&Order::Join(node(n), Channels::ALL));
+            assert_eq!(guest.hear(), Some(Report::Joined(SERVED)));
+        }
+        let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
+        let to = |to| write_data(to, node(1), 0, &[0x60; 40]);
+        all[0].say(&Order::Send {
+            number: 7,
+            one: false,
+            bytes: to(group),
+        });
+        let sent = Report::Sent {
+            number: 7,
+            heard: true,
+        };
+        assert_eq!(all[0].hear(), Some(sent));
+        for (guest, n) in all.iter_mut().zip(1..).skip(1) {
+            let Some(Report::Heard { bytes, .. }) = guest.hear() else {
+                panic!("nothing heard");
+            };
+            assert_eq!(bytes, to(node(n)));
+        }
     }
 
     #[test]

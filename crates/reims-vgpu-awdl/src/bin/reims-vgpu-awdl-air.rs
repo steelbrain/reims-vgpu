@@ -1,8 +1,9 @@
-//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more]]]`: a made-up air for the guests of one computer
-//! ([`reims_vgpu_awdl::hub`]). Each QEMU whose reims-wlan device has AWDL over SOCKET is a radio on
-//! it, on CHANNEL, which is 6, 44 or 149, and 6 where none is given. One frame in LOSE is lost, or
+//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more] [copies]]]`: a made-up air for the guests of one
+//! computer ([`reims_vgpu_awdl::hub`]). Each QEMU whose reims-wlan device has AWDL over SOCKET is a
+//! radio on it, on CHANNEL, which is 6, 44 or 149, and 6 where none is given. One frame in LOSE is lost, or
 //! none. With `more` the guests are told that the radios hear 802.11n and 802.11ac, which changes
-//! nothing on the air. The proof boots' alone: it touches no radio.
+//! nothing on the air. With `copies`, data for a group goes to each guest by its own address alone.
+//! The proof boots' alone: it touches no radio.
 //!
 //! It makes SOCKET, readable and writable by its own user alone, and goes on until it is ended.
 //! Every 10 s in which frames passed, it says how many.
@@ -34,14 +35,15 @@ mod unix {
         let socket = args.next();
         let lose = args.next().map_or(Ok(0), |n| n.parse());
         let channel = args.next().map_or(Ok(6), |n| n.parse());
-        let more = args.next();
-        let (Some(socket), Ok(lose), Ok(channel @ (6 | 44 | 149)), None | Some("more")) =
-            (socket, lose, channel, more.as_deref())
+        let words: Vec<_> = args.collect();
+        let known = words.iter().all(|w| w == "more" || w == "copies");
+        let (Some(socket), Ok(lose), Ok(channel @ (6 | 44 | 149)), true) =
+            (socket, lose, channel, known)
         else {
-            eprintln!("usage: reims-vgpu-awdl-air SOCKET [LOSE [6 | 44 | 149 [more]]]");
+            eprintln!("usage: reims-vgpu-awdl-air SOCKET [LOSE [6 | 44 | 149 [more] [copies]]]");
             return ExitCode::from(2);
         };
-        match run(&socket, channel, lose, more.is_some()) {
+        match run(&socket, channel, lose, &words) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("reims-vgpu-awdl-air: {error}");
@@ -50,13 +52,16 @@ mod unix {
         }
     }
 
-    fn run(socket: &str, channel: u8, lose: u32, more: bool) -> std::io::Result<()> {
+    fn run(socket: &str, channel: u8, lose: u32, words: &[String]) -> std::io::Result<()> {
         let listener = UnixListener::bind(socket)?;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
         println!("reims-vgpu-awdl-air: ready");
         let hub = Hub::new(channel, lose);
-        if more {
+        if words.iter().any(|w| w == "more") {
             hub.hears_more();
+        }
+        if words.iter().any(|w| w == "copies") {
+            hub.copies();
         }
         let told = hub.clone();
         #[allow(
