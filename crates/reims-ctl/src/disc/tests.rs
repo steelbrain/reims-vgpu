@@ -209,7 +209,7 @@ fn a_second_disc_goes_in_once_the_first_is_ejected() {
                 answer = match *s {
                     None => json!([{ "qdev": "/machine/peripheral/system" }]),
                     Some((disc, open)) => json!([{
-                        "qdev": DRIVE, "tray_open": open,
+                        "qdev": DRIVE.drive, "tray_open": open,
                         "inserted": if disc { json!({ "ro": true }) } else { Value::Null }
                     }]),
                 };
@@ -237,7 +237,7 @@ fn a_second_disc_goes_in_once_the_first_is_ejected() {
     steps();
     let bus = |_: &mut Qmp| Ok("xhci.0".to_string());
     let never = |_: &mut Qmp| -> Result<String> { panic!("a second drive") };
-    insert(&mut q, "mac", image, bus).unwrap();
+    DRIVE.insert_on(&mut q, "mac", image, bus).unwrap();
     assert_eq!(
         steps(),
         [
@@ -256,12 +256,13 @@ fn a_second_disc_goes_in_once_the_first_is_ejected() {
         "blockdev-insert-medium files",
         "blockdev-close-tray files",
     ];
-    let e = insert(&mut q, "mac", image, never).unwrap_err().to_string();
+    let e = refuse_a_second(&mut q, "mac").unwrap_err().to_string();
     assert!(e.ends_with("eject it in macOS, then send again"), "{e}");
     assert!(steps().is_empty());
     // Ejected there.
     *drive.lock().unwrap() = Some((true, true));
-    insert(&mut q, "mac", image, never).unwrap();
+    refuse_a_second(&mut q, "mac").unwrap();
+    DRIVE.insert_on(&mut q, "mac", image, never).unwrap();
     assert_eq!(steps(), swap);
     *drive.lock().unwrap() = Some((false, true));
     take_out(&mut q, "mac").unwrap();

@@ -40,10 +40,12 @@ const DVD: u64 = (80 * 60 * 75 + 1) * SECTOR as u64;
 /// The disc's name, and its folder in macOS's `/Volumes`.
 pub const NAME: &str = "Files";
 
-/// The drive's USB device in QEMU, the drive on it, and the disc in it.
-const USB: &str = "files-usb";
-const DRIVE: &str = "files";
-const DISC: &str = "files-disc";
+const DRIVE: Drive = Drive {
+    usb: "files-usb",
+    drive: "files",
+    medium: "files-disc",
+    kind: "scsi-cd",
+};
 /// How the name of an image's directory begins, in the VM's. It is the user's alone, as a file
 /// may be.
 const IMAGE: &str = "files-disc-";
@@ -343,94 +345,146 @@ fn write(files: &mut [Sent], to: File, now: i64, cut: &dyn Fn() -> bool) -> Resu
     Ok(())
 }
 
-/// The drive as QEMU's `query-block` lists it, where the VM of `q` has it.
-fn drive(q: &mut Qmp) -> Result<Option<Value>> {
-    let all = q.execute("query-block", None)?;
-    let ours = |b: &&Value| b["qdev"].as_str().is_some_and(|d| d.ends_with(DRIVE));
-    Ok(all.as_array().into_iter().flatten().find(ours).cloned())
+/// A USB drive of files in QEMU.
+pub struct Drive {
+    /// Its USB device, the drive on it, and the disc or disk in it.
+    pub usb: &'static str,
+    pub drive: &'static str,
+    pub medium: &'static str,
+    /// QEMU's name for its kind: `scsi-cd`, whose disc is only read, or `scsi-hd`.
+    pub kind: &'static str,
 }
 
-/// Whether macOS has a disc of ours in the VM of `q`: false once it was ejected there.
-fn has_disc(drive: &Value) -> bool {
+/// Whether macOS has what is in `drive`, as [`Drive::of`] has it: false once it was ejected there.
+pub fn has_disc(drive: &Value) -> bool {
     drive["tray_open"] != true && !drive["inserted"].is_null()
+}
+
+impl Drive {
+    /// The drive as QEMU's `query-block` lists it, where the VM of `q` has it.
+    pub fn of(&self, q: &mut Qmp) -> Result<Option<Value>> {
+        let all = q.execute("query-block", None)?;
+        // By its id, or by its path among QEMU's objects, which ends in it.
+        let ours = |b: &&Value| {
+            let named = b["qdev"].as_str().and_then(|d| d.rsplit('/').next());
+            named == Some(self.drive)
+        };
+        Ok(all.as_array().into_iter().flatten().find(ours).cloned())
+    }
+
+    /// Takes what macOS ejected out of the drive, where the VM of `q` has it, and has QEMU close
+    /// its image.
+    pub fn empty(&self, q: &mut Qmp) -> Result<()> {
+        if self.of(q)?.is_some_and(|d| !d["inserted"].is_null()) {
+            q.execute("blockdev-remove-medium", Some(json!({ "id": self.drive })))?;
+        }
+        let _ = q.execute("blockdev-del", Some(json!({ "node-name": self.medium })));
+        Ok(())
+    }
+
+    /// Takes the drive out of the VM of `q`; false, with nothing done, where macOS has a disc in it.
+    pub fn take_out(&self, q: &mut Qmp) -> Result<bool> {
+        let Some(d) = self.of(q)? else {
+            return Ok(true);
+        };
+        if has_disc(&d) {
+            return Ok(false);
+        }
+        q.execute("device_del", Some(json!({ "id": self.usb })))?;
+        let _ = q.execute("blockdev-del", Some(json!({ "node-name": self.medium })));
+        Ok(true)
+    }
+
+    /// Puts `image` in the running `vm` of `q`: in a new drive, or in the one it has, which is
+    /// empty or was ejected.
+    pub fn insert(&self, q: &mut Qmp, vm: &Vm, image: &Path) -> Result<()> {
+        let bus = |q: &mut Qmp| match vm.config.profile {
+            Profile::VmappleArm64 => Ok(crate::usb::controller_bus(Profile::VmappleArm64, 0)),
+            Profile::Q35X86_64 => crate::usb::free_bus(q)?.with_context(|| {
+                let name = vm.name();
+                format!("{name} has no free USB port for a drive: take a device out")
+            }),
+        };
+        self.insert_on(q, vm.name(), image, bus)
+    }
+
+    /// [`Drive::insert`] for the VM named `name`, a new drive's USB bus from `bus`.
+    fn insert_on(
+        &self,
+        q: &mut Qmp,
+        name: &str,
+        image: &Path,
+        bus: impl FnOnce(&mut Qmp) -> Result<String>,
+    ) -> Result<()> {
+        let had = self.of(q)?;
+        if had.is_some() {
+            self.empty(q)?;
+        }
+        let bus = if had.is_none() { Some(bus(q)?) } else { None };
+        let (disc, on) = (self.kind == "scsi-cd", format!("{}.0", self.usb));
+        let file = json!({ "driver": "file", "filename": image });
+        let medium = json!({
+            "driver": "raw", "node-name": self.medium, "read-only": disc, "file": file
+        });
+        q.execute("blockdev-add", Some(medium))?;
+        let mut device = json!({
+            "driver": self.kind, "id": self.drive, "bus": on, "drive": self.medium
+        });
+        if !disc {
+            // Else macOS's ejection is no more to QEMU than a pause.
+            device["removable"] = json!(true);
+        }
+        let steps = match bus {
+            None => vec![
+                (
+                    "blockdev-insert-medium",
+                    json!({ "id": self.drive, "node-name": self.medium }),
+                ),
+                ("blockdev-close-tray", json!({ "id": self.drive })),
+            ],
+            Some(bus) => vec![
+                (
+                    "device_add",
+                    json!({ "driver": "usb-bot", "id": self.usb, "bus": bus }),
+                ),
+                ("device_add", device),
+                // macOS sees the drive only now that it is whole.
+                (
+                    "qom-set",
+                    json!({
+                        "path": format!("/machine/peripheral/{}", self.usb),
+                        "property": "attached", "value": true
+                    }),
+                ),
+            ],
+        };
+        for (command, arguments) in steps {
+            if let Err(e) = q.execute(command, Some(arguments)) {
+                // A drive that is half there would stay in the next one's way.
+                if had.is_none() {
+                    let _ = q.execute("device_del", Some(json!({ "id": self.usb })));
+                }
+                let _ = q.execute("blockdev-del", Some(json!({ "node-name": self.medium })));
+                return Err(e.context(format!("give {name} the files' drive")));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Takes the drive out of the VM of `q`, named `name`, for a suspend, which keeps nothing of this
 /// computer's. Refused while a disc is in it.
 pub fn take_out(q: &mut Qmp, name: &str) -> Result<()> {
-    let Some(d) = drive(q)? else { return Ok(()) };
-    if has_disc(&d) {
+    if !DRIVE.take_out(q)? {
         bail!("{name} has the disc {NAME} in, with files you sent it: eject it in macOS first");
     }
-    q.execute("device_del", Some(json!({ "id": USB })))?;
-    let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
     Ok(())
 }
 
 /// Refuses another disc while the last one is in the VM of `q`, named `name`.
 fn refuse_a_second(q: &mut Qmp, name: &str) -> Result<()> {
-    if drive(q)?.is_some_and(|d| has_disc(&d)) {
+    if DRIVE.of(q)?.is_some_and(|d| has_disc(&d)) {
         bail!("{name} still has the disc {NAME} you sent it: eject it in macOS, then send again");
-    }
-    Ok(())
-}
-
-/// Puts the disc `image` in the VM of `q`, named `name`: in a new drive on the USB bus `bus`
-/// gives, or in the one it has, once macOS has ejected the last.
-fn insert(
-    q: &mut Qmp,
-    name: &str,
-    image: &Path,
-    bus: impl FnOnce(&mut Qmp) -> Result<String>,
-) -> Result<()> {
-    refuse_a_second(q, name)?;
-    let had = drive(q)?;
-    if had.is_some() {
-        let _ = q.execute("blockdev-remove-medium", Some(json!({ "id": DRIVE })));
-        let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
-    }
-    let bus = if had.is_none() { Some(bus(q)?) } else { None };
-    let file = json!({ "driver": "file", "filename": image });
-    let disc = json!({ "driver": "raw", "node-name": DISC, "read-only": true, "file": file });
-    q.execute("blockdev-add", Some(disc))?;
-    let steps = match bus {
-        None => vec![
-            (
-                "blockdev-insert-medium",
-                json!({ "id": DRIVE, "node-name": DISC }),
-            ),
-            ("blockdev-close-tray", json!({ "id": DRIVE })),
-        ],
-        Some(bus) => vec![
-            (
-                "device_add",
-                json!({ "driver": "usb-bot", "id": USB, "bus": bus }),
-            ),
-            (
-                "device_add",
-                json!({
-                    "driver": "scsi-cd", "id": DRIVE, "bus": format!("{USB}.0"), "drive": DISC
-                }),
-            ),
-            // macOS sees the drive only now that it is whole.
-            (
-                "qom-set",
-                json!({
-                    "path": format!("/machine/peripheral/{USB}"), "property": "attached",
-                    "value": true
-                }),
-            ),
-        ],
-    };
-    for (command, arguments) in steps {
-        if let Err(e) = q.execute(command, Some(arguments)) {
-            // A drive that is half there would stay in the next one's way.
-            if had.is_none() {
-                let _ = q.execute("device_del", Some(json!({ "id": USB })));
-            }
-            let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
-            return Err(e.context(format!("give {name} the disc")));
-        }
     }
     Ok(())
 }
@@ -456,14 +510,10 @@ pub fn send(vm: &Vm, paths: &[PathBuf], cut: &dyn Fn() -> bool) -> Result<String
     let image = own.join("disc.iso");
     let file = crate::os::create_private_dir(&own).and_then(|()| blank(&image));
     let file = file.with_context(|| format!("write {}", crate::paths::tilde(&image)))?;
-    let bus = |q: &mut Qmp| match vm.config.profile {
-        Profile::VmappleArm64 => Ok(crate::usb::controller_bus(Profile::VmappleArm64, 0)),
-        Profile::Q35X86_64 => crate::usb::free_bus(q)?
-            .with_context(|| format!("{name} has no free USB port for a drive: take a device out")),
-    };
     let done = write(&mut files, file, now.as_secs() as i64, cut).and_then(|()| {
         let mut q = Qmp::connect(&vm.qmp_socket(), crate::qmp::ANSWER)?;
-        insert(&mut q, name, &image, bus)
+        refuse_a_second(&mut q, name)?;
+        DRIVE.insert(&mut q, vm, &image)
     });
     // QEMU has it open, and it is gone from the disk once QEMU closes it.
     let _ = std::fs::remove_dir_all(&own);
