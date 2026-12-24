@@ -1,0 +1,50 @@
+# reims-ctl-gui: reims-ctl's desktop interface. It draws on the CPU, through iced's tiny-skia
+# renderer, and opens no GPU API: the GPU is the VMs'. Its own workspace, as reims-ctl's is, whose
+# library does all it shows (crates/reims-ctl/src/tui/desktop.rs).
+[package]
+name = "reims-ctl-gui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+license = "GPL-2.0-or-later OR LGPL-3.0-or-later"
+description = "Create, run and manage macOS VMs in a window, with reims-ctl"
+default-run = "reims-ctl-gui"
+
+[workspace]
+
+[features]
+# The program `shots`, which draws each page into a PNG with no window (src/bin/shots.rs).
+shots = ["dep:iced_test", "reims-ctl/samples"]
+
+[dependencies]
+# Neither wgpu nor its other GPU renderers: tiny-skia alone, in Rust, which draws on the CPU.
+# `advanced` is for the widgets of our own (src/widget.rs).
+iced = { version = "0.14.0", default-features = false, features = [
+    "advanced",
+    "image-without-codecs",
+    "linux-theme-detection",
+    "svg",
+    "thread-pool",
+    "tiny-skia",
+    "wayland",
+    "x11",
+] }
+iced_test = { version = "0.14.0", optional = true }
+# The icon, as reims-ctl reads its viewer's frames.
+png = "0.18.1"
+reims-ctl = { path = "../reims-ctl" }
+# The system's own dialogs to choose a file, by the desktop portal on Linux.
+rfd = { version = "0.18.0", default-features = false, features = ["wayland", "xdg-portal"] }
+
+[dev-dependencies]
+iced_test = "0.14.0"
+reims-ctl = { path = "../reims-ctl", features = ["samples"] }
+
+[[bin]]
+name = "shots"
+path = "src/bin/shots.rs"
+required-features = ["shots"]
+
+[profile.release]
+debug = "line-tables-only"

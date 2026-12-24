@@ -1,0 +1,485 @@
+//! What the window holds and what each event does to it. All that reims-ctl knows comes from its
+//! desktop session as a [`Board`]; the window keeps what is the person's alone: the form as they
+//! fill it in, the page they are on, and what they opened to see more of.
+
+use crate::{theme, view};
+use iced::futures::{SinkExt, StreamExt, channel::mpsc};
+use iced::theme::Mode;
+use iced::widget::{image, operation, text_editor};
+use iced::{Element, Event, Size, Subscription, Task, Theme, event, keyboard, window};
+use reims_ctl::desktop::{self, Ask, Board, Dialog, Form, Purpose, Session, TextOf, Value};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+/// What the main part shows, where nothing is open over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    /// The selected VM, or the welcome where there is none.
+    #[default]
+    Vm,
+    /// This computer: what reims-ctl doctor finds, and the update.
+    Host,
+}
+
+/// A step of making a VM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    #[default]
+    Macos,
+    Size,
+    Check,
+}
+
+impl Step {
+    pub const ALL: [(Step, &'static str); 3] = [
+        (Step::Macos, "macOS"),
+        (Step::Size, "Name and size"),
+        (Step::Check, "Check and create"),
+    ];
+}
+
+/// The open form as the person fills it in.
+#[derive(Clone, Debug)]
+pub struct Filling {
+    pub id: u64,
+    pub purpose: Purpose,
+    pub form: Form,
+    /// As it opened, which tells what was changed.
+    pub was: Form,
+    pub step: Step,
+}
+
+/// The VM's screen as last taken.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub vm: String,
+    pub size: (u32, u32),
+    pub image: image::Handle,
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Started(Session),
+    Told(desktop::Update),
+    Mode(Mode),
+    Ask(Ask),
+    Page(Page),
+    Select(String),
+    /// The text of the form's field.
+    Text(&'static str, String),
+    Choose(&'static str, String),
+    /// Steps a number of the form's field up or down.
+    Nudge(&'static str, i64),
+    Step(Step),
+    Submit,
+    /// Asks the system's dialog for a path of the form's field.
+    Browse(&'static str),
+    Browsed(&'static str, Option<PathBuf>),
+    /// Shows every option, or the ones most people need.
+    Every(bool),
+    /// Shows the whole help of a field, or its first sentence.
+    Explain(&'static str),
+    /// Opens or closes the VM's advanced part.
+    Advanced,
+    Hush,
+    Copy(String),
+    Log(text_editor::Action),
+    Key(Key),
+    Focused(bool),
+    Resized(Size),
+    CloseAsked,
+}
+
+/// A key that no widget took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Next,
+    Previous,
+    Escape,
+    New,
+}
+
+#[derive(Default)]
+pub struct App {
+    session: Option<Session>,
+    /// None until the session told the first one.
+    pub board: Option<Board>,
+    mode: Mode,
+    pub page: Page,
+    pub filling: Option<Filling>,
+    pub picture: Option<Picture>,
+    /// The open log or command, whose text can be selected.
+    pub log: Option<(String, text_editor::Content)>,
+    pub every: bool,
+    pub explained: BTreeSet<&'static str>,
+    pub advanced: bool,
+    /// The status the person closed.
+    pub hushed: Option<String>,
+    pub size: Size,
+    /// The program to run in this one's place, once the window closed.
+    pub next: Option<PathBuf>,
+}
+
+impl App {
+    pub fn new() -> (App, Task<Message>) {
+        let app = App {
+            every: desktop::every_option(),
+            size: WINDOW,
+            ..App::default()
+        };
+        (app, iced::system::theme().map(Message::Mode))
+    }
+
+    pub fn theme(&self) -> Theme {
+        theme::of(self.mode)
+    }
+
+    pub fn title(&self) -> String {
+        "reims-ctl".into()
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        view::window(self)
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            Subscription::run(session),
+            event::listen_with(heard),
+            iced::system::theme_changes().map(Message::Mode),
+        ])
+    }
+
+    fn ask(&self, ask: Ask) {
+        if let Some(s) = &self.session {
+            s.ask(ask);
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Started(s) => self.session = Some(s),
+            Message::Told(desktop::Update::Board(b)) => self.told(*b),
+            Message::Told(desktop::Update::Picture(p)) => {
+                self.picture = Some(Picture {
+                    vm: p.vm,
+                    size: (p.width, p.height),
+                    image: image::Handle::from_rgba(p.width, p.height, p.rgba),
+                });
+            }
+            Message::Told(desktop::Update::Ended(next)) => {
+                self.next = next;
+                if let Some(exe) = &self.next {
+                    // A new one, which an update put there; an error leaves the window closed.
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                return iced::exit();
+            }
+            Message::Mode(m) => self.mode = m,
+            Message::Ask(a) => self.ask(a),
+            Message::Page(p) => {
+                self.page = p;
+                if p == Page::Host && self.board.as_ref().is_some_and(|b| b.dialog.is_some()) {
+                    self.ask(Ask::Close);
+                }
+            }
+            Message::Select(name) => {
+                self.page = Page::Vm;
+                if self.board.as_ref().is_some_and(|b| b.dialog.is_some()) {
+                    self.ask(Ask::Close);
+                }
+                self.ask(Ask::Select(name.clone()));
+                self.ask(Ask::Picture(name));
+            }
+            Message::Text(key, text) => {
+                if let Some(f) = &mut self.filling {
+                    f.form.set_text(key, &text);
+                }
+            }
+            Message::Choose(key, id) => {
+                if let Some(f) = &mut self.filling {
+                    f.choose(key, &id);
+                }
+            }
+            Message::Nudge(key, by) => {
+                if let Some(f) = &mut self.filling {
+                    let new = nudged(&f.form.text(key), by);
+                    f.form.set_text(key, &new);
+                }
+            }
+            Message::Step(s) => {
+                if let Some(f) = &mut self.filling {
+                    f.step = s;
+                }
+            }
+            Message::Submit => {
+                if let Some(f) = &self.filling {
+                    self.ask(Ask::Submit(f.form.clone()));
+                }
+            }
+            Message::Browse(key) => return browse(key),
+            Message::Browsed(key, Some(p)) => {
+                if let Some(f) = &mut self.filling {
+                    f.form.set_text(key, &p.to_string_lossy());
+                }
+            }
+            Message::Browsed(_, None) => {}
+            Message::Every(on) => {
+                self.every = on;
+                desktop::remember_every_option(on);
+            }
+            Message::Explain(key) => {
+                if !self.explained.remove(key) {
+                    self.explained.insert(key);
+                }
+            }
+            Message::Advanced => self.advanced = !self.advanced,
+            Message::Hush => {
+                self.hushed = (self.board.as_ref())
+                    .and_then(|b| b.status.as_ref())
+                    .map(|s| s.0.clone());
+            }
+            Message::Copy(s) => return iced::clipboard::write(s),
+            Message::Log(action) => {
+                if let Some((_, content)) = &mut self.log
+                    && !action.is_edit()
+                {
+                    content.perform(action);
+                }
+            }
+            Message::Key(k) => return self.key(k),
+            Message::Focused(on) => {
+                self.ask(Ask::Focus(on));
+                if on && let Some(b) = &self.board
+                    && let Some(vm) = &b.selected
+                {
+                    self.ask(Ask::Picture(vm.clone()));
+                }
+            }
+            Message::Resized(s) => self.size = s,
+            Message::CloseAsked => match &self.session {
+                Some(s) => s.ask(Ask::Quit),
+                None => return iced::exit(),
+            },
+        }
+        Task::none()
+    }
+
+    fn key(&mut self, k: Key) -> Task<Message> {
+        match k {
+            Key::Next => return operation::focus_next(),
+            Key::Previous => return operation::focus_previous(),
+            Key::New => {
+                if let Some(b) = &self.board
+                    && b.dialog.is_none()
+                    && let Some(kind) = b.kinds.first()
+                {
+                    self.ask(Ask::Create(kind.id));
+                }
+            }
+            Key::Escape => match self.board.as_ref().and_then(|b| b.dialog.as_ref()) {
+                Some(Dialog::Question { answers, .. }) => {
+                    match answers.iter().position(|a| a.cancels) {
+                        Some(i) => self.ask(Ask::Answer(i)),
+                        None => self.ask(Ask::Close),
+                    }
+                }
+                Some(_) => self.ask(Ask::Close),
+                None => self.page = Page::Vm,
+            },
+        }
+        Task::none()
+    }
+
+    /// Takes the board the session told.
+    pub fn told(&mut self, board: Board) {
+        match &board.dialog {
+            Some(Dialog::Form {
+                id,
+                purpose,
+                form,
+                error,
+                ..
+            }) => match &mut self.filling {
+                Some(f) if f.id == *id => {
+                    f.form.renew_choices(form);
+                    if error.is_some() {
+                        f.step = Step::Check;
+                    }
+                }
+                _ => {
+                    self.filling = Some(Filling {
+                        id: *id,
+                        purpose: purpose.clone(),
+                        form: (**form).clone(),
+                        was: (**form).clone(),
+                        // One that opens with an error is a create's that failed while it was
+                        // closed.
+                        step: match error {
+                            Some(_) => Step::Check,
+                            None => Step::Macos,
+                        },
+                    });
+                    self.explained.clear();
+                }
+            },
+            // A question over a form is of the session's own; the form is gone with it.
+            _ => self.filling = None,
+        }
+        self.log = match &board.dialog {
+            Some(Dialog::Text {
+                text,
+                kind: TextOf::Command | TextOf::Log { .. },
+                ..
+            }) => match self.log.take() {
+                Some(log) if log.0 == *text => Some(log),
+                _ => {
+                    let mut content = text_editor::Content::with_text(text);
+                    if matches!(
+                        board.dialog,
+                        Some(Dialog::Text {
+                            kind: TextOf::Log { .. },
+                            ..
+                        })
+                    ) {
+                        content.perform(text_editor::Action::Move(
+                            text_editor::Motion::DocumentEnd,
+                        ));
+                    }
+                    Some((text.clone(), content))
+                }
+            },
+            _ => None,
+        };
+        let status = board.status.as_ref().map(|s| &s.0);
+        if self.hushed.is_some() && self.hushed.as_ref() != status {
+            self.hushed = None;
+        }
+        // The VM that is shown runs now, or another one is shown.
+        let shown = |b: &Board| {
+            let card = b.vms.iter().find(|v| Some(&v.name) == b.selected.as_ref());
+            card.filter(|c| c.running).map(|c| c.name.clone())
+        };
+        let now = shown(&board);
+        if now != self.board.as_ref().and_then(shown) {
+            if self.picture.as_ref().map(|p| &p.vm) != now.as_ref() {
+                self.picture = None;
+            }
+            if let Some(vm) = now {
+                self.ask(Ask::Picture(vm));
+            }
+        }
+        self.board = Some(board);
+    }
+}
+
+impl Filling {
+    /// Picks the option `id` of the form's field `key`, and what goes with it: an offline
+    /// installer installs with the network off, or it can download an update as it installs.
+    fn choose(&mut self, key: &str, id: &str) {
+        self.form.choose(key, id);
+        if key == "installer_kind" {
+            let network = if id == "offline" { "no" } else { "yes" };
+            self.form.choose("network", network);
+        }
+    }
+
+    /// Whether the person changed the field `key` from what it opened with.
+    pub fn changed(&self, key: &str) -> bool {
+        self.form.choice(key) != self.was.choice(key)
+    }
+}
+
+/// `text`, a number and what follows it ("8 GB", "8G", "12"), with the number `by` more, and no
+/// less than 1; a text that starts with no whole number stays.
+pub fn nudged(text: &str, by: i64) -> String {
+    let end = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    match text[..end].parse::<i64>() {
+        Ok(n) => {
+            let on = by.abs().max(1);
+            // To the next whole step: 16 more than 100 is 112.
+            let new = if by > 0 {
+                (n / on + 1) * on
+            } else {
+                (n - 1) / on * on
+            };
+            format!("{}{}", new.max(1), &text[end..])
+        }
+        Err(_) => text.to_string(),
+    }
+}
+
+/// The window's size as it opens.
+pub const WINDOW: Size = Size::new(1120.0, 740.0);
+
+/// Has the system's dialog ask for the path of the form's field `key`: a folder for a VM's
+/// storage, a file for the rest.
+fn browse(key: &'static str) -> Task<Message> {
+    let dialog = rfd::AsyncFileDialog::new();
+    if key == "dir" {
+        let asked = dialog.pick_folder();
+        return Task::perform(asked, move |f| {
+            Message::Browsed(key, f.map(|f| f.path().to_path_buf()))
+        });
+    }
+    let asked = dialog.pick_file();
+    Task::perform(asked, move |f| {
+        Message::Browsed(key, f.map(|f| f.path().to_path_buf()))
+    })
+}
+
+/// Runs reims-ctl's desktop session, whose thread the window's own never waits for.
+fn session() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(16, async |mut out: mpsc::Sender<Message>| {
+        let (tx, mut rx) = mpsc::unbounded();
+        let session = Session::start(move |update| {
+            let _ = tx.unbounded_send(update);
+        });
+        let _ = out.send(Message::Started(session)).await;
+        while let Some(update) = rx.next().await {
+            let _ = out.send(Message::Told(update)).await;
+        }
+    })
+}
+
+/// What of the window's events is the App's: one that is not makes no message, so nothing is laid
+/// out or drawn again for it.
+fn heard(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
+    use keyboard::key::Named;
+    match event {
+        Event::Window(window::Event::Focused) => Some(Message::Focused(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::Focused(false)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::CloseAsked),
+        Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
+            Some(Message::Resized(size))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            let key = match key.as_ref() {
+                keyboard::Key::Named(Named::Tab) if modifiers.shift() => Key::Previous,
+                keyboard::Key::Named(Named::Tab) => Key::Next,
+                keyboard::Key::Named(Named::Escape) => Key::Escape,
+                keyboard::Key::Character("n")
+                    if modifiers.command() && status == event::Status::Ignored =>
+                {
+                    Key::New
+                }
+                _ => return None,
+            };
+            Some(Message::Key(key))
+        }
+        _ => None,
+    }
+}
+
+/// The value of a field as it reads.
+pub fn shown_value(v: &Value) -> String {
+    match v {
+        Value::Text { text, .. } => text.trim().to_string(),
+        Value::Choice { options, index } => {
+            options.get(*index).map(|o| o.1.clone()).unwrap_or_default()
+        }
+        Value::Toggle(on) => if *on { "On" } else { "Off" }.into(),
+    }
+}

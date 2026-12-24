@@ -1,0 +1,259 @@
+//! A VM: its screen, what there is to do with it now, what is wrong with it, how to install macOS
+//! in it while that is to do, and behind one switch all the rest.
+
+use super::{E, body, button, capital, card, error, fact, heading, problem, progress, quiet, small, title};
+use crate::app::{App, Message};
+use crate::icon::{self, Icon};
+use crate::theme::{self, MONO, STRONG, tones};
+use crate::widget::{Look as Button, press};
+use iced::widget::{column, container, image, row, space, text};
+use iced::{Center, Color, Element, Fill, FillPortion, Theme, border};
+use reims_ctl::desktop::{Ask, Card, Look, More, VmCommand};
+
+/// What is offered beside the main thing to do, in this order, with the icon and label of each.
+const BESIDE: &[(VmCommand, Icon, &str)] = &[
+    (VmCommand::Suspend, icon::PAUSE, "Suspend"),
+    (VmCommand::Edit, icon::SETTINGS, "Settings"),
+    (VmCommand::Snapshots, icon::CLOCK, "Snapshots"),
+    (VmCommand::Usb, icon::USB, "USB devices"),
+];
+
+pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
+    let head = row![
+        column![title(card.name.as_str()), state(card)].spacing(3).width(Fill),
+        main_button(card),
+    ]
+    .spacing(16)
+    .align_y(Center);
+    let none = More::default();
+    let more = card.more.as_ref().unwrap_or(&none);
+    let mut all = column![].spacing(18);
+    if card.look == Look::Busy {
+        all = all.push(super::card(progress(&card.word)));
+    }
+    if card.look == Look::Broken {
+        all = all.push(error(more.state.as_str()));
+    }
+    for p in &more.problems {
+        all = all.push(problem(p.as_str()));
+    }
+    if card.making {
+        return super::page(head.into(), all.into(), None);
+    }
+    let guide = more.guide.as_ref().map(|g| guide(card, g));
+    let screen = screen(app, card);
+    all = match guide {
+        // Beside the screen where there is room, as the steps are followed in it.
+        Some(guide) if app.size.width >= 1060.0 => all.push(
+            row![
+                container(screen).width(FillPortion(5)),
+                container(guide).width(FillPortion(4))
+            ]
+            .spacing(18),
+        ),
+        Some(guide) => all.push(guide).push(screen),
+        None => all.push(screen),
+    };
+    all = all.push(beside(card)).push(rest(app, card, more));
+    super::page(head.into(), all.into(), None)
+}
+
+/// Its state, and its size.
+fn state(card: &Card) -> E<'_> {
+    let mut s = match card.look {
+        Look::Busy => "Working".to_string(),
+        _ => capital(&card.word),
+    };
+    if card.cpus > 0 {
+        s.push_str(&format!(" · {} CPU cores · {} of memory", card.cpus, card.memory));
+    }
+    quiet(s).into()
+}
+
+fn has(card: &Card, c: VmCommand) -> bool {
+    card.menu.iter().any(|(m, _)| *m == c)
+}
+
+fn told<'a>(card: &Card, c: VmCommand) -> Message {
+    Message::Ask(Ask::Vm(card.name.clone(), c))
+}
+
+/// The one thing to do next.
+fn main_button(card: &Card) -> E<'_> {
+    if card.look == Look::Busy {
+        return space().into();
+    }
+    let (look, i, label, c) = if has(card, VmCommand::Resume) {
+        (Button::Main, icon::PLAY, "Resume", VmCommand::Resume)
+    } else if card.look == Look::Suspended {
+        (Button::Main, icon::PLAY, "Continue", VmCommand::Start)
+    } else if has(card, VmCommand::Start) {
+        (Button::Main, icon::PLAY, "Start", VmCommand::Start)
+    } else if has(card, VmCommand::Stop) {
+        (Button::Plain, icon::POWER, "Shut down", VmCommand::Stop)
+    } else {
+        return space().into();
+    };
+    button(look, Some(i), label).on(told(card, c)).into()
+}
+
+/// Its first display as last taken, or that it is off.
+fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
+    let picture = (app.picture.as_ref()).filter(|p| card.running && p.vm == card.name);
+    let shown: E = match picture {
+        Some(p) => image(p.image.clone())
+            .width(Fill)
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        None => {
+            let said = match card.look {
+                Look::Running => "Running in its own window",
+                Look::Suspended => "Suspended: it goes on where it was",
+                Look::Paused => "Paused",
+                Look::Busy => "",
+                _ => "Off",
+            };
+            let light = |_: &Theme| text::Style {
+                color: Some(Color::from_rgb8(0xa5, 0xa8, 0xc6)),
+            };
+            container(
+                column![icon::project(56.0), text(said).size(14).style(light)]
+                    .spacing(12)
+                    .align_x(Center),
+            )
+            .center_x(Fill)
+            .center_y(250)
+            .into()
+        }
+    };
+    let framed = container(shown).width(Fill).style(|theme: &Theme| container::Style {
+        background: Some(theme::SCREEN.into()),
+        border: border::rounded(10).width(1).color(tones(theme).line),
+        ..container::Style::default()
+    });
+    let mut all = column![framed].spacing(8);
+    if picture.is_some() {
+        all = all.push(
+            row![
+                small("Its screen, as it was when you came to this page.").width(Fill),
+                button(Button::Quiet, Some(icon::REFRESH), "Refresh")
+                    .on(told(card, VmCommand::View)),
+            ]
+            .align_y(Center),
+        );
+    }
+    all.into()
+}
+
+/// How to install macOS, a step at a time: the words macOS's own windows use.
+fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
+    let last: E = if g.offline {
+        let line = "sh /Volumes/Installer/install-macos.sh";
+        column![
+            body("In the menu bar choose Utilities, then Terminal, and run:"),
+            row![
+                text(line).font(MONO).size(13).width(Fill).wrapping(text::Wrapping::Glyph),
+                button(Button::Quiet, None, "Copy").on(Message::Copy(line.into())),
+            ]
+            .align_y(Center)
+        ]
+        .into()
+    } else {
+        body("Choose Reinstall macOS and follow it. The VM restarts a few times by itself.").into()
+    };
+    let steps: Vec<(E, bool)> = vec![
+        (body("Start the VM, and pick a language in its window.").into(), card.running),
+        (
+            body(format!(
+                "Open Disk Utility. Select \"{}\", click Erase, and choose the format APFS. Then \
+                 quit Disk Utility.",
+                g.media
+            ))
+            .into(),
+            false,
+        ),
+        (last, false),
+        (
+            column![
+                body("When you see the macOS desktop, take the installer out."),
+                button(Button::Plain, Some(icon::CHECK), "macOS is installed")
+                    .on_maybe(
+                        (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
+                    ),
+            ]
+            .spacing(10)
+            .into(),
+            false,
+        ),
+    ];
+    let rows = steps.into_iter().enumerate().map(|(i, (what, done))| {
+        let n: E = if done {
+            icon::small(icon::CHECK, 18.0, |t| t.good)
+        } else {
+            text(format!("{}", i + 1))
+                .font(STRONG)
+                .size(14)
+                .style(|theme: &Theme| text::Style {
+                    color: Some(tones(theme).accent_text),
+                })
+                .into()
+        };
+        row![container(n).width(20).padding(iced::padding::top(2)), what]
+            .spacing(8)
+            .into()
+    });
+    let mut all = column![heading("Install macOS")].spacing(14).extend(rows);
+    if g.offline && g.network {
+        all = all.push(small(
+            "This installer holds the whole macOS. Turn the VM's network off in its settings \
+             first, or it may download an update as well.",
+        ));
+    }
+    card_of(all)
+}
+
+fn card_of<'a>(inner: impl Into<Element<'a, Message>>) -> E<'a> {
+    card(inner).into()
+}
+
+fn beside(card: &Card) -> E<'_> {
+    let buttons = BESIDE.iter().filter(|(c, ..)| has(card, *c)).map(|(c, i, label)| {
+        button(Button::Plain, Some(*i), label)
+            .on(told(card, *c))
+            .into()
+    });
+    row(buttons).spacing(10).wrap().vertical_spacing(10).into()
+}
+
+/// All else that can be done with it, and its settings as they are.
+fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
+    let i = if app.advanced { icon::DOWN } else { icon::RIGHT };
+    let line = row![
+        icon::small(i, 18.0, |t| t.quiet),
+        text("Advanced").font(STRONG).size(14)
+    ]
+    .spacing(6)
+    .align_y(Center);
+    let open = press(Button::Quiet, line).padding([7, 12]).on(Message::Advanced);
+    if !app.advanced {
+        return open.into();
+    }
+    let main = [VmCommand::Start, VmCommand::Stop, VmCommand::Resume];
+    let buttons = (card.menu.iter())
+        .filter(|(c, _)| !main.contains(c) && !BESIDE.iter().any(|b| b.0 == *c))
+        .map(|(c, label)| {
+            let grave = matches!(c, VmCommand::Delete | VmCommand::PowerOff);
+            let look = if grave { Button::Grave } else { Button::Plain };
+            button(look, None, label).on(told(card, *c)).into()
+        });
+    let facts = std::iter::once(("state", more.state.as_str()))
+        .chain(more.facts.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .map(|(k, v)| fact(capital(k), v));
+    column![
+        open,
+        row(buttons).spacing(10).wrap().vertical_spacing(10),
+        super::card(column(facts).spacing(8)),
+    ]
+    .spacing(14)
+    .into()
+}

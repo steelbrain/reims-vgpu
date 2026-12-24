@@ -1,0 +1,417 @@
+//! What the window shows: the VMs at the left, and at the right the selected one, or what is open
+//! over it. A question lies over all of it.
+
+mod create;
+mod fields;
+mod host;
+mod lists;
+mod settings;
+mod vm;
+
+use crate::app::{App, Message, Page};
+use crate::icon::{self, Icon};
+use crate::theme::{self, STRONG, Tones, tones};
+use crate::widget::{Look as Button, inert, press};
+use iced::widget::{column, container, row, scrollable, space, stack, text};
+use iced::{Center, Color, Element, Fill, Length, Shrink, Theme, border};
+use reims_ctl::desktop::{Answer, Ask, Board, Card, Dialog, Look, Purpose, TextOf, Tone};
+
+type E<'a> = Element<'a, Message>;
+
+/// The whole window.
+pub fn window(app: &App) -> E<'_> {
+    let Some(board) = &app.board else {
+        return container(icon::project(72.0)).center(Fill).into();
+    };
+    let page = row![sidebar(app, board), column![main(app, board), status(app, board)]];
+    let over = match &board.dialog {
+        Some(Dialog::Question {
+            title,
+            body,
+            answers,
+        }) => Some(question(title, body, answers)),
+        Some(Dialog::Text {
+            title,
+            text,
+            kind: TextOf::Note,
+        }) => Some(note(title, text)),
+        Some(Dialog::Form {
+            purpose: Purpose::Snapshot { rename, .. },
+            ..
+        }) => lists::snapshot_name(app, board, *rename),
+        _ => None,
+    };
+    // The page is in the same place of the tree either way, so it keeps where it was scrolled to.
+    match over {
+        Some(over) => stack![
+            inert(page),
+            container(over).center(Fill).padding(24).style(theme::veil)
+        ]
+        .into(),
+        None => stack![page, space()].into(),
+    }
+}
+
+/// What is at the right.
+fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
+    match &board.dialog {
+        Some(Dialog::Form {
+            purpose, busy, error, ..
+        }) if !matches!(purpose, Purpose::Snapshot { .. }) => {
+            let Some(f) = &app.filling else {
+                return space().into();
+            };
+            match purpose {
+                Purpose::Create(kind) => create::page(app, board, f, kind, busy.as_deref(), error.as_deref()),
+                _ => settings::page(app, board, f, busy.as_deref(), error.as_deref()),
+            }
+        }
+        Some(Dialog::Text { title, kind, .. }) if *kind != TextOf::Note => {
+            lists::reading(app, title, *kind)
+        }
+        Some(Dialog::Given {
+            vm,
+            disks,
+            intro,
+            none,
+            rows,
+            hints,
+        }) => lists::given(vm, *disks, intro, none.as_deref(), rows, hints),
+        Some(Dialog::Snapshots {
+            vm,
+            running,
+            rows,
+            left_out,
+        }) => lists::snapshots(vm, *running, rows, left_out),
+        Some(Dialog::Downloads { rows, total }) => lists::downloads(rows, total),
+        _ if app.page == Page::Host => host::page(board),
+        _ => match selected(board) {
+            Some(card) => vm::page(app, card),
+            None => host::welcome(board),
+        },
+    }
+}
+
+fn selected(board: &Board) -> Option<&Card> {
+    // One being made shows once it is the only one: it is no VM to select yet.
+    (board.vms.iter())
+        .find(|v| Some(&v.name) == board.selected.as_ref())
+        .or_else(|| board.vms.first())
+}
+
+fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
+    let shown = selected(board).map(|c| &c.name);
+    let vms = board.vms.iter().map(|v| {
+        let on = app.page == Page::Vm && Some(&v.name) == shown;
+        let line = row![
+            dot(v.look),
+            column![
+                text(v.name.as_str()).font(STRONG).size(14).wrapping(text::Wrapping::None),
+                small(short(&v.word)).wrapping(text::Wrapping::None),
+            ]
+            .spacing(1)
+            .width(Fill)
+            .clip(true),
+        ]
+        .spacing(11)
+        .align_y(Center);
+        press(side_look(on), line)
+            .on(Message::Select(v.name.clone()))
+            .padding([8, 12])
+            .width(Fill)
+            .into()
+    });
+    let mut list = column![].spacing(2);
+    list = list.extend(vms);
+    let new = button(Button::Main, Some(icon::PLUS), "New VM")
+        .width(Fill)
+        .on_maybe(board.kinds.first().map(|k| Message::Ask(Ask::Create(k.id))));
+    let side = column![
+        row![icon::project(30.0), text("reims-ctl").font(STRONG).size(17)]
+            .spacing(11)
+            .align_y(Center)
+            .padding([4, 4]),
+        new,
+        scrollable(list).height(Fill).style(theme::scroll),
+        nav(icon::DOWNLOAD, "Downloads", matches!(board.dialog, Some(Dialog::Downloads { .. })))
+            .on(Message::Ask(Ask::Downloads)),
+        nav(icon::COMPUTER, "This computer", app.page == Page::Host)
+            .on(Message::Page(Page::Host)),
+    ]
+    .spacing(10);
+    container(side)
+        .padding(14)
+        .width(236)
+        .height(Fill)
+        .style(theme::side)
+        .into()
+}
+
+/// How a row of the sidebar looks: the one shown stands out.
+fn side_look(on: bool) -> Button {
+    if on { Button::Row(true) } else { Button::Quiet }
+}
+
+fn nav<'a>(i: Icon, label: &'a str, on: bool) -> crate::widget::Press<'a, Message> {
+    let line = row![icon::small(i, 18.0, |t| t.quiet), text(label).size(14)]
+        .spacing(11)
+        .align_y(Center);
+    press(side_look(on), line).padding([8, 10]).width(Fill)
+}
+
+/// A work's step as the sidebar has room for it.
+fn short(word: &str) -> &str {
+    word.split([';', '(']).next().unwrap_or(word).trim()
+}
+
+/// The strip at the bottom that says what was done, until it is closed.
+fn status<'a>(app: &'a App, board: &'a Board) -> E<'a> {
+    let Some((said, tone)) = &board.status else {
+        return space().into();
+    };
+    if app.hushed.as_ref() == Some(said) {
+        return space().into();
+    }
+    let (i, color): (Icon, fn(&Tones) -> Color) = match tone {
+        Tone::Ok => (icon::CHECK, |t| t.good),
+        Tone::Info => (icon::RIGHT, |t| t.quiet),
+        Tone::Warn => (icon::ALERT, |t| t.warn),
+        Tone::Error => (icon::ALERT, |t| t.bad),
+    };
+    let line = row![
+        icon::small(i, 18.0, color),
+        text(said.as_str()).size(13).width(Fill),
+        press(Button::Quiet, icon::small(icon::CLOSE, 16.0, |t| t.quiet))
+            .padding(5)
+            .on(Message::Hush),
+    ]
+    .spacing(10)
+    .align_y(Center);
+    column![
+        container(space()).width(Fill).height(1).style(theme::line),
+        container(line).padding([7, 28]).width(Fill)
+    ]
+    .into()
+}
+
+fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
+    // The way out at the left, and the first thing that does something as the one to press.
+    let buttons = answers.iter().enumerate().map(|(i, a)| {
+        let first = answers.iter().position(|a| !a.cancels) == Some(i);
+        let look = match a {
+            a if a.grave => Button::Grave,
+            _ if first => Button::Main,
+            _ => Button::Plain,
+        };
+        button(look, None, &a.label)
+            .on(Message::Ask(Ask::Answer(i)))
+            .into()
+    });
+    let body = scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
+    boxed(
+        title,
+        container(body).max_height(360).into(),
+        row(buttons).spacing(10).wrap().vertical_spacing(10).into(),
+    )
+}
+
+fn note<'a>(title: &'a str, body: &'a str) -> E<'a> {
+    let body_text = scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
+    boxed(
+        title,
+        container(body_text).max_height(360).into(),
+        row![
+            button(Button::Main, None, "Close").on(Message::Ask(Ask::Close)),
+            button(Button::Plain, None, "Copy").on(Message::Copy(body.to_string())),
+        ]
+        .spacing(10)
+        .into(),
+    )
+}
+
+/// A box that lies over the page.
+fn boxed<'a>(title: &'a str, body: E<'a>, buttons: E<'a>) -> E<'a> {
+    container(
+        column![text(title).font(STRONG).size(19), body, buttons]
+            .spacing(18)
+            .width(Fill),
+    )
+    .padding(26)
+    .max_width(540)
+    .style(theme::card)
+    .into()
+}
+
+// ---------------------------------------------------------------- the parts the pages share
+
+/// A button with `label`, and an icon before it.
+fn button<'a>(look: Button, i: Option<Icon>, label: &'a str) -> crate::widget::Press<'a, Message> {
+    let tint: fn(&Tones) -> Color = match look {
+        Button::Main => |t| t.on_accent,
+        Button::Grave => |t| t.bad,
+        _ => |t| t.text,
+    };
+    let label = text(label).font(STRONG).size(14).wrapping(text::Wrapping::None);
+    let line: E = match i {
+        Some(i) => row![icon::small(i, 17.0, tint), label].spacing(8).align_y(Center).into(),
+        None => label.into(),
+    };
+    press(look, line)
+}
+
+/// A page: its title and what stands beside it, what scrolls, and what stays below that.
+fn page<'a>(title: E<'a>, body: E<'a>, foot: Option<E<'a>>) -> E<'a> {
+    let head = container(title).padding(iced::padding::top(24).horizontal(32).bottom(14));
+    let body = scrollable(
+        container(container(body).max_width(860))
+            .padding(iced::padding::top(4).horizontal(32).bottom(28))
+            .width(Fill),
+    )
+    .height(Fill)
+    .style(theme::scroll);
+    let mut all = column![head, body];
+    if let Some(foot) = foot {
+        all = all
+            .push(container(space()).width(Fill).height(1).style(theme::line))
+            .push(container(foot).padding([14, 32]).width(Fill));
+    }
+    all.width(Fill).height(Fill).into()
+}
+
+fn title<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).font(STRONG).size(25)
+}
+
+fn heading<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).font(STRONG).size(16)
+}
+
+fn body<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(14).line_height(1.5)
+}
+
+/// Text that explains, quieter than what it explains.
+fn quiet<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(14).line_height(1.45).style(quiet_style)
+}
+
+fn small<'a>(s: impl text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(s).size(13).line_height(1.45).style(quiet_style)
+}
+
+fn quiet_style(theme: &Theme) -> text::Style {
+    text::Style {
+        color: Some(tones(theme).quiet),
+    }
+}
+
+/// `inner` in a card.
+fn card<'a>(inner: impl Into<E<'a>>) -> container::Container<'a, Message> {
+    container(inner).padding(20).width(Fill).style(theme::card)
+}
+
+/// A card for what needs a look: `icon` in its colour before `inner`.
+fn notice<'a>(i: Icon, color: fn(&Tones) -> Color, inner: impl Into<E<'a>>) -> E<'a> {
+    let line = row![
+        container(icon::small(i, 20.0, color)).padding(iced::padding::top(1)),
+        inner.into()
+    ]
+    .spacing(12);
+    container(line)
+        .padding([14, 16])
+        .width(Fill)
+        .style(theme::edged(color))
+        .into()
+}
+
+fn problem<'a>(s: impl text::IntoFragment<'a>) -> E<'a> {
+    notice(icon::ALERT, |t| t.warn, body(s).width(Fill))
+}
+
+fn error<'a>(s: impl text::IntoFragment<'a>) -> E<'a> {
+    notice(icon::ALERT, |t| t.bad, body(s).width(Fill))
+}
+
+/// The dot of a VM's state.
+fn dot<'a>(look: Look) -> E<'a> {
+    container(space())
+        .width(10)
+        .height(10)
+        .style(move |theme: &Theme| {
+            let t = tones(theme);
+            let (fill, edge) = match look {
+                Look::Running => (Some(t.good), t.good),
+                Look::Busy => (Some(t.accent), t.accent),
+                Look::Paused => (Some(t.warn), t.warn),
+                Look::Suspended => (None, t.accent),
+                Look::Broken => (Some(t.bad), t.bad),
+                Look::Stopped => (None, t.quiet),
+            };
+            container::Style {
+                background: fill.map(Into::into),
+                border: border::rounded(5).width(1.5).color(edge),
+                ..container::Style::default()
+            }
+        })
+        .into()
+}
+
+/// How far the work is, where its step says a percentage: "macOS: 41% of 1.1 GB".
+fn percent(step: &str) -> Option<f32> {
+    let end = step.find('%')?;
+    let start = step[..end]
+        .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+        .map_or(0, |i| i + 1);
+    step[start..end].parse().ok().filter(|p| *p <= 100.0)
+}
+
+/// Work under way: its step, and a bar where the step says how far it is.
+fn progress<'a>(step: &str) -> E<'a> {
+    let mut all = column![body(step.to_string())].spacing(12);
+    if let Some(p) = percent(step) {
+        all = all.push(
+            iced::widget::progress_bar(0.0..=100.0, p)
+                .girth(8)
+                .style(theme::progress),
+        );
+    }
+    all.into()
+}
+
+/// `label` and `value`, each in its column.
+fn fact<'a>(label: impl text::IntoFragment<'a>, value: impl text::IntoFragment<'a>) -> E<'a> {
+    row![
+        small(label).width(Length::FillPortion(2)),
+        text(value)
+            .size(13)
+            .line_height(1.45)
+            .width(Length::FillPortion(5))
+            .wrapping(text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(16)
+    .height(Shrink)
+    .into()
+}
+
+/// `s` with its first letter a capital.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_says_how_far_it_is() {
+        assert_eq!(percent("macOS Tahoe: 41% of 1.1 GB, about 2 min left"), Some(41.0));
+        assert_eq!(percent("7%"), Some(7.0));
+        assert_eq!(percent("copying the disk"), None);
+        assert_eq!(percent("a % of it"), None);
+        assert_eq!(short("downloading (step 2)"), "downloading");
+    }
+}
