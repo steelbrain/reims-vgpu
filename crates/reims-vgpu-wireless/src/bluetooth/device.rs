@@ -131,6 +131,15 @@ struct Shared {
     pace: sharing::Pace,
     /// Whose the link is, while one is up.
     standing: Standing,
+    /// The guest's command that waits for the adapter's address, as an H4 packet: one at a time,
+    /// as `asked`, which has it too.
+    held: Option<Vec<u8>>,
+    /// The address of the host's adapter that the guest has, once it has one.
+    adapter: Option<[u8; 6]>,
+    /// Whether the service had another adapter than that one at the last link.
+    other: bool,
+    /// Whether the log has said so.
+    told_other: bool,
     /// Whether the guest uses its controller: it sent a command after its last HCI Reset.
     used: bool,
     /// The device's own looks for the arbiter.
@@ -146,10 +155,13 @@ struct Shared {
 enum Standing {
     /// The guest's: its commands and data go on it, and what comes on it goes to the guest.
     Guests,
-    /// A look's, the arbiter asked with an HCI Reset of the device's own that it has not answered.
-    Asked,
-    /// A look's, the arbiter having answered: the guest was told that its controller failed, and
-    /// its HCI Reset takes the link over.
+    /// The guest's once the arbiter answered the device's own read of its adapter's address with
+    /// the one the guest has: the guest's command waits for it.
+    Checked,
+    /// A look's, that read not answered.
+    Looked,
+    /// A look's, that read answered: the guest was told that its controller failed, and its HCI
+    /// Reset takes the link over.
     Found,
 }
 
@@ -197,8 +209,15 @@ impl Shared {
     }
 
     /// The device looks for the arbiter once its wait has passed ([`sharing::Pace::look_wait`]).
+    /// Where the service had another adapter than the guest's, that wait is
+    /// [`sharing::OTHER_ADAPTER_WAIT`].
     fn look_later(&mut self) {
-        self.look.at = Some(now() + self.pace.look_wait());
+        let wait = if self.other {
+            sharing::OTHER_ADAPTER_WAIT
+        } else {
+            self.pace.look_wait()
+        };
+        self.look.at = Some(now() + wait);
         self.look.wake.notify_one();
     }
 }
@@ -246,6 +265,10 @@ impl Device {
                 failures: VecDeque::new(),
                 pace: sharing::Pace::default(),
                 standing: Standing::Guests,
+                held: None,
+                adapter: sharing::an_adapters(config.address).then_some(config.address),
+                other: false,
+                told_other: false,
                 used: false,
                 look: Look::default(),
                 reader: None,
@@ -373,11 +396,12 @@ impl Device {
         }
     }
 
-    /// Whether a look for the arbiter is due at some time.
+    /// How long from now the next look for the arbiter is due, where one is.
     #[cfg(all(test, unix))]
-    pub(super) fn looks(&self) -> bool {
+    pub(super) fn next_look(&self) -> Option<Duration> {
         let inner = self.inner.lock();
-        inner.shared.as_ref().is_some_and(|s| s.look.at.is_some())
+        let at = inner.shared.as_ref().and_then(|s| s.look.at);
+        at.map(|at| at.saturating_duration_since(now()))
     }
 }
 
@@ -385,8 +409,9 @@ impl Device {
 /// the arbiter listens: a new link, once the last one's thread ended, names the guest's identity
 /// first, and its thread hands on what the arbiter sends. Where nothing listens, or the last links
 /// ended too soon ([`sharing::Pace`]), the device answers alone, and looks for the arbiter later.
-/// The link is the guest's, or where it is a `look`'s, asks the arbiter whether it serves the
-/// guest, with an HCI Reset after the identity.
+/// The link is the guest's, or a `look`'s. A look asks the arbiter whether it serves the guest by a
+/// read of its adapter's address after the identity, and so does the guest's link where the guest
+/// has an adapter's address, which must be that one ([`Inner::checked`]).
 /// The last link was let go (its socket shut down, which wakes its thread's read at once): its
 /// thread is waited for with the device's lock let go, as it takes the lock once more to find its
 /// link gone.
@@ -469,15 +494,16 @@ fn link(device: &Arc<Mutex<Inner>>, inner: &mut MutexGuard<'_, Inner>, look: boo
     shared.look.at = None;
     shared.pace.linked(now());
     let mut first = sharing::hello(shared.sharing.identity);
-    let name = if look {
-        shared.standing = Standing::Asked;
-        let [lo, hi] = commands::RESET.to_le_bytes();
-        first.extend([h4::COMMAND, lo, hi, 0]);
-        "linked by a look"
-    } else {
-        shared.standing = Standing::Guests;
-        "linked"
+    let (standing, name) = match (look, shared.adapter) {
+        (true, _) => (Standing::Looked, "linked by a look"),
+        (false, Some(_)) => (Standing::Checked, "linked"),
+        (false, None) => (Standing::Guests, "linked"),
     };
+    shared.standing = standing;
+    if standing != Standing::Guests {
+        let [lo, hi] = commands::READ_BD_ADDR.to_le_bytes();
+        first.extend([h4::COMMAND, lo, hi, 0]);
+    }
     if inner.send_to_arbiter(&first) {
         inner.counts.sharing.note(name, 0);
     }
@@ -771,20 +797,24 @@ impl Inner {
     /// writes of what the model's page 1 of the extended features is made from are kept by the
     /// model too ([`sharing::mirrored`]), and its read of claims keeps the model's own answer to
     /// merge with the arbiter's. A look's link takes the guest's HCI Reset alone, which makes it
-    /// the guest's; where the look's own is not answered yet, its answer is the guest's, and no
-    /// other is sent. Whether it went.
+    /// the guest's. While the adapter's address is not known, one command waits for it, as if it
+    /// had gone, and any other is the model's. Whether it went.
     fn forward(&mut self, opcode: u16, params: &[u8], raw: &[u8]) -> bool {
         let Some(shared) = self.shared.as_mut().filter(|s| s.link.is_some()) else {
             return false;
         };
-        let standing = shared.standing;
-        if standing != Standing::Guests && opcode != commands::RESET {
-            return false;
-        }
-        shared.standing = Standing::Guests;
+        shared.standing = match shared.standing {
+            Standing::Guests => Standing::Guests,
+            Standing::Checked if shared.held.is_none() => Standing::Checked,
+            Standing::Looked if opcode == commands::RESET => Standing::Checked,
+            Standing::Found if opcode == commands::RESET => Standing::Guests,
+            Standing::Checked | Standing::Looked | Standing::Found => return false,
+        };
         let mut packet = vec![h4::COMMAND];
         packet.extend_from_slice(raw);
-        if standing != Standing::Asked && !self.send_to_arbiter(&packet) {
+        if shared.standing == Standing::Checked {
+            shared.held = Some(packet);
+        } else if !self.send_to_arbiter(&packet) {
             return false;
         }
         self.counts
@@ -842,9 +872,10 @@ impl Inner {
         let _ = link.shutdown(Shutdown::Both);
         shared.generation = shared.generation.wrapping_add(1);
         shared.merging = None;
+        shared.held = None;
         let asked = shared.asked.take();
         let inquiring = std::mem::take(&mut shared.inquiring);
-        if shared.standing == Standing::Guests {
+        if matches!(shared.standing, Standing::Guests | Standing::Checked) {
             shared.pace.ended(now(), why.is_some(), shared.served);
         } else {
             shared.pace.look_ended(now(), why.is_some());
@@ -882,8 +913,8 @@ impl Inner {
     }
 
     /// What link `generation`'s thread read: handed on to the guest while that link is the
-    /// device's and the guest's ([`Inner::looked`] for a look's). Whether any came for the guest,
-    /// or None where the link is not the device's.
+    /// device's and the guest's ([`Inner::checked`] for one that is not yet). Whether any came for
+    /// the guest, or None where the link is not the device's.
     fn hand_on(&mut self, generation: u64, splits: Vec<Split>) -> Option<bool> {
         if !self.is_link(generation) {
             return None;
@@ -893,7 +924,7 @@ impl Inner {
             .as_ref()
             .is_some_and(|s| s.standing != Standing::Guests)
         {
-            return Some(self.looked(&splits));
+            return Some(self.checked(&splits));
         }
         let mut came = false;
         for split in splits {
@@ -924,24 +955,64 @@ impl Inner {
         Some(came)
     }
 
-    /// What came on a look's link, none of it the guest's: at the arbiter's answer to the look's
-    /// HCI Reset, the guest is told that its controller failed. Whether it was.
-    fn looked(&mut self, splits: &[Split]) -> bool {
-        let [lo, hi] = commands::RESET.to_le_bytes();
-        let answer = |split: &Split| {
-            matches!(split, Split::Packet { kind: h4::EVENT, bytes }
-                if byte(bytes, 0) == commands::COMMAND_COMPLETE && bytes.get(3..5) == Some(&[lo, hi]))
-        };
-        let Some(shared) = self.shared.as_mut() else {
+    /// What came on a link that is not the guest's yet, none of it for the guest: the arbiter's
+    /// answer to the device's own read of its adapter's address. Where it is not the one the guest
+    /// has, or the read failed, the link is let go, and the model answers the guest's command that
+    /// waited. Where it is, or the guest has none, that command goes on; and at a look's link the
+    /// guest is told that its controller failed. Whether bytes wait for the guest then.
+    fn checked(&mut self, splits: &[Split]) -> bool {
+        let [lo, hi] = commands::READ_BD_ADDR.to_le_bytes();
+        let answer = splits.iter().find_map(|split| match split {
+            Split::Packet {
+                kind: h4::EVENT,
+                bytes,
+            } if byte(bytes, 0) == commands::COMMAND_COMPLETE
+                && bytes.get(3..5) == Some(&[lo, hi]) =>
+            {
+                bytes.get(5..)
+            }
+            _ => None,
+        });
+        let (Some(answer), Some(shared)) = (answer, self.shared.as_mut()) else {
             return false;
         };
-        let asked = shared.standing == Standing::Asked;
-        if !asked || !splits.iter().any(answer) || !shared.may_fail() {
-            return false;
+        let address = match answer {
+            &[commands::SUCCESS, a, b, c, d, e, f] => Some([a, b, c, d, e, f]),
+            _ => None,
+        };
+        if address.is_none() {
+            self.unlink(Some("link let go: the arbiter gave no address"));
+            return !self.pending.is_empty();
         }
-        shared.standing = Standing::Found;
-        self.counts.sharing.note("found again by a look", 0);
-        self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]))
+        if shared.adapter.is_some_and(|had| Some(had) != address) {
+            shared.other = true;
+            if !std::mem::replace(&mut shared.told_other, true) {
+                log::warn!(
+                    target: "reims_vgpu_wireless",
+                    "wireless: this computer's Bluetooth adapter is not the one this VM started \
+                     with, so the VM's Bluetooth finds no devices, and keeps those paired: plug \
+                     that adapter back in, or shut the VM down and start it again to use this one"
+                );
+            }
+            self.unlink(Some("link let go: the host's adapter is another one"));
+            return !self.pending.is_empty();
+        }
+        shared.other = false;
+        match shared.standing {
+            Standing::Checked => {
+                shared.standing = Standing::Guests;
+                if let Some(held) = shared.held.take() {
+                    self.send_to_arbiter(&held);
+                }
+                !self.pending.is_empty()
+            }
+            Standing::Looked if shared.may_fail() => {
+                shared.standing = Standing::Found;
+                self.counts.sharing.note("found again by a look", 0);
+                self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]))
+            }
+            _ => false,
+        }
     }
 
     /// The arbiter's event `bytes` (its code, length and parameters) as the guest gets it: its
@@ -979,6 +1050,9 @@ impl Inner {
             // The guest's from here on, with the service or without.
             self.config.address = [a, b, c, d, e, f];
             self.controller.address = self.config.address;
+            if let Some(shared) = self.shared.as_mut() {
+                shared.adapter = Some(self.config.address);
+            }
         }
         let Some(model) = mine else {
             let mut packet = vec![h4::EVENT];

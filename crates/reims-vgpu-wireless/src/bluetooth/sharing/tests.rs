@@ -13,14 +13,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{HELLO, Host, KEPT, LINKS_MOST, Pace, Sharing, forwards, merge, named, valid_identity};
+use super::{
+    HELLO, Host, KEPT, LINKS_MOST, OTHER_ADAPTER_WAIT, Pace, Sharing, an_adapters, forwards, merge,
+    named, valid_identity,
+};
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
 use crate::bluetooth::device::FAILURES_MOST;
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
 use crate::bluetooth::{Config, Device, MAX_PENDING, identity};
 
-/// The controller's address.
+/// The controller's address: one a host made up for its machine, locally administered.
 const ADDRESS: [u8; 6] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+/// The address of an adapter of the host's.
+const ADAPTER: [u8; 6] = [0x66, 0x55, 0x44, 0x33, 0x22, 0x10];
+/// The address of another.
+const OTHER: [u8; 6] = [0x67, 0x55, 0x44, 0x33, 0x22, 0x10];
 /// The guest's identity: a static random address.
 const IDENTITY: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
 /// How long a test waits for what it waits on before it fails.
@@ -123,13 +130,18 @@ impl Arbiter {
 
     /// The device before its guest has sent anything.
     fn silent_device(&self, told: &Arc<Told>) -> Device {
+        self.device_at(ADDRESS, told)
+    }
+
+    /// See [`Arbiter::silent_device`]: one made with `address`.
+    fn device_at(&self, address: [u8; 6], told: &Arc<Told>) -> Device {
         let host: Arc<dyn Host> = told.clone();
         let sharing = Sharing {
             identity: IDENTITY,
             socket: self.socket.0.clone(),
             host,
         };
-        Device::sharing(Config { address: ADDRESS }, sharing)
+        Device::sharing(Config { address }, sharing)
     }
 }
 
@@ -180,14 +192,26 @@ impl Link {
         self.stream.write_all(bytes).unwrap();
     }
 
-    /// Reads until the model's end closes.
+    /// Takes the model's own read of the adapter's address, and answers it with `address`.
+    fn tells(&mut self, address: [u8; 6]) {
+        assert_eq!(self.command(), (0x1009, Vec::new()));
+        self.send(&commands::complete(0x1009, &with(address)));
+    }
+
+    /// Reads until the model's end closes, keeping the packets that still came.
     fn closes(&mut self) {
         let deadline = Instant::now() + PATIENCE;
         let mut buf = [0u8; 4096];
         while Instant::now() < deadline {
             match self.stream.read(&mut buf) {
                 Ok(0) => return,
-                Ok(_) => {}
+                Ok(n) => {
+                    for split in self.split.feed(&buf[..n]) {
+                        if let Split::Packet { kind, bytes } = split {
+                            self.got.push((kind, bytes));
+                        }
+                    }
+                }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                 Err(_) => return,
             }
@@ -203,6 +227,17 @@ fn command(opcode: u16, params: &[u8]) -> Vec<u8> {
     out.push(u8::try_from(params.len()).unwrap());
     out.extend_from_slice(params);
     out
+}
+
+/// The return parameters of a read of the address that gives `address`.
+fn with(address: [u8; 6]) -> Vec<u8> {
+    [&[0][..], &address].concat()
+}
+
+/// The address the guest reads, which the model answers.
+fn read_address(d: &Device) -> Vec<u8> {
+    d.write(&command(0x1009, &[]));
+    returns(&take(d, 6 + 7), 0x1009)
 }
 
 /// Waits until the device holds `n` bytes for the guest, and takes them.
@@ -307,7 +342,7 @@ fn the_model_answers_its_own_commands_while_linked() {
 /// another, macOS would delete its pairings.
 #[test]
 fn the_guests_address_is_the_host_adapters_while_linked() {
-    let adapter = [0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11];
+    let adapter = with(ADAPTER);
     let own = [&[0][..], &ADDRESS].concat();
     let mut a = Arbiter::absent();
     let d = a.device(&Arc::new(Told::default()));
@@ -329,6 +364,9 @@ fn the_guests_address_is_the_host_adapters_while_linked() {
             assert_eq!(link.command().0, 0x0c03);
             link.send(&commands::complete(0x0c03, &[0]));
             assert_eq!(returns(&take(&d, 6 + 1), 0x0c03), [0]);
+        } else {
+            // The model's own read first, as the guest has an adapter's address by now.
+            link.tells(ADAPTER);
         }
         assert_eq!(link.command().0, 0x1009);
         link.send(&commands::complete(0x1009, &adapter));
@@ -373,6 +411,88 @@ fn a_device_made_with_the_adapters_address_has_one_address_with_a_service_or_non
     assert_eq!(link.command().0, 0x1009, "the arbiter's to answer");
     link.send(&commands::complete(0x1009, &adapter));
     assert_eq!(returns(&take(&d, 6 + 7), 0x1009), adapter, "a service");
+}
+
+/// A guest that has an adapter's address is not linked to another of the host's adapters: its
+/// first command waits for the model's own read of the service's, and the model answers it where
+/// that is another one, the guest reading the address it had. A look that finds another tells the
+/// guest nothing, and the next waits long enough for the service to end; one that finds the
+/// guest's own again tells it that its controller failed, and its reset links.
+#[test]
+fn a_guest_is_not_linked_to_another_adapter_than_its_own() {
+    let refused = "link let go: the host's adapter is another one";
+    let a = Arbiter::new();
+    let d = a.device_at(ADAPTER, &Arc::new(Told::default()));
+    d.write(&command(commands::RESET, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(d.pending(), 0, "the guest waits for the arbiter's answer");
+    link.tells(OTHER);
+    assert_eq!(take(&d, done().len()), done(), "the model's");
+    link.closes();
+    assert_eq!(link.got, [], "nothing of the guest's went");
+    assert_eq!(read_address(&d), with(ADAPTER));
+    assert_eq!(count(&d, "sharing", refused), 1);
+
+    let (a, d) = started_later_at(ADAPTER);
+    for time in 1..=2 {
+        let mut link = looked(&a, &d);
+        link.tells(OTHER);
+        link.closes();
+        counted(&d, "sharing", refused, time);
+        assert_eq!(d.pending(), 0, "the guest hears nothing");
+        let next = d.next_look().unwrap();
+        assert!(next > OTHER_ADAPTER_WAIT / 2, "{next:?}");
+    }
+    assert_eq!(read_address(&d), with(ADAPTER));
+    let mut link = looked(&a, &d);
+    link.tells(ADAPTER);
+    assert_eq!(take(&d, failed().len()), failed());
+    d.write(&command(commands::RESET, &[]));
+    assert_eq!(link.command(), (commands::RESET, Vec::new()));
+    link.send(&done());
+    assert_eq!(take(&d, done().len()), done());
+}
+
+/// A device made with an address its host made up links to whichever adapter the service has, and
+/// once its guest read that one's address, to no other: the guest keeps the address it read.
+#[test]
+fn a_guest_keeps_to_the_adapter_whose_address_it_read() {
+    assert!(an_adapters(ADAPTER) && !an_adapters(ADDRESS));
+    let a = Arbiter::new();
+    let d = a.silent_device(&Arc::new(Told::default()));
+    d.write(&command(0x1009, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    link.tells(ADAPTER);
+    assert_eq!(returns(&take(&d, 6 + 7), 0x1009), with(ADAPTER));
+    drop(link);
+    assert_eq!(take(&d, failed().len()), failed());
+    d.write(&command(commands::RESET, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    link.tells(OTHER);
+    assert_eq!(take(&d, done().len()), done(), "the model's");
+    assert_eq!(read_address(&d), with(ADAPTER));
+}
+
+/// A service that fails the model's read of its adapter's address, as one that can't share the
+/// adapter does, is let go, and the model answers the guest; the next look waits no longer than
+/// after any link that ended soon.
+#[test]
+fn a_service_that_gives_no_address_is_let_go() {
+    let a = Arbiter::new();
+    let d = a.device_at(ADAPTER, &Arc::new(Told::default()));
+    d.write(&command(commands::RESET, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(link.command().0, 0x1009);
+    link.send(&commands::complete(0x1009, &[0x0c]));
+    assert_eq!(take(&d, done().len()), done(), "the model's");
+    link.closes();
+    let name = "link let go: the arbiter gave no address";
+    assert_eq!(count(&d, "sharing", name), 1);
+    assert!(d.next_look().unwrap() < Duration::from_secs(60));
 }
 
 /// The arbiter takes one guest, and closes another's link at once. The command that guest sent
@@ -610,8 +730,13 @@ fn failed() -> Vec<u8> {
 /// A device no arbiter listens for, whose guest has reset its controller and uses it, and the
 /// arbiter that then starts.
 fn started_later() -> (Arbiter, Device) {
+    started_later_at(ADDRESS)
+}
+
+/// See [`started_later`]: the device made with `address`.
+fn started_later_at(address: [u8; 6]) -> (Arbiter, Device) {
     let mut a = Arbiter::absent();
-    let d = a.silent_device(&Arc::new(Told::default()));
+    let d = a.device_at(address, &Arc::new(Told::default()));
     d.write(&command(commands::RESET, &[]));
     assert_eq!(take(&d, done().len()), done());
     used(&d);
@@ -625,12 +750,12 @@ fn used(d: &Device) {
     assert_eq!(returns(&take(d, 6 + 4), 0x2002)[0], 0);
 }
 
-/// The link of the device's next look: the guest's identity, and the look's own HCI Reset.
+/// The link of the device's next look, the guest's identity taken: the look's own read of the
+/// adapter's address comes next.
 fn looked(a: &Arbiter, d: &Device) -> Link {
     d.look_now();
     let mut link = a.take();
     assert_eq!(link.command().0, HELLO);
-    assert_eq!(link.command(), (commands::RESET, Vec::new()));
     link
 }
 
@@ -643,7 +768,7 @@ fn a_service_that_starts_later_is_found() {
     let mut link = looked(&a, &d);
     used(&d);
     assert_eq!(d.pending(), 0, "told nothing before the service answered");
-    link.send(&done());
+    link.tells(ADAPTER);
     assert_eq!(take(&d, failed().len()), failed());
     used(&d);
     d.write(&command(commands::RESET, &[]));
@@ -652,21 +777,23 @@ fn a_service_that_starts_later_is_found() {
     assert_eq!(take(&d, done().len()), done());
     d.write(&command(0x2002, &[]));
     assert_eq!(link.command().0, 0x2002);
-    assert!(!d.looks(), "linked");
+    assert_eq!(d.next_look(), None, "linked");
     assert_eq!(count(&d, "sharing", "found again by a look"), 1);
 }
 
-/// A guest that resets its controller before the service answered the look takes the link over,
-/// and the look's answer is its own: one HCI Reset is sent, and one answer comes.
+/// A guest that resets its controller before the service answered the look takes the link over:
+/// its reset goes on at that answer, and it is told of no failure.
 #[test]
 fn a_guests_reset_takes_a_looks_link_over() {
     let (a, d) = started_later();
     let mut link = looked(&a, &d);
     d.write(&command(commands::RESET, &[]));
+    link.tells(ADAPTER);
+    assert_eq!(link.command(), (commands::RESET, Vec::new()));
     link.send(&done());
     assert_eq!(take(&d, done().len()), done());
     d.write(&command(0x2002, &[]));
-    assert_eq!(link.command().0, 0x2002, "no other reset");
+    assert_eq!(link.command().0, 0x2002, "one reset");
     assert_eq!(d.pending(), 0, "no failure told");
 }
 
@@ -690,7 +817,7 @@ fn a_service_that_was_away_is_found_when_it_is_back() {
     used(&d);
     a.listener = Some(UnixListener::bind(&a.socket.0).unwrap());
     let mut link = looked(&a, &d);
-    link.send(&done());
+    link.tells(ADAPTER);
     assert_eq!(take(&d, failed().len()), failed());
 }
 
@@ -703,7 +830,7 @@ fn a_look_that_finds_no_service_and_a_guest_that_is_off_are_left_alone() {
     drop(looked(&a, &d));
     counted(&d, "sharing", "link ended: the arbiter closed it", 1);
     assert_eq!(d.pending(), 0, "the guest hears nothing");
-    assert!(d.looks());
+    assert!(d.next_look().is_some());
     drop(d);
     let (mut a, d) = started_later();
     a.listener = None;
@@ -713,7 +840,7 @@ fn a_look_that_finds_no_service_and_a_guest_that_is_off_are_left_alone() {
     a.listener = Some(UnixListener::bind(&a.socket.0).unwrap());
     d.look_now();
     let deadline = Instant::now() + PATIENCE;
-    while d.looks() {
+    while d.next_look().is_some() {
         assert!(Instant::now() < deadline, "the look not over in time");
         std::thread::sleep(Duration::from_millis(1));
     }

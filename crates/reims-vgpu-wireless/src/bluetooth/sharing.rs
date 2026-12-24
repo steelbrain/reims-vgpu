@@ -20,7 +20,7 @@
 //! It is linked to without them too. While the model answers alone and the guest uses its
 //! controller, having sent it more than an HCI Reset since the last one, as macOS sends one alone
 //! where its user turns Bluetooth off, the model looks for the arbiter from time to time
-//! (`Pace::look_wait`): it links, and asks the arbiter with an HCI Reset of its own whether it
+//! (`Pace::look_wait`): it links, and asks the arbiter with a read of its address whether it
 //! serves the guest, as a socket that listens may belong to a service that can't. Only the
 //! arbiter's answer has the model tell the guest, by the Hardware Error below, that its controller
 //! failed, and the guest's reset takes the link over; until it does, the model answers the guest
@@ -39,6 +39,21 @@
 //! where it starts under another, deletes them all, the user's pairings with them (measured on
 //! macOS 26.7.2). A guest that starts while no arbiter runs is to read the adapter's address too,
 //! so the host makes the device with it where it knows it.
+//!
+//! So the guest is never linked to another of the host's adapters than the one it has the address
+//! of. The service takes another where its own is gone, unplugged say, and the host has two: a
+//! guest on that one would read its address, and lose its pairings for good, the first adapter's
+//! return included. Nor can the model tell the guest the first one's address meanwhile: the
+//! devices the guest paired know it by that address and keep their keys with it, and a pairing
+//! made then would check its values by an address the guest is not on the air under. So a link
+//! made while the guest has an adapter's address begins with the model's own read of the
+//! service's, the guest's command held until it is answered. Where it is another one, the link is
+//! let go and the model answers alone, as with no service: the guest finds no device, and keeps
+//! its pairings. The log says so, and the model looks for the first adapter from time to time
+//! ([`OTHER_ADAPTER_WAIT`]). A machine started anew gets the address of the adapter the host has
+//! then. The guest has an adapter's address once it read one over a link, or where the device was
+//! made with one: an address that is not locally administered, as the ones a host makes up for its
+//! machines are (`an_adapters`).
 //!
 //! The model's claims are its own where it answers, the arbiter's where the arbiter does, and the
 //! link manager's features the arbiter's, as the guest's links are the host adapter's
@@ -116,6 +131,10 @@ const LOOK_WAIT: Duration = Duration::from_secs(5);
 /// virtual machine's looks.
 #[cfg(unix)]
 const LOOK_WAIT_MOST: Duration = Duration::from_secs(5 * 60);
+/// The wait before the model looks again where the service has another adapter than the one the
+/// guest has the address of: past the 5 minutes a service with no guest goes on for, so that each
+/// look starts it anew, which takes the first adapter once it is back.
+pub const OTHER_ADAPTER_WAIT: Duration = Duration::from_secs(6 * 60);
 /// How long a link that served the guest is up before the service counts as one that stays.
 #[cfg(unix)]
 const LASTED: Duration = Duration::from_secs(60);
@@ -234,6 +253,13 @@ pub fn valid_identity(identity: [u8; 6]) -> bool {
     let [a, b, c, d, e, f] = identity;
     let random = [a, b, c, d, e, f & 0x3f];
     (f & 0xc0) == 0xc0 && random != [0; 6] && random != [0xff, 0xff, 0xff, 0xff, 0xff, 0x3f]
+}
+
+/// Whether `address`, in HCI's byte order, is an adapter's own and not one a host made up for its
+/// machine: its locally administered bit, the second of its most significant byte, is not set.
+pub(super) fn an_adapters(address: [u8; 6]) -> bool {
+    let [.., top] = address;
+    top & 0x02 == 0
 }
 
 /// The H4 bytes of [`HELLO`] naming `identity`.

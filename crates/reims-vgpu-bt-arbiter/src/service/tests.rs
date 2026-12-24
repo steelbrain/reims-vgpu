@@ -9,9 +9,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use reims_vgpu_wireless::bluetooth::sharing::OTHER_ADAPTER_WAIT;
+
 use super::{
-    BAD_COUNT, Listen, NAMES_UNLIKE, NO_GUESTS, READY, let_go_where_failed, notify_ready, passed,
-    refuse, take_guests,
+    BAD_COUNT, IDLE_MS, Listen, NAMES_UNLIKE, NO_GUESTS, READY, let_go_where_failed, notify_ready,
+    passed, refuse, take_guests,
 };
 use crate::runner::Death;
 
@@ -29,6 +31,14 @@ fn listen<'a>(pid: &'a str, fds: &'a str, names: Option<&'a str>) -> Listen<'a> 
         fds: Some(OsStr::new(fds)),
         names: names.map(OsStr::new),
     }
+}
+
+/// A device whose guest has another adapter's address than the service's looks again only after
+/// the service has ended for want of a guest: the next start takes the recorded adapter, where it
+/// is back.
+#[test]
+fn a_service_with_another_adapter_ends_before_the_next_look() {
+    assert!(OTHER_ADAPTER_WAIT > Duration::from_millis(IDLE_MS));
 }
 
 /// A socket's path, the test's alone, removed with it.
