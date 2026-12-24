@@ -635,7 +635,12 @@ fn the_log_tells_why_nothing_is_heard() {
     let codes = ["error 87", "error 31"];
     let lines = crate::test_log::lines();
     assert_eq!(lines.len(), codes.len(), "{lines:?}");
-    assert!(lines.iter().zip(codes).all(|(line, code)| line.contains(code)));
+    assert!(
+        lines
+            .iter()
+            .zip(codes)
+            .all(|(line, code)| line.contains(code))
+    );
     played.world.lock().fails.clear();
     let points = std::mem::take(&mut played.world.lock().points);
     let mut heard = |points: Vec<Point>| {
@@ -644,7 +649,11 @@ fn the_log_tells_why_nothing_is_heard() {
         played.notice(Notice::Scanned);
     };
     heard(points.clone());
-    assert_eq!(crate::test_log::lines().len(), 2, "networks are what a scan hears");
+    assert_eq!(
+        crate::test_log::lines().len(),
+        2,
+        "networks are what a scan hears"
+    );
     heard(Vec::new());
     heard(Vec::new());
     heard(points);
