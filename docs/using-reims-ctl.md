@@ -98,6 +98,16 @@ gives the VM the first one that is free, or `--webcam` with a number of the list
 VM runs, the webcam and its microphone are the guest's alone. `reims-ctl webcams --help` says the
 rest, and what has been tried.
 
+A VM's microphone and speaker each follow your computer's default sound device, or you can set each
+one off (it stays silent) or pin it to a named device. `reims-ctl audio-devices` lists the host's
+microphones and speakers, and `reims-ctl set mac --audio-input NAME` or `--audio-output NAME` pins
+one (`off` and `default` are the other two choices); pinning a named device needs a Linux host.
+A pinned microphone records that one device or, while it is unplugged, silence, and starts recording
+it again when it is back — never another microphone. One caveat, as with webcams: where you have two
+microphones of the same model, the host can swap their names when you unplug and replug one or
+restart the computer, so a pinned name may come to mean the other; set it again from `reims-ctl
+audio-devices` if that happens.
+
 If you installed the services that share your computer's Bluetooth and Wi-Fi card with VMs, and they
 are from an earlier version than `reims-ctl`, the terminal interface asks as it opens whether to
 update them. Enter does it there, and `sudo` may ask for your password. After "Not now" it doesn't

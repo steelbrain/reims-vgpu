@@ -1161,13 +1161,18 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     // the pin is trusted as given and left to the session manager ([`stream_present`]).
     let mic_absent = !stream_present(&audio.input, &ctx.pinnable.inputs, missing, can_pin);
     let spk_absent = !stream_present(&audio.output, &ctx.pinnable.outputs, missing, can_pin);
+    // On PipeWire, QEMU holds a pinned microphone to its source itself: with the device absent it
+    // keeps the pin and records silence until the device appears (never another microphone), so the
+    // pin is passed as given rather than dropped. Only PipeWire does this; PulseAudio and ALSA have
+    // no such hold, so there an absent pin records silence here (`input_none`).
+    let mic_held = backend == "pipewire" && audio.input.pinned().is_some();
     // The input records silence where the microphone is off, where it is pinned to a device this
-    // backend can't pin or the host no longer has (so the guest never records a different
-    // microphone than the one chosen, [`stream_fallback`]), or on DirectSound with no recording
-    // device.
+    // backend can't pin or the host no longer has and QEMU does not hold it (so the guest never
+    // records a different microphone than the one chosen, [`stream_fallback`]), or on DirectSound
+    // with no recording device.
     let input_none = audio.input.is_off()
         || (audio.input.pinned().is_some() && !can_pin)
-        || mic_absent
+        || (mic_absent && !mic_held)
         || input_apart(backend, ctx.sound);
     // A pinned device's option, empty where its host device is gone so the stream follows the
     // system default.
@@ -1182,11 +1187,12 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     let snd0 = if output_off {
         "none,id=snd0".to_string()
     } else {
-        // The input shares snd0 where it is live, so its pin goes on snd0 too.
+        // The input shares snd0 where it is live, so its pin goes on snd0 too. On PipeWire the pin
+        // is kept even when the device is absent (QEMU holds it); elsewhere an absent pin is gone.
         let in_pin = if input_none {
             String::new()
         } else {
-            pin("in", &audio.input, mic_absent)
+            pin("in", &audio.input, mic_absent && !mic_held)
         };
         format!(
             "{}{}{in_pin}",
@@ -1207,7 +1213,7 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
             format!(
                 "{}{}",
                 in_audiodev(backend),
-                pin("in", &audio.input, mic_absent)
+                pin("in", &audio.input, mic_absent && !mic_held)
             ),
         ]);
         "sndin"
@@ -1273,7 +1279,13 @@ pub fn absent_pin_note(
         return None;
     }
     let effect = if which == "microphone" {
-        "so the microphone is off and the guest records silence rather than another device"
+        if backend == "pipewire" {
+            // QEMU holds the pin on PipeWire: the guest records silence until the device is back,
+            // and then records it, never another ([`virtio_sound`], the device's pwaudio).
+            "so the guest records silence until that device is connected again, never another"
+        } else {
+            "so the microphone is off and the guest records silence rather than another device"
+        }
     } else {
         "so the speaker uses the system default"
     };
@@ -3818,10 +3830,12 @@ pub(crate) mod tests {
     }
 
     /// A pinned microphone or speaker whose host device is gone when the VM starts: reims-ctl sees
-    /// it before QEMU does, so the microphone records silence on its own `none` audiodev and the
-    /// speaker drops its name to follow the system default, never another device, and QEMU still
-    /// runs. A present device is pinned as given; where the host can't list its devices (no pactl),
-    /// the pin is trusted and left to the session manager.
+    /// it before QEMU does. On PipeWire QEMU holds the microphone pin itself (it records silence
+    /// until the device appears, then records it, never another), so the pin is kept as given; on
+    /// other backends (ALSA here) there is no such hold, so the microphone records silence on its
+    /// own `none` audiodev. The speaker drops its name to the system default on every backend (an
+    /// output may be moved). A present device is pinned as given; where the host can't list its
+    /// devices (no pactl), the pin is trusted and left to the session manager.
     #[test]
     fn the_microphone_and_speaker_fall_back_when_the_pin_is_gone() {
         use crate::vm::AudioStream::Device;
@@ -3829,39 +3843,48 @@ pub(crate) mod tests {
             name: name.into(),
             description: String::new(),
         };
-        let args = |pinnable: crate::os::PinnableDevices| {
+        let args = |pinnable: crate::os::PinnableDevices, backend: Option<&str>| {
             let mut vm = q35_vm();
             vm.config.audio.input = Device("mic-here".into());
             vm.config.audio.output = Device("spk-here".into());
+            vm.config.audio.backend = backend.map(Into::into);
             let ctx = Ctx {
                 pinnable,
                 ..ctx(linux())
             };
             invocation(&vm, &ctx).unwrap().args
         };
-        let both_named = |a: &[String]| {
-            a.iter()
-                .any(|x| x.contains("out.name=spk-here") && x.contains("in.name=mic-here"))
+        let gone = || crate::os::PinnableDevices {
+            missing_tool: None,
+            ..crate::os::PinnableDevices::default()
         };
 
-        // Both present: the pins are honoured, their names on snd0.
+        // Both present (PipeWire, the default): the pins are honoured, their names on snd0.
         let present = crate::os::PinnableDevices {
             inputs: vec![dev("mic-here")],
             outputs: vec![dev("spk-here")],
             missing_tool: None,
         };
-        assert!(both_named(&args(present)), "present pins should be named");
+        let a = args(present, None);
+        assert!(
+            a.iter()
+                .any(|x| x.contains("out.name=spk-here") && x.contains("in.name=mic-here")),
+            "present pins should be named: {a:?}"
+        );
 
-        // Both gone from the host: the microphone records silence (its own `none`), the speaker
-        // drops its name to the default, and no device name is emitted.
-        let gone = crate::os::PinnableDevices {
-            missing_tool: None,
-            ..crate::os::PinnableDevices::default()
-        };
-        let a = args(gone);
-        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
-        assert!(!a.iter().any(|x| x.contains("in.name=")), "{a:?}");
+        // Both gone, PipeWire: QEMU holds the microphone, so its pin (in.name) is KEPT and it is
+        // not silenced here; the speaker still drops its name to the default.
+        let a = args(gone(), None);
+        assert!(a.iter().any(|x| x.contains("in.name=mic-here")), "{a:?}");
+        assert!(!has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
         assert!(!a.iter().any(|x| x.contains("out.name=")), "{a:?}");
+
+        // Both gone, ALSA: no such hold, so the microphone records silence on its own `none`
+        // audiodev, its name dropped; the speaker drops its name too.
+        let a = args(gone(), Some("alsa"));
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("in.dev=") || x.contains("in.name=")), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("out.dev=") || x.contains("out.name=")), "{a:?}");
 
         // The host can't list its devices (no pactl): the pin is trusted and left to the session
         // manager, so the names are still emitted.
@@ -3869,9 +3892,11 @@ pub(crate) mod tests {
             missing_tool: Some("pactl"),
             ..crate::os::PinnableDevices::default()
         };
+        let a = args(cant, None);
         assert!(
-            both_named(&args(cant)),
-            "a pin is trusted where the host can't list devices"
+            a.iter()
+                .any(|x| x.contains("out.name=spk-here") && x.contains("in.name=mic-here")),
+            "a pin is trusted where the host can't list devices: {a:?}"
         );
     }
 
