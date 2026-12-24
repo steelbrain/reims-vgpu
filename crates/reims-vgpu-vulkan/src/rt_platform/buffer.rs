@@ -443,14 +443,10 @@ pub(super) fn private_pool_most_at_take() -> u64 {
 /// The codes of the deferred buffers' makes by what they were made for: each [`MemoryFor`]'s, by
 /// its discriminant, then the use's own ([`DEFERRED_ON_USE_CODE`]): the count of makes, and the
 /// longest one, in nanoseconds.
-pub const DEFERRED_FOR_CODES: [(&str, &str); 10] = [
+pub const DEFERRED_FOR_CODES: [(&str, &str); 9] = [
     (
         "rt-deferred-buffers-made-for-reconcile",
         "rt-deferred-buffers-made-for-reconcile-ns-most",
-    ),
-    (
-        "rt-deferred-buffers-made-for-early-copy",
-        "rt-deferred-buffers-made-for-early-copy-ns-most",
     ),
     (
         "rt-deferred-buffers-made-for-fill",
@@ -3768,6 +3764,32 @@ mod tests {
     use crate::core::platform::values::{OptionSet, TextureDesc};
     use crate::core::testkit::DeallocatorWatch;
     use crate::rt_platform::RtRefusal;
+
+    /// Each use a deferred buffer's memory is made for counts under the codes that name it: its
+    /// place among the uses finds its codes, so a use that comes or goes takes its row along.
+    #[test]
+    fn a_deferred_make_counts_under_the_codes_of_its_use() {
+        let uses = [
+            (MemoryFor::Reconcile, "reconcile"),
+            (MemoryFor::Fill, "fill"),
+            (MemoryFor::FillShapes, "fill-shapes"),
+            (MemoryFor::WriteBack, "write-back"),
+            (MemoryFor::Download, "download"),
+            (MemoryFor::Release, "release"),
+            (MemoryFor::Command, "command"),
+            (MemoryFor::Texture, "texture"),
+        ];
+        for (made_for, name) in uses {
+            let count = format!("rt-deferred-buffers-made-for-{name}");
+            let most = format!("{count}-ns-most");
+            assert_eq!(
+                DEFERRED_FOR_CODES[made_for as usize],
+                (count.as_str(), most.as_str())
+            );
+        }
+        assert_eq!(uses.len() + 1, DEFERRED_FOR_CODES.len());
+        assert_eq!(DEFERRED_FOR_CODES[uses.len()].0, DEFERRED_ON_USE_CODE);
+    }
 
     /// The counts line's high-water of rt's pool's Private allocations at the takes of Private
     /// blocks is named for what it is, `rt-private-pool-bytes-most-at-take`, and counts one
