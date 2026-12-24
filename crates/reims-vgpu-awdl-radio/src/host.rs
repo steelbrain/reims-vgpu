@@ -1,0 +1,144 @@
+//! What the host's files say of a card: which it is, whether it is still plugged in, and whether
+//! Wi-Fi is switched off.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A card as it sits in the computer.
+#[derive(Clone, Debug)]
+pub struct Seat {
+    /// The card's place, driver and maker's numbers, with none of its own address.
+    pub name: String,
+    /// The kernel's folder of the card's Wi-Fi.
+    wifi: PathBuf,
+    /// And of the device it is.
+    device: PathBuf,
+}
+
+fn word(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
+}
+
+/// The last part of the folder a link leads to.
+fn end(link: &Path) -> Option<String> {
+    Some(
+        fs::canonicalize(link)
+            .ok()?
+            .file_name()?
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+impl Seat {
+    /// That of the card numbered `card`.
+    pub fn of(card: u32) -> Option<Seat> {
+        Seat::within(Path::new("/sys/class/ieee80211"), card)
+    }
+
+    fn within(cards: &Path, card: u32) -> Option<Seat> {
+        let mut cards = fs::read_dir(cards).ok()?.flatten().map(|c| c.path());
+        let wifi = cards.find(|c| word(&c.join("index")) == Some(card.to_string()))?;
+        let device = fs::canonicalize(wifi.join("device")).ok()?;
+        let of = |names: [&str; 2], at: &Path| {
+            let [a, b] = names.map(|name| word(&at.join(name)));
+            Some(format!("{}:{}", a?, b?))
+        };
+        // A USB card's numbers are at the device its interface is a part of.
+        let numbers = of(["vendor", "device"], &device)
+            .or_else(|| of(["idVendor", "idProduct"], device.parent()?))
+            .unwrap_or_default();
+        let place = device.file_name()?.to_string_lossy().into_owned();
+        let driver = end(&device.join("driver")).unwrap_or_default();
+        Some(Seat {
+            name: format!("{place} {numbers} {driver}"),
+            wifi,
+            device,
+        })
+    }
+
+    /// Whether the device is still in the computer.
+    pub fn there(&self) -> bool {
+        self.device.exists()
+    }
+
+    /// Whether a switch, or a program's, has the card's radio off.
+    pub fn off(&self) -> bool {
+        let parts = fs::read_dir(&self.wifi).into_iter().flatten().flatten();
+        let mut switches = parts.filter(|p| p.file_name().to_string_lossy().starts_with("rfkill"));
+        switches.any(|s| {
+            ["soft", "hard"]
+                .iter()
+                .any(|kind| word(&s.path().join(kind)).is_some_and(|w| w != "0"))
+        })
+    }
+}
+
+/// Whether the interface named `name` is up.
+pub fn up(name: &str) -> bool {
+    let flags = word(&Path::new("/sys/class/net").join(name).join("flags"));
+    let flags = flags.and_then(|f| u32::from_str_radix(f.strip_prefix("0x")?, 16).ok());
+    flags.is_some_and(|f| f & 1 != 0)
+}
+
+/// The kernel's release.
+pub fn release() -> String {
+    word(Path::new("/proc/sys/kernel/osrelease")).unwrap_or_default()
+}
+
+/// What tells this start of the computer from another.
+pub fn start() -> String {
+    word(Path::new("/proc/sys/kernel/random/boot_id")).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_card_is_named_by_its_place_and_numbers() {
+        let root = std::env::temp_dir().join(format!("rvg-seat-{}", std::process::id()));
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("pci/0000:02:00.0/vendor", "0x1\n");
+        write("pci/0000:02:00.0/device", "0x2\n");
+        write("usb/1-4/idVendor", "0a\n");
+        write("usb/1-4/idProduct", "0b\n");
+        write("usb/1-4/1-4:1.0/x", "");
+        write("drivers/one/x", "");
+        write("cards/phy0/index", "0\n");
+        write("cards/phy0/rfkill3/soft", "0\n");
+        write("cards/phy0/rfkill3/hard", "0\n");
+        write("cards/other/index", "7\n");
+        symlink(
+            root.join("drivers/one"),
+            root.join("pci/0000:02:00.0/driver"),
+        )
+        .unwrap();
+        symlink(
+            root.join("pci/0000:02:00.0"),
+            root.join("cards/phy0/device"),
+        )
+        .unwrap();
+        symlink(
+            root.join("usb/1-4/1-4:1.0"),
+            root.join("cards/other/device"),
+        )
+        .unwrap();
+        let of = |card| Seat::within(&root.join("cards"), card);
+        let (pci, usb) = (of(0).unwrap(), of(7).unwrap());
+        assert_eq!(pci.name, "0000:02:00.0 0x1:0x2 one");
+        assert_eq!(usb.name, "1-4:1.0 0a:0b ");
+        assert!(of(1).is_none());
+        assert!(!pci.off() && pci.there());
+        write("cards/phy0/rfkill3/soft", "1\n");
+        assert!(pci.off() && !usb.off());
+        fs::remove_dir_all(root.join("usb")).unwrap();
+        assert!(!usb.there());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

@@ -1,0 +1,330 @@
+//! What the service asks of the kernel about the host's Wi-Fi (nl80211) and its two interfaces.
+//! It asks for lists, which any user may, and names no interface but its own in anything else.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+use std::time::Duration;
+
+use reims_vgpu_awdl::Address;
+
+use crate::attributes::{Attributes, number, read};
+use crate::card::{Card, GROUP_OWNER, Interface, LISTENER, attribute};
+use crate::netlink::{LIST, Socket};
+
+/// The commands sent (NL80211_CMD_*).
+mod command {
+    pub const GET_WIPHY: u8 = 1;
+    pub const GET_INTERFACE: u8 = 5;
+    pub const NEW_INTERFACE: u8 = 7;
+    pub const DEL_INTERFACE: u8 = 8;
+    pub const START_AP: u8 = 15;
+    pub const NEW_STATION: u8 = 19;
+    pub const DEL_STATION: u8 = 20;
+    pub const TRIGGER_SCAN: u8 = 33;
+    pub const NEW_SCAN_RESULTS: u8 = 34;
+    pub const SCAN_ABORTED: u8 = 35;
+}
+
+/// The attributes of those commands (NL80211_ATTR_*), beside [`attribute`]'s.
+mod given {
+    pub const BEACON_INTERVAL: u16 = 12;
+    pub const DTIM_PERIOD: u16 = 13;
+    pub const BEACON_HEAD: u16 = 14;
+    pub const STA_AID: u16 = 16;
+    pub const STA_LISTEN_INTERVAL: u16 = 18;
+    pub const STA_SUPPORTED_RATES: u16 = 19;
+    pub const SCAN_FREQUENCIES: u16 = 44;
+    pub const SSID: u16 = 52;
+    pub const STA_FLAGS2: u16 = 67;
+    pub const HIDDEN_SSID: u16 = 126;
+    pub const CHANNEL_WIDTH: u16 = 159;
+    pub const SPLIT_WIPHY_DUMP: u16 = 174;
+    pub const SOCKET_OWNER: u16 = 204;
+}
+
+/// Generic netlink's own family, which says the number of another by its name.
+const FAMILIES: u16 = 16;
+/// A route message that changes an interface (RTM_NEWLINK).
+const CHANGE_LINK: u16 = 16;
+/// An interface's flags: it is up, and asks for no one's address.
+const UP: u32 = 1;
+const NO_ARP: u32 = 0x80;
+/// The beacon's time, in TU, and how many beacons apart frames for a group may go: each, as some
+/// cards send those right after a beacon alone.
+const BEACON: u16 = 100;
+/// The rates each node has, 6 to 54 Mbit/s in halves of one: those of both bands.
+const RATES: [u8; 8] = [0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108];
+/// The group's name, which its beacon leaves out. Wi-Fi Direct's all begin so.
+const NAME: &[u8] = b"DIRECT-";
+
+/// The two interfaces' names on the card numbered `card`: the group owner's and the listener's.
+pub fn names(card: u32) -> [String; 2] {
+    [format!("rvg-awdl{card}"), format!("rvg-awdlmon{card}")]
+}
+
+/// The Wi-Fi questions' socket. The interfaces made through one are gone once it is closed.
+pub struct Wifi {
+    socket: Socket,
+    family: u16,
+}
+
+/// The number of generic netlink's family nl80211, and of its groups by their names.
+fn family(socket: &mut Socket) -> io::Result<(u16, Vec<(String, u32)>)> {
+    let name = Attributes::default().with(2, b"nl80211\0");
+    let body = [&[3, 1, 0, 0][..], name.bytes()]; // CTRL_CMD_GETFAMILY
+    let answers = socket.ask(FAMILIES, 0, &body.concat())?;
+    let answer = answers.first().and_then(|a| a.get(4..));
+    let mut found = None;
+    let mut groups = Vec::new();
+    for (kind, value) in read(answer.unwrap_or_default()) {
+        match kind {
+            1 => found = value.first_chunk().copied().map(u16::from_ne_bytes),
+            7 => {
+                for (_, group) in read(value) {
+                    let (mut name, mut id) = (String::new(), None);
+                    for (kind, value) in read(group) {
+                        match kind {
+                            1 => {
+                                let name_ = value.strip_suffix(&[0]).unwrap_or(value);
+                                name = String::from_utf8_lossy(name_).into_owned();
+                            }
+                            2 => id = number(value),
+                            _ => {}
+                        }
+                    }
+                    groups.extend(id.map(|id| (name, id)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let none = || io::Error::new(ErrorKind::NotFound, "this kernel has no Wi-Fi");
+    Ok((found.ok_or_else(none)?, groups))
+}
+
+/// The events of the host's Wi-Fi: connections that come, move and end, access points that stop,
+/// interfaces made and deleted.
+///
+/// # Errors
+/// The kernel's, or that it has no Wi-Fi.
+pub fn events() -> io::Result<Socket> {
+    let mut socket = Socket::new(libc::NETLINK_GENERIC)?;
+    let (_, groups) = family(&mut socket)?;
+    for (name, group) in groups {
+        if ["mlme", "config"].contains(&&*name) {
+            socket.join(group)?;
+        }
+    }
+    Ok(socket)
+}
+
+impl Wifi {
+    /// A new socket.
+    ///
+    /// # Errors
+    /// The kernel's, or that it has no Wi-Fi.
+    pub fn new() -> io::Result<Wifi> {
+        let mut socket = Socket::new(libc::NETLINK_GENERIC)?;
+        let (family, _) = family(&mut socket)?;
+        Ok(Wifi { socket, family })
+    }
+
+    fn ask(&mut self, command: u8, flags: u16, a: &Attributes) -> io::Result<Vec<Vec<u8>>> {
+        let body = [&[command, 0, 0, 0][..], a.bytes()].concat();
+        let mut answers = self.socket.ask(self.family, flags, &body)?;
+        for answer in &mut answers {
+            answer.drain(..answer.len().min(4));
+        }
+        Ok(answers)
+    }
+
+    /// The host's cards.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn cards(&mut self) -> io::Result<Vec<Card>> {
+        let a = Attributes::default().with(given::SPLIT_WIPHY_DUMP, &[]);
+        let mut cards = Vec::new();
+        for message in self.ask(command::GET_WIPHY, LIST, &a)? {
+            Card::take(&mut cards, &message);
+        }
+        Ok(cards)
+    }
+
+    /// Every card's interfaces.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn interfaces(&mut self) -> io::Result<Vec<Interface>> {
+        let answers = self.ask(command::GET_INTERFACE, LIST, &Attributes::default())?;
+        Ok(answers.iter().filter_map(|m| Interface::read(m)).collect())
+    }
+
+    /// Makes an interface of `kind` on a card, up, that is gone with this socket. Its number.
+    fn make(&mut self, card: u32, kind: u32, name: &str, at: Address) -> io::Result<u32> {
+        let a = Attributes::default()
+            .number(attribute::WIPHY, card)
+            .with(attribute::IFNAME, &[name.as_bytes(), &[0]].concat())
+            .number(attribute::IFTYPE, kind)
+            .with(attribute::MAC, &at.0)
+            .with(given::SOCKET_OWNER, &[]);
+        let answers = self.ask(command::NEW_INTERFACE, 0, &a)?;
+        let made = answers.first().and_then(|m| Interface::read(m));
+        let index = made.and_then(|i| i.index);
+        let index = index.ok_or_else(|| io::Error::from(ErrorKind::InvalidData))?;
+        // IPv6 would have the kernel greet the network by itself. A kernel without it does not.
+        let off = format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6");
+        if Path::new("/proc/sys/net/ipv6").exists() {
+            fs::write(off, "1")?;
+        }
+        let mut link = vec![0; 4];
+        link.extend(index.to_ne_bytes());
+        link.extend((UP | NO_ARP).to_ne_bytes());
+        link.extend((UP | NO_ARP).to_ne_bytes());
+        Socket::new(libc::NETLINK_ROUTE)?.ask(CHANGE_LINK, 0, &link)?;
+        Ok(index)
+    }
+
+    /// Makes the hidden group owner at `at` on the card numbered `card`, on the channel numbered
+    /// `channel` at `mhz`, and gives its number.
+    ///
+    /// # Errors
+    /// The kernel's, the driver's among them.
+    pub fn group_owner(
+        &mut self,
+        card: u32,
+        at: Address,
+        channel: u8,
+        mhz: u32,
+    ) -> io::Result<u32> {
+        let [name, _] = names(card);
+        let index = self.make(card, GROUP_OWNER, &name, at)?;
+        let a = Attributes::default()
+            .number(attribute::IFINDEX, index)
+            .number(given::BEACON_INTERVAL, BEACON.into())
+            .number(given::DTIM_PERIOD, 1)
+            .with(given::BEACON_HEAD, &beacon(at, channel))
+            .with(given::SSID, NAME)
+            .number(given::HIDDEN_SSID, 1)
+            .number(attribute::WIPHY_FREQ, mhz)
+            .number(given::CHANNEL_WIDTH, 0);
+        self.ask(command::START_AP, 0, &a)?;
+        Ok(index)
+    }
+
+    /// Makes the listener beside the group owner at `at`, and gives its number.
+    ///
+    /// # Errors
+    /// The kernel's, the driver's among them.
+    pub fn listener(&mut self, card: u32, at: Address) -> io::Result<u32> {
+        let [_, name] = names(card);
+        self.make(card, LISTENER, &name, at)
+    }
+
+    /// Makes the node at `peer` known to the card as one of the group owner's, by the number
+    /// `place`, which each has its own of.
+    ///
+    /// # Errors
+    /// The kernel's, the driver's among them.
+    pub fn know(&mut self, owner: u32, peer: Address, place: u16) -> io::Result<()> {
+        // It may be sent data at once: the kernel then takes it as one that joined.
+        let authorized = [2_u32.to_ne_bytes(), 2_u32.to_ne_bytes()].concat();
+        let a = Attributes::default()
+            .number(attribute::IFINDEX, owner)
+            .with(attribute::MAC, &peer.0)
+            .with(given::STA_AID, &place.to_ne_bytes())
+            .with(given::STA_LISTEN_INTERVAL, &1_u16.to_ne_bytes())
+            .with(given::STA_SUPPORTED_RATES, &RATES)
+            .with(given::STA_FLAGS2, &authorized);
+        self.ask(command::NEW_STATION, 0, &a).map(drop)
+    }
+
+    /// Has the card forget the node at `peer`.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn forget(&mut self, owner: u32, peer: Address) -> io::Result<()> {
+        let a = Attributes::default()
+            .number(attribute::IFINDEX, owner)
+            .with(attribute::MAC, &peer.0);
+        self.ask(command::DEL_STATION, 0, &a).map(drop)
+    }
+
+    /// Has the host's interface numbered `index` listen on the channel at `mhz` for a moment, and
+    /// waits for the end of it.
+    ///
+    /// # Errors
+    /// The kernel's, that the card gave the scan up, or that it didn't end within `wait`.
+    pub fn scan(&mut self, index: u32, mhz: u32, wait: Duration) -> io::Result<()> {
+        let mut events = Socket::new(libc::NETLINK_GENERIC)?;
+        let (_, groups) = family(&mut events)?;
+        let group = groups.iter().find(|(name, _)| name == "scan");
+        events.join(group.ok_or(ErrorKind::NotFound)?.1)?;
+        // With no names to ask for, it sends nothing.
+        let a = Attributes::default()
+            .number(attribute::IFINDEX, index)
+            .nest(
+                given::SCAN_FREQUENCIES,
+                &Attributes::default().number(1, mhz),
+            );
+        self.ask(command::TRIGGER_SCAN, 0, &a)?;
+        let ended = events.event(wait, |body| {
+            let (head, attributes) = body.split_at_checked(4)?;
+            let mut of = read(attributes).filter(|(kind, _)| *kind == attribute::IFINDEX);
+            (of.next().and_then(|(_, value)| number(value)) == Some(index)).then_some(())?;
+            match *head.first()? {
+                command::NEW_SCAN_RESULTS => Some(true),
+                command::SCAN_ABORTED => Some(false),
+                _ => None,
+            }
+        });
+        match ended {
+            Some(true) => Ok(()),
+            Some(false) => Err(ErrorKind::Interrupted.into()),
+            None => Err(ErrorKind::TimedOut.into()),
+        }
+    }
+
+    /// Deletes one of the service's interfaces, by its number.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn delete(&mut self, index: u32) -> io::Result<()> {
+        let a = Attributes::default().number(attribute::IFINDEX, index);
+        self.ask(command::DEL_INTERFACE, 0, &a).map(drop)
+    }
+}
+
+/// The beacon: no name, no way to join (it says that it wants a key, and which it doesn't say),
+/// the rates and the channel.
+fn beacon(at: Address, channel: u8) -> Vec<u8> {
+    let mut b = vec![0x80, 0, 0, 0];
+    for address in [Address::ALL, at, at] {
+        b.extend(address.0);
+    }
+    b.extend([0; 10]); // its number and its time, which the card writes
+    b.extend(BEACON.to_le_bytes());
+    b.extend(0x0411_u16.to_le_bytes());
+    b.extend([0, 0]);
+    b.extend([1, 8]);
+    b.extend(RATES);
+    b.extend([3, 1, channel]);
+    b
+}
+
+/// The addresses of the host's own network interfaces.
+pub fn addresses() -> Vec<Address> {
+    let all = fs::read_dir("/sys/class/net")
+        .into_iter()
+        .flatten()
+        .flatten();
+    all.filter_map(|i| fs::read_to_string(i.path().join("address")).ok())
+        .filter_map(|text| {
+            let bytes: Result<Vec<u8>, _> = (text.trim().split(':'))
+                .map(|b| u8::from_str_radix(b, 16))
+                .collect();
+            bytes.ok()?.try_into().ok().map(Address)
+        })
+        .collect()
+}

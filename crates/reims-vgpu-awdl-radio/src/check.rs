@@ -1,0 +1,79 @@
+//! What the program says of this computer's Wi-Fi card: asked of the service, which has tried it,
+//! or, where none runs, by what the driver says alone.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
+
+use crate::card::{Card, No, place};
+use crate::kernel::Wifi;
+
+/// The longest the service is waited for: longer than its try of a card that hangs.
+const ANSWERS: Duration = Duration::from_secs(20);
+
+/// What the service that listens at `path` says, and whether the card can; None where there is
+/// none, or none for this user.
+///
+/// # Errors
+/// That it gave no answer.
+pub fn ask(path: &Path) -> io::Result<Option<(String, bool)>> {
+    let Ok(mut stream) = UnixStream::connect(path) else {
+        return Ok(None);
+    };
+    stream.set_read_timeout(Some(ANSWERS))?;
+    stream.write_all(&Order::Can.bytes())?;
+    let mut inbox = Inbox::default();
+    let mut buffer = [0; 512];
+    loop {
+        let len = stream.read(&mut buffer)?;
+        if len == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        inbox.take(buffer.get(..len).unwrap_or_default());
+        if let Some(m) = inbox.message().map_err(|_| ErrorKind::InvalidData)? {
+            return match Report::read(&m) {
+                Some(Report::Can(can, says)) => Ok(Some((says, can))),
+                _ => Err(ErrorKind::InvalidData.into()),
+            };
+        }
+    }
+}
+
+/// What the drivers say of this computer's Wi-Fi cards, or of the one numbered `only`: one line,
+/// and whether the link has a place on one at some time.
+///
+/// # Errors
+/// The kernel's.
+pub fn driver_s(only: Option<u32>) -> io::Result<(String, bool)> {
+    let mut wifi = Wifi::new()?;
+    let (cards, there) = (wifi.cards()?, wifi.interfaces()?);
+    let of = |card: &Card| place(card, &there, Channels::ALL);
+    let said: Vec<_> = (cards.iter())
+        .filter(|c| only.is_none_or(|n| n == c.number))
+        .map(|c| (c.channels, of(c)))
+        .collect();
+    Ok(
+        if said.iter().any(|(channels, p)| p.is_ok() && *channels > 1) {
+            let says =
+                "This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.";
+            (says.into(), true)
+        } else if said.iter().any(|(_, p)| matches!(p, Ok(_) | Err(No::Now))) {
+            let says = "This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is \
+                    connected on channel 6, 44 or 149, as the card has one channel.";
+            (says.into(), true)
+        } else if said.iter().any(|(_, p)| *p == Err(No::Channels)) {
+            let says = "This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no \
+                    link of its own on channel 6, 44 or 149.";
+            (says.into(), false)
+        } else if said.is_empty() {
+            ("This computer has no Wi-Fi card.".into(), false)
+        } else {
+            let says = "This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no \
+                    second link beside a connection.";
+            (says.into(), false)
+        },
+    )
+}

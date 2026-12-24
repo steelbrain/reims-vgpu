@@ -15,7 +15,7 @@
 //! It takes a channel the connection leaves free ([`card::place`]), and on a card with one
 //! channel it gives the radio up as soon as the connection goes to another.
 //!
-//! **A card is tried first**, once, and what came out is kept ([`memory`]): no
+//! **A card is tried first** (the module `trial`), once, and what came out is kept ([`memory`]): no
 //! driver says whether its card stands this. A card that stops working, then or with a guest, is
 //! never used again.
 //!
@@ -37,8 +37,24 @@
 
 pub mod attributes;
 pub mod card;
+#[cfg(target_os = "linux")]
+pub mod check;
 pub mod flights;
 pub mod gate;
+#[cfg(target_os = "linux")]
+pub mod host;
+#[cfg(target_os = "linux")]
+pub mod kernel;
 pub mod memory;
+#[cfg(target_os = "linux")]
+pub mod netlink;
+#[cfg(target_os = "linux")]
+pub mod packet;
+#[cfg(target_os = "linux")]
+pub mod radio;
 pub mod radiotap;
+#[cfg(target_os = "linux")]
+pub mod serve;
 pub mod stamp;
+#[cfg(target_os = "linux")]
+pub mod trial;

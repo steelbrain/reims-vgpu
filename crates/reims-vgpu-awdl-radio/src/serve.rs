@@ -1,0 +1,701 @@
+//! The service's one loop: the guests' streams, the radio one of them has, and the host's Wi-Fi
+//! events. One thread does it all, so that nothing is made while something is given back.
+
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::sequence::Slots;
+use reims_vgpu_awdl::service::{Channels, Inbox, LONGEST, Order, Plan, Report};
+use reims_vgpu_awdl::template::Served;
+
+use crate::card::{Card, Interface, No, place, plan};
+use crate::check;
+use crate::gate;
+use crate::host::{self, Seat};
+use crate::kernel::{self, Wifi, names};
+use crate::memory::{Found, Memory};
+use crate::netlink::Socket;
+use crate::packet::{self, Packets};
+use crate::radio::{Place, Radio};
+use crate::radiotap;
+use crate::trial::{self, After};
+
+/// The most guests' processes at once. One has the radio, and the others are told so.
+const MOST_GUESTS: usize = 4;
+/// The most bytes that wait for a guest's process that doesn't read, half a second of the fastest
+/// the link gets. It is let go of then.
+const MOST_UNREAD: usize = 1 << 21;
+/// The most frames taken from the listener in one turn, so that the guest has its turn too.
+const MOST_TAKEN: usize = 64;
+/// How long the service goes on with no guest, in microseconds.
+const IDLE: u64 = 30_000_000;
+/// How often the radio is looked after with no event about it, in microseconds.
+const LOOKS: u64 = 2_000_000;
+
+/// The file of what was found out about the cards.
+const CARDS: &str = "cards";
+
+/// What the service is given.
+pub struct Given {
+    /// The guests' socket.
+    pub listener: UnixListener,
+    /// The one packet socket.
+    pub packets: Packets,
+    /// Readable once the service is to stop.
+    pub stop: OwnedFd,
+    /// The card to use, by its number, or whichever has a place for the link.
+    pub card: Option<u32>,
+    /// The folder to keep what is found out about the cards in.
+    pub state: Option<PathBuf>,
+    /// Whether to end some time after the last guest left, as systemd starts the service again.
+    pub ends: bool,
+}
+
+/// What was left out, by its cause.
+#[derive(Clone, Copy, Debug, Default)]
+struct Counts {
+    /// Frames of a guest's that are none of the link's, or not from its own address.
+    refused: u64,
+    /// Those past its share of the air, or past what the card holds.
+    crowded: u64,
+    /// Those the kernel took none of.
+    unsent: u64,
+    /// Those for a node the card would not know.
+    unknown: u64,
+    /// Frames heard that no message can carry.
+    long: u64,
+}
+
+/// The radio a guest has, and what the card is asked by whether it still works once it is given up.
+struct InUse {
+    radio: Radio,
+    card: Card,
+    seat: Option<Seat>,
+    station: Option<Interface>,
+    mhz: u32,
+}
+
+/// Why there is no radio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Why {
+    /// No card has a place for it.
+    No(No),
+    /// It was tried, and is not to be used.
+    Tried(Found),
+    /// Something that may pass.
+    Now(String),
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Why::No(no) => write!(f, "{no}"),
+            Why::Tried(Found::Hung) => f.write_str("the Wi-Fi card stopped working with it once"),
+            Why::Tried(_) => f.write_str("the Wi-Fi card can't have it beside a connection"),
+            Why::Now(why) => f.write_str(why),
+        }
+    }
+}
+
+/// The kernel's `e` about `what`, which may pass.
+fn passing(what: &str) -> impl Fn(io::Error) -> Why {
+    move |e| Why::Now(format!("{what}: {e}"))
+}
+
+struct Guest {
+    stream: UnixStream,
+    inbox: Inbox,
+    unread: Vec<u8>,
+    has_radio: bool,
+    gone: bool,
+}
+
+struct Service {
+    given: Given,
+    events: Option<Socket>,
+    guests: Vec<Guest>,
+    radio: Option<InUse>,
+    memory: Memory,
+    counts: Counts,
+    start: Instant,
+    /// Since when there is no guest.
+    alone: u64,
+    /// How many times in a row the host's connection went away because of the link.
+    costs: u32,
+    /// Why there was no radio for a guest, as the log last said so: a guest asks every few seconds.
+    no: String,
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the frames' time on the air, which goes on whatever a guest does"
+)]
+pub(crate) fn now() -> Instant {
+    Instant::now()
+}
+
+/// When `wait` from now is over.
+pub(crate) fn after(wait: Duration) -> Instant {
+    let now = now();
+    now.checked_add(wait).unwrap_or(now)
+}
+
+/// Counts one, and says the first of its kind.
+fn count(of: &mut u64, what: &str) {
+    if *of == 0 {
+        log::warn!("left out: {what}");
+    }
+    *of = of.saturating_add(1);
+}
+
+/// Serves guests until the service is told to stop, or has none for long enough.
+///
+/// # Errors
+/// The kernel's, of the wait for what comes next.
+pub fn run(given: Given) -> io::Result<()> {
+    given.listener.set_nonblocking(true)?;
+    let events = kernel::events()
+        .inspect_err(|e| log::warn!("the host's Wi-Fi is not watched: {e}"))
+        .ok();
+    let file = given
+        .state
+        .as_ref()
+        .map(|s| std::fs::read_to_string(s.join(CARDS)));
+    let memory = file.map_or_else(Memory::default, |f| Memory::read(&f.unwrap_or_default()));
+    clean_up(given.card);
+    let mut service = Service {
+        given,
+        events,
+        guests: Vec::new(),
+        radio: None,
+        memory,
+        counts: Counts::default(),
+        start: now(),
+        alone: 0,
+        costs: 0,
+        no: String::new(),
+    };
+    let result = service.serve();
+    service.give_back("the service ends");
+    let c = service.counts;
+    log::info!(
+        "left out: {} refused, {} past the share, {} not sent, {} to nodes the card won't know, \
+         {} too long",
+        c.refused,
+        c.crowded,
+        c.unsent,
+        c.unknown,
+        c.long
+    );
+    result
+}
+
+/// Deletes what a service before this one could have left on the cards, by the exact names. The
+/// kernel deletes such itself, so there is none but on a kernel that doesn't.
+fn clean_up(only: Option<u32>) {
+    let Ok(mut wifi) = Wifi::new() else { return };
+    for i in wifi.interfaces().unwrap_or_default() {
+        if only.is_none_or(|n| n == i.card)
+            && names(i.card).contains(&i.name)
+            && let Some(index) = i.index
+            && wifi.delete(index).is_ok()
+        {
+            log::warn!("an interface of an earlier run was still there");
+        }
+    }
+}
+
+/// What to wait for on a descriptor.
+fn wait(fd: RawFd, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
+}
+
+impl Service {
+    fn now(&self) -> u64 {
+        u64::try_from(now().saturating_duration_since(self.start).as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn serve(&mut self) -> io::Result<()> {
+        loop {
+            let mut waits = vec![
+                wait(self.given.stop.as_raw_fd(), libc::POLLIN),
+                wait(self.given.listener.as_raw_fd(), libc::POLLIN),
+                wait(self.events.as_ref().map_or(-1, Socket::fd), libc::POLLIN),
+                wait(
+                    self.radio.as_ref().map_or(-1, |_| self.given.packets.fd()),
+                    libc::POLLIN,
+                ),
+            ];
+            for guest in &self.guests {
+                let writes = if guest.unread.is_empty() {
+                    0
+                } else {
+                    libc::POLLOUT
+                };
+                waits.push(wait(guest.stream.as_raw_fd(), libc::POLLIN | writes));
+            }
+            let count = libc::nfds_t::try_from(waits.len()).unwrap_or(0);
+            // SAFETY: the list is live and of the length given.
+            let ready = unsafe { libc::poll(waits.as_mut_ptr(), count, 1000) };
+            if ready < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            let came: Vec<bool> = waits.iter().map(|w| w.revents != 0).collect();
+            let came = |n: usize| came.get(n).copied().unwrap_or(false);
+            if came(0) {
+                return Ok(());
+            }
+            let changed = came(2) && self.events.as_ref().is_some_and(Socket::events);
+            self.look(changed);
+            if came(3) {
+                self.hear();
+            }
+            let guests = self.guests.len();
+            for n in 0..guests {
+                if came(n.saturating_add(4)) {
+                    self.listen(n);
+                }
+            }
+            if came(1) {
+                self.accept();
+            }
+            self.part();
+            if self.given.ends
+                && self.guests.is_empty()
+                && self.now().saturating_sub(self.alone) >= IDLE
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    fn accept(&mut self) {
+        while let Ok((stream, _)) = self.given.listener.accept() {
+            if self.guests.len() >= MOST_GUESTS || stream.set_nonblocking(true).is_err() {
+                continue;
+            }
+            self.guests.push(Guest {
+                stream,
+                inbox: Inbox::default(),
+                unread: Vec::new(),
+                has_radio: false,
+                gone: false,
+            });
+        }
+    }
+
+    /// Lets go of the guests that are gone, and of the radio with the one that had it.
+    fn part(&mut self) {
+        let had = self.guests.iter().any(|g| g.has_radio && g.gone);
+        let before = self.guests.len();
+        self.guests.retain(|g| !g.gone);
+        if had {
+            self.give_back("its VM left the link");
+        }
+        if before > 0 && self.guests.is_empty() {
+            self.alone = self.now();
+        }
+    }
+
+    /// Reads what the guest numbered `n` says.
+    fn listen(&mut self, n: usize) {
+        let mut buffer = [0; 4096];
+        for _ in 0..MOST_TAKEN {
+            let Some(guest) = self.guests.get_mut(n) else {
+                return;
+            };
+            guest.write(&[]);
+            let len = match guest.stream.read(&mut buffer) {
+                Ok(len) if len > 0 => len,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                _ => {
+                    guest.gone = true;
+                    return;
+                }
+            };
+            guest.inbox.take(buffer.get(..len).unwrap_or_default());
+            loop {
+                let Some(guest) = self.guests.get_mut(n) else {
+                    return;
+                };
+                let message = guest.inbox.message().map(|m| m.map(|m| Order::read(&m)));
+                match message {
+                    Ok(None) => break,
+                    Ok(Some(Some(order))) => self.order(n, order),
+                    Ok(Some(None)) | Err(_) => {
+                        log::warn!("a VM's process sent what is no message");
+                        guest.gone = true;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn order(&mut self, n: usize, order: Order) {
+        let answer = match order {
+            Order::Which => {
+                let place = self.place(Channels::ALL, false);
+                Report::May(place.map_or_else(|_| Plan::default(), |p| plan(&p.card, &p.there)))
+            }
+            Order::Can => {
+                let (says, can) = self.can();
+                Report::Can(can, says)
+            }
+            Order::Join(address, channels) => self.join(n, address, channels),
+            Order::Send { number, one, bytes } => {
+                let has_radio = self.guests.get(n).is_some_and(|g| g.has_radio);
+                let sent = has_radio && self.send(number, one, bytes);
+                if sent && one {
+                    return;
+                }
+                // No node acknowledges a group's frame, and some drivers never say that it is out.
+                Report::Sent {
+                    number,
+                    heard: sent,
+                }
+            }
+        };
+        if let Some(guest) = self.guests.get_mut(n) {
+            guest.write(&answer.bytes());
+        }
+    }
+
+    /// The place a guest that was told of `channels` has now. A card nobody tried is tried first
+    /// where `tries`.
+    fn place(&mut self, channels: Channels, tries: bool) -> Result<Place, Why> {
+        let asks = "the host's Wi-Fi can't be asked";
+        let mut wifi = Wifi::new().map_err(passing(asks))?;
+        let mut cards = wifi.cards().map_err(passing(asks))?;
+        cards.retain(|c| self.given.card.is_none_or(|n| n == c.number));
+        let mut why = Why::No(No::Card);
+        for card in cards {
+            // Twice for a card that is tried between, as its connection may have moved.
+            for _ in 0..2 {
+                let there = wifi.interfaces().map_err(passing(asks))?;
+                let (channel, mhz) = match place(&card, &there, channels) {
+                    Ok(at) => at,
+                    Err(no) => {
+                        if no == No::Now || why == Why::No(No::Card) {
+                            why = Why::No(no);
+                        }
+                        break;
+                    }
+                };
+                let here = Place {
+                    wifi: Wifi::new().map_err(passing(asks))?,
+                    card: card.clone(),
+                    there,
+                    channel,
+                    mhz,
+                };
+                // One the kernel has no folder of can't be known again.
+                let Some(seat) = Seat::of(card.number) else {
+                    return Ok(here);
+                };
+                match self.memory.of(&seat.name, &host::release(), &host::start()) {
+                    Some(Found::Can) => return Ok(here),
+                    None if !tries => return Ok(here),
+                    None => self.try_card(&seat, here)?,
+                    Some(found) => {
+                        why = Why::Tried(found);
+                        break;
+                    }
+                }
+            }
+        }
+        Err(why)
+    }
+
+    fn try_card(&mut self, seat: &Seat, here: Place) -> Result<(), Why> {
+        log::info!("the Wi-Fi card is tried once");
+        self.note(seat, Found::Trying);
+        let found = trial::run(seat, here, &self.given.packets);
+        match found {
+            Ok(found) => {
+                log::info!("the Wi-Fi card was tried: {found:?}");
+                self.note(seat, found);
+                if found == Found::Lost {
+                    return Err(Why::Now("the connection was lost as it was tried".into()));
+                }
+                Ok(())
+            }
+            Err(why) => Err(Why::Now(why)),
+        }
+    }
+
+    /// Keeps what was found out about a card.
+    fn note(&mut self, seat: &Seat, found: Found) {
+        let (release, start) = (host::release(), host::start());
+        self.memory.note(&seat.name, found, &release, &start);
+        let Some(state) = &self.given.state else {
+            return;
+        };
+        // Whole or not at all, and on the disk before the card is touched.
+        let new = state.join("cards.new");
+        let written = std::fs::File::create(&new)
+            .and_then(|mut f| {
+                f.write_all(self.memory.text().as_bytes())
+                    .and_then(|()| f.sync_all())
+            })
+            .and_then(|()| std::fs::rename(&new, state.join(CARDS)));
+        if let Err(e) = written {
+            log::warn!("what was found out about the Wi-Fi card is not kept: {e}");
+        }
+    }
+
+    /// Whether the card can carry the link, and a sentence for the host's user.
+    fn can(&mut self) -> (String, bool) {
+        let place = match self.radio {
+            Some(_) => Ok(()),
+            None => self.place(Channels::ALL, true).map(drop),
+        };
+        let asked = || check::driver_s(self.given.card).map_err(passing("the kernel"));
+        let why = match place {
+            Ok(()) | Err(Why::No(_)) => match asked() {
+                Ok(said) => return said,
+                Err(why) => why,
+            },
+            Err(why) => why,
+        };
+        let says = match why {
+            Why::Tried(Found::Hung) => {
+                "This computer's Wi-Fi card stopped working when AirDrop for a VM was tried on it, so \
+                 it stays off here."
+                    .into()
+            }
+            Why::Tried(_) => "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, \
+                              and the VM's frames didn't go out, or the computer's own connection \
+                              didn't stand it."
+                .into(),
+            why => format!(
+                "Whether this computer's Wi-Fi card can carry AirDrop for a VM couldn't be tried \
+                 now: {why}."
+            ),
+        };
+        (says, false)
+    }
+
+    /// Gives the guest numbered `n` the radio, where there is one and no other guest has it.
+    fn join(&mut self, n: usize, address: Address, channels: Channels) -> Report {
+        if self.radio.is_some() {
+            return Report::Busy;
+        }
+        if !gate::is_guests(address, &kernel::addresses()) {
+            self.say_no("its address is not one for a VM's");
+            return Report::Refused;
+        }
+        let made = self.place(channels, true).and_then(|place| {
+            let (card, mhz, channel) = (place.card.clone(), place.mhz, place.channel);
+            let station = trial::station(&card, &place.there);
+            let radio = Radio::make(place, address, &self.given.packets, self.now());
+            let radio = radio.map_err(passing("the Wi-Fi card doesn't take the direct link"))?;
+            let seat = Seat::of(card.number);
+            let used = InUse {
+                radio,
+                card,
+                seat,
+                station,
+                mhz,
+            };
+            Ok((used, channel))
+        });
+        match made {
+            Ok((radio, channel)) => {
+                self.no.clear();
+                log::info!(
+                    "the Wi-Fi card is shared with a VM's direct link, on channel {channel}"
+                );
+                self.radio = Some(radio);
+                if let Some(guest) = self.guests.get_mut(n) {
+                    guest.has_radio = true;
+                }
+                Report::Joined(Served {
+                    channel,
+                    slots: Slots::ALL,
+                })
+            }
+            Err(why) => {
+                self.say_no(&why.to_string());
+                match why {
+                    Why::No(No::Now) | Why::Now(_) => Report::Busy,
+                    _ => Report::Refused,
+                }
+            }
+        }
+    }
+
+    /// Logs why a guest has no radio, where that is news.
+    fn say_no(&mut self, why: &str) {
+        if self.no != why {
+            why.clone_into(&mut self.no);
+            log::warn!("no radio for a VM's direct link: {why}");
+        }
+    }
+
+    /// Sends the guest's frame. False where it won't go out. The outcome of one for one node
+    /// comes later.
+    fn send(&mut self, number: u64, one: bool, bytes: Vec<u8>) -> bool {
+        let now = self.now();
+        let Some(InUse { radio, .. }) = &mut self.radio else {
+            return false;
+        };
+        let to = gate::passes(&bytes, radio.address);
+        let Some(to) = to.filter(|to| to.is_group() != one) else {
+            count(
+                &mut self.counts.refused,
+                "a VM's frame that is not the link's",
+            );
+            return false;
+        };
+        let room = !one || radio.flights.room(now);
+        if !room || !radio.share.take(gate::airtime(bytes.len()), now) {
+            count(
+                &mut self.counts.crowded,
+                "a VM's frames past its share of the air",
+            );
+            return false;
+        }
+        if one && let Err(e) = radio.know(to, now) {
+            count(
+                &mut self.counts.unknown,
+                &format!("frames for a node the card doesn't take: {e}"),
+            );
+            return false;
+        }
+        if !self.given.packets.send(&radiotap::write(&bytes, !one)) {
+            count(&mut self.counts.unsent, "frames the kernel didn't take");
+            return false;
+        }
+        if one {
+            radio.flights.add(number, bytes, now);
+        }
+        true
+    }
+
+    /// Takes what the listener has: the outcomes of the guest's frames, and the link's frames.
+    fn hear(&mut self) {
+        let mut buffer = [0; packet::LONGEST];
+        for _ in 0..MOST_TAKEN {
+            let Some(got) = self.given.packets.next(&mut buffer) else {
+                return;
+            };
+            let now = u64::try_from(now().saturating_duration_since(self.start).as_micros());
+            let now = now.unwrap_or(u64::MAX);
+            let (Some(InUse { radio, .. }), Some(got)) = (&mut self.radio, radiotap::read(got))
+            else {
+                continue;
+            };
+            let from = got.frame.get(10..16);
+            let report = if let Some(heard) = got.sent {
+                let Some(number) = radio.flights.back(got.frame) else {
+                    continue;
+                };
+                Report::Sent { number, heard }
+            } else if from == Some(&radio.address.0) {
+                continue;
+            } else {
+                // The message's own fields before the frame are 16 bytes at most.
+                if got.frame.len() > LONGEST.saturating_sub(16) {
+                    count(&mut self.counts.long, "frames longer than the link has");
+                    continue;
+                }
+                Report::Heard {
+                    ago: got.time.map_or(0, |time| radio.stamp.ago(time, now)),
+                    exact: got.time.is_some(),
+                    signal: got.signal,
+                    bytes: got.frame.to_vec(),
+                }
+            };
+            if let Some(guest) = self.guests.iter_mut().find(|g| g.has_radio) {
+                guest.write(&report.bytes());
+            }
+        }
+    }
+
+    /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then.
+    fn look(&mut self, changed: bool) {
+        let now = self.now();
+        let Some(InUse { radio, .. }) = &mut self.radio else {
+            return;
+        };
+        if !changed && now.saturating_sub(radio.looked) < LOOKS {
+            return;
+        }
+        radio.looked = now;
+        let stands = radio.stands(now);
+        match radio.cost_the_connection(now) {
+            Some(true) if stands.is_err() => self.costs = self.costs.saturating_add(1),
+            Some(false) => self.costs = 0,
+            _ => {}
+        }
+        let Err(why) = stands else {
+            return;
+        };
+        let used = self.give_back(why);
+        for guest in self.guests.iter_mut().filter(|g| g.has_radio) {
+            guest.has_radio = false;
+            guest.write(&Report::Busy.bytes());
+            guest.gone = true;
+        }
+        // A card that stopped by itself may have stopped altogether.
+        let Some((seat, card, station, mhz)) = used else {
+            return;
+        };
+        if trial::after(&seat, &card, station.as_ref(), mhz) == After::Hung {
+            log::warn!(
+                "the Wi-Fi card stopped working with a VM's direct link: it gets none again"
+            );
+            self.note(&seat, Found::Hung);
+        } else if self.costs >= 2 {
+            log::warn!("the Wi-Fi card's own connection doesn't stand a VM's direct link");
+            self.note(&seat, Found::Cannot);
+        }
+    }
+
+    /// Gives the card back, and says what to ask it by.
+    fn give_back(&mut self, why: &str) -> Option<(Seat, Card, Option<Interface>, u32)> {
+        let used = self.radio.take()?;
+        used.radio.end();
+        log::info!("the Wi-Fi card is the host's alone again: {why}");
+        Some((used.seat?, used.card, used.station, used.mhz))
+    }
+}
+
+impl Guest {
+    /// Writes `bytes` after what already waits. A process that leaves too much unread is let go
+    /// of.
+    fn write(&mut self, bytes: &[u8]) {
+        self.unread.extend(bytes);
+        while !self.unread.is_empty() {
+            match self.stream.write(&self.unread) {
+                Ok(len) if len > 0 => {
+                    self.unread.drain(..len.min(self.unread.len()));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                _ => {
+                    self.gone = true;
+                    return;
+                }
+            }
+        }
+        if self.unread.len() > MOST_UNREAD {
+            log::warn!("a VM's process doesn't read what its link hears");
+            self.gone = true;
+        }
+    }
+}
