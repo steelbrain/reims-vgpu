@@ -133,7 +133,7 @@ pub(crate) struct MadeEncoder<E> {
     /// each later frame that carries none makes one of them, until one is made, as the guest sends
     /// its settings once. Set only while `encoder` is `None`.
     unmade: Option<RgfxVideoEncodeSettings>,
-    /// Why no encoder is made or used any more ([`Self::give_up`]).
+    /// Why no encoder is made or used any more (`Self::give_up`, which Windows alone has).
     given_up: Option<String>,
     /// The makes the test fails before they reach the backend.
     #[cfg(test)]
