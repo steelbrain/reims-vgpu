@@ -1957,15 +1957,21 @@ pub fn main(cli: Cli) -> Result<i32> {
             ..
         } => {
             let vm = Registry::load()?.open(&name)?;
-            let _stops = crate::restore::stop_at_interrupt();
+            // Until the answer nothing is changed, and Ctrl-C ends the question as any.
+            let mut stops = None;
             let said = crate::upgrade::run(
                 &vm,
                 &ipsw,
-                &mut |question| yes || confirm(question),
+                &mut |question| {
+                    let agreed = yes || confirm(question);
+                    stops = agreed.then(crate::restore::stop_at_interrupt);
+                    agreed
+                },
                 &mut |p| crate::os::say(&format!("{name}: {p}")),
                 &crate::restore::Pipeline,
                 crate::restore::cancel_flag(),
             )?;
+            drop(stops);
             println!("{}", said.unwrap_or_else(|| "nothing upgraded".into()));
         }
         Cmd::Downloads { action } => match action {
