@@ -15,6 +15,8 @@ const MAIN: &[&str] = &[
     "network",
     "wireless",
     "audio",
+    "audio_input",
+    "audio_output",
     "webcam",
 ];
 
