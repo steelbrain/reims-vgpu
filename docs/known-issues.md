@@ -660,15 +660,11 @@ because our virtual GPU reports neither. So a 3D renderer or a game may leave su
 say that it needs Apple silicon, even in an Apple silicon guest, and no setting of yours changes
 that.
 
-## Apps can't dim or tint an Apple silicon guest's screen on macOS 15 and 26
+## An Apple silicon guest has no Night Shift and no True Tone
 
-In an Apple silicon guest with macOS 15 or 26, a change that an app makes to the display's gamma has
-no effect. Some games fade to black that way, and some apps dim or warm the screen with it: the
-picture stays as it was. Colour profiles and the colour filters in Accessibility's settings work. On
-macOS 14 and 27 such a change shows, tested on 14.6.1 and 27.3.
-
-macOS itself leaves out Night Shift and True Tone in an Apple silicon VM. We checked that on macOS
-27.0.1.
+macOS itself leaves both out in an Apple silicon VM. We checked that on macOS 27.0.1. An app that
+warms or dims the screen with the display's gamma works, tested on macOS 14.6.1, 15.6.1, 26.6.2 and
+27.3.
 
 ## The VM's picture stands still
 
