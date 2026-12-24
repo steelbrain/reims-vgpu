@@ -35,6 +35,7 @@ use crate::bluetooth_address::{self, Address};
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
 use crate::vm::{Graphics, Vm};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -621,20 +622,35 @@ fn arm64_macos(profile: Profile, halves: Halves) -> Option<String> {
     (profile == Profile::VmappleArm64 && halves.wifi.is_ok()).then(|| ARM64_MACOS.into())
 }
 
-/// What QEMU's log has, from the library, once Windows has refused it the networks.
+/// What QEMU's log has, from the library, once Windows has refused it the networks, and once it
+/// shows them after all, as after the user's yes.
 const REFUSED: &str = "Windows doesn't let this process see Wi-Fi networks";
+const SHOWN: &str = "Windows lets this process see Wi-Fi networks now";
 
 /// Where the user looks for Windows' location switches.
 const LOCATION: &str = "in Windows' Settings, under Privacy & security > Location";
 
 /// [`no_networks`] of `vm`, by the log of its last run.
 fn no_networks_of(vm: &Vm, location: Option<bool>) -> Option<String> {
-    let log = crate::runtime::run_log(&vm.qemu_log());
-    no_networks(location, crate::runtime::last_run_has(&log, REFUSED))
+    let log = std::fs::File::open(vm.qemu_log());
+    no_networks(location, log.is_ok_and(|log| refuses(BufReader::new(log))))
+}
+
+/// Whether the later of [`REFUSED`] and [`SHOWN`] in the last run of `log`, a VM's QEMU log, is the
+/// refusal. The whole log is read, as a yes may come at any time of a run.
+fn refuses(log: impl BufRead) -> bool {
+    let lines = log.split(b'\n').map_while(Result::ok);
+    lines.fold(false, |refused, line| {
+        let line = String::from_utf8_lossy(&line);
+        // The command's end: what follows is of a later run.
+        let ends = line.contains(SHOWN) || line.trim() == "----";
+        line.contains(REFUSED) || (refused && !ends)
+    })
 }
 
 /// Why macOS may find no networks with a Windows host's Wi-Fi there, and what to look at: Windows
-/// `refused` them to the VM's last run, or its `location` is off ([`crate::os::wifi_location`]).
+/// `refused` them to the VM's last run and has not shown them since, or its `location` is off
+/// ([`crate::os::wifi_location`]).
 fn no_networks(location: Option<bool>, refused: bool) -> Option<String> {
     if location == Some(false) {
         return Some(format!(

@@ -99,8 +99,8 @@ pub(super) struct Follower {
     radio: Option<Id>,
     told: Option<Told>,
     quality: Option<Instant>,
-    /// Windows' location setting has said no, which the log was told.
-    denied: bool,
+    /// Whether Windows' location setting lets this process see networks, once a call has shown it.
+    seen: Option<bool>,
     /// When the scan that runs is answered with what is known.
     scan: Option<Instant>,
     scans: Scans,
@@ -129,7 +129,7 @@ impl Follower {
             radio: None,
             told: None,
             quality: None,
-            denied: false,
+            seen: None,
             scan: None,
             scans: Scans::default(),
             join: None,
@@ -232,12 +232,21 @@ impl Follower {
         }
     }
 
-    /// Says once that Windows' location setting is in the way.
+    /// Says once that Windows' location setting is in the way, and again where it was not since.
     fn denied(&mut self) {
-        if !std::mem::replace(&mut self.denied, true) {
+        if self.seen.replace(false) != Some(false) {
             log::warn!(target: "reims_vgpu::station",
                 "station: Windows doesn't let this process see Wi-Fi networks: its location setting \
                  is off for desktop apps");
+        }
+    }
+
+    /// Says that the setting is no longer in the way, where the log has that it is: at the same
+    /// level, as reims-ctl warns by the later of the two lines.
+    fn allowed(&mut self) {
+        if self.seen.replace(true) == Some(false) {
+            log::warn!(target: "reims_vgpu::station",
+                "station: Windows lets this process see Wi-Fi networks now");
         }
     }
 
@@ -251,7 +260,8 @@ impl Follower {
             Err(code) if is_gone(code) => {}
             Err(NOT_CONNECTED) => self.down(),
             Err(code) => {
-                if code == DENIED {
+                // Once scans show it, the log goes by them alone.
+                if code == DENIED && self.seen.is_none() {
                     self.denied();
                 }
                 // A connection that is not known cannot be told of, one made for a join neither.
@@ -507,6 +517,7 @@ impl Follower {
                 return;
             }
         };
+        self.allowed();
         let on = self.told.as_ref().map(|told| &told.connection.network);
         let mut networks: Vec<Network> = Vec::new();
         for heard in points {

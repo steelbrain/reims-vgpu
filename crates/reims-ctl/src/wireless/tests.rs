@@ -381,7 +381,8 @@ fn a_location_that_is_off_is_told() {
 }
 
 /// The library's line of Windows' refusal, in QEMU's log of the VM's last run, has the warning name
-/// the location switch though the switches read as on; no such line, or one of a run before, none.
+/// the location switch though the switches read as on; no such line, or one of a run before, or the
+/// line after it that Windows shows the networks now, none.
 #[test]
 fn a_refusal_in_the_vms_log_names_the_location_switch() {
     let env = crate::testenv::Env::new("wifi-refused");
@@ -403,6 +404,12 @@ fn a_refusal_in_the_vms_log_names_the_location_switch() {
     assert!(names.contains("Privacy & security > Location"), "{names}");
     assert_eq!(said("qemu -M q35\n----\nready\n"), None);
     assert_eq!(said(&format!("{refused}----\nready\n")), None);
+    // A yes comes when it comes: long into the run, too.
+    let shown = "reims-vgpu: station: Windows lets this process see Wi-Fi networks now\n";
+    let counts = "reims-vgpu: degradation counts:\n".repeat(10_000);
+    let run = format!("qemu -M q35\n----\n{refused}{counts}{shown}{counts}");
+    assert_eq!(said(&run), None);
+    assert!(said(&format!("{run}{refused}")).is_some());
 }
 
 /// The two addresses follow the network card's in its last byte, past its end too, in QEMU's

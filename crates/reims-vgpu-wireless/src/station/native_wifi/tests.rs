@@ -455,6 +455,17 @@ fn a_network_with_a_login_is_shown_while_the_host_is_on_it() {
     assert_eq!(played.reports(), ["down", "heard Loft Shed"]);
 }
 
+/// What the log was told of whether Windows lets this process see networks.
+fn told() -> Vec<&'static str> {
+    let lines = crate::test_log::lines();
+    let told = lines.iter().filter_map(|line| {
+        let no = line.contains("Windows doesn't let this process see Wi-Fi networks");
+        let yes = line.contains("Windows lets this process see Wi-Fi networks now");
+        no.then_some("no").or(yes.then_some("yes"))
+    });
+    told.collect()
+}
+
 #[test]
 fn no_location() {
     let mut with = world(true);
@@ -481,8 +492,16 @@ fn no_location() {
     assert_eq!(played.reports(), ["up Attic"]);
     played.scan();
     assert_eq!(played.asked(), ["scan"]);
+    assert_eq!(told(), ["no"], "nothing heard yet");
     played.notice(Notice::Scanned);
     assert_eq!(played.reports(), ["heard Attic Loft Shed"]);
+    // The log is told of each change once.
+    played.scan();
+    assert_eq!(told(), ["no", "yes"]);
+    played.world.lock().fails.insert("points", DENIED);
+    played.scan();
+    played.scan();
+    assert_eq!(told(), ["no", "yes", "no"]);
 
     // A radio that is on no network has nothing to be asked for again.
     let mut with = world(false);
