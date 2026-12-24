@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     HELLO, Host, KEPT, LINKS_MOST, OTHER_ADAPTER_WAIT, Pace, Sharing, an_adapters, forwards, merge,
-    named, valid_identity,
+    named, named_with_sets, uses_sets, valid_identity,
 };
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
 use crate::bluetooth::device::{FAILURES_MOST, readable};
