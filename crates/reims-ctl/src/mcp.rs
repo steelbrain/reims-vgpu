@@ -105,6 +105,9 @@ struct Call {
     cancelled: Arc<AtomicBool>,
 }
 
+/// The calls that wait or run: their ids, and what cancels them.
+type Waiting = Vec<(Value, Arc<AtomicBool>)>;
+
 enum Line {
     Text(Vec<u8>),
     TooLong,
@@ -142,7 +145,7 @@ fn serve(
     let (line_tx, lines) = channel();
     std::thread::spawn(move || read_lines(input, |l| line_tx.send(l).is_ok()));
     let (call_tx, calls) = channel::<Call>();
-    let waiting: Arc<Mutex<Vec<(Value, Arc<AtomicBool>)>>> = Arc::default();
+    let waiting: Arc<Mutex<Waiting>> = Arc::default();
     let worker = {
         let (out, waiting) = (out.clone(), waiting.clone());
         std::thread::spawn(move || {
@@ -170,14 +173,20 @@ fn serve(
     while let Some(line) = next(&lines) {
         let message: Value = match line {
             Line::TooLong => {
-                say(&out, &error(&Value::Null, -32600, "a message is at most 1 MiB"));
+                say(
+                    &out,
+                    &error(&Value::Null, -32600, "a message is at most 1 MiB"),
+                );
                 continue;
             }
             Line::Text(b) if b.trim_ascii().is_empty() => continue,
             Line::Text(b) => match serde_json::from_slice(&b) {
                 Ok(m) => m,
                 Err(e) => {
-                    say(&out, &error(&Value::Null, -32700, &format!("not JSON: {e}")));
+                    say(
+                        &out,
+                        &error(&Value::Null, -32700, &format!("not JSON: {e}")),
+                    );
                     continue;
                 }
             },
@@ -197,7 +206,10 @@ fn serve(
             (None, _) | (Some(_), None) if message.is_object() => {}
             (Some(id), Some("tools/call")) => {
                 let Some(name) = params["name"].as_str().filter(|n| is_tool(n)) else {
-                    say(&out, &error(&id, -32602, &format!("no such tool: {}", params["name"])));
+                    say(
+                        &out,
+                        &error(&id, -32602, &format!("no such tool: {}", params["name"])),
+                    );
                     continue;
                 };
                 let mut waiting = waiting.lock().unwrap();
@@ -216,8 +228,14 @@ fn serve(
                 });
             }
             (Some(id), Some(method)) => match answer(method, params) {
-                Some(result) => say(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result })),
-                None => say(&out, &error(&id, -32601, &format!("no such method: {method}"))),
+                Some(result) => say(
+                    &out,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                ),
+                None => say(
+                    &out,
+                    &error(&id, -32601, &format!("no such method: {method}")),
+                ),
             },
             // A batch, which this server's versions but one have not, or no message at all.
             _ => say(&out, &error(&Value::Null, -32600, "not a JSON-RPC request")),
@@ -236,7 +254,10 @@ fn read_lines(mut input: impl BufRead, take: impl Fn(Line) -> bool) {
     let mut long = false;
     loop {
         let mut line = Vec::new();
-        let read = input.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut line);
+        let read = input
+            .by_ref()
+            .take(LONGEST_LINE)
+            .read_until(b'\n', &mut line);
         if !matches!(read, Ok(n) if n > 0) {
             return;
         }
@@ -259,7 +280,10 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
     Some(match method {
         "initialize" => {
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
-            let version = VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]);
+            let version = VERSIONS
+                .iter()
+                .find(|v| **v == asked)
+                .unwrap_or(&VERSIONS[0]);
             json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
@@ -798,10 +822,7 @@ impl Server {
     /// The VM `name`, where the client may see it.
     fn open(&self, name: &str) -> Result<Vm> {
         if !self.only.is_empty() && !self.only.iter().any(|o| o == name) {
-            bail!(
-                "this server was started for {} alone",
-                self.only.join(", ")
-            );
+            bail!("this server was started for {} alone", self.only.join(", "));
         }
         Registry::load()?.open(name)
     }
@@ -830,7 +851,10 @@ impl Server {
             serde_json::from_slice(&listed.stdout).context("read the list of VMs")?;
         let seen = |v: &&Value| {
             let name = v["name"].as_str().unwrap_or_default();
-            one.map_or(self.only.is_empty() || self.only.iter().any(|o| o == name), |o| o == name)
+            one.map_or(
+                self.only.is_empty() || self.only.iter().any(|o| o == name),
+                |o| o == name,
+            )
         };
         let lines: Vec<String> = vms
             .iter()
@@ -954,10 +978,7 @@ impl Server {
             h: a.height,
         });
         // Told of before a picture is taken.
-        let to = a
-            .save
-            .map(|to| save_to(&to, &vm, a.display))
-            .transpose()?;
+        let to = a.save.map(|to| save_to(&to, &vm, a.display)).transpose()?;
         let whole = Cut {
             area,
             max: (None, None),
@@ -1090,7 +1111,10 @@ fn save_to(named: &str, vm: &Vm, display: u32) -> Result<PathBuf> {
     if to.is_dir() {
         return Ok(to.join(screen::picture_name(vm, display)));
     }
-    if to.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
+    if to
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("png"))
+    {
         bail!("save names a file ending in .png, or a folder that is there, not {named:?}");
     }
     Ok(to.to_path_buf())
@@ -1218,7 +1242,10 @@ mod tests {
             ("[]", -32600),
             ("3", -32600),
             (r#"{"id":3,"method":"resources/list"}"#, -32601),
-            (r#"{"id":3,"method":"tools/call","params":{"name":"delete_vm"}}"#, -32602),
+            (
+                r#"{"id":3,"method":"tools/call","params":{"name":"delete_vm"}}"#,
+                -32602,
+            ),
             (r#"{"id":3,"method":"tools/call"}"#, -32602),
         ] {
             c.line(line);
@@ -1267,9 +1294,15 @@ mod tests {
             args.as_object_mut().unwrap().remove("surprise");
             for needed in schema["required"].as_array().unwrap() {
                 let mut fewer = args.clone();
-                fewer.as_object_mut().unwrap().remove(needed.as_str().unwrap());
+                fewer
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(needed.as_str().unwrap());
                 let e = said(&fewer);
-                assert!(e.contains(&format!("missing field `{}`", needed.as_str().unwrap())), "{e}");
+                assert!(
+                    e.contains(&format!("missing field `{}`", needed.as_str().unwrap())),
+                    "{e}"
+                );
             }
         }
     }
@@ -1323,7 +1356,10 @@ mod tests {
         }
         let named = at(&env.root).unwrap();
         let name = named.file_name().unwrap().to_str().unwrap();
-        assert!(name.contains("-display1-") && name.ends_with(".png"), "{name}");
+        assert!(
+            name.contains("-display1-") && name.ends_with(".png"),
+            "{name}"
+        );
         let to = env.root.join("a.png");
         save(&at(&to).unwrap(), b"first").unwrap();
         assert!(save(&at(&to).unwrap(), b"second").is_err());
@@ -1370,7 +1406,7 @@ mod tests {
     #[test]
     fn a_click_lands_where_its_picture_showed_it() {
         let env = Env::new("mcp-click");
-        let dir = SocketDir::new("mcp-click");
+        let dir = SocketDir::new("mcp-click-qmp");
         let clicks = Arc::new(Mutex::new(Vec::new()));
         let noted = clicks.clone();
         let socket = dir.0.join("qmp.sock");
@@ -1381,9 +1417,16 @@ mod tests {
                 std::fs::write(asked["arguments"]["filename"].as_str().unwrap(), ppm).unwrap();
             }
             if asked["execute"] == "input-send-event" {
-                noted.lock().unwrap().push(asked["arguments"]["events"].clone());
+                noted
+                    .lock()
+                    .unwrap()
+                    .push(asked["arguments"]["events"].clone());
             }
-            let none = if asked["execute"] == "qom-list" { json!([]) } else { json!({}) };
+            let none = if asked["execute"] == "qom-list" {
+                json!([])
+            } else {
+                json!({})
+            };
             json!({ "return": none })
         });
         let target = Target {
@@ -1404,14 +1447,23 @@ mod tests {
         let content = server.show(&vm, 0, &grab(), (Some(4), None)).unwrap();
         assert_eq!(content[0]["type"], "image");
         assert_eq!(content[0]["mimeType"], "image/png");
-        assert_eq!(content[1]["text"], "view 1: 4x2, of display 0, which is 8x4");
+        assert_eq!(
+            content[1]["text"],
+            "view 1: 4x2, of display 0, which is 8x4"
+        );
         let at = server.views[0].spot(3.0, 1.0).unwrap();
         Hands::on(target.clone(), &|| false)
             .click(at, Button::Left, 1, Mods::NONE)
             .unwrap();
         let first = clicks.lock().unwrap()[0].clone();
-        assert_eq!(first[0]["data"]["value"], (0.875f64 * 32767.0).round() as u64);
-        assert_eq!(first[1]["data"]["value"], (0.75f64 * 32767.0).round() as u64);
+        assert_eq!(
+            first[0]["data"]["value"],
+            (0.875f64 * 32767.0).round() as u64
+        );
+        assert_eq!(
+            first[1]["data"]["value"],
+            (0.75f64 * 32767.0).round() as u64
+        );
         for _ in 0..KEPT_VIEWS {
             server.show(&vm, 0, &grab(), (None, None)).unwrap();
         }

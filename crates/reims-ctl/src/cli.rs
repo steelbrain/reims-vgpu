@@ -1517,9 +1517,8 @@ pub fn main(cli: Cli) -> Result<i32> {
             max_height,
         } => {
             let vm = Registry::load()?.open(&name)?;
-            let out = output.unwrap_or_else(|| {
-                paths::downloads_dir().join(screen::picture_name(&vm, display))
-            });
+            let out = output
+                .unwrap_or_else(|| paths::downloads_dir().join(screen::picture_name(&vm, display)));
             let cut = Cut {
                 area,
                 max: (max_width, max_height),
@@ -4745,8 +4744,9 @@ mod tests {
             unreachable!()
         };
         assert_eq!((down, right), (-3, 4));
-        let Cmd::Click { held, of, count, .. } =
-            parse("reims-ctl click t 1 2 --hold cmd+shift --size 640x400 --count 2").unwrap()
+        let Cmd::Click {
+            held, of, count, ..
+        } = parse("reims-ctl click t 1 2 --hold cmd+shift --size 640x400 --count 2").unwrap()
         else {
             unreachable!()
         };

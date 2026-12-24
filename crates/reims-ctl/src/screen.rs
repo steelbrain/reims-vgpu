@@ -515,7 +515,12 @@ mod tests {
         let part = Picture::of(&f, &cut(Some([6, 3, 2, 1]), None, None)).unwrap();
         assert_eq!(part.rgb, [6, 3, 0, 7, 3, 0]);
         assert_eq!(part.of, (8, 4));
-        for past in [[7, 0, 2, 1], [0, 4, 1, 1], [0, 0, 0, 1], [u32::MAX, 0, 2, 1]] {
+        for past in [
+            [7, 0, 2, 1],
+            [0, 4, 1, 1],
+            [0, 0, 0, 1],
+            [u32::MAX, 0, 2, 1],
+        ] {
             let e = Picture::of(&f, &cut(Some(past), None, None)).unwrap_err();
             assert!(e.to_string().contains("which is 8x4"), "{e}");
         }
@@ -529,7 +534,10 @@ mod tests {
         for (i, (properties, refusal)) in [
             (json!({}), None),
             (json!({ "connected": 0b0001, "displays": 4 }), None),
-            (json!({ "connected": 0b0101, "displays": 4 }), Some("2 displays")),
+            (
+                json!({ "connected": 0b0101, "displays": 4 }),
+                Some("2 displays"),
+            ),
             (json!({ "connected": 0, "displays": 2 }), Some("2 displays")),
         ]
         .into_iter()

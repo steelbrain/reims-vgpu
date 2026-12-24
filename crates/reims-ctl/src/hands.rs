@@ -42,7 +42,11 @@ impl Spot {
     pub fn of(x: u32, y: u32, size: (u32, u32)) -> Result<Spot> {
         let (w, h) = size;
         if x >= w || y >= h {
-            bail!("{x},{y} is outside {w}x{h}: the last pixel is {},{}", w - 1, h - 1);
+            bail!(
+                "{x},{y} is outside {w}x{h}: the last pixel is {},{}",
+                w - 1,
+                h - 1
+            );
         }
         let share = |at: u32, all: u32| (f64::from(at) + 0.5) / f64::from(all);
         Ok(Spot(share(x, w), share(y, h)))
@@ -132,7 +136,9 @@ pub fn mods(names: &str) -> Result<Mods> {
                 "opt" | "option" | "alt" => Mods::OPT,
                 "ctrl" | "control" => Mods::CTRL,
                 "shift" => Mods::SHIFT,
-                _ => bail!("{n:?} is no modifier: they are cmd, opt, ctrl and shift, joined with +"),
+                _ => {
+                    bail!("{n:?} is no modifier: they are cmd, opt, ctrl and shift, joined with +")
+                }
             };
     }
     Ok(all)
@@ -166,7 +172,11 @@ impl std::str::FromStr for Chord {
         let lower = last.to_ascii_lowercase();
         let mut one = last.chars();
         if let (Some(c), None) = (one.next(), one.next()) {
-            let c = if held.is_empty() { c } else { c.to_ascii_lowercase() };
+            let c = if held.is_empty() {
+                c
+            } else {
+                c.to_ascii_lowercase()
+            };
             let Some((key, shift)) = keys::char_key(c) else {
                 bail!("{c} has no key on a US keyboard");
             };
@@ -280,7 +290,13 @@ impl<'a> Hands<'a> {
     }
 
     /// A drag along `path`, from its first point to its last, at an even speed over `time`.
-    pub fn drag(&mut self, path: &[Spot], button: Button, time: Duration, mods: Mods) -> Result<()> {
+    pub fn drag(
+        &mut self,
+        path: &[Spot],
+        button: Button,
+        time: Duration,
+        mods: Mods,
+    ) -> Result<()> {
         let [from, .., to] = path else {
             bail!("a drag goes from one point to another: give at least two");
         };
@@ -538,7 +554,10 @@ mod tests {
     fn text_is_typed_whole_or_not_at_all() {
         let (_dir, t, seen) = noted("hands-text");
         let mut hands = Hands::on(t, NEVER);
-        let e = hands.text("caf\u{e9} \u{e9}\u{1f600}").unwrap_err().to_string();
+        let e = hands
+            .text("caf\u{e9} \u{e9}\u{1f600}")
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             e,
             "nothing was typed: no key of a US keyboard types 'é', '😀'"
