@@ -1125,7 +1125,8 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
 /// does, the buffer's memory then no longer. The first [`PICTURES`] pictures of each H.264 and
 /// HEVC stream in `RVG_VA_STREAMS`'s directories, 8 and 10 bits; a stream the decoder refuses is
 /// left at its refusal, and a picture the driver's video processing declines is counted and
-/// named.
+/// named. Not run on a driver that writes a first plane at a page's start alone (iHD): no such
+/// tile starts at one, so the CPU copies its picture.
 #[test]
 #[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
 fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_video_cache() {
@@ -1152,6 +1153,10 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
         let node = node.expect("a render node");
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
         let display = Display::open(&node, runtime).expect("a VA display on the device's GPU");
+        if (display.import_writes().nv12()).is_ok_and(|write| write.whole_rows) {
+            eprintln!("not run: the driver writes a first plane at a page's start alone");
+            return;
+        }
         let writes = GuestWrites::new(&display);
         let queue = device.new_command_queue().expect("a queue");
         let blit_and_wait = |cmd: BlitCmd<'_, reims_vgpu_vulkan::RtPlatform>, what: &str| {
