@@ -22,7 +22,6 @@ param(
 $ErrorActionPreference = "Stop"
 $releases = if ($env:REIMS_CTL_RELEASES) { $env:REIMS_CTL_RELEASES } else { "https://github.com/steelbrain/reims-vgpu/releases" }
 $curl = Join-Path $env:SystemRoot "System32\curl.exe"
-$tar = Join-Path $env:SystemRoot "System32\tar.exe"
 
 function Say($m) { Write-Host "==> $m" -ForegroundColor White }
 # A stop throws rather than exits: under `irm ... | iex`, exit would close the user's window.
@@ -46,7 +45,7 @@ if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -
     Die "reims-ctl runs on x86-64 Windows, in the 64-bit PowerShell; this is $env:PROCESSOR_ARCHITECTURE"
 }
 if ($Channel -notin "", "stable", "nightly") { Die "-Channel is stable or nightly, not '$Channel'" }
-if (-not (Test-Path $curl) -or -not (Test-Path $tar)) { Die "this Windows has no curl.exe or tar.exe, which Windows 10 has since 2018: update Windows, then run this again" }
+if (-not (Test-Path $curl)) { Die "this Windows has no curl.exe, which Windows 10 has since 2018: update Windows, then run this again" }
 $Dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
 $ctl = Join-Path $Dir "bin\reims-ctl.exe"
 
@@ -97,8 +96,11 @@ try {
     if ($got -ne $sum) { Die "the download isn't the release's file: its SHA-256 is $got, and SHA256SUMS says $sum. Nothing was kept; run this again" }
 
     Say "Unpacking it into $Dir"
-    & $tar -x -f $zip -C $work
-    if ($LASTEXITCODE -ne 0) { Die "the archive did not unpack (tar's own line above says why)" }
+    # Not tar.exe, which can't open a path with a letter the PC's code page lacks.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    try { [IO.Compression.ZipFile]::ExtractToDirectory($zip, $work) } catch {
+        Die "the archive did not unpack: $($_.Exception.InnerException.Message)"
+    }
     $new = Join-Path $work $name
     try { $ran = Get-Lines (Join-Path $new "bin\reims-ctl.exe") @("--version") } catch {
         Die "Windows doesn't let reims-ctl run, and nothing was kept: $($_.Exception.Message) If Smart App Control blocks it: https://github.com/steelbrain/reims-vgpu/blob/master/docs/known-issues.md"
