@@ -5180,7 +5180,10 @@ pub(super) const DEAL_LATER_BYTES: usize = 3 * DEAL_CHUNK_BYTES;
 /// the seven parts the runtime takes from a queue with none of them seen complete, three
 /// submissions of one part each and four parts more that join in the next (metal2vulkan's
 /// `IN_FLIGHT` and `UNSEEN_JOINS`, `submit.rs`). An eighth waits there until the host has seen the
-/// GPU finish one, and each such wait is a time the GPU may have nothing to run.
+/// GPU finish one, and each such wait is a time the GPU may have nothing to run. The runtime takes
+/// so many only of parts of about 4 ms of GPU time or less, as its bound of 16 ms of work behind
+/// the oldest submission, and in a group, is reached sooner by longer ones, which keep the GPU
+/// busy meanwhile.
 ///
 /// [`SPLIT_AFTER`]: super::split::SPLIT_AFTER
 pub(super) const DEAL_LATER_PARTS: usize = 6;
