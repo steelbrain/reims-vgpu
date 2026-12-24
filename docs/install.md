@@ -100,7 +100,10 @@ every library it takes from your system. A browser marks what it downloads, whic
 
 - **Windows** says "Windows protected your PC" when you open the program. Choose **More info**, then
   **Run anyway**.
-- **A Mac** refuses to run it, as Apple hasn't notarized it: use the command above there.
+- **A Mac** says that Apple could not verify the program is free of malware, as we don't have Apple
+  notarize it. The command above avoids that. To use your download anyway, close the message, then
+  choose **Open Anyway** in System Settings, under Privacy & Security. macOS can ask again for the
+  other programs in the folder, QEMU among them.
 
 [Smart App Control](known-issues.md#windows-can-stop-a-prebuilt-archives-programs), where it's on,
 blocks the programs however they came, since they aren't signed.
