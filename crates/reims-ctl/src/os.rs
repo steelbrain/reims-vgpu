@@ -168,90 +168,212 @@ impl SoundHost {
     }
 }
 
-/// The host sound devices a VM's microphone and speaker can be pinned to
-/// (`crate::vm::AudioStream::Device`), as `(outputs, inputs)`: the speaker devices and the
-/// microphone devices, by the names QEMU's audiodev takes for `out.name`/`in.name` (pipewire,
-/// pa) or `out.dev`/`in.dev` (alsa). The host's own sound tools list them: `pactl` for pipewire
-/// and PulseAudio, `aplay`/`arecord` for ALSA. Empty on a backend that can't pin
-/// ([`crate::qemu::backend_pins`]), or where the tools are not installed. macOS (coreaudio) and
-/// Windows (dsound) always use the system default, so this is empty there.
-pub fn sound_device_names(backend: &str) -> (Vec<String>, Vec<String>) {
+/// A host sound device a VM's microphone or speaker can be pinned to
+/// ([`crate::vm::AudioStream::Device`]): the technical `name` QEMU's audiodev takes (`out.name`/
+/// `in.name` for pipewire and pa, `out.dev`/`in.dev` for alsa), and the `description` a person
+/// recognises it by, which the TUI and `audio-devices` show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnableDevice {
+    /// The audiodev name to pin to.
+    pub name: String,
+    /// The human-readable description the host's sound tools give it; empty where they give none.
+    pub description: String,
+}
+
+impl PinnableDevice {
+    /// The description a person recognises it by, or the technical name where there is none.
+    pub fn label(&self) -> &str {
+        if self.description.is_empty() {
+            &self.name
+        } else {
+            &self.description
+        }
+    }
+}
+
+/// The host sound devices a VM's microphone and speaker can be pinned to, found by the host's own
+/// sound tools: `pactl` for pipewire and PulseAudio, `aplay`/`arecord` for ALSA. `outputs` are the
+/// speaker devices and `inputs` the microphone devices. `missing_tool` names the tool that would
+/// list them where it is not installed (`pactl` on a pipewire/PulseAudio host that lacks
+/// pipewire-pulse), so a caller can say that rather than "none found".
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PinnableDevices {
+    /// The speaker devices.
+    pub outputs: Vec<PinnableDevice>,
+    /// The microphone devices.
+    pub inputs: Vec<PinnableDevice>,
+    /// The sound tool that lists them, where it is not installed.
+    pub missing_tool: Option<&'static str>,
+}
+
+/// The devices [`PinnableDevices`] of the host that a VM on `backend` can pin to. Empty on a
+/// backend that can't pin ([`crate::qemu::backend_pins`]): macOS (coreaudio) and Windows (dsound)
+/// always use the system default.
+pub fn pinnable_devices(backend: &str) -> PinnableDevices {
     match backend {
-        "pipewire" | "pa" => (pactl_names("sinks"), pactl_names("sources")),
-        "alsa" => (alsa_pcms("aplay"), alsa_pcms("arecord")),
-        _ => (Vec::new(), Vec::new()),
+        "pipewire" | "pa" => pactl_devices(),
+        "alsa" => PinnableDevices {
+            outputs: alsa_devices("aplay"),
+            inputs: alsa_devices("arecord"),
+            missing_tool: None,
+        },
+        _ => PinnableDevices::default(),
     }
 }
 
-/// The output of `command`, run bounded like any other question ([`crate::ask::ask`]), as text
-/// where it answered without failing; empty where it is not installed or failed.
-fn tool_output(command: &mut std::process::Command) -> String {
-    crate::ask::ask(command)
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
-}
-
-/// The sink or source names `pactl list short <kind>` lists, monitor sources left out, which are
-/// a playback device's loopback and not a real microphone.
-fn pactl_names(kind: &str) -> Vec<String> {
-    let text = tool_output(std::process::Command::new("pactl").args(["list", "short", kind]));
-    let mut names = parse_pactl_short(&text);
-    if kind == "sources" {
-        names.retain(|n| !n.ends_with(".monitor"));
+/// The stdout of `command`, run bounded like any other question ([`crate::ask::ask`]). `Ok(text)`
+/// where it ran and exited 0; `Err(missing)` otherwise, with `missing` true only where the program
+/// is not installed, so the caller can tell that from a tool that ran and found nothing.
+fn tool_output(command: &mut std::process::Command) -> std::result::Result<String, bool> {
+    match crate::ask::ask(command) {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(_) => Err(false),
+        Err(e) => Err(e.kind() == std::io::ErrorKind::NotFound),
     }
-    names
 }
 
-/// The name column (the second, tab-separated) of each line of `pactl list short` output.
-fn parse_pactl_short(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| l.split('\t').nth(1))
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .collect()
+/// The sinks and sources `pactl list sinks`/`pactl list sources` describe, monitor sources left
+/// out (a playback device's loopback, not a real microphone). Where `pactl` is not installed, the
+/// result names it so a pipewire/PulseAudio host without pipewire-pulse is not mistaken for one
+/// with no devices.
+fn pactl_devices() -> PinnableDevices {
+    let sinks = match tool_output(std::process::Command::new("pactl").args(["list", "sinks"])) {
+        Ok(text) => text,
+        Err(missing) => {
+            return PinnableDevices {
+                missing_tool: missing.then_some("pactl"),
+                ..PinnableDevices::default()
+            };
+        }
+    };
+    let sources = tool_output(std::process::Command::new("pactl").args(["list", "sources"]))
+        .unwrap_or_default();
+    let mut inputs = parse_pactl_list(&sources);
+    inputs.retain(|d| !d.name.ends_with(".monitor"));
+    PinnableDevices {
+        outputs: parse_pactl_list(&sinks),
+        inputs,
+        missing_tool: None,
+    }
 }
 
-/// The ALSA PCM names `aplay -L` or `arecord -L` lists: a name is a line with no leading space (an
-/// indented line is its description).
-fn alsa_pcms(tool: &str) -> Vec<String> {
-    parse_alsa_pcms(&tool_output(std::process::Command::new(tool).arg("-L")))
+/// The devices of `pactl list sinks`/`pactl list sources`: each block opens with an unindented
+/// `Sink #N`/`Source #N` header and carries indented `Name:` and `Description:` fields.
+fn parse_pactl_list(text: &str) -> Vec<PinnableDevice> {
+    let mut devices = Vec::new();
+    let mut name: Option<String> = None;
+    let mut description = String::new();
+    for line in text.lines() {
+        if !line.is_empty() && !line.starts_with(char::is_whitespace) {
+            if let Some(name) = name.take() {
+                devices.push(PinnableDevice {
+                    name,
+                    description: std::mem::take(&mut description),
+                });
+            }
+            description.clear();
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("Name:") {
+            name = Some(v.trim().to_string());
+        } else if let Some(v) = trimmed.strip_prefix("Description:") {
+            description = v.trim().to_string();
+        }
+    }
+    if let Some(name) = name {
+        devices.push(PinnableDevice { name, description });
+    }
+    devices
 }
 
-/// The PCM names of `aplay -L`/`arecord -L` output: the lines that start no space.
-fn parse_alsa_pcms(text: &str) -> Vec<String> {
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with(char::is_whitespace))
-        .map(str::to_string)
-        .collect()
+/// The devices `aplay -L`/`arecord -L` lists. A PCM name is a line with no leading space; the
+/// indented lines that follow are its description, of which the first is kept.
+fn alsa_devices(tool: &str) -> Vec<PinnableDevice> {
+    parse_alsa_pcms(&tool_output(std::process::Command::new(tool).arg("-L")).unwrap_or_default())
+}
+
+/// The devices of `aplay -L`/`arecord -L` output.
+fn parse_alsa_pcms(text: &str) -> Vec<PinnableDevice> {
+    let mut devices: Vec<PinnableDevice> = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            if let Some(last) = devices.last_mut()
+                && last.description.is_empty()
+            {
+                last.description = line.trim().to_string();
+            }
+        } else {
+            devices.push(PinnableDevice {
+                name: line.to_string(),
+                description: String::new(),
+            });
+        }
+    }
+    devices
 }
 
 #[cfg(test)]
 mod sound_device_tests {
-    use super::{parse_alsa_pcms, parse_pactl_short};
+    use super::{PinnableDevice, parse_alsa_pcms, parse_pactl_list};
 
-    #[test]
-    fn pactl_short_names_are_the_second_column_without_monitors() {
-        // `pactl list short sources` has the name in the second, tab-separated column.
-        let text = "42\talsa_input.pci-0000_00_1f.3.analog-stereo\tmodule\ts16le 2ch\tSUSPENDED\n\
-                    43\talsa_output.pci-0000_00_1f.3.analog-stereo.monitor\tmodule\ts16le\tIDLE\n";
-        assert_eq!(
-            parse_pactl_short(text),
-            [
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
-            ]
-        );
-        // The caller drops the monitor; parse keeps the column as-is.
-        assert!(parse_pactl_short("").is_empty());
+    fn device(name: &str, description: &str) -> PinnableDevice {
+        PinnableDevice {
+            name: name.to_string(),
+            description: description.to_string(),
+        }
     }
 
     #[test]
-    fn alsa_names_are_the_unindented_lines() {
-        let text = "default\n    Default Audio Device\nhw:CARD=PCH,DEV=0\n    HDA Intel PCH\n";
-        assert_eq!(parse_alsa_pcms(text), ["default", "hw:CARD=PCH,DEV=0"]);
+    fn pactl_list_pairs_each_name_with_its_description() {
+        // `pactl list sinks`/`sources` opens each block with an unindented header and carries
+        // indented `Name:` and `Description:` fields.
+        let text = "Source #42\n\
+                    \tState: SUSPENDED\n\
+                    \tName: alsa_input.pci-0000_00_1f.3.analog-stereo\n\
+                    \tDescription: Built-in Audio Analog Stereo\n\
+                    \tDriver: PipeWire\n\
+                    Source #43\n\
+                    \tName: alsa_output.pci-0000_00_1f.3.analog-stereo.monitor\n\
+                    \tDescription: Monitor of Built-in Audio\n";
+        assert_eq!(
+            parse_pactl_list(text),
+            [
+                device(
+                    "alsa_input.pci-0000_00_1f.3.analog-stereo",
+                    "Built-in Audio Analog Stereo"
+                ),
+                device(
+                    "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+                    "Monitor of Built-in Audio"
+                ),
+            ]
+        );
+        assert!(parse_pactl_list("").is_empty());
+    }
+
+    #[test]
+    fn a_pactl_device_without_a_description_falls_back_to_its_name() {
+        let text = "Sink #1\n\tName: bare_sink\n";
+        let devices = parse_pactl_list(text);
+        assert_eq!(devices, [device("bare_sink", "")]);
+        assert_eq!(devices[0].label(), "bare_sink");
+    }
+
+    #[test]
+    fn alsa_names_are_the_unindented_lines_with_their_first_indented_description() {
+        // A second indented line (ALSA gives several) does not overwrite the first description.
+        let text = "default\n    Default Audio Device\nhw:CARD=PCH,DEV=0\n    HDA Intel PCH, ALC256 Analog\n    Direct hardware device without any conversions\n";
+        assert_eq!(
+            parse_alsa_pcms(text),
+            [
+                device("default", "Default Audio Device"),
+                device("hw:CARD=PCH,DEV=0", "HDA Intel PCH, ALC256 Analog"),
+            ]
+        );
     }
 }
 

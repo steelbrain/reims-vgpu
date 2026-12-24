@@ -3958,7 +3958,7 @@ fn doctor(host: Host) -> Result<i32> {
 /// The host's audio backend, as a VM that names none takes it at a start
 /// ([`install::default_audio_backend`]): the first QEMU on this host that answers gives the
 /// backends it was built with; where none does, the default decides among the usual ones.
-fn host_audio_backend(host: Host) -> String {
+pub(crate) fn host_audio_backend(host: Host) -> String {
     let backends = Profile::supported_on(host)
         .iter()
         .find_map(|&p| install::qemu_binary(p).ok())
@@ -3981,20 +3981,35 @@ fn audio_devices(host: Host) -> Result<i32> {
         );
         return Ok(0);
     }
-    let (outputs, inputs) = crate::os::sound_device_names(&backend);
+    let devices = crate::os::pinnable_devices(&backend);
     println!("host audio backend: {backend}");
-    let show = |title: &str, which: &str, devs: &[String]| {
+    let show = |title: &str, which: &str, devs: &[crate::os::PinnableDevice]| {
         println!("\n{title} (reims-ctl set VM --audio-{which} NAME):");
         if devs.is_empty() {
-            println!("  none found");
+            if let Some(tool) = devices.missing_tool {
+                println!(
+                    "  none found: {tool} is not installed, so the host's devices can't be \
+                          listed here. Install it (its PipeWire bridge, pipewire-pulse) to pin a \
+                          device."
+                );
+            } else {
+                println!("  none found");
+            }
         }
         for d in devs {
-            println!("  {d}");
+            if d.description.is_empty() {
+                println!("  {}", d.name);
+            } else {
+                println!("  {}  ({})", d.description, d.name);
+            }
         }
     };
-    show("microphones", "input", &inputs);
-    show("speakers", "output", &outputs);
-    println!("\noff records or plays silence; default follows the host's default device.");
+    show("microphones", "input", &devices.inputs);
+    show("speakers", "output", &devices.outputs);
+    println!(
+        "\nThe name in parentheses is what to pass to --audio-input/--audio-output.\n\
+         off records or plays silence; default follows the host's default device."
+    );
     Ok(0)
 }
 

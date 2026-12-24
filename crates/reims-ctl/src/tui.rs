@@ -2845,28 +2845,50 @@ impl App {
                      recorded."
                 ),
             ));
-            fields.push(
-                Field::text(
-                    "audio_input",
-                    "Microphone",
-                    &c.audio.input.to_string(),
-                    "off (the VM's own microphone records silence), default (the host's default \
-                     recording device), or a host device's name to pin it to. Pinning a device \
-                     needs a Linux host (PipeWire, PulseAudio or ALSA); macOS and Windows use the \
-                     system default.",
-                )
-                .show_if("audio", &["yes"]),
-            );
-            fields.push(
-                Field::text(
-                    "audio_output",
-                    "Speaker",
-                    &c.audio.output.to_string(),
-                    "off (the speaker plays silence), default (the host's default output device), \
-                     or a host device's name to pin it to, as the microphone is.",
-                )
-                .show_if("audio", &["yes"]),
-            );
+            let can_pin = crate::qemu::host_can_pin(&c.audio.backend, self.host);
+            let devices = if can_pin {
+                let backend = c
+                    .audio
+                    .backend
+                    .clone()
+                    .unwrap_or_else(|| cli::host_audio_backend(self.host));
+                crate::os::pinnable_devices(&backend)
+            } else {
+                crate::os::PinnableDevices::default()
+            };
+            let mic_help = if can_pin {
+                "Off (the microphone records silence), System default (the host's default recording \
+                 device), or a specific host device to pin it to. A pinned microphone can move to \
+                 the host's default device if it is unplugged while the VM runs."
+            } else {
+                "Off (the microphone records silence) or System default (the host's default \
+                 recording device). Pinning a specific device needs a Linux host (PipeWire, \
+                 PulseAudio or ALSA); this host uses the system default."
+            };
+            let speaker_help = if can_pin {
+                "Off (the speaker plays silence), System default (the host's default output \
+                 device), or a specific host device to pin it to."
+            } else {
+                "Off (the speaker plays silence) or System default (the host's default output \
+                 device). Pinning a specific device needs a Linux host (PipeWire, PulseAudio or \
+                 ALSA); this host uses the system default."
+            };
+            fields.push(audio_stream_field(
+                "audio_input",
+                "Microphone",
+                &c.audio.input,
+                &devices.inputs,
+                can_pin,
+                mic_help,
+            ));
+            fields.push(audio_stream_field(
+                "audio_output",
+                "Speaker",
+                &c.audio.output,
+                &devices.outputs,
+                can_pin,
+                speaker_help,
+            ));
         }
         // Not on a Mac, where no VM is given one.
         if crate::webcam::available(c.profile, self.host).is_ok() {
@@ -3935,6 +3957,39 @@ fn webcam_field(current: &Webcam, devices: &[usb::HostDevice]) -> Field {
     )
 }
 
+/// A microphone or speaker field: Off, System default, then each host device of `devices` by the
+/// name a person knows it by ([`crate::os::PinnableDevice::label`]), the technical name stored as
+/// the value. A pinned device not in the list (unplugged, or from another host) is kept, marked, so
+/// the person sees what is set. On a host that can't pin, only Off and System default are offered,
+/// and a device the saved config still names is shown marked.
+fn audio_stream_field(
+    key: &'static str,
+    label: &str,
+    current: &crate::vm::AudioStream,
+    devices: &[crate::os::PinnableDevice],
+    can_pin: bool,
+    help: &str,
+) -> Field {
+    use crate::vm::AudioStream;
+    let mut options = opts(&[("off", "Off"), ("default", "System default")]);
+    if can_pin {
+        for d in devices {
+            options.push((d.name.clone(), d.label().to_string()));
+        }
+        if let AudioStream::Device(name) = current
+            && !options.iter().any(|o| o.0 == *name)
+        {
+            options.push((name.clone(), format!("{name} (not connected)")));
+        }
+    } else if let AudioStream::Device(name) = current {
+        options.push((
+            name.clone(),
+            format!("{name} (this host can't pin a device)"),
+        ));
+    }
+    Field::choice(key, label, options, &current.to_string(), help).show_if("audio", &["yes"])
+}
+
 /// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
 fn wireless_field(on: bool, os: Os) -> Field {
     let help = match os {
@@ -4143,11 +4198,13 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
             _ => Some(true),
         });
     }
+    // The choice's value is the stream's own text ("off", "default" or a device name), which
+    // AudioStream::from_str reads back infallibly.
     if f.is_shown("audio_input") {
-        c.audio.input = f.text("audio_input").trim().parse().unwrap();
+        c.audio.input = f.choice("audio_input").parse().unwrap();
     }
     if f.is_shown("audio_output") {
-        c.audio.output = f.text("audio_output").trim().parse().unwrap();
+        c.audio.output = f.choice("audio_output").parse().unwrap();
     }
     // Hidden on a Mac.
     if f.is_shown("webcam") {
@@ -7235,6 +7292,76 @@ mod tests {
         apply_edit(&mut saved, form(&app), None).unwrap();
         let serial = saved.config.vmapple.unwrap().serial;
         assert_eq!(serial.as_deref(), Some("MYMAC01"));
+    }
+
+    /// The microphone and speaker fields offer Off and System default, then each host device by
+    /// the name a person knows it by; a pinned device the host no longer lists is kept, marked; and
+    /// a host that can't pin offers only Off and System default.
+    #[test]
+    fn the_audio_fields_list_the_host_devices_by_their_descriptions() {
+        use crate::os::PinnableDevice;
+        use crate::vm::AudioStream;
+        let dev = |name: &str, description: &str| PinnableDevice {
+            name: name.into(),
+            description: description.into(),
+        };
+        let devices = [
+            dev("alsa_input.pci.analog", "Built-in Audio Analog Stereo"),
+            dev("usb_mic", ""),
+        ];
+        let options = |f: &Field| match &f.value {
+            crate::form::Value::Choice { options, .. } => options.clone(),
+            _ => panic!("not a choice"),
+        };
+
+        // A pinning host: Off, System default, then each device by its description, the name
+        // stored as the value; a device without a description falls back to its name.
+        let pinned = AudioStream::Device("alsa_input.pci.analog".into());
+        let f = audio_stream_field("audio_input", "Microphone", &pinned, &devices, true, "h");
+        assert_eq!(
+            options(&f),
+            opts(&[
+                ("off", "Off"),
+                ("default", "System default"),
+                ("alsa_input.pci.analog", "Built-in Audio Analog Stereo"),
+                ("usb_mic", "usb_mic"),
+            ])
+        );
+
+        // A pinned device the host no longer lists is kept at the end, marked not connected.
+        let gone = AudioStream::Device("unplugged_mic".into());
+        let f = audio_stream_field("audio_input", "Microphone", &gone, &devices, true, "h");
+        assert_eq!(
+            options(&f).last().unwrap(),
+            &(
+                "unplugged_mic".to_string(),
+                "unplugged_mic (not connected)".to_string()
+            )
+        );
+
+        // A host that can't pin offers only Off and System default.
+        let f = audio_stream_field(
+            "audio_input",
+            "Microphone",
+            &AudioStream::Default,
+            &[],
+            false,
+            "h",
+        );
+        assert_eq!(
+            options(&f),
+            opts(&[("off", "Off"), ("default", "System default")])
+        );
+
+        // But a saved device on such a host is shown, marked, so the person sees what is set.
+        let f = audio_stream_field("audio_output", "Speaker", &gone, &[], false, "h");
+        assert_eq!(
+            options(&f).last().unwrap(),
+            &(
+                "unplugged_mic".to_string(),
+                "unplugged_mic (this host can't pin a device)".to_string()
+            )
+        );
     }
 
     /// A VM's edit form shows reims-vgpu's displays, 1 to 4, and saves the one chosen; on
