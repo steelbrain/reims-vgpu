@@ -354,6 +354,8 @@ void ReimsWlan::dropInterface()
 #if RWLN_AWDL
 IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 {
+	if (awdl && !awdl->there())
+		return kIOReturnError;
 	if (!awdl) {
 		static const uint8_t kNone[6] = {};
 		if (!device.awdlOffered())
@@ -363,14 +365,19 @@ IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 		if (!device.makeAwdl())
 			return kIOReturnNoMemory;
 		ReimsWlanAwdl *made = ReimsWlanAwdl::withController(this, &device.awdl, address);
-		if (!made || !made->publish()) {
+		if (!made || !made->begin()) {
 			if (made)
 				made->detach(this);
 			OSSafeReleaseNULL(made);
 			device.awdl.drop();
 			return kIOReturnError;
 		}
+		// Once started it goes the way macOS ends it, also where the rest of it could not be made.
 		awdl = made;
+		if (!made->publish()) {
+			device.awdl.drop();
+			return kIOReturnError;
+		}
 		setAwdlInterface(made);
 		// The network stack now attaches the interface and names it.
 		made->deferBSDAttach(false);
@@ -381,14 +388,26 @@ IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 	return kIOReturnSuccess;
 }
 
+// The adapter's, as it goes, and the interface's own, where macOS ends that alone.
 void ReimsWlan::dropAwdl()
 {
-	ReimsWlanAwdl *gone = awdl;
-	awdl = nullptr;
+	if (!awdl)
+		return;
+	// The interrupt's handler looks at it under the gate.
+	ReimsWlanAwdl *gone = nullptr;
+	workQueue->runAction(
+	    [](OSObject *owner, void *to, void *, void *, void *) -> IOReturn {
+		    auto *self = static_cast<ReimsWlan *>(owner);
+		    *static_cast<ReimsWlanAwdl **>(to) = self->awdl;
+		    self->awdl = nullptr;
+		    return kIOReturnSuccess;
+	    },
+	    this, &gone, nullptr, nullptr, nullptr);
 	if (!gone)
 		return;
 	gone->unpublish();
 	setAwdlInterface(nullptr);
+	device.awdl.drop();
 	gone->release();
 }
 

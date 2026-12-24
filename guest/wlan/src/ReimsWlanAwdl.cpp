@@ -134,15 +134,19 @@ bool ReimsWlanAwdl::makeTimers()
 
 // The family needs the controller, which its start() takes, before the network stack attaches the
 // interface: deferBSDAttach(false), the controller's, comes last.
+bool ReimsWlanAwdl::begin()
+{
+	deferBSDAttach(true);
+	if (super::start(controller))
+		return true;
+	IOLog("ReimsWlan: no AWDL: macOS's Wi-Fi family refused its interface\n");
+	return false;
+}
+
 bool ReimsWlanAwdl::publish()
 {
 	uint8_t block[0x130] = {};
 	auto *info = reinterpret_cast<RegistrationInfo *>(block);
-	deferBSDAttach(true);
-	if (!super::start(controller)) {
-		IOLog("ReimsWlan: no AWDL: macOS's Wi-Fi family refused its interface\n");
-		return false;
-	}
 	const char *what = nullptr;
 	queue = IO80211SkywalkInterface::getWorkQueue();
 	if (queue)
@@ -161,34 +165,36 @@ bool ReimsWlanAwdl::publish()
 		rwlnPut<uint32_t>(block, 0x40, 6);
 		memcpy(block + 0x108, self, 6);
 		IOSkywalkPacketQueue *queues[] = {submission, sentQueue, receivedQueue};
-		if (registerEthernetInterface(info, queues, 3, pool, pool, 0) != kIOReturnSuccess)
-			what = "the network stack refused it";
 		for (IOSkywalkPacketQueue *each : queues)
-			if (!what && queue->addEventSource(each) != kIOReturnSuccess)
+			if (queue->addEventSource(each) != kIOReturnSuccess)
 				what = "a packet queue was not added";
-	}
-	if (!what) {
-		registerService(kIOServiceAsynchronous);
-		setRunningState(false);
-		gated([this, &what] {
-			what = side->start();
-			published = what == nullptr;
-			return kIOReturnSuccess;
-		});
+		if (!what && registerEthernetInterface(info, queues, 3, pool, pool, 0) != kIOReturnSuccess)
+			what = "the network stack refused it";
 	}
 	if (what) {
 		IOLog("ReimsWlan: no AWDL: %s\n", what);
 		unpublish();
 		return false;
 	}
-	serviceSoon();
+	registerService(kIOServiceAsynchronous);
+	setRunningState(false);
+	// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
+	// now, so it stays where the device refuses its side: one that hears nobody.
+	gated([this] {
+		published = true;
+		if (const char *refusal = side->start())
+			IOLog("ReimsWlan: no AWDL: %s\n", refusal);
+		serviceSoon();
+		return kIOReturnSuccess;
+	});
 	return true;
 }
 
 void ReimsWlanAwdl::unpublish()
 {
-	if (!queue)
+	if (!queue || ended)
 		return;
+	ended = true; // once: the device's side is the controller's, which may go first
 	gated([this] {
 		published = enabled = wanted = on = false;
 		side->stop();
@@ -214,26 +220,27 @@ void ReimsWlanAwdl::unpublish()
 		if (each->getWorkLoop())
 			queue->removeEventSource(each);
 	}
-	drop(passTimer);
-	drop(windowTimer);
-	drop(retryTimer);
-	drop(reportTimer);
 	drop(submission);
 	drop(sentQueue);
 	drop(receivedQueue);
 	drop(pool);
-	drop(queue);
 }
 
 void ReimsWlanAwdl::stop(IOService *provider)
 {
 	unpublish();
+	controller->dropAwdl(); // which may stay, and make another
 	super::stop(provider);
 }
 
 void ReimsWlanAwdl::free()
 {
 	unpublish();
+	drop(passTimer);
+	drop(windowTimer);
+	drop(retryTimer);
+	drop(reportTimer);
+	drop(queue);
 	super::free();
 }
 
@@ -396,7 +403,7 @@ bool ReimsWlanAwdl::takeFrames()
 
 void ReimsWlanAwdl::serviceSoon()
 {
-	if (passTimer)
+	if (published)
 		passTimer->setTimeoutUS(0);
 }
 
@@ -896,8 +903,13 @@ void ReimsWlanAwdl::counted(uint32_t request)
 
 void ReimsWlanAwdl::reportSoon()
 {
-	if (reportTimer && !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
-		reportTimer->setTimeoutMS(1000);
+	if (__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
+		return;
+	const IOReturn soon = gated([this]() -> IOReturn {
+		return published ? reportTimer->setTimeoutMS(1000) : kIOReturnNotReady;
+	});
+	if (soon != kIOReturnSuccess)
+		__atomic_store_n(&reporting, false, __ATOMIC_RELAXED);
 }
 
 void ReimsWlanAwdl::report()

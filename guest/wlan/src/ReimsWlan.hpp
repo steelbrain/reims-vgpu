@@ -72,6 +72,7 @@ public:
 #if RWLN_AWDL
 	// macOS asks for its AWDL interface, under an address of its own: the interface's name.
 	IOReturn makeAwdl(const uint8_t address[6], char *name, size_t size);
+	void dropAwdl();
 	void interrupted(); // the device interrupted, for either of its sides
 #endif
 
@@ -95,7 +96,6 @@ private:
 #endif
 	ReimsWlanInterface *interface;
 #if RWLN_AWDL
-	void dropAwdl();
 	ReimsWlanAwdl *awdl;
 #endif
 

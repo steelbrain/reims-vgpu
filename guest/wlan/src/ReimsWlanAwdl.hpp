@@ -37,11 +37,16 @@ public:
 	// Made and attached to its controller, for an address macOS gave; not registered yet.
 	static ReimsWlanAwdl *withController(ReimsWlan *controller, RwlnSide *side,
 	                                     const uint8_t address[6]);
+	// Starts it under macOS's Wi-Fi family. False: it was refused, and may go.
+	bool begin();
 	// Registers it with macOS as awdl0, with its packets and queues, and starts the device's side.
+	// False: macOS has no awdl0, and the interface stays, out of use, until the adapter goes.
 	bool publish();
-	// The reverse, from wherever it got to.
+	bool there() const { return published; }
+	// The reverse, from wherever it got to. The queue and the timers stay until it is freed, as a
+	// request of macOS's may still be under way.
 	void unpublish();
-	// The controller's: the device interrupted.
+	// The controller's, under the gate: the device interrupted.
 	void serviceSoon();
 
 	void stop(IOService *provider) override;
@@ -128,6 +133,7 @@ private:
 	bool stalled; // the submission queue waits for room
 
 	bool published, enabled;
+	bool ended; // unpublished
 	bool wanted;  // macOS has AWDL on
 	bool on;      // the host has
 	uint32_t given; // of Set, what macOS has set
