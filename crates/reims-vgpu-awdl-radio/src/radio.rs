@@ -12,8 +12,9 @@ use crate::kernel::Wifi;
 use crate::packet::Packets;
 use crate::stamp::Stamp;
 
-/// The most nodes the card knows for the guest at once, the most a guest's end keeps.
-const MOST_KNOWN: usize = 16;
+/// The most nodes the card knows for the guest at once: those a guest's end keeps, and the one that
+/// isn't there.
+const MOST_KNOWN: usize = 17;
 /// How long the host's connection may be away, in microseconds, before the card is asked whether
 /// it still works. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
@@ -21,6 +22,9 @@ const AWAY: u64 = 5_000_000;
 /// How soon after the interfaces were made, in microseconds, a connection that goes away went
 /// because of them.
 const EARLY: u64 = 20_000_000;
+
+/// When the node that isn't there was used last: it never makes room for another.
+const ALWAYS: u64 = u64::MAX;
 
 /// A node the card knows for the guest.
 struct Known {
@@ -86,7 +90,7 @@ impl Radio {
         let owner = wifi.group_owner(card.number, address, channel, mhz)?;
         let listener = wifi.listener(card.number, address)?;
         packets.bind(listener)?;
-        Ok(Radio {
+        let mut radio = Radio {
             connected: connected(&card, &there),
             wifi,
             card,
@@ -101,10 +105,15 @@ impl Radio {
             since: now,
             looked: now,
             away: None,
-        })
+        };
+        // Not every card sends frames for all where its group has no node: it has one that isn't
+        // there, for as long as the group.
+        radio.know(random()?, ALWAYS)?;
+        Ok(radio)
     }
 
-    /// Has the card know the node at `to`, the one not used for the longest making room.
+    /// Has the card know the node at `to`, the one not used for the longest making room where the
+    /// guest or the card has no more.
     ///
     /// # Errors
     /// The kernel's.
@@ -113,22 +122,42 @@ impl Radio {
             known.used = now;
             return Ok(());
         }
-        if self.known.len() >= MOST_KNOWN
-            && let Some(n) =
-                (0..self.known.len()).min_by_key(|n| self.known.get(*n).map(|k| k.used))
-        {
-            let oldest = self.known.swap_remove(n);
-            self.wifi.forget(self.owner, oldest.address)?;
+        if self.known.len() >= MOST_KNOWN {
+            self.forget_one()?;
         }
-        let free = (1..).find(|place| self.known.iter().all(|k| k.place != *place));
-        let place = free.unwrap_or(1);
-        self.wifi.know(self.owner, to, place)?;
+        let mut place = self.free();
+        // Each driver has its own error for a card that knows as many as it can.
+        if let Err(e) = self.wifi.know(self.owner, to, place) {
+            if !self.forget_one()? {
+                return Err(e);
+            }
+            place = self.free();
+            self.wifi.know(self.owner, to, place)?;
+        }
         self.known.push(Known {
             address: to,
             place,
             used: now,
         });
         Ok(())
+    }
+
+    /// The first number no node has.
+    fn free(&self) -> u16 {
+        let free = (1..).find(|place| self.known.iter().all(|k| k.place != *place));
+        free.unwrap_or(1)
+    }
+
+    /// Has the card forget the node not used for the longest, and says whether there was one.
+    fn forget_one(&mut self) -> io::Result<bool> {
+        let nodes = self.known.iter().enumerate();
+        let nodes = nodes.filter(|(_, k)| k.used != ALWAYS);
+        let Some((n, _)) = nodes.min_by_key(|(_, k)| k.used) else {
+            return Ok(false);
+        };
+        let oldest = self.known.swap_remove(n);
+        self.wifi.forget(self.owner, oldest.address)?;
+        Ok(true)
     }
 
     /// Whether both interfaces are there and the group owner is on its channel, which the host's
@@ -176,7 +205,35 @@ impl Radio {
     }
 }
 
+/// An address of no device's.
+///
+/// # Errors
+/// The kernel's.
+pub fn random() -> io::Result<Address> {
+    let mut b = [0_u8; 6];
+    // SAFETY: the buffer is live and of the length given.
+    let got = unsafe { libc::getrandom(b.as_mut_ptr().cast(), b.len(), 0) };
+    if usize::try_from(got) != Ok(b.len()) {
+        return Err(io::Error::last_os_error());
+    }
+    let [first, ..] = &mut b;
+    *first = *first & 0xfc | 2;
+    Ok(Address(b))
+}
+
 /// Whether the host has a connection on `card`.
 pub fn connected(card: &Card, there: &[Interface]) -> bool {
     (there.iter()).any(|i| i.card == card.number && i.kind == STATION && !i.on.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_made_up_address_is_one_a_guest_may_have() {
+        let (a, b) = (random().unwrap(), random().unwrap());
+        assert_ne!(a, b);
+        assert!(crate::gate::is_guests(a, &[]) && crate::gate::is_guests(b, &[]));
+    }
 }

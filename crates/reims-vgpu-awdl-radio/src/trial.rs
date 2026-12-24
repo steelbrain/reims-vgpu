@@ -18,7 +18,7 @@ use crate::host::{self, Seat};
 use crate::kernel::Wifi;
 use crate::memory::Found;
 use crate::packet::{LONGEST, Packets};
-use crate::radio::{Place, Radio, connected};
+use crate::radio::{Place, Radio, connected, random};
 use crate::radiotap;
 use crate::serve::{self, now};
 
@@ -95,19 +95,6 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) => After::Works,
         Err(_) => After::Hung,
     }
-}
-
-/// An address of no device's, for one try.
-fn random() -> io::Result<Address> {
-    let mut b = [0_u8; 6];
-    // SAFETY: the buffer is live and of the length given.
-    let got = unsafe { libc::getrandom(b.as_mut_ptr().cast(), b.len(), 0) };
-    if usize::try_from(got) != Ok(b.len()) {
-        return Err(io::Error::last_os_error());
-    }
-    let [first, ..] = &mut b;
-    *first = *first & 0xfc | 2;
-    Ok(Address(b))
 }
 
 /// Sends frames for all and for a node that isn't there, and says whether they went: whether the
@@ -191,13 +178,6 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_made_up_address_is_one_a_guest_may_have() {
-        let (a, b) = (random().unwrap(), random().unwrap());
-        assert_ne!(a, b);
-        assert!(crate::gate::is_guests(a, &[]) && crate::gate::is_guests(b, &[]));
-    }
 
     #[test]
     fn an_error_that_passes_is_not_the_card_s() {
