@@ -85,12 +85,6 @@ The VM can connect to Bluetooth devices you paired with your computer, such as h
 without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
 your computer. So turn wireless on only for VMs you trust.
 
-In macOS 15.7, 15.8 and 26, an Intel Mac VM also announces AirDrop over Bluetooth LE, where your
-computer's adapter can do it: it needs Bluetooth 5's extended advertising. This begins at the second
-VM start after you install the sharing service. In a VM you install one of these in, or upgrade to
-it, this begins once you shut the VM down and start it again: a restart inside macOS isn't enough.
-No real iPhone has been tried with it, and AirDrop still can't send or receive files in a VM.
-
 We haven't tried a mouse or headset from a shop in a VM yet. A mouse that a second Linux computer
 played over real Bluetooth works, and so does a simulated headset, though we haven't listened to it.
 The [known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits) list what else to
@@ -122,6 +116,12 @@ Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's.
 - If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
   that card for good. To try the card again, remove the services and install them again.
 - One VM can use AirDrop at a time.
+- Other devices find a VM by what it announces over Bluetooth LE. An Intel Mac VM does that in macOS
+  15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins
+  at the second VM start after you install the Bluetooth service. In a VM you install one of these
+  in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
+  macOS isn't enough.
+- We haven't tried a real iPhone with it.
 - The service may change your computer's network settings, which it needs to share the card. It
   touches only the Wi-Fi card, and it can read AirDrop's own radio frames and no other traffic.
 
