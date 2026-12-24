@@ -21,7 +21,13 @@ pub mod widget;
 pub fn run() -> iced::Result {
     let mut start = iced::application(app::App::new, app::App::update, app::App::view)
         .title(app::App::title)
-        .theme(app::App::theme)
+        // Given a theme, macOS and Windows no longer tell the window of the system's: there iced
+        // picks its own light or dark one by it, which the colours here follow ([`theme::tones`]).
+        .theme(|app: &app::App| cfg!(target_os = "linux").then(|| app.theme()))
+        .style(|_, theme| iced::theme::Style {
+            background_color: theme::tones(theme).page,
+            text_color: theme::tones(theme).text,
+        })
         .subscription(app::App::subscription)
         .default_font(theme::SANS)
         .window(window())
