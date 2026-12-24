@@ -6,6 +6,7 @@ use std::ptr::null_mut;
 use super::*;
 use crate::codec::encode::ColourDescription;
 use crate::codec::fuzz_support::Accounting;
+use crate::codec::h264::OutputOrder;
 use crate::codec::h264::sps::Sps;
 use crate::com::{Guid, Hresult, check, guid, system_function};
 use crate::core::runtime::StdRuntime;
@@ -223,6 +224,7 @@ fn pictures_coded_out_of_order_decode_at_their_places() {
             let mut encoder =
                 Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
             let mut decoder = H264Decoder::new_annex_b(&display);
+            decoder.set_output_order(OutputOrder::Display);
             let mut source = TrialPicture::new(size[0], size[1]);
             let mut frames = Vec::new();
             for (i, place) in [0, 2, 1, 4, 3, 6, 5, 7, 9, 8, 11, 10]
