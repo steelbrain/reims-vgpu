@@ -224,12 +224,14 @@ fi
 # QEMU's curses display is disabled there too: Debian's ncurses gives its
 # symbols versions that openSUSE's has not, so an archive built on Debian with
 # it does not start on openSUSE, and on Fedora each start warns of them.
-# reims-ctl never asks QEMU for that display. And QEMU's limit on glib's
-# functions (include/glib-compat.h's GLIB_VERSION_MAX_ALLOWED) is given for
-# every file: the D-Bus code that gdbus-codegen writes includes no header of
-# QEMU's, and calls a function of glib 2.84 where the build's glib has it,
-# which keeps the archive's QEMU from starting on Ubuntu 24.04.
-GLIB_LIMIT=--extra-cflags=-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_66
+# reims-ctl never asks QEMU for that display. And QEMU's limits on glib's
+# functions (include/glib-compat.h's GLIB_VERSION_MAX_ALLOWED, and its
+# GLIB_VERSION_MIN_REQUIRED, which glib refuses above it) are given for every
+# file: the D-Bus code that gdbus-codegen writes includes no header of QEMU's,
+# and calls a function of glib 2.84 where the build's glib has it, which keeps
+# the archive's QEMU from starting on Ubuntu 24.04.
+GLIB_LIMIT="--extra-cflags=-DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_66"
+GLIB_LIMIT+=" -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_66"
 case "$OS/$ARCH" in
   Linux/x86_64)
     PLATFORM=linux-x86_64
