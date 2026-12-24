@@ -595,15 +595,15 @@ mod tests {
     #[test]
     fn the_wait_on_an_emulated_first_boot_notices_its_erasers_crash() {
         use std::io::{BufRead, BufReader, Write};
+        const QUIET: &str = "no core dump for (diskmanagementd) here\n";
         // What each connection's QEMU answers to its reads of the console, in order.
-        let quiet = "no core dump for (diskmanagementd) here\n";
         let consoles: [&[&str]; 3] = [
             &[
-                quiet,
+                QUIET,
                 "made no core dump for pid 7 (mobile",
                 "_obliterator)\n",
             ],
-            &[quiet, "RESET"],
+            &[QUIET, "RESET"],
             &["ERROR"],
         ];
         let dir = crate::testenv::SocketDir::new("eraser-crash");
