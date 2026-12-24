@@ -1886,10 +1886,15 @@ fn a_new_links_signal_is_what_a_scan_heard_of_it() {
     played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
     played.connects(JOINED, LOFT);
     played.reports();
-    let signal = |played: &Played| played.follower.quality_now().unwrap().signal;
-    assert_eq!(signal(&played), -52, "80 % heard");
+    // 80 % heard, and then 68 % of the link.
+    let told = ["quality -52 dBm 433300 kbit/s"];
+    played.after(Duration::from_secs(5));
+    assert_eq!(played.reports(), told);
     played.change(LOFT, POINT, &[("Strength", Arg::Byte(68))]);
-    assert_eq!(signal(&played), -52, "68 % of the link");
+    for _ in 0..3 {
+        played.after(Duration::from_secs(5));
+        assert_eq!(played.reports(), told);
+    }
 }
 
 /// NetworkManager on 6 GHz, and what the station's guest is told: a link's join, channel and
