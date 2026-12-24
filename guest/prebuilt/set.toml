@@ -14,7 +14,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "Binds and routes the owned guest kexts"
-sha256 = "1289fc13424080b7e3c7e1b6268131f1ae6495516b46658d07455c8844d88428"
+sha256 = "62b66224f8994f8bf3bac4602fdf43996d27f53e0acae67bc931b4dded387e4d"
 
 [[kext]]
 BundlePath = "ReimsGraphics.kext"
@@ -24,7 +24,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "The reims-graphics display, accelerator and device control"
-sha256 = "098d5967d7191f9701edc8289e29062a9eb07594cf8d30c399acdff7babb34ac"
+sha256 = "8355bec64f0b71d7cb4cf368c073528ac003a38a037e75a379b0aad6bdfc4330"
 
 [[kext]]
 BundlePath = "RgfxGate.kext"
@@ -44,4 +44,4 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device"
-sha256 = "14b1fb99855cd18b64b77b75670f526a818c1d5aee9f4be531d7b85a98f96fa6"
+sha256 = "389920f62765163c5acc2bb6fe048816b9cb329a16824c7c979da4e843903b25"
