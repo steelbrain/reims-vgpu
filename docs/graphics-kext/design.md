@@ -381,8 +381,11 @@ It was built in stages, which the sections are named after:
     registry root's `GraftClient.ai.aneesiqbal.ReimsGraphics`, and the
     guest boots on. The image carries the set `make -C guest set` builds,
     in this order: Graft.kext, ReimsGraphics.kext and RgfxGate.kext, and
-    the driver of the Wi-Fi device where the VM has one, ReimsWlan.kext for
-    macOS 26 and ReimsWlan15.kext for macOS 15. An arm64 VM's Ambrosia
+    the drivers of the Wi-Fi device where the VM has one, a kext for each
+    macOS: ReimsWlan.kext for macOS 26, then ReimsWlan15.kext to
+    ReimsWlan11.kext. The image build has ReimsWlanAwdl.kext and
+    ReimsWlan15Awdl.kext too, each before its macOS's plain one, for a VM
+    whose host offers AWDL. An arm64 VM's Ambrosia
     bundle has the arm64e set's in the same order, with ReimsWlan.kext,
     ReimsWlan15.kext and ReimsWlan14.kext all for the Wi-Fi device: each starts on its own macOS
     alone.
