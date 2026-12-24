@@ -411,6 +411,8 @@ VM](wireless.md)):
   back. Wait 30 seconds, then disconnect again, or turn Wi-Fi off in the guest.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
   computer, and the guest uses it too.
+- The guest can't join a network that uses WPA3 only. Networks that offer WPA2 and WPA3 work. Join a
+  WPA3-only one on your computer instead, and the guest uses it too.
 - 6 GHz networks aren't in the guest's list. While your computer is on one, the guest shows no Wi-Fi
   connection and stays online over its wired network.
 - While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
