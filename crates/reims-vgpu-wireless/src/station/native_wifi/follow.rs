@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::host::{Does, Scans, admits};
+use super::super::host::{Does, Kept, Scans, admits};
 use super::super::{
     Band, Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Security,
 };
@@ -104,6 +104,7 @@ pub(super) struct Follower {
     /// When the scan that runs is answered with what is known.
     scan: Option<Instant>,
     scans: Scans,
+    kept: Kept,
     join: Option<Joining>,
     /// The profile of the connection the host had before the guest's joins, to go back to where
     /// they fail. It is kept until the host is connected again or the guest leaves, as a join may
@@ -132,6 +133,7 @@ impl Follower {
             seen: None,
             scan: None,
             scans: Scans::default(),
+            kept: Kept::default(),
             join: None,
             earlier: None,
             back: None,
@@ -347,6 +349,7 @@ impl Follower {
 
     fn down(&mut self) {
         self.quality = None;
+        self.kept.clear();
         if self.told.take().is_some() {
             self.report(Report::Connection(None));
         }
@@ -381,7 +384,10 @@ impl Follower {
         match notice {
             Notice::Scanned => {
                 self.scans.ended(now);
+                // Another's scan leaves what is kept: to read the networks each time would show
+                // the user that the location is used, though the guest looks for none.
                 if self.scan.take().is_some() {
+                    self.kept.clear();
                     self.networks(now);
                 }
             }
@@ -529,6 +535,8 @@ impl Follower {
                 networks.push(network);
             }
         }
+        let on = on.map(|on| &on.name);
+        let networks = self.kept.with(networks, on);
         self.report(Report::Networks(networks));
     }
 
@@ -554,11 +562,13 @@ impl Follower {
             }
         }
         let points = self.points(now);
-        if self.told.is_some() {
+        if let Some(told) = &self.told {
             // A connection is not given up for a network the radio does not hear. One that hides
             // its name is heard once the guest has looked for it by its name.
             let points = points.as_ref().map_err(|_| JoinFailure::Other)?;
-            if !points.iter().any(|heard| heard.network.name == join.name) {
+            let on = &told.connection.network.name;
+            let kept = self.kept.of(&join.name, Some(on)).next();
+            if kept.is_none() && !points.iter().any(|heard| heard.network.name == join.name) {
                 return Err(JoinFailure::NotFound);
             }
         }

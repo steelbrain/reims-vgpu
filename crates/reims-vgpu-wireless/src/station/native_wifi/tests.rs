@@ -445,6 +445,51 @@ fn a_scan_that_breaks_the_hosts_link_is_the_last_for_ten_minutes() {
 }
 
 #[test]
+fn a_network_the_host_forgets_between_scans_is_shown_and_joined() {
+    let hears = |played: &Played, names: &[&str]| {
+        let points = names.iter().map(|name| heard(name, &[2]));
+        played.world.lock().points = points.collect();
+    };
+    let scan = |played: &mut Played| {
+        played.scan();
+        if played.asked() == ["scan"] {
+            played.notice(Notice::Scanned);
+        }
+        played.reports()
+    };
+    let mut played = Played::on(true);
+    assert_eq!(scan(&mut played), ["heard Attic Loft Shed"]);
+    hears(&played, &["Attic"]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft Shed"]);
+    // What is heard meanwhile comes to it, also by a scan the guest did not ask for.
+    hears(&played, &["Attic", "Barn"]);
+    played.notice(Notice::Scanned);
+    assert_eq!(scan(&mut played), ["heard Attic Barn Loft Shed"]);
+    hears(&played, &["Attic"]);
+    assert_eq!(scan(&mut played), ["heard Attic Barn Loft Shed"]);
+    // The guest's next scan starts afresh.
+    played.now += Duration::from_secs(60);
+    assert_eq!(scan(&mut played), ["heard Attic"]);
+
+    // The host's own network is never one that was kept.
+    hears(&played, &["Attic", "Loft"]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+    hears(&played, &[]);
+    assert_eq!(scan(&mut played), ["heard Loft"]);
+    played.join_with_key("Loft");
+    assert_eq!(played.asked(), ["connect Loft"]);
+
+    // Nothing is kept past the host's connection.
+    let mut played = Played::on(true);
+    assert_eq!(scan(&mut played), ["heard Attic Loft Shed"]);
+    hears(&played, &["Attic"]);
+    played.ended("Attic", LOST);
+    played.connected("Attic", "Attic", Mode::Auto);
+    assert_eq!(played.reports(), ["down", "up Attic"]);
+    assert_eq!(scan(&mut played), ["heard Attic"]);
+}
+
+#[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);
     for _ in 0..3 {

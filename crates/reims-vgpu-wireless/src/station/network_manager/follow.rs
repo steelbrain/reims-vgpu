@@ -8,7 +8,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use super::super::host::{Scans, admits, hex};
+use super::super::host::{Kept, Scans, admits, hex};
 use super::super::{
     Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Secret, Security,
 };
@@ -215,10 +215,7 @@ pub(super) struct Follower {
     link: bool,
     scan: Option<Scan>,
     scans: Scans,
-    /// What the radio has heard since its last scan's end, while the host is on one network:
-    /// NetworkManager forgets a network 250 s after it was heard last, and the next scan can be
-    /// hours away.
-    kept: Vec<Network>,
+    kept: Kept,
     join: Option<Joining>,
     joins: u64,
     /// The join given up before NetworkManager answered what was last asked for it.
@@ -256,7 +253,7 @@ impl Follower {
             link: false,
             scan: None,
             scans: Scans::default(),
-            kept: Vec::new(),
+            kept: Kept::default(),
             join: None,
             joins: 0,
             given_up: None,
@@ -624,7 +621,7 @@ impl Follower {
                     self.scans.ended(now);
                     // One that broke the link has heard little.
                     if !self.link_lost() {
-                        self.kept = self.heard();
+                        self.kept.renew(self.heard());
                     }
                 }
                 if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {
@@ -970,15 +967,8 @@ impl Follower {
     }
 
     fn networks(&mut self) {
-        let mut networks = self.heard();
-        // The one the host is on is told as it is now, or not at all.
         let on = self.told.as_ref().map(|told| &told.network.name);
-        for kept in self.kept.drain(..) {
-            if Some(&kept.name) != on && !networks.iter().any(|known| known.is(&kept)) {
-                networks.push(kept);
-            }
-        }
-        self.kept.clone_from(&networks);
+        let networks = self.kept.with(self.heard(), on);
         (self.reports)(Report::Networks(networks));
     }
 
@@ -1045,8 +1035,8 @@ impl Follower {
             }
             // A connection is not given up for a network the radio does not hear. One that hides
             // its name is heard once the guest has looked for it by its name.
-            let kept = self.kept.iter().any(|kept| kept.name == name);
-            if !kept && !self.points().any(|(_, heard)| heard.network.name == name) {
+            let kept = self.kept.of(&name, Some(&told.network.name)).next();
+            if kept.is_none() && !self.points().any(|(_, heard)| heard.network.name == name) {
                 self.fail(JoinFailure::NotFound);
                 return;
             }

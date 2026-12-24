@@ -1,6 +1,6 @@
 //! What the radios of a host's own ([`Radio`]) have in common: how the station's calls reach the
-//! radio's thread, how often a host on a network scans, and what a network's channel, width and
-//! rate are told as.
+//! radio's thread, how often a host on a network scans, which networks are shown in between, and
+//! what a network's channel, width and rate are told as.
 
 use std::io;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use super::{Band, Generation, Join, Name, Radio, Secret, Security};
+use super::{Band, Generation, Join, Name, Network, Radio, Secret, Security};
 
 /// What was asked last about scans.
 pub(super) enum Look {
@@ -245,6 +245,41 @@ impl Scans {
         self.scanned = Some(now);
         self.sought.extend(name.map(|name| (name.clone(), now)));
         true
+    }
+}
+
+/// What the radio has heard since a scan's end, while the host is on one network: the host forgets
+/// networks, and the next scan can be hours away ([`Scans`]). NetworkManager does 250 s after it
+/// heard one last; how long Windows knows one has not been measured.
+#[derive(Default)]
+pub(super) struct Kept(Vec<Network>);
+
+impl Kept {
+    /// A scan has ended, after which the host knows the networks `heard`.
+    pub(super) fn renew(&mut self, heard: Vec<Network>) {
+        self.0 = heard;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The networks to show where the host knows those `heard` now. The one it is `on` is told as
+    /// it is now, or not at all.
+    pub(super) fn with(&mut self, mut heard: Vec<Network>, on: Option<&Name>) -> Vec<Network> {
+        for kept in self.0.drain(..) {
+            if Some(&kept.name) != on && !heard.iter().any(|known| known.is(&kept)) {
+                heard.push(kept);
+            }
+        }
+        self.0.clone_from(&heard);
+        heard
+    }
+
+    /// What is kept of the network `name`: nothing of the one the host is `on`.
+    pub(super) fn of(&self, name: &Name, on: Option<&Name>) -> impl Iterator<Item = &Network> {
+        let kept = if on == Some(name) { &[][..] } else { &self.0[..] };
+        kept.iter().filter(move |kept| kept.name == *name)
     }
 }
 
