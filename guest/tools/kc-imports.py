@@ -15,7 +15,9 @@ collection (any of its fileset entries) or exported by a kext before it in the s
 boot linker binds it. A name it lacks keeps the kext out of that release: Ambrosia refuses
 to boot ("it imports X, which neither the kernel collection nor the other kexts define"),
 and OpenCore leaves the name unbound. A kext whose MinKernel and MaxKernel leave the
-collection's release out is not given to it, and is passed over. An x86-64 kext imports
+collection's release out is not given to it, and is passed over; but Ambrosia gives an arm64 guest
+each kext of the set, so there its imports are looked up on every release, and Graft may refuse it
+on those the two leave out. An x86-64 kext imports
 each external undefined name in its symbol table; an arm64e kext each name its chained
 fixups bind. An import that Graft binds at run time (a consumer's) is in neither: those are
 read from the manifest the kext carries for Graft (graft/sdk's ManifestFormat.h), which
@@ -372,7 +374,8 @@ def main(argv):
     status = 0
     release = numbers(re.search(r"Version (\d+\.\d+\.\d+)", version)[1])
     for bundle, exe, since, until in kexts(Path(argv[2])):
-        if numbers(since) > release or (until and numbers(until) < release):
+        meant = numbers(since) <= release and not (until and numbers(until) < release)
+        if not meant and arch != "arm64e":
             print(f"kc-imports: {bundle}: not given to this release, but from Darwin {since} "
                   + (f"to {until}" if until else "on"))
             continue
@@ -395,6 +398,11 @@ def main(argv):
             bound = [each for each in bound if each[0] not in elsewhere]
         lacking = {tried[0]: library for library, tried in bound
                    if not any(each in entries.get(library, ()) for each in tried)}
+        if not meant and (lacking or wrong_slots(kc, manifest)[1]):
+            print(f"kc-imports: {bundle}: Graft will keep it off this release, as it is for Darwin {since} "
+                  + (f"to {until}" if until else "on"))
+            defined |= exports
+            continue
         if lacking:
             status = 1
             print(f"kc-imports: {bundle}: Graft will refuse it: {len(lacking)} of the {len(bound)} names it binds are "

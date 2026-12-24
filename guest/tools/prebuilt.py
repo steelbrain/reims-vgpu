@@ -56,15 +56,17 @@ SET = (
 # The arm64e set, for the arm64 guests Ambrosia boots: from macOS 14 (Darwin 23). arm64 macOS 11
 # to 13 are not supported for now: 13.6 offers the device no MSI, and the kexts have no INTx
 # path. Ambrosia's config bundle places these kexts, each on every release: its Kernel > Add has no
-# kernel bounds. ReimsWlan declares macOS 26's Wi-Fi classes, and Graft keeps it off a release that
-# has others.
+# kernel bounds. So the releases of a kext here are those Graft is to take it on, and its imports must
+# resolve on all (kc-imports.py checks both). ReimsWlan is for macOS 26.6 (Darwin 25.6.0): others,
+# 26.0 among them, have other Wi-Fi classes than it declares.
 MIN_KERNEL_ARM64E = "23.0.0"
 EVERY_ARM64E = (MIN_KERNEL_ARM64E, MAX_KERNEL)
+WLAN_26_ARM64E = ("25.6.0", "25.6.99")
 SET_ARM64E = (
     ("Graft-arm64e.kext", "Binds and routes the owned guest kexts", EVERY_ARM64E),
     ("kext/ReimsGraphics.kext", "The reims-graphics display and accelerator", EVERY_ARM64E),
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY_ARM64E),
-    ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", EVERY_ARM64E),
+    ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26_ARM64E),
 )
 # The kexts Graft binds, and the libraries of the System kernel collection each names in its
 # sources, which staging takes out: OpenCore links a kext against the Boot collection alone.
