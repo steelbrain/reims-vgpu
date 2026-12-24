@@ -15,11 +15,17 @@
 //!   A copy into a 32-bit float depth is the device's copy into the depth aspect, under rt's
 //!   static note `PrecisionNote::RestrictedDepthUpload`: a value within [0, 1] is kept exactly,
 //!   except that a device may store a denormal or -0.0 as +0.0, and a value outside [0, 1] is the
-//!   device's, where Metal keeps it. rt refuses a plane option of a format without its aspect, no
-//!   option of a format of depth and stencil both and, of a multisample texture, a copy into a
-//!   32-bit float depth, one into a texture made without `RenderTarget` usage and one out of a
-//!   texture made without `ShaderRead` usage (`Gap::TextureBytes`), each counted
-//!   (`rt-refused-gap`).
+//!   device's, where Metal keeps it. A colour's copy ignores a plane option, as Metal does without
+//!   its validation layer. rt refuses a plane option of a depth or stencil format without its
+//!   aspect, and no option of a format of depth and stencil both (`Gap::TextureBytes`), each
+//!   counted (`rt-refused-gap`).
+//! - **A multisample texture's copy** from or into a buffer is rt's own draw or kernel, for a
+//!   colour, a stencil and a depth: sample `s` of texel `x` of the region is unit `x * n + s` of
+//!   the buffer's row, `n` the texture's samples. So a row holds `n` units a texel
+//!   ([`buffer_image_ranges`]). rt refuses a copy into a 32-bit float depth, one of a colour held
+//!   in two planes, one into a depth or stencil made without `RenderTarget` usage, one out of
+//!   either made without `ShaderRead` usage, and one out of a colour the device has no element
+//!   left to read through (`Gap::TextureBytes`), each counted (`rt-refused-gap`).
 //! - **`synchronizeTexture:slice:level:`** synchronizes the whole texture, rt's one form: the
 //!   other slices' and levels' bytes the host reads take the GPU's too, which for a Managed
 //!   texture whose host writes reached the GPU (`replaceRegion`, `didModifyRange`) are the
@@ -499,9 +505,9 @@ fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
     }
 }
 
-/// Byte ranges covering exactly the chunks the accepted copy reaches: a row holds a unit of bytes
-/// for each sample of its texels. Only the sync of a copy uses these ranges. The blit itself
-/// retains the original offset, pitches and region.
+/// Byte ranges covering exactly the chunks the accepted copy reaches: a texel is a unit of bytes a
+/// sample, and a colour's is the whole texel whatever `option` names. Only the sync of a copy uses
+/// these ranges. The blit itself retains the original offset, pitches and region.
 fn buffer_image_ranges(
     desc: &rt::TextureDescriptor,
     [width, mut height, mut depth]: [u32; 3],
@@ -523,13 +529,13 @@ fn buffer_image_ranges(
     }
     let format = desc.pixel_format;
     let bytes = match (option, format) {
+        _ if format::aspects(format) == Some(metal2vulkan::vk::ImageAspectFlags::COLOR) => {
+            format::byte_format(format)?.block()?.size
+        }
         (rt::BlitOption::StencilFromDepthStencil, _) | (NONE, rt::PixelFormat::Stencil8) => 1,
         (NONE | rt::BlitOption::DepthFromDepthStencil, rt::PixelFormat::Depth16Unorm) => 2,
         (NONE | rt::BlitOption::DepthFromDepthStencil, rt::PixelFormat::Depth32Float)
         | (rt::BlitOption::DepthFromDepthStencil, rt::PixelFormat::Depth32FloatStencil8) => 4,
-        (NONE, _) if format::aspects(format) == Some(metal2vulkan::vk::ImageAspectFlags::COLOR) => {
-            format::byte_format(format)?.block()?.size
-        }
         _ => return None,
     };
     // At a compressed mip's edge, rt clips a whole block to the edge without changing the
@@ -1132,19 +1138,24 @@ mod tests {
         assert_eq!(combined, None);
     }
 
-    /// A multisample texture's copy reaches a unit of bytes for each sample of a texel.
+    /// A multisample texture's copy reaches a unit of bytes for each sample of a texel, a colour's
+    /// as a stencil's or a depth's; a colour's unit is its whole texel under a plane's option too.
     #[test]
     fn a_multisample_copy_reaches_every_sample_s_bytes() {
         use rt::BlitOption::{DepthFromDepthStencil, StencilFromDepthStencil};
-        use rt::PixelFormat::{Depth16Unorm, Depth32Float, Depth32FloatStencil8, Stencil8};
+        use rt::PixelFormat as Pf;
         let one = rt::TextureType::Type2D;
         let many = rt::TextureType::Type2DMultisample;
         for (format, option, unit) in [
-            (Stencil8, NONE, 1),
-            (Depth16Unorm, NONE, 2),
-            (Depth32Float, NONE, 4),
-            (Depth32FloatStencil8, DepthFromDepthStencil, 4),
-            (Depth32FloatStencil8, StencilFromDepthStencil, 1),
+            (Pf::Stencil8, NONE, 1),
+            (Pf::Depth16Unorm, NONE, 2),
+            (Pf::Depth32Float, NONE, 4),
+            (Pf::Depth32FloatStencil8, DepthFromDepthStencil, 4),
+            (Pf::Depth32FloatStencil8, StencilFromDepthStencil, 1),
+            (Pf::R8Uint, NONE, 1),
+            (Pf::RGBA8Unorm, NONE, 4),
+            (Pf::RGBA8Unorm, DepthFromDepthStencil, 4),
+            (Pf::RGBA8Unorm, StencilFromDepthStencil, 4),
         ] {
             for (texture_type, samples) in [(one, 1), (many, 2), (many, 4)] {
                 let mut desc = rt::TextureDescriptor::new(texture_type, format, 64, 64);
@@ -1493,6 +1504,124 @@ mod tests {
         assert_eq!(read(&depth_out, 64), half);
         assert_eq!(read(&stencil_out, 16), written);
         assert_eq!((counted(gap), counted(unbuilt)), (before.0, before.1 + 1));
+    }
+
+    /// A buffer's bytes go into the samples of a multisampled `R8Uint` texture and out of them, at
+    /// 2 and 4 samples where the device makes the texture, as Chess copies a stencil through one: a
+    /// kernel reads sample `s` of texel `x` of a row as byte `x * n + s` of the buffer's, and the
+    /// copy out writes the bytes back between rows it leaves as they were. A plane's option moves
+    /// the colour all the same, of a texture of one sample too. Nothing is refused.
+    #[test]
+    fn a_multisampled_colour_s_samples_copy_in_and_out_on_vulkan() {
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
+        use crate::core::platform::resource::Library as _;
+        const SAMPLES: &[u8] = include_bytes!("../../../../tests/shaders/compute_samples.metallib");
+        const SIDE: usize = 4;
+        /// The bytes between two rows of the buffers.
+        const PAD: usize = 8;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let done = CommandBufferStatus::COMPLETED;
+        let library = device.new_library(SAMPLES).expect("a metallib");
+        let function = library.expect("a library").new_function("read_samples");
+        let function = function.expect("a function of the table");
+        let state = device.new_compute_pipeline_state_for_function(Some(&function));
+        let state = state.expect("a compute state").expect("a compute state");
+        let before = refusals();
+        let made: Vec<usize> = ([1usize, 2, 4].into_iter())
+            .filter(|&n| {
+                (device.rt()).supports_texture_sample_count(n.try_into().expect("a count"))
+            })
+            .collect();
+        assert!(
+            made.contains(&4),
+            "every device makes textures of 4 samples: {made:?}"
+        );
+        for n in made {
+            // `R8Uint`, `MTLTextureType2DMultisample` past one sample, `ShaderRead` and
+            // `RenderTarget`, Private.
+            let texture = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                texture_type: if n > 1 { 4 } else { 2 },
+                pixel_format: 13,
+                width: SIDE.to_u64(),
+                height: SIDE.to_u64(),
+                sample_count: n.to_u64(),
+                usage: 5,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            let texture = texture.expect("a texture");
+            let row = SIDE * n + PAD;
+            for (seed, option) in [
+                (3u8, 0),
+                (90, DEPTH_FROM_DEPTH_STENCIL),
+                (170, STENCIL_FROM_DEPTH_STENCIL),
+            ] {
+                let byte = |at: usize| seed.wrapping_add(at.to_le_bytes()[0].wrapping_mul(37));
+                let given: Vec<u8> = (0..row * SIDE).map(byte).collect();
+                let buffer = |bytes: &[u8]| {
+                    let made = device.new_buffer_of_length(bytes.len().to_u64(), 0);
+                    let made = made.expect("a buffer");
+                    write(&made, bytes);
+                    made
+                };
+                let (into, out) = (buffer(&given), buffer(&vec![0xee; row * SIDE]));
+                let cmds = vec![
+                    plane(true, &into, &texture, (row.to_u64(), option)),
+                    plane(false, &out, &texture, (row.to_u64(), option)),
+                ];
+                assert_eq!(blit(&queue, cmds), done);
+                let kept = |at: usize| if at % row < SIDE * n { given[at] } else { 0xee };
+                let expected: Vec<u8> = (0..row * SIDE).map(kept).collect();
+                assert_eq!(
+                    read(&out, row * SIDE),
+                    expected,
+                    "{n} samples, option {option}"
+                );
+                if n == 1 {
+                    continue;
+                }
+                let words = buffer(&vec![0; 4 * SIDE * SIDE * n]);
+                let commands = queue.command_buffer().expect("a command buffer");
+                let encoder = commands.compute_encoder().expect("a compute encoder");
+                for cmd in [
+                    ComputeCmd::SetComputePipelineState {
+                        state: Some(&state),
+                    },
+                    ComputeCmd::SetTexture {
+                        texture: Some(&texture),
+                        index: 0,
+                    },
+                    ComputeCmd::SetBuffers {
+                        buffers: &[Some(&words)],
+                        offsets: &[0],
+                        range: NsRange::new(0, 1),
+                    },
+                    ComputeCmd::DispatchThreads {
+                        threads_per_grid: MtlSize::new(SIDE.to_u64(), SIDE.to_u64(), n.to_u64()),
+                        threads_per_threadgroup: MtlSize::new(SIDE.to_u64(), 1, 1),
+                    },
+                    ComputeCmd::EndEncoding,
+                ] {
+                    assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+                }
+                assert_eq!(commands.commit(), Ok(()));
+                commands.wait_until_completed();
+                assert_eq!(commands.status(), done);
+                let samples: Vec<u8> = (0..SIDE * SIDE * n)
+                    .flat_map(|at| {
+                        u32::from(given[at / (SIDE * n) * row + at % (SIDE * n)]).to_le_bytes()
+                    })
+                    .collect();
+                assert_eq!(
+                    read(&words, samples.len()),
+                    samples,
+                    "{n} samples, option {option}"
+                );
+            }
+        }
+        assert_eq!(refusals(), before);
     }
 
     /// The planes of a surface whose rows have no padding go into textures and out of them byte for
