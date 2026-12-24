@@ -139,6 +139,14 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
             .into(),
         can_turn_on: false,
     });
+    wrong.checks.get_or_insert_default().push(Check {
+        ok: false,
+        what: "kvm".into(),
+        detail: "/dev/kvm: permission denied: add yourself to the kvm group (sudo usermod -aG kvm \
+                 $USER) and log in again"
+            .into(),
+        can_turn_on: false,
+    });
     add("03-welcome-problem", wrong.clone(), &same);
     let mut windows = empty.clone();
     windows.checks = Some(vec![Check {
@@ -206,6 +214,10 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
 
     add("30-settings", samples::settings(), &same);
     add("31-settings-all", samples::settings(), &every);
+    add("32-settings-leaving", samples::settings(), &|a| {
+        let _ = a.update(Message::Text("cpus", "3".into()));
+        let _ = a.update(Message::Page(Page::Host));
+    });
 
     add(
         "40-question",
@@ -410,6 +422,24 @@ mod tests {
         }
         app.told(another);
         assert_eq!(app.filling.as_ref().unwrap().form.text("name"), "");
+    }
+
+    /// Going away from a form that was changed asks first; from one that was not, it does not.
+    #[test]
+    fn what_was_filled_in_is_not_lost_without_a_question() {
+        let mut app = app(samples::settings(), Mode::Dark);
+        click(&mut app, "This computer");
+        assert_eq!(app.page, Page::Host);
+        app.page = Page::Vm;
+        let _ = app.update(Message::Text("cpus", "3".into()));
+        click(&mut app, "This computer");
+        assert_eq!(app.page, Page::Vm);
+        click(&mut app, "Keep editing");
+        assert!(app.leaving.is_none());
+        assert_eq!(app.filling.as_ref().unwrap().form.text("cpus"), "3");
+        click(&mut app, "This computer");
+        click(&mut app, "Discard");
+        assert_eq!(app.page, Page::Host);
     }
 
     /// A question takes the clicks: none reaches the page behind it.
