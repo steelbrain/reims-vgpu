@@ -184,20 +184,6 @@ IOReturn ReimsWlan::apple80211VirtualRequest(uint32_t command, int number,
 
 // --- The interface ------------------------------------------------------------------------------
 
-bool ReimsWlanAwdl::publish()
-{
-	queue = controller->getWorkLoop();
-	if (queue)
-		queue->retain();
-	if (!queue || !makeTimers()) {
-		IOLog("ReimsWlan: no AWDL: there is no work loop or timer for it\n");
-		unpublish();
-		return false;
-	}
-	started();
-	return true;
-}
-
 void ReimsWlanAwdl::setEnabled(bool now)
 {
 	gated([this, now] {
@@ -341,9 +327,9 @@ bool ReimsWlanAwdl::sendTaken()
 			break;
 		mbuf_t const frame = takenFrames[takenAt];
 		const size_t length = mbuf_pkthdr_len(frame);
-		const bool sends = carries && length >= RWL_FRAME_MIN && length <= RWL_FRAME_MAX &&
-		                   mbuf_copydata(frame, 0, length, side->transmitBuffer(ring.slot())) == 0;
-		if (sends) {
+		const bool goes = carries && length >= RWL_FRAME_MIN && length <= RWL_FRAME_MAX &&
+		                  mbuf_copydata(frame, 0, length, side->transmitBuffer(ring.slot())) == 0;
+		if (goes) {
 			if (!(side->transmitBuffer(ring.slot())[0] & 1))
 				counters.sentToOne++;
 			ring.filled(static_cast<uint32_t>(length));
@@ -351,7 +337,7 @@ bool ReimsWlanAwdl::sendTaken()
 		} else {
 			counters.dropped++;
 		}
-		reportTransmitStatus(frame, sends ? 0 : ENXIO, nullptr);
+		reportTransmitStatus(frame, goes ? 0 : ENXIO, nullptr);
 	}
 	if (ring.publish())
 		side->ring(1u << RWL_RING_TRANSMIT);

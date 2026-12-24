@@ -156,9 +156,11 @@ bool ReimsWlanAwdl::begin()
 	IOLog("ReimsWlan: no AWDL: macOS's Wi-Fi family refused its interface\n");
 	return false;
 }
+#endif
 
 bool ReimsWlanAwdl::publish()
 {
+#if RWLN_SKYWALK
 	uint8_t block[0x130] = {};
 	auto *info = reinterpret_cast<RegistrationInfo *>(block);
 	const char *what = nullptr;
@@ -192,16 +194,19 @@ bool ReimsWlanAwdl::publish()
 	}
 	registerService(kIOServiceAsynchronous);
 	setRunningState(false);
-	started();
-	return true;
-}
-#endif // RWLN_SKYWALK; the other kind is in ReimsWlanAwdlEthernet.cpp
-
-// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
-// now, so it stays where the device refuses its side: one that hears nobody, until the device
-// takes it.
-void ReimsWlanAwdl::started()
-{
+#else // macOS 13's family has registered it by now
+	queue = controller->getWorkLoop();
+	if (queue)
+		queue->retain();
+	if (!queue || !makeTimers()) {
+		IOLog("ReimsWlan: no AWDL: there is no work loop or timer for it\n");
+		unpublish();
+		return false;
+	}
+#endif
+	// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
+	// now, so it stays where the device refuses its side: one that hears nobody, until the device
+	// takes it.
 	gated([this] {
 		published = true;
 		if (!ready() && wanted)
@@ -209,6 +214,7 @@ void ReimsWlanAwdl::started()
 		serviceSoon();
 		return kIOReturnSuccess;
 	});
+	return true;
 }
 
 void ReimsWlanAwdl::unpublish()
@@ -417,7 +423,7 @@ void ReimsWlanAwdl::restartTransmit()
 	submission->requestDequeue(nullptr, 1);
 }
 
-bool ReimsWlanAwdl::deliver(const uint8_t *frame, uint32_t length)
+inline bool ReimsWlanAwdl::deliver(const uint8_t *frame, uint32_t length)
 {
 	return rwlnGiveFrame(pool, receivedQueue, frame, length);
 }

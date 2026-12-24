@@ -125,7 +125,6 @@ private:
 	bool makeQueues();
 #endif
 	bool makeTimers();
-	void started(); // published: the device's side starts, and starts again until it does
 
 	// The device's side, under the gate.
 	void service();
