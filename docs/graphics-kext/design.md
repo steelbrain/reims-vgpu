@@ -6980,6 +6980,14 @@ How a Metal bundle plugs into macOS, in Apple's own terms:
   The install kext waits for the data volume to mount (`/Library/Preferences`
   appears) and creates the container, with the same class, only where it is
   missing.
+  - *The platform mark (arm64 macOS 14.0 to 14.3.1).* Their dyld loads the arm64e slice of a
+    platform binary only: it adds the file's signature and asks the kernel for its mark
+    (`F_GETSIGSINFO`, `GETSIGSINFO_PLATFORM_BINARY`). Our bundle's is ad-hoc, so dyld found no
+    slice to load ("missing compatible architecture (have 'arm64,arm64e', need '')"), and
+    WindowServer aborted for want of a Metal device every 30 s, the screen black (measured on
+    14.2.1). On kernels before Darwin 23.4 the signature hook adds `CS_PLATFORM_BINARY` to the
+    flags of our bundle's own executable, by the same hash and folder it is admitted by
+    (`rgfx_vsig_flags`). macOS 14.4's dyld no longer asks, and there the hook marks nothing.
   - *Checklist (per supported OS).* The three load hooks and the three install
     hooks are Graft routes of six XNU MAC dispatchers
     (`_mac_file_check_library_validation`, `_mac_file_check_mmap`,

@@ -556,6 +556,8 @@ code:
   region, so it stays mapped until the GPU has let the buffer go, after the device and the window.
   On a Windows host, whose imports write bytes of their pages back as they found them, the pages
   are imported before `SET_SCANOUT` is answered, and the buffer is a range of that import.
+- **The Metal bundle's signature** is marked a platform binary's by RgfxGate on arm64 macOS 14.0 to
+  14.3.1, for its exact hashes in its own folder: those releases' dyld loads no other arm64e image.
 
 ### 9.1 The guest's Wi-Fi kext
 

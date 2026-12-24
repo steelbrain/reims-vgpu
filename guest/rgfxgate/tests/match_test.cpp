@@ -102,6 +102,34 @@ int main() {
 	assert(rgfx_vsig_answer(1, true, nullptr, nullptr, &dropped) == 0);
 	assert(!dropped);
 
+	// --- the platform mark (rgfx_vsig_flags), for a dyld that asks for it --
+	// dyld asks up to macOS 14.3.1 (Darwin 23.3), and from 14.4 no more.
+	assert(rgfx_dyld_asks_platform(23, 0) && rgfx_dyld_asks_platform(23, 3));
+	assert(!rgfx_dyld_asks_platform(23, 4) && !rgfx_dyld_asks_platform(23, 6));
+	assert(!rgfx_dyld_asks_platform(24, 0) && !rgfx_dyld_asks_platform(26, 1));
+	// As the hook decides it: our executable's hash in the bundle's folder is
+	// marked, its other flags kept. A binary beside it with another hash, our
+	// hash outside the folder and one refused stay unmarked, and so does ours
+	// where dyld does not ask.
+	const uint8_t ourHash[1][kRgfxCDHashLen] = {{0xa5, 1, 2, 3}};
+	uint8_t otherHash[kRgfxCDHashLen];
+	memcpy(otherHash, ourHash[0], sizeof(otherHash));
+	otherHash[kRgfxCDHashLen - 1] ^= 1;
+	const char *place = "/Library/GPUBundles";
+	const char *exec = "/Library/GPUBundles/reims-graphics.bundle/Contents/MacOS/reims-graphics";
+	const char *beside = "/Library/GPUBundles/reims-graphics.bundle/Contents/MacOS/other";
+	auto flags = [&](const uint8_t *hash, const char *path, int answer, bool asks) {
+		const bool ours =
+		    rgfx_cdhash_allowed(hash, kRgfxCDHashLen, ourHash, 1) && rgfx_path_under(path, place);
+		return rgfx_vsig_flags(0x2u, answer, ours, asks);
+	};
+	assert(flags(ourHash[0], exec, 0, true) == (0x2u | RGFX_CS_PLATFORM_BINARY));
+	assert(flags(otherHash, beside, 0, true) == 0x2u);
+	assert(flags(otherHash, exec, 0, true) == 0x2u);
+	assert(flags(ourHash[0], "/tmp/reims-graphics", 0, true) == 0x2u);
+	assert(flags(ourHash[0], exec, 1, true) == 0x2u);
+	assert(flags(ourHash[0], exec, 0, false) == 0x2u);
+
 	// --- rootless trusted-class classifier (the Sandbox policy_syscall hook) --
 	const char *OP = RGFX_ROOTLESS_OP;        // "file-write-data"
 	const char *CLS = RGFX_ROOTLESS_CLASS;    // "KernelExtensionManagement"

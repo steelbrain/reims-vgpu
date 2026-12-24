@@ -119,3 +119,25 @@ static inline int rgfx_vsig_answer(int refusal, bool ours, char **desc, size_t *
 	}
 	return 0;
 }
+
+// CS_PLATFORM_BINARY (XNU's osfmk/kern/cs_blobs.h): the code-signing flag of a
+// platform binary, which an image has by its signature being Apple's.
+#define RGFX_CS_PLATFORM_BINARY 0x04000000u
+
+// Whether an arm64 guest's dyld loads arm64e images of platform binaries only.
+// Up to macOS 14.3.1 (Darwin 23.3) it asks the kernel for each file's mark
+// (F_GETSIGSINFO, GETSIGSINFO_PLATFORM_BINARY) and passes over the arm64e slice
+// of one without it, so WindowServer found no Metal device in our bundle and
+// aborted. From macOS 14.4 (Darwin 23.4) it does not ask.
+static inline bool rgfx_dyld_asks_platform(int darwin_major, int darwin_minor) {
+	return darwin_major < 23 || (darwin_major == 23 && darwin_minor < 4);
+}
+
+// The code-signing flags of an image whose signature the hook answers with
+// `answer`: `flags` with the platform mark, for our bundle's executable (`ours`,
+// as rgfx_vsig_answer's) once it is admitted, on a guest whose dyld asks for it;
+// `flags` as they are for any other image, a refused one and a later macOS.
+static inline unsigned int rgfx_vsig_flags(unsigned int flags, int answer, bool ours,
+                                           bool dyld_asks_platform) {
+	return answer == 0 && ours && dyld_asks_platform ? flags | RGFX_CS_PLATFORM_BINARY : flags;
+}
