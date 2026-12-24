@@ -13,6 +13,11 @@
 //!   held of the two there are, as the attribute of an input sample
 //!   (`MFSampleExtension_VideoEncodeQP`) was ignored (measured, Intel UHD Graphics 630, driver
 //!   31.0.101.2140, 2026-12-24).
+//! - **Its speed** is its fastest, where it has the setting
+//!   (`CODECAPI_AVEncCommonQualityVsSpeed` at 0). Each picture's QP is the guest's, so what the
+//!   setting gives up is bytes: at 1920x1080 a picture was coded in 9.6 ms for 12.4 at the
+//!   encoder's own setting, and at 1280x720 took 0.5% more bytes at one QP with the same mean
+//!   error (measured, the same GPU and day).
 //! - **The stream** is the encoder's own, its headers included, read and put in the guest's form
 //!   by [`crate::codec::encode::h264_written`].
 //! - **The source** is copied by the CPU into a buffer of system memory for each picture.

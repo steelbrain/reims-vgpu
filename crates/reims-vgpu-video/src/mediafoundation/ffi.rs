@@ -198,6 +198,13 @@ pub(super) const CABAC: Guid = guid(
     0x4248,
     [0xa5, 0x0e, 0xe1, 0xb2, 0x55, 0xf7, 0xca, 0xf8],
 );
+/// 0 the fastest, 100 the best.
+pub(super) const QUALITY_VS_SPEED: Guid = guid(
+    0x9833_2df8,
+    0x03cd,
+    0x476b,
+    [0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f],
+);
 
 // The vtable indices of the methods called (the SDK's `<interface>Vtbl` structures).
 const ATTRIBUTES_GET_UINT32: usize = 7;

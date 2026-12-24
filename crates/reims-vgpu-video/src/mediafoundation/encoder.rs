@@ -20,6 +20,9 @@ const SECOND: u64 = 10_000_000;
 /// The QP range of H.264 at 8 bits.
 const MOST_QP: u8 = 51;
 
+/// The encoder's quality against its speed, of 100: its fastest (module doc).
+const SPEED: u32 = 0;
+
 /// An H.264 encoder at a constant QP a picture, one picture in and its access unit out before the
 /// next, with no picture reordered (module doc).
 pub struct Encoder {
@@ -77,7 +80,7 @@ impl Encoder {
             .first()
             .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
         let encoder = Self::of(api, first, settings, runtime)?;
-        encoder.configure(settings)?;
+        encoder.configure(settings, SPEED)?;
         Ok(encoder)
     }
 
@@ -132,8 +135,9 @@ impl Encoder {
         })
     }
 
-    /// Sets the encoder's settings, then its output's type and its input's, and starts it.
-    fn configure(&self, settings: &EncoderSettings) -> Result<(), String> {
+    /// Sets the encoder's settings, its quality against its speed `speed` among them, then its
+    /// output's type and its input's, and starts it.
+    fn configure(&self, settings: &EncoderSettings, speed: u32) -> Result<(), String> {
         let codec = &self.codec;
         // Those `support` finds the encoder to need: a QP a picture and no key frame of its own.
         set_codec(
@@ -149,6 +153,7 @@ impl Encoder {
             (&ffi::LOW_LATENCY, Value::Bool(true)),
             (&ffi::B_PICTURES, Value::U32(0)),
             (&ffi::CABAC, Value::Bool(cabac)),
+            (&ffi::QUALITY_VS_SPEED, Value::U32(speed)),
         ] {
             let _ = set_codec(codec, setting, value);
         }
@@ -469,7 +474,7 @@ pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, Str
     let taken = WIDEST.map(|size| (size, encoder.takes(profile, size)));
     let square = WIDEST.map(|[width, _]| encoder.takes(profile, [width, width]));
 
-    encoder.configure(&settings)?;
+    encoder.configure(&settings, SPEED)?;
     let picture =
         tried(&mut encoder, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
     let (max_size, square) = (taken.into_iter().zip(square))

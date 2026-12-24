@@ -116,7 +116,7 @@ fn measure_the_start() {
         at("the encoder");
         let taken = WIDEST.map(|size| encoder.takes(Profile::H264High, size));
         at("five sizes asked");
-        encoder.configure(&settings).unwrap();
+        encoder.configure(&settings, SPEED).unwrap();
         at("its settings");
         let mut source = TrialPicture::new(TRIED_SIZE[0], TRIED_SIZE[1]);
         let mut out = Vec::new();
@@ -311,14 +311,6 @@ fn measure_the_sizes() {
     }
 }
 
-/// `CODECAPI_AVEncCommonQualityVsSpeed`: 0 the fastest, 100 the best.
-const QUALITY_VS_SPEED: Guid = guid(
-    0x9833_2df8,
-    0x03cd,
-    0x476b,
-    [0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f],
-);
-
 /// Where a picture's time goes, by stage, at each of the encoder's speeds, with samples made for
 /// each picture and with ones kept, and after an idle as a guest leaves; and the bytes and the
 /// quality at each speed: printed, for the arm's docs.
@@ -329,15 +321,13 @@ fn measure_the_stages() {
     let runtime = runtime();
     let ms = |from| runtime.elapsed_since(from).as_secs_f64() * 1e3;
     let api = Api::get().unwrap();
-    let make = |size, speed: Option<u32>| {
+    let make = |size, speed| {
         // Listed anew, as an activation object answers the encoder it made before, shut down.
         let encoders = api.h264_encoders(first_adapter()).unwrap();
         let settings = settings(Profile::H264High, size);
         let encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
-        let before = speed.map(|v| set_codec(&encoder.codec, &QUALITY_VS_SPEED, Value::U32(v)));
-        encoder.configure(&settings).unwrap();
-        let after = speed.map(|v| set_codec(&encoder.codec, &QUALITY_VS_SPEED, Value::U32(v)));
-        (encoder, format!("{before:?} {after:?}"))
+        encoder.configure(&settings, speed).unwrap();
+        encoder
     };
     // `timeBeginPeriod` and `timeEndPeriod`, whose timers QEMU's process runs at 1 ms.
     let period = |name| {
@@ -352,22 +342,18 @@ fn measure_the_stages() {
     // The size, the speed, whether samples are kept, the idle in ms before each picture, whether
     // each picture has the same QP, and whether the process's timers run at 1 ms.
     for (size, speed, kept, idle, one_qp, quick) in [
-        ([1920, 1080], None, false, 0, false, false),
-        ([1920, 1080], None, false, 0, false, true),
-        ([1920, 1080], None, false, 4, false, true),
-        ([1920, 1080], None, true, 0, false, true),
-        ([1920, 1080], None, false, 0, true, true),
-        ([1920, 1080], Some(0), false, 0, false, true),
-        ([1920, 1080], Some(33), false, 0, false, true),
-        ([1920, 1080], Some(66), false, 0, false, true),
-        ([1920, 1080], Some(100), false, 0, false, true),
-        ([1920, 1080], Some(0), false, 4, false, true),
-        ([1920, 1080], Some(0), true, 0, true, true),
-        ([1280, 720], None, false, 0, false, true),
-        ([1280, 720], Some(0), false, 0, false, true),
-        ([1080, 1920], None, false, 0, false, true),
-        ([1080, 1920], Some(0), false, 0, false, true),
-        ([1088, 1920], Some(0), false, 0, false, true),
+        ([1920, 1080], SPEED, false, 0, false, false),
+        ([1920, 1080], SPEED, false, 0, false, true),
+        ([1920, 1080], SPEED, false, 4, false, true),
+        ([1920, 1080], SPEED, true, 0, false, true),
+        ([1920, 1080], SPEED, false, 0, true, true),
+        ([1920, 1080], 50, false, 0, false, true),
+        ([1920, 1080], 100, false, 0, false, true),
+        ([1280, 720], SPEED, false, 0, false, true),
+        ([1280, 720], 50, false, 0, false, true),
+        ([1080, 1920], SPEED, false, 0, false, true),
+        ([1080, 1920], 50, false, 0, false, true),
+        ([1088, 1920], SPEED, false, 0, false, true),
     ] {
         if quick {
             // SAFETY: as above; undone below.
@@ -380,7 +366,7 @@ fn measure_the_stages() {
                 source
             })
             .collect();
-        let (mut encoder, set) = make(size, speed);
+        let mut encoder = make(size, speed);
         let held: Vec<Sample> = (sources.iter())
             .map(|source| encoder.sample(source.planes()).unwrap())
             .collect();
@@ -425,18 +411,19 @@ fn measure_the_stages() {
         each.sort_by(f64::total_cmp);
         let spread = [0, 15, 30, 45, 59].map(|i| format!("{:.1}", each[i])).join(" ");
         eprintln!(
-            "mediafoundation: stages {size:?} speed {speed:?} ({set}) samples kept {kept} idle \
-             {idle} ms, one QP {one_qp}, quick timers {quick}: {:.2} ms: the copy in {copy:.2}, its asking {asked:.2}, given {given:.2}, \
-             coded {coded:.2} ({spread}), read out {read:.2}",
+            "mediafoundation: stages {size:?} speed {speed} samples kept {kept} idle \
+             {idle} ms, one QP {one_qp}, quick timers {quick}: {:.2} ms: the copy in {copy:.2}, \
+             its asking {asked:.2}, given {given:.2}, coded {coded:.2} ({spread}), read out \
+             {read:.2}",
             copy + asked + given + coded + read
         );
     }
     let display =
         Display::open_adapter(Some(first_adapter()), Arc::clone(&runtime)).expect("a VA display");
-    for speed in [None, Some(0), Some(33), Some(66), Some(100)] {
+    for speed in [SPEED, 50, 100] {
         for qp in [24, 32, 40] {
             let size = [1280, 720];
-            let (mut encoder, _) = make(size, speed);
+            let mut encoder = make(size, speed);
             let mut decoder = H264Decoder::new_annex_b(&display);
             let mut source = TrialPicture::new(size[0], size[1]);
             let (mut bytes, mut streams) = (0, Vec::new());
@@ -461,7 +448,7 @@ fn measure_the_stages() {
                 error += mean_error(frame, &source);
             }
             eprintln!(
-                "mediafoundation: speed {speed:?} qp {qp}: {} bytes a picture, a mean error of \
+                "mediafoundation: speed {speed} qp {qp}: {} bytes a picture, a mean error of \
                  {:.3} over {} pictures",
                 bytes / 30,
                 error / frames.len() as f64,
