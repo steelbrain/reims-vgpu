@@ -148,6 +148,11 @@ constexpr uint32_t rgfxMobileWithheldTiming(uint32_t shownTiming, uint32_t start
 {
 	return shownTiming == startTiming ? 0 : shownTiming;
 }
+// How long after WindowServer's last set of a mode, in milliseconds. It sets several for one change:
+// QuartzCore the start timing's as it reads the list, and SkyLight its own pick some milliseconds
+// later, the mode the display showed among them where the list has it again by then (measured on
+// macOS 27.3: a display went back to the withheld mode and stayed at it).
+constexpr uint32_t kRgfxMobileWholeListMs = 1000;
 
 // The mode of the colour and timing IDs set_digital_out_mode takes, in that order: the mode in
 // `modes[0..n)` whose timing has `timingId`, with the display's one colour mode. False for any other

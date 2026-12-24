@@ -1584,9 +1584,13 @@ RgfxIOMFBWord ReimsGraphics::set_digital_out_mode(uint32_t colorId, uint32_t tim
 {
 	Mode mode{};
 	const IOReturn r = setMobileMode(colorId, timingId, &mode);
-	// WindowServer has left the mode a short list lacks: the whole list follows.
-	if (__atomic_exchange_n(&mobileShortList, false, __ATOMIC_SEQ_CST) && mobileChangeCall)
-		thread_call_enter(mobileChangeCall);
+	// WindowServer has left the mode a short list lacks: the whole list follows, once it sets no
+	// other for a while (kRgfxMobileWholeListMs).
+	if (__atomic_load_n(&mobileShortList, __ATOMIC_SEQ_CST) && mobileChangeCall) {
+		uint64_t due = 0;
+		clock_interval_to_deadline(kRgfxMobileWholeListMs, kMillisecondScale, &due);
+		thread_call_enter_delayed(mobileChangeCall, due);
+	}
 	if (logged(kSetDigitalOutMode))
 		IOLog("ReimsGraphics: set_digital_out_mode(%u, %u) = 0x%x: %ux%u at %u.%03u Hz\n", colorId,
 		      timingId, r, mode.width, mode.height, mode.refreshMhz / 1000, mode.refreshMhz % 1000);
