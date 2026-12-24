@@ -588,9 +588,7 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             said.extend(arm64_macos(vm.config.profile, halves));
             said.extend(renewal.flatten());
             if halves.wifi.is_ok() && host.os == Os::Windows {
-                let log = crate::runtime::run_log(&vm.qemu_log());
-                let refused = crate::runtime::last_run_has(&log, REFUSED);
-                said.extend(no_networks(crate::os::wifi_location(), refused));
+                said.extend(no_networks_of(vm, crate::os::wifi_location()));
             }
             said
         }
@@ -628,6 +626,12 @@ const REFUSED: &str = "Windows doesn't let this process see Wi-Fi networks";
 
 /// Where the user looks for Windows' location switches.
 const LOCATION: &str = "in Windows' Settings, under Privacy & security > Location";
+
+/// [`no_networks`] of `vm`, by the log of its last run.
+fn no_networks_of(vm: &Vm, location: Option<bool>) -> Option<String> {
+    let log = crate::runtime::run_log(&vm.qemu_log());
+    no_networks(location, crate::runtime::last_run_has(&log, REFUSED))
+}
 
 /// Why macOS may find no networks with a Windows host's Wi-Fi there, and what to look at: Windows
 /// `refused` them to the VM's last run, or its `location` is off ([`crate::os::wifi_location`]).

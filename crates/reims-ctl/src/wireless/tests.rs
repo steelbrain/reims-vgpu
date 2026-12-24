@@ -378,6 +378,31 @@ fn a_location_that_is_off_is_told() {
     }
 }
 
+/// The library's line of Windows' refusal, in QEMU's log of the VM's last run, has the warning name
+/// the location switch though the switches read as on; no such line, or one of a run before, none.
+#[test]
+fn a_refusal_in_the_vms_log_names_the_location_switch() {
+    let env = crate::testenv::Env::new("wifi-refused");
+    let config = "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+                  disk = \"disk.qcow2\"\n[q35]\nopencore = \"opencore.qcow2\"\n\
+                  firmware_code = \"OVMF_CODE.fd\"\nfirmware_vars = \"OVMF_VARS.fd\"\n";
+    let vm = Vm {
+        dir: env.root.join("t"),
+        config: toml::from_str(config).unwrap(),
+    };
+    std::fs::create_dir_all(vm.qemu_log().parent().unwrap()).unwrap();
+    let said = |log: &str| {
+        std::fs::write(vm.qemu_log(), log).unwrap();
+        no_networks_of(&vm, Some(true))
+    };
+    let refused = "reims-vgpu: station: Windows doesn't let this process see Wi-Fi networks: its \
+                   location setting is off for desktop apps\n";
+    let names = said(&format!("qemu -M q35\n----\nready\n{refused}more\n")).unwrap();
+    assert!(names.contains("Privacy & security > Location"), "{names}");
+    assert_eq!(said("qemu -M q35\n----\nready\n"), None);
+    assert_eq!(said(&format!("{refused}----\nready\n")), None);
+}
+
 /// The two addresses follow the network card's in its last byte, past its end too, in QEMU's
 /// form.
 #[test]
