@@ -35,7 +35,11 @@ pub fn of(said: &str) -> Vec<String> {
         let mut at = 0;
         while let Some(rest) = line.get(at..).filter(|r| !r.is_empty()) {
             let word = at == 0 || line[..at].ends_with([' ', '(']);
-            let command = if word && starts(rest) { whole(rest) } else { "" };
+            let command = if word && starts(rest) {
+                whole(rest)
+            } else {
+                ""
+            };
             add(command);
             let next = rest.chars().next().map_or(1, char::len_utf8);
             at += command.len().max(next);
@@ -147,7 +151,10 @@ mod tests {
         }
         let note = runtime::map_count_note(65_530, 8192).unwrap();
         let (_, raise) = runtime::max_map_count(8192);
-        names(&note, &[&format!("sudo sysctl -w vm.max_map_count={raise}")]);
+        names(
+            &note,
+            &[&format!("sudo sysctl -w vm.max_map_count={raise}")],
+        );
     }
 
     /// The packages that a distribution, or Homebrew, has of what is missing.

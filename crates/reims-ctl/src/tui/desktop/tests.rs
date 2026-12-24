@@ -379,7 +379,10 @@ fn the_hypervisor_platform_is_turned_on_once() {
     assert!(!checks_of(&[restart])[0].can_turn_on);
     told(&mut desk, Event::Ask(Ask::TurnOn));
     assert!(!desk.board().turning_on, "nothing is off");
-    told(&mut desk, Event::Checks(checks_of(std::slice::from_ref(&off))));
+    told(
+        &mut desk,
+        Event::Checks(checks_of(std::slice::from_ref(&off))),
+    );
     assert!(desk.board().checks.unwrap()[0].can_turn_on);
     told(&mut desk, Event::Ask(Ask::TurnOn));
     assert!(desk.board().turning_on);
