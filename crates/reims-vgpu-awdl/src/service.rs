@@ -64,6 +64,9 @@ pub struct Plan {
 pub enum Order {
     /// Say which channels a guest that starts now is to plan for. The radio is put on none for it.
     Which,
+    /// Say whether the host's card can carry the link. One that was never tried is tried for it,
+    /// which takes some seconds.
+    Can,
     /// Put a radio on the air for a node at this address, whose guest was told these channels: it
     /// is on one of them, or on channel 6, for as long as this stream has it.
     Join(Address, Channels),
@@ -83,6 +86,8 @@ pub enum Order {
 pub enum Report {
     /// What a guest is to plan for.
     May(Plan),
+    /// Whether the host's card can carry the link, and a sentence that says so to the host's user.
+    Can(bool, String),
     /// The radio is on the air, and serves this.
     Joined(Served),
     /// It can't be now: the host's own connection needs the radio, or another guest has it.
@@ -134,6 +139,7 @@ impl Order {
     pub fn bytes(&self) -> Vec<u8> {
         match self {
             Order::Which => message(3, &[]),
+            Order::Can => message(4, &[]),
             Order::Join(address, channels) => message(1, &[&address.0, &[channels.0]]),
             Order::Send { number, one, bytes } => {
                 message(2, &[&number.to_le_bytes(), &[u8::from(*one)], bytes])
@@ -147,6 +153,7 @@ impl Order {
         let order = match r.u8()? {
             1 => Order::Join(r.address()?, Channels(r.u8()?)),
             3 => Order::Which,
+            4 => Order::Can,
             2 => {
                 return Some(Order::Send {
                     number: r.array().map(u64::from_le_bytes)?,
@@ -165,6 +172,7 @@ impl Report {
     pub fn bytes(&self) -> Vec<u8> {
         match self {
             Report::May(plan) => message(6, &[&[plan.channels.0], &plan.ht, &plan.vht]),
+            Report::Can(can, says) => message(7, &[&[u8::from(*can)], says.as_bytes()]),
             Report::Joined(s) => message(1, &[&[s.channel], &s.slots.0.to_le_bytes()]),
             Report::Busy => message(2, &[]),
             Report::Refused => message(3, &[]),
@@ -215,6 +223,10 @@ impl Report {
                 ht: r.array()?,
                 vht: r.array()?,
             }),
+            7 => {
+                let can = flag(&mut r)?;
+                return Some(Report::Can(can, String::from_utf8(r.rest().to_vec()).ok()?));
+            }
             _ => return None,
         };
         r.is_empty().then_some(report)
@@ -268,6 +280,7 @@ mod tests {
         let bytes = vec![0xd0; 30];
         for order in [
             Order::Which,
+            Order::Can,
             Order::Join(Address([2, 0, 0, 0, 0, 1]), Channels::C149),
             Order::Send {
                 number: 1 << 40,
@@ -287,6 +300,7 @@ mod tests {
                 ht: [1; 26],
                 vht: [2; 12],
             }),
+            Report::Can(true, "It can.".into()),
             Report::Joined(served),
             Report::Busy,
             Report::Refused,
@@ -348,6 +362,7 @@ mod tests {
             &[1, 2, 3],
             &[3, 0],
             &[6],
+            &[7, 1, 0xff],
             &[2, 0],
             &[5, 0, 0, 0, 0, 0, 0, 0, 0, 2],
         ] {

@@ -142,6 +142,10 @@ impl State {
 
     fn order(&mut self, number: u32, order: Order) {
         match order {
+            Order::Can => {
+                let says = "This is the made-up air, which every computer can have.";
+                self.tell(number, &Report::Can(true, says.into()));
+            }
             Order::Which => {
                 let plan = self.plan;
                 self.tell(number, &Report::May(plan));
