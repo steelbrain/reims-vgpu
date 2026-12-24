@@ -7271,15 +7271,18 @@ fn a_guest_told_of_little_memory_learns_whether_a_texture_was_made() {
         .push("newTextureWithDescriptor:", Step::OutOfMemory);
     guest.send(&device, texture_create(obj(1, 2), 2));
     assert_eq!(ask(&mut guest, obj(1, 2)), (RGFX_STATUS_REFUSED, 0));
-    let at = RGFX_CONTROL_SUBMIT_OFFSET + std::mem::offset_of!(RgfxRingHeader, memory_room) as u64;
-    let told = || (device.control.region.atomic_u32(at)).load(Ordering::Acquire);
+    let at = RGFX_CONTROL_SUBMIT_OFFSET as usize + std::mem::offset_of!(RgfxRingHeader, memory_room);
+    // SAFETY: the region is the device's, mapped while it lives, and `memory_room` a word of the
+    // control submission ring's header, which the host writes atomically.
+    let word = unsafe { AtomicU32::from_ptr(device.region_base().add(at).cast()) };
+    let told = || word.load(Ordering::Acquire);
     let room = u32::try_from(crate::platform::FAKE_MEMORY_ROOM >> 20).unwrap() + 1;
     assert!(eventually(|| told() == room), "{} told, not {room}", told());
     // A restored header holds the word of the host the VM was saved on: the device has told its
     // own by the time it goes on.
     for _ in 0..50 {
         device.quiesce().unwrap();
-        (device.control.region.atomic_u32(at)).store(7, Ordering::Release);
+        word.store(7, Ordering::Release);
         device.unquiesce();
         assert_eq!(told(), room);
     }

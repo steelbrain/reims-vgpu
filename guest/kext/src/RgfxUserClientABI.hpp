@@ -93,10 +93,11 @@ enum {
 	// MANAGED_BUFFER_CREATE, BUFFER_DID_MODIFY_RANGE and BUFFER_ESCAPED), each whole (its
 	// header's type and size set, the size its type's; the kext stamps its seqno) and of an
 	// object in the client's context, at most kRgfxSubmitBatchBytes in all; out: how many were
-	// posted, with the memory the device has left (rgfxSubmitBatchOut), in their order, each as kRgfxAccelMethodSubmit posts it (a destroy of one of the
-	// client's command queues ends the queue as Submit's does, after the messages before it; an
-	// object made for a context closed since is destroyed behind it). None is posted where any is
-	// not such a message (kIOReturnBadArgument). Succeeds with fewer than all only where the
+	// posted, with the memory the device has left (rgfxSubmitBatchOut), in their order, each as
+	// kRgfxAccelMethodSubmit posts it (a destroy of one of the client's command queues ends the
+	// queue as Submit's does, after the messages before it; an object made for a context closed
+	// since is destroyed behind it). None is posted where any is not such a message
+	// (kIOReturnBadArgument). Succeeds with fewer than all only where the
 	// control ring stayed full or the device stopped: the rest were not posted, and go in a later
 	// call, before anything else of the client's.
 	// With three scalars in and two out (kRgfxKextFeatureQueuePublish): one of the client's
@@ -449,17 +450,17 @@ enum {
 // and in the high half the control ring's `memory_room` as the kext then read it, the memory the
 // device has left for GPU objects in MiB, plus 1, or 0 where it tells none
 // (reims_graphics_wire.h's RgfxRingHeader).
-static inline uint64_t rgfxSubmitBatchOut(uint32_t posted, uint32_t memoryRoom)
+static inline unsigned long long rgfxSubmitBatchOut(unsigned posted, unsigned memoryRoom)
 {
-	return (uint64_t)posted | (uint64_t)memoryRoom << 32;
+	return (unsigned long long)posted | (unsigned long long)memoryRoom << 32;
 }
-static inline uint32_t rgfxSubmitBatchPosted(uint64_t out)
+static inline unsigned rgfxSubmitBatchPosted(unsigned long long out)
 {
-	return (uint32_t)out;
+	return (unsigned)out;
 }
-static inline uint32_t rgfxSubmitBatchRoom(uint64_t out)
+static inline unsigned rgfxSubmitBatchRoom(unsigned long long out)
 {
-	return (uint32_t)(out >> 32);
+	return (unsigned)(out >> 32);
 }
 
 // kRgfxAccelMethodSubmit's flags, its optional scalar in.
