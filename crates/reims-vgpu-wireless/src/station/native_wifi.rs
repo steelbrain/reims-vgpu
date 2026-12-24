@@ -31,7 +31,7 @@
 //!
 //! A network the radio hears to take WPA2 and WPA3 is joined with the guest's password by the
 //! user's profile for either, and by a new one for WPA2, which opens it also where the radio has
-//! no WPA3.
+//! no WPA3. One that hears the network on 6 GHz has it, and the new profile is for WPA3.
 //!
 //! Which access point of the network to use, Windows chooses. It ends a radio's connection as it
 //! starts another. So a join that fails, or is given up, has the earlier connection made again; it

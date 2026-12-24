@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::super::host::{Does, admits};
 use super::super::{
-    Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Security,
+    Band, Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Security,
 };
 use super::Refusal;
 use super::calls::{
@@ -597,7 +597,7 @@ impl Follower {
     }
 
     /// Joins by a new profile with the guest's key.
-    fn make(&mut self, join: Join, due: Instant, now: Instant) -> Result<(), JoinFailure> {
+    fn make(&mut self, mut join: Join, due: Instant, now: Instant) -> Result<(), JoinFailure> {
         let points = self.points(now).unwrap_or_default();
         let named: Vec<&Heard> = points
             .iter()
@@ -621,6 +621,12 @@ impl Follower {
                 .is_some_and(|security| admits(security, join.security))
         };
         let auto = !self.saved(&join.name, now).iter().any(another);
+        // 6 GHz has WPA3 alone, so a radio that hears the network there does that, and a profile
+        // for WPA2 would keep it from there.
+        let six = named.iter().any(|heard| heard.network.band == Band::Six);
+        if six && join.security == Security::Wpa2Wpa3 {
+            join.security = Security::Wpa3;
+        }
         let taken = self
             .ask(now, |calls, radio| calls.profiles(radio))
             .map_err(|_| JoinFailure::Other)?;

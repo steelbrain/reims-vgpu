@@ -467,9 +467,9 @@ fn a_join_by_a_new_profile() {
 /// without
 #[test]
 fn a_password_opens_a_network_of_both_by_wpa2() {
-    let joined = |ways: &[u8], saved: &[&str]| {
+    let tried = |points: Vec<Point>, saved: &[&str]| {
         let mut with = world(false);
-        with.points = vec![heard("Loft", ways)];
+        with.points = points;
         let own = saved.iter().map(|login| profile("Loft", "Loft", login));
         with.profiles = own.collect();
         let mut played = Played::with(with);
@@ -480,6 +480,7 @@ fn a_password_opens_a_network_of_both_by_wpa2() {
         let login = logins.find(|login| given.contains(&format!(">{login}<")));
         (played.asked().join(", "), login.unwrap_or_default())
     };
+    let joined = |ways: &[u8], saved: &[&str]| tried(vec![heard("Loft", ways)], saved);
     let new = |login| ("connect new".to_owned(), login);
     let own = || ("connect Loft".to_owned(), "");
     assert_eq!(joined(&[2, 8], &[]), new("WPA2PSK"));
@@ -488,6 +489,12 @@ fn a_password_opens_a_network_of_both_by_wpa2() {
     assert_eq!(joined(&[2, 8], &["WPA2PSK"]), own());
     assert_eq!(joined(&[2, 8], &["WPA3SAE"]), own());
     assert_eq!(joined(&[8], &["WPA2PSK"]), new("WPA3SAE"));
+    // A radio that hears it on 6 GHz too does WPA3.
+    let mut six = heard("Loft", &[8]);
+    six.khz = 5_955_000;
+    let both = || vec![heard("Loft", &[2, 8]), six.clone()];
+    assert_eq!(tried(both(), &[]), new("WPA3SAE"));
+    assert_eq!(tried(both(), &["WPA2PSK"]), own());
 }
 
 /// An open network that has the name of the user's own is not one the host joins by itself
