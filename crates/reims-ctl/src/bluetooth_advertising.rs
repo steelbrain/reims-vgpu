@@ -14,10 +14,11 @@
 //!   start after the service's install goes without the argument.
 //!
 //! The adapter's side goes by the argument too: QEMU gets [`VARIABLE`] where the image holds it and
-//! the same conditions hold ([`told`]), and the service tells no other guest that its adapter has
-//! LE Extended Advertising.
+//! the service is the one beside QEMU ([`told`]), and the service tells no other guest that its
+//! adapter has LE Extended Advertising. Of an adapter that lacks it, the service tells none.
 
 use crate::bluetooth_address::Address;
+use crate::bluetooth_sharing::Files;
 use crate::opencore::Named;
 use crate::vm::Vm;
 use std::path::Path;
@@ -36,7 +37,13 @@ pub const VARIABLE: &str = "REIMS_VGPU_BLUETOOTH_SETS";
 
 /// What the OpenCore image of `vm`, which has a Bluetooth adapter at this start, is to name.
 pub fn named(vm: &Vm) -> Named {
-    if uses(vm, &host_leaves_sets) {
+    let leaves = Files::host().leaves_sets(&crate::bluetooth_address::of_controller);
+    named_where(vm, leaves)
+}
+
+/// [`named`] where the host `leaves` a guest sets, or not.
+fn named_where(vm: &Vm, leaves: bool) -> Named {
+    if leaves && crate::macos::holds_only(vm, &RELEASES) {
         Named::AdapterWithSets
     } else {
         Named::Adapter
@@ -44,23 +51,16 @@ pub fn named(vm: &Vm) -> Named {
 }
 
 /// Whether `vm`, which has a Bluetooth adapter at this start, uses its sets: macOS in it has the
-/// argument, as its image stands, and may have it.
+/// argument, as its image stands. What the service wrote of the adapter doesn't count here: a VM
+/// that comes back from a suspend runs with the argument it had, also where the service was
+/// installed anew since and has yet to write.
 pub fn told(vm: &Vm) -> bool {
-    told_where(vm, &host_leaves_sets)
+    told_by(vm, &|| Files::host().is_this_installs())
 }
 
-/// [`told`] where the host leaves a guest sets by `leaves`.
-fn told_where(vm: &Vm, leaves: &dyn Fn() -> bool) -> bool {
-    crate::opencore::uses_bluetooth_sets(vm) && uses(vm, leaves)
-}
-
-/// Whether macOS in `vm` is to use the sets, which the host leaves it by `leaves`.
-fn uses(vm: &Vm, leaves: &dyn Fn() -> bool) -> bool {
-    leaves() && crate::macos::holds_only(vm, &RELEASES)
-}
-
-fn host_leaves_sets() -> bool {
-    crate::bluetooth_sharing::Files::host().leaves_sets(&crate::bluetooth_address::of_controller)
+/// [`told`] where `this_installs` says whether the service is the one beside QEMU.
+fn told_by(vm: &Vm, this_installs: &dyn Fn() -> bool) -> bool {
+    crate::opencore::uses_bluetooth_sets(vm) && this_installs()
 }
 
 /// How many sets a guest gets on the adapter with `address`, as the service wrote down in `file`;
@@ -75,8 +75,6 @@ pub fn written(file: &Path, address: Address) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SETS_ARGUMENT: &str = "bt_pcie_srs=1";
 
     /// The service's word is of its adapter alone, and whole.
     #[test]
@@ -99,43 +97,44 @@ mod tests {
         }
     }
 
-    /// The argument and the adapter's sets go together: a start gives both to a macOS 26 alone,
-    /// where the host leaves it sets, and the sets to no guest without the argument.
+    /// The adapter's sets go with the argument, whoever wrote it, and only with the service of this
+    /// install: not to a VM without it, nor to an arm64 one, which has no OpenCore image.
     #[test]
     fn only_a_guest_with_the_argument_is_told_of_sets() {
         let env = crate::testenv::Env::new("guests-told-of-sets");
+        for (args, has) in [
+            ("-v", false),
+            ("bt_pcie_srs=0", false),
+            ("bt_pcie_srs=1 bt_pcie_srs=0", false),
+            ("bt_pcie_srs=1", true),
+            ("bt_pcie_srs=1 -v bt-transport-override=0", true),
+        ] {
+            let mut vm = crate::opencore::tests::with_boot_args(&env.root, args);
+            assert_eq!(told_by(&vm, &|| true), has, "{args}");
+            assert!(!told_by(&vm, &|| false), "{args}");
+            vm.config.q35 = None;
+            vm.config.profile = crate::host::Profile::VmappleArm64;
+            assert!(!told_by(&vm, &|| true), "{args}");
+        }
+    }
+
+    /// A start gives the argument to a macOS 26 alone, and with it the sets; both go where the host
+    /// leaves it none.
+    #[test]
+    fn a_start_gives_the_argument_and_the_sets_together() {
+        let env = crate::testenv::Env::new("argument-and-sets");
         let vm = crate::opencore::tests::with_boot_args(&env.root, "-v");
-        let starts = |vm: &Vm, leaves: bool| {
-            let named = match uses(vm, &|| leaves) {
-                true => Named::AdapterWithSets,
-                false => Named::Adapter,
-            };
-            crate::opencore::match_bluetooth(vm, named).unwrap();
-            told_where(vm, &|| leaves)
+        let starts = |leaves| {
+            crate::opencore::match_bluetooth(&vm, named_where(&vm, leaves)).unwrap();
+            told_by(&vm, &|| true)
         };
         for (version, build, has) in [("15.8.2", "24H222", false), ("26.7.2", "25G332", true)] {
             crate::macos::tests::macos_disk(&vm.disk(), version, build);
-            assert!(!told_where(&vm, &|| true), "{version}, before its start");
-            assert!(!starts(&vm, false), "{version}, no sets");
-            assert_eq!(starts(&vm, true), has, "{version}");
-            assert_eq!(crate::opencore::uses_bluetooth_sets(&vm), has, "{version}");
-            // A service of another install since, or another adapter.
-            assert!(!told_where(&vm, &|| false), "{version}");
-            crate::opencore::match_bluetooth(&vm, Named::Nothing).unwrap();
+            assert!(!starts(false), "{version}");
+            assert_eq!(starts(true), has, "{version}");
+            // As it comes back from a suspend: nothing but its image is asked.
+            assert_eq!(told_by(&vm, &|| true), has, "{version}");
+            assert!(!starts(false), "{version}");
         }
-        // An argument the user wrote is as good as reims-ctl's, and as little for macOS 15.
-        let vm = crate::opencore::tests::with_boot_args(&env.root, SETS_ARGUMENT);
-        for (version, build, has) in [("26.7.2", "25G332", true), ("15.8.2", "24H222", false)] {
-            crate::macos::tests::macos_disk(&vm.disk(), version, build);
-            assert_eq!(told_where(&vm, &|| true), has, "{version}");
-        }
-        let vm = crate::opencore::tests::with_boot_args(&env.root, "bt_pcie_srs=0");
-        crate::macos::tests::macos_disk(&vm.disk(), "26.7.2", "25G332");
-        assert!(!starts(&vm, true));
-        // An arm64 VM has no OpenCore image, and so no such argument.
-        let mut arm64 = crate::opencore::tests::with_boot_args(&env.root, SETS_ARGUMENT);
-        arm64.config.q35 = None;
-        arm64.config.profile = crate::host::Profile::VmappleArm64;
-        assert!(!told_where(&arm64, &|| true));
     }
 }

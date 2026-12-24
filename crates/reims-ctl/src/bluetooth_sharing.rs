@@ -293,10 +293,20 @@ impl Files {
         carried: Option<&Path>,
         user: u32,
     ) -> bool {
-        carried.is_some_and(|program| !self.stale(program, user))
+        self.is_carried(carried, user)
             && (self.shared_address(address_of))
                 .and_then(|address| bluetooth_advertising::written(&self.state.join(SETS), address))
                 .is_some_and(|sets| sets > 0)
+    }
+
+    /// Whether the Bluetooth sharing service installed is the one this install carries.
+    pub fn is_this_installs(&self) -> bool {
+        self.is_carried(beside_qemu().ok().as_deref(), user())
+    }
+
+    /// [`Files::is_this_installs`] with the program `carried` and the service's `user`.
+    fn is_carried(&self, carried: Option<&Path>, user: u32) -> bool {
+        carried.is_some_and(|program| !self.stale(program, user))
     }
 
     /// Whether a VM of this user's can use the Bluetooth sharing service.

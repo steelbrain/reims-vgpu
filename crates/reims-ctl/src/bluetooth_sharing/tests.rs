@@ -113,9 +113,9 @@ fn the_guests_sets_are_the_services_word() {
         fs::write(&sets, word).unwrap();
         assert_eq!(leaves(Some(&carried)), has, "{word}");
     }
-    // It has not taken an adapter yet.
+    // It has not taken an adapter yet, as after it was removed and installed again.
     fs::remove_file(&sets).unwrap();
-    assert!(!leaves(Some(&carried)));
+    assert!(!leaves(Some(&carried)) && files.is_carried(Some(&carried), 1000));
     // An adapter that says no address is not told from another.
     fs::write(&sets, "02:00:00:00:00:03 11\n").unwrap();
     assert!(!files.leaves_sets_with(&|_| None, Some(&carried), 1000));
