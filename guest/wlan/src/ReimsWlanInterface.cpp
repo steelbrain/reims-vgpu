@@ -1367,6 +1367,9 @@ void ReimsWlanInterface::report()
 #if RWLN_MACOS < 15
 	reportOrder();
 #endif
+#if !RWLN_SKYWALK
+	tellUntilPower();
+#endif
 	constexpr size_t kSize = 4096;
 	auto *text = static_cast<char *>(IOMallocZero(kSize));
 	if (!text)

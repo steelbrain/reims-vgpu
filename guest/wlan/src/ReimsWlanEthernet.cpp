@@ -271,6 +271,8 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 	const IOReturn result = rwlnInBlock(data, size, set, room, [this, number, set](void *own) {
 		return take(number, set, own);
 	});
+	if (!powerSet && interface && result != EOPNOTSUPP) // which refuse() lists
+		interface->askedBeforePower(number, set, result);
 	rwlnClear(room, kRwlnBlockMax); // a request to join has the network's key
 	IOFree(room, kRwlnBlockMax);
 	if (result == EOPNOTSUPP)
@@ -294,10 +296,14 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 		if (!set) {
 			rwlnPut<uint32_t>(data, 4, 1);
 			rwlnPut<uint32_t>(data, 8, power);
-		} else if (const uint32_t want = rwlnGet<uint32_t>(data, 8); want != power) {
-			power = want;
-			if (interface)
-				interface->setPower(want != 0);
+		} else {
+			const uint32_t want = rwlnGet<uint32_t>(data, 8);
+			powerSet = true;
+			if (want != power) {
+				power = want;
+				if (interface)
+					interface->setPower(want != 0);
+			}
 		}
 		return kIOReturnSuccess;
 	case kCountry: // the host's radio keeps the host's own: macOS's is only remembered
@@ -314,6 +320,8 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 
 void ReimsWlan::refuse(int number, bool set)
 {
+	if (!powerSet && interface)
+		interface->askedBeforePower(number, set, EOPNOTSUPP);
 	if (number < 0 || number >= static_cast<int>(kCommands))
 		return;
 	uint16_t &count = refused[set ? 1 : 0][number];
@@ -496,6 +504,28 @@ bool ReimsWlanInterface::setAddress(const uint8_t address[6])
 		postAddress();
 		return kIOReturnSuccess;
 	}) == kIOReturnSuccess;
+}
+
+void ReimsWlanInterface::askedBeforePower(int number, bool set, IOReturn result)
+{
+	noted('q', static_cast<uint32_t>(number), set, static_cast<uint32_t>(result));
+	reportSoon();
+}
+
+// macOS sets the power of an adapter it has taken in, on or off as it was left, and again where it
+// hears that the adapter is there. Until it has, it is told so once a second, for a minute at most: it
+// starts to listen some time after the adapter is there.
+void ReimsWlanInterface::tellUntilPower()
+{
+	constexpr uint32_t kTellings = 60;
+	if (!published || controller->powerWasSet() || tellings >= kTellings ||
+	    __atomic_load_n(&orderCount, __ATOMIC_RELAXED) == 0) // macOS has not asked anything yet
+		return;
+	tellings++;
+	uint8_t available[kRwlnAvailableSize];
+	rwlnPutAvailable(available);
+	tell(kRwlnDriverAvailable, available, sizeof(available));
+	reportSoon();
 }
 
 IOReturn ReimsWlanInterface::answer(int number, bool set, void *data)

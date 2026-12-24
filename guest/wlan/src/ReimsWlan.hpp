@@ -144,6 +144,7 @@ public:
 	// ("RefusedCommands"), where that changed.
 	void reportRefused();
 	uint32_t reporterAsked; // nobody asks for a fault reporter here
+	bool powerWasSet() const { return powerSet; }
 
 private:
 	void dropInterface();
@@ -154,6 +155,7 @@ private:
 	IOWorkLoop *loop;
 	ReimsWlanInterface *interface;
 	uint32_t power;     // as macOS last set it
+	bool powerSet;      // macOS has set it, to on or to off
 	uint8_t country[3]; // as macOS last set it
 	static constexpr uint32_t kCommands = 0x240;
 	uint16_t refused[2][kCommands]; // of a get and of a set

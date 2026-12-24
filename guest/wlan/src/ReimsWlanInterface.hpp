@@ -112,6 +112,7 @@ public:
 	// The controller's: a request of macOS's by its number; the frames to send; whether the network
 	// stack has the interface up.
 	IOReturn answer(int number, bool set, void *data);
+	void askedBeforePower(int number, bool set, IOReturn result); // for the registry
 	uint32_t send(mbuf_t frame);
 	void setEnabled(bool on);
 	bool setAddress(const uint8_t address[6]);
@@ -263,6 +264,8 @@ private:
 #if RWLN_MACOS < 15
 	RwlnHeard *heardNetworks; // what macOS is given of a scan
 #if !RWLN_SKYWALK
+	void tellUntilPower();
+	uint32_t tellings; // how often
 	alignas(8) uint8_t heardResult[kRwlnScanResultSize]; // the one of them given last
 #endif
 	uint32_t joinStatus;      // how the last join ended, 0 where it worked
