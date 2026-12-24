@@ -136,7 +136,8 @@ fn mark(file: &Path) -> std::io::Result<()> {
 }
 
 /// Has the host drag `files` out of window `id` in the place of the guest's drag, which it ends,
-/// the button to go up at a pass after (the module doc): whether they were dropped on a target that took them.
+/// the button to go up at a pass after (the module doc): whether they were dropped on a target
+/// that took them.
 fn drag_out(id: u64, files: &[PathBuf]) -> bool {
     let Some((window, sdl)) = with_shell(id, |shell| {
         shell.input.drag_out_starts();

@@ -31,6 +31,7 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
 | `REIMS_VGPU_WINDOW_HOST_DROP_URL=http://127.0.0.1:7311/host-drop` | files dropped on a window are posted there, the launcher's bridge ("On Linux" below); the literal loopback URL and nothing else, off when unset |
 | `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN=…` | the bearer token such a post carries; none when unset or empty |
+| `REIMS_VGPU_WINDOW_DRAG_OUT_DIR=C:\Users\me\staged` | on a Windows host, a hook for launchers: files a launcher stages there for a drag that leaves the guest go out as the host's own drag ("Files dragged out of the guest" below); a full path, off when unset. Nothing in this repository stages files or writes requests there |
 
 Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
