@@ -1008,8 +1008,8 @@ mod tests {
         assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183, "EM_AARCH64");
     }
 
-    /// The bundle of a VM with wireless on has the Wi-Fi card's driver after the other kexts, and
-    /// nothing else of it changes.
+    /// The bundle of a VM with wireless on has the Wi-Fi card's driver, last of the kexts its
+    /// configuration lists, and nothing else of it changes.
     #[test]
     fn the_ambrosia_bundle_holds_the_wifi_driver_with_wireless_alone() {
         let of = |wireless| {
@@ -1020,14 +1020,18 @@ mod tests {
             m.iter().map(|(n, ..)| n.clone()).collect()
         };
         assert!(!names(&without).iter().any(|n| n.contains("ReimsWlan")));
+        let (wifi, rest): (Vec<_>, Vec<_>) = with
+            .iter()
+            .cloned()
+            .partition(|(n, ..)| n.starts_with("Kexts/ReimsWlan.kext/"));
         assert_eq!(
-            names(&with)[names(&without).len()..],
+            names(&wifi),
             [
                 "Kexts/ReimsWlan.kext/Contents/Info.plist",
                 "Kexts/ReimsWlan.kext/Contents/MacOS/ReimsWlan"
             ]
         );
-        assert_eq!(with[1..without.len()], without[1..]);
+        assert_eq!(rest[1..], without[1..]);
         let add = |m: &[(String, u32, Vec<u8>)]| -> Vec<plist::Value> {
             let config = plist::Value::from_reader(std::io::Cursor::new(&m[0].2)).unwrap();
             let kernel = config.as_dictionary().unwrap()["Kernel"].clone();

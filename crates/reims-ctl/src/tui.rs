@@ -6425,9 +6425,9 @@ mod tests {
     }
 
     /// An arm64 VM's edit form has what `reims-ctl set` takes for one: no graphics, disk
-    /// controller, installer or boot selection, a GPU where the host lets it pick one, and Audio
-    /// under KVM, where the VM has sound. A save changes what was edited and keeps the rest, Audio
-    /// where the form does not show it too.
+    /// controller, installer or boot selection, a GPU where the host lets it pick one, Audio under
+    /// KVM, where the VM has sound, and Wireless on Linux. A save changes what was edited and
+    /// keeps the rest, Audio where the form does not show it too.
     #[test]
     fn an_arm64_vm_s_edit_form_has_what_an_arm64_vm_has() {
         let mut arm = vm_row("a");
@@ -6445,10 +6445,10 @@ mod tests {
         let mut app = test_app(vec![arm]);
         let vm = app.rows[0].vm.clone().unwrap();
         let host = |os, arch| Host { os, arch };
-        for (host, gpu, audio) in [
-            (host(Os::Mac, Arch::Aarch64), false, false),
-            (host(Os::Linux, Arch::Aarch64), true, true),
-            (host(Os::Linux, Arch::X86_64), true, false),
+        for (host, gpu, audio, wireless) in [
+            (host(Os::Mac, Arch::Aarch64), false, false, false),
+            (host(Os::Linux, Arch::Aarch64), true, true, true),
+            (host(Os::Linux, Arch::X86_64), true, false, true),
         ] {
             app.host = host;
             app.overlay = None;
@@ -6470,12 +6470,14 @@ mod tests {
                 "ssh_port",
                 "stop_timeout",
                 "serial",
+                "wireless",
                 "extra_args",
                 "extra_env",
             ];
             let want = all.into_iter().filter(|k| match *k {
                 "gpu" => gpu,
                 "audio" => audio,
+                "wireless" => wireless,
                 _ => true,
             });
             assert_eq!(keys, want.collect::<Vec<_>>(), "{host:?}");
