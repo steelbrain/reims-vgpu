@@ -61,7 +61,7 @@ impl Guest for Fake<'_> {
     fn suspend_while(
         &mut self,
         progress: &mut dyn FnMut(&str),
-        meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+        meanwhile: &mut suspend::Meanwhile<'_>,
     ) -> Result<bool> {
         self.suspend(progress)?;
         meanwhile(progress);

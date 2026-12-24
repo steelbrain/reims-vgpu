@@ -579,6 +579,9 @@ pub fn suspend(
     ))
 }
 
+/// What works on a VM as it is suspended, given where to tell of it ([`suspend_while`]).
+pub type Meanwhile<'a> = dyn FnMut(&mut dyn FnMut(&str)) + 'a;
+
 /// Suspends the running `vm` as [`suspend`] does, but for its QEMU, which stands still while
 /// `meanwhile` works on the VM as it is suspended, and then lets the guest run on: whether it does.
 /// Where that fails the VM is suspended, its QEMU ended, and a start brings it back.
@@ -591,7 +594,7 @@ pub fn suspend_while(
     host: Host,
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
-    meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+    meanwhile: &mut Meanwhile<'_>,
 ) -> Result<bool> {
     let mut standing = stand(vm, host, progress, cancel)?;
     // `meanwhile` holds the VM for itself; that it is being suspended goes on.

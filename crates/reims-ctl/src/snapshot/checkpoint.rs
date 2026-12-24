@@ -34,7 +34,7 @@ pub trait Guest {
     fn suspend_while(
         &mut self,
         progress: &mut dyn FnMut(&str),
-        meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+        meanwhile: &mut suspend::Meanwhile<'_>,
     ) -> Result<bool>;
     /// Starts it, on its settings as they are then: one that is suspended goes on where it was.
     fn start(&mut self) -> Result<()>;

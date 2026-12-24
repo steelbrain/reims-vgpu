@@ -1126,7 +1126,7 @@ impl crate::snapshot::checkpoint::Guest for Here<'_> {
     fn suspend_while(
         &mut self,
         progress: &mut dyn FnMut(&str),
-        meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+        meanwhile: &mut crate::suspend::Meanwhile<'_>,
     ) -> Result<bool> {
         let cancel = crate::suspend::cancel_flag();
         crate::suspend::suspend_while(self.vm, self.host, progress, cancel, meanwhile)
