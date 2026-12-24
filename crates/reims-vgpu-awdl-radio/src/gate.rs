@@ -57,12 +57,33 @@ impl Share {
     /// Whether a frame that lasts `lasts` may go at `now`, both in microseconds. It is paid for
     /// with twice its time.
     pub fn take(&mut self, lasts: u64, now: u64) -> bool {
-        let paid = self.paid.max(now).saturating_add(lasts.saturating_mul(2));
-        let fits = paid <= now.saturating_add(AHEAD);
+        self.within(AHEAD, lasts, now)
+    }
+
+    /// The same for one that goes before others that wait: it may be as far ahead again.
+    pub fn take_ahead(&mut self, lasts: u64, now: u64) -> bool {
+        self.within(AHEAD.saturating_mul(2), lasts, now)
+    }
+
+    fn within(&mut self, ahead: u64, lasts: u64, now: u64) -> bool {
+        let paid = self.after(lasts, now);
+        let fits = paid <= now.saturating_add(ahead);
         if fits {
             self.paid = paid;
         }
         fits
+    }
+
+    /// When all is paid for once a frame that lasts `lasts` went at `now`.
+    fn after(&self, lasts: u64, now: u64) -> u64 {
+        let paid = self.paid.max(now);
+        paid.saturating_add(lasts.saturating_mul(2))
+    }
+
+    /// How long from `now` until a frame that lasts `lasts` may go.
+    pub fn wait(&self, lasts: u64, now: u64) -> u64 {
+        let until = now.saturating_add(AHEAD);
+        self.after(lasts, now).saturating_sub(until)
     }
 }
 

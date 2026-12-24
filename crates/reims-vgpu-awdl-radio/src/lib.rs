@@ -52,6 +52,7 @@ pub mod memory;
 pub mod near;
 #[cfg(target_os = "linux")]
 pub mod netlink;
+pub mod pace;
 #[cfg(target_os = "linux")]
 pub mod packet;
 #[cfg(target_os = "linux")]

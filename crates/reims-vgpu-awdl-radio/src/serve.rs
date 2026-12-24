@@ -25,6 +25,7 @@ use crate::host::{self, Seat};
 use crate::kernel::{self, Wifi, names};
 use crate::memory::{Found, Memory};
 use crate::netlink::Socket;
+use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
 use crate::radio::{Place, Radio};
 use crate::radiotap;
@@ -277,8 +278,13 @@ impl Service {
                 waits.push(wait(guest.stream.as_raw_fd(), libc::POLLIN | writes));
             }
             let count = libc::nfds_t::try_from(waits.len()).unwrap_or(0);
+            // Until the next frame's turn, rounded up.
+            let turn = self.radio.as_ref();
+            let turn = turn.and_then(|r| r.radio.pace.wait(self.now()));
+            let turn = turn.map_or(1000, |us| (us / 1000).saturating_add(1).min(1000));
+            let until = libc::c_int::try_from(turn).unwrap_or(1000);
             // SAFETY: the list is live and of the length given.
-            let ready = unsafe { libc::poll(waits.as_mut_ptr(), count, 1000) };
+            let ready = unsafe { libc::poll(waits.as_mut_ptr(), count, until) };
             if ready < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == ErrorKind::Interrupted {
@@ -305,6 +311,7 @@ impl Service {
                     self.listen(n);
                 }
             }
+            self.send_held();
             if came(1) {
                 self.accept();
             }
@@ -400,15 +407,14 @@ impl Service {
             Order::Join(address, channels) => self.join(n, address, channels),
             Order::Send { number, one, bytes } => {
                 let has_radio = self.guests.get(n).is_some_and(|g| g.has_radio);
-                let sent = has_radio && self.send(number, one, bytes);
-                if sent && one {
-                    return;
-                }
-                // No node acknowledges a group's frame, and some drivers never say that it is out.
-                Report::Sent {
-                    number,
-                    heard: sent,
-                }
+                let frame = Frame { number, one, bytes };
+                let outcome = if has_radio {
+                    self.send(frame)
+                } else {
+                    Some(false)
+                };
+                let Some(heard) = outcome else { return };
+                Report::Sent { number, heard }
             }
         };
         if let Some(guest) = self.guests.get_mut(n) {
@@ -660,59 +666,108 @@ impl Service {
         }
     }
 
-    /// Sends the guest's frame. False where it won't go out. The outcome of one for one node
-    /// comes later.
-    fn send(&mut self, number: u64, one: bool, bytes: Vec<u8>) -> bool {
+    /// Sends the guest's frame, once it is its turn. Its outcome, None where that comes later.
+    fn send(&mut self, frame: Frame) -> Option<bool> {
         let now = self.now();
         let Some(InUse { radio, .. }) = &mut self.radio else {
-            return false;
+            return Some(false);
         };
-        let to = gate::passes(&bytes, radio.address);
-        let Some(to) = to.filter(|to| to.is_group() != one) else {
+        let to = gate::passes(&frame.bytes, radio.address);
+        if to.is_none_or(|to| to.is_group() == frame.one) {
             count(
                 &mut self.counts.refused,
                 "a VM's frame that is not the link's",
             );
-            return false;
+            return Some(false);
+        }
+        match radio.pace.given(frame, now) {
+            Turn::Now(frame) => self.transmit(frame),
+            Turn::Later => None,
+            Turn::Never => {
+                self.crowded();
+                Some(false)
+            }
+        }
+    }
+
+    fn crowded(&mut self) {
+        count(
+            &mut self.counts.crowded,
+            "a VM's frames past its share of the air",
+        );
+    }
+
+    /// Sends the frames that waited and whose turn it is.
+    fn send_held(&mut self) {
+        loop {
+            let now = self.now();
+            let radio = self.radio.as_mut();
+            let Some((frame, goes)) = radio.and_then(|r| r.radio.pace.next(now)) else {
+                return;
+            };
+            let number = frame.number;
+            let outcome = if goes {
+                self.transmit(frame)
+            } else {
+                self.crowded();
+                Some(false)
+            };
+            if let Some(heard) = outcome
+                && let Some(guest) = self.guests.iter_mut().find(|g| g.has_radio)
+            {
+                guest.write(&Report::Sent { number, heard }.bytes());
+            }
+        }
+    }
+
+    /// Gives a frame to the card. Its outcome, None for one node's: the card tells that later. No
+    /// node acknowledges a group's frame, and some drivers never say that it is out.
+    fn transmit(&mut self, frame: Frame) -> Option<bool> {
+        let Frame { number, one, bytes } = frame;
+        let now = self.now();
+        let Some(InUse { radio, .. }) = &mut self.radio else {
+            return Some(false);
         };
-        // A group's data goes to each node near. Where there is none, or the card has no time for
-        // them, it goes as it is.
+        // A group's data goes to each node near. Where there is none, or the air has no time for
+        // more, it goes as it is.
         let near = if one { Vec::new() } else { radio.near.now(now) };
         let mut copied = false;
         for node in near {
             let Some(copy) = copy_for(&bytes, node) else {
                 break;
             };
-            copied |= radio.share.take(gate::airtime(copy.len()), now)
+            let lasts = gate::airtime(copy.len());
+            copied |= radio.pace.share.take_ahead(lasts, now)
                 && radio.know(node, now).is_ok()
                 && self.given.packets.send(&radiotap::write(&copy, false));
         }
         if copied {
-            return true;
+            return Some(true);
         }
-        let room = !one || radio.flights.room(now);
-        if !room || !radio.share.take(gate::airtime(bytes.len()), now) {
-            count(
-                &mut self.counts.crowded,
-                "a VM's frames past its share of the air",
-            );
-            return false;
-        }
-        if one && let Err(e) = radio.know(to, now) {
-            count(
-                &mut self.counts.unknown,
-                &format!("frames for a node the card doesn't take: {e}"),
-            );
-            return false;
+        if one {
+            if !radio.flights.room(now) {
+                self.crowded();
+                return Some(false);
+            }
+            let to = bytes.get(4..10).and_then(|to| to.try_into().ok());
+            let to = Address(to.unwrap_or_default());
+            if let Err(e) = radio.know(to, now) {
+                count(
+                    &mut self.counts.unknown,
+                    &format!("frames for a node the card doesn't take: {e}"),
+                );
+                return Some(false);
+            }
         }
         if !self.given.packets.send(&radiotap::write(&bytes, !one)) {
             count(&mut self.counts.unsent, "frames the kernel didn't take");
-            return false;
+            return Some(false);
         }
         if one {
             radio.flights.add(number, bytes, now);
+            return None;
         }
-        true
+        Some(true)
     }
 
     /// Takes what the listener has: the outcomes of the guest's frames, and the link's frames.

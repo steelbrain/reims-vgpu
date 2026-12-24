@@ -7,9 +7,9 @@ use reims_vgpu_awdl::Address;
 
 use crate::card::{Card, Interface, STATION, keeps};
 use crate::flights::Flights;
-use crate::gate::Share;
 use crate::kernel::Wifi;
 use crate::near::Near;
+use crate::pace::Pace;
 use crate::packet::Packets;
 use crate::stamp::Stamp;
 
@@ -58,8 +58,8 @@ pub struct Radio {
     pub near: Near,
     /// The frames the card has.
     pub flights: Flights,
-    /// The guest's share of the air.
-    pub share: Share,
+    /// When its frames go.
+    pub pace: Pace,
     /// The card's clock against the service's.
     pub stamp: Stamp,
     /// When it was made.
@@ -100,7 +100,7 @@ impl Radio {
             known: Vec::new(),
             near: Near::default(),
             flights: Flights::default(),
-            share: Share::default(),
+            pace: Pace::default(),
             stamp: Stamp::default(),
             since: now,
             looked: now,
