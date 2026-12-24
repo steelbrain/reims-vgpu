@@ -63,6 +63,8 @@ to ask you first where someone is logged in.
 - **An action answers once you could see what it did**: the screen has changed and then stood still
   for a second, or only a part of it goes on changing, as a video does. That takes 2 seconds where
   nothing changes and 20 at most, and the client can ask not to wait.
+- **A client can give up on a long call**, and some do after a minute. The server tells a client that
+  asks for it every 10 seconds that the call goes on.
 - **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
   out different, and the client is told to choose U.S. or ABC in macOS's input menu. That menu is
   near the right end of the menu bar once macOS has more than one layout. Accented letters such as

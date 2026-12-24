@@ -167,8 +167,48 @@ struct Call {
     cancelled: Arc<AtomicBool>,
 }
 
-/// The calls that wait or run: their ids, and what cancels them.
-type Waiting = Vec<(Value, Arc<AtomicBool>)>;
+/// A call that waits or runs, as the thread that reads lines knows it.
+struct Under {
+    id: Value,
+    cancelled: Arc<AtomicBool>,
+    /// What its client names it by in the progress it asked for, where it did.
+    progress: Option<Value>,
+    since: Instant,
+    /// How often its client was told that it goes on.
+    told: u128,
+}
+
+/// The calls that wait or run.
+type Waiting = Vec<Under>;
+
+/// How often a client that asked for a call's progress is told that it goes on. Clients made with
+/// the protocol's SDKs give a call up after 60 s, and some count from the last progress.
+const PROGRESS: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+
+/// Tells the client of each of `waiting` that asked for it that its call goes on, every
+/// [`PROGRESS`]. The lock keeps this from coming after a call's answer.
+fn tell_progress(out: &Out, waiting: &Mutex<Waiting>) {
+    for call in waiting.lock().unwrap().iter_mut() {
+        let Some(token) = &call.progress else {
+            continue;
+        };
+        let for_now = call.since.elapsed();
+        let due = for_now.as_millis() / PROGRESS.as_millis();
+        if due > call.told && !call.cancelled.load(Ordering::SeqCst) {
+            call.told = due;
+            let progress = json!({
+                "progressToken": token,
+                "progress": for_now.as_secs_f64(),
+                "message": format!("still at it after {} s", for_now.as_secs()),
+            });
+            let method = "notifications/progress";
+            say(
+                out,
+                &json!({ "jsonrpc": "2.0", "method": method, "params": progress }),
+            );
+        }
+    }
+}
 
 enum Line {
     Text(Vec<u8>),
@@ -221,7 +261,7 @@ fn serve(
                 let stop = move || cut.load(Ordering::SeqCst);
                 let answer = (!stop()).then(|| run(&call.name, call.arguments, &stop));
                 let mut waiting = waiting.lock().unwrap();
-                waiting.retain(|(_, c)| !Arc::ptr_eq(c, &call.cancelled));
+                waiting.retain(|u| !Arc::ptr_eq(&u.cancelled, &call.cancelled));
                 // Looked at with the lock held: a cancel that comes now finds nothing to cancel.
                 if let Some(answer) = answer.filter(|_| !stop()) {
                     say(&out, &answered(&call.id, answer));
@@ -231,6 +271,7 @@ fn serve(
     };
     let next = |lines: &Receiver<Line>| {
         loop {
+            tell_progress(&out, &waiting);
             match lines.recv_timeout(Duration::from_millis(250)) {
                 Err(RecvTimeoutError::Timeout) if !crate::os::closed() => {}
                 l => return l.ok(),
@@ -263,10 +304,8 @@ fn serve(
         match (id, method) {
             (None, Some("notifications/cancelled")) => {
                 let id = &params["requestId"];
-                for (waits, cancelled) in waiting.lock().unwrap().iter() {
-                    if waits == id {
-                        cancelled.store(true, Ordering::SeqCst);
-                    }
+                for call in waiting.lock().unwrap().iter().filter(|u| u.id == *id) {
+                    call.cancelled.store(true, Ordering::SeqCst);
                 }
             }
             // Another notification, or an answer: this server asks nothing.
@@ -286,7 +325,14 @@ fn serve(
                     continue;
                 }
                 let cancelled = Arc::new(AtomicBool::new(false));
-                waiting.push((id.clone(), cancelled.clone()));
+                let token = &params["_meta"]["progressToken"];
+                waiting.push(Under {
+                    id: id.clone(),
+                    cancelled: cancelled.clone(),
+                    progress: (token.is_string() || token.is_number()).then(|| token.clone()),
+                    since: Instant::now(),
+                    told: 0,
+                });
                 let _ = call_tx.send(Call {
                     id,
                     name: name.to_string(),
@@ -309,8 +355,8 @@ fn serve(
         }
     }
     // The call that runs is cut short, and those that wait are left.
-    for (_, cancelled) in waiting.lock().unwrap().iter() {
-        cancelled.store(true, Ordering::SeqCst);
+    for call in waiting.lock().unwrap().iter() {
+        call.cancelled.store(true, Ordering::SeqCst);
     }
     drop(call_tx);
     let _ = worker.join();
@@ -3028,6 +3074,43 @@ mod tests {
         assert!(told(0, (8, 4)));
         assert!(!told(1, (8, 4)));
         assert!(!told(0, (16, 4)));
+    }
+
+    /// A client that asks for a call's progress is told every while that the call goes on, by the
+    /// name it gave, with a number that rises, and no more once the call is answered. One that
+    /// does not ask is told nothing.
+    #[test]
+    fn a_long_call_tells_that_it_goes_on() {
+        let mut c = Client::of(|_, args, stop| {
+            let ends = Instant::now() + Duration::from_millis(args["ms"].as_u64().unwrap());
+            while Instant::now() < ends && !stop() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(vec![text("done")])
+        });
+        let call = |ms: u32, meta: Value| {
+            let arguments = json!({ "ms": ms });
+            json!({ "name": "list_vms", "arguments": arguments, "_meta": meta })
+        };
+        c.ask(1, "tools/call", call(1500, json!({ "progressToken": "a" })));
+        let mut last = 0.0;
+        let mut told = 0;
+        let answer = loop {
+            let m = c.read();
+            if m["id"] == 1 {
+                break m;
+            }
+            assert_eq!(m["method"], "notifications/progress");
+            assert_eq!(m["params"]["progressToken"], "a");
+            let now = m["params"]["progress"].as_f64().unwrap();
+            assert!(now > last, "{m}");
+            (last, told) = (now, told + 1);
+        };
+        assert_eq!(answer["result"]["content"][0]["text"], "done");
+        assert!(told >= 2, "{told}");
+        c.ask(2, "tools/call", call(1000, Value::Null));
+        assert_eq!(c.read()["id"], 2);
+        assert_eq!(c.close(), "");
     }
 
     /// While a call runs a ping is answered; the call, cancelled, ends without an answer, and the
