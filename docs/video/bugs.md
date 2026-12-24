@@ -139,6 +139,13 @@ Everything known to be wrong, untested or put off in the reims-graphics device's
 - **Evidence:** **measured**, an RTX 3090 on Linux, macOS 26.7.2, 2026-12-17, job 104712, at 1024x576 and 1920x1080: with NVENC, each low-latency session coded 60 of 60 frames on the GPU. With NVENC's library hidden, so that the host decoded and did not encode, as a Windows host with an AMD or Intel GPU does, each low-latency session failed as it was made, −12903 (`kVTInvalidSessionErr`), with hardware required, allowed or not mentioned; and each session without low latency that did not require hardware coded 60 of 60 frames in software. On macOS before 26 the pair was offered on no host until 2026-12-24, and each such session failed the same, from `420v`, `420f`, BGRA and a scaled `420v` (**measured**: 15.8.2 on an RTX 5080, job 118873; 14.8.9 and 13.7.8 on a Radeon 780M, job 118805). With the pair offered from macOS 12 on, each codes 60 of 60 frames on the GPU (**measured**: 15.8.2, 14.8.9, 13.7.8 and 12.7.6 on the RTX 5080, job 118969; 14.8.9 and 13.7.8 on the 780M, job 118978). macOS 11.7.11 refuses the session itself with the pair offered, −12902 (`kVTParameterErr`), and asks the driver for neither command (jobs 118969 and 118978), so it isn't offered there. **Not measured**: whether an Intel Mac on macOS 11 to 15 makes such a session, and arm64 guests, whose sessions go another way ([devices.md](devices.md), "Which hardware").
 - **Why it waits:** it needs an encoder the host does not have.
 
+### B107. An app that requires a hardware H.264 encoder gets an error on a Windows host with an Intel or AMD GPU
+
+- **What:** an app that asks VideoToolbox for an H.264 session with the hardware encoder required, and without low latency, gets −12903 (`kVTInvalidSessionErr`) as the session is made, on a Windows host whose GPU is Intel's or AMD's. An app that leaves the choice to macOS gets its software encoder, and a low-latency session the GPU's ([devices.md](devices.md), "H.264 through Media Foundation").
+- **Evidence:** **measured**, an Intel UHD 630 on Windows, macOS 26.7.2, 2026-12-24, potluck job 120552: 1280x720 with the hardware required, −12903; the same with the hardware not allowed, 60 of 60 frames. No AMD GPU was tried on Windows.
+- **Why it waits:** the encoder is offered for low-latency sessions alone because macOS's software does better at the others on the GPU measured, and an app that states no preference is to keep the software. Whether a rating can keep it so is not measured: VideoToolbox lists its HEVC software encoder at a performance rating of 0, and what it lists H.264's at has not been read.
+- **Fix:** read the software H.264 encoder's rating in a guest. Where ours can be rated below it, offer the encoder for ordinary sessions too at that rating, so that only a session that requires the hardware gets it.
+
 ## Upstream bugs
 
 Bugs in drivers, libraries and tools that our code or our checks work around.
@@ -308,6 +315,7 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
   - No workaround for the rest: a software path chosen by driver version would key on the
     driver's identity, and one chosen for every shrinking VP9 stream would take hardware decode
     where it is right.
+- **U42. A Vulkan Video H.264 session of two reference slots ended the host's process on AMD's Windows driver.** On a Radeon 780M (driver 0x80018b, Vulkan 1.4.349), an encoder that kept two slots of the decoded picture buffer and predicted each picture from the one before faulted at the seventh picture of a guest's 1080p60 stream: `0xc0000005` in `amdvlk64.dll+0x2f61a9d`, called from `amdenc64.dll+0x30bce`. With one slot, and so every picture an IDR picture, it coded any number (**measured** by a contributor, December 2026; not repeated here, where no AMD GPU runs Windows). Whose fault it is is open: the contributor's C program with two slots, the same driver and, as they report it, the same calls coded 120 pictures of 1080p60, which decoded whole, and the two have not been compared call for call. Nothing of ours encodes through Vulkan Video. An encoder that does has to code P pictures on that driver in a process of its own before a VM's process loads it.
 
 ## Untested, or tested by unit tests only
 
