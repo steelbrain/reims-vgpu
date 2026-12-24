@@ -524,7 +524,8 @@ IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *data)
 	return gated([this, data] {
 		lookAtConsole();
 		const uint32_t spared = hostLink.spared;
-		const bool wished = hostLink.leave(joinId != 0, uptimeMs());
+		const uint32_t join = joinId;
+		const bool heard = hostLink.leave(join != 0, uptimeMs());
 		happened(hostLink.spared != spared ? 's' : 'l');
 #if RWLN_MACOS >= 26
 		if (data)
@@ -533,13 +534,15 @@ IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *data)
 		(void)data;
 #endif
 		joinId = 0;
-		taking = taken = false;
+		// A try for the host's link that waits gives way to one that comes when this leave says.
+		taking = taken = takeDue = false;
 		joinTimer->cancelTimeout();
 		counters.leaves++;
 		serviceSoon(); // which ends the link
-		if (!wished)
+		if (!heard)
 			return kIOReturnSuccess;
-		return postBare(RWL_REQUEST_LEAVE) ? kIOReturnSuccess : kIOReturnNotReady;
+		// A join that runs alone, not the host's own link it was to replace, which may be back.
+		return postBare(RWL_REQUEST_LEAVE, join) ? kIOReturnSuccess : kIOReturnNotReady;
 	});
 }
 

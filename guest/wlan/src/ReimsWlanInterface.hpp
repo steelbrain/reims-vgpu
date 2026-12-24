@@ -259,10 +259,12 @@ private:
 	// a wake: written past the gate, by the power management's thread, and taken by lookAtConsole().
 	IONotifier *sleepInterest;
 	uint64_t sleepWord, sleepSeen;
+	uint32_t console; // consoleSession() as last looked at
 	// The join macOS is to ask for, for a link it does not know of: takeLink() is to run, the family
 	// has the request, and macOS asked.
 	thread_call_t takeCall;
 	bool takeDue, taking, taken;
+	uint64_t takeAt; // when it is to run at the earliest, in ms since the start
 	bool routing; // the call that makes the request has not returned
 #if RWLN_MACOS == 15
 	bool heardOf; // macOS was told of the network for the try at hand

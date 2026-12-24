@@ -2,15 +2,22 @@
 #include "RwlnLink.hpp"
 #include "check.hpp"
 
+#include <initializer_list>
+
 namespace {
 
-// The driver's part, as ReimsWlanInterface has it: a pass ends what macOS left, takes the
-// device's links, tells of the answer to a join and has macOS ask for another that is due.
+template <typename T, uint32_t N> constexpr uint32_t count(const T (&)[N]) { return N; }
+constexpr uint64_t kLastWait = RwlnLink::at(RwlnLink::kBackAfter, ~0u);
+
+// The driver's part, as ReimsWlanInterface has it: a pass ends what macOS left, takes the device's
+// links, tells of the answer to a join, and sets the time of the next try for one that is due. A
+// try that finds Wi-Fi off or a join under way comes to nothing.
 struct Driver {
 	RwlnLink link = {};
 	int ups = 0, downs = 0, leaves = 0, asks = 0;
 	bool takes = false; // whether macOS asks, where it is made to
-	uint64_t now = 1000; // ms
+	bool on = true, joining = false;
+	uint64_t now = 1000, tryAt = 0; // ms
 
 	void withdraw()
 	{
@@ -19,259 +26,310 @@ struct Driver {
 	}
 	void tell()
 	{
-		link.told = true;
+		link.tells(now);
+		tryAt = 0;
 		ups++;
+		link.taken();
 	}
 	void pass()
 	{
 		if (link.ends())
 			withdraw();
-		if (link.due() && link.ask()) {
-			asks++;
-			if (takes)
-				tell();
+		if (on && !joining && tryAt == 0)
+			if (const uint32_t ms = link.ask())
+				tryAt = now + ms;
+	}
+	// So much time goes by.
+	void wait(uint64_t ms)
+	{
+		for (const uint64_t end = now + ms; now < end; now++) {
+			if (tryAt == 0 || now < tryAt)
+				continue;
+			tryAt = 0;
+			if (on && !joining && link.due()) {
+				asks++;
+				if (takes)
+					tell();
+			}
+			pass();
 		}
 	}
-	// A new link from the device, of the network macOS has or another.
+	// A new link from the device, of the network macOS has or another, in answer to a join or not.
 	void comes(bool joined, bool sameNetwork = false)
 	{
 		if (!link.stays(joined, sameNetwork) && link.told)
 			withdraw();
 		link.came(joined);
-		if (joined && link.due())
-			tell();
+		tryAt = 0;
+		if (joined) {
+			joining = false;
+			if (link.due())
+				tell();
+		}
 		pass();
 	}
-	void leave(bool joining = false)
+	void goes()
+	{
+		link.up = false;
+		if (link.told)
+			withdraw();
+	}
+	void leave()
 	{
 		if (link.leave(joining, now))
 			leaves++; // goes to the device
+		joining = false;
+		tryAt = 0;
+		pass();
+	}
+	void joins() { joining = true; }
+	void fails()
+	{
+		joining = false;
+		pass();
+	}
+	// Wi-Fi off or on in the guest: the device ends its link, and tells of it anew.
+	void power(bool now_on)
+	{
+		on = now_on;
+		if (on)
+			comes(false);
+		else
+			goes();
+	}
+	bool there() const { return link.told; }
+	// How long until macOS has the link again, 0 for not within `most`.
+	uint64_t back(uint64_t most = 200000)
+	{
+		const uint64_t from = now;
+		while (!there() && now < from + most)
+			wait(1);
+		return there() ? now - from : 0;
 	}
 };
 
-void macos_is_made_to_ask_a_few_times()
+Driver on_the_hosts()
 {
 	Driver d;
-	d.comes(false);
-	for (int i = 0; i < 1000; i++)
-		d.pass();
-	check(d.ups == 0 && d.asks == RwlnLink::kAsks, "a link that macOS never asks for is not told");
-	d.comes(false);
-	for (int i = 0; i < 1000; i++)
-		d.pass();
-	check(d.asks == 2 * RwlnLink::kAsks, "a new link is asked for anew");
 	d.takes = true;
 	d.comes(false);
-	check(d.ups == 1 && d.link.told && d.link.taken(), "one it asks for is told, and taken");
-	d.pass();
-	check(d.asks == 2 * RwlnLink::kAsks + 1, "and not asked for again");
+	d.wait(1000);
+	return d;
 }
 
-void the_familys_own_leave_ends_in_the_driver()
+void macos_is_made_to_ask_for_good()
 {
 	Driver d;
+	d.comes(false);
+	uint64_t all = RwlnLink::kBackAfter[0];
+	for (uint32_t n = 1; n < count(RwlnLink::kAskAfter); n++)
+		all += RwlnLink::kAskAfter[n];
+	d.wait(all + 10);
+	check(d.ups == 0 && d.asks == int(count(RwlnLink::kAskAfter)), "one try after each wait");
+	constexpr uint32_t kLast = RwlnLink::at(RwlnLink::kAskAfter, ~0u);
+	d.wait(10 * kLast);
+	check(d.asks == int(count(RwlnLink::kAskAfter)) + 10, "and then one a minute");
 	d.takes = true;
+	check(d.back() > 0, "so a macOS that takes it late has it, with nobody's help");
+	const int asks = d.asks;
+	d.wait(1000000);
+	check(d.asks == asks && d.ups == 1, "and is not made to ask again");
+	d.goes();
 	d.comes(false);
-	for (int i = 0; i < 1000; i++) {
-		d.leave(); // each time before macOS says that it has the link
-		d.pass();
-	}
-	check(d.leaves == 0, "the station does not hear of a leave nobody wished for");
-	check(d.ups == RwlnLink::kAsks && d.downs == d.ups, "up, leave and up again come to an end");
-	d.comes(false);
-	check(d.ups == RwlnLink::kAsks + 1, "a new link of the host's is told");
-	d.leave();
-	d.comes(false);
-	check(d.ups == d.downs + 1 && !d.link.leaving, "one that comes with the end still owed too, after it");
+	check(d.back() <= RwlnLink::kBackAfter[0] + 1, "a new link is offered at once");
 }
 
-void a_persons_leave_goes_to_the_device()
+void a_leave_of_the_hosts_own_link_is_given_back()
 {
-	Driver d;
-	d.takes = true;
-	d.comes(false);
-	check(d.link.taken() && !d.link.taken(), "macOS took the host's link, counted once");
-	d.leave();
-	check(d.leaves == 1, "a leave of a link macOS shows");
-	d.pass();
-	check(d.downs == 1 && !d.link.shown, "which ends");
-	d.pass();
-	check(d.ups == 1, "and is not asked for again");
-	d.comes(true);
-	d.leave();
-	check(d.leaves == 2, "a leave of a link the guest joined, shown or not");
-	d.pass();
-	d.comes(true);
-	check(!d.link.taken(), "that one is not the host's own");
-	d.pass();
-	Driver joining;
-	joining.leave(true);
-	check(joining.leaves == 1 && !joining.link.leaving, "a leave while a join runs");
-	joining.pass();
-	check(joining.downs == 0, "which ends no link");
-}
-
-void macos_leaves_by_itself_at_a_login_and_a_wake()
-{
-	Driver d;
-	d.takes = true;
-	auto comes = [&d](bool joined) {
-		d.comes(joined);
-		d.link.taken();
-	};
-	auto leaves = [&d](bool joining = false) {
-		d.leave(joining);
-		d.pass();
-		d.link.taken();
-	};
-	comes(false); // at the login window
-	check(!d.link.consoleIs(0, d.now), "nobody at the console, as before");
-	d.now += 3600000;
-	check(d.link.consoleIs(2 * 257, d.now), "a user's session has the console");
-	constexpr uint32_t kMany = 20;
-	for (uint32_t i = 0; i < kMany; i++) {
-		d.now += 1000;
-		check(!d.link.consoleIs(2 * 257, d.now), "the same session");
-		leaves();
-		check(d.leaves == 0 && d.link.told, "a leave at a login ends in the driver, which offers the link again");
-	}
-	d.now += RwlnLink::kSettleMs;
-	leaves();
-	check(d.leaves == 1 && !d.link.told, "a later one is a person's, and the link stays away");
-
-	comes(false);
-	d.link.consoleIs(2 * 257 + 1, d.now); // the login is done
-	leaves();
-	check(d.leaves == 1 && d.link.told, "a further step of the login starts it afresh");
-	d.link.consoleIs(2 * 257 + 1, d.now += RwlnLink::kSettleMs - 1);
-	leaves();
-	check(d.leaves == 1 && d.link.told, "and so does a leave");
-	d.now += RwlnLink::kSettleMs;
-	leaves();
-	check(d.leaves == 2 && !d.link.told, "one after that time is a person's, who waited");
-	comes(false);
-	d.link.consoleIs(2 * 258 + 1, d.now);
-	leaves();
-	check(d.leaves == 2 && d.link.told, "a switch of users is a login");
-	d.link.consoleIs(0, d.now);
-	leaves();
-	check(d.leaves == 3, "a leave after a user logs out is not one of a login");
-	comes(false);
-	d.link.consoleIs(2 * 257 + 1, d.now);
-	leaves(true);
-	check(d.leaves == 4, "nor is one with a join under way");
-	comes(true);
-	leaves();
-	check(d.leaves == 5, "nor one of a link the guest joined");
-	comes(false);
-	d.now += 3600000;
-	d.link.woke(d.now);
-	leaves();
-	check(d.leaves == 5 && d.link.told, "one as the machine wakes is macOS's own");
-	d.now += RwlnLink::kSettleMs;
-	leaves();
-	check(d.leaves == 6 && !d.link.told, "one long after is not");
-
-	comes(false);
-	d.link.slept();
-	d.now += 3600000;
-	leaves();
-	check(d.leaves == 6 && d.link.told, "one before the word of a wake is macOS's own");
-	d.link.woke(d.now);
-	d.now += 3000;
-	leaves();
-	check(d.leaves == 6 && d.link.told, "and so is another 3 s after the wake");
-	d.now += RwlnLink::kSettleMs;
-	leaves();
-	check(d.leaves == 7 && !d.link.told, "a sleep that is over spares no more");
-	check(d.link.spared == kMany + 6, "each one spared is counted");
-}
-
-void a_slow_machine_gets_the_time_it_needs()
-{
-	Driver d;
-	d.takes = true;
-	auto leaves_after = [&d](uint64_t ms) {
-		d.now += ms;
+	// Whether it is macOS's own or a person's, and however long after a login or a wake.
+	for (const uint64_t stood : {uint64_t(0), uint64_t(1000), uint64_t(720000), uint64_t(864000000)}) {
+		Driver d = on_the_hosts();
+		d.now += stood;
 		d.leave();
-		d.pass();
-		d.link.taken();
-	};
-	d.comes(false);
-	d.link.taken();
-	// The leaves of a slow machine's login, as a guest had them, and twice as slow.
-	constexpr uint64_t kSlow[] = {9025, 12576, 1993};
-	for (uint32_t slower = 1; slower <= 2; slower++) {
-		d.link.consoleIs(2 * (256 + slower) + 1, d.now += 3600000);
-		for (const uint64_t ms : kSlow)
-			leaves_after(slower * ms);
-		check(d.leaves == 0 && d.link.told, "each leave of macOS's own gives the next one its time");
+		check(d.leaves == 0, "the station does not hear of it");
+		check(!d.there() && d.downs == 1, "macOS is told of the end");
+		const uint64_t away = d.back();
+		check(away >= RwlnLink::kBackAfter[0] && away <= RwlnLink::kBackAfter[0] + 1,
+		      "and has the link again after half a second");
+		check(d.link.spared == 1, "which is counted");
 	}
-
-	// The first leave of a login on a machine short of memory, as guests had it, and later still.
-	uint32_t user = 260;
-	constexpr uint64_t kLate[] = {43388, 64764, RwlnLink::kFirstMs - 1};
-	for (const uint64_t late : kLate) {
-		d.link.consoleIs(2 * user++ + 1, d.now += 3600000);
-		leaves_after(late);
-		check(d.leaves == 0 && d.link.told, "the first leave after a login is macOS's own, however late");
-		for (const uint64_t ms : kSlow)
-			leaves_after(ms);
-		check(d.leaves == 0 && d.link.told, "and those after it have their time from there");
-	}
-	leaves_after(RwlnLink::kSettleMs);
-	check(d.leaves == 1 && !d.link.told, "one long after them is a person's");
+	Driver d;
+	d.takes = true;
 	d.comes(false);
-	d.link.taken();
-	d.link.consoleIs(2 * user + 1, d.now += 3600000);
-	leaves_after(RwlnLink::kFirstMs);
-	check(d.leaves == 2 && !d.link.told, "and so is a first one that comes long after the login");
-	d.leaves = 0;
-	d.comes(false);
-	d.link.taken();
-
-	d.link.consoleIs(2 * 259 + 1, d.now += 3600000);
-	leaves_after(20000); // the first, from which the time counts
-	for (uint64_t at = 20000; at < RwlnLink::kSettledMs; at += 20000) {
-		leaves_after(20000);
-		check(d.leaves == 0 && d.link.told, "a macOS that leaves time and again is offered the link");
-	}
-	leaves_after(20000);
-	check(d.leaves == 1 && !d.link.told, "but not for good");
+	d.link.tells(d.now);
+	d.leave();
+	check(d.leaves == 0 && d.back() > 0, "one before macOS says that it has the link too");
 }
 
-} // namespace
+void leaves_in_a_row_are_answered_later_each_time()
+{
+	Driver d = on_the_hosts();
+	uint64_t before = 0;
+	for (uint32_t n = 0; n < 100; n++) {
+		d.leave();
+		const uint64_t away = d.back();
+		const uint64_t due = RwlnLink::at(RwlnLink::kBackAfter, n);
+		check(away >= due && away <= due + 1, "the wait of its place in the row");
+		check(away >= before, "none shorter than the one before");
+		before = away;
+		d.wait(n % 2 ? 100 : RwlnLink::kStoodMs - 2000);
+	}
+	check(before <= kLastWait + 1 && d.leaves == 0, "it always comes back, and within half a minute");
+	d.wait(RwlnLink::kStoodMs);
+	d.leave();
+	check(d.back() <= RwlnLink::kBackAfter[0] + 1, "after a link that stood the row starts anew");
+	d.leave();
+	d.back();
+	d.leave();
+	check(d.back() >= RwlnLink::kBackAfter[2], "a row again");
+	d.goes();
+	d.wait(5000);
+	d.comes(false);
+	check(d.back() <= RwlnLink::kBackAfter[0] + 1, "and so it does with a new link of the host's");
+
+	// The leaves of a login on a fast machine, in ms after the link was there: 7.5 s away in all.
+	Driver login = on_the_hosts();
+	uint64_t away = 0;
+	for (const uint64_t ms : {3820, 180, 4210, 1240}) {
+		login.wait(ms);
+		login.leave();
+		away += login.back();
+	}
+	check(login.there() && away < 7600, "a login's four leaves");
+}
+
+void wifi_turned_off_stays_off()
+{
+	for (const uint64_t pending : {uint64_t(0), uint64_t(100), uint64_t(3600000)}) {
+		Driver d = on_the_hosts();
+		if (pending != 3600000)
+			d.leave(); // a give-back waits
+		d.wait(pending);
+		const int asks = d.asks;
+		d.power(false);
+		d.wait(600000);
+		d.leave(); // macOS leaves what it no longer has, as a sound starts
+		d.wait(600000);
+		check(!d.there() && d.asks == asks, "no link comes while Wi-Fi is off, and none is asked for");
+		check(d.leaves == 0, "nor does the station hear of a leave");
+		d.power(true);
+		check(d.back() <= RwlnLink::kBackAfter[0] + 1, "turned on, the host's is there at once");
+	}
+	Driver d = on_the_hosts();
+	for (int n = 0; n < 5; n++) {
+		d.leave();
+		d.back();
+	}
+	d.leave();
+	d.power(false);
+	d.power(true);
+	check(d.back() <= RwlnLink::kBackAfter[0] + 1, "and it is no part of a row of leaves before it");
+}
+
+void another_network_that_is_picked_is_the_guests()
+{
+	// Picked while the link stands: macOS leaves it, and joins the other 1 to 110 ms later. And
+	// picked while a give-back waits, the first in a row or a later one.
+	for (const int before : {0, 3})
+		for (const uint64_t after : {1, 110, 400}) {
+			Driver d = on_the_hosts();
+			for (int n = 0; n < before; n++) {
+				d.leave();
+				d.back();
+			}
+			const int asks = d.asks;
+			d.leave();
+			d.wait(after);
+			d.joins();
+			d.wait(10000);
+			check(!d.there() && d.asks == asks, "nothing comes between while the join runs");
+			d.comes(true);
+			check(d.there() && !d.link.fromHost, "the guest is on the one it picked");
+			const int ups = d.ups;
+			d.wait(600000);
+			check(d.there() && d.ups == ups && d.asks == asks, "and stays there");
+			check(d.leaves == 0, "the leave ahead of it went to no station");
+		}
+	Driver d = on_the_hosts();
+	d.leave();
+	d.joins();
+	d.wait(5000);
+	d.fails();
+	check(d.back() > 0 && d.link.fromHost, "a join that fails gives the host's back");
+	d.leave();
+	d.joins();
+	d.wait(100);
+	d.leave();
+	check(d.leaves == 1, "a leave while a join runs ends the join");
+	check(d.back() > 0 && d.link.fromHost, "and the host's comes back after it");
+}
+
+void a_leave_of_a_network_the_guest_joined_is_obeyed()
+{
+	Driver d = on_the_hosts();
+	d.leave();
+	d.joins();
+	d.comes(true);
+	d.now += 5000;
+	const int asks = d.asks;
+	d.leave();
+	check(d.leaves == 1 && !d.there(), "it goes to the device, soon after the join too");
+	d.wait(600000);
+	check(!d.there() && d.asks == asks && d.link.spared == 1, "and no link is offered in its place");
+	d.leave();
+	check(d.leaves == 1, "a leave of no link is none");
+	d.comes(false);
+	check(d.back() > 0 && d.link.fromHost, "until the host has one of its own");
+
+	Driver joining;
+	joining.joins();
+	joining.leave();
+	check(joining.leaves == 1 && joining.downs == 0, "a leave while a first join runs ends no link");
+}
 
 void the_host_moves_between_access_points()
 {
 	Driver d;
 	d.takes = true;
 	check(!d.link.stays(false, true), "no link, none to keep");
-	d.comes(false);
-	d.link.taken();
+	d = on_the_hosts();
 	d.comes(false, true);
 	d.comes(false, true);
+	d.wait(1000);
 	check(d.ups == 1 && d.downs == 0 && d.asks == 1, "macOS keeps its link and is asked for nothing");
-	d.leave();
-	check(d.leaves == 1, "a person's leave after it is one");
+	d.link.leave(false, d.now); // before the next pass
 	d.comes(false, true);
-	check(d.downs == 1 && d.ups == 2, "a move before the end that is owed: the end, then the link");
+	check(d.downs == 1 && !d.there(), "a move before the end that is owed: the end");
+	check(d.back() > 0 && d.ups == 2, "then the link");
 	d.comes(false, false);
-	check(d.downs == 2 && d.ups == 3, "another network's link is a new one");
+	check(d.downs == 2 && d.back() > 0 && d.ups == 3, "another network's link is a new one");
 	d.comes(true, true);
 	check(d.downs == 3 && d.ups == 4, "and so is the answer to a join of the same network");
 	d.comes(false, true);
 	d.leave();
-	check(d.downs == 3 && d.leaves == 2, "one the guest joined is kept too, and is still the guest's");
+	check(d.downs == 4 && d.leaves == 1, "one the guest joined is kept too, and is still the guest's");
+
+	// A move while a give-back waits ends no row.
+	d = on_the_hosts();
+	for (int n = 0; n < 4; n++) {
+		d.leave();
+		d.back();
+	}
+	d.leave();
+	d.comes(false, true);
+	check(d.back() >= RwlnLink::kBackAfter[4], "the wait is the row's");
 }
+
+} // namespace
 
 int main()
 {
-	macos_is_made_to_ask_a_few_times();
-	the_familys_own_leave_ends_in_the_driver();
-	a_persons_leave_goes_to_the_device();
-	macos_leaves_by_itself_at_a_login_and_a_wake();
-	a_slow_machine_gets_the_time_it_needs();
+	macos_is_made_to_ask_for_good();
+	a_leave_of_the_hosts_own_link_is_given_back();
+	leaves_in_a_row_are_answered_later_each_time();
+	wifi_turned_off_stays_off();
+	another_network_that_is_picked_is_the_guests();
+	a_leave_of_a_network_the_guest_joined_is_obeyed();
 	the_host_moves_between_access_points();
 	std::printf("link_test: OK (%d checks)\n", checks);
 	return 0;

@@ -4,16 +4,16 @@
  *
  * The family by itself leaves a link that came up without a join of its own, within a millisecond.
  * So one of the host's own is told only once macOS has asked to join it, which the driver has it
- * do: a few times for each link and never more, or the two would go round for good. And the family
- * panics on a link that comes up between its leave and that link's end, so the end is told first,
- * and at once.
+ * do. And the family panics on a link that comes up between its leave and that link's end, so the
+ * end is told first, and at once.
  *
- * macOS leaves by itself again as a user logs in, more than once, in the words and with the reason
- * of a person's own disconnect, and as the machine wakes. So while the machine sleeps, and for a
- * while after a login or a wake, no leave of a link of the host's own is taken for a person's: it
- * ends in the driver, which offers the link again. The first after a login is waited for longer:
- * airportd leaves as the user's Wi-Fi agent gets to it, which every login has, and a machine that is
- * busy takes minutes to start the agent.
+ * No leave of a link of the host's own takes it out of the guest: it ends in the driver, which offers
+ * the link again. macOS leaves such a link by itself, in the words and with the reason of a person's
+ * own disconnect, before any automatic join it starts: as a user logs in, as the machine wakes, as a
+ * network is saved, and as a sound was played on a Bluetooth headset. Nothing tells those from a
+ * person's leave. Wi-Fi turned off is how a person has the guest stay off the host's network, and a
+ * join of another network how they have it go elsewhere. A link the guest joined is the guest's: any
+ * leave ends it.
  */
 
 #pragma once
@@ -21,38 +21,35 @@
 #include <stdint.h>
 
 struct RwlnLink {
-	// How often macOS is made to ask for one link.
-	static constexpr uint32_t kAsks = 8;
-	// How long after a login, a wake or a leave of its own macOS may leave by itself, in ms, and how
-	// long after the login or the wake at the most. At a login airportd looks at the link anew as the
-	// user's Wi-Fi agent starts and at events of the sharing service. Two and three leaves were seen,
-	// the last 6 s after the login on a fast machine and 24 s after it on a slow one, each at most
-	// 13 s after the one before. Nothing bounds how many there are; the limit is so that a macOS that
-	// will not have the link is not offered it for good.
-	static constexpr uint64_t kSettleMs = 30000;
-	static constexpr uint64_t kSettledMs = 120000;
-	// How long the first leave after a login is waited for, from which the times above then count. It
-	// came 2 to 12 s after the login in 25 logins, and 43 and 65 s after it on a machine short of
-	// memory. A person who disconnects before it has come gets the link back once.
-	static constexpr uint64_t kFirstMs = 600000;
+	// How long after a link of the host's is due macOS is made to ask for it, in ms: the first time,
+	// and longer after each leave that came before the last link had stood for kStoodMs. A leave
+	// starts an automatic join in macOS, which leaves again where the link is back while it runs. That
+	// is over within 0.5 s on a fast machine, and took up to 7 s on one short of CPUs, which left 23
+	// times in a row where each leave was answered after 0.5 s. A leave ahead of a join of another
+	// network has that join behind it within 0.11 s, before the first of these is over. The last one
+	// goes on for good: a link macOS keeps leaving is offered twice a minute.
+	static constexpr uint32_t kBackAfter[] = {500, 1000, 2000, 4000, 8000, 16000, 30000};
+	// How long a link stands before a leave of it is no part of the ones before, in ms. At a login the
+	// leaves came at most 29 s after the link was back.
+	static constexpr uint64_t kStoodMs = 30000;
+	// How long after each try for one link the next one comes, in ms, and the last one time and again.
+	static constexpr uint32_t kAskAfter[] = {500, 1500, 3000, 6000, 12000, 20000, 30000, 60000};
 
 	bool up;       // the host has a link that macOS has, or is to be told of
 	bool told;     // macOS was told of it, and not of its end
 	bool fromHost; // it is the host's own, not the answer to a join
 	bool shown;    // macOS took it, by its own account
 	bool leaving;  // macOS left it, and is owed its end
-	bool wished;   // by somebody's wish, so the device's link is over for the guest
-	uint32_t asked;   // how often macOS was made to ask for this link
-	uint32_t session; // the login session at the console, 0 for none
-	uint64_t settles; // until when a leave is taken for macOS's own
-	uint64_t settled; // and what no leave puts that past
-	uint64_t owed;    // until when macOS's first leave since the login is waited for; 0 once it came
-	bool asleep;      // the machine sleeps or runs in the dark, where nobody clicks
-	uint32_t spared;  // how many were
+	uint32_t asked;  // how often macOS was made to ask for this link
+	uint32_t inARow; // how many leaves in a row were answered with the link
+	uint32_t spared; // and how many in all
+	uint64_t since;  // when macOS was told of the link
 
 	// The device has a link, the answer to a join or not. One told again is as it was.
 	void came(bool joined)
 	{
+		if (!up)
+			inARow = 0; // the host's Wi-Fi was away, or off for the guest
 		up = true;
 		asked = 0;
 		if (!told)
@@ -67,61 +64,44 @@ struct RwlnLink {
 	}
 	// Whether macOS is to be told of it.
 	bool due() const { return up && !told; }
-	// Whether macOS is to be made to ask for it once more, which this counts.
-	bool ask()
+	// macOS is to be made to ask for it, which this counts: in how many ms, 0 where it is not due.
+	// No try is made while Wi-Fi is off or a join runs, which is the interface's to see to.
+	uint32_t ask()
 	{
-		if (!due() || asked == kAsks)
-			return false;
-		asked++;
-		return true;
+		if (!due())
+			return 0;
+		const uint32_t n = asked++;
+		if (n == 0)
+			return at(kBackAfter, inARow == 0 ? 0 : inARow - 1);
+		return at(kAskAfter, n);
+	}
+	template <uint32_t N> static constexpr uint32_t at(const uint32_t (&waits)[N], uint32_t n)
+	{
+		return waits[n < N ? n : N - 1];
+	}
+	// macOS is told of it.
+	void tells(uint64_t now)
+	{
+		told = true;
+		since = now;
 	}
 	// macOS was told of its end.
 	void ended() { told = shown = leaving = false; }
 
-	// The login session at the console now, a number that also changes as its login is done: another
-	// one is a login, a step of one, or a switch of users. True where it is another.
-	bool consoleIs(uint32_t id, uint64_t now)
-	{
-		if (id == session)
-			return false;
-		session = id;
-		settle(now);
-		owed = id != 0 ? now + kFirstMs : 0;
-		if (id == 0)
-			settles = 0;
-		return true;
-	}
-	// The machine is on its way to sleep. macOS may leave before the word of the wake is here.
-	void slept() { asleep = true; }
-	// The machine woke at `at`.
-	void woke(uint64_t at)
-	{
-		asleep = false;
-		settle(at);
-	}
-	void settle(uint64_t at)
-	{
-		settles = at + kSettleMs;
-		settled = at + kSettledMs;
-	}
-
-	// macOS leaves, with or without a join under way. Whether that is anybody's wish, which the
-	// host's station is to hear: it would keep the host's connection from the guest for a leave of
-	// the family's own, or macOS's at a login.
+	// macOS leaves, with or without a join under way. Whether the host's station is to hear of it: a
+	// join under way ends, and so does a link the guest joined. The host's own is macOS's again after
+	// a while.
 	bool leave(bool joining, uint64_t now)
 	{
 		leaving = told;
-		wished = joining || (told && (shown || !fromHost));
-		if (wished && !joining && fromHost && (asleep || now < settles || now < owed)) {
-			if (now < owed)
-				settled = now + kSettledMs;
-			owed = 0;
-			asked = 0; // a link that came up again, to macOS
-			settles = now + kSettleMs < settled ? now + kSettleMs : settled;
+		if (told && fromHost) {
+			if (now - since >= kStoodMs)
+				inARow = 0;
+			inARow++;
 			spared++;
-			wished = false;
+			asked = 0; // a link that came up again, to macOS
 		}
-		return wished;
+		return joining || (told && !fromHost);
 	}
 	// The driver's next pass: whether macOS is owed the end of what it left.
 	bool ends()
@@ -129,7 +109,7 @@ struct RwlnLink {
 		if (!leaving)
 			return false;
 		leaving = false;
-		if (wished)
+		if (!fromHost)
 			up = false; // else the host has it still
 		return told;
 	}

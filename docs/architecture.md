@@ -602,10 +602,11 @@ messages an adapter's firmware causes.
   join's answer. One the host has by itself is told only once macOS has asked to join it, which the
   kext has it do through the family (`takeLink`), with no password asked and none saved. Where the
   host moves to another access point of the same network, the link stays: to macOS the access point
-  it joined is on another channel now (**measured** on made-up networks alone). A person's
-  disconnect takes it out of the guest; the family's own leave does not, nor does any that macOS
-  makes while the machine sleeps, the first one after a login, which is waited for 10 minutes, or one
-  within 30 s of a wake or of another such leave, for two minutes at the most.
+  it joined is on another channel now (**measured** on made-up networks alone). No leave takes a
+  link of the host's own out of the guest, a person's disconnect among them, as nothing tells it from
+  macOS's own leaves: the link is back 0.5 s later, and later for each further leave in a row, up to
+  30 s, until one has stood for 30 s. Wi-Fi turned off in the guest keeps it away, and a join of
+  another network takes its place. A leave of a network the guest joined ends that one.
 - **`RWL_REG_LINK`** says whether macOS has the link. QEMU keeps the wired card's link down only
   while it is 1, so a guest whose Wi-Fi does not start keeps its wired network.
 - **What it counts** is in the registry, on `ReimsWlanInterface`: states, counts and the last event

@@ -85,9 +85,6 @@ constexpr uint32_t kSetRequest = 0x802869c8, kAssociate = 20;
 constexpr IOReturn kNobodyTook = static_cast<IOReturn>(0xe082280f);
 #endif
 
-// How long after each try for the host's link the next one comes, in ms.
-constexpr uint32_t kTakeAfter[] = {500, 1500, 3000, 6000, 12000, 20000, 30000, 60000};
-static_assert(sizeof(kTakeAfter) / sizeof(kTakeAfter[0]) == RwlnLink::kAsks, "a wait for each");
 #if RWLN_MACOS >= 15
 // How long macOS has to ask once the request was taken. One made too soon after a start, a sleep or
 // a power-on, or while a join runs, is lost without a word.
@@ -249,8 +246,6 @@ bool ReimsWlanInterface::makeSources()
 		    return kIOReturnSuccess;
 	    },
 	    this, nullptr);
-	if (!sleepInterest)
-		IOLog("ReimsWlan: no word of a wake: the host's network may go from the guest at one\n");
 	IOEventSource *all[] = {interrupt, passTimer, scanTimer, joinTimer, retryTimer, reportTimer};
 	for (IOEventSource *source : all)
 		if (!source || queue->addEventSource(source) != kIOReturnSuccess)
@@ -934,18 +929,20 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 
 void ReimsWlanInterface::takeSoon()
 {
-	if (hasWayToFamily() && !takeDue && !taking && published && powered && joinId == 0 &&
-	    hostLink.ask()) {
+	if (!hasWayToFamily() || takeDue || taking || !published || !powered || joinId != 0)
+		return;
+	if (const uint32_t ms = hostLink.ask()) {
 #if RWLN_MACOS == 15
 		heardOf = false;
 #endif
-		takeIn(kTakeAfter[hostLink.asked - 1]);
+		takeIn(ms);
 	}
 }
 
 void ReimsWlanInterface::takeIn(uint32_t ms)
 {
 	takeDue = true;
+	takeAt = uptimeMs() + ms;
 	uint64_t at = 0;
 	clock_interval_to_deadline(ms, kMillisecondScale, &at);
 	thread_call_enter_delayed(takeCall, at);
@@ -959,6 +956,8 @@ void ReimsWlanInterface::takeIn(uint32_t ms)
 void ReimsWlanInterface::takeLink()
 {
 	gated([this] {
+		if (uptimeMs() < takeAt)
+			return kIOReturnSuccess; // put off while this waited for the gate
 		takeDue = false;
 		if (routing) {
 			takeIn(kTakenMs); // the last request is still under way, on another thread
@@ -967,7 +966,7 @@ void ReimsWlanInterface::takeLink()
 		if (taking) {
 			// macOS took the last request and never asked.
 			taking = false;
-			if (!hostLink.ask())
+			if (hostLink.ask() == 0)
 				return kIOReturnSuccess;
 		}
 		if (!published || !hostLink.due() || !enabled || !powered || taken || joinId != 0)
@@ -1027,6 +1026,8 @@ void ReimsWlanInterface::takeLink()
 void ReimsWlanInterface::takeLink()
 {
 	gated([this] {
+		if (uptimeMs() < takeAt)
+			return kIOReturnSuccess; // put off while this waited for the gate
 		takeDue = false;
 		if (published && hostLink.due() && enabled && powered && joinId == 0)
 			announce();
@@ -1056,7 +1057,7 @@ inline void ReimsWlanInterface::setState(bool up)
 void ReimsWlanInterface::announce()
 {
 	// Ahead of the rest: macOS asks for the network joined (getWCL_BSS_INFO) as the link comes up.
-	hostLink.told = true;
+	hostLink.tells(uptimeMs());
 	taking = false;
 	counters.linkUps++;
 	qualityAt = uptimeMs();
@@ -1093,21 +1094,18 @@ void ReimsWlanInterface::withdraw()
 	reportSoon();
 }
 
-// Tells hostLink of the login session at the console, and of a sleep and a wake. Looked at with each
-// report and each word of the link's quality, so within seconds of a login, and as macOS leaves.
+// Notes the login session at the console, and a sleep and a wake, for the registry. Looked at with
+// each report and each word of the link's quality, so within seconds of a login, and as macOS leaves.
 void ReimsWlanInterface::lookAtConsole()
 {
 	const uint32_t id = consoleSession();
-	if (hostLink.consoleIs(id, uptimeMs()))
+	if (id != console)
 		happened(id == 0 ? 'n' : id & 1 ? 'd' : 'c');
+	console = id;
 	const uint64_t word = __atomic_load_n(&sleepWord, __ATOMIC_ACQUIRE);
 	if (word == sleepSeen)
 		return;
 	sleepSeen = word;
-	if (word & 1)
-		hostLink.woke(word >> 1);
-	else
-		hostLink.slept();
 	happened(word & 1 ? 'w' : 'z');
 }
 
@@ -1402,8 +1400,8 @@ void ReimsWlanInterface::report()
 	         c.takeWaited, c.takesAsked, takeDue, taking, hostLink.spared);
 	setProperty("Host link", text);
 	// The last of them, oldest first, in ms since the start: the console without a session (n), with
-	// one (c), with its login done (d), a way to sleep (z), a wake (w), and macOS's leaves, spared (s)
-	// or passed on (l).
+	// one (c), with its login done (d), a way to sleep (z), a wake (w), and macOS's leaves, answered
+	// with the link again (s) or passed on (l).
 	size_t put = 0;
 	text[0] = 0;
 	for (uint32_t i = timesCount > kTimes ? timesCount - kTimes : 0; i < timesCount; i++)
