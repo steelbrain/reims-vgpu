@@ -48,7 +48,7 @@ FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) \
 CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
 CFLAGS   = $(FLAGS) -std=c11
 
-HEADERS = $(wildcard src/*.hpp src/abi/*.h) $(WIRE)/reims_wlan_wire.h
+HEADERS = $(wildcard src/*.hpp src/abi/*.h src/abi/*/*.h) $(WIRE)/reims_wlan_wire.h
 # macOS 13's and 12's controller, and its interface's data path, are of another kind.
 OBJECTS = $(BUILD)/obj/$(if $(filter 12 13,$(RWLN_MACOS)),ReimsWlanEthernet,ReimsWlan).o $(BUILD)/obj/ReimsWlanInterface.o \
 	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o
