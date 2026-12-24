@@ -601,7 +601,11 @@ fn tools() -> Vec<Value> {
             "Type text where the keyboard's focus is; a line's end presses Return. It is typed as \
              a US keyboard's keys, with what macOS has there on Option: accented letters such as \
              é, ü and ñ, ß, €, curly quotes. Text with any other character is not typed at all, \
-             and on a VM with another keyboard layout some characters come out different",
+             and on a VM with another keyboard layout some characters come out different. macOS \
+             may change what is typed, as it does for a person: in TextEdit, Notes or Mail a \
+             sentence gets its capital, quotes turn curly and two hyphens become a dash. Terminal \
+             keeps it as typed. Where the text has to be exact, look at the picture; the switches \
+             are in System Settings, Keyboard, under Input Sources, Edit",
             json!({
                 "vm": vm,
                 "text": { "type": "string", "maxLength": MOST_TEXT },

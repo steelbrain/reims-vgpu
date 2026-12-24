@@ -69,6 +69,10 @@ to ask you first where someone is logged in.
   é, ü and ñ work, and so do ß, € and curly quotes: a Mac's U.S. keyboard has them on Option. Text
   with any other character, such as ő or an emoji, isn't typed at all, and the client is told which
   one.
+- **macOS may change what is typed**, as it does when you type: in TextEdit, "not saved yet" became
+  "Not saved yet". To keep text as it is typed, turn off "Capitalize words automatically", "Correct
+  spelling automatically", "Use smart quotes and dashes" and "Add period with double-space" in the
+  VM's System Settings, under Keyboard > Input Sources > Edit.
 - **Scrolling follows macOS's natural scrolling**, which is on unless you turned it off. With it off
   in the VM, pages scroll the other way. The wheel goes up and down only, not sideways.
 - **What the VM shows can mislead the client.** A web page or a mail can hold text written to make an
