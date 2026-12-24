@@ -1259,10 +1259,11 @@ void releaseLockWaits()
 	check(since != 0, "a wait that starts at time 0 is still a wait");
 }
 
-// A lock's download is in flight as the next write is named, its buffer still to run: the lock goes
-// on once its own is answered, asking none for the later write and counting it not copied, and the
-// next lock asks its download. A lock that counted the later write copied would leave the pages
-// the picture before for every lock after it.
+// A write named after a lock's wait for the GPU's writes ended, before the lock's first look or as
+// its download is in flight, its buffer still to run: the lock goes on once its own is answered,
+// asking none for the later write and counting it not copied, and the next lock asks its download.
+// A lock that counted the later write copied would leave the pages the picture before for every
+// lock after it.
 static void laterWrites()
 {
 	RgfxCachedSurface entries[2] = {};
@@ -1270,14 +1271,13 @@ static void laterWrites()
 	uint64_t offset = 0, mark = 0, made = 0;
 	rgfxCacheAdd(t, kSurface, kBlock, kId);
 	rgfxCacheNoteWrite(t, kSurface);
-	RgfxCacheMet first;
+	RgfxCacheMet first = rgfxCacheMeet(t, kSurface);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &first) == kRgfxCacheDownload &&
 	          mark == 1,
 	      "a lock asks the download of the write it waited for");
 	rgfxCacheNoteWrite(t, kSurface);
-	RgfxCacheMet second;
-	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheWait &&
-	          second.writes == 2,
+	RgfxCacheMet second = rgfxCacheMeet(t, kSurface);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheWait,
 	      "a lock that waited for both writes waits for the first's answer");
 	rgfxCacheDownloaded(t, kSurface, made, 1, true);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &first) == kRgfxCacheGoOn &&
@@ -1290,10 +1290,27 @@ static void laterWrites()
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheGoOn,
 	      "and goes on");
 
+	// Named between the end of the lock's wait and its first look, the lock waiting for the GPU's
+	// reads: with nothing copied before it, and with one write owed.
+	RgfxCacheMet none = rgfxCacheMeet(t, kSurface);
+	rgfxCacheNoteWrite(t, kSurface);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, true, &made, &none) == kRgfxCacheGoOn &&
+	          rgfxCacheFind(t, kSurface)->copied == 2,
+	      "a lock that owes nothing asks no download of a write named since its wait");
+	RgfxCacheMet one = rgfxCacheMeet(t, kSurface);
+	rgfxCacheNoteWrite(t, kSurface);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, true, &made, &one) == kRgfxCacheDownload &&
+	          mark == 3,
+	      "one that owes a write asks the download of that write alone");
+	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, true, &made, &one) == kRgfxCacheGoOn,
+	      "and leaves the later one");
+	check(rgfxCacheMeet(t, kNotCached).made == 0, "a surface not cached owes nothing");
+
 	// The block goes and the surface takes another while a lock waits: what was named of the new
 	// one came after the lock's wait.
 	rgfxCacheNoteWrite(t, kSurface);
-	RgfxCacheMet across;
+	RgfxCacheMet across = rgfxCacheMeet(t, kSurface);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &across) == kRgfxCacheDownload,
 	      "a third write's download");
 	void *map = nullptr, *wire = nullptr;

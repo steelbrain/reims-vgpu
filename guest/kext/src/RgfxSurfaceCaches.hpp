@@ -511,18 +511,30 @@ enum RgfxCacheStep {
 	kRgfxCacheAttach,
 };
 
-// The writes a lock owes the pages: those named of the entry `made` as rgfxCacheNext first looks
-// for the lock, each done, as the lock waited for them. A write named while the lock waits for the
-// host's answer is not among them: its buffer may not have run, or not have reached the host, whose
-// download then copies none of it, so the lock doesn't count it copied, and the next lock, which
-// waits for the write, asks its download.
+// The writes a lock owes the pages: how many were named of the entry `made` as its wait for the
+// GPU's writes ended, each done, as that wait goes on while any is pending. A write named since,
+// as the lock waits for the GPU's reads or for the host's answer, is not among them: its buffer
+// may not have run, or not have reached the host, whose download then copies none of it, so the
+// lock doesn't count it copied, and the next lock, which waits for the write, asks its download.
 struct RgfxCacheMet {
 	uint64_t made = 0;
 	uint64_t writes = 0;
 };
 
-// A lock, read-write where `readWrite`; `met` what it met at its first look, kept from one look to
-// the next (null: every write named so far).
+// What a lock of surface `key` owes the pages: taken under the caller's lock as rgfxLockWaits
+// answers that no write is pending, before the lock is let go of.
+inline RgfxCacheMet rgfxCacheMeet(RgfxCacheTable &t, uint64_t key)
+{
+	RgfxCacheMet met;
+	if (const RgfxCachedSurface *c = rgfxCacheFind(t, key)) {
+		met.made = c->made;
+		met.writes = c->writes;
+	}
+	return met;
+}
+
+// A lock, read-write where `readWrite`; `met` what it owes the pages (rgfxCacheMeet), kept from
+// one look to the next (null: every write named so far).
 inline RgfxCacheStep rgfxCacheNext(RgfxCacheTable &t, uint64_t key, uint64_t *offset,
                                    uint64_t *mark, bool readWrite = false,
                                    uint64_t *made = nullptr, RgfxCacheMet *met = nullptr)
@@ -531,10 +543,9 @@ inline RgfxCacheStep rgfxCacheNext(RgfxCacheTable &t, uint64_t key, uint64_t *of
 	if (c == nullptr)
 		return kRgfxCacheGoOn;
 	if (met != nullptr && met->made != c->made) {
-		// Another entry than it met first is the surface's next block: every write named of it
-		// came since.
-		met->writes = met->made == 0 ? c->writes : 0;
+		// Another entry than it met: the surface's next block, every write of which was named since.
 		met->made = c->made;
+		met->writes = 0;
 	}
 	const uint64_t writes = met != nullptr ? met->writes : c->writes;
 	if (c->releasing)

@@ -583,6 +583,9 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			break;
 		}
 	}
+	// Under the hold of state.lock in which no write was pending: the wait for reads below lets go
+	// of it.
+	RgfxCacheMet met = rgfxCacheMeet(state.caches, key);
 	if (counted)
 		rgfxPassWaitEnd(lockWaiters);
 #if defined(__arm64e__)
@@ -597,7 +600,6 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 		if (!surfaceId)
 			surfaceId = c->surfaceId;
 	}
-	RgfxCacheMet met;
 	while (!gaveUp) {
 		uint64_t offset = 0, mark = 0, made = 0;
 		RgfxCacheStep step =
