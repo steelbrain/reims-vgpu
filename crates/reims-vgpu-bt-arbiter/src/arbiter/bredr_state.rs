@@ -32,6 +32,11 @@
 //! policy goes on each of its links instead, where it differs from R's: a Write Link Policy
 //! Settings of the arbiter's own after the link's completion. The guest's voice setting and
 //! erroneous data reporting are kept for its synchronous links ([`crate::sco`]). The guest's
+//! simple pairing goes to R where no host has written R's, as where the host's stack has never
+//! powered its controller on since the arbiter took R: R would else ask for a PIN on the guest's
+//! links, which a device with simple pairing alone has none of. The host's write is R's from then
+//! on, and nobody's Reset takes simple pairing back from R, as a host is not to turn it off
+//! (volume 4, part E, 7.3.59). Secure Connections stays the host's alone. The guest's
 //! Set Event Filter is kept where it clears every filter and refused otherwise, as R's filters
 //! would filter the host's inquiry results and connections; its synchronous flow control is
 //! kept off and refused on; its reads of R's local OOB data, one value for the controller and
@@ -191,7 +196,8 @@ const MADE: [Setting; 11] = [
 ];
 
 /// The settings whose value on R is the host's: the host's commands go to R, and the guest's
-/// writes are kept.
+/// writes are kept. The guest's simple pairing on goes to R too where the host wrote none
+/// ([`BredrState::made_value`]).
 const HOSTS: [Setting; 14] = [
     Setting::LinkPolicy,
     Setting::Voice,
@@ -333,7 +339,8 @@ pub(super) struct BredrState {
     /// Each stack's value of each setting it wrote since its Reset: at most one for each
     /// setting.
     wants: PerStack<BTreeMap<Setting, Vec<u8>>>,
-    /// R's value of each made setting, as the last of the arbiter's writes R took left it.
+    /// R's value of each made setting, as the last of the arbiter's writes R took left it, and of
+    /// simple pairing, as the last write R took left it, the host's or the arbiter's.
     real: BTreeMap<Setting, Vec<u8>>,
     /// Each made setting's value whose write R refused, not asked again until the stacks'
     /// writes make another.
@@ -524,6 +531,11 @@ impl BredrState {
                 let value = self.want(owner, s).or_else(|| self.want(Stack::Host, s));
                 value.cloned()
             }
+            // The host's write, or an earlier one of the guest's, stands.
+            Setting::SimplePairing if !self.real.contains_key(&s) => {
+                let on = |v: &&Vec<u8>| u8_at(v, 0) == 1;
+                self.want(Stack::Guest, s).filter(on).cloned()
+            }
             _ => None,
         }
     }
@@ -687,7 +699,7 @@ impl Arbiter {
 
     /// What `step`'s answer changed in BR/EDR's single-valued state, `failed` where R refused
     /// it: a write of the module's own ended, and R's value of its setting is the written one,
-    /// or, refused, is not asked again; R took the host's default link policy.
+    /// or, refused, is not asked again; R took the host's default link policy or simple pairing.
     pub(super) fn bredr_state_effects(&mut self, step: &Step, failed: bool) {
         let op = step.command.opcode;
         let ended = match (self.bredr.writing, step.then) {
@@ -712,8 +724,14 @@ impl Arbiter {
             }
             return;
         }
-        if op == Setting::LinkPolicy.opcodes().0 && step.of == Some(Stack::Host) && !failed {
+        if step.of != Some(Stack::Host) || failed {
+            return;
+        }
+        if op == Setting::LinkPolicy.opcodes().0 {
             self.bredr.host_policy = u16_at(&step.command.params, 0);
+        } else if op == Setting::SimplePairing.opcodes().0 {
+            let value = vec![u8_at(&step.command.params, 0)];
+            self.bredr.real.insert(Setting::SimplePairing, value);
         }
     }
 
@@ -731,8 +749,9 @@ impl Arbiter {
 
     /// What the module does at the time now, where there is one: true where it did. The guest's
     /// window after its link ends at its time; then, where no step of the module's own is on R
-    /// or waiting for it, the next of: a setting whose value as the stacks' now make it is not
-    /// R's ([`MADE`]'s order), and the guest's policy for a link of its own.
+    /// or waiting for it, the next of: the guest's simple pairing where the host wrote none, a
+    /// setting whose value as the stacks' now make it is not R's ([`MADE`]'s order), and the
+    /// guest's policy for a link of its own.
     pub(super) fn bredr_state_timers(&mut self) -> bool {
         if self.bredr.window_until.is_some_and(|t| self.now >= t) {
             self.bredr.window_until = None;
@@ -740,7 +759,7 @@ impl Arbiter {
         if self.bredr.writing.is_some() || self.own.len() >= self.own.capacity() {
             return false;
         }
-        for s in MADE {
+        for s in std::iter::once(Setting::SimplePairing).chain(MADE) {
             let Some(target) = self.bredr.target(s, self.now) else {
                 continue;
             };
