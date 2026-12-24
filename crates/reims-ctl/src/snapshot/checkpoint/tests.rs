@@ -16,6 +16,8 @@ struct Fake<'a> {
     fails: u32,
     /// Set as it is suspended, as by a Ctrl-C soon after.
     stops: Option<&'a AtomicBool>,
+    /// Whether its QEMU runs on after a snapshot.
+    runs_on: bool,
 }
 
 impl<'a> Fake<'a> {
@@ -28,6 +30,7 @@ impl<'a> Fake<'a> {
             free: u64::MAX,
             fails: 0,
             stops: None,
+            runs_on: true,
         }
     }
 }
@@ -53,6 +56,20 @@ impl Guest for Fake<'_> {
             stop.store(true, Ordering::SeqCst);
         }
         Ok(())
+    }
+
+    fn suspend_while(
+        &mut self,
+        progress: &mut dyn FnMut(&str),
+        meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+    ) -> Result<bool> {
+        self.suspend(progress)?;
+        meanwhile(progress);
+        if self.runs_on {
+            assert_eq!(use_up(self.vm)?, self.memory);
+        }
+        self.up = self.runs_on;
+        Ok(self.up)
     }
 
     fn start(&mut self) -> Result<()> {
@@ -85,7 +102,7 @@ fn one_then_more(vm: &Vm, first: &'static str) {
             .ends_with(", with its memory")
     );
     assert!(guest.up);
-    assert_eq!(guest.back, [first]);
+    assert!(guest.back.is_empty(), "it was started again");
     assert!(!suspend::saved(vm));
     raw_image(&vm.disk(), b'b');
 }
@@ -178,9 +195,16 @@ fn a_vm_that_was_suspended_starts_again_whatever_fails() {
         "{e:#}"
     );
     assert!(guest.up && !stop.load(Ordering::SeqCst));
-    assert_eq!(guest.back, ["open"]);
+    assert!(guest.back.is_empty());
     assert!(names(&vm).is_empty());
     assert_eq!(leftovers(&vm), Vec::<String>::new());
+    // Its QEMU doesn't run on.
+    guest.stops = None;
+    guest.runs_on = false;
+    take_running(&vm, Some("kept"), &mut guest, &mut |_| {}, &stop).unwrap();
+    assert!(guest.up);
+    assert_eq!(guest.back, ["open"]);
+    super::super::delete(&vm, "kept", &mut |_| {}).unwrap();
 
     one_then_more(&vm, "open");
     // The present can't be kept.

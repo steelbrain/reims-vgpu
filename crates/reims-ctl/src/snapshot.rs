@@ -423,6 +423,12 @@ fn stopped(vm: &Vm, what: &str) -> Result<()> {
              {what}"
         );
     }
+    others_off(vm, what)
+}
+
+/// Refuses while another VM runs or is suspended on the files of `vm`'s that a snapshot has.
+fn others_off(vm: &Vm, what: &str) -> Result<()> {
+    let name = vm.name();
     let p = parts(vm);
     let ours: Vec<PathBuf> = (p.disks.iter().map(|(f, _)| f))
         .chain(&p.files)
@@ -785,7 +791,8 @@ fn take_suspended(
     let _busy = RUNNING.one();
     let _held = crate::hold::with_disk(vm, "taking a snapshot of it")?;
     refuse_cut_off(vm)?;
-    stopped(vm, "take the snapshot")?;
+    // Its QEMU may stand there still, and has let go of its disks.
+    others_off(vm, "take the snapshot")?;
     let p = Parts {
         memory: true,
         ..parts(vm)

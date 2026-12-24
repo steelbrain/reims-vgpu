@@ -274,6 +274,28 @@ fn a_suspend_leaves_a_whole_state_that_a_start_takes() {
     }
 }
 
+/// A QEMU that stands still at the state it saved runs on from it once: the state is used before
+/// the guest runs. Where the guest doesn't, the VM is suspended as it was.
+#[test]
+fn a_saved_qemu_runs_on_and_uses_its_state_up() {
+    for runs in [true, false] {
+        let env = Env::new("suspend-runs-on");
+        let vm = vm(&env);
+        leave_suspended(&vm);
+        let (dir, used) = (vm.dir.join(DIR), vm.dir.join(USED));
+        let there = (dir.clone(), used.clone());
+        let fake = Fake::new("sus-runs-on", move |command, _| {
+            assert_eq!(command == "cont", !there.0.exists() && there.1.exists());
+            let refused = command == "cont" && !runs;
+            refused.then(|| Err("Permission denied".to_string()))
+        });
+        let ran = run_from(&dir, &vm, &mut fake.connect());
+        assert_eq!(ran.is_ok(), runs, "{ran:?}");
+        assert_eq!((saved(&vm), used.exists()), (!runs, runs));
+        assert_eq!(fake.said(), ["cont"]);
+    }
+}
+
 /// A save QEMU refuses or that fails says why, the graphics device's reason as a sentence of its
 /// own with the VM's name in it, removes what it wrote and lets the guest run on
 #[test]

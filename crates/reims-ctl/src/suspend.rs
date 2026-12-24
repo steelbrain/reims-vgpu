@@ -567,6 +567,86 @@ pub fn suspend(
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<String> {
+    let Standing { q, pid, .. } = &mut stand(vm, host, progress, cancel)?;
+    progress("saved: ending QEMU");
+    // QMP serves one client, and what ends QEMU asks it there.
+    q.take();
+    runtime::end_saved(vm, *pid)?;
+    Ok(format!(
+        "{0} is suspended: reims-ctl start {0} brings it back where it was. {1}.",
+        vm.name(),
+        before_an_update(vm)
+    ))
+}
+
+/// Suspends the running `vm` as [`suspend`] does, but for its QEMU, which stands still while
+/// `meanwhile` works on the VM as it is suspended, and then lets the guest run on: whether it does.
+/// Where that fails the VM is suspended, its QEMU ended, and a start brings it back.
+///
+/// QEMU has written and let go of the disks once it has saved, as for another QEMU to go on with
+/// them. At its `cont` it takes them again, and reads anew what others may have changed in them, a
+/// qcow2 disk's snapshots among it. The guest learns there that time went by, as after any stop.
+pub fn suspend_while(
+    vm: &Vm,
+    host: Host,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+    meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+) -> Result<bool> {
+    let mut standing = stand(vm, host, progress, cancel)?;
+    // `meanwhile` holds the VM for itself; that it is being suspended goes on.
+    standing.held.take();
+    meanwhile(progress);
+    let mut q = standing.q.take().context("no QMP")?;
+    if let Err(e) = run_from(&vm.dir.join(DIR), vm, &mut q) {
+        progress(&format!(
+            "its QEMU did not run on ({e:#}): starting it again"
+        ));
+        drop(q);
+        runtime::end_saved(vm, standing.pid)?;
+        return Ok(false);
+    }
+    crate::usb::put_back(vm, &mut q);
+    let _ = std::fs::remove_dir_all(vm.dir.join(USED));
+    if !standing.runs_on_kept {
+        let _ = std::fs::remove_dir_all(vm.dir.join(QEMU));
+    }
+    Ok(true)
+}
+
+/// Lets the guest of `vm` run in the QEMU at `q`, which stands still at the state in `dir`: from
+/// here that is used, on the disk before the guest runs, so a host that dies after never loads it.
+/// An error leaves it as it was.
+fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
+    let used = vm.dir.join(USED);
+    let _ = std::fs::remove_dir_all(&used);
+    std::fs::rename(dir, &used)?;
+    let _ = crate::os::sync_dir(&vm.dir);
+    if let Err(e) = q.execute("cont", None) {
+        std::fs::rename(&used, dir)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// A VM that is suspended, its QEMU still there and standing still.
+struct Standing {
+    q: Option<Qmp>,
+    pid: i32,
+    /// Whether it runs on the QEMU kept for its state, having been brought back before.
+    runs_on_kept: bool,
+    held: Option<crate::hold::Hold>,
+    #[expect(dead_code, reason = "held for its lock alone")]
+    under_way: Lock,
+}
+
+/// Suspends the running `vm` but for its QEMU's end.
+fn stand(
+    vm: &Vm,
+    host: Host,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<Standing> {
     let name = vm.name();
     let Some(pid) = runtime::pid(vm) else {
         if saved(vm) {
@@ -580,8 +660,8 @@ pub fn suspend(
     refuse_command(name, &args)?;
     refuse_usb_storage(vm, &crate::usb::host_devices())?;
     room(vm, reims_restore::pipeline::free_space(&vm.dir)?)?;
-    let _held = crate::hold::of(vm, "suspending it")?;
-    let _under_way = Lock::new(vm)?;
+    let held = crate::hold::of(vm, "suspending it")?;
+    let under_way = Lock::new(vm)?;
 
     let mut q = Qmp::connect(&vm.qmp_socket(), QMP_WAIT)?;
     if migrating(&mut q)? {
@@ -637,13 +717,13 @@ pub fn suspend(
         }
         return Err(e);
     }
-    progress("saved: ending QEMU");
-    drop(q);
-    runtime::end_saved(vm, pid)?;
-    Ok(format!(
-        "{name} is suspended: reims-ctl start {name} brings it back where it was. {}.",
-        before_an_update(vm)
-    ))
+    Ok(Standing {
+        q: Some(q),
+        pid,
+        runs_on_kept,
+        held: Some(held),
+        under_way,
+    })
 }
 
 /// Whether the hypervisor failed on `vm`, as its QEMU, at `q`, answers.
@@ -1696,17 +1776,7 @@ impl Saved {
         // QEMU has all of it, so what gave it that ends. It holds the state's file open, and Windows
         // renames no directory while a file in it is open.
         drop(unpacking.take());
-        // From here the state is used: on the disk before the guest runs, so a host that dies
-        // after never loads it again.
-        let used = vm.dir.join(USED);
-        let _ = std::fs::remove_dir_all(&used);
-        std::fs::rename(&self.dir, &used)?;
-        let _ = crate::os::sync_dir(&vm.dir);
-        if let Err(e) = q.execute("cont", None) {
-            std::fs::rename(&used, &self.dir)?;
-            return Err(e);
-        }
-        Ok(())
+        run_from(&self.dir, vm, q)
     }
 }
 

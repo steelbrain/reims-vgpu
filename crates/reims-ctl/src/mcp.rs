@@ -575,7 +575,7 @@ fn tools() -> Vec<Value> {
             "checkpoint",
             false,
             "Keep a running VM as it is now, its open apps with it, to go back to before a risky \
-             step. The VM stands still for about half a minute, then runs on. It takes up to the \
+             step. The VM stands still until its memory is on the disk, then runs on. It takes up to the \
              VM's memory in disk space, and your user alone can delete it",
             json!({
                 "vm": vm,

@@ -1071,7 +1071,7 @@ A snapshot keeps everything a VM has on disk at one moment: its disks, its firmw
 variables (where its boot entries live) and its settings. Take one with the VM shut down, or as \
 it runs: then it keeps the VM's memory too, with every open app.
 
-A VM that runs stands still while its snapshot is taken, for about half a minute, and the \
+A VM that runs stands still while its snapshot is taken, until its memory is on the disk, and the \
 snapshot takes up to the VM's memory in space, and 2 GB. reims-ctl snapshot go-back brings such \
 a VM back to it, with what was open then, and keeps what it is now as another snapshot first. \
 This works where reims-ctl suspend does, and the VM comes back only on the GPU and graphics \
@@ -1121,6 +1121,15 @@ impl crate::snapshot::checkpoint::Guest for Here<'_> {
     fn suspend(&mut self, progress: &mut dyn FnMut(&str)) -> Result<()> {
         let cancel = crate::suspend::cancel_flag();
         crate::suspend::suspend(self.vm, self.host, progress, cancel).map(drop)
+    }
+
+    fn suspend_while(
+        &mut self,
+        progress: &mut dyn FnMut(&str),
+        meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+    ) -> Result<bool> {
+        let cancel = crate::suspend::cancel_flag();
+        crate::suspend::suspend_while(self.vm, self.host, progress, cancel, meanwhile)
     }
 
     fn start(&mut self) -> Result<()> {

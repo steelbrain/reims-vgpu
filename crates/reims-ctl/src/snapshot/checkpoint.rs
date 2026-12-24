@@ -2,14 +2,14 @@
 //! take` of a running VM, `reims-ctl snapshot go-back`, and the MCP server's `checkpoint` and
 //! `go_back`.
 //!
-//! A take suspends the VM ([`crate::suspend`]), takes the snapshot of it as it is suspended, and
-//! starts it again: the guest stands still meanwhile, and goes on where it was. A way back takes
-//! such a snapshot of the present first, so nothing is written over that isn't kept, and only
-//! then puts the old one back and starts it.
+//! A take suspends the VM ([`crate::suspend`]) and takes the snapshot of it as it is suspended,
+//! while its QEMU stands still, and then lets that run on. A way back takes such a snapshot of
+//! the present first, so nothing is written over that isn't kept, and only then puts the old one
+//! back and starts it, on a QEMU of its own.
 //!
-//! **The VM comes back whatever fails.** Once it is suspended, each way out starts it: with what a
-//! failed take left, which is all of it, or with the present's snapshot put back where the old one
-//! can't be put back or doesn't start.
+//! **The VM comes back whatever fails.** Once it is suspended, each way out has it run: on the QEMU
+//! that stands there, on another with what a failed take left, which is all of it, or with the
+//! present's snapshot put back where the old one can't be put back or doesn't start.
 
 use super::{Snapshot, find, list, new_name, restore, take, take_copy, take_suspended};
 use crate::paths;
@@ -29,6 +29,13 @@ pub trait Guest {
     fn free(&self) -> Result<u64>;
     /// Suspends it, or leaves it running.
     fn suspend(&mut self, progress: &mut dyn FnMut(&str)) -> Result<()>;
+    /// Suspends it, or leaves it running, has `meanwhile` work on it, and lets it run on: whether
+    /// it does. Where not, it is suspended.
+    fn suspend_while(
+        &mut self,
+        progress: &mut dyn FnMut(&str),
+        meanwhile: &mut dyn FnMut(&mut dyn FnMut(&str)),
+    ) -> Result<bool>;
     /// Starts it, on its settings as they are then: one that is suspended goes on where it was.
     fn start(&mut self) -> Result<()>;
 }
@@ -74,8 +81,8 @@ fn ready(vm: &Vm, guest: &dyn Guest, times: u64) -> Result<u64> {
     Ok(one)
 }
 
-/// Takes a snapshot named `name`, or the time now, of the running `vm` with its memory, and starts
-/// it again. `cancel` ends the take where it is, and the VM runs on.
+/// Takes a snapshot named `name`, or the time now, of the running `vm` with its memory, and lets it
+/// run on. `cancel` ends the take where it is, and the VM runs on.
 pub fn take_running(
     vm: &Vm,
     name: Option<&str>,
@@ -87,17 +94,19 @@ pub fn take_running(
     let one = ready(vm, guest, 2)?;
     let name = new_name(vm, name)?;
     progress(&format!(
-        "taking a snapshot of it as it runs: it stands still for about half a minute, and the \
-         snapshot takes up to {}",
+        "taking a snapshot of it as it runs: it stands still until its memory is on \
+         the disk, and the snapshot takes up to {}",
         size(one)
     ));
-    guest
-        .suspend(progress)
+    let mut taken = Err(anyhow!("the snapshot was not taken"));
+    let runs = guest
+        .suspend_while(progress, &mut |progress| {
+            taken = take_suspended(vm, &name, progress, cancel);
+        })
         .map_err(|e| shut_down_first(vm, &e))?;
-    let taken = take_suspended(vm, &name, progress, cancel);
     // What a Ctrl-C ended is over: the start is not to end with it.
     cancel.store(false, Ordering::SeqCst);
-    let back = guest.start();
+    let back = if runs { Ok(()) } else { guest.start() };
     match (taken, back) {
         (taken, Ok(())) => taken,
         (Ok(s), Err(e)) => bail!(
