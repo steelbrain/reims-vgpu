@@ -18,7 +18,7 @@ use std::io::{Read, Write};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use super::super::super::{JoinFailure, Key, Report, Secret, Security};
+use super::super::super::{JoinFailure, Key, Network, Report, Secret, Security};
 use super::super::bus::{Arg, Head, Value};
 use super::super::*;
 
@@ -607,18 +607,7 @@ impl Station {
             }
             std::thread::sleep(Duration::from_secs(5));
         };
-        say(&format!(
-            "heard on channel {}, {} MHz, {} dBm, {}",
-            heard.channel,
-            heard.width,
-            heard.signal,
-            match heard.security {
-                Security::Open => "open",
-                Security::Wpa2 => "WPA2",
-                Security::Wpa3 => "WPA3",
-                Security::Wpa2Wpa3 => "WPA2 and WPA3",
-            }
-        ));
+        describe("heard", &heard);
     }
 
     fn refused(&self, seconds: u64, reason: JoinFailure, what: &str) {
@@ -647,11 +636,15 @@ impl Station {
     }
 
     fn join(&mut self, name: &str, key: &[u8]) {
+        self.join_by(name, Security::Wpa2, Key::Pmk(Secret::new(key)));
+    }
+
+    fn join_by(&mut self, name: &str, security: Security, key: Key) {
         self.radio.join(Join {
             name: Name::new(name.as_bytes()).unwrap(),
             bssid: None,
-            security: Security::Wpa2,
-            key: Key::Pmk(Secret::new(key)),
+            security,
+            key,
         });
     }
 
@@ -672,6 +665,21 @@ impl Station {
             matches!(report, Report::Connection(None)).then_some(())
         });
     }
+}
+
+fn describe(what: &str, network: &Network) {
+    say(&format!(
+        "{what} on channel {}, {} MHz, {} dBm, {}",
+        network.channel,
+        network.width,
+        network.signal,
+        match network.security {
+            Security::Open => "open",
+            Security::Wpa2 => "WPA2",
+            Security::Wpa3 => "WPA3",
+            Security::Wpa2Wpa3 => "WPA2 and WPA3",
+        }
+    ));
 }
 
 /// Waits for the host's address of the access point, which its guest is told of nothing.
@@ -765,6 +773,70 @@ fn a_station() {
     let (_, left) = caller.idle();
     assert_eq!(left, profiles, "as many profiles as before");
     say("nothing is left");
+}
+
+/// As a guest that has WPA3 joins, which gives the password itself: the word in the key's place.
+#[test]
+#[ignore = "joins the trial's access point by its password with the host's idle Wi-Fi"]
+fn a_station_with_a_password() {
+    let Given {
+        key: password,
+        names,
+        ..
+    } = given();
+    let name = &names[0];
+    let mut caller = Caller::new();
+    let (radio, profiles) = caller.idle();
+    watch(&radio);
+    let mut station = Station::new();
+    station.find(name);
+    let key = |word: &str| Key::Password(Secret::new(word.as_bytes()));
+    station.join_by(name, Security::Wpa3, key("not this one"));
+    station.refused(
+        29,
+        JoinFailure::Key,
+        "the wrong password was refused as one",
+    );
+    station.join_by(name, Security::Wpa3, key(&password));
+    station.up(name, 29, "joined");
+    addressed(&mut caller, &radio);
+    station.radio.leave();
+    station.down(10, "left");
+    drop(station);
+    // NetworkManager drops the last profile as its connection ends.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(caller.idle().1, profiles, "as many profiles as before");
+    say("nothing is left");
+}
+
+/// The host is on the trial's network already as the radio starts.
+#[test]
+#[ignore = "reads the connection the host has to the trial's network, and scans"]
+fn a_station_that_is_there_already() {
+    let Given { names, .. } = given();
+    let ours = Name::new(names[0].as_bytes()).unwrap();
+    let mut station = Station::new();
+    let on = station.wait(1, "told of the connection", |report| match report {
+        Report::Connection(on) => on,
+        _ => None,
+    });
+    assert!(on.network.name == ours, "another network");
+    describe("on it", &on.network);
+    for _ in 0..3 {
+        station.radio.scan(None);
+        let heard = station.wait(25, "a scan ended", |report| match report {
+            Report::Networks(networks) => Some(networks),
+            Report::ScanFailed => panic!("the scan failed"),
+            _ => None,
+        });
+        let own = heard.iter().find(|network| network.name == ours);
+        say(&format!("{} networks heard", heard.len()));
+        describe(
+            "ours",
+            own.expect("the network the host is on is not heard"),
+        );
+        std::thread::sleep(Duration::from_secs(4));
+    }
 }
 
 /// Two access points: a join that fails costs the host its connection for a moment alone. The
