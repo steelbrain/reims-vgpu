@@ -102,8 +102,9 @@ const OWN_EVENTS: u64 = 1 << 12 | 1 << 17;
 /// The LE events a guest that uses advertising sets gets whatever its LE event mask: LE Extended
 /// Advertising Report, LE Scan Timeout (subevent 0x11), LE Advertising Set Terminated and LE Scan
 /// Request Received (0x13). They come only of the extended commands: a guest that scans or
-/// advertises with the legacy ones gets none of them. A macOS guest scans with the extended commands and still asks for the subevents 1
-/// to 5 alone (measured on macOS 26.7.2), so by its mask it would hear no advertiser.
+/// advertises with the legacy ones gets none of them. A macOS guest scans with the extended commands
+/// and still asks for the subevents 1 to 5 alone (measured on macOS 26.7.2), so by its mask it would
+/// hear no advertiser.
 const EXTENDED_EVENTS: u64 = 1 << 12 | 1 << 16 | 1 << 17 | 1 << 18;
 
 /// The status Advertising Timeout, which ends high duty cycle directed advertising without a
