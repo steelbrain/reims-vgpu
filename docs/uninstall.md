@@ -22,6 +22,7 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | `reims-ctl` in `%APPDATA%\Microsoft\Windows\Start Menu\Programs` | `reims-ctl` in the Start menu, on Windows |
 | the folder you cloned | the source, and what was built in it |
 | `~/reims-ctl`, or the folder you unpacked | a release's programs, with the QEMU they run. It has nothing in `~/.cargo/bin` |
+| `~/.local/bin/reims-ctl`, or a line with `reims-ctl/bin` in your shell's `~/.zshrc`, `~/.bashrc` or `~/.profile`; on Windows the entry `reims-ctl\bin` in your own `Path` | what starts a downloaded release as `reims-ctl` in a terminal |
 
 On Linux, if you let VMs share this computer's Bluetooth, run `reims-ctl bluetooth-sharing remove`
 before you delete `reims-ctl`: it takes out the system service that did it, and AirDrop's with it.

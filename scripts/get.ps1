@@ -8,10 +8,11 @@
 #                    reims-ctl update then follows the nightlies too
 # -Dir DIR           the folder it goes in, in place of %USERPROFILE%\reims-ctl
 #
-# It needs no administrator and writes only that folder. The archive is checked against the
+# It needs no administrator. It adds the folder's bin to your own PATH, where no other reims-ctl has
+# the name, and writes nothing else outside the folder. The archive is checked against the
 # release's SHA256SUMS before it is unpacked. What reims-ctl doctor finds missing on this PC is
 # listed, with what to do, and left to you. Where the folder holds a reims-ctl already, it runs that
-# one's own update. To uninstall, delete the folder; docs/uninstall.md says where the VMs are.
+# one's own update. docs/uninstall.md says what to delete to uninstall.
 #
 # SmartScreen asks about an unsigned program that a browser downloaded; curl.exe marks no file as
 # downloaded, so it doesn't ask about these. Smart App Control, where it is on, still blocks them.
@@ -41,6 +42,36 @@ function Get-Lines($exe, $arguments) {
     } finally { [Console]::OutputEncoding = $was }
 }
 
+# Has a terminal start the reims-ctl at $ctl by its name: puts its folder last on the user's own PATH,
+# whose value is otherwise kept as it is, and on this terminal's. Gives what to type for it. Another
+# reims-ctl keeps the name.
+function Add-Name {
+    $found = Get-Command reims-ctl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and $found.Source -ne $ctl) {
+        Say "You have another reims-ctl, $($found.Source), and the name reims-ctl still starts that one. Both have the same VMs"
+        return $ctl
+    }
+    if ($found) { return "reims-ctl" }
+    $bin = Split-Path $ctl
+    if ($bin.Contains(";")) { return $ctl }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+    try {
+        $path = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $has = $path -split ";" | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd("\") -eq $bin }
+        if (-not $has) {
+            $kind = if ($key.GetValueNames() -contains "Path") { $key.GetValueKind("Path") } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            $between = if ($path -and -not $path.EndsWith(";")) { ";" } else { "" }
+            $key.SetValue("Path", "$path$between$bin", $kind)
+            # Setting any variable of the user's tells the programs that run, the desktop among them,
+            # that new terminals have another PATH. This one doesn't exist, and is still not there after.
+            [Environment]::SetEnvironmentVariable("REIMS_CTL_GET", [NullString]::Value, "User")
+            Say "Added $bin to your PATH, so reims-ctl starts it in a terminal"
+        }
+    } finally { $key.Close() }
+    $env:Path = $env:Path.TrimEnd(";") + ";$bin"
+    return "reims-ctl"
+}
+
 if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
     Die "reims-ctl runs on x86-64 Windows, in the 64-bit PowerShell; this is $env:PROCESSOR_ARCHITECTURE"
 }
@@ -55,13 +86,12 @@ if ((Test-Path -LiteralPath $ctl) -and (Test-Path -LiteralPath (Join-Path $Dir "
     if ($Channel) { $arguments += "--channel", $Channel }
     & $ctl @arguments
     if ($LASTEXITCODE -ne 0) { Die "the update failed; its own lines above say why" }
+    Add-Name | Out-Null
     return
 }
 if ((Test-Path -LiteralPath $Dir) -and (Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1)) {
     Die "$Dir is there already and is not this script's: choose another folder with -Dir"
 }
-$other = Get-Command reims-ctl.exe -ErrorAction SilentlyContinue
-if ($other) { Say "You have reims-ctl already, $($other.Source). It stays as it is, and shares its VMs with the one that comes now" }
 
 $kind = if ($Channel -eq "nightly") { "nightly" } else { "weekly" }
 if ($kind -eq "weekly") {
@@ -119,7 +149,8 @@ if ($lacks) {
     Say "A VM needs this from your PC first:"
     foreach ($l in $lacks) { Write-Host ("  - " + ($l -replace "^FAIL\s*", "")) }
 }
-Say "reims-ctl is in $Dir. In a terminal, run $ctl; its update command updates it"
+$run = Add-Name
+Say "reims-ctl is in $Dir. In a terminal, run $run; its update command updates it"
 $gui = Join-Path $Dir "bin\reims-ctl-gui.exe"
 if ((Test-Path -LiteralPath $gui) -and [Environment]::UserInteractive -and -not $env:SSH_CONNECTION) {
     Say "Opening it. It's in your Start menu from now on"

@@ -9,11 +9,12 @@
 #                       default); reims-ctl update then follows the nightlies too
 #   --dir DIR           the folder it goes in, in place of ~/reims-ctl
 #
-# It runs as you, never as root, and writes only that folder. The archive is checked against the
+# It runs as you, never as root. The archive is checked against the
 # release's SHA256SUMS before it is unpacked. What reims-ctl doctor finds missing on this computer
 # is listed, with what installs it, and left to you. Where the folder holds a reims-ctl already, it
-# runs that one's own update. To uninstall, delete the folder; docs/uninstall.md says where the VMs
-# are.
+# runs that one's own update. Where ~/.local/bin is on your PATH, a file there starts it as
+# reims-ctl; elsewhere the line that puts it on your PATH is shown. docs/uninstall.md says what to
+# delete to uninstall.
 #
 # A Mac refuses to run a program its browser downloaded unless Apple notarized it, which these are
 # not; curl marks no file as downloaded, so these run.
@@ -57,15 +58,15 @@ get() {
     *) die "there is no release for $(uname -s): on Windows, use scripts/get.ps1" ;;
   esac
 
-  if [ -x "$dir/bin/reims-ctl" ] && [ -f "$dir/VERSION" ]; then
+  ctl=$dir/bin/reims-ctl
+  if [ -x "$ctl" ] && [ -f "$dir/VERSION" ]; then
     say "reims-ctl is in $dir already: updating it"
-    exec "$dir/bin/reims-ctl" update ${asked:+--channel "$asked"}
+    "$ctl" update ${asked:+--channel "$asked"}
+    by_name
+    return
   fi
   if [ -e "$dir" ] && ! rmdir "$dir" 2>/dev/null; then
     die "$dir is there already and is not this script's: choose another folder with --dir"
-  fi
-  if other=$(command -v reims-ctl); then
-    say "You have reims-ctl already, $other. It stays as it is, and shares its VMs with the one that comes now"
   fi
 
   take=$channel
@@ -111,15 +112,70 @@ A release needs a system as new as Ubuntu 24.04, or macOS 26. On an older Linux,
   mv "$new" "$dir"
 
   # doctor fails where a check does, and says each in a line.
-  lacks=$("$dir/bin/reims-ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
+  lacks=$("$ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
   if [ -n "$lacks" ]; then
     say "A VM needs this from your computer first:"
     printf '%s\n' "$lacks"
   fi
-  say "reims-ctl is in $dir. In a terminal, run $dir/bin/reims-ctl; its update command updates it"
+  by_name
+  say "reims-ctl is in $dir. In a terminal, run $run; its update command updates it"
   if [ -x "$dir/bin/reims-ctl-gui" ] && desktop; then
     say "Opening it. It's among your apps from now on"
     "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
+  fi
+}
+
+# Has a terminal start the reims-ctl at $ctl by its name, or says how; `run` is what to type for it.
+# Another reims-ctl keeps the name.
+by_name() {
+  run=$ctl
+  found=$(command -v reims-ctl) || found=''
+  # What the file in ~/.local/bin starts, where that is one of this script's: a file and no link, as
+  # a program on a Mac looks for its own folder beside the link that started it.
+  file=$HOME/.local/bin/reims-ctl
+  starts=$(sed -n 's/^exec "\(.*\)" "$@" # written by get.sh$/\1/p' "$file" 2>/dev/null) || starts=''
+  if [ "$found" = "$ctl" ] || { [ "$found" = "$file" ] && [ "$starts" = "$ctl" ]; }; then
+    run=reims-ctl
+    return
+  fi
+  if [ -n "$found" ] && { [ "$found" != "$file" ] || [ -z "$starts" ] || [ -x "$starts" ]; }; then
+    say "You have another reims-ctl, $found, and the name reims-ctl still starts that one. Both have the same VMs"
+    return
+  fi
+  case $dir in
+    *[\"\'\$\`\\]*)
+      say "To type reims-ctl alone, add $dir/bin to your PATH"
+      return
+      ;;
+  esac
+  case :$PATH: in
+    *":$HOME/.local/bin:"*)
+      if [ -n "$starts" ] || { [ ! -e "$file" ] && [ ! -L "$file" ]; }; then
+        mkdir -p "$HOME/.local/bin"
+        printf '#!/bin/sh\nexec "%s" "$@" # written by get.sh\n' "$ctl" >"$file"
+        chmod +x "$file"
+        run=reims-ctl
+        say "reims-ctl starts it in a terminal now: $file does that"
+        return
+      fi
+      ;;
+  esac
+  rc=.profile
+  case ${SHELL##*/} in
+    zsh) rc=.zshrc ;;
+    # A Mac's terminals are login shells, for which bash reads .profile only without .bash_profile.
+    bash) if [ "$platform" != macos-arm64 ]; then rc=.bashrc; elif [ -e "$HOME/.bash_profile" ]; then rc=.bash_profile; fi ;;
+    fish) rc='' ;;
+  esac
+  if [ -n "$rc" ] && grep -qsF "\"$dir/bin:" "$HOME/$rc"; then
+    say "In a new terminal, reims-ctl starts it"
+    return
+  fi
+  say "To type reims-ctl alone, run this line once, then open a new terminal:"
+  if [ -n "$rc" ]; then
+    echo "  echo 'export PATH=\"$dir/bin:\$PATH\"' >> ~/$rc"
+  else
+    echo "  fish_add_path \"$dir/bin\""
   fi
 }
 
