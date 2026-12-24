@@ -1113,7 +1113,8 @@ pub enum SnapshotCmd {
 const UPGRADE_HELP: &str = "\
 Shut macOS down inside the VM first. FileVault has to be off, and macOS's own snapshots of its \
 disk, as Time Machine makes them, deleted: the upgrade says so where they are in its way, before \
-it downloads anything. It downloads the new macOS from Apple, about 25 GB.
+it downloads anything. A macOS 14 VM can't be upgraded yet, as its disk is encrypted with \
+FileVault off too. It downloads the new macOS from Apple, about 25 GB.
 
 Until the last step the VM is only read, so an upgrade that fails or is stopped leaves it as it \
 was. After it, `reims-ctl snapshot list NAME` shows the VM as it was, \"before macOS 27.3.1\", \

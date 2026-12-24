@@ -1129,8 +1129,9 @@ download:
 
 - a VM with FileVault on. Turn it off in System Settings, under Privacy & Security, wait until the
   disk is decrypted, and shut the VM down.
-- a VM that Apple's own virtualization installed, and not reims-ctl: its disk is encrypted with
-  FileVault off too. Make a new VM with `reims-ctl create`, and copy your files over to it.
+- a macOS 14 VM: upgrades from macOS 14 don't work yet. Its disk is encrypted with FileVault off
+  too, and an upgrade can't keep an encrypted disk. Make a new VM with `reims-ctl create`, and copy
+  your files over to it.
 - a VM whose macOS was not shut down, but ended with the VM. Start it, and shut macOS down from its
   Apple menu.
 - a VM whose macOS keeps snapshots of its own disk, as Time Machine does. Delete them in Terminal
