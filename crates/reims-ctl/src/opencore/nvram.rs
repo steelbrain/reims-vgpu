@@ -408,10 +408,10 @@ fn same(a: &plist::Dictionary, b: &plist::Dictionary) -> bool {
 
 /// An element of a property list's text.
 #[derive(Clone, Debug)]
-struct Element {
+pub(super) struct Element {
     name: String,
     /// From its first tag's `<` to its last's `>`.
-    all: Range<usize>,
+    pub(super) all: Range<usize>,
     /// What is between its tags; empty, at its end, where it has one tag (`<dict/>`).
     inside: Range<usize>,
 }
@@ -476,7 +476,7 @@ fn name_of(tag: &str) -> String {
 fn member(text: &str, dict: &Element, key: &str) -> Result<Option<(Element, Element)>> {
     ensure!(
         dict.name == "dict",
-        "its config.plist has a <{}> where the NVRAM names' dictionary goes",
+        "its config.plist has a <{}> where a dictionary goes",
         dict.name
     );
     let mut children = children(text, dict.inside.clone())?.into_iter();
@@ -489,7 +489,7 @@ fn member(text: &str, dict: &Element, key: &str) -> Result<Option<(Element, Elem
 }
 
 /// The value at `path` from the text's dictionary, a key a step: that dictionary for none.
-fn value(text: &str, path: &[&str]) -> Result<Option<Element>> {
+pub(super) fn value(text: &str, path: &[&str]) -> Result<Option<Element>> {
     let root = |inside, name: &str| -> Result<Element> {
         let found = children(text, inside)?.into_iter().find(|e| e.name == name);
         found.with_context(|| format!("its config.plist has no <{name}>"))
@@ -540,7 +540,7 @@ fn remove(text: &mut String, range: Range<usize>) {
 /// `text`, a property list's, at `length` bytes: spaces added before its last tag where it is
 /// shorter; where it is longer, whitespace between its tags taken out, the last first. One with
 /// too little stays longer.
-fn fit(mut text: String, length: usize) -> String {
+pub(super) fn fit(mut text: String, length: usize) -> String {
     if text.len() < length {
         let end = text.rfind("</plist>").unwrap_or(text.len());
         text.insert_str(end, &" ".repeat(length - text.len()));

@@ -396,6 +396,63 @@ fn rewrite_config(
     Ok(true)
 }
 
+/// Where config.plist has the time, in microseconds, that OpenCore gives macOS to TRIM a volume's
+/// free space as it mounts it at a start.
+const START_TRIM: [&str; 3] = ["Kernel", "Quirks", "SetApfsTrimTimeout"];
+
+/// The config.plist `bytes` with macOS's own time to TRIM its free space at a start (-1) in place
+/// of none (0), as reims-util's images have it; None for one with another value, which its user
+/// chose, or without the key. It keeps its length where the whitespace between its tags gives the
+/// room ([`nvram::fit`]).
+fn with_start_trim(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut wanted = Config::parse(bytes)?;
+    let [kernel, quirks, key] = START_TRIM;
+    let Some(value) = (wanted.0.get_mut(kernel))
+        .and_then(plist::Value::as_dictionary_mut)
+        .and_then(|k| k.get_mut(quirks))
+        .and_then(plist::Value::as_dictionary_mut)
+        .and_then(|q| q.get_mut(key))
+        .filter(|v| v.as_signed_integer() == Some(0))
+    else {
+        return Ok(None);
+    };
+    *value = plist::Value::Integer((-1).into());
+    let old = std::str::from_utf8(bytes).context("its config.plist is not UTF-8 text")?;
+    let at = nvram::value(old, &START_TRIM)?.context("its config.plist has no such quirk")?;
+    let mut text = old.to_string();
+    text.replace_range(at.all, "<integer>-1</integer>");
+    let text = nvram::fit(text, old.len()).into_bytes();
+    ensure!(
+        Config::parse(&text)?.0 == wanted.0,
+        "the new config.plist does not read as the old one but for {key}"
+    );
+    Ok(Some(text))
+}
+
+/// Has a stopped x86-64 VM's macOS TRIM its volumes' free space at each start, where its OpenCore
+/// image has it TRIM none, and whether that changed the image; written and refused as
+/// [`match_processor_type`] says. What macOS freed while its disk's TRIMs reached no host, under a
+/// reims-ctl that dropped them, then goes back to the host: macOS TRIMs a range once as it frees
+/// it, and the image can't tell that range from one in use.
+pub fn trim_at_start(vm: &Vm) -> Result<bool> {
+    let Some(q) = vm.config.q35.as_ref() else {
+        return Ok(false);
+    };
+    // Most starts end here: the copy of the image is made only for a change.
+    let now = read_file(&vm.path(&q.opencore), q.opencore_format, CONFIG_PLIST)?;
+    let Some(wanted) = now.map(|c| with_start_trim(&c)).transpose()?.flatten() else {
+        return Ok(false);
+    };
+    let wanted = Config::parse(&wanted)?;
+    rewrite_config(vm, with_start_trim, |config| {
+        ensure!(
+            config.0 == wanted.0,
+            "the copy does not read back with macOS's own time for its TRIMs"
+        );
+        Ok(())
+    })
+}
+
 /// Has a stopped x86-64 VM's OpenCore image name the VM's Bluetooth adapter to macOS as `named`
 /// says, or no longer (nvram.rs), and whether that changed it; written and refused as
 /// [`match_processor_type`] says.
@@ -5932,6 +5989,57 @@ pub(crate) mod tests {
             ProcessorTypeChange::Kept
         );
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+    }
+
+    /// [`plist`]'s config.plist with Kernel > Quirks > SetApfsTrimTimeout `value`, laid out as
+    /// reims-util writes it.
+    fn with_trim_timeout(plist: &str, value: &str) -> String {
+        let kernel = "<key>Kernel</key>";
+        let at = plist.find(kernel).unwrap() + kernel.len();
+        let at = at + plist[at..].find("<dict>").unwrap() + "<dict>".len();
+        let quirk = format!(
+            "\n\t\t<key>Quirks</key>\n\t\t<dict>\n\t\t\t<key>SetApfsTrimTimeout</key>\n\t\t\t{value}\n\t\t</dict>"
+        );
+        format!("{}{quirk}{}", &plist[..at], &plist[at..])
+    }
+
+    /// An image that keeps macOS from TRIMming its free space at a start, as reims-util makes each,
+    /// is given macOS's own time for it, once, and keeps its length and all else it holds; one with
+    /// any other time, or without the key, is its user's and stays as it is.
+    #[test]
+    fn a_start_has_macos_trim_its_free_space() {
+        let env = crate::testenv::Env::new("start-trim");
+        let none = with_trim_timeout(&plist(&enabled("A.kext")), "<integer>0</integer>");
+        let own = with_trim_timeout(&plist(&enabled("A.kext")), "<integer>-1</integer>");
+        for format in [ImageFormat::Raw, ImageFormat::Qcow2] {
+            let dir = env.root.join(format.as_str());
+            std::fs::create_dir_all(&dir).unwrap();
+            let image = |config: &str| {
+                let raw = image_of_config(config, carried_a(), &[]);
+                match format {
+                    ImageFormat::Raw => raw,
+                    ImageFormat::Qcow2 => qcow2(&raw),
+                }
+            };
+            let v = on_reims_vgpu(&dir, &image(&none), format);
+            let path = v.path(&v.config.q35.as_ref().unwrap().opencore);
+            assert!(trim_at_start(&v).unwrap(), "{format:?}");
+            assert_eq!(
+                Config::read(&path, format).unwrap().0,
+                Config::parse(own.as_bytes()).unwrap().0
+            );
+            let written = std::fs::read(&path).unwrap();
+            assert_eq!(written.len(), image(&none).len());
+            assert!(!trim_at_start(&v).unwrap(), "{format:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), written);
+        }
+        let config = with_start_trim(none.as_bytes()).unwrap().unwrap();
+        assert_eq!(config.len(), none.len());
+        for kept in ["<integer>-1</integer>", "<integer>4294967295</integer>"] {
+            let config = with_trim_timeout(&plist(""), kept);
+            assert_eq!(with_start_trim(config.as_bytes()).unwrap(), None, "{kept}");
+        }
+        assert_eq!(with_start_trim(plist("").as_bytes()).unwrap(), None);
     }
 
     /// A write stopped part way, killed after the copy took the value and before the rename,

@@ -282,9 +282,26 @@ pub struct Ctx {
 /// (`block/qcow2.c`), and such a disk keeps the drive line it had. And on a Linux or a Windows
 /// host, the two x86-64 VMs run on.
 pub fn keeps_trimmed_clusters(c: &crate::vm::VmConfig, ctx: &Ctx) -> bool {
+    keeps_trimmed(c, ctx.disk_qcow2_version, ctx.host.os)
+}
+
+/// [`keeps_trimmed_clusters`], for a qcow2 image of `version` on a host with `os`.
+fn keeps_trimmed(c: &crate::vm::VmConfig, version: Option<u32>, os: Os) -> bool {
     c.disk_format == crate::vm::ImageFormat::Qcow2
-        && ctx.disk_qcow2_version.is_some_and(|v| v >= 3)
-        && matches!(ctx.host.os, Os::Linux | Os::Windows)
+        && version.is_some_and(|v| v >= 3)
+        && matches!(os, Os::Linux | Os::Windows)
+}
+
+/// Whether the TRIMs of an x86-64 guest reach its system disk's image on a host with `os`, as the
+/// drive line below has it: a qcow2 image of `version` that keeps their clusters
+/// ([`keeps_trimmed_clusters`]) on NVMe or virtio, and a raw one on virtio.
+pub fn passes_trims(c: &crate::vm::VmConfig, version: Option<u32>, os: Os) -> bool {
+    let raw = c.disk_format == crate::vm::ImageFormat::Raw;
+    c.q35.as_ref().is_some_and(|q| match q.controller() {
+        DiskController::Nvme => keeps_trimmed(c, version, os),
+        DiskController::Virtio => raw || keeps_trimmed(c, version, os),
+        DiskController::Ahci => false,
+    })
 }
 
 /// Whether an x86-64 guest's CPU lists the AVX-512 state components in CPUID leaf 0xD while leaf
@@ -3632,6 +3649,12 @@ pub(crate) mod tests {
             let a = unix_paths(&invocation(&vm, &c).unwrap().args);
             let disk: Vec<&String> = a.iter().filter(|x| x.starts_with("id=disk,")).collect();
             assert_eq!(disk.len(), 1, "{a:?}");
+            // What a start goes by, before it has the drive line.
+            assert_eq!(
+                passes_trims(&vm.config, version, host.os),
+                disk[0].contains(",discard=unmap"),
+                "{a:?}"
+            );
             disk[0].clone()
         };
         let qcow2 = "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M";

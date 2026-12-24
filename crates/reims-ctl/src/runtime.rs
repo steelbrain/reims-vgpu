@@ -2423,6 +2423,21 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
                 "{name}'s OpenCore image still names a Bluetooth adapter the VM doesn't have ({e:#})"
             )),
         }
+        // macOS's TRIM of its free space, where the host gets it.
+        let version = crate::vm::qcow2_version(&vm.disk());
+        if crate::qemu::passes_trims(&vm.config, version, Host::current().os) {
+            match crate::opencore::trim_at_start(vm) {
+                Ok(true) => progress(
+                    "its OpenCore image now has macOS give the space it has free back to this \
+                     computer at each start",
+                ),
+                Ok(false) => {}
+                Err(e) => w.push(format!(
+                    "{name}'s OpenCore image couldn't be changed to have macOS give back the space \
+                     it has free ({e:#}): what macOS freed before stays in the disk's file"
+                )),
+            }
+        }
     }
     w
 }
