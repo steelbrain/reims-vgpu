@@ -2505,7 +2505,7 @@ mod tests {
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
         let count = (0.05 / per_fill.max(1e-6)).clamp(16.0, 4096.0) as u64;
 
-        let mut frames = Vec::new();
+        let mut frames: Vec<(RtObj<RtCommandBuffer>, _, u64)> = Vec::new();
         let mut behind = 0;
         for n in 0..FRAMES {
             let (width, height) = sizes[n % 2];
@@ -2515,7 +2515,6 @@ mod tests {
             let frame = take(&mut swapchain, size);
             assert_eq!(swapchain.extent(), Some(size), "frame {n}");
             if let Some((last, ..)) = frames.last() {
-                let last: &RtObj<RtCommandBuffer> = last;
                 behind += usize::from(last.status() != CommandBufferStatus::COMPLETED);
             }
             let texture = swapchain.texture(frame).expect("the frame's drawable");
@@ -2565,10 +2564,11 @@ mod tests {
             // `BGRA8Unorm`: opaque red.
             assert!(bytes.chunks(4).all(|p| p == [0, 0, 255, 255]), "frame {n}");
         }
-        let (mode, images) = (swapchain.mode, swapchain.chain.as_ref().map(|c| c.images.len()));
+        let images = swapchain.chain.as_ref().map(|c| c.images.len());
+        let fifo = swapchain.mode == vk::PresentModeKHR::FIFO;
         println!(
             "resized with the frame before running: {behind} of {} times, {count} fills a frame, \
-             {mode:?}, {images:?} images, present fences {}, a present wait {}",
+             FIFO {fifo}, {images:?} images, present fences {}, a present wait {}",
             FRAMES - 1,
             swapchain.has_present_fences(),
             device.has_present_wait()
