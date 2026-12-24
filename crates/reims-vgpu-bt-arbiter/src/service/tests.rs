@@ -119,19 +119,23 @@ fn a_names_count_unlike_listen_fds_is_refused() {
     assert_eq!(taken.err(), Some(NO_GUESTS));
 }
 
+/// A guest that connects to `at` and reads for [`PATIENCE`] at most. The limit is set before the
+/// service can let the guest go: macOS refuses it, EINVAL, on a stream whose other end is closed.
+fn guest(at: &Socket) -> UnixStream {
+    let guest = UnixStream::connect(&at.0).unwrap();
+    guest.set_read_timeout(Some(PATIENCE)).unwrap();
+    guest
+}
+
 /// Every guest that waits is let go, its stream closed, and none is left for systemd to start the
 /// service for again; with none waiting there is nothing to wait for.
 #[test]
 fn the_guests_that_wait_are_let_go_where_there_is_no_adapter() {
     let at = Socket::new();
     let listener = UnixListener::bind(&at.0).unwrap();
-    let mut guests = [
-        UnixStream::connect(&at.0).unwrap(),
-        UnixStream::connect(&at.0).unwrap(),
-    ];
+    let mut guests = [guest(&at), guest(&at)];
     assert_eq!(refuse(&listener).unwrap(), 2);
     for guest in &mut guests {
-        guest.set_read_timeout(Some(PATIENCE)).unwrap();
         assert_eq!(guest.read(&mut [0u8; 1]).unwrap(), 0);
     }
     assert_eq!(refuse(&listener).unwrap(), 0);
@@ -146,13 +150,10 @@ fn a_failure_lets_the_waiting_guests_go() {
     for death in [failed(), Ok(Death::RealGone), Ok(Death::Refused("why"))] {
         let at = Socket::new();
         let guests = UnixListener::bind(&at.0).unwrap();
-        let mut waiting: Vec<UnixStream> = (0..2)
-            .map(|_| UnixStream::connect(&at.0).unwrap())
-            .collect();
+        let mut waiting = [guest(&at), guest(&at)];
         let was = format!("{death:?}");
         assert_eq!(format!("{:?}", let_go_where_failed(&guests, death)), was);
         for guest in &mut waiting {
-            guest.set_read_timeout(Some(PATIENCE)).unwrap();
             assert_eq!(guest.read(&mut [0u8; 1]).unwrap(), 0, "{was}: let go");
         }
     }
