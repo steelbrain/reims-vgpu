@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::super::host::Look;
 use super::super::tests::{open, power};
-use super::super::{Join, JoinFailure, Key, Name, Report, Secret, Security, Station};
+use super::super::{Band, Join, JoinFailure, Key, Name, Report, Secret, Security, Station};
 use super::calls::*;
 use super::points::tests::{point, rsn};
 use super::*;
@@ -27,6 +27,8 @@ struct World {
     adapters: Vec<(Id, bool)>,
     points: Vec<Point>,
     link: Option<Link>,
+    /// The number of the link's channel.
+    number: u32,
     profiles: Vec<(String, String)>,
     asked: Vec<String>,
     /// The XML of the last profile given with a connect.
@@ -89,7 +91,7 @@ impl Calls for Service {
     }
 
     fn channel(&mut self, _: Id) -> Result<u32, Code> {
-        self.asked("channel", "", |_| Ok(11))
+        self.asked("channel", "", |world| Ok(world.number))
     }
 
     fn profiles(&mut self, _: Id) -> Result<Vec<String>, Code> {
@@ -155,6 +157,9 @@ fn show(report: &Report) -> String {
             }
         ),
         Report::Connection(None) => "down".into(),
+        Report::Connection(Some(on)) if on.network.band == Band::Six => {
+            format!("up {} on 6 GHz", text(&on.network.name))
+        }
         Report::Connection(Some(on)) => format!("up {}", text(&on.network.name)),
         Report::Left => "left".into(),
         Report::Quality(quality) => format!(
@@ -227,6 +232,7 @@ fn world(connected: bool) -> World {
             heard("Shed", &[]),
         ],
         link: connected.then(|| link("Attic", "Attic", Mode::Auto)),
+        number: 11,
         profiles: vec![
             profile("Attic", "Attic", "WPA2PSK"),
             profile("Loft", "Loft", "WPA2PSK"),
@@ -770,6 +776,21 @@ fn how_a_connection_does() {
     let played = Played::with(with);
     assert_eq!(played.reports(), ["up Attic"]);
     assert_eq!(played.asked(), ["channel"]);
+}
+
+/// The host's access point on 6 GHz, in Windows' list and missing from it
+#[test]
+fn a_host_on_6_ghz() {
+    for listed in [true, false] {
+        let mut with = world(true);
+        with.points[0].khz = 6_135_000;
+        with.number = 37;
+        if !listed {
+            with.points.remove(0);
+        }
+        let played = Played::with(with);
+        assert_eq!(played.reports(), ["up Attic on 6 GHz"], "listed: {listed}");
+    }
 }
 
 #[test]
