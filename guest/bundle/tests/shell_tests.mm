@@ -20782,6 +20782,7 @@ void test_a_view_of_a_memoryless_texture_is_nil()
 	Fixture fx;
 	@autoreleasepool {
 	for (const MTLStorageMode storage : {MTLStorageModeMemoryless, MTLStorageModePrivate}) {
+		drainRing(fx.ring); // the last one's destroy
 		MTLTextureDescriptor *desc =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
 		                                                       width:64
