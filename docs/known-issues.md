@@ -901,9 +901,12 @@ If an older reims-ctl made your Intel Mac VM, macOS gets offered its updates onl
 resuming a suspended VM. Before you install one, shut the VM down and run `reims-ctl snapshot take
 NAME`, as only a snapshot, not a suspend, lets you go back to the macOS you had.
 
-We've installed updates this way on macOS 15 and macOS 26, and haven't tried it on macOS 13 and 14.
-Software Update can also offer such a VM the next macOS, as it offers macOS 26 on macOS 15. We
-haven't tried that step yet.
+We've installed updates this way on macOS 15 and macOS 26, and gone from macOS 15.8.2 to 26.7.5,
+which Software Update offers on macOS 15 as the next macOS. We haven't tried macOS 13 and 14. After
+the step to macOS 26, macOS restarts and shows a progress bar for about ten minutes, so leave the
+VM running until it's done. After an update, macOS may ask for your password and a few questions,
+among them your Apple Account, which you can skip: choose Other Sign-In Options, then Sign in Later
+in Settings.
 
 ## An Intel Mac VM on vmware-svga isn't offered macOS updates
 
