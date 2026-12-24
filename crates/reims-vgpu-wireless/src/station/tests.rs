@@ -1235,6 +1235,18 @@ fn a_network_s_elements_say_its_security_and_speed() {
     assert_eq!(of(3, &n), None);
 }
 
+/// macOS 15 saves a network as hidden where the elements of the one it joined name no traffic map,
+/// which tells a beacon's from a probe response's.
+#[test]
+fn a_network_s_elements_are_a_beacon_s() {
+    for channel in [6, 44] {
+        let all = elements(&network("home", channel));
+        assert_eq!(all[0], (0, b"home".to_vec()), "the name comes first");
+        assert!(all.contains(&(5, vec![0, 1, 0, 0])));
+        assert!(all.is_sorted_by_key(|element| element.0));
+    }
+}
+
 /// A station on the made-up radio, and what the guest sees of it.
 struct Aired {
     station: Station,

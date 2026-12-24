@@ -12,6 +12,7 @@ use super::{Band, Generation, Network, Security};
 const NAME: u8 = 0;
 const RATES: u8 = 1;
 const CHANNEL: u8 = 3;
+const TRAFFIC_MAP: u8 = 5;
 const HT_CAPABILITIES: u8 = 45;
 const SECURITY: u8 = 48;
 const MORE_RATES: u8 = 50;
@@ -21,6 +22,13 @@ const VHT_OPERATION: u8 = 192;
 
 /// Each stream of two takes the indices 0 to 9, and no other stream any.
 const TWO_STREAMS: [u8; 2] = 0xfffa_u16.to_le_bytes();
+
+/// The traffic map of a network where every beacon tells of waiting traffic, and there is none.
+///
+/// Only a beacon has this element. macOS 15 looks for it among those of the network it joined: it
+/// takes them for a beacon's where it is there, and goes by the name in them. Without it macOS asks
+/// again for 5.7 s and saves the network as a hidden one.
+const NO_TRAFFIC: [u8; 4] = [0, 1, 0, 0];
 
 /// The beacon's capability field: an access point's, with a key where it has one.
 pub(super) fn capability(network: &Network) -> u16 {
@@ -50,6 +58,7 @@ pub(super) fn of(network: &Network) -> Vec<u8> {
     } else {
         put(RATES, &[0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c]);
     }
+    put(TRAFFIC_MAP, &NO_TRAFFIC);
     if network.generation >= Generation::N {
         put(HT_CAPABILITIES, &ht_capabilities(network.width));
     }
