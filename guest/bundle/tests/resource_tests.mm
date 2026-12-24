@@ -887,7 +887,7 @@ void test_texture_answers()
 		[internals(linearView) waitUntilComplete];
 
 		// Textures over one IOSurface plane, and a view of one, share an allocation and an address,
-		// with no CPU address, and alias nothing.
+		// none, as over a surface in place, with no CPU address, and alias nothing.
 		NSDictionary *props = @{
 			(id)kIOSurfaceWidth : @64,
 			(id)kIOSurfaceHeight : @64,
@@ -908,7 +908,7 @@ void test_texture_answers()
 		RgfxIOSurfaceTexture *sa = overSurface(ld);
 		ld.storageMode = MTLStorageModePrivate;
 		RgfxIOSurfaceTexture *sb = overSurface(ld);
-		CHECK(sa != nil && sb != nil && [internals(sa) gpuAddress] != 0);
+		CHECK(sa != nil && sb != nil && [internals(sa) gpuAddress] == 0);
 		CHECK([internals(sa) gpuAddress] == [internals(sb) gpuAddress]);
 		CHECK([internals(sa) allocationID] == [internals(sb) allocationID]);
 		CHECK([internals(sa) allocationID] != a0);
