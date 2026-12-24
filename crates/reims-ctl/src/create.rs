@@ -3466,7 +3466,9 @@ esac
         spec.profile = Some(Profile::Q35X86_64);
         spec.disk = Some(DiskSource::New { size_mib: 1024 });
         spec.installer = Some(env.root.join("none.dmg"));
-        let r = create(spec, linux_x86_64(), &mut |s: &str| said.push(s.to_string()));
+        let r = create(spec, linux_x86_64(), &mut |s: &str| {
+            said.push(s.to_string())
+        });
         assert!(format!("{:#}", r.unwrap_err()).contains("none.dmg does not exist"));
         let way = "mac won't start here yet: A library that reims-vgpu's QEMU loads is gone";
         assert!(said.iter().any(|s| s.starts_with(way)), "{said:?}");

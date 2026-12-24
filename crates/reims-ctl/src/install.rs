@@ -658,7 +658,10 @@ const FROM_SOURCE: &str = "build reims-vgpu here from its source: git clone \
 /// THIRD-PARTY.txt, which says the glibc ("- glibc 2.39 or later"). None where it is new enough, or
 /// where either is not known.
 fn older_note(list: &str, here: Option<(u32, u32)>) -> Option<String> {
-    let needs = |l: &str| version(l.trim().strip_prefix("- glibc ")?.split_whitespace().next()?);
+    let needs = |l: &str| {
+        let (needs, _) = l.trim().strip_prefix("- glibc ")?.split_once(' ')?;
+        version(needs)
+    };
     let needs = list.lines().find_map(needs)?;
     let here = here.filter(|&h| h < needs)?;
     Some(format!(
@@ -685,8 +688,10 @@ fn lacking_symbol<'a>(qemu: &Path, said: &'a str) -> Option<&'a str> {
             let symbol = symbol.split([',', ' ']).next()?;
             return object.ends_with(program).then_some(symbol);
         }
-        let (version, by) = (l.split_once(": version `")?.1).split_once("' not found (required by ")?;
-        by.trim_end_matches(')').ends_with(program).then_some(version)
+        let (_, rest) = l.split_once(": version `")?;
+        let (version, by) = rest.split_once("' not found (required by ")?;
+        let by = by.trim_end_matches(')');
+        by.ends_with(program).then_some(version)
     })
 }
 
@@ -933,7 +938,8 @@ mod tests {
     /// system's have other names and are as old: it says to upgrade or to build from source.
     #[test]
     fn an_archive_on_a_system_too_old_for_it_says_so() {
-        let list = "  - libfdt.so.1 [libfdt1]\n- glibc 2.39 or later, Ubuntu 24.04's. The programs\n";
+        let list =
+            "  - libfdt.so.1 [libfdt1]\n- glibc 2.39 or later, Ubuntu 24.04's. The programs\n";
         let said = older_note(list, Some((2, 36))).unwrap();
         assert!(
             said.contains("needs glibc 2.39 or later: it has 2.36.")
