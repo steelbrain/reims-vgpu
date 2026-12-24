@@ -130,26 +130,28 @@ fn windows_adapters_are_told_by_their_states() {
     assert!(windows_wifi(Err(1062), None).contains("doesn't run"));
 }
 
-/// The releases are those the page for users has.
+/// The releases are those the page for users has, in its table: a row for each macOS, the newest
+/// first, with an Intel Mac VM's releases and then an Apple silicon VM's.
 #[test]
 fn the_macos_releases_are_the_documents() {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/wireless.md");
     let page = std::fs::read_to_string(page).unwrap();
-    let text = page.split_whitespace().collect::<Vec<_>>().join(" ");
-    let said = text.split_once("Wi-Fi works in macOS ").unwrap().1;
-    let (x86, rest) = said.split_once(" on an Intel Mac VM").unwrap();
-    let arm = rest.split_once(" on an Apple silicon VM").unwrap().0;
-    let releases = |text: &str| -> Vec<String> {
-        let words = text.split([' ', ',']);
-        let number = |w: &&str| w.starts_with(|c: char| c.is_ascii_digit());
-        words.filter(number).map(str::to_owned).collect()
+    let (_, table) = page.split_once("\n## Which macOS has Wi-Fi\n").unwrap();
+    let (table, _) = table.split_once("\n## ").unwrap();
+    let releases = |column: usize| -> Vec<&str> {
+        let rows = table.lines().rev().filter(|line| line.starts_with('|'));
+        let cells = rows.filter_map(|row| row.split('|').nth(column));
+        let words = cells.flat_map(|cell| cell.split([' ', ',']));
+        words
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+            .collect()
     };
     assert_eq!(
-        releases(x86),
+        releases(2),
         crate::wireless::macos_with_wifi(Profile::Q35X86_64)
     );
     assert_eq!(
-        releases(arm),
+        releases(3),
         crate::wireless::macos_with_wifi(Profile::VmappleArm64)
     );
     let of = |version: &str| {
