@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Scancodes the guest's keyboard may have queued, of QEMU's 16.
 pub const KEY_QUEUE: f64 = 12.0;
@@ -121,6 +121,72 @@ pub fn picture(vm: &Vm, display: u32, cut: &Cut, dir: &FrameDir) -> Result<Pictu
     // Up to some MB, in memory where it is under `/dev/shm`: the server keeps its directory.
     let _ = std::fs::remove_file(&ppm);
     Picture::of(&f?, cut)
+}
+
+/// What a wait is for: that a picture changes, or that it has stood still for [`STILL`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Until {
+    /// It shows something else than when the wait began
+    Change,
+    /// It has stood still for a second
+    Settle,
+}
+
+/// Between two looks of a wait: QEMU tells nobody that a display shows something new.
+const LOOK: Duration = Duration::from_millis(250);
+/// How long a picture stands still to be settled.
+const STILL: Duration = Duration::from_secs(1);
+/// The longest a wait takes.
+pub const LONGEST_WAIT: Duration = Duration::from_secs(120);
+
+/// Waits for `until` of the pictures `look` takes, for at most `limit`: how long it took, or
+/// `None` where it did not come. An error where `cut` ends it.
+pub fn wait(
+    until: Until,
+    limit: Duration,
+    cut: &dyn Fn() -> bool,
+    mut look: impl FnMut() -> Result<Picture>,
+) -> Result<Option<Duration>> {
+    let began = Instant::now();
+    let mut last = look()?;
+    let mut still = Instant::now();
+    loop {
+        let next = Instant::now() + LOOK;
+        while Instant::now() < next {
+            if cut() {
+                bail!("cancelled");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let now = look()?;
+        let changed = changed(&last, &now);
+        let come = match until {
+            Until::Change => changed,
+            Until::Settle => !changed && still.elapsed() >= STILL,
+        };
+        if come {
+            return Ok(Some(began.elapsed()));
+        }
+        if changed {
+            last = now;
+            still = Instant::now();
+        }
+        if began.elapsed() >= limit {
+            return Ok(None);
+        }
+    }
+}
+
+/// Whether `b` shows something else than `a`: more than a thousandth of the pixels, so that a
+/// blinking caret or a clock on a whole display is no change.
+fn changed(a: &Picture, b: &Picture) -> bool {
+    let pixels = |p: &Picture| p.w as usize * p.h as usize;
+    let differ = || {
+        let both = a.rgb.chunks_exact(3).zip(b.rgb.chunks_exact(3));
+        both.filter(|(a, b)| a != b).count()
+    };
+    (a.w, a.h) != (b.w, b.h) || differ() * 1000 > pixels(a)
 }
 
 /// The name of a picture of `vm`'s display `display` that its user gave none.
@@ -524,6 +590,44 @@ mod tests {
             let e = Picture::of(&f, &cut(Some(past), None, None)).unwrap_err();
             assert!(e.to_string().contains("which is 8x4"), "{e}");
         }
+    }
+
+    /// A wait ends at a change, or once the picture has stood still, and at its limit where neither
+    /// comes; a change of a few pixels, as a caret's, is none.
+    #[test]
+    fn a_wait_ends_as_the_picture_changes_or_stands_still() {
+        let of = |shown: &[u8]| Picture {
+            w: 40,
+            h: 40,
+            rgb: (0..40 * 40 * 3)
+                .map(|i| shown.get(i / 3).copied().unwrap_or(0))
+                .collect(),
+            area: Area {
+                x: 0,
+                y: 0,
+                w: 40,
+                h: 40,
+            },
+            of: (40, 40),
+        };
+        let run = |until, limit, shown: &dyn Fn(u32) -> Picture| {
+            let mut n = 0;
+            let look = || {
+                n += 1;
+                Ok(shown(n))
+            };
+            wait(until, Duration::from_millis(limit), &|| false, look).unwrap()
+        };
+        let third = |n: u32| of(if n < 3 { &[] } else { &[1; 9] });
+        assert!(run(Until::Change, 5000, &third).is_some_and(|t| t >= 2 * LOOK));
+        assert!(run(Until::Settle, 5000, &third).is_some_and(|t| t >= 2 * LOOK + STILL));
+        let caret = |n: u32| of(&[(n % 2) as u8]);
+        assert_eq!(run(Until::Change, 600, &caret), None);
+        assert!(run(Until::Settle, 5000, &caret).is_some());
+        let film = |n: u32| of(&[n as u8; 1600]);
+        assert_eq!(run(Until::Settle, 1500, &film), None);
+        let e = wait(Until::Settle, STILL, &|| true, || Ok(film(0))).unwrap_err();
+        assert_eq!(e.to_string(), "cancelled");
     }
 
     /// The pointer goes to a VM's one display alone: with a second plugged in, macOS would take a

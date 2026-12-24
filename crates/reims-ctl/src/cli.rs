@@ -305,6 +305,26 @@ pub enum Cmd {
         #[arg(long, value_name = "SECONDS", default_value = "0", value_parser = up_to_longest)]
         seconds: Duration,
     },
+    /// Wait until a running VM's screen changes, or stands still for a second
+    ///
+    /// Wait until a running VM's screen changes, or stands still for a second. It ends with an
+    /// error where that doesn't come in time. A change of less than a thousandth of the picture, as
+    /// a clock's or a blinking caret's, doesn't count.
+    Wait {
+        name: String,
+        #[arg(value_enum)]
+        until: screen::Until,
+        /// Which of the VM's displays, from 0
+        #[arg(long, value_name = "N", default_value_t = 0,
+              value_parser = clap::value_parser!(u32).range(..i64::from(vm::DISPLAYS_MAX)))]
+        display: u32,
+        /// Only this part of the display, in its pixels
+        #[arg(long, value_name = "X,Y,WIDTH,HEIGHT", value_parser = area)]
+        area: Option<Area>,
+        /// The longest to wait, up to 120 s
+        #[arg(long, value_name = "SECONDS", default_value = "10", value_parser = up_to_a_wait)]
+        seconds: Duration,
+    },
     /// Let an AI client see and work the VMs' screens, over the Model Context Protocol on stdin
     /// and stdout
     ///
@@ -609,7 +629,15 @@ fn area(s: &str) -> Result<Area, String> {
 }
 
 fn up_to_longest(s: &str) -> Result<Duration, String> {
-    let most = hands::LONGEST.as_secs_f64();
+    seconds(s, hands::LONGEST)
+}
+
+fn up_to_a_wait(s: &str) -> Result<Duration, String> {
+    seconds(s, screen::LONGEST_WAIT)
+}
+
+fn seconds(s: &str, most: Duration) -> Result<Duration, String> {
+    let most = most.as_secs_f64();
     match s.parse::<f64>() {
         Ok(n) if (0.0..=most).contains(&n) => Ok(Duration::from_secs_f64(n)),
         _ => Err(format!("give it in seconds, 0 to {most}")),
@@ -1587,6 +1615,28 @@ pub fn main(cli: Cli) -> Result<i32> {
             let (_, mut hands) = hands_on(&name)?;
             for k in keys {
                 hands.press(k, 1, seconds)?;
+            }
+        }
+        Cmd::Wait {
+            name,
+            until,
+            display,
+            area,
+            seconds,
+        } => {
+            let vm = Registry::load()?.open(&name)?;
+            crate::os::set_at_interrupt(&INTERRUPTED);
+            let (dir, max) = (FrameDir::new()?, (None, None));
+            let look = || screen::picture(&vm, display, &Cut { area, max }, &dir);
+            if screen::wait(until, seconds, &interrupted, look)?.is_none() {
+                bail!(
+                    "{} in {} s",
+                    match until {
+                        screen::Until::Change => "nothing changed",
+                        screen::Until::Settle => "it did not stand still",
+                    },
+                    seconds.as_secs_f64()
+                );
             }
         }
         Cmd::McpServer { names } => crate::mcp::run(names)?,
@@ -4759,12 +4809,23 @@ mod tests {
             unreachable!()
         };
         assert_eq!(keys.len(), 2);
+        let Cmd::Wait { until, seconds, .. } =
+            parse("reims-ctl wait t settle --seconds 90").unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (until, seconds),
+            (screen::Until::Settle, Duration::from_secs(90))
+        );
         for refused in [
             "reims-ctl click t 1 2 --count 4",
             "reims-ctl click t 1 2 --size 0x4",
             "reims-ctl drag t 1,2",
             "reims-ctl drag t 1,2 3,4 --seconds 11",
             "reims-ctl key t",
+            "reims-ctl wait t",
+            "reims-ctl wait t change --seconds 121",
             "reims-ctl key t hyper+c",
         ] {
             assert!(parse(refused).is_err(), "{refused}");

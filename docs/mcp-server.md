@@ -31,6 +31,9 @@ prints (`where.exe reims-ctl` on Windows).
 | `screenshot` | a picture of a display, at the size the client asks for, or of one part of it. It can also save one to a new PNG file |
 | `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
+| `wait` | waits until the screen changes, or stands still for a second |
+| `do` | several of the steps above in one call, with one picture at the end |
+| `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
 
 It can't change a VM's settings, make or delete a VM, or run a command on your computer.
 `stop_vm` asks macOS to shut down and never cuts its power. The only file it writes is a new
@@ -61,6 +64,7 @@ reims-ctl drag mac 100,100 400,300
 reims-ctl scroll mac 640 400 --down 5
 reims-ctl type mac "hello"
 reims-ctl key mac cmd+space
+reims-ctl wait mac settle --seconds 30         # until the screen stands still
 ```
 
 `reims-ctl click --help` and the others say what else they take.

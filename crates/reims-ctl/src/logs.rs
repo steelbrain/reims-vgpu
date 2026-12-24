@@ -40,6 +40,14 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+/// The last `lines` lines of the VM's log `file`, for someone else to read: with stand-ins for the
+/// user's and the VM's own values, as a report has them.
+pub fn shared_tail(vm: &Vm, file: &Path, lines: usize) -> String {
+    let end = runtime::tail(file, lines);
+    let shared = private::Private::for_vm(vm);
+    String::from_utf8_lossy(&shared.scrub(end.as_bytes())).into_owned()
+}
+
 /// The most of one log a report takes: its end. The most of each of a tool's streams it takes:
 /// their start.
 const LOG_CAP: u64 = 64 << 20;
