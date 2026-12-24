@@ -292,12 +292,11 @@ const LATE: Duration = Duration::from_millis(500);
 /// macOS leaves a network by itself where it hears no [`Report::Quality`] for 60 s, as in a VM
 /// that was paused. So a guest that has taken no event for this long is taken for paused.
 const SILENT: Duration = Duration::from_secs(30);
-/// What the host's user does with the host's Wi-Fi stands: for this long after they took the host
-/// off a network, no join of that one is carried out, and while the host is on none, no join at
-/// all. As a link ends, macOS looks for the networks it knows and joins one by itself, asking 0.4 s
-/// after the end, and would undo what they did. A person's choice in the guest looks the same, so
-/// this ends.
-const STANDS: Duration = Duration::from_secs(15);
+/// Where the host's user has put the host on another network, no join of the one before is carried
+/// out for this long. As a link ends, macOS by itself joins a network it knows, asking 0.4 s after
+/// the end, before it has heard of the new one. A person's choice of it in the guest looks the
+/// same, so this ends.
+const SWITCHED: Duration = Duration::from_secs(15);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
@@ -311,6 +310,18 @@ struct Joining {
 struct Scanning {
     id: u32,
     name: Option<Name>,
+}
+
+/// The network the host's user took the host off.
+///
+/// Where they have only disconnected, or their new network does not come up, the host is on none,
+/// and that lasts: macOS asks again and again for the networks it knows, 8 times in the first
+/// 13 s, and a person's choice in the guest looks the same. So no join is carried out until the
+/// host is on a network again, or the guest's Wi-Fi comes on: a person can turn it off and on.
+struct Left {
+    name: Name,
+    /// While the host is on another network: until when no join leads back to this one.
+    until: Option<Instant>,
 }
 
 struct State {
@@ -327,8 +338,8 @@ struct State {
     connection: Option<Connection>,
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
-    /// The network the host's user took the host off, and until when that stands.
-    left: Option<(Name, Instant)>,
+    /// What the host's user took the host off, which the guest is not to undo.
+    left: Option<Left>,
     /// When the connection the guest left ends.
     hold: Option<Instant>,
     /// Tells the thread that waits for `hold`.
@@ -562,6 +573,7 @@ impl State {
         }
         self.powered = on;
         if on {
+            self.left = None;
             self.hidden = false;
             self.tell(0);
             return;
@@ -587,7 +599,7 @@ impl State {
                 self.untell(records::Down::Host);
                 self.tell(id);
             }
-            Some(join) if self.powered && self.stands(&join.name) => {
+            Some(join) if self.powered && self.undoes(&join.name) => {
                 self.give_up_join();
                 self.push(records::join_failed(id, JoinFailure::Other.into()));
             }
@@ -608,11 +620,12 @@ impl State {
         }
     }
 
-    /// Whether a join of this network would undo what the host's user has just done.
-    fn stands(&self, name: &Name) -> bool {
-        let undoes = |left: &Name| self.connection.is_none() || left == name;
-        let left = self.left.as_ref();
-        left.is_some_and(|(left, until)| undoes(left) && now() < *until)
+    /// Whether a join of this network would undo what the host's user has done.
+    fn undoes(&self, name: &Name) -> bool {
+        self.left.as_ref().is_some_and(|left| match left.until {
+            Some(until) => left.name == *name && now() < until,
+            None => true,
+        })
     }
 
     /// The guest leaves: the join `join` alone where that is not 0, or where any runs.
@@ -734,7 +747,7 @@ impl State {
                 self.untell(records::Down::Host);
             }
             Report::Connection(Some(connection)) => self.connected(connection),
-            Report::Left(name) => self.left = Some((name, now() + STANDS)),
+            Report::Left(name) => self.left = Some(Left { name, until: None }),
             Report::Quality(quality) => {
                 let Some(connection) = &mut self.connection else {
                     return;
@@ -774,7 +787,10 @@ impl State {
         if self.guests.as_ref() != Some(&name) {
             self.guests = None;
         }
-        self.left.take_if(|(left, _)| *left == name);
+        self.left.take_if(|left| left.name == name);
+        if let Some(left) = &mut self.left {
+            left.until.get_or_insert_with(|| now() + SWITCHED);
+        }
         self.connection = Some(connection);
         if id == 0 && (stays && self.hidden || same && self.told) {
             return; // nothing the guest does not know, or is to be told
