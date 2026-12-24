@@ -194,10 +194,8 @@ private:
 	uint32_t unknownPeers, unknownWhat; // requests that do neither, and what the last one asked for
 	// How often the family said that frames wait, was asked for some, and had none then.
 	uint32_t called, asked, nothing;
-	// Of the last frame for one and for a group, what follows the two addresses: a type, and what
-	// comes before a packet's own addresses.
-	uint8_t shape[2][18];
-	uint32_t shapeLength[2], strangeSource;
+	uint32_t plain; // frames without AWDL's own header
+	static constexpr size_t kAddresses = 12; // the two in front of a frame
 #endif
 	bool stalled; // the submission queue waits for room
 

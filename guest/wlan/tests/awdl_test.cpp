@@ -192,6 +192,15 @@ void peers()
 	check(!peers.ask({kRwlnAwdlPeerAdded, {}}), "and no more than that");
 	for (uint32_t i = 0; i < RwlnAwdlPeers::kMost; i++)
 		check(peers.next(told) && told.address[5] == i, "all of it told, round the end");
+	// What a frame of theirs has between the addresses and the type.
+	uint8_t frame[80] = {};
+	const uint8_t header[] = {0, 66, 0xaa, 0xaa, 3, 0, 0x17, 0xf2, 8, 0, 3, 4, 9, 9, 0, 0, 0x86, 0xdd, 0x60};
+	std::memcpy(frame + 12, header, sizeof(header));
+	const uint32_t left = rwlnAwdlHeader(frame, sizeof(frame));
+	check(left == 16 && frame[12 + left] == 0x86 && frame[14 + left] == 0x60, "AWDL's header is left out");
+	check(rwlnAwdlHeader(frame, 29) == 0, "but not of a frame that ends in it");
+	frame[21] = 6;
+	check(rwlnAwdlHeader(frame, sizeof(frame)) == 0, "another protocol of Apple's stays as it is");
 	check(peers.waiting() == 0 && peers.asked == 34 && peers.added == 33 && peers.removed == 1,
 	      "as the counts say");
 }

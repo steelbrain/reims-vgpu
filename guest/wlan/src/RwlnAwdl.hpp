@@ -248,6 +248,17 @@ struct RwlnAwdlPeers {
 private:
 	RwlnAwdlPeer waits[kMost];
 };
+
+// A frame that macOS 13, 12 and 11 give the adapter has AWDL's own header already: a length in the
+// type's place, a SNAP header of Apple's, six bytes, and only then the type. The device takes a
+// frame of Ethernet's, as later releases give it, and the host puts AWDL's header on. So this much
+// is left out behind the two addresses: nothing of a frame without that header.
+static constexpr uint32_t kRwlnAwdlHead = 30; // as much of a frame as this reads
+inline uint32_t rwlnAwdlHeader(const uint8_t *head, size_t length)
+{
+	static const uint8_t kSnap[] = {0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00};
+	return length >= kRwlnAwdlHead && memcmp(head + 14, kSnap, sizeof(kSnap)) == 0 ? 16 : 0;
+}
 #endif
 
 // Where and when an action frame was heard, which goes with its body. macOS makes a peer of its
