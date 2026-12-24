@@ -7,7 +7,7 @@
     python3 -I -B guest/tools/prebuilt.py check [DIR]
 
 The x86-64 set (stage, guest/prebuilt) includes the vendored Graft build, dormant
-ReimsGraphics, RgfxGate and the two dormant builds of ReimsWlan, one a macOS release. The arm64e
+ReimsGraphics, RgfxGate and the dormant builds of ReimsWlan, one a macOS release and one with AWDL. The arm64e
 set (stage-arm64e, guest/prebuilt-arm64e) is the vendored arm64e Graft build, dormant ReimsGraphics,
 RgfxGate and dormant ReimsWlan for the arm64 guests Ambrosia boots.
 No kernel-range gate, KDK, loader, shim or downloaded build input is used.
@@ -41,7 +41,9 @@ FORMAT = 1
 MIN_KERNEL, MAX_KERNEL = "20.0.0", ""
 EVERY = (MIN_KERNEL, MAX_KERNEL)
 # The Wi-Fi kexts each declare one macOS's Wi-Fi classes: 26's (Darwin 25), and those of the last
-# versions of 15 to 11. So each release is given its own. Of their releases they take
+# versions of 15 to 11. So each release is given its own. macOS 26 has a second, with AWDL, right
+# before the plain one: Graft binds them in this order, and where it refuses the one with AWDL the
+# plain one takes the device. Of their releases they take
 # the builds they know and leave any other as it is (guest/wlan/src/RwlnBuild.hpp).
 WLAN_26, WLAN_15 = ("25.0.0", MAX_KERNEL), ("24.6.0", "24.99.99")
 WLAN_14 = ("23.6.0", "23.99.99")
@@ -52,6 +54,7 @@ SET = (
     ("Graft.kext", "Binds and routes the owned guest kexts", EVERY),
     ("kext/ReimsGraphics.kext", "The reims-graphics display, accelerator and device control", EVERY),
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY),
+    ("wlan/awdl/ReimsWlanAwdl.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL", WLAN_26),
     ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26),
     ("wlan/15/ReimsWlan15.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15", WLAN_15),
     ("wlan/14/ReimsWlan14.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14", WLAN_14),
@@ -82,6 +85,7 @@ WLAN_OLDER_LIBRARIES = {"com.apple.iokit.IO80211FamilyLegacy", "com.apple.iokit.
 DORMANT = {
     "ReimsGraphics.kext": {"com.apple.iokit.IOGraphicsFamily", "com.apple.AppleGraphicsDeviceControl"},
     "ReimsWlan.kext": WLAN_LIBRARIES,
+    "ReimsWlanAwdl.kext": WLAN_LIBRARIES,
     "ReimsWlan15.kext": WLAN_LIBRARIES,
     "ReimsWlan14.kext": WLAN_LIBRARIES,
     "ReimsWlan13.kext": WLAN_OLDER_LIBRARIES,

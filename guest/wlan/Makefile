@@ -5,15 +5,14 @@
 # (../graft/sdk/consumer.mk, src/graft.json): dormant, for Graft to bind to the Wi-Fi family of
 # the guest's kernel collection.
 #
-#   make        build/ReimsWlan.kext, for macOS 26, and for macOS 15 to 11 one each,
-#               build/15/ReimsWlan15.kext and so on
+#   make        build/ReimsWlan.kext, for macOS 26, for macOS 15 to 11 one each,
+#               build/15/ReimsWlan15.kext and so on, and build/awdl/ReimsWlanAwdl.kext, macOS 26's
+#               with AWDL (AWDL below)
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
 #               macOS 26's alone, for an arm64 guest, in a build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
-#   make all-awdl, make test-awdl
-#               build/awdl/ReimsWlanAwdl.kext, macOS 26's with AWDL (AWDL below), and its tests
-#   make test-15  one release's alone
+#   make test-15  one release's alone, or test-awdl
 #   make clean  remove build/
 #
 # The family's classes have other sizes and slots on each release, which a kext derived from
@@ -119,14 +118,13 @@ FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
 FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 
-# The set has these; AWDL's kext is not in it yet.
-OLDER = 15 14 13 12 11
+OLDER = 15 14 13 12 11 awdl
 all: $(OLDER:%=all-%)
-$(OLDER:%=all-%) all-awdl: all-%: $(GRAFT_KEXT)
+$(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all
 
-test: $(OLDER:%=test-%) test-awdl
-$(OLDER:%=test-%) test-awdl: test-%: all-%
+test: $(OLDER:%=test-%)
+$(OLDER:%=test-%): test-%: all-%
 	$(MAKE) $(FOR_$*) test
 endif
 
