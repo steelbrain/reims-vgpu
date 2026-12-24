@@ -10,18 +10,17 @@
 //!   a guest's kext reads them, once, as its kernel starts; where it does not, the host encodes
 //!   nothing, as before, and the log says why. A guest restored from a snapshot may ask for a
 //!   session as the trial runs: the session waits for it.
-//! - **What it answers**: low-latency sessions of H.264 alone
-//!   (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`), of the profiles the trial passed, from NV12, up
-//!   to the largest picture it coded, at a constant QP: AppleGVA's own rate control picks each
-//!   picture's. macOS codes every other session in its own software, which does better than the
-//!   encoder tried (`reims_vgpu_video::mediafoundation`), and fails a low-latency one that no
-//!   driver takes.
-//! - **Which pictures are references** the guest says of each, and the encoder has one temporal
-//!   layer or two. A session starts with the layers of the last; where its second picture shows
-//!   others, an encoder of those takes over from the first ([`Encoder::go_on_from`]). Past that, a
-//!   picture that is to be left out of the references and cannot be is refused, and the layers
-//!   change at the next key frame. A key frame asked where the encoder would make it one picture
-//!   late is a new encoder's first.
+//! - **What it answers**: H.264 of the profiles the trial passed, from NV12, up to the largest
+//!   picture the encoder takes, at a constant QP: AppleGVA's own rate control picks each picture's.
+//! - **An ordinary session's** pictures each predict from the one coded before. Where the guest
+//!   codes them out of display order (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), each goes at its place
+//!   in the stream ([`Encoder::encode_at`]).
+//! - **Which pictures are references** the guest says of each in a low-latency session, and the
+//!   encoder has one temporal layer or two. A session starts with the layers of the last; where its
+//!   second picture shows others, an encoder of those takes over from the first
+//!   ([`Encoder::go_on_from`]). Past that, a picture that is to be left out of the references and
+//!   cannot be is refused, and the layers change at the next key frame. A key frame asked where the
+//!   encoder would make it one picture late is a new encoder's first.
 //! - **A frame** is read as host bytes ([`FrameSource::host`]), the guest's pages or the session's
 //!   staging, and copied into the encoder's own by the CPU, on the session's encode thread.
 //! - **One picture is with a session's encoder at a time**, however many frames the guest sends at
@@ -36,11 +35,11 @@ use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P,
-    RgfxVideoEncodeSettings,
+    RGFX_VIDEO_RATE_CQP, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE,
-    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_ENCODE_CAP_REORDERED,
+    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{Plane, Profile};
 use reims_vgpu_video::core::runtime::{Bell, Runtime, park_for_good};
@@ -207,7 +206,8 @@ fn entry_of(found: &Support) -> (RgfxVideoCodecCaps, RgfxVideoEncodeCaps) {
     entry.max_references = 1;
     entry.max_dpb_pictures = 2;
     let encode = RgfxVideoEncodeCaps {
-        flags: RGFX_VIDEO_ENCODE_CAP_INTERACTIVE | RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE,
+        rate_controls: 1 << RGFX_VIDEO_RATE_CQP,
+        flags: RGFX_VIDEO_ENCODE_CAP_INTERACTIVE | RGFX_VIDEO_ENCODE_CAP_REORDERED,
         ..RgfxVideoEncodeCaps::default()
     };
     (*entry, encode)
@@ -318,7 +318,7 @@ impl HostH264 {
         self.written.clear();
         let qp = if key { qps.0 } else { qps.1 };
         let qp = u8::try_from(qp).unwrap_or(u8::MAX);
-        let picture = encoder.encode(planes, qp, key, &mut self.written)?;
+        let picture = encoder.encode_at(frame.frame_index, planes, qp, key, &mut self.written)?;
         let fits = out.get_mut(..self.written.len());
         self.key_next = fits.is_none();
         if let Some(to) = fits {
