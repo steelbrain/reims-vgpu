@@ -37,8 +37,10 @@ use crate::qmp;
 use crate::runtime::{self, StartExtras, Started};
 use crate::vm::Vm;
 use anyhow::{Result, anyhow, bail};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use reims_restore::pipeline::{Finish, GiveUp, eraser_crashed};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -132,7 +134,7 @@ pub const EARLY_MAX: u32 = 3;
 
 /// The chardev of an emulated first boot's serial port ([`emulated`]): a buffer of
 /// [`CONSOLE_SIZE`] bytes in QEMU's memory, which keeps the newest, and which QMP's
-/// `ringbuf-read` reads from where the last read ended.
+/// `ringbuf-read` reads from where the last read ended ([`text`]).
 pub const CONSOLE: &str = "console";
 
 /// [`CONSOLE`]'s bytes, a power of two, as QEMU asks: more than the kernel writes between two
@@ -346,13 +348,13 @@ fn end_or_crash(qmp: &mut qmp::Qmp, every: Duration) -> Result<Option<String>> {
     let mut console = Console::default();
     loop {
         std::thread::sleep(every);
-        let read = json!({ "device": CONSOLE, "size": CONSOLE_SIZE });
+        let read = json!({ "device": CONSOLE, "size": CONSOLE_SIZE, "format": "base64" });
         let read = qmp.execute("ringbuf-read", Some(read));
         if let Some(reason) = qmp.shut_down() {
             return Ok(Some(reason));
         }
         match read {
-            Ok(text) if console.crash(text.as_str().unwrap_or_default()) => {
+            Ok(piece) if console.crash(&text(&piece)) => {
                 // A QEMU that ends before it answers was told all the same.
                 let _ = qmp.execute("quit", None);
                 return Ok(Some(CRASHED.into()));
@@ -362,6 +364,14 @@ fn end_or_crash(qmp: &mut qmp::Qmp, every: Duration) -> Result<Option<String>> {
             Err(_) => return qmp.shutdown_reason(),
         }
     }
+}
+
+/// What a read of the console in base64 holds, as text. QEMU's plain answer is a C string and ends
+/// at the first zero byte, the rest of what was read lost; macOS writes such bytes there, "Progress
+/// app is loading" ending in one, within seconds of the eraser's crash.
+fn text(piece: &Value) -> String {
+    let bytes = BASE64_STANDARD.decode(piece.as_str().unwrap_or_default());
+    String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
 }
 
 /// The guest's console as [`end_or_crash`] reads it, a piece at a time.
@@ -635,20 +645,23 @@ mod tests {
     }
 
     /// The wait on an emulated first boot reads the guest's console from QEMU's buffer at every
-    /// turn. Where the kernel says there that the eraser crashed, in two pieces here, it powers
-    /// QEMU off; another program's crash is none; and it gives QEMU's own reason where the guest
+    /// turn. Where the kernel says there that the eraser crashed, in two pieces or past a zero
+    /// byte here, it powers QEMU off; another program's crash is none; and it gives QEMU's own reason where the guest
     /// resets, read while it waited for an answer, and where QEMU has no such buffer.
     #[test]
     fn the_wait_on_an_emulated_first_boot_notices_its_erasers_crash() {
         use std::io::{BufRead, BufReader, Write};
         const QUIET: &str = "no core dump for (diskmanagementd) here\n";
+        const CRASH: &str =
+            "Progress app is loadingb\0&\r\nno core dump for 9 (mobile_obliterat)\n";
         // What each connection's QEMU answers to its reads of the console, in order.
-        let consoles: [&[&str]; 3] = [
+        let consoles: [&[&str]; 4] = [
             &[
                 QUIET,
                 "made no core dump for pid 7 (mobile",
                 "_obliterator)\n",
             ],
+            &[QUIET, CRASH],
             &[QUIET, "RESET"],
             &["ERROR"],
         ];
@@ -674,7 +687,14 @@ mod tests {
                             Some(&"ERROR") => {
                                 answer = json!({ "error": { "desc": "no" }, "id": asked["id"] });
                             }
-                            text => answer["return"] = json!(text),
+                            // As QEMU answers: whole in base64, else up to a zero byte.
+                            text => {
+                                let text = text.copied().unwrap_or_default();
+                                answer["return"] = match asked["arguments"]["format"].as_str() {
+                                    Some("base64") => json!(BASE64_STANDARD.encode(text)),
+                                    _ => json!(text.split('\0').next()),
+                                };
+                            }
                         }
                     }
                     told.send(asked["execute"] == "quit").unwrap();
@@ -692,6 +712,7 @@ mod tests {
             (end, quits.try_iter().any(|quit| quit))
         };
         assert_eq!(end(), (Some(CRASHED.into()), true));
+        assert_eq!(end(), (Some(CRASHED.into()), true), "past a zero byte");
         assert_eq!(end(), (Some("guest-reset".into()), false));
         assert_eq!(end(), (Some("guest-reset".into()), false));
     }
