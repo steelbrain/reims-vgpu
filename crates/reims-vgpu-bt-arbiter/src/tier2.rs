@@ -23,6 +23,7 @@
 pub mod air;
 pub mod figures;
 pub mod guest;
+pub mod headset;
 pub mod mgmt;
 pub mod monitor;
 pub mod mouse;

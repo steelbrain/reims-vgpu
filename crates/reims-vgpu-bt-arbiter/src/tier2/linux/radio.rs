@@ -9,7 +9,7 @@
 //!   report while its reports are on;
 //! - a peer stops advertising once linked, and advertises again only when told, but the mouse,
 //!   which does once its link ended, answers its central itself ([`OnRadio`]), and has what
-//!   happened printed;
+//!   happened printed, as the classic headset ([`Headset`]) does;
 //! - what the sink and the guest's peer receive is kept with the time it came, and how many of
 //!   the guest peer's packets the radio held at most.
 
@@ -21,6 +21,7 @@ use std::thread::JoinHandle;
 
 use super::sys;
 use crate::hci;
+use crate::tier2::headset::Headset;
 use crate::tier2::mouse::on_radio::OnRadio;
 use crate::tier2::peers;
 use crate::virt::Virt;
@@ -113,22 +114,24 @@ impl Drop for Radio {
 pub fn start(end: OwnedFd, say: &'static str) -> io::Result<Radio> {
     let mut virt = Virt::new(peers::caps());
     virt.air.peers = peers::peers();
-    start_with(end, say, virt, None)
+    start_with(end, say, virt, None, None)
 }
 
-/// As [`start`], the radio being `virt`, with what it has on its air, `mouse` among it.
+/// As [`start`], the radio being `virt`, with what it has on its air, `mouse` and `headset`
+/// among it.
 pub fn start_with(
     end: OwnedFd,
     say: &'static str,
     virt: Virt,
     mouse: Option<OnRadio>,
+    headset: Option<Headset>,
 ) -> io::Result<Radio> {
     let (tx, rx) = mpsc::channel();
     let file = File::from(end);
     #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
     let thread = std::thread::Builder::new()
         .name("t2-radio".into())
-        .spawn(move || run(file, &rx, say, virt, mouse))?;
+        .spawn(move || run(file, &rx, say, virt, mouse, headset))?;
     Ok(Radio {
         ctl: tx,
         thread: Some(thread),
@@ -146,6 +149,8 @@ struct Air {
     told_unknown: usize,
     /// The mouse, where one is on the air.
     mouse: Option<OnRadio>,
+    /// The headset, where one is that answers.
+    headset: Option<Headset>,
 }
 
 impl Air {
@@ -177,6 +182,10 @@ impl Air {
                 mouse.data(&mut self.virt, handle, &frame);
                 continue;
             }
+            if let Some(headset) = self.headset.as_mut().filter(|h| h.has(handle)) {
+                headset.data(&mut self.virt, handle, &frame);
+                continue;
+            }
             if Some(handle) == sink
                 && let Some(seq) = peers::numbered(&frame, peers::WRITE, peers::AUDIO_HANDLE)
             {
@@ -192,7 +201,14 @@ impl Air {
 /// The radio's thread: until R's descriptor fails or the radio is dropped; then its last line:
 /// why it stopped, R's Resets, the opcodes it answered Unknown and what R was sent that a
 /// controller does not allow.
-fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt, mouse: Option<OnRadio>) {
+fn run(
+    mut file: File,
+    rx: &Receiver<Ctl>,
+    say: &'static str,
+    virt: Virt,
+    mouse: Option<OnRadio>,
+    headset: Option<Headset>,
+) {
     let mut air = Air {
         virt,
         reports_on: false,
@@ -202,6 +218,7 @@ fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt, mouse:
         resets: 0,
         told_unknown: 0,
         mouse,
+        headset,
     };
     let why = serve(&mut file, rx, say, &mut air);
     let unknown: Vec<String> = air
@@ -219,6 +236,9 @@ fn run(mut file: File, rx: &Receiver<Ctl>, say: &'static str, virt: Virt, mouse:
     );
     if let Some(mouse) = &air.mouse {
         println!("{say} MOUSE movements {}", mouse.moves);
+    }
+    if let Some(headset) = &air.headset {
+        println!("{say} HEADSET stream packets {}", headset.media);
     }
     for v in air.virt.violations.iter().take(8) {
         println!("{say} VIOLATION {v}");
@@ -279,6 +299,9 @@ fn serve(file: &mut File, rx: &Receiver<Ctl>, say: &str, air: &mut Air) -> &'sta
             if let Some(mouse) = &mut air.mouse {
                 mouse.round(&mut air.virt);
             }
+            if let Some(headset) = &mut air.headset {
+                headset.round(&mut air.virt);
+            }
             if air.reports_on
                 && let Some(k) = air.link_of(peers::KEYBOARD)
                 && air.virt.peer_sends(k, &peers::report(air.reports))
@@ -291,6 +314,12 @@ fn serve(file: &mut File, rx: &Receiver<Ctl>, say: &str, air: &mut Air) -> &'sta
             mouse.look(&mut air.virt);
             for line in mouse.told() {
                 println!("{say} MOUSE {line}");
+            }
+        }
+        if let Some(headset) = &mut air.headset {
+            headset.look(&air.virt);
+            for line in headset.told() {
+                println!("{say} HEADSET {line}");
             }
         }
         if air.virt.unknown.len() > air.told_unknown {

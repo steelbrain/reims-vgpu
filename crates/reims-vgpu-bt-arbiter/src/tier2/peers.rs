@@ -93,7 +93,9 @@ pub const MOUSE: [u8; 6] = [0x21, 0x22, 0x23, 0x24, 0x25, 0xc6];
 
 /// What a virtual machine's scan finds on the air: an LE keyboard that advertises what one
 /// waiting to be paired does (general discoverable, its appearance, the HID service and its
-/// name) and does no more, the LE mouse, which pairs and moves ([`mouse`]), and a classic headset in its pairing mode, which answers inquiries with its name.
+/// name) and does no more, the LE mouse, which pairs and moves ([`mouse`]), and a classic headset
+/// in its pairing mode, which answers inquiries with its name, pairs, and has a stream opened to
+/// it ([`super::headset`]).
 pub fn named() -> (Vec<Peer>, Vec<Classic>) {
     let mut keyboard = Peer::connectable(0, KEYBOARD);
     keyboard.data = vec![2, 0x01, 0x06, 3, 0x19, 0xc1, 0x03, 3, 0x03, 0x12, 0x18];

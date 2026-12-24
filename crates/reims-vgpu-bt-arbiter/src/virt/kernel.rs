@@ -21,6 +21,15 @@ pub const NAME: &[u8] = b"reims-vgpu tier-2 radio";
 /// The longest local name (`HCI_MAX_NAME_LENGTH`): Read Local Name's whole field.
 const NAME_FIELD: usize = 248;
 
+/// What a classic peer says it can do, by page: its LMP features, those of a headset of today
+/// with no LE; its host's, simple pairing and secure connections; and secure connections again,
+/// its controller's.
+const REMOTE_FEATURES: [[u8; 8]; 3] = [
+    [0xbf, 0xfe, 0x8f, 0xfe, 0x9b, 0xff, 0x59, 0x87],
+    [0x09, 0, 0, 0, 0, 0, 0, 0],
+    [0, 0x01, 0, 0, 0, 0, 0, 0],
+];
+
 /// How the controller answers a command the kernel sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -43,6 +52,11 @@ pub fn answer(
     let [lo, hi] = handle.to_le_bytes();
     let linked = links.contains_key(&handle);
     let complete = |r: &[u8]| Some(Answer::Complete(r.to_vec()));
+    // A Command Complete naming the link, with `more` after its handle.
+    let of_link = |more: &[u8]| {
+        let status = if linked { 0 } else { hci::UNKNOWN_CONNECTION };
+        complete(&[&[status, lo, hi], more].concat())
+    };
     match opcode {
         // Writes of BR/EDR settings the host owns, which a controller takes and keeps no answer
         // for: Set Event Filter, Write Local Name, Write Connection Accept Timeout, Write Page
@@ -137,6 +151,75 @@ pub fn answer(
                 &[0, lo, hi, 0x0c, c0, c1, s0, s1],
             )
         })),
+        // Change Connection Packet Type: the types asked for.
+        0x040f => Some(on_link(linked, || {
+            let (low, high) = (hci::u8_at(params, 2), hci::u8_at(params, 3));
+            h4::event(hci::PACKET_TYPE_CHANGED, &[0, lo, hi, low, high])
+        })),
+        // Read Remote Supported Features.
+        0x041b => Some(on_link(linked, || {
+            let mut e = vec![0, lo, hi];
+            e.extend(REMOTE_FEATURES.iter().flatten().take(8));
+            h4::event(hci::READ_REMOTE_FEATURES_COMPLETE, &e)
+        })),
+        // Read Remote Extended Features: pages 0 to 2.
+        0x041c => Some(on_link(linked, || {
+            let page = hci::u8_at(params, 2);
+            let features = REMOTE_FEATURES.get(usize::from(page));
+            let status = if features.is_some() {
+                0
+            } else {
+                hci::INVALID_PARAMETERS
+            };
+            let mut e = vec![status, lo, hi, page, 2];
+            e.extend_from_slice(features.unwrap_or(&[0; 8]));
+            h4::event(hci::REMOTE_EXTENDED_FEATURES_COMPLETE, &e)
+        })),
+        // Read Clock Offset.
+        0x041f => Some(on_link(linked, || {
+            h4::event(hci::CLOCK_OFFSET_COMPLETE, &[0, lo, hi, 0x34, 0x12])
+        })),
+        // QoS Setup and Flow Specification: what was asked for.
+        0x0807 | 0x0810 => Some(on_link(linked, || {
+            let (code, len) = if opcode == 0x0807 {
+                (hci::QOS_SETUP_COMPLETE, 21)
+            } else {
+                (hci::FLOW_SPECIFICATION_COMPLETE, 22)
+            };
+            let mut e = vec![0];
+            e.extend_from_slice(params);
+            e.resize(len, 0);
+            h4::event(code, &e)
+        })),
+        // Refresh Encryption Key.
+        0x0c53 => Some(on_link(linked, || {
+            h4::event(hci::ENCRYPTION_KEY_REFRESH_COMPLETE, &[0, lo, hi])
+        })),
+        // Enhanced Flush: nothing was held.
+        0x0c5f => Some(on_link(linked, || {
+            h4::event(hci::ENHANCED_FLUSH_COMPLETE, &[lo, hi])
+        })),
+        // Sniff Subrating, Flush, Write Automatic Flush Timeout, Write Link Supervision Timeout,
+        // Reset Failed Contact Counter.
+        0x0811 | 0x0c08 | 0x0c28 | 0x0c37 | 0x1402 => of_link(&[]),
+        // Read Automatic Flush Timeout: none.
+        0x0c27 => of_link(&[0, 0]),
+        // Read Link Supervision Timeout: 20 s.
+        0x0c36 => of_link(&[0x00, 0x7d]),
+        // Read Transmit Power Level: 4 dBm.
+        0x0c2d => of_link(&[4]),
+        // Read Failed Contact Counter: none.
+        0x1401 => of_link(&[0, 0]),
+        // Read Link Quality: the best.
+        0x1403 => of_link(&[0xff]),
+        // Read AFH Channel Map: hopping over all 79 channels.
+        0x1406 => of_link(&[
+            1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+        ]),
+        // Read Clock: at 0, its accuracy unknown.
+        0x1407 => of_link(&[0, 0, 0, 0, 0xff, 0xff]),
+        // Read Encryption Key Size: 16 octets.
+        0x1408 => of_link(&[16]),
         // LE Connection Update: the link keeps a 30 ms interval, no latency, a 720 ms timeout.
         0x2013 => Some(on_link(linked, || {
             h4::event(
