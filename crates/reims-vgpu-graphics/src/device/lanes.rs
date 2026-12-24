@@ -1281,7 +1281,9 @@ fn field(message: &Message) -> Option<u64> {
 fn display_of(message: &Message) -> u32 {
     (message.bytes.get(size_of::<RgfxMsgHeader>()..))
         .and_then(|bytes| u32::read_from_prefix(bytes).ok())
-        .map_or(RGFX_DISPLAYS_MAX, |(display, _)| display.min(RGFX_DISPLAYS_MAX))
+        .map_or(RGFX_DISPLAYS_MAX, |(display, _)| {
+            display.min(RGFX_DISPLAYS_MAX)
+        })
 }
 
 /// The block `message` names by offset, for the kinds a block's lane orders (the module doc):

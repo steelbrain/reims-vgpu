@@ -166,7 +166,7 @@ impl Vm {
     /// its address. `None`, saying so, on one that gives no address again, where no VM is
     /// suspended.
     fn begun(ram: &guest_ram::Ram) -> Option<(Vm, u64, bool)> {
-        let mut vm = Vm::made(ram, false);
+        let vm = Vm::made(ram, false);
         let gpu = vm.platform.metal_device(None).unwrap();
         println!("rt's device: {}", gpu.facts().name);
         if !gpu.rt().buffer_device_address_capture_replay() || !cfg!(target_os = "linux") {

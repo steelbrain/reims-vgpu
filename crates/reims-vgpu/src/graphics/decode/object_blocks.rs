@@ -166,7 +166,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         for one in saved {
             let refused = |why| Refused::load(crate::Error::HostResources, why);
             let icb = self.live_icb(one.obj_id).ok_or_else(|| {
-                refused(format!("indirect command buffer {:#x} was not made again", one.obj_id))
+                refused(format!(
+                    "indirect command buffer {:#x} was not made again",
+                    one.obj_id
+                ))
             })?;
             (device.keep_commands_again(&icb, &one.kept, &|id| self.live_render_pipeline(id)))
                 .map_err(refused)?;

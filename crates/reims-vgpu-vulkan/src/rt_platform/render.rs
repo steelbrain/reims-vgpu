@@ -6541,7 +6541,10 @@ mod tests {
         let both = live(&[(7, every), (8, blues)]);
         assert_eq!(both, Ok(vec![of_state(0, 8), of_state(1, 7)]));
         assert!(live(&[(7, every)]).is_err(), "the guest let go of `blues`");
-        assert!(live(&[(7, every), (7, blues)]).is_err(), "one id, two states");
+        assert!(
+            live(&[(7, every), (7, blues)]).is_err(),
+            "one id, two states"
+        );
 
         // An id the guest gave to one state and, once it let go of it, to another: both are tagged
         // with it alike, and a command that draws with one is saved while the guest holds that one
