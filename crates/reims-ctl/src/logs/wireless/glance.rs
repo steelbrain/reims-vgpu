@@ -115,9 +115,7 @@ fn last_start(head: Option<&str>, wireless: bool, running: bool) -> String {
         Some(build(version))
     });
     let mut says = match by {
-        Some(by) if by == env!("REIMS_CTL_VERSION") => {
-            "the VM's last start: by this reims-ctl".to_owned()
-        }
+        Some(env!("REIMS_CTL_VERSION")) => "the VM's last start: by this reims-ctl".to_owned(),
         by => format!(
             "the VM's last start: by another reims-ctl, {}. So its logs may lack lines this one's \
              have: what came of a join and why, why a connection ended, and what AirDrop refused. {}{again}",
