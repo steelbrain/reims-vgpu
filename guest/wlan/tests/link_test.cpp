@@ -208,6 +208,21 @@ void a_slow_machine_gets_the_time_it_needs()
 		check(d.leaves == 0 && d.link.told, "each leave of macOS's own gives the next one its time");
 	}
 
+	// The first leave of a login on a machine short of memory, as a guest had it.
+	d.link.consoleIs(2 * 260 + 1, d.now += 3600000);
+	leaves_after(43388);
+	check(d.leaves == 0 && d.link.told, "the first leave after a login is macOS's own, late as it is");
+	leaves_after(RwlnLink::kSettleMs);
+	check(d.leaves == 1 && !d.link.told, "the next has the usual time after it");
+	d.comes(false);
+	d.link.taken();
+	d.link.consoleIs(2 * 261 + 1, d.now += 3600000);
+	leaves_after(RwlnLink::kSettledMs);
+	check(d.leaves == 2 && !d.link.told, "a first leave long after the login is a person's");
+	d.leaves = 0;
+	d.comes(false);
+	d.link.taken();
+
 	d.link.consoleIs(2 * 259 + 1, d.now += 3600000);
 	for (uint64_t at = 20000; at < RwlnLink::kSettledMs; at += 20000) {
 		leaves_after(20000);

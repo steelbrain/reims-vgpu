@@ -11,7 +11,8 @@
  * macOS leaves by itself again as a user logs in, more than once, in the words and with the reason
  * of a person's own disconnect, and as the machine wakes. So while the machine sleeps, and for a
  * while after a login or a wake, no leave of a link of the host's own is taken for a person's: it
- * ends in the driver, which offers the link again.
+ * ends in the driver, which offers the link again. The first after a login has longer than the
+ * others: every login has one, and it comes when the machine gets to it.
  */
 
 #pragma once
@@ -25,8 +26,10 @@ struct RwlnLink {
 	// long after the login or the wake at the most. At a login airportd looks at the link anew as the
 	// user's Wi-Fi agent starts and at events of the sharing service. Two and three leaves were seen,
 	// the last 6 s after the login on a fast machine and 24 s after it on a slow one, each at most
-	// 13 s after the one before. Nothing bounds how many there are; the limit is so that a macOS that
-	// will not have the link is not offered it for good.
+	// 13 s after the one before. The first came 2 to 12 s after the login in 25 logins of 26, and 43 s
+	// after it in one, on a machine short of memory. So the first has kSettledMs. A person who
+	// disconnects before it has come gets the link back once. Nothing bounds how many there are; the
+	// limit is so that a macOS that will not have the link is not offered it for good.
 	static constexpr uint64_t kSettleMs = 30000;
 	static constexpr uint64_t kSettledMs = 120000;
 
@@ -40,6 +43,7 @@ struct RwlnLink {
 	uint32_t session; // the login session at the console, 0 for none
 	uint64_t settles; // until when a leave is taken for macOS's own
 	uint64_t settled; // and what no leave puts that past
+	bool owed;        // macOS has not left since the login, as it does at each: until `settled`
 	bool asleep;      // the machine sleeps or runs in the dark, where nobody clicks
 	uint32_t spared;  // how many were
 
@@ -79,6 +83,7 @@ struct RwlnLink {
 			return false;
 		session = id;
 		settle(now);
+		owed = id != 0;
 		if (id == 0)
 			settles = 0;
 		return true;
@@ -89,6 +94,7 @@ struct RwlnLink {
 	void woke(uint64_t at)
 	{
 		asleep = false;
+		owed = false;
 		settle(at);
 	}
 	void settle(uint64_t at)
@@ -104,7 +110,8 @@ struct RwlnLink {
 	{
 		leaving = told;
 		wished = joining || (told && (shown || !fromHost));
-		if (wished && !joining && fromHost && (asleep || now < settles)) {
+		if (wished && !joining && fromHost && (asleep || now < (owed ? settled : settles))) {
+			owed = false;
 			asked = 0; // a link that came up again, to macOS
 			settles = now + kSettleMs < settled ? now + kSettleMs : settled;
 			spared++;

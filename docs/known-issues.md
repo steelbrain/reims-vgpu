@@ -437,11 +437,9 @@ VM](wireless.md)):
 - When you switch your computer to another network, the guest follows. It can't join a different one
   for about half a minute. If you try sooner, wait half a minute before you try again.
 - Your computer saves a network you join in the guest, and may join it by itself later.
-- If you disconnect in the guest shortly after logging in or waking the guest, the connection comes
-  back. Wait 30 seconds, then disconnect again, or turn Wi-Fi off in the guest.
-- After you log in, the guest's Wi-Fi menu can show no connection although your computer has one. We've
-  seen this in macOS 26, mostly on a busy computer. The guest stays online over its wired network.
-  Turn Wi-Fi off and on in the guest, or choose the network in its Wi-Fi menu.
+- If you disconnect in the guest in the first two minutes after logging in, or the first 30 seconds
+  after waking it, the connection comes back. Wait 30 seconds, then disconnect again, or turn Wi-Fi
+  off in the guest.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
   computer, and the guest uses it too.
 - In macOS 15 the guest can't join a network that uses WPA3 only. Networks that offer WPA2 and WPA3
