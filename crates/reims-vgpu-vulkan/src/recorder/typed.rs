@@ -9,6 +9,10 @@
 //! - **A render pass's sets** (`m2v.setPass`, `m2v.set*Attachment`): what the pass gives, a
 //!   number of the pass's own at Metal's default of 0 and a property the pass has no field of nil,
 //!   which a player leaves as they are.
+//! - **A restart of strips at their all-ones index**, which the device's op writes as a
+//!   `setPrimitiveRestartEnabled:index:` that is not enabled of an index other than 0
+//!   ([`RenderCmd::SetPrimitiveRestartEnabled`]), is a `setPrimitiveRestartEnabled:`: a player plays
+//!   the other that is not enabled as no restart, which Metal has no call for.
 //! - **Objects** are their stream ids where the stream made them, else nil, counted as the text's
 //!   `Unrecorded(..)` and `ObjId(..)` of an unknown pointer are.
 
@@ -152,7 +156,13 @@ pub trait Command {
 
 impl<P: Platform> Command for RenderCmd<'_, P> {
     fn sel(&self) -> &'static str {
-        self.selector()
+        match self {
+            Self::SetPrimitiveRestartEnabled {
+                enabled: false,
+                index: 1..,
+            } => "setPrimitiveRestartEnabled:",
+            _ => self.selector(),
+        }
     }
 
     fn typed(&self, cx: &mut Cx<'_>) -> Option<Vec<Value>> {
@@ -236,6 +246,13 @@ impl<P: Platform> Command for RenderCmd<'_, P> {
                 textures, range, ..
             } => {
                 vec![cx.objs(textures), ns_range(*range)]
+            }
+            C::SetPrimitiveRestartEnabled {
+                enabled: false,
+                index: 1..,
+            } => vec![Value::Bool(false)],
+            C::SetPrimitiveRestartEnabled { enabled, index } => {
+                vec![Value::Bool(*enabled), uint(*index)]
             }
             C::SetFrontFacingWinding {
                 front_facing_winding,

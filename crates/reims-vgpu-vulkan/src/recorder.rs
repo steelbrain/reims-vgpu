@@ -3712,6 +3712,27 @@ mod tests {
         }
     }
 
+    /// The three restarts of strips as a player reads them: at an index of its own and at none as
+    /// `setPrimitiveRestartEnabled:index:`, enabled and not, and at the all-ones index as
+    /// `setPrimitiveRestartEnabled:`.
+    #[test]
+    fn each_restart_of_strips_is_the_call_a_player_reads_it_from() {
+        use super::typed::Command;
+        use crate::core::platform::render::RenderCmd;
+        use crate::core::testkit::FakePlatform;
+        let of = |enabled, index| {
+            let cmd = RenderCmd::<FakePlatform>::SetPrimitiveRestartEnabled { enabled, index };
+            (cmd.sel(), cmd_call(&cmd).0)
+        };
+        let both = "setPrimitiveRestartEnabled:index:";
+        let args = |enabled, index| vec![Value::Bool(enabled), Value::Uint(index)];
+        assert_eq!(of(true, 3), (both, args(true, 3)));
+        assert_eq!(of(true, 0), (both, args(true, 0)));
+        assert_eq!(of(false, 0), (both, args(false, 0)));
+        let all_ones = ("setPrimitiveRestartEnabled:", vec![Value::Bool(false)]);
+        assert_eq!(of(false, 0xffff_ffff), all_ones);
+    }
+
     /// An encoder command's arguments are its variant's fields in order, but for a bind's stage; a
     /// tuple variant's its values; a unit variant has none
     #[test]
