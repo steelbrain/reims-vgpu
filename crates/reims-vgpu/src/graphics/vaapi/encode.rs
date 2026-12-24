@@ -12,7 +12,11 @@
 //!   encoder keeps frames in the order they come. They come in display order, or in the order the
 //!   guest codes them where its settings say so (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), each at its
 //!   place, its `frame_index`, which the VA crate's encoder codes in coding order
-//!   (`EncoderSettings::coding_order`). It codes a frame in place of the last one
+//!   (`EncoderSettings::coding_order`). H.264 at a constant QP takes the guest's choice of which
+//!   P pictures are references too (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`), as VideoToolbox's
+//!   low-latency rate control makes it: a frame whose settings say
+//!   `RGFX_VIDEO_ENCODE_NON_REFERENCE` is a P picture no other predicts from
+//!   (`VideoEncoder::set_disposable`). It codes a frame in place of the last one
 //!   (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`): the VA crate's encoder holds its last picture back from
 //!   its stream until the next frame, and codes the frame again in its place
 //!   (`VideoEncoder::encode_in_place`). A frame coded in place that fails, or is refused, starts
@@ -21,7 +25,8 @@
 //!   VBR with no peak peaks at 1.05 times its average; `quality` 0 to 100 onto
 //!   `VAConfigAttribEncQualityRange`'s levels, the fastest to 1, the best. A change of what makes a
 //!   new sequence makes a new encoder, whose first access unit is a keyframe with its parameter
-//!   sets; a change of the bitrates, QPs or frame rate goes to the encoder from the next frame.
+//!   sets; a change of the bitrates, QPs, frame rate or whether a P picture is a reference goes to
+//!   the encoder from the next frame.
 //!   `min_qp`, `max_qp` and a change of `quality` alone are not taken: the VA crate's encoder has
 //!   no such setting. An encoder the driver does not make fails its frame, and each later frame
 //!   that carries no settings makes it again until one is made, as the guest sends its settings
@@ -58,13 +63,15 @@
 use std::sync::Arc;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENCODE_HARD_LIMIT, RGFX_VIDEO_ENCODE_REORDERED, RGFX_VIDEO_ENTROPY_CABAC,
-    RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P,
-    RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_HARD_LIMIT, RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_ENCODE_REORDERED,
+    RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I,
+    RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR,
+    RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE, RGFX_VIDEO_ENCODE_CAP_IN_PLACE,
-    RGFX_VIDEO_ENCODE_CAP_REORDERED, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_ENCODE_CAP_REORDERED, RgfxVideoCodecCaps,
+    RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{
     Coded, ColourDescription, EncoderSettings, Entropy, FailedSample, FrameType, InputFrame, Plane,
@@ -136,8 +143,8 @@ pub(super) fn encode_caps_of(
 }
 
 /// What an encode of `codec`, an entry [`encode_caps_of`] made, takes beyond it: the rate
-/// controls the configs of its profiles list, no B-frames, and frames coded in place (module
-/// doc); all zero for a decode entry.
+/// controls the configs of its profiles list, no B-frames, frames coded in place, and, of H.264
+/// at a constant QP, the guest's choice of references (module doc); all zero for a decode entry.
 pub(super) fn encode_caps(
     codec: &RgfxVideoCodecCaps,
     supports: &[EncoderSupport],
@@ -158,10 +165,14 @@ pub(super) fn encode_caps(
             rate_controls |= 1 << wire;
         }
     }
+    let mut flags = RGFX_VIDEO_ENCODE_CAP_IN_PLACE | RGFX_VIDEO_ENCODE_CAP_REORDERED;
+    if codec.codec == RGFX_VIDEO_CODEC_H264 && rate & VA_RC_CQP != 0 {
+        flags |= RGFX_VIDEO_ENCODE_CAP_INTERACTIVE;
+    }
     RgfxVideoEncodeCaps {
         rate_controls,
         max_b_frames: 0,
-        flags: RGFX_VIDEO_ENCODE_CAP_IN_PLACE | RGFX_VIDEO_ENCODE_CAP_REORDERED,
+        flags,
         reserved_0c: 0,
     }
 }
@@ -422,8 +433,9 @@ impl<P: Platform> VaEncoder<P> {
             let range = (self.ranges.iter())
                 .find(|(bit, _)| *bit == settings.profile)
                 .and_then(|(_, range)| *range);
-            let settings = settings_of(codec, settings, range)?;
-            Ok(VideoEncoder::new(display, settings)?)
+            let mut encoder = VideoEncoder::new(display, settings_of(codec, settings, range)?)?;
+            encoder.set_disposable(disposable(settings));
+            Ok(encoder)
         };
         let encoder = (self.made).take(frame.settings.as_ref(), make, change)?;
         let duration = i64::from(encoder.settings().frame_rate.denominator);
@@ -575,7 +587,14 @@ fn change(
     if frame_rate_of(old) != frame_rate_of(new) {
         encoder.set_frame_rate(frame_rate_of(new))?;
     }
+    encoder.set_disposable(disposable(new));
     Ok(())
+}
+
+/// Whether the P pictures of `settings` are pictures no other predicts from
+/// ([`RGFX_VIDEO_ENCODE_NON_REFERENCE`]).
+fn disposable(settings: &RgfxVideoEncodeSettings) -> bool {
+    settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0
 }
 
 impl<P: Platform> HostEncoder<P> for VaEncoder<P> {

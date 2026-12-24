@@ -33,16 +33,17 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENCODE_FAILED, RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_OK,
-    RGFX_VIDEO_ENCODE_OVERFLOW, RGFX_VIDEO_ENCODE_REORDERED, RGFX_VIDEO_ENCODED_KEYFRAME,
-    RGFX_VIDEO_ENCODED_PARAMETER_SETS, RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC,
-    RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeResult,
-    RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_FAILED, RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_NON_REFERENCE,
+    RGFX_VIDEO_ENCODE_OK, RGFX_VIDEO_ENCODE_OVERFLOW, RGFX_VIDEO_ENCODE_REORDERED,
+    RGFX_VIDEO_ENCODED_KEYFRAME, RGFX_VIDEO_ENCODED_PARAMETER_SETS, RGFX_VIDEO_ENTROPY_CABAC,
+    RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR,
+    RgfxVideoEncodeResult, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE, RGFX_VIDEO_FORMAT_NV12,
-    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
-    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
+    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
 use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
@@ -514,6 +515,9 @@ pub(crate) struct Limits {
     max_size: [u32; 2],
     /// The rate controls the entry lists, `1 << RGFX_VIDEO_RATE_*` bits.
     rate_controls: u32,
+    /// Whether the entry lets the guest choose which pictures are references
+    /// (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`).
+    interactive: bool,
 }
 
 impl Limits {
@@ -523,11 +527,14 @@ impl Limits {
             min_size: entry.min_size,
             max_size: entry.max_size,
             rate_controls: encode.rate_controls,
+            interactive: encode.flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE != 0,
         }
     }
 
-    /// Whether `settings`, of `profile`, lie in them: their size, no B-frame, and a rate control
-    /// `lister`, the encoder's API as the refusal names it, lists.
+    /// Whether `settings`, of `profile`, lie in them: their size, no B-frame, a rate control
+    /// `lister`, the encoder's API as the refusal names it, lists, and pictures the guest chooses
+    /// as references ([`RGFX_VIDEO_ENCODE_INTERACTIVE`]) where the entry takes them, in display
+    /// order; [`RGFX_VIDEO_ENCODE_NON_REFERENCE`] is such a stream's alone.
     pub(crate) fn take(
         &self,
         settings: &RgfxVideoEncodeSettings,
@@ -554,6 +561,20 @@ impl Limits {
             )
             .into());
         }
+        let asks = |flag| settings.flags & flag != 0;
+        let interactive = asks(RGFX_VIDEO_ENCODE_INTERACTIVE);
+        if interactive && !self.interactive {
+            return Err(format!(
+                "references the guest chooses, of {profile:?}, which {lister} does not list"
+            )
+            .into());
+        }
+        if interactive && asks(RGFX_VIDEO_ENCODE_REORDERED) {
+            return Err("references the guest chooses, of frames in coding order".into());
+        }
+        if !interactive && asks(RGFX_VIDEO_ENCODE_NON_REFERENCE) {
+            return Err("a picture that is no reference, of references the encoder chooses".into());
+        }
         Ok(())
     }
 }
@@ -572,8 +593,7 @@ fn variable_rates(settings: &RgfxVideoEncodeSettings) -> (u32, u32) {
 
 /// Whether `new` starts a new sequence after `old` (the wire's settings doc): another size,
 /// format, profile, level, entropy coder, B-frames, keyframe interval, colour or frame order
-/// ([`RGFX_VIDEO_ENCODE_REORDERED`], and [`RGFX_VIDEO_ENCODE_INTERACTIVE`], which the caps of
-/// NVENC's arm alone offer).
+/// ([`RGFX_VIDEO_ENCODE_REORDERED`], and [`RGFX_VIDEO_ENCODE_INTERACTIVE`]).
 fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
     let sequence = |s: &RgfxVideoEncodeSettings| {
         (

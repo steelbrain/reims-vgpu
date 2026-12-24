@@ -11,6 +11,11 @@
 //! one codes them, each at its own place in display order, which
 //! [`super::gop`]'s `CodingOrder` plans as they come.
 //!
+//! In display order without B pictures, the caller may choose which P
+//! pictures are references ([`Encoder::set_disposable`]): one that is not
+//! predicts from the last reference and leaves it the last, so that a
+//! receiver can leave it out.
+//!
 //! A stream without B pictures or a hard limit holds its last picture back
 //! from the accelerator's stream ([`Accelerator::keep`]) until the next
 //! frame or a flush, so that the caller can have it coded again in its
@@ -1086,6 +1091,14 @@ impl<A: Accelerator> Encoder<A> {
         }
     }
 
+    /// Says whether the P pictures from the next frame on are disposable:
+    /// pictures no other predicts from (`nal_ref_idc` 0 in H.264). A key
+    /// frame is a reference either way. A stream with B pictures or in coding
+    /// order, which choose their own, takes no notice.
+    pub fn set_disposable(&mut self, disposable: bool) {
+        self.planner.set_disposable(disposable);
+    }
+
     fn reference(&self, number: Option<u64>) -> Result<Option<ReferencePicture>, Unsupported> {
         match number {
             None => Ok(None),
@@ -1182,7 +1195,7 @@ impl<A: Accelerator> Encoder<A> {
                     },
                     idr: frame_type == FrameType::Idr,
                     // A B picture is never a reference; a P picture in
-                    // coding order may not be one.
+                    // coding order, or a disposable one, may not be one.
                     nal_ref_idc: match (frame_type, reference) {
                         (_, false) => 0,
                         (FrameType::Idr, true) => 3,
@@ -1463,6 +1476,8 @@ pub mod tests {
         /// Each kept H.264 picture's `nal_ref_idc`, as its slice header
         /// says.
         ref_idcs: Vec<u8>,
+        /// Each kept H.264 picture's `frame_num`, as its slice header says.
+        frame_nums: Vec<u32>,
         /// Whether the stream was configured for QPs the encoder picks.
         picture_qp: bool,
         /// The encode call that runs past its deadline, counted from 0; then
@@ -1539,6 +1554,7 @@ pub mod tests {
             self.lsbs.push(lsb);
             if let Some(slice) = p.h264_slice {
                 self.ref_idcs.push(slice.nal_ref_idc);
+                self.frame_nums.push(slice.frame_num);
             }
         }
     }
@@ -2092,6 +2108,68 @@ pub mod tests {
         assert_eq!(accelerator.lsbs, [0, 2, 1]);
         assert_eq!(accelerator.pictures[2].2, Some(2));
         assert!(!samples[3].is_depended_on);
+        Ok(())
+    }
+
+    /// Frames the caller makes disposable, every other one, the QP changed
+    /// with each as a guest's low-latency encoder changes it: P pictures of
+    /// `nal_ref_idc` 0, whose `frame_num` the next reference takes again,
+    /// each picture predicting from the last reference. A key frame among
+    /// them is a reference, and a disposable frame coded again in its place
+    /// stays one no other predicts from.
+    #[test]
+    fn a_disposable_picture_leaves_the_last_reference_the_last() -> Result<(), Unsupported> {
+        use FrameType::{Idr, P};
+        for profile in [
+            Profile::H264ConstrainedBaseline,
+            Profile::H264Main,
+            Profile::H264High,
+        ] {
+            let mut encoder = Encoder::new(Fake::default(), in_place_settings(profile), &limits())?;
+            let mut coded = Vec::new();
+            for n in 0..8 {
+                let disposable = n % 2 == 1;
+                encoder.set_disposable(disposable);
+                encoder.set_rate_control(at_qp(if disposable { 33 } else { 30 }))?;
+                coded.extend(encoder.encode(&frame(n, n == 5))?);
+                if n == 3 {
+                    coded.extend(encoder.encode_in_place(&frame(n, false))?);
+                }
+            }
+            coded.extend(encoder.flush());
+            let Encoder { accelerator, .. } = encoder;
+            let samples = samples(coded)?;
+            let ids: Vec<u64> = samples.iter().map(|s| s.id).collect();
+            assert_eq!(ids, [0, 1, 2, 3, 3, 4, 5, 6, 7]);
+            assert!(samples.iter().all(|s| s.dts == s.pts));
+            let depended: Vec<bool> = samples.iter().map(|s| s.is_depended_on).collect();
+            assert_eq!(
+                depended,
+                [true, false, true, false, false, true, true, true, false]
+            );
+            // The kept pictures: one a frame.
+            let types: Vec<FrameType> = accelerator.pictures.iter().map(|p| p.0).collect();
+            assert_eq!(types, [Idr, P, P, P, P, Idr, P, P]);
+            assert_eq!(accelerator.ref_idcs, [3, 0, 2, 0, 2, 3, 2, 0]);
+            assert_eq!(accelerator.frame_nums, [0, 1, 1, 2, 2, 0, 1, 2]);
+            assert_eq!(accelerator.lsbs, [0, 2, 4, 6, 8, 0, 2, 4]);
+            assert_eq!(accelerator.qps, [30, 33, 30, 33, 30, 33, 30, 33]);
+            // Each P picture's reference, by its order count.
+            let list0: Vec<Option<i32>> = accelerator.pictures.iter().map(|p| p.2).collect();
+            assert_eq!(
+                list0,
+                [
+                    None,
+                    Some(0),
+                    Some(0),
+                    Some(4),
+                    Some(4),
+                    None,
+                    Some(0),
+                    Some(2)
+                ]
+            );
+        }
         Ok(())
     }
 

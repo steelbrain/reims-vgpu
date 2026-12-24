@@ -209,7 +209,8 @@ fn the_va_settings_of_the_wire_s() {
 
 /// The rate controls an encode entry lists: the wire's bit of each `VA_RC_*` its profiles'
 /// configs list; and it codes frames in place and takes them in the guest's coding order,
-/// H.264's and HEVC's alike. A decode entry lists none of it.
+/// H.264's and HEVC's alike. Where a config of H.264's lists a constant QP, the guest may choose
+/// which of its pictures are references. A decode entry lists none of it.
 #[test]
 fn an_encode_entry_lists_its_configs_rate_controls() {
     let entry = RgfxVideoCodecCaps {
@@ -227,6 +228,18 @@ fn an_encode_entry_lists_its_configs_rate_controls() {
         ..entry
     };
     assert_eq!(encode_caps(&hevc, &[]), in_place);
+    let supports = |rate_control| {
+        [Profile::H264Main, Profile::HevcMain].map(|profile| {
+            let mut listed = support(profile, 4096, 4096);
+            listed.capabilities.rate_control = Some(rate_control);
+            listed
+        })
+    };
+    let flags = |entry, rates| encode_caps(entry, &supports(rates)).flags;
+    let chosen = in_place.flags | RGFX_VIDEO_ENCODE_CAP_INTERACTIVE;
+    assert_eq!(flags(&entry, VA_RC_CQP | VA_RC_CBR), chosen);
+    assert_eq!(flags(&entry, VA_RC_CBR), in_place.flags);
+    assert_eq!(flags(&hevc, VA_RC_CQP), in_place.flags);
     let decode = RgfxVideoCodecCaps {
         direction: RGFX_VIDEO_DECODE,
         ..entry
@@ -292,24 +305,31 @@ fn picture(settings: &RgfxVideoEncodeSettings, index: u64) -> (Vec<u8>, Vec<u8>)
     (luma, chroma)
 }
 
-/// The NAL unit types of an Annex-B access unit of `codec`, in order.
-fn nal_types(codec: u32, au: &[u8]) -> Vec<u8> {
-    let mut types = Vec::new();
+/// The first byte of each NAL unit of an Annex-B access unit, in order.
+fn nal_headers(au: &[u8]) -> Vec<u8> {
+    let mut headers = Vec::new();
     let mut i = 0;
     while i + 4 < au.len() {
         if au[i..i + 4] == START_CODE {
-            let header = au[i + 4];
-            types.push(if codec == RGFX_VIDEO_CODEC_H264 {
-                header & 0x1f
-            } else {
-                (header >> 1) & 0x3f
-            });
+            headers.push(au[i + 4]);
             i += 4;
         } else {
             i += 1;
         }
     }
-    types
+    headers
+}
+
+/// The NAL unit types of an Annex-B access unit of `codec`, in order.
+fn nal_types(codec: u32, au: &[u8]) -> Vec<u8> {
+    let type_of = |header: u8| {
+        if codec == RGFX_VIDEO_CODEC_H264 {
+            header & 0x1f
+        } else {
+            (header >> 1) & 0x3f
+        }
+    };
+    nal_headers(au).into_iter().map(type_of).collect()
 }
 
 /// On the driver, each codec and profile it encodes (8 frames of a moving picture, at a
@@ -447,6 +467,27 @@ fn encode_frames(
     s: &RgfxVideoEncodeSettings,
     frames: &[(u64, bool, u32)],
 ) -> Vec<Result<(Encoded, Vec<u8>), BackendError>> {
+    let frames: Vec<_> = (frames.iter())
+        .map(|&(index, in_place, qp)| {
+            let settings = RgfxVideoEncodeSettings {
+                qp_i: qp,
+                qp_p: qp,
+                qp_b: qp,
+                ..*s
+            };
+            (index, in_place, settings)
+        })
+        .collect();
+    encode_settled(display, supports, entry, &frames)
+}
+
+/// [`encode_frames`] of frames each with its own settings, `(index, in_place, settings)`.
+fn encode_settled(
+    display: &Display,
+    supports: &Arc<[EncoderSupport]>,
+    entry: &RgfxVideoCodecCaps,
+    frames: &[(u64, bool, RgfxVideoEncodeSettings)],
+) -> Vec<Result<(Encoded, Vec<u8>), BackendError>> {
     let rates = encode_caps(entry, supports);
     let mut encoder = VaEncoder::<RtPlatform>::new(
         display,
@@ -456,17 +497,12 @@ fn encode_frames(
         &rates,
         Err("the test copies none by the GPU".to_owned()),
     );
-    let mut qp = None;
+    let mut last = None;
     let mut out = Vec::new();
-    for &(index, in_place, at) in frames {
-        let settings = RgfxVideoEncodeSettings {
-            qp_i: at,
-            qp_p: at,
-            qp_b: at,
-            ..*s
-        };
-        let changed = qp != Some(at);
-        qp = Some(at);
+    for (index, in_place, s) in frames {
+        let (index, in_place, settings) = (*index, *in_place, *s);
+        let changed = last != Some(settings);
+        last = Some(settings);
         let frame = EncodeFrame {
             settings: changed.then_some(settings),
             frame_index: index,
@@ -755,6 +791,95 @@ fn frames_sent_in_coding_order_decode_back_in_display_order() {
                 "{what}"
             );
         }
+    }
+}
+
+/// On the driver, each H.264 profile it encodes, frames of a guest's low-latency encoder: every
+/// other one a P picture no other predicts from (`RGFX_VIDEO_ENCODE_NON_REFERENCE`), at its own
+/// QP, frame 8's settings starting a new sequence. Each access unit's slices say so in `nal_ref_idc`; and the
+/// driver's own decoder gives each frame its own picture, from the whole stream, and from the
+/// references alone, as a receiver on a slow link gets it.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`), or no constant QP
+/// for H.264.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn pictures_the_guest_makes_no_references_can_be_left_out() {
+    let display = display();
+    let Some(supports) = listed_encoders(&display, &node()) else {
+        return;
+    };
+    let caps = display.capabilities().unwrap();
+    let entries = encode_caps_of(&supports, &caps);
+    let h264 = (entries.iter())
+        .find(|e| e.codec == RGFX_VIDEO_CODEC_H264)
+        .expect("an H.264 encode entry");
+    if encode_caps(h264, &supports).flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE == 0 {
+        eprintln!("not run: the driver lists no constant QP for H.264");
+        return;
+    }
+    for bit in (0..32)
+        .map(|b| 1u32 << b)
+        .filter(|b| h264.profiles & b != 0)
+    {
+        let s = settings(RGFX_VIDEO_CODEC_H264, bit);
+        let left_out = |index: u64| index % 2 == 1;
+        let frames: Vec<_> = (0..16)
+            .map(|index| {
+                let (flag, qp) = if left_out(index) {
+                    (RGFX_VIDEO_ENCODE_NON_REFERENCE, 33)
+                } else {
+                    (0, 30)
+                };
+                let settings = RgfxVideoEncodeSettings {
+                    qp_i: qp,
+                    qp_p: qp,
+                    qp_b: qp,
+                    key_frame_interval: if index < 8 { u32::MAX } else { 1000 },
+                    flags: RGFX_VIDEO_ENCODE_INTERACTIVE | flag,
+                    ..s
+                };
+                (index, false, settings)
+            })
+            .collect();
+        let what = format!("profile {bit:#x}");
+        let mut units = Vec::new();
+        for (n, coded) in (0u64..).zip(encode_settled(&display, &supports, h264, &frames)) {
+            let (encoded, au) = coded.unwrap_or_else(|e| panic!("{what} frame {n}: {e}"));
+            assert_eq!(encoded.frame_index, n, "{what}");
+            assert!(!encoded.overflow, "{what} frame {n}");
+            assert_eq!(encoded.keyframe, n % 8 == 0, "{what} frame {n}");
+            let slices: Vec<u8> = nal_headers(&au)
+                .into_iter()
+                .filter(|h| matches!(h & 0x1f, 1 | 5))
+                .collect();
+            assert!(!slices.is_empty(), "{what} frame {n}");
+            for header in slices {
+                assert_eq!(header & 0x60 == 0, left_out(n), "{what} frame {n}: {header:#x}");
+            }
+            units.push((n, au));
+        }
+        for all in [true, false] {
+            let mut decoder = H264Decoder::new_annex_b(&display);
+            let mut decoded = Vec::new();
+            let sent: Vec<_> = (units.iter()).filter(|(n, _)| all || !left_out(*n)).collect();
+            for (n, au) in &sent {
+                decoded.extend(decoder.decode(au, *n).unwrap());
+            }
+            decoded.extend(decoder.flush().unwrap());
+            let want: Vec<u64> = sent.iter().map(|(n, _)| *n).collect();
+            let ids: Vec<u64> = decoded.iter().map(|frame| frame.id()).collect();
+            assert_eq!(ids, want, "{what}, every picture: {all}");
+            for frame in &decoded {
+                let n = frame.id();
+                let near = [n.saturating_sub(2), n.saturating_sub(1), n, n + 1, n + 2];
+                assert_eq!(
+                    nearest_picture(frame, &s, &near),
+                    n,
+                    "{what}, every picture: {all}"
+                );
+            }
+        }
+        println!("{what}: 16 frames, and the 8 references alone, decode to their own pictures");
     }
 }
 

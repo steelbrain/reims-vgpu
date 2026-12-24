@@ -13,6 +13,11 @@
 //! or at a flush, end their run as x264 ends one: the last becomes a P
 //! picture, so that none predicts across the IDR picture.
 //!
+//! Without B pictures the caller may say that frames are disposable
+//! ([`GopPlanner::set_disposable`]): each is then a P picture nothing
+//! predicts from, itself predicting from the last reference, which stays the
+//! last.
+//!
 //! Frames that come in the order they are coded, each at its own place in
 //! display order, are planned by [`CodingOrder`] instead, as they come.
 
@@ -156,6 +161,8 @@ pub(crate) struct Planned<F> {
 pub(crate) struct GopPlanner<F> {
     /// Consecutive B pictures; 0 for none.
     b_frames: u32,
+    /// Whether the next frames are P pictures nothing predicts from.
+    disposable: bool,
     keys: KeyFrames,
     /// Frames waiting to be B pictures, with their order.
     waiting: Vec<(F, u32)>,
@@ -169,6 +176,7 @@ impl<F> GopPlanner<F> {
     pub(crate) fn new(config: GopConfig) -> Self {
         Self {
             b_frames: config.b_frames,
+            disposable: false,
             keys: KeyFrames::new(
                 config.key_frame_interval,
                 config.key_frame_interval_duration,
@@ -182,6 +190,14 @@ impl<F> GopPlanner<F> {
     /// Changes when key frames come, from the next frame on.
     pub(crate) fn set_key_frame_interval(&mut self, frames: Option<u32>, duration: Option<i64>) {
         self.keys.set_interval(frames, duration);
+    }
+
+    /// Says whether the frames from the next on are disposable: P pictures
+    /// nothing predicts from. An IDR picture is a reference either way, and
+    /// a planner of B pictures, whose P pictures those predict from, takes no
+    /// notice.
+    pub(crate) fn set_disposable(&mut self, disposable: bool) {
+        self.disposable = disposable;
     }
 
     /// Ours, for tests: [`KeyFrames::skip_to`].
@@ -215,6 +231,16 @@ impl<F> GopPlanner<F> {
             });
             self.last_reference = Some(reference);
             return out;
+        }
+        if self.disposable && self.b_frames == 0 {
+            return vec![Planned {
+                frame,
+                frame_type: FrameType::P,
+                order,
+                reference: None,
+                forward: self.last_reference,
+                backward: None,
+            }];
         }
         let anchors = self.waiting.len() >= self.b_frames.to_usize();
         self.waiting.push((frame, order));
@@ -518,6 +544,43 @@ mod tests {
         assert_eq!(b1.reference, None);
         // P7 closed the run before the IDR picture: it predicts from P6.
         assert_eq!(planned[7].forward, planned[4].reference);
+    }
+
+    #[test]
+    fn nothing_predicts_from_a_disposable_frame() {
+        let mut planner = GopPlanner::new(GopConfig::default());
+        let mut planned = Vec::new();
+        // Frames 1, 3, 4 and 6 are disposable, and so would the key frame at 6
+        // be; frame 7 is not.
+        for n in 0..8_u32 {
+            planner.set_disposable(matches!(n, 1 | 3 | 4 | 6));
+            planned.extend(planner.push(n, i64::from(n) * 3000, n == 6));
+        }
+        assert_eq!(types(&planned), "I0 P1 P2 P3 P4 P5 I6 P7");
+        let orders: Vec<u32> = planned.iter().map(|p| p.order).collect();
+        assert_eq!(orders, [0, 1, 2, 3, 4, 5, 0, 1]);
+        let references: Vec<bool> = planned.iter().map(|p| p.reference.is_some()).collect();
+        assert_eq!(
+            references,
+            [true, false, true, false, false, true, true, true]
+        );
+        // Each predicts from the last reference before it.
+        for (n, from) in [(1, 0), (2, 0), (3, 2), (4, 2), (5, 2), (7, 6)] {
+            assert_eq!(planned[n].forward, planned[from].reference, "frame {n}");
+        }
+        // A planner of B pictures takes no notice.
+        let config = GopConfig {
+            b_frames: 1,
+            ..GopConfig::default()
+        };
+        let mut planner = GopPlanner::new(config);
+        planner.set_disposable(true);
+        let mut planned = Vec::new();
+        for n in 0..3_u32 {
+            planned.extend(planner.push(n, i64::from(n) * 3000, false));
+        }
+        assert_eq!(types(&planned), "I0 P2 B1");
+        assert!(planned[1].reference.is_some());
     }
 
     #[test]

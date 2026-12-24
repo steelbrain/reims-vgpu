@@ -342,6 +342,12 @@ impl VideoEncoder {
         self.inner.set_key_frame_interval(frames, duration);
     }
 
+    /// Says whether the P pictures from the next frame on are pictures no other
+    /// predicts from ([`Encoder::set_disposable`]).
+    pub fn set_disposable(&mut self, disposable: bool) {
+        self.inner.set_disposable(disposable);
+    }
+
     /// The size the hardware encodes before the SPS crops it.
     pub fn coded_size(&self) -> (u32, u32) {
         self.inner.coded_size()

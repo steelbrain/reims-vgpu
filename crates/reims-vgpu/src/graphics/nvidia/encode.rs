@@ -381,14 +381,6 @@ struct NvencChecks {
 
 impl EncodeChecks for NvencChecks {
     fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
-        let interactive = settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0;
-        if (interactive
-            && (self.codec != RGFX_VIDEO_CODEC_H264
-                || settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0))
-            || (!interactive && settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE != 0)
-        {
-            return Err("invalid interactive H.264 settings".into());
-        }
         let profile = encode_profile(self.codec, settings.profile)
             .filter(|p| self.profiles.contains(p))
             .ok_or_else(|| {

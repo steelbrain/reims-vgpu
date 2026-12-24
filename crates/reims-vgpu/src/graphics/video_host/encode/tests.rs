@@ -689,6 +689,41 @@ fn what_starts_a_new_sequence() {
     assert!(!new_sequence(&disposable, &interactive));
 }
 
+/// References the guest chooses are taken of a codec whose entry lists them, in display order
+/// alone; and a picture that is no reference, in such a stream alone.
+#[test]
+fn references_the_guest_chooses_are_the_entry_s_to_take() {
+    let entry = RgfxVideoCodecCaps {
+        min_size: [16; 2],
+        max_size: [4096; 2],
+        ..RgfxVideoCodecCaps::default()
+    };
+    let taken = |listed, flags| {
+        let encode = RgfxVideoEncodeCaps {
+            rate_controls: 1 << RGFX_VIDEO_RATE_CQP,
+            flags: listed,
+            ..RgfxVideoEncodeCaps::default()
+        };
+        let settings = RgfxVideoEncodeSettings {
+            flags,
+            ..settings()
+        };
+        (Limits::of(&entry, &encode))
+            .take(&settings, "a profile", "the test")
+            .is_ok()
+    };
+    let listed = RGFX_VIDEO_ENCODE_CAP_INTERACTIVE;
+    let (chosen, dropped) = (
+        RGFX_VIDEO_ENCODE_INTERACTIVE,
+        RGFX_VIDEO_ENCODE_NON_REFERENCE,
+    );
+    assert!(taken(listed, chosen) && taken(listed, chosen | dropped));
+    assert!(!taken(0, chosen) && !taken(0, chosen | dropped));
+    assert!(!taken(listed, dropped) && !taken(0, dropped));
+    assert!(!taken(listed, chosen | RGFX_VIDEO_ENCODE_REORDERED));
+    assert!(taken(listed, 0) && taken(0, RGFX_VIDEO_ENCODE_REORDERED));
+}
+
 /// The settings every backend takes: each H.264 and HEVC profile with its format, and H.264's
 /// entropy coders where the profile has them.
 #[test]
