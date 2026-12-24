@@ -11,6 +11,7 @@ use crate::com::{Guid, Hresult, check, guid, system_function};
 use crate::core::runtime::StdRuntime;
 use crate::vaapi::{Display, Frame, H264Decoder, PlaneRows};
 
+mod display;
 mod pace;
 
 /// The first DXGI adapter.
