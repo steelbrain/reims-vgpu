@@ -4,6 +4,8 @@
 use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::frame::{self, Is, LONGEST_BODY};
 
+use crate::radiotap::GROUPS_RATE;
+
 /// An action frame's type, and a data frame's without a priority: the two kinds that ends send.
 const KINDS: [u8; 2] = [0xd0, 0x08];
 /// The most a guest's frames may be ahead of their share of the air, in microseconds.
@@ -50,7 +52,7 @@ pub fn carried(frame: &[u8]) -> bool {
     frame.len() <= LONGEST_BODY.saturating_add(24)
 }
 
-/// The rate frames for a group go out at, 12 Mbit/s in halves of one.
+/// The rate that is taken for a frame for one node before the card says, 12 Mbit/s in halves of one.
 const RATE: u8 = 24;
 /// How many times a card sends a frame that no node acknowledges, where it doesn't say: more than
 /// most do.
@@ -65,9 +67,14 @@ fn once(len: usize, rate: u8) -> u64 {
     bits.checked_div(rate).unwrap_or(bits).saturating_add(150)
 }
 
-/// The same at the rate frames for a group go out at, which is taken for one that is still to go.
+/// The same for a frame for one node that is still to go.
 pub fn airtime(len: usize) -> u64 {
     once(len, RATE)
+}
+
+/// The same for a frame for a group, which goes out once.
+pub fn airtime_for_all(len: usize) -> u64 {
+    once(len, GROUPS_RATE)
 }
 
 /// How long a frame of `len` bytes kept the air once its outcome is there: every time that it was

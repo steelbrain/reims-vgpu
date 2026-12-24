@@ -30,18 +30,31 @@ const TIME: usize = 0;
 const FLAGS: usize = 1;
 const RATE: usize = 2;
 const SIGNAL: usize = 5;
+const ANTENNA: usize = 11;
 const SENT: usize = 15;
 const RETRIES: usize = 17;
 /// The word of what is there goes on in the next word.
 const MORE: u32 = 1 << 31;
+/// And there the fields' numbers start again.
+const AGAIN: usize = 29;
 /// Of the flags: the frame's check sequence is at its end, and it was wrong.
 const CHECKED: u8 = 0x10;
 const BAD: u8 = 0x40;
 /// Of the transmit flags: no node acknowledged it.
 const FAILED: u16 = 1;
-/// The rate of a frame for a group, 12 Mbit/s in halves of one: any node of either band can hear
-/// it.
-const GROUPS_RATE: u8 = 24;
+/// The rate of a frame for a group, 6 Mbit/s in halves of one: any node of either band can hear it.
+pub const GROUPS_RATE: u8 = 12;
+/// The head of a frame for a group: that rate, no wish about how it is sent, and the first two
+/// antennas, the second in a word of its own. With no antenna named a driver picks one and keeps
+/// it, which on one card was one that no other heard: of 90 frames each, 0 were heard with none
+/// named, 73 with both.
+const GROUPS: [u8; 17] = {
+    let [a, b, c, d] = (1_u32 << RATE | 1 << ANTENNA | 1 << SENT | 1 << AGAIN | MORE).to_le_bytes();
+    let [e, f, g, h] = (1_u32 << ANTENNA).to_le_bytes();
+    // The rate, the first antenna, the wishes and the second antenna.
+    let [i, j, k, l, m] = [GROUPS_RATE, 0, 0, 0, 1];
+    [0, 0, 17, 0, a, b, c, d, e, f, g, h, i, j, k, l, m]
+};
 
 /// A frame from the listener.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,11 +134,9 @@ pub fn read(bytes: &[u8]) -> Option<Got<'_>> {
 /// `frame` as the listener sends it: one for a group at a rate all can hear, and one for a node at
 /// the rate the card finds for it.
 pub fn write(frame: &[u8], group: bool) -> Vec<u8> {
-    let mut b = Vec::with_capacity(frame.len().saturating_add(12));
+    let mut b = Vec::with_capacity(frame.len().saturating_add(GROUPS.len()));
     if group {
-        b.extend([0, 0, 12, 0]);
-        b.extend((1_u32 << 2 | 1 << SENT).to_le_bytes());
-        b.extend([GROUPS_RATE, 0, 0, 0]);
+        b.extend(GROUPS);
     } else {
         b.extend([0, 0, 10, 0]);
         b.extend((1_u32 << SENT).to_le_bytes());
@@ -208,6 +219,11 @@ mod tests {
             let b = write(&[1, 2, 3], group);
             let got = read(&b).unwrap();
             assert_eq!((got.sent, got.frame), (Some(true), &[1, 2, 3][..]));
+            assert_eq!(got.rate, group.then_some(GROUPS_RATE));
         }
+        // The very head that was measured on a card.
+        let measured = 0x0000_1100_0488_00a0_0008_0000_0c00_0000_u128;
+        assert_eq!(GROUPS[..16], measured.to_be_bytes());
+        assert_eq!(GROUPS[16], 1);
     }
 }

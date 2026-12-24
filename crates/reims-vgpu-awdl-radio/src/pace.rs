@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use reims_vgpu_awdl::Address;
 
-use crate::gate::{Share, airtime};
+use crate::gate::{Share, airtime, airtime_for_all};
 
 /// The most frames that wait, twice what a guest's end gives.
 const MOST: usize = 32;
@@ -68,6 +68,11 @@ impl Pace {
     pub fn given(&mut self, frame: Frame, takes: bool, now: u64) -> Turn {
         let lasts = airtime(frame.bytes.len());
         if Frame::acts(&frame.bytes) {
+            let lasts = if frame.one {
+                lasts
+            } else {
+                airtime_for_all(frame.bytes.len())
+            };
             return if takes && self.share.take_ahead(lasts, now) {
                 Turn::Now(frame)
             } else {
