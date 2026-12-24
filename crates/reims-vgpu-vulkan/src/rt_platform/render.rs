@@ -2243,7 +2243,11 @@ mod tests {
             };
             let wrong = (pixels.as_chunks::<4>().0.iter().zip(0u64..))
                 .filter(|&(pixel, at)| {
-                    let shown = if front(at % SIDE, at / SIDE) { green } else { blue };
+                    let shown = if front(at % SIDE, at / SIDE) {
+                        green
+                    } else {
+                        blue
+                    };
                     *pixel != shown
                 })
                 .count();
