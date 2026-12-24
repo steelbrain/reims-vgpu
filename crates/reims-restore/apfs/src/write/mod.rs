@@ -384,7 +384,7 @@ mod tests {
         let mut pool_bitmaps = Vec::new();
         for i in 0..bitmaps {
             let xid = u64_at(sm, (xids + 8 * i) as usize);
-            assert_eq!(xid, super::space::XID, "pool bitmap {i}'s transaction");
+            assert_eq!(xid, u64_at(sm, 16), "pool bitmap {i}'s transaction");
             let slot = u16_at(sm, (slots + 2 * i) as usize);
             assert!(
                 slot < ring && taken.insert(slot),
@@ -652,6 +652,162 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// A container as a guest leaves it: a System volume and a Data volume of its group, `data`
+    /// changed in the Data volume's superblock.
+    fn guests(
+        block_count: u64,
+        items: &[super::fsbuild::Item],
+        bytes: &[Vec<u8>],
+        change: impl Fn(&mut Vec<u8>),
+    ) -> HashMap<u64, Vec<u8>> {
+        use crate::ondisk::{apfs, obj};
+        let built = |i: &[super::fsbuild::Item]| {
+            super::fsbuild::build(i, super::FORMAT_TIME).unwrap()
+        };
+        let mut system =
+            super::VolumeDef::of("Macintosh HD", [0x11; 16], apfs::ROLE_SYSTEM, built(items));
+        (system.system, system.group) = (true, [0x77; 16]);
+        let mut data = super::VolumeDef::of("Data", [0x22; 16], apfs::ROLE_DATA, built(items));
+        data.group = [0x77; 16];
+        let of = built(items).stream_items;
+        let vols = vec![system, data];
+        let formed =
+            super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, vols, None).unwrap();
+        let mut blocks: HashMap<u64, Vec<u8>> = formed.blocks.into_iter().collect();
+        for streams in &formed.stream_blocks {
+            put(&mut blocks, streams, &of, bytes);
+        }
+        for b in blocks.values_mut() {
+            let kind = u32::from_le_bytes(b[24..28].try_into().unwrap());
+            let role = &b[apfs::ROLE..apfs::ROLE + 2];
+            if kind == obj::FS && role == apfs::ROLE_DATA.to_le_bytes() {
+                change(b);
+                crate::fletcher::seal(b);
+            }
+        }
+        blocks
+    }
+
+    /// Writes each stream's bytes into its runs of `blocks`.
+    fn put(
+        blocks: &mut HashMap<u64, Vec<u8>>,
+        streams: &[Vec<super::tree::Run>],
+        of: &[usize],
+        bytes: &[Vec<u8>],
+    ) {
+        for (runs, &i) in streams.iter().zip(of) {
+            for (at, chunk) in runs.iter().cloned().flatten().zip(bytes[i].chunks(4096)) {
+                let mut b = chunk.to_vec();
+                b.resize(4096, 0);
+                blocks.insert(at, b);
+            }
+        }
+    }
+
+    fn opened(block_count: u64, blocks: &HashMap<u64, Vec<u8>>) -> crate::Container {
+        crate::open(Arc::new(SparseBlocks {
+            blocks: blocks.clone(),
+            len: block_count * super::geometry::BLOCK_SIZE,
+        }))
+        .expect("open the container")
+    }
+
+    // A new container formed around a guest's Data volume: the volume's blocks are as they were,
+    // its files and the new volume's read back, and the space of both is accounted for.
+    #[test]
+    fn a_container_formed_around_a_kept_volume_holds_both() {
+        use super::fsbuild::Kind;
+        use crate::ondisk::apfs;
+        let block_count = 128_000;
+        let (items, bytes) = many_files(1500);
+        let mut blocks = guests(block_count, &items, &bytes, |_| {});
+        let old = opened(block_count, &blocks);
+        let d = crate::keep::data(&old).expect("keep the Data volume");
+        let before = crate::keep::digest(&old, &d.blocks).unwrap();
+        let was = blocks.clone();
+
+        let built = super::fsbuild::build(&items, super::FORMAT_TIME).unwrap();
+        let of = built.stream_items.clone();
+        let new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
+        let kept = Some(&d.kept);
+        let formed =
+            super::container(block_count, [0; 16], super::FORMAT_TIME, OS, vec![new], kept)
+                .unwrap();
+        blocks.extend(formed.blocks);
+        put(&mut blocks, &formed.stream_blocks[0], &of, &bytes);
+        for at in d.kept.blocks.iter().cloned().flatten() {
+            assert_eq!(was.get(&at), blocks.get(&at), "kept block {at} was written");
+        }
+        check_space(block_count, &blocks);
+
+        let c = opened(block_count, &blocks);
+        assert!(c.xid() > old.xid());
+        assert_eq!(crate::keep::digest(&c, &d.blocks).unwrap(), before);
+        let vols = c.volumes().unwrap();
+        let names: Vec<_> = vols.iter().map(|v| (v.index, v.name())).collect();
+        assert_eq!(names, [(0, "New"), (1, "Data")]);
+        for v in &vols {
+            for (it, want) in items.iter().zip(&bytes) {
+                if let Kind::File { .. } = it.kind {
+                    assert!(v.read_file(&it.path).unwrap() == *want, "{}", it.path);
+                }
+            }
+        }
+        // And what was formed can be kept from again.
+        assert_eq!(crate::keep::blocks(&vols[1]).unwrap(), crate::keep::blocks(&old.volumes().unwrap()[1]).unwrap());
+    }
+
+    // What the walk doesn't know, or doesn't agree with, is refused.
+    #[test]
+    fn a_data_volume_it_cant_vouch_for_is_not_kept() {
+        use crate::ondisk::apfs;
+        let block_count = 128_000;
+        let (items, bytes) = many_files(50);
+        let with = |at: usize, v: u64| {
+            let b = guests(block_count, &items, &bytes, |b| {
+                b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            });
+            crate::keep::data(&opened(block_count, &b)).map(|_| ()).unwrap_err().to_string()
+        };
+        assert!(with(apfs::FS_FLAGS, 0).contains("encrypted"));
+        assert!(with(apfs::FS_FLAGS, apfs::FS_ONEKEY).contains("encrypted"));
+        assert!(with(apfs::NUM_SNAPSHOTS, 2).contains("2 snapshots"));
+        assert!(with(apfs::INCOMPAT, 0x41).contains("unknown features"));
+        assert!(with(apfs::ER_STATE_OID, 9).contains("encryption is changing"));
+        assert!(with(apfs::VOLUME_GROUP_ID, 5).contains("group"));
+        assert!(with(apfs::ALLOC_COUNT, 7).contains("says it owns 7 blocks"));
+
+        // A block of its marked free, and a first block that is not the newest state.
+        let blocks = guests(block_count, &items, &bytes, |_| {});
+        let c = opened(block_count, &blocks);
+        let at = crate::keep::data(&c).unwrap().blocks.last().unwrap().start;
+        let g = super::geometry::Geometry::of(block_count);
+        let mut freed = blocks.clone();
+        let bitmap = freed.get_mut(&(g.pool_base + g.cib_count + at / 32768)).unwrap();
+        bitmap[(at % 32768 / 8) as usize] &= !(1 << (at % 8));
+        let e = crate::keep::data(&opened(block_count, &freed)).unwrap_err();
+        assert!(e.to_string().contains("marked"), "{e}");
+        let mut unclean = blocks;
+        let zero = unclean.get_mut(&0).unwrap();
+        zero[16] = 0;
+        crate::fletcher::seal(zero);
+        let e = crate::keep::data(&opened(block_count, &unclean)).unwrap_err();
+        assert!(e.to_string().contains("not shut down cleanly"), "{e}");
+    }
+
+    // The allocator passes over what is taken, splitting a stream where it must.
+    #[test]
+    fn the_allocator_passes_over_what_is_taken() {
+        let mut a = super::tree::Alloc::new(10, 30, 7, &[12..14, 5..11, 20..25, 14..15]);
+        assert_eq!(a.block(), Some(11));
+        assert_eq!(a.runs(7), Some(vec![15..20, 25..27]));
+        assert_eq!((a.count(), a.xid()), (8, 7));
+        assert_eq!(a.used(), [5..27]);
+        assert_eq!(a.runs(0), Some(vec![]));
+        assert_eq!(a.runs(4), None);
+        assert_eq!(a.block(), None);
     }
 
     // A sealed system volume of thousands of files reads back through its seal: the reader

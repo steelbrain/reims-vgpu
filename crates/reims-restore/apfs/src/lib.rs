@@ -23,6 +23,7 @@ pub mod file_at;
 pub mod fletcher;
 pub mod fs;
 pub mod gpt;
+pub mod keep;
 pub mod names;
 pub mod ondisk;
 pub mod read;

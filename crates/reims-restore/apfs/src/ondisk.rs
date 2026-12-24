@@ -142,6 +142,7 @@ pub struct NxSuperblock {
     pub xp_desc_base: u64,
     pub xp_desc_index: u32,
     pub xp_desc_len: u32,
+    pub spaceman_oid: u64,
     pub omap_oid: u64,
     pub max_file_systems: u32,
     pub fs_oid: Vec<u64>,
@@ -159,6 +160,7 @@ impl NxSuperblock {
             xp_desc_base: u64_at(b, nx::XP_DESC_BASE),
             xp_desc_index: u32_at(b, nx::XP_DESC_INDEX),
             xp_desc_len: u32_at(b, nx::XP_DESC_LEN),
+            spaceman_oid: u64_at(b, nx::SPACEMAN_OID),
             omap_oid: u64_at(b, nx::OMAP_OID),
             max_file_systems: u32_at(b, nx::MAX_FILE_SYSTEMS),
             fs_oid: (0..NX_MAX_FILE_SYSTEMS)
@@ -275,6 +277,13 @@ pub struct ApfsSuperblock {
     pub integrity_meta_oid: u64,
     pub fext_tree_oid: u64,
     pub fext_tree_type: u32,
+    pub fs_index: u32,
+    pub extentref_tree_oid: u64,
+    pub extentref_tree_type: u32,
+    pub snap_meta_tree_oid: u64,
+    pub snap_meta_tree_type: u32,
+    pub num_snapshots: u64,
+    pub er_state_oid: u64,
 }
 
 impl ApfsSuperblock {
@@ -302,6 +311,13 @@ impl ApfsSuperblock {
             integrity_meta_oid: u64_at(b, apfs::INTEGRITY_META_OID),
             fext_tree_oid: u64_at(b, apfs::FEXT_TREE_OID),
             fext_tree_type: u32_at(b, apfs::FEXT_TREE_TYPE),
+            fs_index: u32_at(b, apfs::FS_INDEX),
+            extentref_tree_oid: u64_at(b, apfs::EXTENTREF_TREE_OID),
+            extentref_tree_type: u32_at(b, apfs::EXTENTREF_TREE_TYPE),
+            snap_meta_tree_oid: u64_at(b, apfs::SNAP_META_TREE_OID),
+            snap_meta_tree_type: u32_at(b, apfs::SNAP_META_TREE_TYPE),
+            num_snapshots: u64_at(b, apfs::NUM_SNAPSHOTS),
+            er_state_oid: u64_at(b, apfs::ER_STATE_OID),
         }
     }
 

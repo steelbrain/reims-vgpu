@@ -56,14 +56,20 @@ fn main() -> Result<()> {
         FORMAT_TIME,
         write::key_os_version("26B131").context("a build")?,
         vec![volume],
+        None,
     )?;
     for (block, b) in &formed.blocks {
         disk.seek(SeekFrom::Start(part.offset() + block * BLOCK_SIZE))?;
         disk.write_all(b)?;
     }
-    for (first, &i) in formed.stream_blocks[0].iter().zip(&stream_items) {
-        disk.seek(SeekFrom::Start(part.offset() + first * BLOCK_SIZE))?;
-        disk.write_all(&bytes[i])?;
+    for (runs, &i) in formed.stream_blocks[0].iter().zip(&stream_items) {
+        let mut left = &bytes[i][..];
+        for run in runs {
+            let n = left.len().min(((run.end - run.start) * BLOCK_SIZE) as usize);
+            disk.seek(SeekFrom::Start(part.offset() + run.start * BLOCK_SIZE))?;
+            disk.write_all(&left[..n])?;
+            left = &left[n..];
+        }
     }
     disk.sync_all()?;
     println!("{path}: {gib} GiB, its APFS container is partition 2");

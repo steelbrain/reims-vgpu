@@ -62,7 +62,7 @@ pub struct Container {
     block_size: u32,
     /// The newest valid checkpoint's superblock.
     nx: NxSuperblock,
-    omap: Omap,
+    pub(crate) omap: Omap,
 }
 
 /// The most blocks a checkpoint descriptor area has, all of which an open reads: a 256 GB
@@ -219,6 +219,27 @@ impl Container {
     #[must_use]
     pub const fn superblock(&self) -> &NxSuperblock {
         &self.nx
+    }
+
+    /// The newest checkpoint's superblock's block.
+    pub(crate) fn superblock_bytes(&self) -> Result<Vec<u8>> {
+        let (base, n) = (self.nx.xp_desc_base, u64::from(self.nx.xp_desc_blocks));
+        let last = u64::from(self.nx.xp_desc_index) + u64::from(self.nx.xp_desc_len) - 1;
+        let at = base + last % n;
+        self.read_object(at, None, Some(obj::NX_SUPERBLOCK), self.xid())
+    }
+
+    /// The newest transaction of any superblock in the descriptor area, one whose checkpoint
+    /// doesn't check included: past [`Self::xid`], the newest checkpoint was not finished.
+    pub(crate) fn newest_xid(&self) -> Result<u64> {
+        let mut newest = 0;
+        for i in 0..u64::from(self.nx.xp_desc_blocks) {
+            let b = self.read_block(self.nx.xp_desc_base + i)?;
+            if u32_at(&b, 32) == NX_MAGIC {
+                newest = newest.max(ObjHeader::parse(&b).xid);
+            }
+        }
+        Ok(newest)
     }
 
     /// Read block `paddr`.
@@ -404,6 +425,108 @@ impl Container {
             .collect()
     }
 
+    /// Every block the container marks used, as runs in order and apart from each other, read
+    /// from its space manager's main device (its chunk-info blocks and chunk bitmaps). A new
+    /// container formed around kept volumes keeps exactly this set, so the gate is exact by
+    /// construction: the kept blocks are the old container's used set, and the new volumes take
+    /// only blocks it marks free.
+    ///
+    /// # Errors
+    ///
+    /// The space manager is not at the live checkpoint, a chunk-info or bitmap block fails its
+    /// checks, or the container uses a chunk-info address block (over ~1.3 TiB), which this does
+    /// not yet read.
+    pub fn used_runs(&self) -> Result<Vec<std::ops::Range<u64>>> {
+        let sm_oid = self.nx.spaceman_oid;
+        // The space manager is ephemeral: find its data block from the live checkpoint's maps.
+        let (base, n) = (self.nx.xp_desc_base, u64::from(self.nx.xp_desc_blocks));
+        let mut sm_paddr = None;
+        for k in 0..u64::from(self.nx.xp_desc_len) {
+            let at = base + (u64::from(self.nx.xp_desc_index) + k) % n;
+            let m = self.read_block(at)?;
+            if ObjHeader::parse(&m).kind() != obj::CHECKPOINT_MAP {
+                continue;
+            }
+            let count = u32_at(&m, cpm::COUNT) as usize;
+            for i in 0..count {
+                let e = cpm::MAP + i * cpm::ENTRY_SIZE;
+                if u64_at(&m, e + 24) == sm_oid {
+                    sm_paddr = Some(u64_at(&m, e + 32));
+                }
+            }
+        }
+        let sm_paddr =
+            sm_paddr.ok_or_else(|| corrupt(0, "no space manager in the live checkpoint"))?;
+        let sm = self.read_block(sm_paddr)?;
+        if !fletcher::verify(&sm) {
+            return Err(corrupt(sm_paddr, "space manager checksum mismatch"));
+        }
+        if ObjHeader::parse(&sm).kind() != obj::SPACEMAN {
+            return Err(corrupt(sm_paddr, "space manager block is not one"));
+        }
+        // Main device: block/chunk/cib/cab counts at offset 48, the address array at the offset
+        // the spaceman records (its trailing array of chunk-info-block, or cab, addresses).
+        let block_count = u64_at(&sm, 48);
+        let chunk_count = u64_at(&sm, 48 + 8);
+        let cib_count = u32_at(&sm, 48 + 16) as u64;
+        let cab_count = u32_at(&sm, 48 + 20) as u64;
+        let addr_off = u32_at(&sm, 48 + 32) as usize;
+        if cab_count != 0 {
+            return Err(Error::Unsupported(
+                "a container with chunk-info address blocks (over ~1.3 TiB)".into(),
+            ));
+        }
+        let bpc = 32768u64;
+        let mut cibs = Vec::with_capacity(cib_count as usize);
+        for i in 0..cib_count {
+            cibs.push(u64_at(&sm, addr_off + 8 * i as usize));
+        }
+        let mut used: Vec<std::ops::Range<u64>> = Vec::new();
+        let mut push = |start: u64, end: u64| match used.last_mut() {
+            Some(l) if l.end == start => l.end = end,
+            _ => used.push(start..end),
+        };
+        let mut chunk = 0u64;
+        for cib_addr in cibs {
+            let cib = self.read_object(cib_addr, None, Some(obj::SPACEMAN_CIB), self.xid())?;
+            let n = u32_at(&cib, 36) as u64;
+            for j in 0..n {
+                let e = 40 + j as usize * 32;
+                let first = u64_at(&cib, e + 8);
+                let count = u32_at(&cib, e + 16) as u64;
+                let free = u32_at(&cib, e + 20) as u64;
+                let bitmap = u64_at(&cib, e + 24);
+                if first != chunk * bpc {
+                    return Err(corrupt(cib_addr, "a chunk out of order"));
+                }
+                chunk += 1;
+                if bitmap == 0 {
+                    continue; // all free
+                }
+                if free == count {
+                    continue;
+                }
+                let bm = self.read_block(bitmap)?;
+                let mut b = 0u64;
+                while b < count {
+                    if bm[(b / 8) as usize] >> (b % 8) & 1 == 1 {
+                        let s = first + b;
+                        while b < count && bm[(b / 8) as usize] >> (b % 8) & 1 == 1 {
+                            b += 1;
+                        }
+                        push(s, first + b);
+                    } else {
+                        b += 1;
+                    }
+                }
+            }
+        }
+        if chunk != chunk_count || chunk != block_count.div_ceil(bpc) {
+            return Err(corrupt(sm_paddr, "the space manager's chunks do not cover the container"));
+        }
+        Ok(used)
+    }
+
     /// The volume holding the operating system: the one whose role is System, or else the
     /// container's only volume.
     ///
@@ -571,14 +694,14 @@ impl<'c> Volume<'c> {
 
 /// A B-tree, searched from its root.
 pub(crate) struct Tree<'a> {
-    c: &'a Container,
-    root: u64,
-    addressing: Addressing<'a>,
-    subtype: u32,
-    max_xid: u64,
-    order: KeyOrder,
+    pub(crate) c: &'a Container,
+    pub(crate) root: u64,
+    pub(crate) addressing: Addressing<'a>,
+    pub(crate) subtype: u32,
+    pub(crate) max_xid: u64,
+    pub(crate) order: KeyOrder,
     /// The SHA-256 the root node must have: a sealed volume's file-system tree's.
-    root_hash: Option<&'a [u8]>,
+    pub(crate) root_hash: Option<&'a [u8]>,
 }
 
 /// The size of a seal's hashes: SHA-256's.
@@ -605,6 +728,21 @@ impl Tree<'_> {
     pub(crate) fn scan(&self, start: &[u8], f: &mut Visit<'_>) -> Result<()> {
         let r = self.root()?;
         self.scan_node(&r.node, &r, start, f).map(|_| ())
+    }
+
+    /// Call `f` on the block of each of the tree's nodes.
+    pub(crate) fn node_blocks(&self, f: &mut dyn FnMut(u64)) -> Result<()> {
+        fn walk(t: &Tree<'_>, n: &Node, r: &Root, f: &mut dyn FnMut(u64)) -> Result<()> {
+            f(n.block);
+            if !n.is_leaf() {
+                for i in 0..n.nkeys as usize {
+                    walk(t, &t.child(n, r, i)?, r, f)?;
+                }
+            }
+            Ok(())
+        }
+        let r = self.root()?;
+        walk(self, &r.node, &r, f)
     }
 
     fn scan_node(&self, n: &Node, r: &Root, start: &[u8], f: &mut Visit<'_>) -> Result<bool> {
