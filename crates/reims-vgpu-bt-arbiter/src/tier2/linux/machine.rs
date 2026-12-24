@@ -1,14 +1,15 @@
 //! `reims-vgpu-bt-tier2 scripted --guests PATH`: the arbiter over the radio in one process, with
 //! no controller of the kernel's, no /dev/vhci and no root, so that a virtual machine on the host
 //! can turn its Bluetooth on, scan and find devices with no real one near. R is the radio with
-//! [`peers::named`] on its air, H a host's stack that says nothing, and G whoever connects at
+//! [`peers::named`] on its air, H a host's stack that turns on what a host's does in its adapter
+//! and says nothing more, and G whoever connects at
 //! PATH, as the arbiter's own binary serves it. The mouse and the headset among them keep their
 //! pairings in PATH.mouse and PATH.headset, and A whose keys they are in PATH.records, for the next
 //! run. It runs until SIGTERM, which ends it as the binary's does, and then prints what the radio
 //! saw.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 
@@ -16,6 +17,7 @@ use super::{arbiter, radio};
 use crate::arbiter::{Arbiter, Config};
 use crate::runner::{self, Death, Ends};
 use crate::service;
+use crate::tier2::guest;
 use crate::tier2::headset::Headset;
 use crate::tier2::mouse::on_radio::OnRadio;
 use crate::tier2::peers;
@@ -35,7 +37,11 @@ fn serve(guests: &str) -> io::Result<Death> {
     let mut virt = Virt::new(peers::machine_caps());
     (virt.air.peers, virt.air.classic) = peers::named();
     let (real, r) = UnixStream::pair()?;
-    let (host, _silent) = UnixStream::pair()?;
+    let (host, mut silent) = UnixStream::pair()?;
+    // Simple pairing and secure connections: settings of the adapter's that are the host's.
+    for opcode in [0x0c56, 0x0c7a] {
+        silent.write_all(&guest::command(opcode, &[1]))?;
+    }
     let mouse = OnRadio::new(peers::MOUSE, format!("{guests}.mouse").into());
     let headset = Headset::new(peers::SINK, format!("{guests}.headset").into());
     headset.wakes(&mut virt);

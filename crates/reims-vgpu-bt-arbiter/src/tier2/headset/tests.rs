@@ -97,6 +97,9 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
     let mut rig = Rig::new(peers::machine_caps());
     (rig.r.air.peers, rig.r.air.classic) = peers::named();
     rig.settle();
+    // What a host's stack turns on in its adapter.
+    assert_eq!(rig.host(0x0c56, &[1]), [0]);
+    assert_eq!(rig.host(0x0c7a, &[1]), [0]);
     let mut c = Central {
         rig,
         headset: Headset::new(peers::SINK, kept.0.clone()),
