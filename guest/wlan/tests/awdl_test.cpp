@@ -37,9 +37,10 @@ void sequences()
 		          s.windows[i + 3].band == RWL_BAND_6,
 		      "comes round four times");
 	check(s.master.channel == 0, "with no master's channel");
-	d[9] = 149;
+	d[9] = 44;
+	s.master = rwlnAwdlChannel(149, 0);
 	check(rwlnReadAwdlSequence(d, s) && s.master.channel == 149 && s.master.band == RWL_BAND_5,
-	      "with one, whose band its number says");
+	      "nor does the channel that fills it up become one");
 	check(rwlnAwdlChannel(300, 0).channel == 0, "a number no channel has");
 	check(rwlnAwdlFlags({6, RWL_BAND_2, 20}) == 0x0a && rwlnAwdlFlags({44, RWL_BAND_5, 80}) == 0x12 &&
 	          rwlnAwdlFlags({0, 0, 0}) == 0,
@@ -98,16 +99,15 @@ void records()
 	rwlnPut<uint32_t>(d, 0x0c, 3000);
 	rwlnPut<uint32_t>(d, 0x10, 0x8001);
 	check(rwlnAwdlPeer(d, kSelf) == nullptr, "a frame for all");
-	std::memcpy(d + 0x16, kSelf, 6);
+	std::memcpy(d + 4, kSelf, 6);
 	check(rwlnAwdlPeer(d, kSelf) == nullptr, "nor for itself");
 	std::memcpy(d + 0x16, kOther, 6);
+	std::memcpy(d + 4, kOther, 6);
 	const RwlnAwdlRecords r = rwlnAwdlIndication(d);
 	check(r.good && r.length == 100 && r.bytes == tlvs.data() + 16, "the records behind a header");
 	check(rwlnAwdlOffset(d) == 3000 && rwlnAwdlWindows(d) == 0x8001 &&
-	          rwlnAwdlPeer(d, kSelf) == d + 0x16,
-	      "when they go out, and to whom");
-	std::memcpy(d + 4, kOther, 6);
-	check(rwlnAwdlPeer(d, kSelf) == d + 4, "by the first of its two addresses");
+	          rwlnAwdlPeer(d, kSelf) == d + 4,
+	      "when they go out, and to whom, by the first of its two addresses");
 	rwlnPut<uint16_t>(d, 0x28, RWL_AWDL_RECORDS_MAX + 16);
 	check(rwlnAwdlIndication(d).length == RWL_AWDL_RECORDS_MAX, "the most behind one");
 	rwlnPut<uint16_t>(d, 0x28, RWL_AWDL_RECORDS_MAX + 17);

@@ -722,13 +722,11 @@ IOReturn ReimsWlanAwdl::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(
 {
 	RWLN_TAKE(setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE);
 	return gated([this, data]() -> IOReturn {
-		RwlAwdlSequence read = {};
+		RwlAwdlSequence read = sequence;
 		if (!rwlnReadAwdlSequence(data, read))
 			return kIOReturnBadArgument;
 		memcpy(keptSequence, static_cast<const void *>(data), sizeof(keptSequence));
 		setProperty("Sequence", keptSequence, 0x30);
-		if (!read.master.channel)
-			read.master = sequence.master;
 		sequence = read;
 		set(kSequence);
 		return kIOReturnSuccess;

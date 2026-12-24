@@ -60,20 +60,18 @@ inline uint32_t rwlnAwdlFlags(const RwlAwdlChannel &at)
 }
 
 // The channel sequence, one entry a window: a round takes the first 16, and fewer come
-// round sooner.
+// round sooner. The master's channel, which the request after this one names, stays as it is.
 inline bool rwlnReadAwdlSequence(const void *data, RwlAwdlSequence &sequence)
 {
 	const uint32_t entries = rwlnGet<uint8_t>(data, 5);
 	if (entries == 0 ||
 	    kRwlnAwdlSequenceEntries + entries * kRwlnAwdlEntrySize > kRwlnAwdlSequenceSize)
 		return false;
-	const uint8_t master = rwlnGet<uint8_t>(data, 9); // 0xff: none
 	for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++) {
 		const size_t at = kRwlnAwdlSequenceEntries + i % entries * kRwlnAwdlEntrySize;
 		sequence.windows[i] =
 		    rwlnAwdlChannel(rwlnGet<uint32_t>(data, at + 4), rwlnGet<uint32_t>(data, at + 8));
 	}
-	sequence.master = master == 0xff ? RwlAwdlChannel{} : rwlnAwdlChannel(master, 0);
 	return true;
 }
 
@@ -143,16 +141,13 @@ static constexpr uint8_t kRwlnAwdlIndication = 3; // that frame's subtype
 static constexpr uint32_t kRwlnAwdlPeriod = 448;  // the synchronisation frame's, in TU: 7 windows
 inline uint32_t rwlnAwdlOffset(const void *data) { return rwlnGet<uint32_t>(data, 0x0c); }
 inline uint32_t rwlnAwdlWindows(const void *data) { return rwlnGet<uint32_t>(data, 0x10); }
-// Whom it is for, where it is for one: the block has room for two addresses.
+// Whom it is for, where it is for one.
 inline const uint8_t *rwlnAwdlPeer(const void *data, const uint8_t self[6])
 {
 	static const uint8_t kNone[6] = {};
-	for (size_t at = 0x04; at <= 0x16; at += 0x12) {
-		const uint8_t *const peer = static_cast<const uint8_t *>(data) + at;
-		if (!(peer[0] & 1) && memcmp(peer, kNone, 6) != 0 && memcmp(peer, self, 6) != 0)
-			return peer;
-	}
-	return nullptr;
+	const uint8_t *const peer = static_cast<const uint8_t *>(data) + 0x04;
+	const bool one = !(peer[0] & 1) && memcmp(peer, kNone, 6) != 0 && memcmp(peer, self, 6) != 0;
+	return one ? peer : nullptr;
 }
 
 // --- The messages -------------------------------------------------------------------------------
