@@ -49,7 +49,7 @@ pub struct Kext {
 
 /// The guest's drivers for QEMU's Wi-Fi card, `reims-wlan`, each for macOS releases of its own, as
 /// their Darwin versions say: the kexts of the set only a VM with wireless on ([`crate::wireless`])
-/// has in its OpenCore image. An arm64 VM's is [`AMBROSIA_WIFI`].
+/// has in its OpenCore image. An arm64 VM's are [`AMBROSIA_WIFI`].
 pub const WIFI_KEXTS: [&str; 6] = [
     "ReimsWlan.kext",
     "ReimsWlan15.kext",
@@ -139,10 +139,13 @@ const AMBROSIA_KEXTS: [(&str, &str); 3] = [
     ("ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ];
-/// The driver of QEMU's Wi-Fi card, which comes after them in the bundle of a VM with wireless on
-/// alone: stage-config.py's `WLAN`. Ambrosia places it on any macOS, and Graft and the kext itself
-/// keep it from starting on one it does not know.
-const AMBROSIA_WIFI: (&str, &str) = ("ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan");
+/// The drivers of QEMU's Wi-Fi card, for macOS 26 and 14, which come after them in the bundle of a
+/// VM with wireless on alone: stage-config.py's `WLAN`. Ambrosia places both on any macOS, and Graft
+/// and the kexts themselves keep each from starting on one it does not know.
+const AMBROSIA_WIFI: [(&str, &str); 2] = [
+    ("ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan"),
+    ("ReimsWlan14.kext", "ai.aneesiqbal.ReimsWlan14"),
+];
 
 /// How many displays' nodes the bundle names (`Graphics > DisplayNode`, `reims-display0` on),
 /// one for each display a device can have: stage-config.py's `DISPLAY_NODES`.
@@ -351,7 +354,7 @@ fn newc_config_plist(bytes: &[u8]) -> Result<&[u8]> {
 /// [`AMBROSIA_CONFIG`] with a `Kernel > Add` entry for each kext and the displays' nodes, then
 /// the module as `Drivers/ReimsGraphics.elf`, then each kext's files under
 /// `Kexts/<its name>.kext/`, all of them in byte order of their paths. With `wireless` the Wi-Fi
-/// card's driver is one of the kexts ([`AMBROSIA_WIFI`]). A VM's own `patches`
+/// card's drivers are among the kexts ([`AMBROSIA_WIFI`]). A VM's own `patches`
 /// ([`vm_patches`]) follow the configuration's in its `Kernel > Patch`, and `boot_args` is its
 /// `BootArgs`.
 fn config_bundle(
@@ -370,7 +373,7 @@ fn config_bundle(
     let mut kexts = Vec::new();
     for (name, identifier) in AMBROSIA_KEXTS
         .into_iter()
-        .chain(wireless.then_some(AMBROSIA_WIFI))
+        .chain(wireless.then_some(AMBROSIA_WIFI).into_iter().flatten())
     {
         let kext = set
             .iter()
@@ -747,6 +750,16 @@ mod tests {
                 ("Contents/MacOS/ReimsWlan", b"reims wlan"),
             ],
         },
+        Kext {
+            bundle: "ReimsWlan14.kext",
+            executable: Some("Contents/MacOS/ReimsWlan"),
+            min_kernel: Some("23.0.0"),
+            max_kernel: None,
+            files: &[
+                ("Contents/Info.plist", info!("ai.aneesiqbal.ReimsWlan14")),
+                ("Contents/MacOS/ReimsWlan", b"reims wlan 14"),
+            ],
+        },
     ];
 
     /// The members of a "newc" archive, its trailer's aside, as Ambrosia reads them: each one's
@@ -1109,10 +1122,10 @@ mod tests {
         assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183, "EM_AARCH64");
     }
 
-    /// The bundle of a VM with wireless on has the Wi-Fi card's driver, last of the kexts its
+    /// The bundle of a VM with wireless on has the Wi-Fi card's drivers, last of the kexts its
     /// configuration lists, and nothing else of it changes.
     #[test]
-    fn the_ambrosia_bundle_holds_the_wifi_driver_with_wireless_alone() {
+    fn the_ambrosia_bundle_holds_the_wifi_drivers_with_wireless_alone() {
         let of = |wireless| {
             members(&config_bundle(SET_ARM64E, b"m", wireless, Vec::new(), None).unwrap())
         };
@@ -1124,12 +1137,14 @@ mod tests {
         let (wifi, rest): (Vec<_>, Vec<_>) = with
             .iter()
             .cloned()
-            .partition(|(n, ..)| n.starts_with("Kexts/ReimsWlan.kext/"));
+            .partition(|(n, ..)| n.starts_with("Kexts/ReimsWlan"));
         assert_eq!(
             names(&wifi),
             [
                 "Kexts/ReimsWlan.kext/Contents/Info.plist",
-                "Kexts/ReimsWlan.kext/Contents/MacOS/ReimsWlan"
+                "Kexts/ReimsWlan.kext/Contents/MacOS/ReimsWlan",
+                "Kexts/ReimsWlan14.kext/Contents/Info.plist",
+                "Kexts/ReimsWlan14.kext/Contents/MacOS/ReimsWlan"
             ]
         );
         assert_eq!(rest[1..], without[1..]);
@@ -1140,13 +1155,15 @@ mod tests {
             add.as_array().unwrap().clone()
         };
         let (mut before, after) = (add(&without), add(&with));
-        let mut last = plist::Dictionary::new();
-        last.insert("BundlePath".into(), "Kexts/ReimsWlan.kext".into());
-        before.push(plist::Value::Dictionary(last));
+        for name in ["ReimsWlan.kext", "ReimsWlan14.kext"] {
+            let mut last = plist::Dictionary::new();
+            last.insert("BundlePath".into(), format!("Kexts/{name}").into());
+            before.push(plist::Value::Dictionary(last));
+        }
         assert_eq!(after, before);
     }
 
-    /// The bundle of the embedded set and module, without the Wi-Fi card's driver and with it, is
+    /// The bundle of the embedded set and module, without the Wi-Fi card's drivers and with them, is
     /// the one `make -C firmware/ambrosia config-bundle` makes of them: the same files, in the same order, with the same bytes, and
     /// a config.plist of the same values (tools/stage-config.py writes it, with Python's plist
     /// writer).
@@ -1178,7 +1195,7 @@ mod tests {
             .arg(d.join("out"))
             .arg(ambrosia.join("config.plist"))
             .arg(d.join("ReimsGraphics.elf"));
-        let wifi = wireless.then_some(AMBROSIA_WIFI);
+        let wifi = wireless.then_some(AMBROSIA_WIFI).into_iter().flatten();
         for (_, identifier) in AMBROSIA_KEXTS.into_iter().chain(wifi) {
             let i = set
                 .iter()

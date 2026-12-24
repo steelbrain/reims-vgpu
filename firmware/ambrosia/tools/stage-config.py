@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Stage our configuration's bundle for Ambrosia, which the Makefile's config-bundle target packs.
 
-    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [REIMS_WLAN]
+    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [WLAN WLAN14]
     stage-config.py --identifiers
 
 OUT is written afresh: CONFIG, the config.plist that names the module, with a Kernel > Add entry
 for each kext and the displays' nodes (Graphics > DisplayNode) as OUT/config.plist; MODULE as
 OUT/Drivers/ReimsGraphics.elf; and each kext as OUT/Kexts/<its name>.kext. The entries list the
-kexts in KEXTS' order, Graft before those that run on it, and WLAN last where REIMS_WLAN is given,
-for a guest with QEMU's Wi-Fi card (reims-wlan). With --patches, the Kernel > Patch
-of PATCHES, a property list of that alone (kvm.plist, for a guest under KVM), is appended to
+kexts in KEXTS' order, Graft before those that run on it, and the Wi-Fi card's drivers last where
+WLAN and WLAN14 are given, for a guest with QEMU's card (reims-wlan). With --patches, the Kernel >
+Patch of PATCHES, a property list of that alone (kvm.plist, for a guest under KVM), is appended to
 CONFIG's.
 
 Graphics > DisplayNode, the names in DISPLAY_NODES, has Ambrosia add /arm-io/<name> to the device
@@ -39,8 +39,12 @@ KEXTS = [
     ("REIMS_GRAPHICS", "ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RGFXGATE", "RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ]
-# The Wi-Fi card's driver, which only a guest that has the card is given.
-WLAN = ("REIMS_WLAN", "ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan")
+# The Wi-Fi card's drivers, for macOS 26 and 14, which only a guest that has the card is given. It is
+# given both, as nothing here knows its macOS: each starts on its own alone.
+WLAN = [
+    ("REIMS_WLAN", "ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan"),
+    ("REIMS_WLAN14", "ReimsWlan14.kext", "ai.aneesiqbal.ReimsWlan14"),
+]
 
 # The names of the displays' nodes under /arm-io, display i's the i-th, the ones ReimsGraphics looks
 # for (ReimsGraphicsMobile.cpp, attachMobileNode): one for each display a device can have
@@ -121,7 +125,7 @@ def main(argv):
     patches = None
     if argv[1:2] == ["--patches"] and len(argv) > 2:
         patches, argv = argv[2], argv[:1] + argv[3:]
-    kexts = KEXTS + ([WLAN] if len(argv) == 5 + len(KEXTS) else [])
+    kexts = KEXTS + (WLAN if len(argv) == 4 + len(KEXTS) + len(WLAN) else [])
     if len(argv) != 4 + len(kexts):
         print("usage: " + __doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
