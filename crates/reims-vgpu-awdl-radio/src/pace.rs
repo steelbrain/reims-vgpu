@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(pace.next(not_one, 0), None);
         assert_eq!(pace.wait(not_one, 0), Some(CARD));
         assert_eq!(pace.next(|_| true, 0).unwrap().0.number, 0);
-        assert_eq!(pace.next(not_one, LATE).unwrap().1, false);
+        assert!(!pace.next(not_one, LATE).unwrap().1);
         assert_eq!(pace.wait(not_one, LATE), None);
         assert_eq!(pace.given(frame(3, 0xd0), false, 0), Turn::Never);
     }
