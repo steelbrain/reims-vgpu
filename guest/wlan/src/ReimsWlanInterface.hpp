@@ -233,6 +233,7 @@ private:
 		uint32_t badEvents, badKind; // the events refused, and of the last its kind and what is wrong
 		const char *badWhy;
 		uint32_t hosts; // the links of the host's own that macOS took
+		uint32_t moves; // the host's from one access point to another that macOS kept its link over
 		uint32_t keys[4]; // the joins by RWL_KEY_*
 		uint32_t unreadJoins, unreadSecurity, unreadCipher;
 		uint32_t takes, takesRefused, takesAsked, takeResult, takeWaited;

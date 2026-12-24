@@ -51,6 +51,13 @@ struct RwlnLink {
 		if (!told)
 			fromHost = !joined;
 	}
+	// Whether macOS keeps the link it has as the device tells of one: the host moved to another access
+	// point of the same network by itself. Told of an end, macOS would not wait for the other: within
+	// half a second it joins any other network it has saved, and takes the host there.
+	bool stays(bool joined, bool sameNetwork) const
+	{
+		return told && !leaving && !joined && sameNetwork;
+	}
 	// Whether macOS is to be told of it.
 	bool due() const { return up && !told; }
 	// Whether macOS is to be made to ask for it once more, which this counts.

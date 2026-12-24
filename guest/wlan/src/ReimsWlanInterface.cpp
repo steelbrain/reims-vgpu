@@ -788,7 +788,7 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 			withdraw();
 		return;
 	}
-	const auto now = rwlnGet<RwlNetwork>(record, offsetof(RwlLink, network));
+	auto now = rwlnGet<RwlNetwork>(record, offsetof(RwlLink, network));
 	const char *fault = rwlnNetworkFault(now, length - static_cast<uint32_t>(sizeof(RwlLink)));
 	if (!fault && now.ssid_length == 0)
 		fault = "no name";
@@ -805,10 +805,15 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 		counters.unasked++;
 	}
 	// Another network, or the answer to a join of the same one: macOS waits for a join's messages.
-	if (hostLink.told && (answers || hostLink.leaving || memcmp(now.bssid, network.bssid, 6) != 0 ||
-	             now.ssid_length != network.ssid_length ||
-	             memcmp(now.ssid, network.ssid, now.ssid_length) != 0))
+	if (hostLink.stays(answers, rwlnSameName(now.ssid, now.ssid_length, network.ssid,
+	                                         network.ssid_length))) {
+		// It keeps the access point it joined, which to it is on another channel now.
+		if (memcmp(now.bssid, network.bssid, 6) != 0)
+			counters.moves++;
+		memcpy(now.bssid, network.bssid, 6);
+	} else if (hostLink.told) {
 		withdraw();
+	}
 	IOLockLock(linkLock);
 	network = now;
 	memcpy(elements, record + sizeof(RwlLink), now.elements_length);
@@ -816,6 +821,8 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	quality = rwlnGet<RwlQuality>(record, offsetof(RwlLink, quality));
 	hostLink.came(answers);
 	takeDue = false; // a try that is far off gives way to one that comes soon
+	if (hostLink.told)
+		setMeasure(rwlnLinkMeasure(quality.signal));
 	if (answers && enabled && hostLink.due())
 		announce();
 	// Else service() has macOS ask for it, once the data path is up.
@@ -1191,11 +1198,11 @@ void ReimsWlanInterface::report()
 	         published, enabled, powered, device->running(), hostLink.up, hostLink.told);
 	setProperty("State", text);
 	snprintf(text, kSize,
-	         "scans %u networks %u joins %u joined %u failed %u leaves %u unasked %u hosts %u ups %u "
-	         "downs %u "
+	         "scans %u networks %u joins %u joined %u failed %u leaves %u unasked %u hosts %u moves %u "
+	         "ups %u downs %u "
 	         "family-ups %u family-downs %u readies %u six-ghz %u bad %u (last %u: %s)",
 	         c.scans, c.networks, c.joins, c.joined, c.joinsFailed, c.leaves, c.unasked, c.hosts,
-	         c.linkUps, c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies,
+	         c.moves, c.linkUps, c.linkDowns, c.familyLinkUp, c.familyLinkDown, c.readies,
 	         c.sixGhz, c.badEvents, c.badKind, c.badWhy ? c.badWhy : "none");
 	setProperty("Station", text);
 	snprintf(text, kSize, "sent %u dropped %u received %u refused %u dry %u interrupts %u", c.sent,

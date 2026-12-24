@@ -32,10 +32,10 @@ struct Driver {
 				tell();
 		}
 	}
-	// A new link from the device.
-	void comes(bool joined)
+	// A new link from the device, of the network macOS has or another.
+	void comes(bool joined, bool sameNetwork = false)
 	{
-		if (link.told)
+		if (!link.stays(joined, sameNetwork) && link.told)
 			withdraw();
 		link.came(joined);
 		if (joined && link.due())
@@ -219,6 +219,29 @@ void a_slow_machine_gets_the_time_it_needs()
 
 } // namespace
 
+void the_host_moves_between_access_points()
+{
+	Driver d;
+	d.takes = true;
+	check(!d.link.stays(false, true), "no link, none to keep");
+	d.comes(false);
+	d.link.taken();
+	d.comes(false, true);
+	d.comes(false, true);
+	check(d.ups == 1 && d.downs == 0 && d.asks == 1, "macOS keeps its link and is asked for nothing");
+	d.leave();
+	check(d.leaves == 1, "a person's leave after it is one");
+	d.comes(false, true);
+	check(d.downs == 1 && d.ups == 2, "a move before the end that is owed: the end, then the link");
+	d.comes(false, false);
+	check(d.downs == 2 && d.ups == 3, "another network's link is a new one");
+	d.comes(true, true);
+	check(d.downs == 3 && d.ups == 4, "and so is the answer to a join of the same network");
+	d.comes(false, true);
+	d.leave();
+	check(d.downs == 3 && d.leaves == 2, "one the guest joined is kept too, and is still the guest's");
+}
+
 int main()
 {
 	macos_is_made_to_ask_a_few_times();
@@ -226,6 +249,7 @@ int main()
 	a_persons_leave_goes_to_the_device();
 	macos_leaves_by_itself_at_a_login_and_a_wake();
 	a_slow_machine_gets_the_time_it_needs();
+	the_host_moves_between_access_points();
 	std::printf("link_test: OK (%d checks)\n", checks);
 	return 0;
 }
