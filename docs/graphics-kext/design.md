@@ -7218,13 +7218,13 @@ attribute format: `guest/bundle/tests/gl_tests.mm`). A vertex function, the
 fragment function it is paired with and the vertex descriptor may disagree in
 the types they pass each other, which Metal's devices take of the renderer and
 the host refuses; the bundle then lowers the function again to agree
-(`RgfxGLLinkedDescriptor`). Measured on an x86 Mac (macOS 26.7.1, the Intel UHD 630): the
-renderer runs on a non-Apple Metal device, and the bundle's lowering draws what
-Metal's own does (`guest/bundle/tools/gl_probe.m`, `gl_inject.mm`). An
-on-screen context's drawable is the IOGPU base's, over the kext's GL drawable
-and window surface ("A GL window", below). OpenCL lists a GPU for every
-accelerator that names an `IOGLBundleName`, and runs its kernels through the
-same renderer.
+(`RgfxGLLinkedDescriptor`). Measured on an x86 Mac (macOS 26.7.1, the Intel
+UHD 630): the renderer runs on a non-Apple Metal device, and the bundle's
+lowering draws what Metal's own does (`guest/bundle/tools/gl_probe.m`,
+`gl_inject.mm`). An on-screen context's drawable is the IOGPU base's, over the
+kext's GL drawable and window surface ("A GL window", below). OpenCL lists a
+GPU for every accelerator that names an `IOGLBundleName`, and runs its kernels
+through the same renderer.
 
 **The renderer's settings.** The renderer picks a set of per-vendor settings
 for a device when it makes its first context (macOS

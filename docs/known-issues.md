@@ -614,6 +614,24 @@ that reports an Apple GPU family. Our virtual GPU doesn't report one, because it
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
 
+## Some OpenGL games could run very slowly
+
+Someone reported that RuneLite's 117 HD plugin doesn't draw properly in a VM. Their log shows our
+virtual GPU refusing two pairs of the plugin's shaders because their parts passed each other values
+of different types, such as a whole number that the next part reads as a fraction. OpenGL on a real
+Mac accepts that. When our GPU refused it, macOS drew the scene on the processor instead of your
+GPU, which gives the right picture but far too slowly for a game.
+
+We drew a test scene of 540,000 vertices with such a mismatch on a Radeon 780M. A frame now takes
+about 2 ms, as long as the same scene without the mismatch.
+
+Builds from December 25 on accept these shaders. Update reims-ctl, then shut the VM down and start
+it again. We haven't run the plugin itself, so if it's still slow with such a build, please tell us,
+with the log.
+
+A game that uses a tessellation shader and a geometry shader together still has its shapes worked
+out on the processor. macOS does that on a real Mac too.
+
 ## Ray tracing and Apple GPU features are off in a VM
 
 Programs in a VM can't use Metal's ray tracing, or the features Metal has only on Apple's own GPUs,
