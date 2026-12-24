@@ -1273,6 +1273,30 @@ fn an_inter_frame_whose_reference_has_another_chroma_format_is_refused() {
     assert_eq!(decoder.accelerator().frames.len(), decoded);
 }
 
+/// An inter frame codes no depth and takes the stream's: one of profile 2 in a stream of 8 bits, or
+/// of profile 0 in one of 10, is refused before the accelerator hears of a profile at a depth it
+/// does not code, and the stream's own next frame decodes.
+#[test]
+fn an_inter_frame_of_a_profile_of_another_depth_is_refused() {
+    for (profile, other) in [(0, 2), (2, 0)] {
+        let mut decoder = Decoder::new(Recording::default());
+        let mut key = key_of(profile, (true, true), false);
+        key.size = (64, 64);
+        decoder.decode(&key.write(), 0).unwrap();
+        let mut inter = FrameSpec::inter(64, 64);
+        inter.profile = other;
+        assert_eq!(
+            decoder.decode(&inter.write(), 1).err(),
+            Some(Error::Unsupported(
+                "VP9 of a depth its profile does not code"
+            ))
+        );
+        assert_eq!(decoder.accelerator().frames.len(), 1);
+        inter.profile = profile;
+        assert_eq!(decoder.decode(&inter.write(), 2).unwrap().len(), 1);
+    }
+}
+
 /// A decoder whose late work is done is made again at the next key frame, not before, and no slot
 /// holds a frame of the old one's after it, though the key frame fails.
 #[test]

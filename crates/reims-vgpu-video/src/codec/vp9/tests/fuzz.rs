@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
-use crate::codec::fuzz_support::{Rng, Target, long, maybe_mutate, quick};
+use crate::codec::fuzz_support::{Rng, Target, input_seed, long, maybe_mutate, quick};
 
 const STREAMS: Target = Target::new("vp9-streams");
 const SAMPLES: Target = Target::new("vp9-samples");
@@ -30,6 +30,17 @@ fn streams() {
 #[ignore = "long: RVGV_FUZZ_CASES, RVGV_FUZZ_SECONDS, RVGV_FUZZ_SEED"]
 fn streams_long() {
     long(&STREAMS, stream_case);
+}
+
+/// The stream by which [`streams_long`] found that a frame of profile 2 after frames of 8 bits
+/// reached the accelerator as profile 2 at 8 bits.
+#[test]
+fn a_stream_that_changes_profile_reaches_the_accelerator_at_its_profiles_depth() {
+    stream_case(&mut Rng::new(input_seed(
+        0x71df_10d3_5bfc_7700,
+        "vp9-streams",
+        85,
+    )));
 }
 
 #[test]

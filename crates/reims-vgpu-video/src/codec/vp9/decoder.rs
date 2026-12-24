@@ -349,8 +349,10 @@ fn check_frame(header: &FrameHeader) -> Result<Format, Error> {
 
 /// The chroma format of a frame of `profile` in `color`, where this decoder takes it: 4:2:0 in
 /// profiles 0 and 2, 4:2:2 and 4:4:4 in profiles 1 and 3, at the profile's depths (7.2.2: 8 bits
-/// in 0 and 1, 10 or 12 in 2 and 3). 4:4:0 and the RGB colour space are refused, as no format
-/// the guest takes holds them; so is 4:2:0 in profile 1 or 3, which libvpx refuses too.
+/// in 0 and 1, 10 or 12 in 2 and 3). An inter frame codes no depth and has that of the frames
+/// before it, so one of another profile than theirs is refused here. 4:4:0 and the RGB colour space
+/// are refused, as no format the guest takes holds them; so is 4:2:0 in profile 1 or 3, which
+/// libvpx refuses too.
 fn chroma_of(profile: u8, color: &ColorConfig) -> Result<Chroma, Error> {
     if color.color_space == CS_RGB {
         return Err(Error::Unsupported("VP9 in the RGB colour space"));
@@ -365,6 +367,11 @@ fn chroma_of(profile: u8, color: &ColorConfig) -> Result<Chroma, Error> {
     if odd == (chroma == Chroma::Yuv420) {
         return Err(Error::Unsupported(
             "VP9 of a chroma format its profile does not code",
+        ));
+    }
+    if (profile >= 2) == (color.bit_depth == 8) {
+        return Err(Error::Unsupported(
+            "VP9 of a depth its profile does not code",
         ));
     }
     Ok(chroma)
