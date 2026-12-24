@@ -161,8 +161,11 @@ enum Line {
 /// Runs the server on stdin and stdout until the client closes stdin, or a signal ends it, for
 /// the VMs `names`, or all where there is none.
 pub fn run(names: Vec<String>) -> Result<()> {
-    for n in &names {
-        Registry::load()?.open(n)?;
+    // Its client shows the user little of a server that ends at once, so one whose VM is yet to be
+    // made runs, and its answers say so (`Server::list`). This is for a terminal and a client's log.
+    let known = Registry::load()?;
+    for e in names.iter().filter_map(|n| known.open(n).err()) {
+        eprintln!("warning: {e:#}");
     }
     // A client that ends the server with a signal has what a call holds let go of too.
     let _at_close = crate::os::at_close_while()?;
@@ -1274,7 +1277,8 @@ impl Server {
         Ok(vm)
     }
 
-    /// The VMs' names and states, one a line, or `one`'s alone.
+    /// The VMs' names and states, one a line, or `one`'s alone. A VM the server was started for that
+    /// is not there is told of too.
     fn list(&self, one: Option<&str>) -> Result<String> {
         // Read apart from its stderr, whose warnings are no part of the list.
         // It asks QEMU and the system in its turn, so it gets longer than one question.
@@ -1293,7 +1297,7 @@ impl Server {
                 |o| o == name,
             )
         };
-        let lines: Vec<String> = vms
+        let mut lines: Vec<String> = vms
             .iter()
             .filter(seen)
             .map(|v| {
@@ -1308,6 +1312,12 @@ impl Server {
                 l
             })
             .collect();
+        if one.is_none() {
+            let gone = |o: &&String| !vms.iter().any(|v| v["name"] == **o);
+            lines.extend(self.only.iter().filter(gone).map(|o| {
+                format!("{o}: there is no VM of that name. reims-ctl create {o} makes one")
+            }));
+        }
         Ok(match lines.is_empty() {
             true => "No VMs yet: reims-ctl create makes one".into(),
             false => lines.join("\n"),
@@ -2188,6 +2198,15 @@ mod tests {
             ..server(&["mac"])
         };
         assert_eq!(server.list(None).unwrap(), "mac: running");
+        let typo = Server {
+            ctl: ctl.clone(),
+            only: vec!["mac".into(), "mc".into()],
+            ..server(&[])
+        };
+        assert_eq!(
+            typo.list(None).unwrap(),
+            "mac: running\nmc: there is no VM of that name. reims-ctl create mc makes one"
+        );
         let ran = |args: &[&str]| server.ctl(args, Duration::from_secs(1), &|| false).unwrap();
         assert_eq!(ran(&["start", "mac"]), (Some(true), "started".into()));
         assert_eq!(ran(&["suspend", "mac"]), (Some(false), "no room".into()));
