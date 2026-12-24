@@ -131,8 +131,10 @@ pub fn receive(vm: &Vm, to: &Path, cut: &dyn Fn() -> bool) -> Result<String> {
         );
     }
     let insert = |q: &mut Qmp| DRIVE.insert(q, vm, &image);
-    let next =
-        format!("copy to it in macOS, eject it there, then receive again to save it in {shown}");
+    let next = format!(
+        "copy to it in macOS, eject it there (Command-E with it selected in Finder), then \
+             receive again to save it in {shown}"
+    );
     if !image.is_file() {
         make(&image).with_context(|| format!("write {}", crate::paths::tilde(&image)))?;
         insert(&mut q)?;
