@@ -3598,9 +3598,9 @@ fn wireless_field(on: bool, os: Os) -> Field {
         }
         _ => {
             "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 11 to \
-             15 and 26, or an arm64 VM's 26.6.2, where NetworkManager runs it, and in x86-64 \
-             VMs Bluetooth through a sharing service, which reims-ctl offers to install where it \
-             is missing."
+             15 and 26, or in an arm64 VM's 14.6.1 and 26.6.2, where NetworkManager runs it, and \
+             in x86-64 VMs Bluetooth through a sharing service, which reims-ctl offers to install \
+             where it is missing."
         }
     };
     Field::toggle("wireless", "Wireless", on, help)
