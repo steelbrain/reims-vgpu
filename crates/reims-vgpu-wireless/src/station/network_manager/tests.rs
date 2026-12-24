@@ -681,6 +681,56 @@ fn a_scan_that_breaks_the_hosts_link_is_the_last_for_ten_minutes() {
 }
 
 #[test]
+fn a_network_the_host_forgets_between_scans_is_shown_and_joined() {
+    let scan = |played: &mut Played| {
+        played.follower.scan(None, played.now);
+        let calls = played.calls();
+        if calls
+            .iter()
+            .any(|call| call.head.member.as_deref() == Some("RequestScan"))
+        {
+            played.answer(&calls, "RequestScan", &[]);
+            played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+        }
+        played.reports()
+    };
+    let hears = |played: &mut Played, points: &[&str]| {
+        played.change(RADIO, WIRELESS, &[("AccessPoints", Arg::Paths(points))]);
+    };
+    let mut played = Played::on(true);
+    played.reports();
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+    hears(&mut played, &[ATTIC]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+    // What is heard meanwhile comes to it, and the next scan starts afresh.
+    played.add(SIX, &point("Shed", "02:00:00:00:0A:06", WPA2));
+    hears(&mut played, &[ATTIC, SIX]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft Shed"]);
+    hears(&mut played, &[ATTIC]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft Shed"]);
+    played.now += Duration::from_secs(60);
+    assert_eq!(scan(&mut played), ["heard Attic"]);
+
+    // The host's own network is never one that was kept.
+    hears(&mut played, &[ATTIC, LOFT]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+    hears(&mut played, &[]);
+    assert_eq!(scan(&mut played), ["heard Loft"]);
+    played.join_loft(&saved("Attic"));
+    let (names, _) = played.named();
+    assert_eq!(names, ["AddAndActivateConnection2"]);
+
+    // Nothing is kept past the host's connection.
+    let mut played = Played::on(true);
+    played.reports();
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+    hears(&mut played, &[ATTIC]);
+    played.state(30, 39);
+    played.reports();
+    assert_eq!(scan(&mut played), ["heard Attic"]);
+}
+
+#[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);
     for _ in 0..3 {

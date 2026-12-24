@@ -215,6 +215,10 @@ pub(super) struct Follower {
     link: bool,
     scan: Option<Scan>,
     scans: Scans,
+    /// What the radio has heard since its last scan's end, while the host is on one network:
+    /// NetworkManager forgets a network 250 s after it was heard last, and the next scan can be
+    /// hours away.
+    kept: Vec<Network>,
     join: Option<Joining>,
     joins: u64,
     /// The join given up before NetworkManager answered what was last asked for it.
@@ -252,6 +256,7 @@ impl Follower {
             link: false,
             scan: None,
             scans: Scans::default(),
+            kept: Vec::new(),
             join: None,
             joins: 0,
             given_up: None,
@@ -617,6 +622,7 @@ impl Follower {
                 self.objects.changed(path, &of, values);
                 if scanned {
                     self.scans.ended(now);
+                    self.kept = self.heard();
                 }
                 if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {
                     self.scan = None;
@@ -759,8 +765,9 @@ impl Follower {
         }
         self.choose();
         // A link its user ends, or that makes way for another, has the radio's state change first.
-        let had = std::mem::replace(&mut self.link, self.linked());
-        if had && !self.link && self.device("State") == CONNECTED {
+        let link = self.linked();
+        let had = std::mem::replace(&mut self.link, link);
+        if had && !link && self.device("State") == CONNECTED {
             self.scans.broken(now);
         }
         if let Some(Joining {
@@ -856,6 +863,7 @@ impl Follower {
 
     fn down(&mut self) {
         self.quality = None;
+        self.kept.clear();
         if self.told.take().is_some() {
             (self.reports)(Report::Connection(None));
         }
@@ -939,7 +947,8 @@ impl Follower {
             })
     }
 
-    fn networks(&self) {
+    /// The networks NetworkManager knows now.
+    fn heard(&self) -> Vec<Network> {
         let radio = self.radio.as_ref();
         let on = radio.and_then(|r| self.objects.object(r, WIRELESS, "ActiveAccessPoint"));
         let mut networks: Vec<Network> = Vec::new();
@@ -949,6 +958,19 @@ impl Follower {
                 networks.push(heard.network);
             }
         }
+        networks
+    }
+
+    fn networks(&mut self) {
+        let mut networks = self.heard();
+        // The one the host is on is told as it is now, or not at all.
+        let on = self.told.as_ref().map(|told| &told.network.name);
+        for kept in self.kept.drain(..) {
+            if Some(&kept.name) != on && !networks.iter().any(|known| known.is(&kept)) {
+                networks.push(kept);
+            }
+        }
+        self.kept.clone_from(&networks);
         (self.reports)(Report::Networks(networks));
     }
 
@@ -1015,7 +1037,8 @@ impl Follower {
             }
             // A connection is not given up for a network the radio does not hear. One that hides
             // its name is heard once the guest has looked for it by its name.
-            if !self.points().any(|(_, heard)| heard.network.name == name) {
+            let kept = self.kept.iter().any(|kept| kept.name == name);
+            if !kept && !self.points().any(|(_, heard)| heard.network.name == name) {
                 self.fail(JoinFailure::NotFound);
                 return;
             }
