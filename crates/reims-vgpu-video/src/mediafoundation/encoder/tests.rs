@@ -342,18 +342,20 @@ fn measure_the_stages() {
     // The size, the speed, whether samples are kept, the idle in ms before each picture, whether
     // each picture has the same QP, and whether the process's timers run at 1 ms.
     for (size, speed, kept, idle, one_qp, quick) in [
-        ([1920, 1080], SPEED, false, 0, false, false),
         ([1920, 1080], SPEED, false, 0, false, true),
-        ([1920, 1080], SPEED, false, 4, false, true),
         ([1920, 1080], SPEED, true, 0, false, true),
-        ([1920, 1080], SPEED, false, 0, true, true),
-        ([1920, 1080], 50, false, 0, false, true),
-        ([1920, 1080], 100, false, 0, false, true),
-        ([1280, 720], SPEED, false, 0, false, true),
-        ([1280, 720], 50, false, 0, false, true),
-        ([1080, 1920], SPEED, false, 0, false, true),
-        ([1080, 1920], 50, false, 0, false, true),
-        ([1088, 1920], SPEED, false, 0, false, true),
+        ([1920, 1080], SPEED, true, 0, false, false),
+        ([1920, 1080], SPEED, true, 4, false, true),
+        ([1920, 1080], SPEED, true, 0, true, true),
+        ([1920, 1080], 50, true, 0, false, true),
+        ([1920, 1080], 100, true, 0, false, true),
+        ([1920, 1080], SPEED, false, 0, false, true),
+        ([1920, 1080], SPEED, true, 0, false, true),
+        ([1280, 720], SPEED, true, 0, false, true),
+        ([1280, 720], 50, true, 0, false, true),
+        ([1080, 1920], SPEED, true, 0, false, true),
+        ([1080, 1920], 50, true, 0, false, true),
+        ([1088, 1920], SPEED, true, 0, false, true),
     ] {
         if quick {
             // SAFETY: as above; undone below.
@@ -367,9 +369,6 @@ fn measure_the_stages() {
             })
             .collect();
         let mut encoder = make(size, speed);
-        let held: Vec<Sample> = (sources.iter())
-            .map(|source| encoder.sample(source.planes()).unwrap())
-            .collect();
         // The copy in, the wait for its asking, the call that gives it, the wait for its access
         // unit, and that read out.
         let mut stages = [0.0f64; 5];
@@ -385,15 +384,14 @@ fn measure_the_stages() {
             }
             out.clear();
             let at = runtime.now();
-            let made = (!kept).then(|| encoder.sample(sources[i % 8].planes()).unwrap());
+            let sample = encoder.sample(sources[i % 8].planes()).unwrap();
             stages[0] += ms(at);
             let at = runtime.now();
             assert!(encoder.wait(|encoder| encoder.asked > 0).unwrap());
             stages[1] += ms(at);
             let at = runtime.now();
-            let sample = made.as_ref().unwrap_or(&held[i % 8]);
             let qp = if one_qp { 28 } else { 24 + (i % 8) as u8 };
-            encoder.give(sample, qp, false).unwrap();
+            encoder.give(&sample.sample, qp, false).unwrap();
             stages[2] += ms(at);
             let at = runtime.now();
             assert!(encoder.wait(|encoder| encoder.ready > 0).unwrap());
@@ -402,6 +400,9 @@ fn measure_the_stages() {
             let at = runtime.now();
             encoder.take(&mut out).unwrap();
             stages[4] += ms(at);
+            if kept {
+                encoder.keep(sample);
+            }
         }
         if quick {
             // SAFETY: as above.
@@ -412,9 +413,10 @@ fn measure_the_stages() {
         let spread = [0, 15, 30, 45, 59]
             .map(|i| format!("{:.1}", each[i]))
             .join(" ");
+        let made = encoder.times.samples;
         eprintln!(
-            "mediafoundation: stages {size:?} speed {speed} samples kept {kept} idle \
-             {idle} ms, one QP {one_qp}, quick timers {quick}: {:.2} ms: the copy in {copy:.2}, \
+            "mediafoundation: stages {size:?} speed {speed} samples kept {kept} ({made} \
+             made) idle {idle} ms, one QP {one_qp}, quick timers {quick}: {:.2} ms: the copy in {copy:.2}, \
              its asking {asked:.2}, given {given:.2}, coded {coded:.2} ({spread}), read out \
              {read:.2}",
             copy + asked + given + coded + read

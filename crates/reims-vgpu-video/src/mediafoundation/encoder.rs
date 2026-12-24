@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::ffi::{
-    self, Activate, Api, Attributes, Event, Message, Output, Sample, Transform, Value, next_event,
-    set_codec, shut_down,
+    self, Activate, Api, Attributes, Event, Filled, Message, Output, Sample, Transform, Value,
+    next_event, set_codec, shut_down,
 };
 use crate::codec::encode::h264_written::{Picture, Stream};
 use crate::codec::encode::{EncoderSettings, Entropy, Plane, Profile};
@@ -22,6 +22,9 @@ const MOST_QP: u8 = 51;
 
 /// The encoder's quality against its speed, of 100: its fastest (module doc).
 const SPEED: u32 = 0;
+
+/// The samples kept for the pictures to come: one, and one for each the encoder still holds.
+const KEPT: usize = 4;
 
 /// An H.264 encoder at a constant QP a picture, one picture in and its access unit out before the
 /// next, with no picture reordered (module doc).
@@ -43,6 +46,8 @@ pub struct Encoder {
     duration: u64,
     /// The QP last set.
     qp: Option<u8>,
+    /// The samples given to it, for the next pictures once it holds them no more.
+    kept: Vec<Filled>,
     times: Times,
     /// Why it encodes no more: a call of its own failed, or it missed a deadline.
     failed: Option<String>,
@@ -51,6 +56,8 @@ pub struct Encoder {
 /// Where an encoder's pictures spent their time, all told, for the log.
 #[derive(Clone, Copy, Debug, Default)]
 struct Times {
+    /// The samples made for the pictures.
+    samples: u32,
     /// The copy of the planes into the encoder's buffer.
     copied: Duration,
     /// The wait for the encoder to ask for a picture, its settings and the call that gives it.
@@ -130,6 +137,7 @@ impl Encoder {
             given: 0,
             duration,
             qp: None,
+            kept: Vec::new(),
             times: Times::default(),
             failed: None,
         })
@@ -242,11 +250,12 @@ impl Encoder {
         let start = self.runtime.now();
         let sample = self.sample(planes)?;
         let copied = self.runtime.now();
-        self.give(&sample, qp, key)?;
+        self.give(&sample.sample, qp, key)?;
         let given = self.runtime.now();
         self.until_ready()?;
         let coded = self.runtime.now();
         let picture = self.take(out)?;
+        self.keep(sample);
         let read = self.runtime.now();
         self.times.copied += copied.saturating_duration_since(start);
         self.times.given += given.saturating_duration_since(copied);
@@ -303,9 +312,18 @@ impl Encoder {
         }
     }
 
+    /// Keeps `sample`, given to the encoder, for a later picture: its memory is the CPU's and the
+    /// driver's already, which new memory is a page at a time.
+    fn keep(&mut self, sample: Filled) {
+        if self.kept.len() < KEPT {
+            self.kept.push(sample);
+        }
+    }
+
     /// The picture of `planes` in a sample of the encoder's input: the luma's rows, then the
-    /// chroma's, each as wide as the picture.
-    fn sample(&self, planes: [Plane<'_>; 2]) -> Result<Sample, String> {
+    /// chroma's, each as wide as the picture. The sample is a kept one the encoder holds no more,
+    /// else a new one.
+    fn sample(&mut self, planes: [Plane<'_>; 2]) -> Result<Filled, String> {
         let (width, height) = self.size;
         let size = |n: u32| usize::try_from(n).map_err(|_| "a size past the address space");
         let (row, rows) = (size(width)?, size(height)?);
@@ -320,7 +338,14 @@ impl Encoder {
         }
         let bytes = (u64::from(width) * u64::from(height)).saturating_mul(3) / 2;
         let bytes = u32::try_from(bytes).map_err(|_| "a picture past 4 GiB")?;
-        let sample = self.api.sample(bytes, |to| {
+        let sample = match self.kept.iter().position(Filled::is_ours) {
+            Some(free) => self.kept.swap_remove(free),
+            None => {
+                self.times.samples = self.times.samples.saturating_add(1);
+                self.api.sample(bytes)?
+            }
+        };
+        sample.write(bytes, |to| {
             let mut to = to.chunks_exact_mut(row);
             for (plane, rows) in [(&luma, rows), (&chroma, rows / 2)] {
                 let from = plane.data.chunks(plane.bytes_per_row).take(rows);
@@ -330,7 +355,7 @@ impl Encoder {
             }
         })?;
         let time = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        sample.set_time(
+        sample.sample.set_time(
             time(self.given.saturating_mul(self.duration)),
             time(self.duration),
         )?;
@@ -374,10 +399,11 @@ impl Drop for Encoder {
         };
         log::info!(
             "hardware video: Media Foundation: an encoder of {}x{} ended after {pictures} \
-             pictures; each took {:.2} ms to copy in, {:.2} ms to give, {:.2} ms to code and \
-             {:.2} ms to read out",
+             pictures in {} samples; each took {:.2} ms to copy in, {:.2} ms to give, {:.2} ms \
+             to code and {:.2} ms to read out",
             self.size.0,
             self.size.1,
+            self.times.samples,
             ms(self.times.copied),
             ms(self.times.given),
             ms(self.times.coded),

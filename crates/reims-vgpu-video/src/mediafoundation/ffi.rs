@@ -450,19 +450,14 @@ impl Api {
         Ok(made)
     }
 
-    /// A sample of one buffer in the CPU's memory, `length` bytes, which `fill` writes.
-    pub(super) fn sample(
-        &self,
-        length: u32,
-        fill: impl FnOnce(&mut [u8]),
-    ) -> Result<Sample, String> {
+    /// A sample of one buffer of `length` bytes in the CPU's memory.
+    pub(super) fn sample(&self, length: u32) -> Result<Filled, String> {
         let buffer = {
             let mut out = null_mut();
             // SAFETY: writes the buffer it makes.
             let result = unsafe { (self.make_memory_buffer)(length, &mut out) };
             Buffer(Com::made("MFCreateMemoryBuffer", result, out)?)
         };
-        buffer.with(|bytes| fill(bytes), Some(length))?;
         let mut out = null_mut();
         // SAFETY: writes the sample it makes.
         let result = unsafe { (self.make_sample)(&mut out) };
@@ -473,7 +468,7 @@ impl Api {
                 sample.0.method(SAMPLE_ADD_BUFFER);
             add(sample.0.raw(), buffer.0.raw())
         })?;
-        Ok(sample)
+        Ok(Filled { sample, buffer })
     }
 
     /// The name an encoder's activation object gives it, for the log; empty where it gives none.
@@ -659,6 +654,29 @@ impl Sample {
     }
 }
 
+/// A sample with its one buffer, which we write ([`Api::sample`]).
+pub(super) struct Filled {
+    pub(super) sample: Sample,
+    buffer: Buffer,
+}
+
+impl Filled {
+    /// Its first `length` bytes, which its length is then set to, given to `then`.
+    pub(super) fn write<R>(
+        &self,
+        length: u32,
+        then: impl FnOnce(&mut [u8]) -> R,
+    ) -> Result<R, String> {
+        self.buffer.with(then, Some(length))
+    }
+
+    /// Whether no one but us holds it: an encoder given it holds the sample or its buffer until it
+    /// has read the picture.
+    pub(super) fn is_ours(&self) -> bool {
+        self.sample.0.references_beside_ours() == 0 && self.buffer.0.references_beside_ours() == 1
+    }
+}
+
 /// What an encoder answered an ask for its output.
 pub(super) enum Output {
     /// An access unit.
@@ -780,7 +798,7 @@ impl Transform {
         })?;
         // A sample of ours where the encoder gives none of its own.
         let ours = if info.flags & PROVIDES_SAMPLES == 0 {
-            Some(api.sample(info.size.max(1), |_| {})?)
+            Some(api.sample(info.size.max(1))?.sample)
         } else {
             None
         };

@@ -20,7 +20,9 @@
 //!   error (measured, the same GPU and day).
 //! - **The stream** is the encoder's own, its headers included, read and put in the guest's form
 //!   by [`crate::codec::encode::h264_written`].
-//! - **The source** is copied by the CPU into a buffer of system memory for each picture.
+//! - **The source** is copied by the CPU into a sample of system memory, one the encoder was given
+//!   before and holds no more, by its references, where there is one: a new one's memory is mapped
+//!   a page at a time, for the CPU and again for the driver.
 //! - **Not HEVC.** AppleGVA's HEVC encoder codes a picture again in place of the last where it came
 //!   out too large, from the references that one was coded from, and Media Foundation has no call
 //!   that takes a picture back.

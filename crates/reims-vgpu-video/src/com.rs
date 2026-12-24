@@ -156,7 +156,6 @@ impl Drop for Com {
     }
 }
 
-#[cfg(test)]
 impl Com {
     /// The references the object has beside the one this holds: `AddRef`, then `Release`, which
     /// answers the object's count after it, ours among them.
