@@ -29,7 +29,7 @@ use reims_vgpu_graphics::ops::video::{
 use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RgfxVideoCodecCaps, RgfxVideoEncodeCaps};
 use reims_vgpu_video::codec::encode::{Plane, Profile};
 use reims_vgpu_video::core::runtime::{Bell, Runtime, park_for_good};
-use reims_vgpu_video::mediafoundation::{Encoder, Support, support};
+use reims_vgpu_video::mediafoundation::{Encoder, Layers, Support, support};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
@@ -255,7 +255,7 @@ impl HostH264 {
         let (luid, runtime) = (self.luid, &self.runtime);
         let make = |settings: &RgfxVideoEncodeSettings| -> Result<Encoder, BackendError> {
             let settings = settings_of(RGFX_VIDEO_CODEC_H264, settings, None)?;
-            Ok(Encoder::new(luid, &settings, runtime)?)
+            Ok(Encoder::new(luid, &settings, Layers::One, runtime)?)
         };
         // Of a running sequence the QP alone changes for it, which comes with each frame.
         (self.made).take(frame.settings.as_ref(), make, |_, _, _| Ok(()))?;

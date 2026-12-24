@@ -26,6 +26,16 @@ const SPEED: u32 = 0;
 /// The samples kept for the pictures to come: one, and one for each the encoder still holds.
 const KEPT: usize = 4;
 
+/// Which pictures of a stream later ones predict from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layers {
+    /// Each picture.
+    One,
+    /// Every other one, an IDR picture the first: a stream without the pictures between them
+    /// decodes too.
+    Two,
+}
+
 /// An H.264 encoder at a constant QP a picture, one picture in and its access unit out before the
 /// next, with no picture reordered (module doc).
 pub struct Encoder {
@@ -74,6 +84,7 @@ impl Encoder {
     pub fn new(
         luid: [u8; 8],
         settings: &EncoderSettings,
+        layers: Layers,
         runtime: &Arc<dyn Runtime>,
     ) -> Result<Self, String> {
         // Each call into the driver's encoder is a step of the host's exit gate: once the
@@ -87,7 +98,7 @@ impl Encoder {
             .first()
             .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
         let encoder = Self::of(api, first, settings, runtime)?;
-        encoder.configure(settings, SPEED)?;
+        encoder.configure(settings, layers, SPEED)?;
         Ok(encoder)
     }
 
@@ -145,7 +156,12 @@ impl Encoder {
 
     /// Sets the encoder's settings, its quality against its speed `speed` among them, then its
     /// output's type and its input's, and starts it.
-    fn configure(&self, settings: &EncoderSettings, speed: u32) -> Result<(), String> {
+    fn configure(
+        &self,
+        settings: &EncoderSettings,
+        layers: Layers,
+        speed: u32,
+    ) -> Result<(), String> {
         let codec = &self.codec;
         // Those `support` finds the encoder to need: a QP a picture and no key frame of its own.
         set_codec(
@@ -155,6 +171,9 @@ impl Encoder {
         )?;
         let gop = settings.key_frame_interval.unwrap_or(u32::MAX);
         set_codec(codec, &ffi::GOP_SIZE, Value::U32(gop))?;
+        if layers == Layers::Two {
+            set_codec(codec, &ffi::TEMPORAL_LAYERS, Value::U32(2))?;
+        }
         // Those an encoder may not have, whose stream is read for what it does (`Stream`).
         let cabac = settings.h264_entropy() == Entropy::Cabac;
         for (setting, value) in [
@@ -500,7 +519,7 @@ pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, Str
     let taken = WIDEST.map(|size| (size, encoder.takes(profile, size)));
     let square = WIDEST.map(|[width, _]| encoder.takes(profile, [width, width]));
 
-    encoder.configure(&settings, SPEED)?;
+    encoder.configure(&settings, Layers::One, SPEED)?;
     let picture =
         tried(&mut encoder, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
     let (max_size, square) = (taken.into_iter().zip(square))

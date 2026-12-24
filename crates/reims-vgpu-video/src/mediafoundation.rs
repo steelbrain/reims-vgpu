@@ -39,4 +39,4 @@
 mod encoder;
 mod ffi;
 
-pub use encoder::{Encoder, Support, support};
+pub use encoder::{Encoder, Layers, Support, support};

@@ -205,6 +205,13 @@ pub(super) const QUALITY_VS_SPEED: Guid = guid(
     0x476b,
     [0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f],
 );
+/// The temporal layers of the stream.
+pub(super) const TEMPORAL_LAYERS: Guid = guid(
+    0x19ca_ebff,
+    0xb74d,
+    0x4cfd,
+    [0x8c, 0x27, 0xc2, 0xf9, 0xd9, 0x7d, 0x5f, 0x52],
+);
 
 // The vtable indices of the methods called (the SDK's `<interface>Vtbl` structures).
 const ATTRIBUTES_GET_UINT32: usize = 7;

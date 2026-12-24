@@ -77,7 +77,7 @@ fn the_driver_s_encoder_does_what_a_guest_asks() {
     for profile in found.profiles {
         for size in [found.min_size, found.max_size] {
             let settings = settings(profile, size);
-            let mut encoder = Encoder::new(first_adapter(), &settings, &runtime)
+            let mut encoder = Encoder::new(first_adapter(), &settings, Layers::One, &runtime)
                 .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
             let source = TrialPicture::new(size[0], size[1]);
             for i in 0..2 {
@@ -116,7 +116,7 @@ fn measure_the_start() {
         at("the encoder");
         let taken = WIDEST.map(|size| encoder.takes(Profile::H264High, size));
         at("five sizes asked");
-        encoder.configure(&settings, SPEED).unwrap();
+        encoder.configure(&settings, Layers::One, SPEED).unwrap();
         at("its settings");
         let mut source = TrialPicture::new(TRIED_SIZE[0], TRIED_SIZE[1]);
         let mut out = Vec::new();
@@ -155,7 +155,8 @@ fn what_it_codes_decodes_to_its_source() {
                 transfer: 1,
                 matrix: 6,
             });
-            let mut encoder = Encoder::new(adapter, &settings, &runtime).expect("an encoder");
+            let mut encoder =
+                Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
             let mut decoder = H264Decoder::new_annex_b(&display);
             let mut source = TrialPicture::new(size[0], size[1]);
             let mut decoded = 0;
@@ -193,6 +194,126 @@ fn what_it_codes_decodes_to_its_source() {
     }
 }
 
+/// With two layers every other picture from an IDR picture on is one no other predicts from, and
+/// the others alone decode to their sources, as a receiver on a slow link gets them.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder and vaon12: run on the Windows host"]
+fn two_layers_decode_without_every_other_picture() {
+    let runtime = runtime();
+    let adapter = first_adapter();
+    let display = Display::open_adapter(Some(adapter), Arc::clone(&runtime)).expect("a VA display");
+    for profile in [
+        Profile::H264ConstrainedBaseline,
+        Profile::H264Main,
+        Profile::H264High,
+    ] {
+        for size in [[640, 480], [1280, 720], [1920, 1080]] {
+            let settings = settings(profile, size);
+            let mut encoder = Encoder::new(adapter, &settings, Layers::Two, &runtime)
+                .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
+            let mut source = TrialPicture::new(size[0], size[1]);
+            let mut units = Vec::new();
+            for i in 0..14 {
+                source.draw(i);
+                let mut out = Vec::new();
+                let picture = encoder
+                    .encode(source.planes(), 26, i == 8, &mut out)
+                    .unwrap_or_else(|why| panic!("{profile:?} {size:?} picture {i}: {why}"));
+                let want = Picture {
+                    idr: i % 8 == 0,
+                    reference: i % 2 == 0,
+                    qp: 26,
+                };
+                assert_eq!(picture, want, "{profile:?} {size:?} picture {i}");
+                units.push(out);
+            }
+            for step in [1, 2] {
+                let mut decoder = H264Decoder::new_annex_b(&display);
+                let mut frames = Vec::new();
+                for (i, unit) in units.iter().enumerate().step_by(step) {
+                    frames.extend(decoder.decode(unit, i as u64).expect("a decode"));
+                }
+                frames.extend(decoder.flush().expect("the flush"));
+                assert_eq!(frames.len(), units.len().div_ceil(step), "{profile:?} {size:?}");
+                for (n, frame) in frames.iter().enumerate() {
+                    source.draw(n * step);
+                    let error = mean_error(frame, &source);
+                    assert!(
+                        error < 6.0,
+                        "{profile:?} {size:?} picture {} of every {step}: a mean error of \
+                         {error:.2}",
+                        n * step
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What the pictures of one layer and of two take, in bytes and in time, whether the first picture
+/// is the same in both, and what a key frame asked at a picture no other predicts from does:
+/// printed, for the arm's docs.
+#[test]
+#[ignore = "a measurement on the Windows host's GPU"]
+fn measure_the_layers() {
+    let runtime = runtime();
+    for size in [[1280, 720], [1920, 1080]] {
+        let settings = settings(Profile::H264High, size);
+        let mut firsts = Vec::new();
+        for (layers, moves) in [
+            (Layers::One, 1),
+            (Layers::Two, 1),
+            (Layers::One, 0),
+            (Layers::Two, 0),
+        ] {
+            let started = runtime.now();
+            let mut encoder =
+                Encoder::new(first_adapter(), &settings, layers, &runtime).expect("an encoder");
+            let mut source = TrialPicture::new(size[0], size[1]);
+            let mut said = Vec::new();
+            for i in 0..24 {
+                source.draw(i * moves);
+                let mut out = Vec::new();
+                let at = runtime.now();
+                let picture = encoder.encode(source.planes(), 28, i == 14, &mut out);
+                let took = runtime.elapsed_since(at).as_secs_f64() * 1e3;
+                let Picture { idr, reference, .. } = picture.expect("a picture");
+                let mark = match (idr, reference) {
+                    (true, _) => "I",
+                    (false, true) => "P",
+                    (false, false) => "p",
+                };
+                said.push(format!("{mark}{} {took:.1}", out.len()));
+                if i == 0 {
+                    let first = runtime.elapsed_since(started).as_secs_f64() * 1e3;
+                    said.push(format!("(the first after {first:.1} ms)"));
+                    firsts.push(out);
+                }
+            }
+            let mut late = "one layer".to_owned();
+            if layers == Layers::Two {
+                let mut out = Vec::new();
+                let asked = encoder.encode(source.planes(), 28, false, &mut out);
+                let key = encoder.encode(source.planes(), 28, true, &mut out);
+                late = format!("{asked:?}, then a key frame asked {key:?}");
+            }
+            eprintln!(
+                "mediafoundation: layers {size:?} {layers:?} moving {moves}: {}; {late}",
+                said.join(", ")
+            );
+        }
+        eprintln!(
+            "mediafoundation: layers {size:?}: the first picture is the same in one and two: {}, \
+             {}; in one twice: {}; the sets {:x?} and {:x?}",
+            firsts[0] == firsts[1],
+            firsts[2] == firsts[3],
+            firsts[0] == firsts[2],
+            &firsts[0][..64],
+            &firsts[1][..64]
+        );
+    }
+}
+
 /// The mean difference of `frame`'s luma from `want`'s.
 fn mean_error(frame: &Frame, want: &TrialPicture) -> f64 {
     let (row, rows) = (want.width, want.height);
@@ -226,7 +347,7 @@ fn no_key_frame_comes_unasked_and_encoders_come_and_go() {
     let adapter = first_adapter();
     let settings = settings(Profile::H264High, [320, 240]);
     let mut source = TrialPicture::new(320, 240);
-    let mut encoder = Encoder::new(adapter, &settings, &runtime).expect("an encoder");
+    let mut encoder = Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
     let mut out = Vec::new();
     for i in 0..1500 {
         source.draw(i % 64);
@@ -238,7 +359,7 @@ fn no_key_frame_comes_unasked_and_encoders_come_and_go() {
     }
     drop(encoder);
     for i in 0..40 {
-        let mut encoder = Encoder::new(adapter, &settings, &runtime)
+        let mut encoder = Encoder::new(adapter, &settings, Layers::One, &runtime)
             .unwrap_or_else(|why| panic!("encoder {i}: {why}"));
         out.clear();
         encoder
@@ -280,7 +401,8 @@ fn measure_the_sizes() {
                 source
             })
             .collect();
-        let mut encoder = Encoder::new(first_adapter(), &settings, &runtime).expect("an encoder");
+        let mut encoder =
+            Encoder::new(first_adapter(), &settings, Layers::One, &runtime).expect("an encoder");
         let mut out = Vec::new();
         let mut took = Vec::new();
         let mut used = Duration::ZERO;
@@ -326,7 +448,7 @@ fn measure_the_stages() {
         let encoders = api.h264_encoders(first_adapter()).unwrap();
         let settings = settings(Profile::H264High, size);
         let encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
-        encoder.configure(&settings, speed).unwrap();
+        encoder.configure(&settings, Layers::One, speed).unwrap();
         encoder
     };
     // `timeBeginPeriod` and `timeEndPeriod`, whose timers QEMU's process runs at 1 ms.
