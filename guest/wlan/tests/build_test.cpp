@@ -34,7 +34,8 @@ int main()
 #else
 int main()
 {
-	check(!rwlnKernelKnown("root:xnu-12377.161.14~5/RELEASE_X86_64"), "macOS 26.6.2, which no x86-64 guest has run");
+	check(rwlnKernelKnown("root:xnu-12377.161.14~5/RELEASE_X86_64") == (RWLN_MACOS == 26 && !RWLN_AWDL),
+	      "macOS 26.6.2");
 	check(rwlnKernelKnown("Darwin Kernel Version 25.6.0: Thu Oct  8 2026; "
 	                      "root:xnu-12377.161.15.701.48~2/RELEASE_X86_64") == (RWLN_MACOS == 26),
 	      "macOS 26.7.2");
