@@ -490,7 +490,7 @@ thread), `reims-vgpu.window` (a window's drawing thread), `reims-vgpu.ui` (on Li
 thread every window's events and callbacks run on), `reims-vgpu.awake` (which watches for the end of
 a video the guest plays, while a window is open), `reims-vgpu.station-made-up`,
 `reims-vgpu.station-network-manager` and `reims-vgpu.station-native-wifi` (the Wi-Fi station's
-radio), `reims-vgpu.station-bus` (which
+radio), `reims-vgpu.station-wlan-act` (which has Windows connect for it), `reims-vgpu.station-bus` (which
 reads the system bus for it), `reims-vgpu.station-clock` (which
 calls the station's `wake` as a leave's hold ends, and answers a scan or a join the radio leaves
 open), `reims-vgpu.awdl` (which waits for AWDL's next frame's time) and
