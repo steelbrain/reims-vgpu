@@ -299,6 +299,11 @@ awdl: the radio's service doesn't answer
 awdl: left out: {left}
 awdl: left out in all: {lefts}
 station: the guest's Wi-Fi driver made its first request
+station: the driver of the card says: it knows this macOS, and has started
+station: the driver of the card says: it does not know this macOS, whose Wi-Fi types it knows, and does not start
+station: the driver of the card says: it does not know this macOS, which has other Wi-Fi types, and does not start
+station: the driver of the card says: it does not know this macOS, could not compare its Wi-Fi types, and does not start
+station: the driver of the card says: a word this reims-vgpu does not know
 station: a malformed request
 station: the guest takes no events: its request is dropped
 station: the host's Wi-Fi left a scan unanswered

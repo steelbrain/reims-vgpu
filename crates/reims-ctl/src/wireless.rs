@@ -751,6 +751,10 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             if halves.wifi.is_ok() {
                 let held = crate::macos::lately_on(vm);
                 said.extend(no_driver(vm.config.profile, held.as_deref()));
+                // The driver in the guest knows its macOS where the disk doesn't tell.
+                if held.is_none() && crate::logs::driver_refused(vm) {
+                    said.push(DRIVER_REFUSED.into());
+                }
                 if host.os == Os::Linux && crate::logs::on_iwd() {
                     said.extend(no_new_networks(held.as_deref(), &nmcli_as_qemu));
                 }
@@ -803,6 +807,24 @@ pub fn macos_with_wifi(profile: Profile) -> Vec<&'static str> {
     run.iter().map(|(version, _)| *version).collect()
 }
 
+/// What a VM is told whose driver said that it is not for its macOS.
+const DRIVER_REFUSED: &str = "No Wi-Fi in this VM's macOS: we have no driver for its Wi-Fi card \
+    yet, so the VM stays online over its wired network. An update of reims-ctl will bring Wi-Fi back";
+
+/// Whether `m` is newer than every macOS of its major version that a driver is for: Apple's updates
+/// of those get one in an update of reims-ctl.
+fn newer_than_known(profile: Profile, m: &Macos) -> bool {
+    let numbers = |v: &str| -> Vec<u32> { v.split('.').map_while(|n| n.parse().ok()).collect() };
+    let own = numbers(&m.version);
+    let mut of_it = driver_builds(profile)
+        .into_iter()
+        .flatten()
+        .map(|(version, _)| numbers(version))
+        .filter(|v| v.first() == own.first())
+        .peekable();
+    profile == Profile::Q35X86_64 && of_it.peek().is_some() && of_it.all(|v| v <= own)
+}
+
 /// What a VM of `profile` that has the Wi-Fi card is told of the macOS its disk holds, `held`: that
 /// no driver starts in one of another release than [`macos_with_wifi`]'s. Where its disk doesn't say
 /// which it holds, an x86-64 VM is told nothing, and an arm64 one, whose newest macOS has no driver,
@@ -811,8 +833,14 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     let releases = macos_with_wifi(profile);
     let (last, before) = releases.split_last()?;
     let works = format!("Wi-Fi works in macOS {} and {last}", before.join(", "));
-    let without: Vec<String> = (held.unwrap_or_default().iter())
+    let without: Vec<&Macos> = (held.unwrap_or_default().iter())
         .filter(|m| !has_wifi_driver(profile, m))
+        .collect();
+    let back = match without.iter().any(|m| newer_than_known(profile, m)) {
+        true => ". An update of reims-ctl will bring Wi-Fi back",
+        false => "",
+    };
+    let without: Vec<String> = (without.iter())
         .map(|m| match releases.contains(&m.version.as_str()) {
             // Another build of a release that has one.
             true => m.describe(),
@@ -822,7 +850,7 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     if !without.is_empty() {
         return Some(format!(
             "No Wi-Fi in macOS {}: we have no driver for its Wi-Fi card yet, so the VM stays online \
-             over its wired network. {works}",
+             over its wired network{back}. {works}",
             without.join(" and ")
         ));
     }

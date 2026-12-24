@@ -211,6 +211,56 @@ fn a_driver_that_used_the_card_is_told_from_none() {
     }
 }
 
+/// The driver's word is the last boot's, a sentence for each, and is no use of the card. A log
+/// without one says nothing of it.
+#[test]
+fn the_drivers_word_is_told_in_a_sentence() {
+    let line = |said: &str| {
+        format!("reims-vgpu INFO reims_vgpu::station: station: the driver of the card says: {said}")
+    };
+    assert_eq!(driver_word("-device 'reims-wlan,id=wlan'\n"), None);
+    let library = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../reims-vgpu-wireless/src/station.rs"
+    );
+    let library = std::fs::read_to_string(library).unwrap();
+    for (said, word) in DRIVER_WORDS {
+        assert!(library.contains(&format!("\"{said}\"")), "{said}");
+        assert_eq!(driver_word(&line(said)), Some(word));
+        let start = concat!(
+            "reims-ctl ",
+            env!("REIMS_CTL_VERSION"),
+            " started t at 2026-12-24 10:11:00 +0000\n-device 'reims-wlan,id=wlan'\n"
+        );
+        let log = format!("{start}{}", line(said));
+        assert!(used(Some(&log)).starts_with("no, so macOS"), "{said}");
+    }
+    let of = |word: DriverWord| word.told();
+    assert_eq!(of(DriverWord::Started), "it is for this macOS, and started");
+    assert_eq!(of(DriverWord::Unknown), "unknown");
+    let not_started = |types: &str| {
+        format!(
+            "it isn't for this macOS build yet, so it didn't start; its Wi-Fi types {types}. The VM \
+             is online over its wired network; an update of reims-ctl will bring Wi-Fi back"
+        )
+    };
+    assert_eq!(
+        of(DriverWord::SameTypes),
+        not_started("are the ones of a build it is for")
+    );
+    assert_eq!(of(DriverWord::OtherTypes), not_started("are others"));
+    assert_eq!(
+        of(DriverWord::NoTypes),
+        not_started("could not be compared")
+    );
+    let boots = [DRIVER_WORDS[1].0, DRIVER_WORDS[0].0, "a later word"].map(line);
+    assert_eq!(driver_word(&boots.join("\n")), Some(DriverWord::Unknown));
+    assert_eq!(
+        driver_word(&boots[..2].join("\n")),
+        Some(DriverWord::Started)
+    );
+}
+
 #[test]
 fn a_session_is_told_by_its_kind() {
     assert!(session(true, Some("tty")).starts_with("over SSH"));

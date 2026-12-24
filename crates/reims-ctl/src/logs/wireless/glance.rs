@@ -24,10 +24,14 @@ pub(super) fn glance(vm: &Vm, os: Os, host: &Host, running: bool) -> String {
     says.push(guest(c.profile, macos));
     says.extend(image(vm));
     let log = vm.qemu_log();
+    let last = log_of(&log);
     says.push(format!(
         "the guest's Wi-Fi driver used the card in the last start: {}",
-        used(log_of(&log).as_deref())
+        used(last.as_deref())
     ));
+    if let Some(word) = last.as_deref().and_then(driver_word) {
+        says.push(format!("  the driver says: {}", word.told()));
+    }
     says.push(system(os, host));
     says.push(format!(
         "this reims-ctl: {}",
@@ -153,6 +157,74 @@ fn used(log: Option<&str>) -> &'static str {
         }
         _ => "not known, as another version started the VM, whose log may not say",
     }
+}
+
+/// What the guest's Wi-Fi driver told the card, once a boot, of the macOS it is in
+/// (`RWL_REG_DRIVER`, which the library writes to the VM's log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DriverWord {
+    Started,
+    /// It is not for the macOS build and did not start: Apple's Wi-Fi is built of the types of a
+    /// build it is for.
+    SameTypes,
+    /// The same, but for a type that is another.
+    OtherTypes,
+    /// The same, and the types could not be compared.
+    NoTypes,
+    /// A word of a later driver's.
+    Unknown,
+}
+
+/// The library's line for each word, after what all of them start with.
+const DRIVER_SAYS: &str = "station: the driver of the card says: ";
+const DRIVER_WORDS: [(&str, DriverWord); 4] = [
+    ("it knows this macOS, and has started", DriverWord::Started),
+    (
+        "it does not know this macOS, whose Wi-Fi types it knows, and does not start",
+        DriverWord::SameTypes,
+    ),
+    (
+        "it does not know this macOS, which has other Wi-Fi types, and does not start",
+        DriverWord::OtherTypes,
+    ),
+    (
+        "it does not know this macOS, could not compare its Wi-Fi types, and does not start",
+        DriverWord::NoTypes,
+    ),
+];
+
+impl DriverWord {
+    fn told(self) -> String {
+        let types = match self {
+            DriverWord::Started => return "it is for this macOS, and started".into(),
+            DriverWord::Unknown => return "unknown".into(),
+            DriverWord::SameTypes => "its Wi-Fi types are the ones of a build it is for",
+            DriverWord::OtherTypes => "its Wi-Fi types are others",
+            DriverWord::NoTypes => "its Wi-Fi types could not be compared",
+        };
+        format!(
+            "it isn't for this macOS build yet, so it didn't start; {types}. The VM is online over \
+             its wired network; an update of reims-ctl will bring Wi-Fi back"
+        )
+    }
+}
+
+/// The driver's word in the VM's `log`, of the guest's last boot there. None where there is none,
+/// as with a driver or a QEMU from before there was one.
+fn driver_word(log: &str) -> Option<DriverWord> {
+    let lines = log.lines().rev().filter_map(super::wireless_line);
+    let said = lines.filter_map(|l| l.strip_prefix(DRIVER_SAYS)).next()?;
+    let known = DRIVER_WORDS.iter().find(|(line, _)| *line == said);
+    Some(known.map_or(DriverWord::Unknown, |(_, word)| *word))
+}
+
+/// Whether the driver in `vm`'s guest said, in its last start, that it is not for its macOS build.
+pub(crate) fn driver_refused(vm: &Vm) -> bool {
+    let word = log_of(&vm.qemu_log()).as_deref().and_then(driver_word);
+    matches!(
+        word,
+        Some(DriverWord::SameTypes | DriverWord::OtherTypes | DriverWord::NoTypes)
+    )
 }
 
 /// The version of the reims-ctl that wrote the last start's line in `log`.
