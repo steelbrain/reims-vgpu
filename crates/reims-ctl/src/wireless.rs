@@ -876,8 +876,8 @@ fn no_networks(location: Option<bool>, refused: bool, deaf: bool) -> Option<Stri
     }
     deaf.then(|| {
         "This PC's own Wi-Fi couldn't look for networks in the VM's last run, so macOS found none: \
-         see whether Windows itself finds networks, and if not, turn Wi-Fi off and on in Windows' \
-         Settings, or restart the PC"
+         see whether Windows itself finds networks, and if not, disable the Wi-Fi adapter in \
+         Windows' Device Manager and enable it again, or restart the PC"
             .into()
     })
 }

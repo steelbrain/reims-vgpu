@@ -742,8 +742,9 @@ impl Follower {
         self.report(Report::ScanFailed);
     }
 
-    /// A scan failed. Once they have for long, the log says so, once: a driver that has failed can
-    /// stay so until the adapter or the host starts again (**measured**).
+    /// A scan failed. Once they have for long, the log says so, once: a driver that had failed stayed
+    /// so for 45 minutes, through Wi-Fi turned off and on in Windows' settings, until the adapter was
+    /// disabled and enabled (**measured**).
     fn hears_nothing(&mut self, reason: Code, now: Instant) {
         let (since, said) = self.deaf.get_or_insert((now, false));
         if !*said && now.duration_since(*since) >= DEAF_AFTER {

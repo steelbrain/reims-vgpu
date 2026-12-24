@@ -468,7 +468,7 @@ fn a_refusal_in_the_vms_log_names_the_location_switch() {
                 minutes every scan of Windows has failed, reason 0xc0000001\n";
     let hears = "reims-vgpu: station: this computer's Wi-Fi looks for networks again\n";
     let names = said(&format!("----\n{deaf}more\n")).unwrap();
-    assert!(names.contains("turn Wi-Fi off and on"), "{names}");
+    assert!(names.contains("Device Manager"), "{names}");
     assert_eq!(said(&format!("----\n{deaf}{hears}more\n")), None);
     assert_eq!(said(&format!("----\n{deaf}----\nready\n")), None);
 }
