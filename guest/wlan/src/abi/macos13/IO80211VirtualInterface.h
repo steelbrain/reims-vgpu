@@ -124,6 +124,7 @@ public:
 	// went out. The family gives none once too many are not reported.
 	void dequeueTxPackets(TxPacketRequest *request);
 	void reportTransmitStatus(__mbuf *frame, int status, packet_info_tx *about);
+	bool enabledBySystem(); // as setEnabledBySystem() left it
 	void startOutputQueues();
 	void stopOutputQueues();
 	const char *getBSDName();

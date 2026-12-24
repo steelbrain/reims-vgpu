@@ -193,24 +193,24 @@ void ReimsWlanAwdl::setEnabled(bool now)
 		enabled = now;
 		if (now) {
 			startOutputQueues();
+			serviceSoon(); // has the link follow too
 		} else {
 			stopOutputQueues();
 			giveBackTaken();
 			stalled = false;
+			followLink();
 		}
-		followLink();
-		if (now)
-			serviceSoon(); // where the interface has no mark yet, that looks again
 		return kIOReturnSuccess;
 	});
 }
 
 // The keeper of the peers sets AWDL up once the interface's link comes up, and until then takes no
-// service of any program's. On the later releases the family sees to it. Here it looks at the link
-// as soon as the interface is enabled, and says nothing where that is still down.
+// service of any program's. On the later releases the family sees to it. It does so only for an
+// interface that the family counts as enabled, which is so after setEnabled() has ended, and takes
+// the link down again where it comes up before.
 void ReimsWlanAwdl::followLink()
 {
-	const bool up = enabled && (ifnet_flags(getIfnet()) & IFF_UP);
+	const bool up = enabled && (ifnet_flags(getIfnet()) & IFF_UP) && enabledBySystem();
 	if (enabled && !up)
 		passTimer->setTimeoutMS(10);
 	if (up == linkUp)
@@ -243,6 +243,15 @@ IOReturn ReimsWlanAwdl::answer(int number, bool set, void *data)
 IOReturn ReimsWlanAwdl::getSUPPORTED_CHANNELS(apple80211_sup_channel_data *data)
 {
 	rwlnPutChannels(data);
+	return kIOReturnSuccess;
+}
+
+// How many peers the adapter itself keeps, which AWDL is not set up without. The device keeps none
+// and has no limit of its own, so this is more than a room holds.
+IOReturn ReimsWlanAwdl::getPEER_CACHE_MAXIMUM_SIZE(apple80211_peer_cache_maximum_size *data)
+{
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, 64);
 	return kIOReturnSuccess;
 }
 

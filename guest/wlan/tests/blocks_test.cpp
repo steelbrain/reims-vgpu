@@ -39,7 +39,8 @@ int main()
 	             {0x86, false, kRwlnAwdlSyncStateSize}, {0x86, true, kRwlnAwdlSyncStateSize},
 	             {0x9b, false, kRwlnAwdlElectionSize}, {0x9b, true, kRwlnAwdlElectionSize},
 	             {0x9a, false, kRwlnHtCapabilitySize}, {0xd6, false, kRwlnVhtCapabilitySize},
-	             {0x95, true, 0x38}, {0xe1, true, 0x38}, {0x97, true, 0x10}, {0x7e, true, 0x08}};
+	             {0x95, true, 0x38}, {0xe1, true, 0x38}, {0x97, true, 0x10}, {0x7e, true, 0x08},
+	             {0x82, false, 0x08}};
 	for (const auto &one : kAwdl) {
 		const RwlnBlock *const block = rwlnAwdlBlock(one.number, one.set);
 		check(block && (one.set ? block->set : block->get) == one.size && !block->bare,
