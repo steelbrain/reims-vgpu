@@ -235,7 +235,8 @@ private:
 		uint32_t hosts; // the links of the host's own that macOS took
 		uint32_t moves; // the host's from one access point to another that macOS kept its link over
 		uint32_t keys[4]; // the joins by RWL_KEY_*
-		uint32_t unreadJoins, unreadSecurity, unreadCipher;
+		uint32_t unreadJoins;
+		uint32_t askedSecurity, askedCipher; // of the last request to join, read or not
 		uint32_t takes, takesRefused, takesAsked, takeResult, takeWaited;
 	} counters;
 	uint32_t messageCounts[0x100];

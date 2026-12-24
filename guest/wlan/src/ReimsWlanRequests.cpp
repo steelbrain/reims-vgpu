@@ -269,11 +269,11 @@ IOReturn ReimsWlanInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *data)
 		rwlnClear(&join, sizeof(join));
 		return gated([this, data] {
 			counters.unreadJoins++;
-			rwlnJoinKind(data, counters.unreadSecurity, counters.unreadCipher);
+			rwlnJoinKind(data, counters.askedSecurity, counters.askedCipher);
 			return kIOReturnUnsupported;
 		});
 	}
-	const IOReturn result = gated([this, &join] {
+	const IOReturn result = gated([this, &join, data] {
 		// The join this driver had macOS ask for, of the network the host is on: the device is not
 		// asked, and the next pass answers it.
 		if (rwlnKeyIsNone(join) ||
@@ -289,6 +289,7 @@ IOReturn ReimsWlanInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *data)
 			return kIOReturnSuccess;
 		}
 		counters.keys[join.key_kind & 3]++;
+		rwlnJoinKind(data, counters.askedSecurity, counters.askedCipher);
 		return postJoin(join) ? kIOReturnSuccess : kIOReturnNotReady;
 	});
 	rwlnClear(&join, sizeof(join));

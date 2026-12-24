@@ -1208,10 +1208,11 @@ void ReimsWlanInterface::report()
 	snprintf(text, kSize, "sent %u dropped %u received %u refused %u dry %u interrupts %u", c.sent,
 	         c.dropped, c.received, c.refusedFrames, c.dry, c.interrupts);
 	setProperty("Frames", text);
-	// In which form macOS hands over a key, and the last request to join this driver has no word for.
-	snprintf(text, kSize, "open %u master-key %u password %u unread %u (security 0x%x cipher %u)",
+	// In which form macOS hands over a key, how many requests to join this driver has no word for, and
+	// the kinds of security and the cipher the last of either named.
+	snprintf(text, kSize, "open %u master-key %u password %u unread %u last-security 0x%x last-cipher %u",
 	         c.keys[RWL_KEY_NONE], c.keys[RWL_KEY_PMK], c.keys[RWL_KEY_PASSWORD], c.unreadJoins,
-	         c.unreadSecurity, c.unreadCipher);
+	         c.askedSecurity, c.askedCipher);
 	setProperty("Keys", text);
 	snprintf(text, kSize,
 	         "way-in %u tries %u refused %u last 0x%x waited-ms %u asked-by-macOS %u due %u waiting %u "
