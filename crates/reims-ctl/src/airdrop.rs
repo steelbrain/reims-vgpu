@@ -3,7 +3,7 @@
 //! computers, on this computer's own Wi-Fi card, beside its connection.
 //!
 //! Three parts make it, and reims-ctl speaks of AirDrop only where its install has all of them
-//! ([`card`]): the guest's driver, [`AWDL_KEXT`](crate::prebuilt::AWDL_KEXT); QEMU's Wi-Fi card,
+//! ([`card`]): the guest's drivers, [`AWDL_KEXTS`](crate::prebuilt::AWDL_KEXTS); QEMU's Wi-Fi card,
 //! whose [`PROPERTY`] names the socket of the third; and [`NAME`], a system service that has the
 //! card carry the link's frames. The service is installed with the Bluetooth sharing one, by one
 //! question ([`crate::bluetooth_sharing`]). Its program says whether this computer's card can do

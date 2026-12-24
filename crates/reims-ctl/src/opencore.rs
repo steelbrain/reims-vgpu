@@ -16,9 +16,9 @@
 //!
 //! The kexts that drive the Wi-Fi card, each on macOS releases of its own, are only for a VM with
 //! wireless on ([`Kext::is_for`]): the next start after it is turned on makes the image again with
-//! them, and turning it off leaves the image as it is, as they do nothing without the card. So is
-//! the one with AWDL, [`AWDL_KEXT`](prebuilt::AWDL_KEXT), for a VM with AirDrop
-//! ([`crate::airdrop`]), which is the plain driver on a card without it.
+//! them, and turning it off leaves the image as it is, as they do nothing without the card. So are
+//! those with AWDL, [`AWDL_KEXTS`](prebuilt::AWDL_KEXTS), for a VM with AirDrop
+//! ([`crate::airdrop`]), which are the plain drivers on a card without it.
 //!
 //! An image is read as reims-util writes it: qcow2 (or raw), a GPT, and a FAT32 EFI system
 //! partition holding EFI/OC/config.plist.
@@ -641,7 +641,10 @@ fn guest_kexts_in(
         let set: Vec<_> = set.iter().filter(|k| k.is_for(drivers)).collect();
         guest_kexts(&set, &loaded, &listed, &mut same)
     };
-    let awdl = |b: &&str| b.eq_ignore_ascii_case(prebuilt::AWDL_KEXT);
+    let awdl = |b: &&str| {
+        let is = |awdl: &str| b.eq_ignore_ascii_case(awdl);
+        prebuilt::AWDL_KEXTS.into_iter().any(is)
+    };
     let airdrop = held(WifiDrivers::WithAwdl);
     let wireless = if loaded.iter().any(awdl) {
         airdrop.clone()
@@ -5017,8 +5020,7 @@ pub(crate) mod tests {
             [None, None]
         );
         let set = prebuilt::set().unwrap();
-        let others = set.iter().filter(|k| k.drives_wifi());
-        let mut stale = image_with_drivers(set.iter().filter(|k| k.has_awdl()).chain(others), None);
+        let mut stale = whole;
         let carried = set.iter().find(|k| k.has_awdl()).unwrap();
         let exe = carried.executable_bytes().unwrap();
         let at = stale

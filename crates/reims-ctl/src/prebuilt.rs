@@ -59,11 +59,12 @@ pub const WIFI_KEXTS: [&str; 6] = [
     "ReimsWlan11.kext",
 ];
 
-/// The first of [`WIFI_KEXTS`] with AWDL, AirDrop's direct link between two computers, for a VM
-/// whose card has it ([`crate::airdrop`]). It matches the same card with the higher score, so it
-/// stands right before the plain driver in the set, and an image with it holds both: the plain one
-/// takes the card where Graft refuses this one. On a card without AWDL it is the plain driver.
-pub const AWDL_KEXT: &str = "ReimsWlanAwdl.kext";
+/// The first of [`WIFI_KEXTS`], for macOS 26 and 15, with AWDL, AirDrop's direct link between two
+/// computers, for a VM whose card has it ([`crate::airdrop`]). Each matches the same card with the
+/// higher score, so it stands right before the plain driver of its macOS in the set, and an image
+/// with it holds both: the plain one takes the card where Graft refuses this one. On a card without
+/// AWDL each is the plain driver.
+pub const AWDL_KEXTS: [&str; 2] = ["ReimsWlanAwdl.kext", "ReimsWlan15Awdl.kext"];
 
 /// The drivers of QEMU's Wi-Fi card a VM's OpenCore image is to hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +73,7 @@ pub enum WifiDrivers {
     None,
     /// [`WIFI_KEXTS`].
     Plain,
-    /// Those and [`AWDL_KEXT`].
+    /// Those and [`AWDL_KEXTS`].
     WithAwdl,
 }
 
@@ -87,9 +88,11 @@ impl Kext {
         }
     }
 
-    /// Whether it is [`AWDL_KEXT`].
+    /// Whether it is one of [`AWDL_KEXTS`].
     pub fn has_awdl(&self) -> bool {
-        self.bundle.eq_ignore_ascii_case(AWDL_KEXT)
+        AWDL_KEXTS
+            .iter()
+            .any(|awdl| self.bundle.eq_ignore_ascii_case(awdl))
     }
 
     /// Whether it is one of the Wi-Fi card's drivers ([`WIFI_KEXTS`]).
@@ -160,7 +163,7 @@ pub fn set_for(drivers: WifiDrivers) -> Result<Vec<&'static Kext>> {
     Ok(set()?.iter().filter(|k| k.is_for(drivers)).collect())
 }
 
-/// Whether this reims-ctl carries [`AWDL_KEXT`].
+/// Whether this reims-ctl carries one of [`AWDL_KEXTS`].
 pub fn carries_awdl() -> bool {
     set().is_ok_and(|set| set.iter().any(Kext::has_awdl))
 }
@@ -607,7 +610,7 @@ mod tests {
             files: &[("Contents/Info.plist", b"<plist>b</plist>")],
         },
         Kext {
-            bundle: AWDL_KEXT,
+            bundle: "ReimsWlanAwdl.kext",
             executable: Some("Contents/MacOS/ReimsWlan"),
             min_kernel: Some("25.0.0"),
             max_kernel: None,
@@ -624,6 +627,16 @@ mod tests {
             files: &[
                 ("Contents/Info.plist", b"<plist>w</plist>"),
                 ("Contents/MacOS/ReimsWlan", b"\xcf\xfa\xed\xfe w"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan15Awdl.kext",
+            executable: Some("Contents/MacOS/ReimsWlan15"),
+            min_kernel: Some("24.6.0"),
+            max_kernel: Some("24.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w15a</plist>"),
+                ("Contents/MacOS/ReimsWlan15", b"\xcf\xfa\xed\xfe w15a"),
             ],
         },
         Kext {
@@ -1251,8 +1264,7 @@ mod tests {
         let d = scratch("kexts");
         let bundles = kexts_in(&d, SET).unwrap();
         let names: Vec<_> = bundles.iter().map(|b| b.file_name().unwrap()).collect();
-        let ours = &["A.kext", "B.kext", AWDL_KEXT][..];
-        assert_eq!(names, [ours, &WIFI_KEXTS[..]].concat());
+        assert_eq!(names, [&["A.kext", "B.kext"][..], &with_awdl()].concat());
         assert_eq!(
             std::fs::read(bundles[0].join("Contents/MacOS/A")).unwrap(),
             b"\xcf\xfa\xed\xfe a"
@@ -1272,8 +1284,15 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The Wi-Fi card's drivers are for a VM with wireless on alone, the one with AWDL for one
-    /// that has AirDrop, before the others; every other kext is for every VM.
+    /// [`WIFI_KEXTS`], each of [`AWDL_KEXTS`] before the plain one of its macOS.
+    fn with_awdl() -> Vec<&'static str> {
+        let (paired, alone) = WIFI_KEXTS.split_at(AWDL_KEXTS.len());
+        let pairs = AWDL_KEXTS.iter().zip(paired).flat_map(|(a, p)| [*a, *p]);
+        pairs.chain(alone.iter().copied()).collect()
+    }
+
+    /// The Wi-Fi card's drivers are for a VM with wireless on alone, those with AWDL for one that
+    /// has AirDrop, each before the plain one of its macOS; every other kext is for every VM.
     #[test]
     fn the_wifi_drivers_are_for_wireless_vms_alone() {
         let names = |drivers| -> Vec<&str> {
@@ -1288,7 +1307,7 @@ mod tests {
         );
         assert_eq!(
             names(WifiDrivers::WithAwdl),
-            [&every[..], &[AWDL_KEXT], &WIFI_KEXTS[..]].concat()
+            [&every[..], &with_awdl()[..]].concat()
         );
     }
 
@@ -1306,7 +1325,7 @@ mod tests {
 
     /// The set embedded, where the checkout has one, is whole: each kext's executable is one of
     /// its files, and its bounds are X.Y.Z. Each driver of the Wi-Fi card it has is one of
-    /// [`WIFI_KEXTS`], or [`AWDL_KEXT`]: a VM without the card would be given it otherwise.
+    /// [`WIFI_KEXTS`] or [`AWDL_KEXTS`]: a VM without the card would be given it otherwise.
     #[test]
     fn the_embedded_set_is_whole() {
         let Some(set) = super::SET else { return };
@@ -1329,8 +1348,8 @@ mod tests {
     }
 
     /// No macOS is given two of the set's Wi-Fi kexts, which are one source built for each of
-    /// macOS 26 and 15 to 11 (guest/wlan): two would match the one device. The one exception is
-    /// [`AWDL_KEXT`], whose place [`the_awdl_driver_comes_right_before_the_plain_one`] holds.
+    /// macOS 26 and 15 to 11 (guest/wlan): two would match the one device. The exceptions are
+    /// [`AWDL_KEXTS`], whose place [`an_awdl_driver_comes_right_before_the_plain_one`] holds.
     #[test]
     fn a_release_is_given_one_wifi_kext_at_most() {
         let Some(set) = super::SET else { return };
@@ -1352,24 +1371,26 @@ mod tests {
         }
     }
 
-    /// The driver with AWDL, in a set that has it, comes after Graft and right before the plain one
+    /// A driver with AWDL, in a set that has it, comes after Graft and right before the plain one
     /// for the same macOS, with the same bounds: both match the card, and Graft takes them in this
     /// order.
     #[test]
-    fn the_awdl_driver_comes_right_before_the_plain_one() {
+    fn an_awdl_driver_comes_right_before_the_plain_one() {
         let at = |set: &[Kext], bundle| set.iter().position(|k| k.bundle == bundle);
-        assert!(at(SET, AWDL_KEXT).is_some());
-        for set in [SET, super::SET.unwrap_or_default()] {
-            let Some(awdl) = at(set, AWDL_KEXT) else {
-                continue;
-            };
-            let plain = &set[awdl + 1];
-            assert_eq!(plain.bundle, WIFI_KEXTS[0]);
-            assert_eq!(
-                (set[awdl].min_kernel, set[awdl].max_kernel),
-                (plain.min_kernel, plain.max_kernel)
-            );
-            assert!(at(set, "Graft.kext").is_none_or(|graft| graft < awdl));
+        for (awdl, plain) in AWDL_KEXTS.into_iter().zip(WIFI_KEXTS) {
+            assert!(at(SET, awdl).is_some());
+            for set in [SET, super::SET.unwrap_or_default()] {
+                let Some(place) = at(set, awdl) else {
+                    continue;
+                };
+                let (awdl, next) = (&set[place], &set[place + 1]);
+                assert_eq!(next.bundle, plain);
+                assert_eq!(
+                    (awdl.min_kernel, awdl.max_kernel),
+                    (next.min_kernel, next.max_kernel)
+                );
+                assert!(at(set, "Graft.kext").is_none_or(|graft| graft < place));
+            }
         }
     }
 
