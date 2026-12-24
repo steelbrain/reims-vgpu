@@ -1218,7 +1218,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   carries the display dropped on, the drop's place over that window's image
   as fractions (clamped to it, with whether it fell on the image at all) and
   the dropped paths. The place is the pointer's: where the host tells whole
-  pixels (Windows, X11), the centre of the pixel the files fell on. A failed post is logged with the endpoint's status or
+  pixels (Windows, X11), the centre of the pixel the files fell on. A failed
+  post is logged with the endpoint's status or
   the I/O fault alone: never the token, never a path, and no debug print of
   the window's settings shows the token. One worker thread
   posts the drops in turn, each within 5 s, reading no more of an answer
