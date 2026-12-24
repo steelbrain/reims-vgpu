@@ -17,6 +17,8 @@
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod c_layout;
 pub mod codec;
+#[cfg(windows)]
+mod com;
 pub mod core;
 #[cfg(any(target_os = "linux", windows))]
 mod dl;

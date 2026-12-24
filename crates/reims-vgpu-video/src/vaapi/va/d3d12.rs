@@ -27,12 +27,10 @@
 //! resources, none (measured on an Intel UHD Graphics 630, driver 31.0.101.2145, Mesa 26.2.7,
 //! 2026-11-26, with programs of our own on D3D12 and libva alone).
 //!
-//! The binding is written by hand: the functions are loaded from `d3d12.dll` and `dxgi.dll` with
-//! `LoadLibraryW` and `GetProcAddress`, as libva is (`super::libva`), and each COM method is
-//! called through its object's vtable at the index the Windows SDK's headers give it (MSYS2
-//! CLANG64's `d3d12.h` and `dxgi1_4.h`, read 2026-11-16). Only methods that return nothing, a
-//! scalar or an `HRESULT` are called: one that returns a structure has another calling
-//! convention. `super::d3d11`'s draws of a picture's planes call through the same binding.
+//! The functions are loaded from `d3d12.dll` and `dxgi.dll`, and each COM method is called
+//! through its object's vtable (`crate::com`) at the index the Windows SDK's headers give it
+//! (MSYS2 CLANG64's `d3d12.h` and `dxgi1_4.h`, read 2026-11-16). `super::d3d11`'s draws of a
+//! picture's planes call through the same binding.
 
 use std::ffi::{CStr, c_void};
 use std::ptr::{NonNull, null, null_mut};
@@ -41,26 +39,9 @@ use std::time::Duration;
 
 use crate::core::sync::Mutex;
 
+pub(super) use crate::com::{Com, Guid, Hresult, check, guid, system_function};
+
 use super::surface::SurfaceFormat;
-
-pub(super) type Hresult = i32;
-
-#[repr(C)]
-pub(super) struct Guid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-pub(super) const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
-    Guid {
-        data1,
-        data2,
-        data3,
-        data4,
-    }
-}
 
 const IID_IDXGI_FACTORY4: Guid = guid(
     0x1bc6_ea02,
@@ -112,9 +93,6 @@ pub(super) const IID_ID3D12_FENCE: Guid = guid(
 );
 
 // The vtable indices of the methods called (the SDK's `<interface>Vtbl` structures).
-const QUERY_INTERFACE: usize = 0;
-const ADD_REF: usize = 1;
-const RELEASE: usize = 2;
 const FACTORY4_ENUM_ADAPTER_BY_LUID: usize = 26;
 pub(super) const DEVICE_CREATE_COMMAND_QUEUE: usize = 8;
 const DEVICE_CREATE_COMMAND_ALLOCATOR: usize = 9;
@@ -187,8 +165,6 @@ struct Luid {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut c_void;
-    fn GetProcAddress(module: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;
     pub(super) fn CreateEventW(
         attributes: *const c_void,
@@ -202,116 +178,6 @@ unsafe extern "system" {
 type CreateDxgiFactory1 = unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> Hresult;
 type D3d12CreateDevice =
     unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *mut c_void) -> Hresult;
-
-/// The address of `symbol` in the system library `library`, loaded once and never unloaded.
-pub(super) fn system_function(library: &str, symbol: &CStr) -> Result<NonNull<c_void>, String> {
-    let wide: Vec<u16> = library.encode_utf16().chain([0]).collect();
-    // SAFETY: `wide` is NUL-terminated UTF-16 naming a system library.
-    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if module.is_null() {
-        return Err(format!(
-            "cannot load {library}: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: `module` is a loaded module, never freed, and `symbol` is NUL-terminated.
-    NonNull::new(unsafe { GetProcAddress(module, symbol.as_ptr()) }).ok_or_else(|| {
-        format!(
-            "{library} has no {}: {}",
-            symbol.to_string_lossy(),
-            std::io::Error::last_os_error()
-        )
-    })
-}
-
-/// `call`'s `HRESULT` as a result: `Err` naming `what` where it failed.
-pub(super) fn check(what: &str, result: Hresult) -> Result<(), String> {
-    if result < 0 {
-        // The HRESULT's bits, as Windows writes them.
-        Err(format!("{what} failed: {:#010x}", result.cast_unsigned()))
-    } else {
-        Ok(())
-    }
-}
-
-/// A COM object we hold one reference of, released when dropped.
-#[derive(Debug)]
-pub(super) struct Com(NonNull<c_void>);
-
-// SAFETY: the objects held are Direct3D 12's, Direct3D 11's and DXGI's. Direct3D 12's and DXGI's,
-// and Direct3D 11's devices, are free-threaded: their methods may be called from any thread. A
-// Direct3D 11 device context is not, and `super::d3d11` calls one only under the lock of its
-// state, from one thread at a time.
-unsafe impl Send for Com {}
-// SAFETY: as above.
-unsafe impl Sync for Com {}
-
-impl Com {
-    /// The object `out` names, made by a call that returned `result`.
-    pub(super) fn made(what: &str, result: Hresult, out: *mut c_void) -> Result<Com, String> {
-        check(what, result)?;
-        NonNull::new(out)
-            .map(Com)
-            .ok_or_else(|| format!("{what} made nothing"))
-    }
-
-    pub(super) fn raw(&self) -> *mut c_void {
-        self.0.as_ptr()
-    }
-
-    /// Another reference of the object (`AddRef`, every COM object's method 1), released when
-    /// dropped.
-    pub(super) fn another(&self) -> Com {
-        // SAFETY: `AddRef` is every COM object's method 1; the reference it adds is the new
-        // `Com`'s, which releases it once.
-        unsafe {
-            let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(ADD_REF);
-            add_ref(self.raw());
-        }
-        Com(self.0)
-    }
-
-    /// The method at `index` of the object's vtable, as `F`.
-    ///
-    /// # Safety
-    ///
-    /// `F` must be the method's signature, with the object as its first argument.
-    pub(super) unsafe fn method<F: Copy>(&self, index: usize) -> F {
-        // SAFETY: a COM object's first field is its vtable, an array of function pointers, of
-        // which the caller names one of the object's interface by its index and signature.
-        unsafe {
-            let vtable = *self.0.as_ptr().cast::<*const *const c_void>();
-            std::mem::transmute_copy::<*const c_void, F>(&*vtable.add(index))
-        }
-    }
-
-    /// The object's interface of `iid` (`QueryInterface`, every COM object's method 0), named
-    /// `what` where it has none.
-    pub(super) fn query(&self, iid: &Guid, what: &str) -> Result<Com, String> {
-        let mut out = null_mut();
-        // SAFETY: `QueryInterface` is every COM object's method 0, given an IID and where to
-        // write the interface.
-        let result = unsafe {
-            let query: unsafe extern "system" fn(
-                *mut c_void,
-                *const Guid,
-                *mut *mut c_void,
-            ) -> Hresult = self.method(QUERY_INTERFACE);
-            query(self.raw(), iid, &mut out)
-        };
-        Com::made(what, result, out)
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: `Release` is every COM object's method 2, and this reference is ours.
-        unsafe {
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(RELEASE);
-            release(self.raw());
-        }
-    }
-}
 
 /// A Direct3D 12 device on the display's adapter, and its copy queue. While it lives, the device
 /// makes one video decode queue, which every ask for one gets (`super::decode_queue`).
@@ -1233,23 +1099,6 @@ pub(crate) fn device_of(
     kept.get_or_init(|| Device::new(luid))
         .as_ref()
         .map_err(Clone::clone)
-}
-
-#[cfg(test)]
-impl Com {
-    /// The references the object has beside the one this holds: `AddRef`, then `Release`, which
-    /// answers the object's count after it, ours among them.
-    pub(super) fn references_beside_ours(&self) -> u32 {
-        // SAFETY: `AddRef` and `Release` are every COM object's methods 1 and 2: the reference
-        // added is released at once, and the one this holds stays.
-        let count = unsafe {
-            let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(ADD_REF);
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(RELEASE);
-            add_ref(self.raw());
-            release(self.raw())
-        };
-        count - 1
-    }
 }
 
 /// The references the default adapter's Direct3D 12 device has beside one of ours: the device
