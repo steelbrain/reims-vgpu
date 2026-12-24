@@ -546,8 +546,8 @@ if [[ $OS == Linux && -r /etc/os-release ]]; then
   distro_like="$(. /etc/os-release && echo "${ID_LIKE:-}")"
 fi
 # The library (cargo xtask dist: binutils's ld, nm, objcopy and ar for the
-# archive it installs; CMake and the X11, Wayland, xkbcommon and EGL headers
-# for SDL3's video, which it builds from source), and QEMU (glib, pixman, libslirp; GTK 3 for
+# archive it installs; CMake and the X11, Wayland, libdecor, xkbcommon and EGL
+# headers for SDL3's video, which it builds from source), and QEMU (glib, pixman, libslirp; GTK 3 for
 # its own window, which a VM on VMware SVGA shows its display in; pipewire,
 # pulse and ALSA for its audio backends; libusb for USB passthrough; the
 # SPICE server for -spice; gnutls for the arm64 VMs' AES; zstd for qcow2's

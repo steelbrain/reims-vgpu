@@ -41,8 +41,8 @@ env:
   # The cbindgen the committed header is made with (xtask/src/header.rs, CBINDGEN_VERSION).
   CBINDGEN_VERSION: 0.29.4
   # Ubuntu's packages a build of the library on Linux needs beyond the image's: SDL3's video, which
-  # the window crate builds from its source (CMake, and the X11, Wayland, xkbcommon and EGL
-  # headers), as scripts/install-ctl.sh installs them.
+  # the window crate builds from its source (CMake, and the X11, Wayland, libdecor,
+  # xkbcommon and EGL headers), as scripts/install-ctl.sh installs them.
   LIBRARY_APT: >-
     cmake clang libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev
     libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libwayland-bin libdecor-0-dev libegl-dev
