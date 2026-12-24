@@ -392,7 +392,7 @@ impl RtPlatform {
     ///   the counts line of an exit after a let-go is written after the teardown;
     /// - rt's `Device::quiesce`, so that the drop's wait for rt's threads and GPU work, which
     ///   has no deadline, finds them ended. Where it answers false, the device is kept to the
-    ///   exit, and `Err` says so;
+    ///   exit, and `Err` says so, with rt's gauges of it;
     /// - the drop of the platform's handle, on this thread, which tears the device down where it
     ///   was rt's last; then the wait for the teardown, rt's own
     ///   (`Instance::wait_until_devices_torn_down` of the instance the device was made on): its
@@ -447,7 +447,9 @@ impl RtPlatform {
                 instance: None,
             });
             return Err(format!(
-                "rt's threads or GPU work on {named}, which its quiesce did not see end,"
+                "rt's threads or GPU work on {named}, which its quiesce did not see end (its \
+                 gauges {:?}),",
+                counters.gauges()
             ));
         }
         let instance = device.instance().clone();
@@ -613,16 +615,22 @@ impl Platform for RtPlatform {
         // The let-gos in progress before the unended, which one adds its device to before it
         // returns: read the other way, a device could go from one to the other unseen.
         let letting_go = self.letting_go.load(Ordering::SeqCst);
-        let unended = (self.unended.lock().iter())
-            .filter(|unended| !unended.ended())
-            .count();
-        let live = usize::from(live.is_some())
-            .saturating_add(letting_go)
-            .saturating_add(unended);
+        let mut gauges: Vec<rt::Gauges> = (live.iter())
+            .map(|device| device.rt().counters().gauges())
+            .collect();
+        let made = gauges.len();
+        let mut unended = 0_usize;
+        for kept in (self.unended.lock().iter()).filter(|unended| !unended.ended()) {
+            unended = unended.saturating_add(1);
+            gauges.extend((kept.device.iter()).map(|device| device.rt().counters().gauges()));
+        }
+        let live = made.saturating_add(letting_go).saturating_add(unended);
         if live > 0 {
             log::debug!(
                 target: "reims_vgpu_vulkan::let_go",
-                "{live} GPU devices live at the exit: the process ends with _exit"
+                "{live} GPU devices live at the exit, {letting_go} of them in a let-go and \
+                 {unended} kept by one that ran out of its bound: the process ends with _exit; \
+                 rt's gauges {gauges:?}"
             );
         }
         parked && live == 0
