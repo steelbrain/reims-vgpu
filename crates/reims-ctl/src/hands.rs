@@ -320,14 +320,17 @@ impl<'a> Hands<'a> {
         self.hold(mods, false)
     }
 
-    /// Wheel steps at `at`: `down` of them down, or up where it is less than 0, and `right`.
+    /// Scrolls at `at`: `down` wheel steps towards the end of what is there, or towards its start
+    /// where it is less than 0, and `right`. macOS's natural scrolling, which is on unless its user
+    /// turned it off, moves a page with the wheel as with a finger: a wheel turned up shows more of
+    /// its end.
     pub fn scroll(&mut self, at: Spot, down: i32, right: i32, mods: Mods) -> Result<()> {
         self.hover(at)?;
         self.rest(STEP)?;
         self.hold(mods, true)?;
         for (steps, more, less) in [
-            (down, "wheel-down", "wheel-up"),
-            (right, "wheel-right", "wheel-left"),
+            (down, "wheel-up", "wheel-down"),
+            (right, "wheel-left", "wheel-right"),
         ] {
             let wheel = if steps > 0 { more } else { less };
             for _ in 0..steps.unsigned_abs() {
@@ -533,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scroll_is_wheel_steps_each_way() {
+    fn a_scroll_turns_the_wheel_as_natural_scrolling_has_it() {
         let (_dir, t, seen) = noted("hands-scroll");
         Hands::on(t, NEVER)
             .scroll(Spot(0.0, 0.0), 2, -1, Mods::NONE)
@@ -542,9 +545,9 @@ mod tests {
             *seen.lock().unwrap(),
             [
                 "x0 y0",
-                "wheel-down+ wheel-down-",
-                "wheel-down+ wheel-down-",
-                "wheel-left+ wheel-left-"
+                "wheel-up+ wheel-up-",
+                "wheel-up+ wheel-up-",
+                "wheel-right+ wheel-right-"
             ]
         );
     }

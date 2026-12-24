@@ -258,6 +258,9 @@ pub enum Cmd {
         of: OfPicture,
     },
     /// Turn the mouse wheel at a spot of a running VM's screen
+    ///
+    /// Turn the mouse wheel at a spot of a running VM's screen. It goes the other way where the VM's
+    /// user turned macOS's natural scrolling off.
     #[command(after_help = HANDS_HELP)]
     Scroll {
         name: String,

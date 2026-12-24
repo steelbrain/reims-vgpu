@@ -43,6 +43,8 @@ picture, where the client says; it replaces none.
 - **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
   out different. Text with a character that a US keyboard doesn't have, such as é, isn't typed at
   all, and the client is told which one.
+- **Scrolling follows macOS's natural scrolling**, which is on unless you turned it off. With it off
+  in the VM, pages scroll the other way.
 - **The mouse needs a VM with one display.** With two or more plugged in, the client gets pictures and
   can type, and is told why it can't click. `reims-ctl displays mac --disconnect 1` unplugs one.
 - **What the VM shows can mislead the client.** A web page or a mail can hold text written to make an

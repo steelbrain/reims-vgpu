@@ -485,7 +485,8 @@ fn tools() -> Vec<Value> {
         tool(
             "scroll",
             false,
-            "Turn the mouse wheel at a spot of a picture",
+            "Turn the mouse wheel at a spot of a picture. Where the VM's user turned macOS's natural \
+             scrolling off, it goes the other way: look at the picture",
             json!({
                 "vm": vm, "view": view, "x": x, "y": y,
                 "down": { "type": "integer", "minimum": -100, "maximum": 100, "description":
