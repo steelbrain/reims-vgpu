@@ -76,21 +76,34 @@ inline bool rwlnPutSecurity(void *data, const RwlNetwork &network, const uint8_t
 	return there;
 }
 
-// All of its elements (AP_IE_LIST), as many as there is room for.
-static constexpr size_t kRwlnElementsSize = 0x408;
-inline void rwlnPutElements(void *data, const RwlNetwork &network, const uint8_t *elements)
+// All of its elements (AP_IE_LIST), as many as there is room for. macOS 13 and 14 have the room in
+// the block itself; macOS 12 gives a buffer of its own, by its length and its address.
+static constexpr size_t kRwlnElementsRoom = 0x400;
+static constexpr size_t kRwlnElementsSize = RWLN_MACOS >= 13 ? 8 + kRwlnElementsRoom : 0x10;
+inline bool rwlnPutElements(void *data, const RwlNetwork &network, const uint8_t *elements)
 {
-	uint32_t used = 0;
+#if RWLN_MACOS >= 13
 	memset(data, 0, kRwlnElementsSize);
-	rwlnPut<uint32_t>(data, 0, 1);
+	auto *const to = static_cast<uint8_t *>(data) + 8;
+	const uint32_t room = kRwlnElementsRoom;
+#else
+	auto *const to = rwlnGet<uint8_t *>(data, 8);
+	const uint32_t given = rwlnGet<uint32_t>(data, 4);
+	const uint32_t room = given < kRwlnElementsRoom ? given : kRwlnElementsRoom;
+	if (!to)
+		return false;
+#endif
+	uint32_t used = 0;
 	rwlnElements(elements, network.elements_length, [&](uint8_t, const uint8_t *body,
 	                                                     uint8_t length) {
-		if (used + 2u + length > kRwlnElementsSize - 8)
+		if (used + 2u + length > room)
 			return;
-		memcpy(static_cast<uint8_t *>(data) + 8 + used, body - 2, length + 2u);
+		memcpy(to + used, body - 2, length + 2u);
 		used += 2u + length;
 	});
+	rwlnPut<uint32_t>(data, 0, 1);
 	rwlnPut<uint32_t>(data, 4, used);
+	return true;
 }
 
 // --- What the station does ----------------------------------------------------------------------

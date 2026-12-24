@@ -260,6 +260,10 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 	}
 	if (!data && !block->bare)
 		return EINVAL;
+	if (data && !rwlnInKernel(data)) { // a program's, which stops the machine if it is written here
+		refuse(number, set);
+		return EFAULT;
+	}
 	const size_t size = set ? block->set : block->get;
 	void *const room = IOMallocZero(kRwlnBlockMax);
 	if (!room)

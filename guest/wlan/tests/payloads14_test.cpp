@@ -81,10 +81,29 @@ void joined()
 	          d[0x108] == 0xee,
 	      "the security element");
 	check(!rwlnPutSecurity(d.data(), network(14), kElements), "an open network has none");
-	rwlnPutElements(d.data(), network(sizeof(kElements)), kElements);
-	check(rwlnGet<uint32_t>(d.data(), 4) == kWhole && std::memcmp(&d[8], kElements, kWhole) == 0 &&
-	          d[0x408] == 0xee,
+#if RWLN_MACOS >= 13
+	check(rwlnPutElements(d.data(), network(sizeof(kElements)), kElements) &&
+	          rwlnGet<uint32_t>(d.data(), 4) == kWhole &&
+	          std::memcmp(&d[8], kElements, kWhole) == 0 && d[0x408] == 0xee,
 	      "all of the elements");
+#else
+	std::vector<uint8_t> list(0x401, 0xee);
+	rwlnPut<uint32_t>(d.data(), 4, 0x400);
+	rwlnPut<uint8_t *>(d.data(), 8, list.data());
+	d[0x10] = 0xee;
+	check(rwlnPutElements(d.data(), network(sizeof(kElements)), kElements) &&
+	          rwlnGet<uint32_t>(d.data(), 4) == kWhole &&
+	          rwlnGet<uint8_t *>(d.data(), 8) == list.data() && d[0x10] == 0xee &&
+	          std::memcmp(list.data(), kElements, kWhole) == 0 && list[kWhole] == 0xee,
+	      "all of the elements, in the caller's buffer");
+	rwlnPut<uint32_t>(d.data(), 4, 1);
+	list[0] = 0xee;
+	check(rwlnPutElements(d.data(), network(sizeof(kElements)), kElements) &&
+	          rwlnGet<uint32_t>(d.data(), 4) == 0 && list[0] == 0xee,
+	      "no more of them than the buffer holds");
+	rwlnPut<uint8_t *>(d.data(), 8, nullptr);
+	check(!rwlnPutElements(d.data(), network(sizeof(kElements)), kElements), "and none with no buffer");
+#endif
 	check(rwlnUpperOf(RWL_SECURITY_OPEN) == 0 && rwlnUpperOf(RWL_SECURITY_WPA2) == 8 &&
 	          rwlnUpperOf(RWL_SECURITY_WPA3) == 0x1000,
 	      "the kinds of security");

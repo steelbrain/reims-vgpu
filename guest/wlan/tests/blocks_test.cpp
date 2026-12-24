@@ -17,7 +17,7 @@ int main()
 	without += rwlnBlock(number, #method[0] == 's') == nullptr;
 	RWLN_NUMBERED(RWLN_SIZED)
 #undef RWLN_SIZED
-	check(without == (RWLN_MACOS >= 13 ? 0 : 2), "every request has a block, but for two on macOS 12");
+	check(without == (RWLN_MACOS >= 13 ? 0 : 1), "every request has a block, but for one on macOS 12");
 	for (const RwlnBlock &block : kRwlnBlocks) {
 		check(block.get <= kRwlnBlockMax && block.set <= kRwlnBlockMax, "a block fits the room");
 		for (const RwlnBlock &other : kRwlnBlocks)
@@ -26,6 +26,10 @@ int main()
 	check(rwlnBlock(0xb, false)->get == sizeof(void *), "a scan's result is given by its address");
 	check(rwlnBlock(0x16, true)->bare, "macOS leaves with no block too");
 	check(!rwlnBlock(0x23f, false) && !rwlnBlock(0xb, true), "what is not taken has no block");
+
+	check(rwlnInKernel(reinterpret_cast<void *>(0xffffffba71737c78)) &&
+	          !rwlnInKernel(reinterpret_cast<void *>(0x00007ff7bfeff000)),
+	      "a program's memory is told from the kernel's");
 
 	static uint8_t room[kRwlnBlockMax];
 	uint8_t given[32];

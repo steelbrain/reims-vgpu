@@ -21,8 +21,9 @@ struct RwlnBlock {
 };
 
 // A Wi-Fi driver of these releases keeps a scan's result itself: its block has room for the
-// result's address. macOS 12 does the same with the elements of the network joined, and gives the
-// network itself in a block of a size not known here, so there neither has an entry.
+// result's address. For the elements of the network joined, macOS 12 gives the address of a buffer.
+// Its request for that network itself comes with the asking program's own memory, which a driver
+// cannot write as it stands, so there it is refused.
 static constexpr RwlnBlock kRwlnBlocks[] = {
     {0x01, 0x28, 0, false},    // SSID
     {0x02, 0x0c, 0, false},    // AUTH_TYPE
@@ -45,9 +46,7 @@ static constexpr RwlnBlock kRwlnBlocks[] = {
     {0x2b, 0x40, 0, false},    // DRIVER_VERSION
     {0x2c, 0x40, 0, false},    // HARDWARE_VERSION
     {0x2e, 0x108, 0, false},   // RSN_IE
-#if RWLN_MACOS >= 13
-    {0x30, 0x408, 0, false}, // AP_IE_LIST
-#endif
+    {0x30, RWLN_MACOS >= 13 ? 0x408 : 0x10, 0, false}, // AP_IE_LIST
     {0x32, 0x08, 0, false},    // ASSOCIATION_STATUS
     {0x33, 0x08, 0x08, false}, // COUNTRY_CODE
     {0x37, 0x08, 0, false},    // GUARD_INTERVAL
@@ -76,6 +75,12 @@ inline const RwlnBlock *rwlnBlock(int number, bool set)
 		if (block.number == number)
 			return (set ? block.set != 0 || block.bare : block.get != 0) ? &block : nullptr;
 	return nullptr;
+}
+
+// Whether an address is the kernel's own: on x86-64 all of them, and no program's, have the top bit.
+inline bool rwlnInKernel(const void *address)
+{
+	return static_cast<int64_t>(reinterpret_cast<uintptr_t>(address)) < 0;
 }
 
 // Has `take` answer in `room`, kRwlnBlockMax bytes that are clear, in place of the caller's block:

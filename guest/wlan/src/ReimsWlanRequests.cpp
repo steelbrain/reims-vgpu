@@ -340,9 +340,9 @@ IOReturn ReimsWlanInterface::getAP_IE_LIST(apple80211_ap_ie_data *data)
 	if (!hostLink.told)
 		return kNotAssociated;
 	IOLockLock(linkLock);
-	rwlnPutElements(data, network, elements);
+	const bool given = rwlnPutElements(data, network, elements);
 	IOLockUnlock(linkLock);
-	return kIOReturnSuccess;
+	return given ? kIOReturnSuccess : kIOReturnBadArgument;
 }
 
 IOReturn ReimsWlanInterface::getASSOCIATION_STATUS(apple80211_assoc_status_data *data)
