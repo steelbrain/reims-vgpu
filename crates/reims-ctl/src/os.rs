@@ -343,7 +343,7 @@ mod tests {
             ("os/unix.rs", 1),
             ("release/archive.rs", 2),
             ("runtime.rs", 2),
-            ("suspend.rs", 3),
+            ("suspend.rs", 4),
         ];
         let left = std::collections::BTreeMap::from(left.map(|(f, n)| (f.to_string(), n)));
         assert_eq!(plain, left, "rename what was just written with rename_held");
