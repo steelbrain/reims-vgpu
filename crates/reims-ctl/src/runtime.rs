@@ -1911,16 +1911,19 @@ fn context_of(
         audio_backend: default_audio_backend(vm, backends),
         sound: crate::os::sound_devices(),
         // The host's pinnable devices on the backend this VM's streams will use, so a start sees a
-        // pinned microphone or speaker that the host no longer has; only worth listing where the
-        // VM has audio on and a device could be pinned.
+        // pinned microphone or speaker that the host no longer has. Listed only where a stream is
+        // actually pinned, so a start with audio on but nothing pinned never waits on the host's
+        // sound tools.
         pinnable: {
+            let pinned = vm.config.audio.input.pinned().is_some()
+                || vm.config.audio.output.pinned().is_some();
             let backend = vm
                 .config
                 .audio
                 .backend
                 .clone()
                 .unwrap_or_else(|| default_audio_backend(vm, backends));
-            if vm.config.audio.enabled && crate::qemu::backend_pins(&backend) {
+            if pinned && vm.config.audio.enabled && crate::qemu::backend_pins(&backend) {
                 crate::os::pinnable_devices(&backend)
             } else {
                 crate::os::PinnableDevices::default()

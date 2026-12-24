@@ -2873,12 +2873,14 @@ impl App {
                  device). Pinning a specific device needs a Linux host (PipeWire, PulseAudio or \
                  ALSA); this host uses the system default."
             };
+            let can_list = can_pin && devices.missing_tool.is_none();
             fields.push(audio_stream_field(
                 "audio_input",
                 "Microphone",
                 &c.audio.input,
                 &devices.inputs,
                 can_pin,
+                can_list,
                 mic_help,
             ));
             fields.push(audio_stream_field(
@@ -2887,6 +2889,7 @@ impl App {
                 &c.audio.output,
                 &devices.outputs,
                 can_pin,
+                can_list,
                 speaker_help,
             ));
         }
@@ -3116,14 +3119,23 @@ impl App {
                         crate::webcam::refuse_taken(vm)?;
                     }
                     // A device pin only works on a Linux backend (pipewire/pa/alsa); refuse saving
-                    // one where this host can't honour it, so no one chooses a microphone and the
-                    // guest records a different one.
+                    // one this save newly pins where this host can't honour it, so no one chooses a
+                    // microphone and the guest records a different one. Only a pin this save
+                    // changes is refused: a pin left as it was (its row may even be hidden, with
+                    // the audio off, or absent on an arm64 VM under Windows) is the start's to
+                    // handle, which turns the microphone off and the speaker to the default.
                     if !crate::qemu::host_can_pin(&vm.config.audio.backend, self.host) {
-                        for (label, s) in [
-                            ("Microphone", &vm.config.audio.input),
-                            ("Speaker", &vm.config.audio.output),
+                        for (label, old, new) in [
+                            (
+                                "Microphone",
+                                &was.config.audio.input,
+                                &vm.config.audio.input,
+                            ),
+                            ("Speaker", &was.config.audio.output, &vm.config.audio.output),
                         ] {
-                            if let Some(d) = s.pinned() {
+                            if let Some(d) = new.pinned()
+                                && new != old
+                            {
                                 bail!(
                                     "this host's audio backend can't pin a device, so {label} \
                                      {d:?} can't be saved: set it to off or default. Pinning a \
@@ -3959,15 +3971,18 @@ fn webcam_field(current: &Webcam, devices: &[usb::HostDevice]) -> Field {
 
 /// A microphone or speaker field: Off, System default, then each host device of `devices` by the
 /// name a person knows it by ([`crate::os::PinnableDevice::label`]), the technical name stored as
-/// the value. A pinned device not in the list (unplugged, or from another host) is kept, marked, so
-/// the person sees what is set. On a host that can't pin, only Off and System default are offered,
-/// and a device the saved config still names is shown marked.
+/// the value. A pinned device not in the list is kept and marked, so the person sees what is set:
+/// "(not connected)" where the host was listed and has no such device (`can_list`), or "(not
+/// checked here)" where the host's devices could not be listed (no pactl), which is not the same as
+/// absent. On a host that can't pin, only Off and System default are offered, and a device the
+/// saved config still names is shown marked.
 fn audio_stream_field(
     key: &'static str,
     label: &str,
     current: &crate::vm::AudioStream,
     devices: &[crate::os::PinnableDevice],
     can_pin: bool,
+    can_list: bool,
     help: &str,
 ) -> Field {
     use crate::vm::AudioStream;
@@ -3979,7 +3994,12 @@ fn audio_stream_field(
         if let AudioStream::Device(name) = current
             && !options.iter().any(|o| o.0 == *name)
         {
-            options.push((name.clone(), format!("{name} (not connected)")));
+            let mark = if can_list {
+                format!("{name} (not connected)")
+            } else {
+                format!("{name} (not checked here; install pactl to list the host's devices)")
+            };
+            options.push((name.clone(), mark));
         }
     } else if let AudioStream::Device(name) = current {
         options.push((
@@ -7317,7 +7337,15 @@ mod tests {
         // A pinning host: Off, System default, then each device by its description, the name
         // stored as the value; a device without a description falls back to its name.
         let pinned = AudioStream::Device("alsa_input.pci.analog".into());
-        let f = audio_stream_field("audio_input", "Microphone", &pinned, &devices, true, "h");
+        let f = audio_stream_field(
+            "audio_input",
+            "Microphone",
+            &pinned,
+            &devices,
+            true,
+            true,
+            "h",
+        );
         assert_eq!(
             options(&f),
             opts(&[
@@ -7328,14 +7356,35 @@ mod tests {
             ])
         );
 
-        // A pinned device the host no longer lists is kept at the end, marked not connected.
+        // A pinned device the host lists but no longer has is kept at the end, marked not
+        // connected.
         let gone = AudioStream::Device("unplugged_mic".into());
-        let f = audio_stream_field("audio_input", "Microphone", &gone, &devices, true, "h");
+        let f = audio_stream_field(
+            "audio_input",
+            "Microphone",
+            &gone,
+            &devices,
+            true,
+            true,
+            "h",
+        );
         assert_eq!(
             options(&f).last().unwrap(),
             &(
                 "unplugged_mic".to_string(),
                 "unplugged_mic (not connected)".to_string()
+            )
+        );
+
+        // Where the host's devices can't be listed (no pactl, can_list false), a pin is marked not
+        // checked rather than not connected: it is not known to be absent.
+        let f = audio_stream_field("audio_input", "Microphone", &gone, &[], true, false, "h");
+        assert_eq!(
+            options(&f).last().unwrap(),
+            &(
+                "unplugged_mic".to_string(),
+                "unplugged_mic (not checked here; install pactl to list the host's devices)"
+                    .to_string()
             )
         );
 
@@ -7346,6 +7395,7 @@ mod tests {
             &AudioStream::Default,
             &[],
             false,
+            false,
             "h",
         );
         assert_eq!(
@@ -7354,7 +7404,7 @@ mod tests {
         );
 
         // But a saved device on such a host is shown, marked, so the person sees what is set.
-        let f = audio_stream_field("audio_output", "Speaker", &gone, &[], false, "h");
+        let f = audio_stream_field("audio_output", "Speaker", &gone, &[], false, false, "h");
         assert_eq!(
             options(&f).last().unwrap(),
             &(
