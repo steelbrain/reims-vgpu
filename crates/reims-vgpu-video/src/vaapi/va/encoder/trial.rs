@@ -68,16 +68,19 @@ pub fn hevc_to_try(display: &Display) -> Option<Vec<EncoderSupport>> {
 pub fn hevc_trial(display: &Display) -> Result<(), String> {
     let listed = hevc_to_try(display)
         .ok_or("the driver does not list both HEVC Main and Main 10 at a constant QP")?;
-    for support in &listed {
-        let runs = [
-            (1920, 1080, Order::Display),
-            (1366, 766, Order::Display),
-            (1366, 766, Order::Coding),
-        ];
-        for (width, height, order) in runs {
-            tried(display, support, (width, height), order)
-                .map_err(|why| format!("{:?} at {width}x{height}: {why}", support.profile))?;
-        }
+    listed.iter().try_for_each(|support| hevc_trial_of(display, support))
+}
+
+/// [`hevc_trial`] of the one profile of `support`.
+pub fn hevc_trial_of(display: &Display, support: &EncoderSupport) -> Result<(), String> {
+    let runs = [
+        (1920, 1080, Order::Display),
+        (1366, 766, Order::Display),
+        (1366, 766, Order::Coding),
+    ];
+    for (width, height, order) in runs {
+        tried(display, support, (width, height), order)
+            .map_err(|why| format!("{:?} at {width}x{height}: {why}", support.profile))?;
     }
     Ok(())
 }

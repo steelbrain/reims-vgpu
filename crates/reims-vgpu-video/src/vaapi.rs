@@ -55,5 +55,5 @@ pub(crate) use va::gated;
 
 pub use va::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    QualityLevel, VideoEncoder, encoder_support, hevc_to_try, hevc_trial,
+    QualityLevel, VideoEncoder, encoder_support, hevc_to_try, hevc_trial, hevc_trial_of,
 };
