@@ -808,11 +808,10 @@ IOReturn ReimsWlanAwdl::getAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
 		rwlnPut<uint32_t>(keptState, 4, RWL_AWDL_MASTER);
 		memcpy(keptState + 8, self, 6);
 	}
-	memcpy(static_cast<void *>(data), keptState, kRwlnAwdlStateTold);
+	memcpy(static_cast<void *>(data), keptState, sizeof(keptState));
 	return kIOReturnSuccess;
 }
 
-// macOS 15 asks for the state in a block of two words, and sets it in the whole one.
 IOReturn ReimsWlanAwdl::setAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
 {
 	RWLN_TAKE(setAWDL_SYNC_STATE);
