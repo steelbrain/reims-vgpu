@@ -10,7 +10,7 @@ clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 [sources]
 "crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "8e9ec969282e6fb5e2ceecaaceffff27dfacf4b983cd2d51530fef33dbf397ba"
 "crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h" = "bdb2b09ae34ee3c4ac76689a5dbd07c1e355ab78c5792e7a9bf25b26c90ca73b"
-"guest/Makefile" = "e59032242de15e5e737ded8b93ffc6463d5d89709318cb33259a31d4e765ab54"
+"guest/Makefile" = "e3988c32b691f677cae85115992bd256c96a15711cddeffe50167223c571a8bd"
 "guest/bundle/Info.plist" = "573c1f2fca18f70c3311818493247c3a6843cee92554a6ceffce042e476c1a97"
 "guest/bundle/Makefile" = "2929a7c4da69b8cab14675150e0350f1cad44f576a354bbdfa8536a029cd6033"
 "guest/bundle/src/RgfxAirArguments.cpp" = "89a0ccfbd32a63c130dd947074312c8e4c56791b6af1b20c6366a3b824ee0f86"
@@ -493,7 +493,7 @@ clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 "guest/rgfxgate/src/rgfx_vm_present.h" = "7894ae92266c8c25dc0eb5c47f4099f026ae33050e5eff4a4a0a67339700e49b"
 "guest/rgfxgate/src/rgfx_xstate.h" = "8573bd8faa7e741b90057100fa494278a16ad5bba66770b05f3f5613ac2843ce"
 "guest/rgfxgate/tools/pack-payload.py" = "e07a0e06d975f0fcdbb2076b5e45337659c3f404482397f0ebc423deb6e277a5"
-"guest/tools/prebuilt.py" = "ceabda1a50e2f98965dd7e8550a0497d20f53e3d7967753d30a11fd038f50121"
+"guest/tools/prebuilt.py" = "7726aab0aae32a96c15b2c9ae3e1cc6100046a19aea8d8cb78edba1bd5003fbb"
 
 [outputs]
 "Graft-arm64e.kext/Contents/Info.plist" = "1066bffc44b64b2682a564c1035c80ea71fddf49b7492b84b7102072ea182135"
