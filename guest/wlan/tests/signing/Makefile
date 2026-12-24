@@ -14,7 +14,7 @@ SDK     ?= $(shell xcrun --sdk macosx --show-sdk-path)
 KERNEL   = $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
 
 ARCH = -arch arm64e -isysroot $(SDK) -mmacosx-version-min=13.0
-CXXFLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -DKERNEL -Os -Wall -Wextra -Werror -std=c++17 \
+CXXFLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I. -DKERNEL -Os -Wall -Wextra -Werror -std=c++17 \
 	-fapple-kext -fno-rtti -fno-exceptions $(if $(filter wrong,$(DECLARED)),-DSIGN_WRONG)
 HEADERS = SignFamily.hpp SignChild.hpp
 OBJECTS = $(BUILD)/SignChild.o
