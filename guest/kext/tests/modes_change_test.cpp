@@ -9,7 +9,7 @@ int main()
 {
 	// A display that is up: a change is published at the refresh's answer, once.
 	{
-		RgfxModesChange c = {true, true};
+		RgfxModesChange c = {true, true, true};
 		c.reset();
 		check(!c.started(), "a start with no change since it published owes nothing");
 		check(!c.refreshed(), "a refresh that changed nothing publishes nothing");
