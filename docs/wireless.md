@@ -20,6 +20,8 @@ An Apple silicon VM has these limits for now:
 - macOS 27 shows no Wi-Fi. Its Wi-Fi system differs from macOS 26's, and we have no driver for it
   yet. If you let `reims-ctl` pick the newest macOS for the VM, you get 27.
 - It has no Bluetooth.
+- macOS doesn't show the Wi-Fi icon in the menu bar at first. To see it, open System Settings > Menu
+  Bar and tick Wi-Fi. You can also choose a network in System Settings > Wi-Fi.
 
 macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, on Linux
 through NetworkManager. There's one connection for both, so what you do in the VM can change your
