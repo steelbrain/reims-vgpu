@@ -261,6 +261,18 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
 
 - **U40. VideoToolbox's hardware HEVC encoder on the M3 Max waits minutes to complete the frames of a session that may reorder, then fails.** A 1080p HEVC Main session with `AllowFrameReordering` true, given eight frames, waited about four minutes in `VTCompressionSessionCompleteFrames` and then failed it with −17691; an H.264 High session so made completed its eight frames at once, in decode order (**measured**, macOS 27.0.1, 2026-12-03, potluck job 85234). The arm never lets a session reorder (`reims-vgpu-video/src/videotoolbox/encoder.rs`, module doc), so no guest meets it; the measurement test leaves HEVC's reordering out.
 
+- **U41. Mesa 26.3's D3D12 VA-API driver decodes some streams of 10-bit VP9 wrong, and answers success.**
+  On an Intel UHD 630 under Windows, Mesa 26.3.2, 5 of 24 decodes of the profile 2 test stream
+  gave all 24 pictures wrong, and the other 19 gave them right (**measured**, 2026-12-24, potluck
+  job 118692, each in a process of its own or beside one other decoder). The wrong pictures are the
+  same bytes each time, about 95% of them zero, and the first is wrong already, so it is not a
+  reference gone astray. One of the 5 was the first decode of its process, so no decoder before
+  it is needed. Profile 0 was right in 38 of 38, the resizing stream in 17 of 17,
+  H.264 in 50 and HEVC at 8 and 10 bits in 46. Whether our buffers or the driver's work is at
+  fault is not known.
+  - What a guest sees: a 10-bit VP9 video dark or garbled from its first picture, until it is
+    opened again. Only an arm64 guest hands the host VP9, so no Intel Mac guest meets it.
+
 - **U39. Mesa 26.2's D3D12 VA-API driver drops a VP9 inter frame that shrinks, and answers success.**
   `vaapi::va::vp9::tests::a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames`
   fails at "resizing: frame 8", the stream's first shrink (352x288 to 176x144), on an Intel UHD
@@ -281,16 +293,18 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
     context per size, [vaapi.md](vaapi.md)), each picture gives its own `frame_width` and
     `frame_height`, and the reference slots keep their surfaces. radeonsi and iHD decode the
     stream to libvpx's MD5s.
-  - What a guest sees before 26.3: stale pictures from a VP9 stream's shrinking inter frame on, with no
-    decode error, most likely until the next key frame. Streams that keep one size decode right.
+  - What a guest sees before 26.3: stale pictures from a VP9 stream's shrinking inter frame on,
+    with no decode error, most likely until the next key frame. Streams that keep one size decode right.
   - A stream of spatial layers, a video call's, shrinks at every sample but its first, so on
     Windows the arm refuses each sample that shows more than one frame, and the guest's app
     decodes the stream itself (`Decoder::refuse_layers`, `crates/reims-vgpu-video/src/codec/vp9`,
-    asked for in `crates/reims-vgpu-video/src/vaapi/va/vp9.rs`). **What lifts it:** a Mesa whose
-    driver decodes a shrinking inter frame right, that is, one on which the resizing test above
-    passes on Windows. Then the call goes, and with it the Windows half of
-    `a_stream_of_spatial_layers_decodes_to_libvpx_frames`, whose other half then runs there and
-    has to pass.
+    asked for in `crates/reims-vgpu-video/src/vaapi/va/vp9.rs`). Mesa 26.3.2 does not lift it: with
+    the refusal taken out, the UHD 630 decoded the layered test stream's 20 pictures to zeros in
+    each of 20 runs, as the first decoder of a process and after others, with no error, though it
+    passes the resizing test and decodes a key frame and a smaller inter frame of one sample
+    right (**measured**, 2026-12-24, potluck job 118692; why is not known). **What lifts it:** a
+    Mesa on which `a_stream_of_spatial_layers_decodes_to_libvpx_frames` passes on Windows with the
+    call gone.
   - No workaround for the rest: a software path chosen by driver version would key on the
     driver's identity, and one chosen for every shrinking VP9 stream would take hardware decode
     where it is right.
