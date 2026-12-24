@@ -24,7 +24,13 @@ const char kOwner[] = TEXT_OF(BUNDLE_ID);
 #undef TEXT_OF
 #undef TEXT
 // On the device, the macOS the kext did not start on.
+#if RWLN_AWDL
+const char kRefused[] = "ReimsWlanAwdlUnknownKernel";
+#define RWLN_WITHOUT "AWDL" // the kext without it takes the device then
+#else
 const char kRefused[] = "ReimsWlanUnknownKernel";
+#define RWLN_WITHOUT "Wi-Fi"
+#endif
 // What an adapter answers for a request it does not take: ENOTSUP's own value.
 constexpr int kProhibited = 0x3a;
 
@@ -180,7 +186,8 @@ IOService *ReimsWlan::probe(IOService *provider, SInt32 *score)
 	if (!rwlnKernelKnown(version)) {
 		// In the registry too, where Graft's own refusals are.
 		provider->setProperty(kRefused, version);
-		IOLog("ReimsWlan: no Wi-Fi on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
+		IOLog("ReimsWlan: no " RWLN_WITHOUT
+		      " on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
 		      version);
 		return nullptr;
 	}
