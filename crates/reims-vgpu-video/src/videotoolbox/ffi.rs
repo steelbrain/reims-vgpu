@@ -46,6 +46,8 @@ pub(super) const kCMVideoCodecType_H264: u32 = u32::from_be_bytes(*b"avc1");
 pub(super) const kCMVideoCodecType_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
 /// `kCMVideoCodecType_VP9`, `vp09`.
 pub(super) const kCMVideoCodecType_VP9: u32 = u32::from_be_bytes(*b"vp09");
+/// `kCMVideoCodecType_AV1`, `av01`.
+pub(super) const kCMVideoCodecType_AV1: u32 = u32::from_be_bytes(*b"av01");
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

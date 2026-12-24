@@ -2,8 +2,9 @@
 //! device on a Mac (anonymous memory, `decode::surface_pages::guest_ram::guest_ram`), and
 //! VideoToolbox's arm (`graphics::videotoolbox`), whose hardware decoder decodes each picture
 //! and whose GPU copy writes it into the surface the guest lent. The streams are H.264 High
-//! ([`Stream::h264_high`]) and VP9 Profile 0 ([`Stream::vp9_profile_0`]). The run's clock is the
-//! platform's, real time. Opt-in (`#[ignore]`): run on a Mac host, holding its GPU, as
+//! ([`Stream::h264_high`]), VP9 Profile 0 ([`Stream::vp9_profile_0`]) and, on a Mac whose
+//! hardware decodes AV1, its Main ([`Stream::av1_main`]). The run's clock is the platform's, real
+//! time. Opt-in (`#[ignore]`): run on a Mac host, holding its GPU, as
 //!
 //! ```sh
 //! cargo nextest run -p reims-vgpu --run-ignored only \
@@ -22,6 +23,7 @@ use std::time::Duration;
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_video::paravirt::Codec;
 use reims_vgpu_video::video_delay::{Point, Schedule};
+use reims_vgpu_video::videotoolbox;
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform as _};
@@ -69,9 +71,13 @@ fn rig(codec: Codec) -> (Rig, Box<dyn Any>) {
     (rig, Box::new((dec, ram, device, platform)))
 }
 
-/// The streams the leg plays.
-fn streams() -> [Stream; 2] {
-    [Stream::h264_high(), Stream::vp9_profile_0()]
+/// The streams the leg plays: AV1's where the host's hardware decodes it.
+fn streams() -> Vec<Stream> {
+    let mut streams = vec![Stream::h264_high(), Stream::vp9_profile_0()];
+    if videotoolbox::hardware_decodes(videotoolbox::Codec::Av1) {
+        streams.push(Stream::av1_main());
+    }
+    streams
 }
 
 /// Plays `stream` under `schedule` for `frames` frames.

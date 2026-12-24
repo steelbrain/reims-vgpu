@@ -34,6 +34,7 @@ use reims_vgpu_video::paravirt::encoder::TICKS_PER_SECOND;
 use reims_vgpu_video::paravirt::{Decoded, EncoderConfig, LandedBy, SourceFrame};
 use reims_vgpu_video::videotoolbox as vt;
 
+use super::super::av1;
 use super::super::decode::GuestSource;
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
@@ -100,12 +101,14 @@ fn the_decoder_list_names_what_the_host_answers() {
             max_level: 62,
         }]
     );
+    let offers = [offer(Codec::Av1, 0, 1, 8), offer(Codec::Av1, 0, 1, 10)];
+    assert_eq!(decoder_list(&offers), [av1::vt_decoder()]);
 }
 
 /// The caps hold a decode entry of each codec of which the host answers a profile the caps name,
 /// with those profiles' bits, the 4:2:0 formats the host answers and the codec's top level, and
-/// no sizes; High 10 and Main 4:2:2 10, which no caps bit names, add none, and a codec answered at
-/// them alone has no entry, as an arm64 guest's kext then serves no decoder of it.
+/// no sizes; High 10 and Main 4:2:2 10, which no caps bit names, and AV1 add none, and a codec
+/// answered at them alone has no entry, as an arm64 guest's kext then serves no decoder of it.
 #[test]
 fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
     let offers = [
@@ -116,6 +119,7 @@ fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
         offer(Codec::Hevc, 4, 2, 10),
         offer(Codec::Vp9, 0, 1, 8),
         offer(Codec::Vp9, 2, 1, 10),
+        offer(Codec::Av1, 0, 1, 8),
     ];
     let entry = |codec, profiles, max_level, formats| RgfxVideoCodecCaps {
         codec,
@@ -464,7 +468,7 @@ fn parameter_set(codec: Codec, unit: &[u8]) -> bool {
     match codec {
         Codec::H264 => matches!(first & 0x1f, 7 | 8),
         Codec::Hevc => matches!((first >> 1) & 0x3f, 32..=34),
-        Codec::Vp9 => false,
+        Codec::Vp9 | Codec::Av1 => false,
     }
 }
 
@@ -553,7 +557,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
     let aus: Vec<Vec<&[u8]>> = match codec {
         Codec::H264 => h264::nal::access_units(&stream),
         Codec::Hevc => hevc::nal::access_units(&stream),
-        Codec::Vp9 => unreachable!("no name of a VP9 stream"),
+        Codec::Vp9 | Codec::Av1 => unreachable!("no name of such a stream"),
     }
     .into_iter()
     .map(|au| {
@@ -713,7 +717,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
     let first: Vec<&[u8]> = match codec {
         Codec::H264 => h264::nal::access_units(&stream),
         Codec::Hevc => hevc::nal::access_units(&stream),
-        Codec::Vp9 => unreachable!("no name of a VP9 stream"),
+        Codec::Vp9 | Codec::Av1 => unreachable!("no name of such a stream"),
     }
     .into_iter()
     .map(|au| {
@@ -811,7 +815,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     let aus: Vec<Vec<&[u8]>> = match codec {
         Codec::H264 => h264::nal::access_units(&stream),
         Codec::Hevc => hevc::nal::access_units(&stream),
-        Codec::Vp9 => unreachable!("no name of a VP9 stream"),
+        Codec::Vp9 | Codec::Av1 => unreachable!("no name of such a stream"),
     }
     .into_iter()
     .map(|au| {

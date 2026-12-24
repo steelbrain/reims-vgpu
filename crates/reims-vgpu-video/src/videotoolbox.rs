@@ -1,9 +1,10 @@
-//! VideoToolbox's hardware decoders on a Mac host: a decoder session of an H.264, HEVC or VP9
-//! stream ([`Decoder`]) whose pictures VideoToolbox lands in IOSurfaces of its own pool
+//! VideoToolbox's hardware decoders on a Mac host: a decoder session of an H.264, HEVC, VP9 or
+//! AV1 stream ([`Decoder`]) whose pictures VideoToolbox lands in IOSurfaces of its own pool
 //! ([`PixelBuffer`]), which the host's arm then copies into the surfaces the guest lent.
 //!
 //! - A session is made from the stream's parameter sets, NAL units without their start codes, or
-//!   for VP9, which has none, from a `vpcC` record written here as the destination says, for a
+//!   for VP9, which has none, from a `vpcC` record written here as the destination says, and for
+//!   AV1 from an `av1C` record written here of its sequence header ([`av1_sequence`]), for a
 //!   destination of the guest's own buffer attributes ([`Destination`]): its CoreVideo
 //!   format, size, and row and plane alignments, so that a picture's planes lie as the guest's
 //!   surface's do. A session that requires the hardware decoder
@@ -36,7 +37,7 @@ mod encoder;
 mod ffi;
 mod probe;
 
-pub use decoder::{Decoder, PixelBuffer, Surface, SurfaceLock, SurfacePlane};
+pub use decoder::{Decoder, PixelBuffer, Surface, SurfaceLock, SurfacePlane, av1_sequence};
 pub use encoder::{Encoded, Encoder, EncoderOffer, Output, Sample, encoder_offers};
 pub use probe::{Offer, hardware_offers};
 
@@ -49,6 +50,9 @@ pub enum Codec {
     Hevc,
     /// VP9, `vp09`: no parameter sets, and each sample whole, a frame or a superframe.
     Vp9,
+    /// AV1, `av01`: its sequence header as its one parameter set ([`av1_sequence`]), and each
+    /// sample whole, a temporal unit.
+    Av1,
 }
 
 impl Codec {
@@ -58,6 +62,7 @@ impl Codec {
             Self::H264 => ffi::kCMVideoCodecType_H264,
             Self::Hevc => ffi::kCMVideoCodecType_HEVC,
             Self::Vp9 => ffi::kCMVideoCodecType_VP9,
+            Self::Av1 => ffi::kCMVideoCodecType_AV1,
         }
     }
 }
@@ -89,8 +94,8 @@ fn register_vp9() {
 pub struct Destination {
     /// The CoreVideo pixel format: `420v`, `x420` and the like.
     pub pixel_format: FourCc,
-    /// The picture's width; 0 with a height of 0 asks the stream's own size, which a VP9 session,
-    /// made of no parameter sets, is not told: its destination says it.
+    /// The picture's width; 0 with a height of 0 asks the stream's own size, but of a VP9 or AV1
+    /// session, whose format description is made here, at the destination's size.
     pub width: u32,
     /// The picture's height.
     pub height: u32,

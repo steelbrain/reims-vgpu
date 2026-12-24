@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
+use crate::codec::av1::{obu, sequence::SequenceHeader};
 use crate::codec::encode::nal::push_length_prefixed;
 use crate::codec::vp9;
 use crate::core::backend::PixelFormat;
@@ -61,9 +62,10 @@ pub struct Decoder {
 
 impl Decoder {
     /// A session of `codec` whose stream starts with `parameter_sets` (NAL units without start
-    /// codes: H.264's SPS and PPS, HEVC's VPS, SPS and PPS; VP9 has none), landing its pictures as
-    /// `destination` asks, whose size and format are a VP9 stream's too; on the hardware decoder
-    /// alone where `hardware` says so, refused where the host has none that takes the stream.
+    /// codes: H.264's SPS and PPS, HEVC's VPS, SPS and PPS; AV1's sequence header OBU; VP9 has
+    /// none), landing its pictures as `destination` asks, whose size is a VP9 or AV1 stream's too,
+    /// and whose format a VP9 stream's; on the hardware decoder alone where `hardware` says so,
+    /// refused where the host has none that takes the stream.
     pub fn new(
         codec: Codec,
         parameter_sets: &[&[u8]],
@@ -112,15 +114,15 @@ impl Decoder {
         })
     }
 
-    /// Decodes the access unit of `units` (NAL units without start codes; for VP9 the one sample,
-    /// whole), and returns its picture once VideoToolbox has landed it: `None` for one that shows
-    /// none.
+    /// Decodes the access unit of `units` (NAL units without start codes; for VP9 and AV1 the one
+    /// sample, whole), and returns its picture once VideoToolbox has landed it: `None` for one that
+    /// shows none.
     pub fn decode(&mut self, units: &[&[u8]]) -> Result<Option<PixelBuffer>, VtError> {
         let mut data = Vec::new();
         for unit in units {
             match self.codec {
                 Codec::H264 | Codec::Hevc => push_length_prefixed(&mut data, unit),
-                Codec::Vp9 => data.extend_from_slice(unit),
+                Codec::Vp9 | Codec::Av1 => data.extend_from_slice(unit),
             }
         }
         let sample = sample_buffer(&self.format, &data)?;
@@ -158,7 +160,7 @@ impl Drop for Decoder {
 }
 
 /// The format description of a `codec` stream of `parameter_sets`, its samples' NAL units
-/// behind four-byte lengths; of a VP9 stream, of `destination`'s size and format.
+/// behind four-byte lengths; of a VP9 or an AV1 stream, of `destination`'s size.
 fn format_description(
     codec: Codec,
     parameter_sets: &[&[u8]],
@@ -198,19 +200,32 @@ fn format_description(
                 )
             },
         ),
-        Codec::Vp9 => return vp9_format_description(destination),
+        Codec::Vp9 => {
+            register_vp9();
+            let record = vpcc_of(destination.pixel_format).map(Vec::from);
+            return described_by(codec, "vpcC", record.as_deref(), destination);
+        }
+        Codec::Av1 => {
+            let record = parameter_sets.first().and_then(|sequence| av1c_of(sequence));
+            return described_by(codec, "av1C", record.as_deref(), destination);
+        }
     };
     checked(call, status)?;
     Cf::created(format).ok_or(VtError::new(call, -1))
 }
 
-/// The format description of the VP9 stream whose pictures land in `destination`: its size, and
-/// its record ([`vpcc_of`]) as the `vpcC` atom an app's own description carries it in.
-fn vp9_format_description(destination: &Destination) -> Result<Cf, VtError> {
+/// The format description of the `codec` stream whose pictures land in `destination`: its size,
+/// and its `record`, as the `atom` an app's own description carries it in; a stream of no record
+/// is of a format the host doesn't take.
+fn described_by(
+    codec: Codec,
+    atom: &str,
+    record: Option<&[u8]>,
+    destination: &Destination,
+) -> Result<Cf, VtError> {
     const CALL: &str = "CMVideoFormatDescriptionCreate";
-    register_vp9();
-    let record = vpcc_of(destination.pixel_format).ok_or(VtError::new(CALL, UNSUPPORTED_FORMAT))?;
-    let (atom, record) = (string("vpcC")?, data(&record)?);
+    let record = record.ok_or(VtError::new(CALL, UNSUPPORTED_FORMAT))?;
+    let (atom, record) = (string(atom)?, data(record)?);
     let atoms = dictionary(&[(atom.as_ptr(), record.as_ptr())])?;
     // SAFETY: a read of CoreMedia's constant key, which lives for the process.
     let key = unsafe { ffi::kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
@@ -222,7 +237,7 @@ fn vp9_format_description(destination: &Destination) -> Result<Cf, VtError> {
     let status = unsafe {
         ffi::CMVideoFormatDescriptionCreate(
             ptr::null(),
-            ffi::kCMVideoCodecType_VP9,
+            codec.codec_type(),
             signed(destination.width),
             signed(destination.height),
             extensions.as_ptr(),
@@ -287,8 +302,57 @@ fn destination_attributes(destination: &Destination) -> Result<Cf, VtError> {
     dictionary(&pairs)
 }
 
+/// The sequence header OBU of `sample`, OBUs in the low overhead format, as an AV1 stream's one
+/// parameter set: the last of them, with its size and no extension; `None` for a sample that has
+/// none, or whose OBUs do not read.
+pub fn av1_sequence(sample: &[u8]) -> Option<Vec<u8>> {
+    let mut sequence = None;
+    for unit in obu::obus(sample) {
+        let unit = unit.ok()?;
+        if unit.obu_type == obu::SEQUENCE_HEADER {
+            sequence = Some(unit.payload);
+        }
+    }
+    let payload = sequence?;
+    // The type in four bits, no extension and a size (`leb128()`).
+    let mut out = vec![(obu::SEQUENCE_HEADER << 3) | 2];
+    let mut size = payload.len();
+    while size > 0x7f {
+        out.push(0x80 | u8::try_from(size & 0x7f).ok()?);
+        size >>= 7;
+    }
+    out.push(u8::try_from(size).ok()?);
+    out.extend_from_slice(payload);
+    Some(out)
+}
+
+/// The `av1C` payload (`codec::av1`'s `DecoderConfiguration`) of the AV1 stream of `sequence`,
+/// its sequence header OBU; `None` for one that does not read.
+fn av1c_of(sequence: &[u8]) -> Option<Vec<u8>> {
+    let header = obu::obus(sequence).next()?.ok()?;
+    let header = SequenceHeader::parse(header.payload).ok()?;
+    let (point, color) = (header.operating_points.first()?, &header.color);
+    let bit = |set: bool, at: u8| u8::from(set) << at;
+    // The marker and version 1; the profile and level; the tier, depth, subsampling and siting;
+    // no presentation delay; and the sequence header as the record's OBUs.
+    let mut record = vec![
+        0x81,
+        (header.seq_profile << 5) | point.seq_level_idx,
+        bit(point.seq_tier, 7)
+            | bit(color.bit_depth > 8, 6)
+            | bit(color.bit_depth > 10, 5)
+            | bit(color.mono_chrome, 4)
+            | bit(color.subsampling_x, 3)
+            | bit(color.subsampling_y, 2)
+            | color.chroma_sample_position,
+        0,
+    ];
+    record.extend_from_slice(sequence);
+    Some(record)
+}
+
 /// A sample buffer of `format` holding a copy of `data`, one sample: four-byte length-prefixed
-/// NAL units, or VP9's as it is.
+/// NAL units, or VP9's or AV1's as it is.
 fn sample_buffer(format: &Cf, data: &[u8]) -> Result<Cf, VtError> {
     let mut block: ffi::CMBlockBufferRef = ptr::null();
     // SAFETY: a block of `data.len()` bytes of the default allocator's, made now; `block`
@@ -470,7 +534,7 @@ mod tests {
         LAYERS_IVF, LAYERS_MD5, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF, PROFILE_2_MD5,
         RESIZE_IVF, RESIZE_MD5, RESIZE_SIZES, ivf_frames,
     };
-    use crate::codec::{h264, hevc};
+    use crate::codec::{av1, h264, hevc};
 
     /// A unit's type: H.264's five bits after the forbidden bit, HEVC's six.
     fn unit_type(codec: Codec, unit: &[u8]) -> u8 {
@@ -478,7 +542,7 @@ mod tests {
         match codec {
             Codec::H264 => first & 0x1f,
             Codec::Hevc => (first >> 1) & 0x3f,
-            Codec::Vp9 => unreachable!("VP9 has no units"),
+            Codec::Vp9 | Codec::Av1 => unreachable!("no NAL units"),
         }
     }
 
@@ -489,7 +553,7 @@ mod tests {
         match codec {
             Codec::H264 => matches!(t, 7 | 8),
             Codec::Hevc => matches!(t, 32..=34),
-            Codec::Vp9 => false,
+            Codec::Vp9 | Codec::Av1 => false,
         }
     }
 
@@ -525,7 +589,8 @@ mod tests {
         }
         for format in [*b"tv20", *b"444v", *b"x422", *b"BGRA"] {
             assert_eq!(vpcc_of(FourCc::new(format)), None);
-            let refused = vp9_format_description(&landing(format, (640, 360))).map(|_| ());
+            let refused = format_description(Codec::Vp9, &[], &landing(format, (640, 360)));
+            let refused = refused.map(|_| ());
             assert_eq!(refused.expect_err("refused").status, UNSUPPORTED_FORMAT);
         }
     }
@@ -621,6 +686,80 @@ mod tests {
         assert_eq!(anew, Err(BAD_DATA));
     }
 
+    /// The record written of each of our AV1 streams reads back as its own sequence header says,
+    /// that header its one OBU, whatever OBUs stand beside it in the sample; a sample with no
+    /// sequence header has none.
+    #[test]
+    fn an_av1_streams_record_is_its_sequence_headers() {
+        for stream in av1::tests::STREAMS {
+            let samples = av1::tests::samples(stream.ivf);
+            let sequence = av1_sequence(samples[0]).expect("a sequence header");
+            let record = av1c_of(&sequence).expect("a record");
+            let read = av1::DecoderConfiguration::parse(&record).expect("an av1C");
+            assert_eq!(read.bit_depth(), stream.bit_depth, "{}", stream.name);
+            assert_eq!(read.config_obus, sequence, "{}", stream.name);
+            assert_eq!(av1::check_record(&read).is_ok(), read.seq_profile == 0);
+            let header = obu::obus(&sequence).next().expect("an OBU").expect("reads");
+            assert_eq!(header.obu_type, obu::SEQUENCE_HEADER);
+            let header = SequenceHeader::parse(header.payload).expect("a header");
+            assert_eq!(read.seq_profile, header.seq_profile);
+            assert_eq!(read.chroma_subsampling_x, header.color.subsampling_x);
+            assert_eq!(read.chroma_subsampling_y, header.color.subsampling_y);
+            assert_eq!(av1_sequence(&sequence), Some(sequence));
+        }
+        assert_eq!(av1_sequence(&[0x12, 0x00]), None, "a temporal delimiter");
+        assert_eq!(av1_sequence(&[0x0a, 0x05, 0x00]), None, "an OBU past its end");
+    }
+
+    /// Our AV1 streams decode on the hardware decoder to dav1d's frames, in the decoder's order,
+    /// as an MP4 track carries their samples: each stream's frames that differ and each failed
+    /// sample are printed, and all but film grain's and superres's are to be the same.
+    #[test]
+    #[ignore = "needs VideoToolbox's hardware decoder of AV1: run on a Mac host that has one"]
+    fn av1_streams_decode_on_the_hardware_decoder_to_dav1ds_frames() {
+        assert!(super::super::hardware_decodes(Codec::Av1), "no AV1 here");
+        let mut wrong = Vec::new();
+        for stream in av1::tests::STREAMS.iter().filter(|s| s.decodes) {
+            let format = if stream.bit_depth > 8 { *b"x420" } else { *b"420v" };
+            let samples: Vec<Vec<u8>> = (av1::tests::samples(stream.ivf).into_iter())
+                .map(av1::tests::without_temporal_delimiters)
+                .collect();
+            let sequence = av1_sequence(&samples[0]).expect("a sequence header");
+            let destination = landing(format, stream.size);
+            let mut decoder = Decoder::new(Codec::Av1, &[&sequence], &destination, true)
+                .expect("a hardware session");
+            let got: Vec<Result<Option<String>, i32>> = (samples.iter())
+                .map(|sample| {
+                    (decoder.decode(&[sample]))
+                        .map(|picture| picture.map(|picture| picture_md5(&picture)))
+                        .map_err(|error| error.status)
+                })
+                .collect();
+            let shown: Vec<&str> = (got.iter())
+                .filter_map(|got| got.as_ref().ok()?.as_deref())
+                .collect();
+            let failed: Vec<i32> = got.iter().filter_map(|got| got.clone().err()).collect();
+            let want = av1::tests::md5s(stream.md5);
+            let same = shown.iter().zip(&want).filter(|(a, b)| a == b).count();
+            let bare = stream.md5_without_grain.map_or(0, |md5s| {
+                let bare = av1::tests::md5s(md5s);
+                shown.iter().zip(&bare).filter(|(a, b)| a == b).count()
+            });
+            eprintln!(
+                "{}: {} samples, {} shown, {same} of {} the same, {bare} the same without grain, \
+                 failed {failed:?}",
+                stream.name,
+                samples.len(),
+                shown.len(),
+                want.len()
+            );
+            if shown != want && !matches!(stream.name, "aom-grain" | "aom-superres") {
+                wrong.push(stream.name);
+            }
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
+    }
+
     /// `kVTVideoDecoderBadDataErr`.
     const BAD_DATA: i32 = -12909;
 
@@ -714,7 +853,7 @@ mod tests {
         let (units, sets, size) = match codec {
             Codec::H264 => (h264::nal::access_units(&stream), split_annex_b(&stream), (0, 0)),
             Codec::Hevc => (hevc::nal::access_units(&stream), split_annex_b(&stream), (0, 0)),
-            Codec::Vp9 => (ivf_frames(&stream), Vec::new(), ivf_size(&stream)),
+            Codec::Vp9 | Codec::Av1 => (ivf_frames(&stream), Vec::new(), ivf_size(&stream)),
         };
         let sets: Vec<&[u8]> = (sets.into_iter())
             .filter(|unit| parameter_set(codec, unit))
@@ -730,7 +869,7 @@ mod tests {
                 Codec::H264 | Codec::Hevc => (split_annex_b(au).into_iter())
                     .filter(|unit| !parameter_set(codec, unit))
                     .collect(),
-                Codec::Vp9 => vec![au],
+                Codec::Vp9 | Codec::Av1 => vec![au],
             };
             if units.is_empty() {
                 continue;

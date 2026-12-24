@@ -1,8 +1,8 @@
 //! What the host's hardware decoders take ([`hardware_offers`]): for each profile, bit depth and
 //! chroma format the arm would list, a session that requires the hardware decoder, made for a
-//! stream of parameter sets written here (a 64x64 picture's; a VP9 stream has none), is the
-//! host's answer. VideoToolbox has no list of its decoders' profiles; a session it refuses is a
-//! stream it does not decode in hardware.
+//! stream of parameter sets written here (a 64x64 picture's; a VP9 stream has none, an AV1 one
+//! its sequence header), is the host's answer. VideoToolbox has no list of its decoders'
+//! profiles; a session it refuses is a stream it does not decode in hardware.
 
 use crate::codec::encode::bits::BitWriter;
 use crate::codec::encode::hevc::{Pps, Sps, Tools, Vui};
@@ -16,7 +16,8 @@ use super::{Codec, Decoder, Destination};
 pub struct Offer {
     /// The codec.
     pub codec: Codec,
-    /// H.264's `profile_idc`, HEVC's `general_profile_idc`, VP9's `profile`.
+    /// H.264's `profile_idc`, HEVC's `general_profile_idc`, VP9's `profile`, AV1's
+    /// `seq_profile`.
     pub profile_idc: u8,
     /// `chroma_format_idc`: 1 for 4:2:0, 2 for 4:2:2.
     pub chroma_format_idc: u8,
@@ -25,9 +26,9 @@ pub struct Offer {
 }
 
 /// The streams the arm would list: H.264's Baseline, Main and High at 8 bits and High 10, HEVC's
-/// Main, Main 10 and Main 4:2:2 10, and VP9's Profile 0 at 8 bits and Profile 2 at 10, each 4:2:0
-/// but HEVC's last.
-const CANDIDATES: [Offer; 9] = [
+/// Main, Main 10 and Main 4:2:2 10, VP9's Profile 0 at 8 bits and Profile 2 at 10, and AV1's Main
+/// at 8 and 10 bits, each 4:2:0 but HEVC's last.
+const CANDIDATES: [Offer; 11] = [
     offer(Codec::H264, 66, 1, 8),
     offer(Codec::H264, 77, 1, 8),
     offer(Codec::H264, 100, 1, 8),
@@ -37,6 +38,8 @@ const CANDIDATES: [Offer; 9] = [
     offer(Codec::Hevc, 4, 2, 10),
     offer(Codec::Vp9, 0, 1, 8),
     offer(Codec::Vp9, 2, 1, 10),
+    offer(Codec::Av1, 0, 1, 8),
+    offer(Codec::Av1, 0, 1, 10),
 ];
 
 const fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -69,7 +72,7 @@ const PROBE_SIZE: u32 = 64;
 
 /// The two-plane CoreVideo format a picture of `offer` lands in, as the guest's own decoder
 /// lands one (`paravirt`'s `Dpba`): video range, `420v`, `x420` or `x422`; at the picture's size
-/// for VP9, whose session has it from there.
+/// for VP9 and AV1, whose sessions have it from there.
 fn destination(offer: &Offer) -> Destination {
     let format = match (offer.chroma_format_idc, offer.bit_depth) {
         (1, 8) => *b"420v",
@@ -78,7 +81,7 @@ fn destination(offer: &Offer) -> Destination {
     };
     let side = match offer.codec {
         Codec::H264 | Codec::Hevc => 0,
-        Codec::Vp9 => PROBE_SIZE,
+        Codec::Vp9 | Codec::Av1 => PROBE_SIZE,
     };
     Destination {
         pixel_format: FourCc(u32::from_be_bytes(format)),
@@ -95,7 +98,53 @@ pub(crate) fn parameter_sets(offer: &Offer) -> Option<Vec<Vec<u8>>> {
         Codec::H264 => Some(h264_sets(offer)),
         Codec::Hevc => hevc_sets(offer),
         Codec::Vp9 => Some(Vec::new()),
+        Codec::Av1 => Some(vec![av1_sequence_of(offer)]),
     }
+}
+
+/// An AV1 sequence header OBU of `offer`'s profile and depth, 4:2:0, for a 64x64 picture, level
+/// 3.0, with no coding tool past the bare ones (5.5).
+fn av1_sequence_of(offer: &Offer) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(3, u32::from(offer.profile_idc));
+    w.flag(false); // still_picture
+    w.flag(false); // reduced_still_picture_header
+    w.flag(false); // timing_info_present_flag
+    w.flag(false); // initial_display_delay_present_flag
+    w.u(5, 0); // operating_points_cnt_minus_1
+    w.u(12, 0); // operating_point_idc
+    w.u(5, 4); // seq_level_idx
+    w.u(4, 5); // frame_width_bits_minus_1
+    w.u(4, 5); // frame_height_bits_minus_1
+    w.u(6, PROBE_SIZE - 1); // max_frame_width_minus_1
+    w.u(6, PROBE_SIZE - 1); // max_frame_height_minus_1
+    w.flag(false); // frame_id_numbers_present_flag
+    w.flag(false); // use_128x128_superblock
+    w.flag(false); // enable_filter_intra
+    w.flag(false); // enable_intra_edge_filter
+    w.flag(false); // enable_interintra_compound
+    w.flag(false); // enable_masked_compound
+    w.flag(false); // enable_warped_motion
+    w.flag(false); // enable_dual_filter
+    w.flag(false); // enable_order_hint
+    w.flag(true); // seq_choose_screen_content_tools
+    w.flag(true); // seq_choose_integer_mv
+    w.flag(false); // enable_superres
+    w.flag(false); // enable_cdef
+    w.flag(false); // enable_restoration
+    w.flag(offer.bit_depth > 8); // high_bitdepth
+    w.flag(false); // mono_chrome
+    w.flag(false); // color_description_present_flag
+    w.flag(false); // color_range
+    w.u(2, 0); // chroma_sample_position
+    w.flag(false); // separate_uv_delta_q
+    w.flag(false); // film_grain_params_present
+    w.trailing_bits();
+    let payload = w.into_bytes();
+    // OBU_SEQUENCE_HEADER with its size, of one byte.
+    let mut obu = vec![0x0a, payload.len() as u8];
+    obu.extend_from_slice(&payload);
+    obu
 }
 
 /// An H.264 SPS and PPS of `offer`'s profile, chroma format and depth, for a 64x64 picture of
@@ -196,10 +245,12 @@ fn hevc_sets(offer: &Offer) -> Option<Vec<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::av1::{obu::obus, sequence::SequenceHeader};
     use crate::codec::h264::nal::NalUnit;
 
     /// Each candidate's parameter sets are written: H.264's an SPS (7) and a PPS (8), HEVC's
-    /// a VPS (32), an SPS (33) and a PPS (34), each a NAL unit of its type, and VP9's none.
+    /// a VPS (32), an SPS (33) and a PPS (34), each a NAL unit of its type, VP9's none, and
+    /// AV1's a sequence header OBU (1) that says its depth.
     #[test]
     fn every_candidate_has_its_parameter_sets() {
         for offer in CANDIDATES {
@@ -210,12 +261,20 @@ mod tests {
                     Codec::H264 => NalUnit::new(set).expect("a NAL unit").unit_type(),
                     Codec::Hevc => (set[0] >> 1) & 0x3f,
                     Codec::Vp9 => unreachable!("VP9 has no parameter sets"),
+                    Codec::Av1 => {
+                        let unit = obus(set).next().expect("an OBU").expect("reads");
+                        let header = SequenceHeader::parse(unit.payload).expect("a header");
+                        assert_eq!(header.color.bit_depth, offer.bit_depth);
+                        assert_eq!((header.max_frame_width, header.max_frame_height), (64, 64));
+                        unit.obu_type
+                    }
                 })
                 .collect();
             let want: &[u8] = match offer.codec {
                 Codec::H264 => &[7, 8],
                 Codec::Hevc => &[32, 33, 34],
                 Codec::Vp9 => &[],
+                Codec::Av1 => &[1],
             };
             assert_eq!(types, want, "{offer:?}");
         }

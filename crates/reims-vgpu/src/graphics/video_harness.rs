@@ -7,7 +7,8 @@
 //!   `testsrc2`, with each frame's MD5 over its NV12 planes as `vpxdec` decodes it, which the
 //!   video crate's VP9 tests read too; and, for a Mac host's arm beside it, x264's H.264 High
 //!   stream of the same source, with each frame's MD5 as ffmpeg decodes it
-//!   ([`Stream::h264_high`]). Never a guest's.
+//!   ([`Stream::h264_high`]), and the video crate's AV1 stream of SVT-AV1's
+//!   ([`Stream::av1_main`]). Never a guest's.
 //! - **What it records** ([`Record`]): each message the guest sends the session and each the
 //!   session sends the guest (kind, frame, status, buffer, the surfaces lent and let go of
 //!   (`rels`)), at its time on the run's clock; each point a delay was asked at ([`Hit`]); and
@@ -113,6 +114,15 @@ const H264_HIGH: &[u8] = include_bytes!("video_harness/streams/high-640x360.264"
 #[cfg(target_os = "macos")]
 const H264_HIGH_MD5: &str = include_str!("video_harness/streams/high-640x360.md5");
 
+/// SVT-AV1's Main stream at 8 bits: 352x288, 17 frames, in IVF.
+#[cfg(target_os = "macos")]
+const AV1_MAIN_IVF: &[u8] =
+    include_bytes!("../../../reims-vgpu-video/src/codec/av1/tests/streams/svt-main8.ivf");
+/// Its frames' MD5s over their NV12 planes as dav1d decodes them, one a line.
+#[cfg(target_os = "macos")]
+const AV1_MAIN_MD5: &str =
+    include_str!("../../../reims-vgpu-video/src/codec/av1/tests/streams/svt-main8.md5");
+
 /// A stream the harness plays: our own, never a guest's.
 pub(super) struct Stream {
     pub(super) name: &'static str,
@@ -120,7 +130,7 @@ pub(super) struct Stream {
     codec: Codec,
     pub(super) width: u32,
     pub(super) height: u32,
-    /// Its configuration record: VP9's `vpcC`, H.264's `avcC`.
+    /// Its configuration record: VP9's `vpcC`, H.264's `avcC`, AV1's `av1C`.
     record: Vec<u8>,
     pub(super) samples: Vec<Vec<u8>>,
     /// Each picture's MD5 over its NV12 planes (luma rows, then chroma rows, each row's samples
@@ -181,6 +191,25 @@ impl Stream {
         }
     }
 
+    /// [`AV1_MAIN_IVF`], its MD5s [`AV1_MAIN_MD5`]'s: its `av1C` of its first sample's sequence
+    /// header, Main at 8 bits, 4:2:0.
+    #[cfg(target_os = "macos")]
+    pub(super) fn av1_main() -> Stream {
+        let samples = ivf_frames(AV1_MAIN_IVF);
+        let md5s: Vec<String> = AV1_MAIN_MD5.lines().map(str::to_owned).collect();
+        assert_eq!(samples.len(), md5s.len(), "a picture of each sample");
+        let sequence = reims_vgpu_video::videotoolbox::av1_sequence(&samples[0]);
+        Stream {
+            name: "svt-main8 (SVT-AV1, 352x288)",
+            codec: Codec::Av1,
+            width: 352,
+            height: 288,
+            record: [vec![0x81, 0, 0x0c, 0], sequence.expect("a sequence header")].concat(),
+            samples,
+            md5s,
+        }
+    }
+
     /// The same stream started past its key frame, as a guest's second session of a stream may
     /// start: its samples 1 to `past` first, each predicting from a picture the session never
     /// decoded (no MD5: none lands), then the stream whole from its key frame.
@@ -212,6 +241,7 @@ impl Stream {
     fn description(&self) -> Vec<u8> {
         let (name, record_box): (&[u8], &[u8; 4]) = match self.codec {
             Codec::H264 => (b"\x05H.264", b"avcC"),
+            Codec::Av1 => (b"\x03AV1", b"av1C"),
             _ => (b"\x03VP9", b"vpcC"),
         };
         let mut bytes = vec![0, 0, 0, 0];
