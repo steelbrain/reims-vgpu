@@ -1858,13 +1858,8 @@ fn given_to_shaders(kept: u32, gone: bool) -> Machine {
     ] {
         ring.send(&vm.device, command_buffer_of(obj(1, 1), cb, &ops));
     }
-    committed(&vm.platform, 4);
-    vm.platform.world().complete_all(CompleteOn::Caller);
-    for _ in 0..4 {
-        let bytes = ring.event().expect("a completion");
-        let done = RgfxCbComplete::read_from_bytes(&bytes).unwrap();
-        assert_eq!(done.status, RGFX_CB_OK);
-    }
+    let done = [100, 101, 102, 103].map(|cb| (RGFX_EVT_CB_COMPLETE, cb, u64::from(RGFX_CB_OK)));
+    assert_eq!(ring_events(&vm.platform, &mut ring, 4), done);
     if gone {
         vm.send(object_destroy(draws));
         vm.send(object_destroy(dispatches));
