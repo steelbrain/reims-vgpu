@@ -10,7 +10,8 @@
 //!   build.rs builds from `firmware/ambrosia/ReimsGraphicsModule.c`. Its QEMU loads them into
 //!   the guest as Ambrosia's configuration bundle ([`ambrosia_bundle`]), the bundle
 //!   `make -C firmware/ambrosia config-bundle` makes of the same files; under KVM with
-//!   `firmware/ambrosia/kvm.plist`'s patches added, as `config-bundle KVM=1` adds them.
+//!   `firmware/ambrosia/kvm.plist`'s patches added, as `config-bundle KVM=1` adds them, and at
+//!   the VM's first boot with [`FIRST_BOOT_ARGS`].
 //!
 //! Embedded, they are the ones of the commit reims-ctl was built from, however
 //! scripts/install-ctl.sh installed it (`cargo install --path`, with or without the QEMU of that
@@ -24,6 +25,7 @@
 //! changes one a running QEMU reads.
 
 use crate::paths;
+use crate::vm::Vm;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -83,6 +85,14 @@ pub static AMBROSIA_CONFIG: &[u8] = include_bytes!("../../../firmware/ambrosia/c
 /// redistributor with, which KVM's in-kernel vGIC can't take (the file says why and where it was
 /// measured).
 pub static AMBROSIA_KVM: &[u8] = include_bytes!("../../../firmware/ambrosia/kvm.plist");
+
+/// The kernel command line of an arm64 VM's first boot ([`crate::first_boot`]), its bundle's
+/// `BootArgs`: the kernel writes its console to the serial port. That boot's template migration
+/// refuses a Data volume whose root lists no entry yet, some 50 ms after its mount, and `fseventsd`
+/// makes the first entry at the same time; writing the console slows the check enough that
+/// `fseventsd` comes first (crates/reims-restore/docs/design.md, "The Data volume, by EACS", which
+/// has the rates). The port need go nowhere, as with the VM's logs off. No later boot has it.
+const FIRST_BOOT_ARGS: &str = "serial=3";
 
 /// Each kext of the arm64 guest's configuration, in `Kernel > Add` order, Graft before the two
 /// kexts that run on it: its bundle's name in the bundle and its `CFBundleIdentifier`, by which
@@ -163,9 +173,9 @@ fn content_file(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> PathBuf {
 
 /// An arm64 VM's configuration bundle for Ambrosia, written there if it is not: QEMU loads it
 /// into the guest's memory, where Ambrosia reads it. It is ours, with the VM's own patches where
-/// it has them, its `vm_config` ([`crate::vm::Vm::ambrosia_config`]), and where the VM runs on
-/// KVM (`kvm`), [`AMBROSIA_KVM`]'s after them.
-pub fn ambrosia_bundle(vm_config: &Path, kvm: bool) -> Result<PathBuf> {
+/// it has them, its [`Vm::ambrosia_config`]'s, where the VM runs on KVM (`kvm`),
+/// [`AMBROSIA_KVM`]'s after them, and where its first boot is left, [`FIRST_BOOT_ARGS`].
+pub fn ambrosia_bundle(vm: &Vm, kvm: bool) -> Result<PathBuf> {
     let (set, module) = carried_arm64();
     let set = set.context(
         "this reims-ctl was built without reims-vgpu's arm64 guest kexts \
@@ -178,7 +188,8 @@ pub fn ambrosia_bundle(vm_config: &Path, kvm: bool) -> Result<PathBuf> {
             crate::install::install_again_with("clang")
         )
     })?;
-    let bundle = config_bundle(set, module, patches(vm_config, kvm)?)?;
+    let patches = patches(&vm.ambrosia_config(), kvm)?;
+    let bundle = config_bundle(set, module, patches, boot_args(vm))?;
     file_in(&dir(), "Config", "cpio", &bundle)
 }
 
@@ -189,12 +200,19 @@ pub fn carries_arm64() -> bool {
 }
 
 /// Where [`ambrosia_bundle`] writes it, or None where this reims-ctl can't make one.
-pub fn ambrosia_bundle_path(vm_config: &Path, kvm: bool) -> Option<PathBuf> {
+pub fn ambrosia_bundle_path(vm: &Vm, kvm: bool) -> Option<PathBuf> {
     let (Some(set), Some(module)) = carried_arm64() else {
         return None;
     };
-    let bundle = config_bundle(set, module, patches(vm_config, kvm).ok()?).ok()?;
+    let patches = patches(&vm.ambrosia_config(), kvm).ok()?;
+    let bundle = config_bundle(set, module, patches, boot_args(vm)).ok()?;
     Some(content_file(&dir(), "Config", "cpio", &bundle))
+}
+
+/// The kernel command line `vm`'s bundle holds: [`FIRST_BOOT_ARGS`] while its first boot is left,
+/// and none after it.
+fn boot_args(vm: &Vm) -> Option<&'static str> {
+    crate::first_boot::left(vm).then_some(FIRST_BOOT_ARGS)
 }
 
 /// The `Kernel > Patch` entries of an arm64 VM's bundle: its own ([`vm_patches`]), then, where
@@ -286,8 +304,13 @@ fn newc_config_plist(bytes: &[u8]) -> Result<&[u8]> {
 /// [`AMBROSIA_CONFIG`] with a `Kernel > Add` entry for each kext and the displays' nodes, then
 /// the module as `Drivers/ReimsGraphics.elf`, then each kext's files under
 /// `Kexts/<its name>.kext/`, all of them in byte order of their paths. A VM's own `patches`
-/// ([`vm_patches`]) are its `Kernel > Patch`, where it has any.
-fn config_bundle(set: &[Kext], module: &[u8], patches: Vec<plist::Value>) -> Result<Vec<u8>> {
+/// ([`vm_patches`]) are its `Kernel > Patch`, where it has any, and `boot_args` its `BootArgs`.
+fn config_bundle(
+    set: &[Kext],
+    module: &[u8],
+    patches: Vec<plist::Value>,
+    boot_args: Option<&str>,
+) -> Result<Vec<u8>> {
     let mut config = match plist::Value::from_reader(std::io::Cursor::new(AMBROSIA_CONFIG))
         .context("read firmware/ambrosia/config.plist")?
     {
@@ -323,6 +346,9 @@ fn config_bundle(set: &[Kext], module: &[u8], patches: Vec<plist::Value>) -> Res
         kernel.insert("Patch".into(), plist::Value::Array(patches));
     }
     config.insert("Kernel".into(), plist::Value::Dictionary(kernel));
+    if let Some(args) = boot_args {
+        config.insert("BootArgs".into(), args.into());
+    }
     let mut graphics = section(&mut config, "Graphics")?;
     let nodes = (0..AMBROSIA_DISPLAY_NODES)
         .map(|i| format!("reims-display{i}").into())
@@ -661,7 +687,7 @@ mod tests {
     /// in byte order under their roles' names, executables 0755.
     #[test]
     fn the_ambrosia_bundle_holds_the_config_module_and_kexts() {
-        let a = config_bundle(SET_ARM64E, b"\x7fELF module", Vec::new()).unwrap();
+        let a = config_bundle(SET_ARM64E, b"\x7fELF module", Vec::new(), None).unwrap();
         let m = members(&a);
         let names: Vec<_> = m.iter().map(|(n, ..)| n.as_str()).collect();
         assert_eq!(
@@ -734,7 +760,7 @@ mod tests {
         );
         // The same files make the same bytes, written once under their hash.
         assert_eq!(
-            config_bundle(SET_ARM64E, b"\x7fELF module", Vec::new()).unwrap(),
+            config_bundle(SET_ARM64E, b"\x7fELF module", Vec::new(), None).unwrap(),
             a
         );
         let d = scratch("bundle");
@@ -769,7 +795,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(vm_patches(&file).unwrap(), patches);
-        let bundle = members(&config_bundle(SET_ARM64E, b"m", vm_patches(&file).unwrap()).unwrap());
+        let patched = vm_patches(&file).unwrap();
+        let bundle = members(&config_bundle(SET_ARM64E, b"m", patched, None).unwrap());
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
@@ -848,8 +875,8 @@ mod tests {
         assert_eq!(patches(&file, false).unwrap(), want);
         want.extend(gic);
         assert_eq!(patches(&file, true).unwrap(), want);
-        let bundle =
-            members(&config_bundle(SET_ARM64E, b"m", patches(&file, true).unwrap()).unwrap());
+        let patched = patches(&file, true).unwrap();
+        let bundle = members(&config_bundle(SET_ARM64E, b"m", patched, None).unwrap());
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
@@ -858,10 +885,48 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A VM whose first boot is left, which the restore's copies in its directory mark, boots with
+    /// the kernel's console on its serial port, the bundle's `BootArgs`, and one past it with no
+    /// boot arguments of ours: nothing else in the two bundles differs.
+    #[test]
+    fn only_a_first_boots_bundle_has_boot_arguments() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+        let d = scratch("first-boot-bundle");
+        std::fs::create_dir_all(&d).unwrap();
+        let config = "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+                      disk = \"disk.img\"\ndisk_format = \"raw\"\n\n[vmapple]\naux = \"aux.img\"\n\
+                      ecid = \"0x7\"\n";
+        let vm = Vm {
+            dir: d.clone(),
+            config: toml::from_str(config).unwrap(),
+        };
+        let of = |vm: &Vm| {
+            let made = config_bundle(SET_ARM64E, b"m", Vec::new(), boot_args(vm)).unwrap();
+            let mut files = members(&made);
+            let plist = files.remove(0).2;
+            let plist = plist::Value::from_reader(std::io::Cursor::new(plist)).unwrap();
+            (plist.into_dictionary().unwrap(), files)
+        };
+        let (after, after_files) = of(&vm);
+        assert!(!after.contains_key("BootArgs"));
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::write(vm.dir.join(f), "").unwrap();
+        }
+        let (mut first, first_files) = of(&vm);
+        assert_eq!(first.remove("BootArgs"), Some("serial=3".into()));
+        assert_eq!(first, after);
+        assert!(first_files == after_files);
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::remove_file(vm.dir.join(f)).unwrap();
+        }
+        assert!(!of(&vm).0.contains_key("BootArgs"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// A set without a kext of a role makes no bundle, and says which.
     #[test]
     fn a_set_without_a_role_makes_no_bundle() {
-        let e = config_bundle(&SET_ARM64E[..2], b"m", Vec::new()).unwrap_err();
+        let e = config_bundle(&SET_ARM64E[..2], b"m", Vec::new(), None).unwrap_err();
         assert!(
             e.to_string().contains("ai.aneesiqbal.ReimsGraphics"),
             "{e:#}"
@@ -899,7 +964,7 @@ mod tests {
     fn the_embedded_bundle_is_the_makefiles() {
         let set = super::SET_ARM64E.expect("guest/prebuilt-arm64e/set.toml");
         let module = AMBROSIA_MODULE.expect("the module (the_module_is_built)");
-        let ours = members(&config_bundle(set, module, Vec::new()).unwrap());
+        let ours = members(&config_bundle(set, module, Vec::new(), None).unwrap());
         let d = scratch("stage-config");
         let bundles = kexts_in(&d.join("set"), set).unwrap();
         std::fs::write(d.join("ReimsGraphics.elf"), module).unwrap();

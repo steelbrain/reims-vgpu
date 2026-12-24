@@ -2725,7 +2725,9 @@ one ("arm64 guests: the boot check of our configuration", below), with:
   which reims-ctl's build makes from `firmware/ambrosia` with clang and the
   Rust toolchain's lld, and the arm64e set in `guest/prebuilt-arm64e`, with
   the VM's own kernel patches added, the `config.cpio` reims-restore writes
-  beside its disks.
+  beside its disks. While the VM's first boot is left, the bundle's
+  `BootArgs` are `serial=3`, which keeps that boot's race from failing it
+  (crates/reims-restore/docs/design.md, "The Data volume, by EACS").
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
 `kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux and Windows.

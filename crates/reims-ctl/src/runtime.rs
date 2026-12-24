@@ -1755,7 +1755,7 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     }
     let kvm = vm.config.profile.accel(host) == "kvm";
     let bundle = match vm.config.profile {
-        Profile::VmappleArm64 => crate::prebuilt::ambrosia_bundle(&vm.ambrosia_config(), kvm)?,
+        Profile::VmappleArm64 => crate::prebuilt::ambrosia_bundle(vm, kvm)?,
         Profile::Q35X86_64 => PathBuf::new(),
     };
     let rom = graphics_rom(vm)?;
@@ -1960,9 +1960,7 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let kvm = vm.config.profile.accel(host) == "kvm";
         let bundle = match vm.config.profile {
-            Profile::VmappleArm64 => {
-                crate::prebuilt::ambrosia_bundle_path(&vm.ambrosia_config(), kvm)
-            }
+            Profile::VmappleArm64 => crate::prebuilt::ambrosia_bundle_path(vm, kvm),
             Profile::Q35X86_64 => None,
         };
         let rom = graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path());
