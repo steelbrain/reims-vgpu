@@ -621,7 +621,8 @@ impl Follower {
                     self.scans.ended(now);
                     // One that broke the link has heard little.
                     if !self.link_lost() {
-                        self.kept.renew(self.heard());
+                        self.kept.clear();
+                        self.kept.with(self.heard(), None);
                     }
                 }
                 if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {

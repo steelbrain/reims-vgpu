@@ -269,17 +269,13 @@ impl Scans {
 pub(super) struct Kept(Vec<Network>);
 
 impl Kept {
-    /// A scan has ended, after which the host knows the networks `heard`.
-    pub(super) fn renew(&mut self, heard: Vec<Network>) {
-        self.0 = heard;
-    }
-
+    /// Starts afresh, as a scan has ended or the host's connection has.
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
 
-    /// The networks to show where the host knows those `heard` now. The one it is `on` is told as
-    /// it is now, or not at all.
+    /// The networks to show where the host knows those `heard` now, which are kept with the rest.
+    /// The one it is `on` is told as it is now, or not at all.
     pub(super) fn with(&mut self, mut heard: Vec<Network>, on: Option<&Name>) -> Vec<Network> {
         for kept in self.0.drain(..) {
             if Some(&kept.name) != on && !heard.iter().any(|known| known.is(&kept)) {
