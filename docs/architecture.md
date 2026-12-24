@@ -573,9 +573,10 @@ messages an adapter's firmware causes.
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
   to 24.99.99). `ReimsWlan14.kext`, `ReimsWlan13.kext`, `ReimsWlan12.kext` and `ReimsWlan11.kext`
-  are for macOS 14 to 11, each from the Darwin of its release's last versions. An arm64 guest has
-  macOS 26's, 15's and 14's, built for arm64e: Ambrosia places all on any macOS, so each must link
-  on every one, and Graft keeps each off the others.
+  are for macOS 14 to 11, each from the Darwin of its release's last versions. The
+  arm64e set has macOS 26's, 15's and 14's, and reims-ctl gives an arm64 VM 26's and 14's, as 15's
+  has not run in one yet: Ambrosia places both on any macOS, so each must link on every one, and
+  Graft keeps each off the others.
 - **AWDL**, the direct link between Apple devices that AirDrop uses, is in a second kext each for
   macOS 26 and 15 on x86-64, `ReimsWlanAwdl.kext` and `ReimsWlan15Awdl.kext`: the same driver with
   an interface more, `awdl0` (`ReimsWlanAwdl.cpp`), over the device's second side, which has

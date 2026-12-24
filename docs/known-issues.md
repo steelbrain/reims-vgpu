@@ -436,10 +436,10 @@ VM](wireless.md)):
 - On a Windows host whose location setting is off, the guest finds no Wi-Fi networks and can't join
   one ([what to turn on](wireless.md#on-a-windows-host)).
 - Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5
-  on Intel Mac guests, and in macOS 26.6.2 on Apple silicon guests. In any other macOS, macOS 27
-  among them, the guest shows no Wi-Fi, and stays online over its wired network. If you update macOS
-  to a release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you update
-  reims-vgpu.
+  on Intel Mac guests, and in macOS 14.6.1 and 26.6.2 on Apple silicon guests. In any other
+  macOS, macOS 27 and macOS 15 on Apple silicon among them, the guest shows no Wi-Fi, and stays
+  online over its wired network. If you update macOS to a release this reims-vgpu doesn't know yet,
+  the guest has Wi-Fi again once you update reims-vgpu.
 - Apple silicon guests have no Bluetooth, for now. Their Wi-Fi has been tried on an emulated
   processor only, not yet on an arm64 computer.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
