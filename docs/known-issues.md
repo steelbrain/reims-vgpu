@@ -647,6 +647,19 @@ level 1 on macOS 13.7.8. We haven't checked whether a real Mac without a Neural 
 
 If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macOS 13 or later.
 
+## macOS 13 installed with the offline installer doesn't reach the desktop
+
+If you chose the offline installer for macOS 13 (`--macos 13.7.8 --offline`, or Offline in the create
+form), macOS installs, but it can't make your account's home folder. Setup Assistant takes your name
+and password and then stays on Select Your Time Zone. After a restart, the login window takes your
+password and shows only a spinner. macOS's own installer marks the top of the disk as protected, and
+macOS then refuses new folders in Users and in Volumes, so discs, disk images and files you send
+don't show up in Finder either. We saw all this on macOS 13.7.8.
+
+Updating macOS doesn't mend it: the folders were still protected after an update to macOS 26.7.5.
+macOS 11, 12, 14, 15 and 26 don't have this problem when installed the same way, so use one of those
+until it's fixed. We haven't tried macOS 13 with the online installer, which is the default.
+
 ## A macOS debug kernel may not start on an AMD host
 
 On a Linux or Windows host whose CPU has AVX-512, such as a Zen 4 Ryzen, `reims-ctl` turns on AVX-512's
