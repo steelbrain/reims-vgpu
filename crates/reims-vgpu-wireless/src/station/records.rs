@@ -136,10 +136,17 @@ fn proof(security: u8, kind: u8, key: &[u8]) -> Option<(Security, Key)> {
 /// of 0 dBm, far above any signal.
 const NOISE: i16 = -95;
 
-/// The noise to tell beside `signal`, of what the host `said`: a radio hears no signal that is
-/// under the noise.
+/// How many dB that noise is under a signal too weak for [`NOISE`]: a radio hears no signal the
+/// noise drowns, and the guest's kext gives macOS no noise that the signal is not above.
+const HEARD: i16 = 3;
+
+/// The noise to tell beside `signal`, of what the host `said`.
 fn noise(said: i16, signal: i16) -> i16 {
-    if said == 0 { NOISE.min(signal) } else { said }
+    if said == 0 {
+        NOISE.min(signal.saturating_sub(HEARD))
+    } else {
+        said
+    }
 }
 
 /// An event being written: `size` bytes of zeros behind its header, filled by offset.

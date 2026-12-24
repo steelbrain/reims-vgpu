@@ -42,8 +42,8 @@ While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it
 5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either.
 
 The noise macOS shows for a network, in System Information for example, is an assumed -95 dBm, not a
-measured one: neither NetworkManager nor Windows tells it. The signal is the one your computer
-hears.
+measured one: neither NetworkManager nor Windows tells it. For a signal weaker than -92 dBm, the
+noise is assumed to be 3 dB below it. The signal is the one your computer hears.
 
 On Linux, start the VM from your computer's own desktop: over SSH, the system doesn't let it change
 networks. If NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it

@@ -1074,7 +1074,7 @@ fn how_a_connection_does() {
     assert_eq!(played.asked(), ["channel"]);
 }
 
-/// Windows says no noise: macOS is told a usual one, never above the signal
+/// Windows says no noise: macOS is told a usual one, or one 3 dB under a weaker signal
 #[test]
 fn macos_is_told_a_noise_under_every_signal() {
     for listed in [true, false] {
@@ -1092,7 +1092,7 @@ fn macos_is_told_a_noise_under_every_signal() {
         station.request(&scan(1, ""));
         played.scan();
         played.notice(Notice::Scanned);
-        let heard = [(-42, -95), (-110, -110), (-70, -95)];
+        let heard = [(-42, -95), (-110, -113), (-70, -95)];
         assert_eq!(noises(&station), heard[usize::from(!listed)..]);
         played.later(5);
         assert_eq!(noises(&station), [(-60, -95)], "how the link does");

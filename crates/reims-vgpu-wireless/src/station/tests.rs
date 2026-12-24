@@ -264,6 +264,21 @@ fn a_noise_the_host_says_is_told_as_it_is() {
     assert_eq!(noises(&station), [(-50, -88), (-60, -88)]);
 }
 
+#[test]
+fn a_noise_the_host_does_not_say_is_3_db_under_a_weak_signal() {
+    let (station, report) = reported();
+    let heard = [(36, -91), (40, -92), (44, -93), (48, -95), (149, -97)];
+    let heard = heard.map(|(channel, signal)| Network {
+        signal,
+        noise: 0,
+        ..network("weak", channel)
+    });
+    station.request(&scan(1, ""));
+    report(Report::Networks(heard.to_vec()));
+    let told = [(-91, -95), (-92, -95), (-93, -96), (-95, -98), (-97, -100)];
+    assert_eq!(noises(&station), told);
+}
+
 fn leave() -> Vec<u8> {
     record(RWL_REQUEST_LEAVE, 0, &[])
 }

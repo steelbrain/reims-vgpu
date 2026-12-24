@@ -1818,7 +1818,7 @@ impl Radio for Idle {
     fn leave(&mut self) {}
 }
 
-/// NetworkManager says no noise: macOS is told a usual one, never above the signal.
+/// NetworkManager says no noise: macOS is told a usual one, or one 3 dB under a weaker signal.
 #[test]
 fn macos_is_told_a_noise_under_every_signal() {
     let (station, reports) = reported();
@@ -1833,7 +1833,7 @@ fn macos_is_told_a_noise_under_every_signal() {
     let calls = played.calls();
     played.answer(&calls, "RequestScan", &[]);
     played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
-    assert_eq!(noises(&station), [(-40, -95), (-100, -100)]);
+    assert_eq!(noises(&station), [(-40, -95), (-100, -103)]);
     played.after(Duration::from_secs(5));
     assert_eq!(noises(&station), [(-40, -95)], "how the link does");
 }
