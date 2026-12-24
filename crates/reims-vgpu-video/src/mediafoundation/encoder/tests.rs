@@ -250,6 +250,58 @@ fn two_layers_decode_without_every_other_picture() {
     }
 }
 
+/// An encoder of two layers goes on from another's first picture: the first's stream and then the
+/// second's decode to their sources, with every other picture and without. It does not go on from
+/// a stream past its first picture.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder and vaon12: run on the Windows host"]
+fn two_layers_go_on_from_one_s_first_picture() {
+    let runtime = runtime();
+    let adapter = first_adapter();
+    let display = Display::open_adapter(Some(adapter), Arc::clone(&runtime)).expect("a VA display");
+    for size in [[640, 480], [854, 480], [1280, 720], [1920, 1080]] {
+        let settings = settings(Profile::H264High, size);
+        let make = |layers| Encoder::new(adapter, &settings, layers, &runtime).expect("an encoder");
+        let mut one = make(Layers::One);
+        let mut source = TrialPicture::new(size[0], size[1]);
+        source.draw(0);
+        let mut units = vec![Vec::new()];
+        one.encode(source.planes(), 24, false, &mut units[0])
+            .expect("a picture");
+        let mut two = make(Layers::Two);
+        two.go_on_from(&one, &units[0])
+            .unwrap_or_else(|why| panic!("{size:?}: {why}"));
+        for i in 1..12 {
+            source.draw(i);
+            assert_eq!(two.next_is_reference(), i % 2 == 0, "{size:?} picture {i}");
+            let mut out = Vec::new();
+            let picture = two
+                .encode(source.planes(), 27, false, &mut out)
+                .expect("a picture");
+            assert_eq!(picture.reference, i % 2 == 0, "{size:?} picture {i}");
+            units.push(out);
+        }
+        for step in [1, 2] {
+            let mut decoder = H264Decoder::new_annex_b(&display);
+            let mut frames = Vec::new();
+            for (i, unit) in units.iter().enumerate().step_by(step) {
+                frames.extend(decoder.decode(unit, i as u64).expect("a decode"));
+            }
+            frames.extend(decoder.flush().expect("the flush"));
+            assert_eq!(frames.len(), units.len().div_ceil(step), "{size:?}");
+            for (n, frame) in frames.iter().enumerate() {
+                source.draw(n * step);
+                let error = mean_error(frame, &source);
+                assert!(error < 6.0, "{size:?} picture {}: {error:.2}", n * step);
+            }
+        }
+        let mut out = Vec::new();
+        one.encode(source.planes(), 24, false, &mut out)
+            .expect("a picture");
+        assert!(make(Layers::Two).go_on_from(&one, &out).is_err());
+    }
+}
+
 /// What the pictures of one layer and of two take, in bytes and in time, whether the first picture
 /// is the same in both, and what a key frame asked at a picture no other predicts from does:
 /// printed, for the arm's docs.
@@ -447,7 +499,7 @@ fn measure_the_stages() {
         // Listed anew, as an activation object answers the encoder it made before, shut down.
         let encoders = api.h264_encoders(first_adapter()).unwrap();
         let settings = settings(Profile::H264High, size);
-        let encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
+        let mut encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
         encoder.configure(&settings, Layers::One, speed).unwrap();
         encoder
     };

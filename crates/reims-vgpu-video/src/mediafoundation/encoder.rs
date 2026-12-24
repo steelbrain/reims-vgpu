@@ -51,6 +51,9 @@ pub struct Encoder {
     ready: u32,
     stream: Stream,
     size: (u32, u32),
+    layers: Layers,
+    /// The pictures from the last IDR picture on, that one too.
+    since_key: u64,
     /// The pictures given to it, and each one's duration, in 100 ns.
     given: u64,
     duration: u64,
@@ -97,9 +100,46 @@ impl Encoder {
         let first = encoders
             .first()
             .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
-        let encoder = Self::of(api, first, settings, runtime)?;
+        let mut encoder = Self::of(api, first, settings, runtime)?;
         encoder.configure(settings, layers, SPEED)?;
         Ok(encoder)
+    }
+
+    /// Whether it coded one picture: [`Self::go_on_from`] takes over from it.
+    pub fn is_second(&self) -> bool {
+        self.given == 1
+    }
+
+    /// The layers it was made with.
+    pub fn layers(&self) -> Layers {
+        self.layers
+    }
+
+    /// Whether later pictures may predict from its next one, where that is no key frame. Of two
+    /// layers, a key frame asked of it as it is not comes one picture late (module doc).
+    pub fn next_is_reference(&self) -> bool {
+        self.layers == Layers::One || self.since_key.is_multiple_of(2)
+    }
+
+    /// Codes the one picture `other` coded, `written`, so that this encoder, new and of the same
+    /// settings but its layers, goes on where that one stands. `Err` where `other` coded more, or
+    /// where the picture comes out in other bytes, whose stream this one's pictures do not continue.
+    pub fn go_on_from(&mut self, other: &Self, written: &[u8]) -> Result<(), String> {
+        let (1, Some(first), Some(qp)) = (other.given, other.kept.last(), other.qp) else {
+            return Err("the stream is past its first picture".to_owned());
+        };
+        let runtime = Arc::clone(&self.runtime);
+        let Some(_step) = runtime.exit_step() else {
+            park_for_good()
+        };
+        let mut out = Vec::new();
+        self.give(&first.sample, qp, false)?;
+        self.until_ready()?;
+        self.take(&mut out)?;
+        if out != written {
+            return Err("two layers begin with another picture than one does".to_owned());
+        }
+        Ok(())
     }
 
     /// Whether it was given no picture yet: its next is an IDR picture.
@@ -145,6 +185,8 @@ impl Encoder {
             ready: 0,
             stream: Stream::new(settings),
             size: (settings.width, settings.height),
+            layers: Layers::One,
+            since_key: 0,
             given: 0,
             duration,
             qp: None,
@@ -157,11 +199,12 @@ impl Encoder {
     /// Sets the encoder's settings, its quality against its speed `speed` among them, then its
     /// output's type and its input's, and starts it.
     fn configure(
-        &self,
+        &mut self,
         settings: &EncoderSettings,
         layers: Layers,
         speed: u32,
     ) -> Result<(), String> {
+        self.layers = layers;
         let codec = &self.codec;
         // Those `support` finds the encoder to need: a QP a picture and no key frame of its own.
         set_codec(
@@ -323,9 +366,14 @@ impl Encoder {
                 Output::StreamChange => self.transform.take_new_output_type(self.streams.1)?,
                 Output::Sample(written) => {
                     let stream = &mut self.stream;
-                    return written
+                    let picture = written
                         .read(|bytes| stream.take(bytes, out))?
-                        .map_err(|why| format!("the encoder wrote {why}"));
+                        .map_err(|why| format!("the encoder wrote {why}"))?;
+                    if picture.idr {
+                        self.since_key = 0;
+                    }
+                    self.since_key = self.since_key.saturating_add(1);
+                    return Ok(picture);
                 }
             }
         }
@@ -521,7 +569,7 @@ pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, Str
 
     encoder.configure(&settings, Layers::One, SPEED)?;
     let picture =
-        tried(&mut encoder, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
+        tried(&mut encoder, luid, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
     let (max_size, square) = (taken.into_iter().zip(square))
         .find(|&((size, taken), _)| taken && time_at(size, picture) <= FRAME)
         .map(|((size, _), square)| (size, square))
@@ -548,16 +596,19 @@ fn time_at([width, height]: [u32; 2], picture: Duration) -> Duration {
 /// Codes a picture at each of [`TRIED_QPS`], one of them asked to be a key frame, on `encoder`, new
 /// and of `settings`, and holds each to what was asked: its QP, IDR pictures where they were asked
 /// and nowhere else, each picture one the next may predict from, and the profile and size its SPS
-/// says. Answers the time of the quickest picture past the first, which waits for the encoder's
-/// start; the quickest, so that a busy host tells less than the encoder does.
+/// says. An encoder of two layers then goes on from the first picture ([`tried_two_layers`]).
+/// Answers the time of the quickest picture past the first, which waits for the encoder's start;
+/// the quickest, so that a busy host tells less than the encoder does.
 fn tried(
     encoder: &mut Encoder,
+    luid: [u8; 8],
     settings: &EncoderSettings,
     runtime: &Arc<dyn Runtime>,
 ) -> Result<Duration, String> {
     let mut source = TrialPicture::new(settings.width, settings.height);
     let mut out = Vec::new();
     let mut quickest = Duration::MAX;
+    let mut two = Encoder::new(luid, settings, Layers::Two, runtime)?;
     for (i, qp) in TRIED_QPS.into_iter().enumerate() {
         source.draw(i);
         out.clear();
@@ -575,7 +626,11 @@ fn tried(
         if picture != asked {
             return Err(format!("picture {i} came out {picture:?}, not {asked:?}"));
         }
+        if i == 0 {
+            two.go_on_from(encoder, &out)?;
+        }
     }
+    tried_two_layers(&mut two, &mut source)?;
     let sps = (encoder.stream.sps()).ok_or("no sequence parameter set")?;
     let (_, _, width, height) = sps.crop_rect();
     let asked = (settings.width, settings.height);
@@ -586,6 +641,30 @@ fn tried(
         ));
     }
     Ok(quickest)
+}
+
+/// Codes a few pictures more on `encoder`, of two layers and one picture so far: every other one is
+/// to be one no other predicts from, and one asked to be a key frame, the first of the next two.
+fn tried_two_layers(encoder: &mut Encoder, source: &mut TrialPicture) -> Result<(), String> {
+    let mut out = Vec::new();
+    for i in 1..=TRIED_KEY + 1 {
+        source.draw(i);
+        out.clear();
+        let key = i == TRIED_KEY;
+        let qp = TRIED_QPS.get(i).copied().unwrap_or(MOST_QP);
+        let picture = encoder.encode(source.planes(), qp, key, &mut out)?;
+        let asked = Picture {
+            idr: key,
+            reference: i.is_multiple_of(2),
+            qp: i32::from(qp),
+        };
+        if picture != asked {
+            return Err(format!(
+                "of two layers, picture {i} came out {picture:?}, not {asked:?}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The trial's picture, a texture that moves from one to the next.
