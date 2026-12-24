@@ -48,5 +48,9 @@ name = "shots"
 path = "src/bin/shots.rs"
 required-features = ["shots"]
 
+# Without the lines of its source, which make up most of a program's size and of its download: what
+# a crash says names the functions still.
 [profile.release]
-debug = "line-tables-only"
+debug = false
+strip = "debuginfo"
+lto = "thin"
