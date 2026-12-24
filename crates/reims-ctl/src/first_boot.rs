@@ -86,10 +86,10 @@ pub fn emulated(vm: &Vm, host: Host) -> bool {
 
 /// What a start says once the VM is finished, as macOS is about to ask whether it may update
 /// itself: a VM restored from an IPSW can't be brought to a newer macOS in place
-/// (docs/known-issues.md, "Don't update macOS inside an Apple silicon VM").
+/// (docs/known-issues.md, "An Apple silicon VM can't update macOS from inside").
 pub const NO_UPDATES: &str = "turn off automatic updates in this macOS (System Settings, General, \
-                              Software Update): an update made inside an Apple silicon VM can \
-                              leave it unable to start. For a newer macOS, make a new VM";
+                              Software Update): macOS can't update itself inside an Apple silicon \
+                              VM. For a newer macOS, make a new VM";
 
 /// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
 /// ends the start there.

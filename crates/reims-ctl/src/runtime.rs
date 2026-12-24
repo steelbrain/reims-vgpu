@@ -8549,8 +8549,8 @@ mod tests {
                 "macOS's first boot made its Data volume: the VM is finished, and starts again on \
                  its own",
                 "turn off automatic updates in this macOS (System Settings, General, Software \
-                 Update): an update made inside an Apple silicon VM can leave it unable to start. \
-                 For a newer macOS, make a new VM"
+                 Update): macOS can't update itself inside an Apple silicon VM. For a newer macOS, \
+                 make a new VM"
             ]
         );
         assert!(
