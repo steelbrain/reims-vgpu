@@ -49,13 +49,26 @@ struct Known {
     used: u64,
     /// How many frames in a row it didn't acknowledge.
     misses: u8,
-    /// Whether the last outcome of a frame for it came late.
+    /// Whether the last outcome of a frame for it came late, or none has come yet.
     late: bool,
     /// When it last got one although it didn't.
     asked: u64,
 }
 
 impl Known {
+    /// One the card is just told of. Until it acknowledges a frame it counts as nearly not there:
+    /// anyone near can say that there are many.
+    fn new(address: Address, place: u16, now: u64) -> Known {
+        Known {
+            address,
+            place,
+            used: now,
+            misses: MISSES.saturating_sub(1),
+            late: true,
+            asked: now,
+        }
+    }
+
     /// Whether it is to get a frame at `now`.
     fn answers(&mut self, now: u64) -> bool {
         if self.misses < MISSES {
@@ -222,14 +235,7 @@ impl Radio {
             place = self.free();
             self.wifi.know(self.owner, to, place)?;
         }
-        self.known.push(Known {
-            address: to,
-            place,
-            used: now,
-            misses: 0,
-            late: false,
-            asked: 0,
-        });
+        self.known.push(Known::new(to, place, now));
         Ok(())
     }
 
@@ -272,10 +278,18 @@ impl Radio {
     }
 
     /// Lets go of the frames the card never said anything of. They are paid for as ones no node
-    /// heard.
+    /// heard, and the card forgets their nodes, and with them what the kernel still keeps for one
+    /// that is said to sleep.
     pub fn count_the_lost(&mut self, now: u64) {
         while let Some(flight) = self.flights.lost(now) {
             self.settle(&flight, None, now);
+            let to = flight.to();
+            if let Some(at) = self.known.iter().position(|k| k.address == to) {
+                self.known.swap_remove(at);
+                if let Err(e) = self.wifi.forget(self.owner, to) {
+                    log::warn!("a node is not forgotten: {e}");
+                }
+            }
         }
     }
 
@@ -422,6 +436,25 @@ mod tests {
         assert!(!takes(&flights, &known, one));
         flights.back(&frame(one));
         assert!(takes(&flights, &known, one));
+    }
+
+    #[test]
+    fn a_new_node_gets_one_frame_and_then_few_until_it_acknowledges_one() {
+        let (address, now) = (Address([2, 0, 0, 0, 0, 1]), 5_000_000);
+        let mut node = Known::new(address, 1, now);
+        let mut flights = Flights::default();
+        let frame = [&[0x08, 0, 0, 0][..], &address.0, &[0; 30]].concat();
+        for _ in 0..FEW {
+            assert!(takes(&flights, std::slice::from_ref(&node), address));
+            flights.add(None, frame.clone(), now);
+        }
+        assert!(!takes(&flights, std::slice::from_ref(&node), address));
+        assert!(node.answers(now));
+        node.outcome(false);
+        assert!(!node.answers(now + ASKS - 1));
+        assert!(node.answers(now + ASKS) && !node.answers(now + ASKS + 1));
+        node.outcome(true);
+        assert!((0..100).all(|n| node.answers(now + ASKS + n)));
     }
 
     #[test]
