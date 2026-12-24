@@ -58,7 +58,9 @@ It makes VP9 Profile 0 at 8 bits and Profile 2 at 10, and AV1 Main at 8 and 10 b
 VP9 Profile 2 at 12 bits (−12911) and Profiles 1 and 3 (−12910). VP9 streams of 64x64 to
 3840x2160 decode on it to ffmpeg's frames, and AV1 streams with several tiles, film grain,
 super-resolution and screen content to dav1d's (**measured**, macOS 27.0.1, potluck jobs 116525,
-116617 and 116664).
+116617 and 116664). In an arm64 macOS 27.3 guest on that Mac, Safari played a VP9 WebM and an AV1
+MP4 of 1920x1080 at 60 fps to their ends, each as a plain file and through Media Source
+Extensions, and its hardware sessions landed all 600 pictures of each play (job 116972).
 A VP9 session needs VideoToolbox's supplemental decoder registered in the process and a `vpcC`
 record in its format description, or its create fails, −12906 or −8971 (job 116525): the arm
 registers the decoder, and writes the record from the format the guest's pictures land in.
