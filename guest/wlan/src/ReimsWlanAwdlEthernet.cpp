@@ -326,6 +326,14 @@ void ReimsWlanAwdl::reportRefused()
 	         called, asked, nothing, stalled, isOutputFlowControlled(), peers.asked, peers.added,
 	         peers.removed, unknownPeers, unknownWhat);
 	setProperty("Queue", told);
+	size_t shown = static_cast<size_t>(snprintf(told, sizeof(told), "not from awdl0 %u", strangeSource));
+	for (uint32_t i = 0; i < 2; i++) {
+		shown += static_cast<size_t>(snprintf(told + shown, sizeof(told) - shown, "; %s %u:",
+		                                      i ? "group" : "one", shapeLength[i]));
+		for (const uint8_t byte : shape[i])
+			shown += static_cast<size_t>(snprintf(told + shown, sizeof(told) - shown, " %02x", byte));
+	}
+	setProperty("Shape", told);
 	if (!__atomic_exchange_n(&refusedChanged, false, __ATOMIC_RELAXED))
 		return;
 	constexpr size_t kSize = 2048;
@@ -406,8 +414,13 @@ bool ReimsWlanAwdl::sendTaken()
 		const bool goes = carries && length >= RWL_FRAME_MIN && length <= RWL_FRAME_MAX &&
 		                  mbuf_copydata(frame, 0, length, side->transmitBuffer(ring.slot())) == 0;
 		if (goes) {
-			if (!(side->transmitBuffer(ring.slot())[0] & 1))
+			const uint8_t *const bytes = side->transmitBuffer(ring.slot());
+			if (!(bytes[0] & 1))
 				counters.sentToOne++;
+			if (memcmp(bytes + 6, self, 6) != 0)
+				strangeSource++;
+			memcpy(shape[bytes[0] & 1], bytes + 12, sizeof(shape[0]));
+			shapeLength[bytes[0] & 1] = static_cast<uint32_t>(length);
 			ring.filled(static_cast<uint32_t>(length));
 			counters.sent++;
 		} else {
