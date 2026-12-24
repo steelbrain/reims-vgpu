@@ -1206,10 +1206,11 @@ It was built in stages, which the sections are named after:
       pass (sub-ID 0x40) and a final pass (0x80). It reads the final pass's
       access unit as that command's schedule returns, and asks no status of
       it (**cited**: pull request 285, measured there on an x86-64 macOS
-      26.7.3 guest, 25G342). AppleGVA has a process function (0x800) beside
-      them, which our driver does not list, as it processes no frames
+      26.7.3 guest, 25G342). AppleGVA makes no such session without a
+      process function (0x800) beside them, which the driver lists, but not
+      from NV12, as it processes no frames
       ([video/devices.md](../video/devices.md), "An encode").
-      The driver lists the two on an x86-64 guest of Darwin 25 or later,
+      The driver lists the three on an x86-64 guest of Darwin 25 or later,
       keyed by the release's major as the kexts key a release, never by a
       build (`interactiveRelease`), where the host's H.264 entry lists NV12,
       constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. The analysis pass

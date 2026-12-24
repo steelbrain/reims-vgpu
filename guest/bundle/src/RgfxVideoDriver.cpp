@@ -147,7 +147,7 @@ constexpr uint64_t kCodecHevc = 0x800;
 // the encode function, 0x800 is H.264 (an HEVC encode is 0x1000), where under the decode function
 // it is HEVC.
 constexpr uint64_t kEncodeH264 = 0x800;
-constexpr uint64_t kAnalyzeH264 = 0x40, kInteractiveH264 = 0x80;
+constexpr uint64_t kAnalyzeH264 = 0x40, kInteractiveH264 = 0x80, kProcessH264 = 0x800;
 // An encode's sub-ID for HEVC, which the guest's HEVC encoder plug-in (AppleGVAHEVCEncoder) looks
 // up through the accelerator's Intel nub, and the sub-ID of the frame statistics (the process
 // function) it looks up beside it, which it makes no context of.
@@ -205,7 +205,7 @@ const RgfxVideoCodecCaps *hevcEncoder()
 }
 
 // The first Darwin release whose AppleGVA is offered the H.264 low-latency pair (kAnalyzeH264,
-// kInteractiveH264): 25, macOS 26, the release its final pass's layout was measured
+// kInteractiveH264, kProcessH264): 25, macOS 26, the release its final pass's layout was measured
 // on (26.7.3, 25G342; encodeInteractive). x86-64 macOS ends at 26, so on an x86-64 guest this is
 // macOS 26 alone. A release is keyed as the kexts key one (rgfxVtServesRelease in
 // guest/kext/src/RgfxVtRoutes.hpp): by its major, never by a build, and each schedule checks the
@@ -277,9 +277,12 @@ void fillCapabilities(CapabilityBlock &b)
 	if (interactiveEncoder()) {
 		addFunction(b, kFunctionEncode, kAnalyzeH264, 'NV12', {'rawb'});
 		addFunction(b, kFunctionEncode, kInteractiveH264, 'NV12', {'rawb'});
-		// Not AppleGVA's frame processing beside them (function 2, sub-ID 0x800): the driver
-		// carries none out, and VideoToolbox hands a listed one its copies and scales from 420v to
-		// 420v, which it does itself, on Metal, where none is listed.
+		// The frame processing beside them, which the driver carries none of out: without it
+		// AppleGVA makes no low-latency session, though it schedules none for one. It is listed
+		// from BGRA and 2vuy, never from NV12: VideoToolbox would hand it its copies and scales
+		// from 420v to 420v, which it does itself, on Metal, where NV12 is not listed.
+		Function &process = addFunction(b, kFunctionProcess, kProcessH264, 'BGRA', {'NV12', 'rawb'});
+		process.inputs[process.input_count++] = {'2vuy', 1};
 	}
 	// HEVC encode, where the plug-in can drive the host's encoder (hevcEncoder), and the frame
 	// statistics the plug-in looks up beside it.

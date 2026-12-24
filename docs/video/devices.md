@@ -576,12 +576,14 @@ guest of Darwin 25 or later (`kern.osrelease`; x86-64 macOS ends at 26), where t
 entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. On a host that lists no
 H.264 encode, a Windows host with an AMD or Intel GPU among them, such a session fails
 ([bugs.md](bugs.md), B106).
-It does not list the process function AppleGVA has beside the pair (function 2, sub-ID 0x800).
-VideoToolbox hands a listed one its copies and scales from `420v` to `420v`, a command each, which
-its Metal code does where none is listed. Listed, and answered done with nothing written, it left an
-OpenGL player's film dark green, and such a `VTPixelTransferSession` with status 0 and an empty
-target; a failed command left the same (**measured**, macOS 26.7.2 guest, RTX 5080, 2026-12-24). A
-command of a function the driver has no work for fails its schedule and is logged once a process.
+Beside the pair it lists a process function (function 2, sub-ID 0x800), without which a session
+with low-latency rate control fails at its create (−12903), though AppleGVA schedules none for one.
+The driver carries no processing out, so it lists that function from BGRA and `2vuy` and not from
+NV12. Listed from NV12 too, VideoToolbox handed it its copies and scales from `420v` to `420v`, a
+command each, which its Metal code does otherwise. Answered done with nothing written, they left an
+OpenGL player's film dark green, and a `VTPixelTransferSession` with status 0 and an empty target; a
+failed command left the same (**measured**, macOS 26.7.2 guest, RTX 5080, 2026-12-24). A command of
+a function the driver has no work for fails its schedule and is logged once a process.
 The analysis pass needs no host encode. The final pass is taken only where its block
 holds that build's layout, checked at each schedule: its bitstream buffer one of the driver's,
 an IOSurface source of a format and size the host encodes, a slice table, a NAL record of a
