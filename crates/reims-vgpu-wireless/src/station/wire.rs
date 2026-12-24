@@ -77,6 +77,13 @@ pub const RWL_REG_AWDL_DOORBELL: u32 = 0x50;
 /// the guest takes windows that are all on that channel, as it takes windows all on channel 6. At 0
 /// the host uses channel 6 alone.
 pub const RWL_REG_AWDL_CHANNELS: u32 = 0x54;
+/// The first of seven registers that read the body of an HT Capabilities element: 26 bytes as 802.11
+/// lays them out, the first in the lowest byte. It says what the host's AWDL link does, for the
+/// guest's AWDL frames to tell other devices. The same for as long as the machine is on. All 0 where
+/// the host names none. The last two bytes are 0 always: macOS takes no element that uses them.
+pub const RWL_REG_AWDL_HT: u32 = 0x58;
+/// The first of three registers that read the 12 bytes of a VHT Capabilities element, as those above.
+pub const RWL_REG_AWDL_VHT: u32 = 0x74;
 
 /// A bit of [`RWL_REG_FEATURES`]: the host's radio can do AWDL, and the `RWL_REG_AWDL_*` are there.
 pub const RWL_FEATURE_AWDL: u32 = 1;
