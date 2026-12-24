@@ -214,6 +214,17 @@ pub enum State {
     Ready,
 }
 
+/// How one of the services is installed ([`Files::installed`]). Of each file, whether it is the one
+/// this reims-ctl's install puts there; None where there is none, or this user can't read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub name: &'static str,
+    pub state: State,
+    pub program: Option<bool>,
+    pub socket_unit: Option<bool>,
+    pub service_unit: Option<bool>,
+}
+
 /// The index of the adapter the service takes of `there`, the host's real ones, each with its address
 /// where that is known: the one it wrote down, `recorded`, or else the first. The service's own rule
 /// is `crates/reims-vgpu-bt-arbiter`'s, and the tests of both read its cases, `adapter-rule.txt`.
@@ -300,6 +311,37 @@ impl Files {
             && (self.shared_address(address_of))
                 .and_then(|address| bluetooth_advertising::written(&self.state.join(SETS), address))
                 .is_some_and(|sets| sets > 0)
+    }
+
+    /// How many advertising sets the adapter the service shares leaves a guest, as the service wrote
+    /// down when it last took that adapter.
+    pub fn sets_left(&self, address_of: &dyn Fn(u16) -> Option<Address>) -> Option<u8> {
+        let address = self.shared_address(address_of)?;
+        bluetooth_advertising::written(&self.state.join(SETS), address)
+    }
+
+    /// How each service is installed, Bluetooth's and AirDrop's, against what an install of this
+    /// reims-ctl puts there.
+    pub fn installed(&self) -> [Installed; 2] {
+        let user = user();
+        let carried = beside_qemu().ok();
+        let of = |part: Part, carried: Option<PathBuf>| {
+            let whole = |path: &Path| std::fs::read(path).ok();
+            let unit = |path: &Path, text: &str| whole(path).map(|b| b == text.as_bytes());
+            let program = whole(&part.service.program);
+            Installed {
+                name: part.service.name,
+                state: self.state_of(part.service),
+                socket_unit: unit(&part.service.socket_unit, &part.socket_text),
+                service_unit: unit(&part.service.service_unit, &part.service_text),
+                program: program.map(|p| carried.and_then(|c| whole(&c)) == Some(p)),
+            }
+        };
+        let airdrop = carried.as_ref().map(|c| c.with_file_name(airdrop::NAME));
+        [
+            of(self.bluetooth_part(user, 0), carried),
+            of(self.airdrop_part(user, 0), airdrop),
+        ]
     }
 
     /// Whether the Bluetooth sharing service installed is the one this install carries.

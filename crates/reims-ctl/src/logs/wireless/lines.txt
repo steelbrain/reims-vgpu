@@ -1,0 +1,385 @@
+# The log lines a report copies into wireless.txt, a shape a line, by who writes them. Any other line
+# is counted there and not copied, as it could name a network, a device or a person.
+#
+# {n} is a number, {hex} a hexadecimal one, {bus} a D-Bus error's name, and a section's name a line
+# of that section. {error} and {hidden} are the rest of the line, of which only an error's number is
+# copied. {asks} is a list of {asked} with how often each came, and {lefts} one of {left}.
+#
+# The tests hold this file against the log calls of the crates that write the lines.
+
+[bluetooth]
+usage: {error}
+bt arbiter: {kind} (first; later ones counted)
+{kind}: {n}
+R cannot be shared: {kind}
+R's end closed: R is gone
+R is hci{n}, H is hci{n}, guests connect at the socket systemd passed
+the adapter could not be taken to give it back: {error}
+the service fails: {n} waiting guests let go to go on without it
+the service fails, and the waiting guests are not let go: {error}
+the host's Bluetooth had lost its adapter hci{n}, and has it again
+the host's Bluetooth had lost its adapter hci{n}: it gets it back
+the host's Bluetooth has lost its adapter hci{n}: `systemctl restart bluetooth` as root, or restarting the computer, brings it back
+whether the host's Bluetooth has its adapter is not known: {error}
+systemd was not told the service is ready: {error}
+no Bluetooth adapter: the host has no controller but virtual ones: {n} waiting guests let go, to go on without it
+no Bluetooth adapter: the host has no controller but virtual ones
+the host's Bluetooth switch is not watched: {error}
+no state directory: key records kept for this run alone
+the host's Bluetooth was switched off: hci{n} goes back switched off
+hci{n} could not be switched off: {error}
+which adapter was taken is not recorded: {error}
+
+thread '{hidden}
+
+[systemd]
+Main process exited, code={code}, status={n}/{exit}
+Failed with result '{result}'.
+Start request repeated too quickly.
+
+[code]
+exited
+killed
+dumped
+
+[exit]
+SUCCESS
+FAILURE
+INVALIDARGUMENT
+ABRT
+SEGV
+KILL
+TERM
+ALRM
+SYS
+CAPABILITIES
+STATE_DIRECTORY
+USER
+GROUP
+EXEC
+n/a
+
+[result]
+exit-code
+signal
+core-dump
+watchdog
+timeout
+resources
+protocol
+start-limit-hit
+oom-kill
+
+[kind]
+ACL data from G on a handle not its own, dropped
+ACL data from G on no link of R's, dropped
+ACL data from G past its hold after its Reset, dropped
+ACL data from G past its share of R's buffers, dropped
+ACL data from G that waited for the bridge's answer, its link gone
+ACL data from H on a handle not its own, dropped
+ACL data from H on no link of R's, dropped
+ACL data from H past its hold after its Reset, dropped
+ACL data from H past its share of R's buffers, dropped
+G's answer to a synchronous request, refused by R
+G's end closed: its guest went, and its view resets for the next
+H's end closed: the host's packets go nowhere
+H's switch could not be read: not watched any more
+R failed LE Extended Create Connection as unknown: legacy creates
+R refused G's link policy on a link of its own
+R refused H's address, a scan or advertising put back
+R refused a BR/EDR setting the stacks' make
+R refused a pause of its scan or advertising
+R refused the Disconnect of a link a Reset ended
+R refused the Disconnect of a link of G's the sleep entry ended
+R refused the LE event mask the stacks' masks make
+R refused the guest's address for one of its sets
+R refused the guest's identity for one of its sets
+R refused the merged scan's parameters or enable
+R refused the refusal of a peer's connection parameters
+R's links not all ended in time: left to R's close
+SCO data from G on no synchronous link of its own
+SCO data from H on a synchronous link of G's
+SCO data from a stack on a link its Reset ended, dropped
+SCO or ISO data from G, dropped: the host's alone
+a Set Event Filter from G but clear all, refused
+a Switch Altsetting R's driver failed
+a byte from G that names no packet kind, dropped
+a byte from H that names no packet kind, dropped
+a byte from R that names no packet kind, dropped
+a cancel of R's inquiry by the arbiter, refused by R
+a classic connection request for G past the offers kept, rejected
+a classic connection request past the offers kept, untracked
+a classic create from G toward a peer of H's, answered already exists
+a classic create from H toward a peer of G's, answered already exists
+a classic create or accept of G's while the host sleeps, refused
+a classic create past the peers table, refused
+a classic link of G's past the ones kept, its window or policy not kept
+a classic link past the peers table, not kept
+a classic link's handle past the owners table, not given
+a command from G naming a peer it has no link to, refused
+a command from G naming a peer of H's, refused
+a command from G of the host's state, refused
+a command from G on a handle not its own, refused
+a command from G past its credit, refused
+a command from H naming a peer of G's, refused
+a command from H on a handle not its own, refused
+a command from H past its credit, refused
+a command from R, dropped
+a command from a stack, refused: R could not be shared
+a connection of G's, refused: R has too few ACL data buffers to share with G
+a connection request for a guest that wants no page scan, rejected
+a connection request from a guest's peer, rejected: H did not answer its key probe
+a connection request from a peer of a guest that is away, rejected
+a connection's handle past the owners table, not given
+a create cancelled for the other stack, to be made again after
+a create past the ones pausing R's inquiry, not kept
+a driver packet from G, dropped
+a driver packet from H, dropped
+a driver packet from R to no question, dropped
+a guest not of the socket's owner, refused: its stream closed
+a guest pairing refused: the host did not say whether it holds a key for the peer
+a guest past the one attached, refused: its stream closed
+a guest's key for a peer not recorded: the guest named no identity
+a guest's key not given for a host link: past the links kept
+a held ACL packet whose link ended, dropped
+a host key probe past the probes kept, taken as unanswered
+a key bridge not made: the guest named no identity
+a key bridge not made: too few random bytes for its stand-in
+a link key change from G on a bridged link, refused
+a link of R's past the links table, not kept
+a link past R's links table, not ended by its Reset
+a packet for G dropped: its queue was full
+a packet for H dropped: H is down
+a packet for H dropped: its queue was full
+a packet for R dropped: its queue was full
+a packet from G past its kind's limit, skipped
+a packet from H past its kind's limit, skipped
+a packet from R past its kind's limit, skipped
+a peripheral connection's completion past the held ones, to H
+a plan of G's past its steps' room, refused
+a plan of H's past its steps' room, refused
+a read of R's local OOB data from G, refused
+a remote name request past the ones kept, refused
+a resolving entry for a peer the other stack holds with other keys: the first's kept
+a step of the arbiter's own past its room, dropped
+a synchronous connection request past the ones kept
+a synchronous link of G's past the owners table
+a synchronous link of G's refused: no SCO share for G
+a synchronous link of R's past the links table, not kept
+a vendor or stored-key command from G, refused
+a vendor or stored-key command from H, refused
+an Advertising Set Terminated past the kept ones, not kept
+an LE Scan Timeout from R, dropped: R's scans have no duration
+an LE command from G that needs its identity, refused: none given
+an SMP packet from R on a bridged link, unanswered: no room on R
+an SMP packet over BR/EDR on a bridged link, answered not supported
+an address from G naming R's public address, refused
+an advertising command from G, refused: R has no LE extended advertising
+an advertising command from G, refused: R's one set is the host's
+an alternate setting R lacks, for its synchronous links: not asked
+an answer from R to no command in flight, dropped
+an enhanced synchronous link of G's not over HCI, refused
+an event from G, dropped
+an event from H, dropped
+an inquiry of the arbiter's own for the stacks, refused by R
+bytes from G while a gone guest's view resets, dropped
+how many advertising sets a guest gets is not written down
+no random bytes for new records: kept for this run alone
+synchronous flow control on from G, refused
+the arbiter's negative reply for a refused pairing, refused by R
+the arbiter's reject of a connection request, refused by R
+the key bridge's authentication request after a refused key, refused by R
+the key bridge's link key reply, refused by R
+the random source could not be read: no random bytes after
+the records could not be saved: tried again at the next change
+the records' file could not be read as records: replaced
+
+[airdrop]
+usage: {error}
+left out: a VM's frame that is not the link's
+left out: a VM's frames past its share of the air
+left out: a VM's frames longer than the kernel takes, the first of {n} bytes
+left out: frames the kernel didn't take: {error}
+left out: frames for a node the card doesn't take: {error}
+left out: frames longer than the link has
+left out: {n} refused, {n} past the share, {n} longer than the kernel takes, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
+left out: {n} refused, {n} past the share, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
+the host's Wi-Fi is not watched: {error}
+an interface of an earlier run was still there
+a VM's process sent what is no message
+the Wi-Fi card is tried once
+the Wi-Fi card was tried: {found}
+the Wi-Fi card is left alone until the computer starts again: it didn't say what became of its frames, or ended the direct link by itself
+the Wi-Fi card stopped working with a VM's direct link: it gets none until the computer starts again
+the Wi-Fi card stopped with a VM's direct link, and works again
+the Wi-Fi card's own connection doesn't stand a VM's direct link
+what was found out about the Wi-Fi card is not kept: {error}
+the Wi-Fi card is shared with a VM's direct link, on channel {n}
+no radio for a VM's direct link: {why}
+no radio for a VM's direct link: the kernel: {error}
+no radio for a VM's direct link: no thread to try the card on: {error}
+no radio for a VM's direct link: the Wi-Fi card doesn't take the direct link: {error}
+no radio for a VM's direct link: {error}
+the Wi-Fi card isn't asked whether it still works: {error}
+the Wi-Fi card is the host's alone again: {end}
+a VM's process doesn't read what its link hears
+a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves its interface at 1500: {error}
+the Wi-Fi card doesn't take the direct link: {error}
+a node is not forgotten: {error}
+the networks in reach are not known: {error}
+an interface is left to the kernel to delete: {error}
+systemd was not told the service is ready: {error}
+thread '{hidden}
+
+[why]
+the Wi-Fi card stopped working with it since the computer started
+the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself
+the host's own connection doesn't stand it
+the Wi-Fi card's driver refuses it
+the Wi-Fi card is being tried
+the Wi-Fi card has one channel, and the computer's connection needs it
+the Wi-Fi card's driver has no second link beside a connection
+the Wi-Fi card may start no link on channel 6, 44 or 149
+it was tried a moment ago, and that came to nothing
+it is asked for too often
+its address is not one for a VM's
+the host's Wi-Fi can't be asked
+
+[end]
+the service ends
+its VM left the link
+the kernel doesn't say how its Wi-Fi is
+the card stopped it
+the host's own connection needs its channel
+the host's own connection is gone
+
+[found]
+Can
+Cannot
+Lost
+Silent
+Hung
+
+[card]
+This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.
+This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is connected on channel 6, 44 or 149, as the card has one channel.
+This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no link of its own on channel 6, 44 or 149.
+This computer has no Wi-Fi card.
+This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no second link beside a connection.
+This computer doesn't say whether its Wi-Fi card can do it.
+
+[qemu]
+awdl: a malformed request
+awdl: no radio for the guest's direct link: {error}
+awdl: the radio's service sent what is no message
+awdl: no thread for the guest's direct link: {error}
+awdl: the radio's service takes no frames
+awdl: the radio's service doesn't answer
+awdl: left out: {left}
+awdl: left out in all: {lefts}
+station: a malformed request
+station: the guest takes no events: its request is dropped
+station: a scan for the guest broke the host's Wi-Fi link: it scans for the guest much less often while the host is on a network
+station: the host is on a network: it scans for the guest once a minute at most
+station: the host's system bus was lost: no Wi-Fi until it is back
+station: the host's NetworkManager stopped: no Wi-Fi until it is back
+station: the host's NetworkManager is back
+station: the signal of the host's Wi-Fi link is -{n} dBm
+station: the host lets this user save no network: only saved ones are joined
+station: the host's connection to a network the guest joined ended before the host had an address there, for NetworkManager's reason {n}
+station: the host's connection for a join of the guest failed, for NetworkManager's reason {n}
+station: a saved connection was not taken: {bus}
+station: a new connection was not taken: {bus}
+station: the connection from before was not taken: {bus}
+station: the connection was not ended: {bus}
+station: the host may ask for a key the guest mistyped: {bus}
+station: a joined network was not saved: {bus}
+station: the guest joined a network
+station: the guest's join failed: the host gave no reason the guest knows
+station: the guest's join failed: the network refused the key
+station: the guest's join failed: no such network answers
+station: the guest's join failed: the network did not answer in time
+station: the guest's join failed: the host does not offer its security
+station: the guest's join failed: something newer took its place
+station: the guest's link ended: the guest left the network
+station: the guest's link ended: the host's connection ended or moved
+station: the guest's link ended: the guest turned its Wi-Fi off
+station: Windows' Wi-Fi service does not open: error {n}
+station: Windows' Wi-Fi service is gone: no Wi-Fi until it is back
+station: Windows doesn't let this process see Wi-Fi networks: its location setting is off for desktop apps
+station: Windows lets this process see Wi-Fi networks now
+station: Windows did not save the network the guest joined: error {n}
+station: Windows does not scan or tell what it heard: error {n}
+station: Windows tells of a network near the host
+station: Windows tells of no network near the host
+station: Windows did not end a join that is over: error {n}
+station: Windows does not go back to the network it was on: error {n}
+wireless: first request: {asked}
+wireless: bluetooth commands: {asks}
+wireless: bluetooth resets: {asks}
+wireless: bluetooth sharing: {asks}
+wireless: bluetooth dropped: {asks}
+wireless: bluetooth command 0x{hex} is not known: sent {hidden}
+wireless: this computer's Bluetooth adapter is not the one this VM started with, so the VM's Bluetooth finds no devices, and keeps those paired: plug that adapter back in, or shut the VM down and start it again to use this one
+reims-wlan: Wi-Fi stopped: {stop}
+reims-wlan: AWDL stopped: {stop}
+reims-wlan: the guest's Wi-Fi finds no network until the VM starts again: the host's cannot be used: {status}
+usb-reims-bt: host-address-file: {hidden}
+
+[stop]
+a buffer to fill is no memory
+a buffer to read is no memory
+a frame's buffer is no memory
+a request's buffer is no memory
+an index the ring cannot hold
+a description that is no memory
+a description of another version
+
+[status]
+invalid argument
+unknown status
+the platform refused an object
+GPU error
+the host refused memory, a pipe, a thread or a GPU device
+
+[left]
+frames that don't add up
+data that isn't IPv6
+nodes past the most kept
+data from unknown nodes
+events the guest left
+the guest's frames while AWDL was off
+the guest's frames too short for a header
+the guest's frames that aren't plain IPv6
+the guest's frames from another address
+the guest's packets of a wrong length
+the guest's packets past the queue
+the guest's packets whose node didn't come
+frames the radio lost
+times that jumped
+
+[asked]
+command 0x{hex}
+packet kind 0x{hex} past its limit
+unframed byte 0x{hex}
+HCI Reset
+power-on reset
+(other names)
+answer dropped: the guest did not read
+not linked: the last links ended too soon
+no arbiter listening
+no thread for the link
+linked by a look
+linked
+ACL data from the host
+SCO data from the host
+ISO data from the host
+an event from the host
+ACL data to the arbiter
+SCO data to the arbiter
+a packet from the arbiter the guest takes no kind of
+found again by a look
+link let go: the arbiter took no more
+link let go: the arbiter gave no address
+link let go: the host's adapter is another one
+link ended: the arbiter closed it

@@ -21,6 +21,7 @@
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
 use crate::wireless::{Halves, WIFI_DEVICE};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -198,10 +199,36 @@ pub fn program(host: Host, qemu: &Path) -> Option<PathBuf> {
 
 /// What this computer's Wi-Fi card can, where this install has AirDrop. An installed service is
 /// started by it, and tries the card at the first such question, for some seconds: so it is asked
-/// for a start, or where the user asks, and never again and again ([`lacks_the_service`]).
+/// for a start, or where the user asks, and never again and again ([`lacks_the_service`]), nor for
+/// a report ([`by_the_driver`]).
 pub fn card(host: Host, qemu: &Path) -> Option<Card> {
     let mut check = Command::new(program(host, qemu)?);
-    Some(asked(check.arg("--check")))
+    check.arg("--check");
+    if BY_THE_DRIVER.get() {
+        // No service listens at a file, and without one the program asks the driver, which changes
+        // nothing.
+        check.args(["--guests", "/dev/null"]);
+    }
+    Some(asked(&mut check))
+}
+
+thread_local! {
+    /// Whether this thread has [`card`] go by the card's driver ([`by_the_driver`]).
+    static BY_THE_DRIVER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What `find_out` finds out, where [`card`] goes by what the card's driver says and does not start
+/// the service, whose try of a card can cost the host its connection for a moment: for a report,
+/// which leaves the host as it is.
+pub fn by_the_driver<T>(find_out: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            BY_THE_DRIVER.set(self.0);
+        }
+    }
+    let _back = Back(BY_THE_DRIVER.replace(true));
+    find_out()
 }
 
 /// What `check` says: a sentence on its standard output, and whether it ended well.

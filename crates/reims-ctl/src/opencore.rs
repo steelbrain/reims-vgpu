@@ -490,6 +490,19 @@ pub fn uses_bluetooth_sets(vm: &Vm) -> bool {
         .is_some_and(|config| nvram::uses_sets(&config.0))
 }
 
+/// The drivers of the Wi-Fi card that a VM's OpenCore image has OpenCore load, by the names this
+/// reims-ctl has for them; None for an image it can't read, or a VM with no OpenCore.
+pub fn wifi_drivers(vm: &Vm) -> Option<Vec<&'static str>> {
+    let q = vm.config.q35.as_ref()?;
+    let config = Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
+    let loaded = config.loaded_kexts();
+    let all = prebuilt::AWDL_KEXTS.into_iter().chain(prebuilt::WIFI_KEXTS);
+    Some(
+        all.filter(|own| loaded.iter().any(|b| b.eq_ignore_ascii_case(own)))
+            .collect(),
+    )
+}
+
 /// Whether a VM's OpenCore image shows its boot picker; `None` for an image reims-ctl cannot
 /// read, or a VM with no OpenCore.
 pub fn shows_picker(vm: &Vm) -> Option<bool> {

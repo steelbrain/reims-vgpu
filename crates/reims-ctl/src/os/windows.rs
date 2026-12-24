@@ -823,8 +823,17 @@ pub fn whpx_present() -> Option<bool> {
 /// here, not linked, as [`whpx_present`]'s is. Neither call is one Windows asks the user's location
 /// for, so it asks nothing about reims-ctl.
 pub fn wifi_adapters() -> Result<u32, u32> {
+    wifi_states().map(|states| states.len() as u32)
+}
+
+/// How each of them stands, a WLAN_INTERFACE_STATE each: 0 for one that is off or not ready, 1 for
+/// one on a network, 4 for one on none, and others on the way between. It asks Windows as
+/// [`wifi_adapters`] does, and reads neither their names nor their networks'.
+pub fn wifi_states() -> Result<Vec<i32>, u32> {
     use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, HANDLE};
-    use windows_sys::Win32::NetworkManagement::WiFi::WLAN_INTERFACE_INFO_LIST;
+    use windows_sys::Win32::NetworkManagement::WiFi::{
+        WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST,
+    };
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
@@ -875,19 +884,21 @@ pub fn wifi_adapters() -> Result<u32, u32> {
         return Err(opened);
     }
     let mut adapters = std::ptr::null_mut();
-    // SAFETY: `client` is open; the list is the service's own until it is freed, and holds its
-    // count first.
+    // SAFETY: `client` is open; the list is the service's own until it is freed, and holds as many
+    // adapters as it says first.
     unsafe {
         let listed = list(client, std::ptr::null(), &mut adapters);
-        let count = if listed == 0 && !adapters.is_null() {
-            let count = (*adapters).dwNumberOfItems;
+        let states = if listed == 0 && !adapters.is_null() {
+            let count = (*adapters).dwNumberOfItems as usize;
+            let first = (&raw const (*adapters).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
+            let states = (0..count).map(|i| (*first.add(i)).isState).collect();
             free(adapters.cast());
-            Ok(count)
+            Ok(states)
         } else {
             Err(listed)
         };
         close(client, std::ptr::null());
-        count
+        states
     }
 }
 

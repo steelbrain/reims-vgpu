@@ -13,6 +13,10 @@ an Intel Mac VM, and in macOS 14.6.1, 15.6.1 and 26.6.2 on an Apple silicon VM. 
 the VM shows no Wi-Fi, and stays online over its wired network. That's also so after you update
 macOS to a release this reims-vgpu doesn't know yet, until you update reims-vgpu.
 
+If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, run `reims-ctl report` with the VM's name
+and attach the zip it makes to an issue: its wireless.txt says how your computer's radios and the
+VM's stand, without the names or addresses of your networks and devices.
+
 An Apple silicon VM has these limits for now:
 
 - On a Mac it has no Wi-Fi card, and is online over its wired network. On a Windows host `reims-ctl`

@@ -72,9 +72,20 @@ impl Env {
 
 /// The programs on PATH that reims-ctl asks of the host's hardware, but for `vulkaninfo`, whose
 /// name a test gives a report (logs.rs): of its GPUs and displays, `nvidia-smi` through NVIDIA's
-/// driver, and `nmcli` of its Wi-Fi.
+/// driver, `nmcli` and `iw` of its Wi-Fi, `bluetoothctl` and `busctl` of its Bluetooth, and
+/// `journalctl` and `systemctl` of the services that share the two.
 #[cfg(unix)]
-const HOST_TOOLS: [&str; 4] = ["nvidia-smi", "lspci", "system_profiler", "nmcli"];
+const HOST_TOOLS: [&str; 9] = [
+    "nvidia-smi",
+    "lspci",
+    "system_profiler",
+    "nmcli",
+    "iw",
+    "bluetoothctl",
+    "busctl",
+    "journalctl",
+    "systemctl",
+];
 
 /// Puts stand-ins for [`HOST_TOOLS`] before the host's own on PATH, until `env` drops, so that a
 /// test asks nothing of the hardware it runs on. Each writes its [`stand_in_line`].

@@ -816,8 +816,17 @@ fn report_help() -> String {
          logs/qemu.log is an earlier start's), and whether its GPU wrote what it counted so far \
          into qemu.log for the report; on a Windows host, display-resets.txt, the display driver \
          resets and GPU hangs Windows logged and the live kernel dumps it wrote around the VM's \
-         last run, with their times, to set beside qemu.log's; and logs/, the end of each of its logs, where \
+         last run, with their times, to set beside qemu.log's; wireless.txt, why the VM has or \
+         lacks Wi-Fi, Bluetooth and AirDrop; and logs/, the end of each of its logs, where \
          qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
+         wireless.txt is there with wireless off too. It says which macOS the VM has and whether we \
+         have a Wi-Fi driver for it, what this computer's Wi-Fi card and Bluetooth adapter are and \
+         can do, whether the computer is on Wi-Fi and on which channel, how the Bluetooth sharing \
+         and AirDrop services stand, and the last lines those and the VM wrote about wireless. It \
+         leaves out the names of networks, devices and people, every address, key and serial \
+         number, and which country the Wi-Fi card is set to. Making the report scans for nothing \
+         and changes nothing. If you may not read this computer's journal, wireless.txt names the \
+         command that shows the services' lines.\n\n\
          For a running VM the report first watches it for {} s, so keep the slow app going \
          meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
          how many frames a second the display showed and how far apart, how long the GPU worked \
@@ -831,7 +840,9 @@ fn report_help() -> String {
          system.txt leaves out the host name, your user ID and the displays' serial numbers, and \
          the whole report has stand-ins for your home directory, your user name in paths, and the \
          VM's MAC, Mac identity, USB and disk serials and environment values named TOKEN, \
-         PASSWORD or SECRET. It still names the VM, and its logs hold whatever else was written \
+         PASSWORD or SECRET. Its logs have stand-ins for every network and Bluetooth address too, \
+         and on Linux for the names of the Wi-Fi networks and Bluetooth devices this computer \
+         knows, its own name and your full one. It still names the VM, and its logs hold whatever else was written \
          to them, a MAC or a device the VM no longer has among it, so look through the zip before \
          posting it.",
         logs::VULKANINFO_LIMIT.as_secs(),

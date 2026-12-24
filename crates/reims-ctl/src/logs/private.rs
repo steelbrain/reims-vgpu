@@ -28,12 +28,26 @@
 //!   variable, `export NAME=` or `NAME = "`, gives it: a start's one-off `--env`, an earlier
 //!   start's value and one the shell or TOML quotes are none of the settings' own text.
 //!
+//! In the logs, and in what a report quotes of them, two more things are replaced, as macOS writes its
+//! router's address to the serial port, and a program may quote what it was near:
+//! - every hardware address, by its form, and every IP address but the host's own loopback and those
+//!   of QEMU's own network, as `<address N>` and `<IP N>`, each one the same number throughout the
+//!   report ([`Private::hide_addresses`]);
+//! - on Linux, the names of the networks and Bluetooth devices the host knows, the host's own name
+//!   and the user's full one ([`names`]), as `<network N>`, `<device N>`, `<host>` and `<person>`,
+//!   as whole words: one of under 4 bytes between quotes or brackets only, and none that
+//!   reims-vgpu's own lines have as a word;
+//! - what a line gives an `SSID`, with the rest of it -> `<hidden>`.
+//!
 //! What the VM's settings no longer hold, a MAC or a device since changed, is not known here, and
 //! stays in the logs of the starts that had it, as do the lines after the first of a one-off secret
 //! of several.
 //!
 //! Longer values are replaced before shorter ones, and empty values are ignored. Replacements run
 //! on raw bytes so non-UTF-8 bytes in logs are left unchanged.
+
+mod addresses;
+mod names;
 
 use crate::vm::Vm;
 use std::borrow::Cow;
@@ -42,6 +56,9 @@ use std::path::{Path, PathBuf};
 /// Known values for one report and their stand-ins, ordered longest needle first.
 pub(super) struct Private {
     rules: Vec<Rule>,
+    /// The names, for the logs ([`Private::scrub_log`]).
+    names: Vec<Rule>,
+    addresses: addresses::Seen,
 }
 
 /// How a match's edges must sit in the surrounding bytes.
@@ -54,6 +71,11 @@ enum Boundary {
     PathStart,
     /// Must be a whole part of a path after a separator (`/` on Unix; `/` or `\` on Windows).
     PathComponent { windows: bool },
+    /// Must be a whole word or several: no letter or digit beside it.
+    Words,
+    /// Must stand between quotes or brackets, or after an equals sign and before a space or the
+    /// line's end.
+    Quoted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +108,7 @@ struct Sources {
 
 impl Private {
     /// Collects the known private values for `vm` on this host, once per report.
-    pub(super) fn for_vm(vm: &Vm) -> Private {
+    pub(super) fn for_vm(vm: &Vm, host: &super::wireless::Host) -> Private {
         let home = crate::paths::home();
         let mut homes = vec![home.to_string_lossy().into_owned()];
         if let Ok(canon) = std::fs::canonicalize(&home) {
@@ -125,18 +147,45 @@ impl Private {
             },
             extra_env: cfg.extra_env.clone().into_iter().collect(),
         };
-        Private::from_sources(src)
+        let mut p = Private::from_sources(src);
+        p.add_names(names::known(host));
+        p
     }
 
     /// No replacements, for tests of the zip writer alone.
     #[cfg(test)]
     pub(super) fn empty() -> Private {
-        Private { rules: Vec::new() }
+        Private::from_sources(Sources::default())
+    }
+
+    /// Has the logs' names replaced ([`Private::scrub_log`]), each with its stand-in.
+    fn add_names(&mut self, names: Vec<(String, String)>) {
+        for (name, stand_in) in names {
+            let boundary = match name.len() {
+                ..4 => Boundary::Quoted,
+                _ => Boundary::Words,
+            };
+            let rule = Rule {
+                needle: name.into_bytes(),
+                stand_in,
+                case_insensitive: false,
+                boundary,
+            };
+            if !rule.needle.is_empty() && !self.names.iter().any(|r| same_rule(r, &rule)) {
+                self.names.push(rule);
+            }
+        }
+        let longest_first = |r: &Rule| std::cmp::Reverse(r.needle.len());
+        self.names.sort_by_key(longest_first);
     }
 
     /// Builds the ordered rules from `src`.
     fn from_sources(src: Sources) -> Private {
-        let mut p = Private { rules: Vec::new() };
+        let mut p = Private {
+            rules: Vec::new(),
+            names: Vec::new(),
+            addresses: addresses::Seen::default(),
+        };
         for home in &src.homes {
             p.add_home(home, src.windows);
         }
@@ -262,7 +311,7 @@ impl Private {
     /// unchanged. Borrows `input` where nothing matched.
     pub(super) fn scrub<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
         // The values first: one of several lines is whole only before its first line is hidden.
-        match self.replace(input) {
+        match replace(&self.rules, input) {
             Cow::Borrowed(b) => hide_set_secrets(b),
             Cow::Owned(o) => match hide_set_secrets(&o) {
                 Cow::Borrowed(_) => Cow::Owned(o),
@@ -271,33 +320,80 @@ impl Private {
         }
     }
 
-    fn replace<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
-        if self.rules.is_empty() || input.is_empty() {
-            return Cow::Borrowed(input);
-        }
-        // Non-overlapping `(start, end, rule_index)` spans in `input`, sorted by `start`.
-        // Earlier (longer) rules claim their spans first, so shorter values never break a longer
-        // match and later rules never match inside an earlier rule's stand-in.
-        let mut taken: Vec<(usize, usize, usize)> = Vec::new();
-        for (rule_idx, rule) in self.rules.iter().enumerate() {
-            let added = find_rule(input, rule, rule_idx, &taken);
-            if !added.is_empty() {
-                taken = merge_spans(taken, added);
-            }
-        }
-        if taken.is_empty() {
-            return Cow::Borrowed(input);
-        }
-        let mut out = Vec::with_capacity(input.len());
-        let mut at = 0;
-        for (start, end, rule_idx) in taken {
-            out.extend_from_slice(&input[at..start]);
-            out.extend_from_slice(self.rules[rule_idx].stand_in.as_bytes());
-            at = end;
-        }
-        out.extend_from_slice(&input[at..]);
-        Cow::Owned(out)
+    /// [`Private::scrub`] of a log, or of what quotes one: the names and every address of a device's
+    /// too.
+    pub(super) fn scrub_log<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
+        let then = |done: Cow<'a, [u8]>, next: &dyn Fn(&[u8]) -> Option<Vec<u8>>| {
+            next(&done).map_or(done, Cow::Owned)
+        };
+        let done = self.scrub(input);
+        let done = then(done, &|b| match replace(&self.names, b) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(o) => Some(o),
+        });
+        let done = then(done, &hide_ssids);
+        then(done, &|b| self.addresses.hide(b))
     }
+}
+
+/// `input` with the rest of each line that gives an `SSID`, a network's name, a value: the guest's
+/// macOS joins networks this host may know nothing of. None where no line does.
+fn hide_ssids(input: &[u8]) -> Option<Vec<u8>> {
+    const KEY: &[u8] = b"ssid";
+    let value = |line: &[u8]| {
+        let mut keys = line.windows(KEY.len()).enumerate();
+        keys.find_map(|(at, word)| {
+            let is = word.eq_ignore_ascii_case(KEY);
+            let bssid = at > 0 && line[at - 1].eq_ignore_ascii_case(&b'b');
+            let after = at + KEY.len();
+            let blanks = line[after..].iter().take_while(|b| **b == b' ').count();
+            let set = matches!(line.get(after + blanks), Some(b'=' | b':'));
+            (is && !bssid && set).then_some(after + blanks + 1)
+        })
+    };
+    let mut out = Vec::new();
+    let mut any = false;
+    for line in input.split_inclusive(|&b| b == b'\n') {
+        match value(line) {
+            Some(at) => {
+                any = true;
+                out.extend_from_slice(&line[..at]);
+                out.extend_from_slice(b"<hidden>");
+                out.extend(line.ends_with(b"\n").then_some(b'\n'));
+            }
+            None => out.extend_from_slice(line),
+        }
+    }
+    any.then_some(out)
+}
+
+/// `input` with what `rules`, the longest first, find replaced.
+fn replace<'a>(rules: &[Rule], input: &'a [u8]) -> Cow<'a, [u8]> {
+    if rules.is_empty() || input.is_empty() {
+        return Cow::Borrowed(input);
+    }
+    // Non-overlapping `(start, end, rule_index)` spans in `input`, sorted by `start`.
+    // Earlier (longer) rules claim their spans first, so shorter values never break a longer
+    // match and later rules never match inside an earlier rule's stand-in.
+    let mut taken: Vec<(usize, usize, usize)> = Vec::new();
+    for (rule_idx, rule) in rules.iter().enumerate() {
+        let added = find_rule(input, rule, rule_idx, &taken);
+        if !added.is_empty() {
+            taken = merge_spans(taken, added);
+        }
+    }
+    if taken.is_empty() {
+        return Cow::Borrowed(input);
+    }
+    let mut out = Vec::with_capacity(input.len());
+    let mut at = 0;
+    for (start, end, rule_idx) in taken {
+        out.extend_from_slice(&input[at..start]);
+        out.extend_from_slice(rules[rule_idx].stand_in.as_bytes());
+        at = end;
+    }
+    out.extend_from_slice(&input[at..]);
+    Cow::Owned(out)
 }
 
 /// Names no path part is replaced for: `root`, which is no one's, and those of the directories
@@ -463,6 +559,17 @@ fn boundary_ok(input: &[u8], start: usize, end: usize, boundary: Boundary) -> bo
         Boundary::PathComponent { windows } => {
             start > 0 && is_sep(input[start - 1], windows) && ends_part(input, end)
         }
+        Boundary::Words => {
+            // A byte past ASCII is a part of a letter.
+            let letter = |b: &u8| b.is_ascii_alphanumeric() || !b.is_ascii();
+            let before = start.checked_sub(1).and_then(|at| input.get(at));
+            !before.is_some_and(letter) && !input.get(end).is_some_and(letter)
+        }
+        Boundary::Quoted => {
+            let before = start.checked_sub(1).map(|at| input[at]);
+            before.is_some_and(|b| b"\"'`(<[{=".contains(&b))
+                && input.get(end).is_none_or(|b| b"\"'`)>]}, \r\n".contains(b))
+        }
     }
 }
 
@@ -489,6 +596,7 @@ fn boundary_rank(b: Boundary) -> u8 {
         Boundary::PathStart => 0,
         Boundary::Any => 1,
         Boundary::PathComponent { .. } => 2,
+        Boundary::Words | Boundary::Quoted => 3,
     }
 }
 
@@ -777,7 +885,7 @@ mod tests {
         };
         assert_eq!(
             scrub_str(
-                &Private::for_vm(&vm),
+                &Private::for_vm(&vm, &crate::logs::wireless::Host::at("/nowhere".as_ref())),
                 "serial = \"REIMS4K7PXW2M9Q\" -global vmapple-cfg.serial=MINE12345"
             ),
             "serial = \"<serial>\" -global vmapple-cfg.serial=<serial>"

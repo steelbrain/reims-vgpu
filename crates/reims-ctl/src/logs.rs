@@ -16,7 +16,8 @@
 //! ([`guest_macos`]). On a Linux host, system.txt sets a running VM's QEMU command line against
 //! what reims-ctl start would run now, flag by flag ([`command_section`]). On a Windows host,
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
-//! around the VM's last run ([`resets`]). Every file written into the zip
+//! around the VM's last run ([`resets`]). wireless.txt says how the VM's Wi-Fi, Bluetooth and AirDrop
+//! stand, and holds no name or address ([`mod@wireless`]). Every file written into the zip
 //! goes through [`private`] so known host and VM values (home directory, user name in paths, MAC,
 //! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
 //! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
@@ -24,6 +25,7 @@
 mod private;
 mod resets;
 mod run;
+mod wireless;
 
 #[cfg(windows)]
 pub(crate) use resets::days_from_civil;
@@ -44,8 +46,9 @@ use std::time::{Duration, Instant};
 /// user's and the VM's own values, as a report has them.
 pub fn shared_tail(vm: &Vm, file: &Path, lines: usize) -> String {
     let end = runtime::tail(file, lines);
-    let shared = private::Private::for_vm(vm);
-    String::from_utf8_lossy(&shared.scrub(end.as_bytes())).into_owned()
+    let shared = private::Private::for_vm(vm, &wireless::Host::this());
+    let end = wireless::without_private(end.as_bytes());
+    String::from_utf8_lossy(&shared.scrub_log(&end)).into_owned()
 }
 
 /// The most of one log a report takes: its end. The most of each of a tool's streams it takes:
@@ -102,15 +105,16 @@ const LAUNCH_COMMENT: &str = "the QEMU command reims-ctl start runs from the VM'
      of its QEMU log, logs/qemu.log.";
 
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
-    bundle_with(vm, host, "vulkaninfo")
+    // The report leaves the host's Wi-Fi card as it is.
+    crate::airdrop::by_the_driver(|| bundle_with(vm, host, "vulkaninfo", &wireless::Host::this()))
 }
 
 /// [`bundle`], with the program it runs as `vulkaninfo`: a test names none there is, as the
-/// host's opens its GPU.
-fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str) -> Result<PathBuf> {
+/// host's opens its GPU; and with the files the host's radios are read from.
+fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
-    let mut zip = Zip::create(&out, private::Private::for_vm(vm))?;
+    let mut zip = Zip::create(&out, private::Private::for_vm(vm, radios))?;
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
     // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
     // counts, the build and the pacing line of the 10 s between the two asks.
@@ -149,6 +153,8 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str) -> Result<PathBuf> {
         )?;
     }
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
+    let radios = wireless::report(vm, host.os, radios, running);
+    zip.add(&format!("{prefix}/wireless.txt"), radios.as_bytes())?;
     if host.os == Os::Windows {
         let record = resets::report(vm, running.is_some());
         zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
@@ -161,11 +167,12 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str) -> Result<PathBuf> {
             .collect();
         files.sort();
         for f in files {
-            let data = read_tail(&f, LOG_CAP)?;
-            zip.add(
-                &format!("{prefix}/logs/{}", f.file_name().unwrap().to_string_lossy()),
-                &data,
-            )?;
+            let name = f.file_name().unwrap().to_string_lossy();
+            let mut data = read_tail(&f, LOG_CAP)?;
+            if name.starts_with("qemu") {
+                data = wireless::without_private(&data);
+            }
+            zip.add(&format!("{prefix}/logs/{name}"), &data)?;
         }
     }
     zip.finish()?;
@@ -1076,7 +1083,11 @@ impl Zip {
     }
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
-        let data = self.private.scrub(data);
+        // state.txt quotes the log of a start that failed.
+        let data = match name.contains("/logs/") || name.ends_with("/state.txt") {
+            true => self.private.scrub_log(data),
+            false => self.private.scrub(data),
+        };
         let data: &[u8] = &data;
         let crc = crc32fast::hash(data);
         let mut enc =
@@ -1517,7 +1528,7 @@ mod tests {
     }
 
     /// A VM in `env`'s directory, `vm`, on reims-vgpu's device, whose logs/qemu.log holds `log`.
-    fn vm_logging(env: &crate::testenv::Env, log: &str) -> Vm {
+    pub(super) fn vm_logging(env: &crate::testenv::Env, log: &str) -> Vm {
         let dir = env.root.join("vm");
         std::fs::create_dir_all(dir.join("logs")).unwrap();
         std::fs::write(
@@ -2019,7 +2030,7 @@ Graphics/Displays:
 
     /// Reads every entry of a zip archive written by [`Zip`], inflating deflated entries with
     /// `flate2` and checking each entry's length and CRC-32.
-    fn read_zip_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
+    pub(super) fn read_zip_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
         use std::io::Read;
         let bytes = std::fs::read(path).unwrap();
         let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
@@ -2156,7 +2167,8 @@ Graphics/Displays:
         log.extend_from_slice(b"raw=\xff\xfe\x80\n");
         std::fs::write(vm.qemu_log(), &log).unwrap();
 
-        let zip_path = bundle_with(&vm, Host::current(), "reims-ctl-no-vulkaninfo").unwrap();
+        let none = wireless::Host::at(&env.root);
+        let zip_path = bundle_with(&vm, Host::current(), "reims-ctl-no-vulkaninfo", &none).unwrap();
         assert_eq!(zip_path.parent(), Some(downloads.as_path()));
         let entries = read_zip_entries(&zip_path);
         assert!(entries.iter().any(|(n, _)| n.ends_with("/system.txt")));

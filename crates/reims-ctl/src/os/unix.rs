@@ -1196,6 +1196,11 @@ pub fn wifi_adapters() -> Result<u32, u32> {
     Ok(0)
 }
 
+/// How each of them stands: none, as no other OS has it.
+pub fn wifi_states() -> Result<Vec<i32>, u32> {
+    Ok(Vec::new())
+}
+
 /// Whether Windows' location is on, without which it shows programs no Wi-Fi networks: no other OS
 /// asks for it.
 pub fn wifi_location() -> Option<bool> {
