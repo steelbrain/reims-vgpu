@@ -316,7 +316,7 @@ mod tests {
         let Some(Report::May(Plan { ht, vht, .. })) = a.hear() else {
             panic!("no plan");
         };
-        assert_eq!((ht[3..5], vht), ([0xff, 0xff][..], [0; 12]));
+        assert_eq!((ht[3], ht[4], vht), (0xff, 0xff, [0; 12]));
         let hub = Hub::new(44, 0);
         let mut a = Guest::new(&hub, 1);
         a.say(&Order::Join(node(1), Channels::C149));
