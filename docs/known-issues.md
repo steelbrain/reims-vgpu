@@ -517,12 +517,23 @@ VM](wireless.md)):
 
 A VM's disk file grows as macOS writes to it. Space you free in macOS goes back to the host while
 the VM runs: on Linux and Mac hosts, and on Windows hosts where the VM is on an NTFS or ReFS drive.
-In our test of an Intel Mac VM on a Linux host, a 4 GiB file deleted in macOS gave the host back 4
-GiB, and in those of an Apple silicon VM on a Mac and on a Linux host, a 2 GiB file gave back 2 GiB.
-We haven't tried either kind on a Windows host yet, so we can't say how much comes back there or
-whether giving it back slows the VM's disk. The file's size as listed stays the same; what it takes
-on your disk shrinks (`du` on Linux and on a Mac, "Size on disk" in the file's properties on
-Windows).
+In our tests, an Intel Mac VM gave a Linux host back 4 GiB for a 4 GiB file deleted in macOS, and a
+Windows host 8 GiB for an 8 GiB file, within a minute; the VM's disk was no slower meanwhile. An
+Apple silicon VM gave a Mac and a Linux host back 2 GiB for a 2 GiB file; we haven't tried one on a
+Windows host. The file's size as listed stays the same; what it takes on your disk
+shrinks (`du` on Linux and on a Mac, "Size on disk" in the file's properties on Windows).
+
+On a Windows host, a VM you made with a reims-ctl from before 24 December 2026 keeps the space of
+what you had deleted until then. In our test, starting and restarting a VM with such a disk gave none
+of it back, but writing an 8 GiB file in macOS and deleting it gave back 8 GiB. So once you've updated,
+write a file about as big as what you had deleted, and delete it. For 8 GiB, in macOS's Terminal:
+
+```sh
+dd if=/dev/urandom of=~/fill bs=1m count=8192; rm ~/fill
+```
+
+The disk file can grow by that much while the command runs, so leave that much free on the Windows
+drive.
 
 An Apple silicon VM made with an older reims-ctl gives space back once you've updated, shut it down
 and started it again. That start also gives back what macOS had freed before.

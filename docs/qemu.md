@@ -1453,9 +1453,28 @@ sparse, as another program's need not be, holds the ranges QEMU had freed
 as zeros on the drive again, and QEMU passes on no discard of a cluster the
 image has as zeros already: at the first start with such a file, before
 QEMU opens it, reims-ctl marks it sparse and frees those ranges in it
-(`crates/reims-ctl/src/compact/holes.rs`), unless the disk has snapshots. **Unknown**: how much
-comes back from a macOS guest on a Windows host, and what its disk waits
-while a range is freed, as no macOS guest has run there with it.
+(`crates/reims-ctl/src/compact/holes.rs`), unless the disk has snapshots.
+
+**Measured** on 2026-12-24, a macOS 26.7.2 guest on an i7-8700B, its disk's
+file on NTFS on a network drive (iSCSI), the guest writing 8 GiB of random
+bytes and deleting them 1.5 minutes later:
+
+| moment | bytes on disk, MiB |
+|---|---|
+| the guest at its desktop | 54,582 |
+| 8 GiB written | 54,800 |
+| 65 s after the delete | 46,634 |
+| 30 s later | 46,637 |
+| after a restart of the guest | 46,329 |
+| after its shutdown | 46,332 |
+
+A child of the same test timed one 4 KiB write made durable every 20 ms: at
+most 2.5 s, p99 830 ms, in the minute after the delete, against at most 9.8 s,
+p99 750 ms, in the 45 s before it with nothing written or deleted. Uncached
+4 KiB reads took at most 1.7 ms in both. The file had held at least 7.8 GiB of
+space the guest had freed before QEMU passed its TRIMs on, since the 8 GiB
+written lengthened it by 0.2 GiB; neither the first start nor the restart gave
+that back.
 
 ### Windows hosts: guest RAM in a section
 
