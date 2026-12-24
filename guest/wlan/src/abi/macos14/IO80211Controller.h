@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <IOKit/network/IOEthernetController.h>
+#include "../NetworkSlots.h"
 #include <stdint.h>
 
 struct ether_addr;
