@@ -1438,6 +1438,10 @@ const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
 /// runs on (docs/api.md, "The window's lines").
 const WINDOW_STOPPED: &str = "reims-vgpu: window stopped: ";
 
+/// What the library's line says where the GPU's device was lost, with a window or without one: the
+/// VM runs on, and nothing it draws is done (docs/api.md, "The window's lines").
+const GPU_LOST: &str = "every command buffer fails from here on";
+
 /// How the library's line starts that the Wayland compositor ended under the VM's windows, while
 /// the VM runs on without them.
 const DESKTOP_ENDED: &str = "reims-vgpu: no window: the desktop this VM's window was on has ended";
@@ -1466,6 +1470,8 @@ pub struct GuestDrivers {
     pub bundle: Option<String>,
     /// A display's window draws no more, or went with its desktop, and the VM runs on.
     pub window_stopped: bool,
+    /// The GPU's device was lost, and the VM runs on.
+    pub gpu_lost: bool,
     /// The GPU asked for, by its IDs or address, that was not found, and the one the VM runs on.
     pub other_gpu: Option<(String, String)>,
     /// The CPU implementation the VM is drawn by.
@@ -1483,6 +1489,8 @@ impl GuestDrivers {
             self.left = true;
         } else if line.contains(WINDOW_STOPPED) || line.contains(DESKTOP_ENDED) {
             self.window_stopped = true;
+        } else if line.contains(GPU_LOST) {
+            self.gpu_lost = true;
         } else if line.contains(DRIVER_UPDATED) {
             self.driver_updated = true;
         } else if let Some((_, said)) = line.split_once(NOT_ASKED_FOR) {
@@ -1614,8 +1622,8 @@ pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
 /// What to tell where `said` is what the library said of `name`'s current run (`running`) or its
 /// last: its kexts of another build, where its OpenCore image still holds them (`kexts_old`, as
 /// it does until reims-ctl makes it again), and how to give it this reims-ctl's; or its Metal
-/// bundle not used, and what lets RgfxGate replace it. And a window that stopped while the VM runs
-/// on, with what brings its picture back.
+/// bundle not used, and what lets RgfxGate replace it. And a GPU lost, or a window that stopped,
+/// while the VM runs on, with what brings its picture back.
 fn guest_drivers_advice(
     name: &str,
     said: &GuestDrivers,
@@ -1623,7 +1631,12 @@ fn guest_drivers_advice(
     kexts_old: bool,
 ) -> Vec<String> {
     let mut w = Vec::new();
-    if said.window_stopped && running {
+    if said.gpu_lost && running {
+        w.push(format!(
+            "The GPU has stopped working for {name}, so its picture stands still while macOS runs \
+             on. To get the picture back, run reims-ctl stop {name}, then start it again."
+        ));
+    } else if said.window_stopped && running {
         w.push(format!(
             "{name}'s window no longer shows macOS, which runs on. To get the picture back, run \
              reims-ctl stop {name}, then start it again."
@@ -5145,6 +5158,36 @@ mod tests {
                      reims-ctl stop t, then start it again."
                 ],
                 "{why}"
+            );
+            assert!(guest_drivers_advice("t", &said, false, false).is_empty());
+            let next = guest_drivers_said(&format!("{log}{head}"));
+            assert_eq!(next, GuestDrivers::default());
+        }
+    }
+
+    /// A VM whose GPU was lost is told of while it runs, once, with a window or without one
+    #[test]
+    fn a_vm_whose_gpu_was_lost_is_told_of_while_it_runs() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64\n----\n";
+        let lost = "2026-12-24T10:00:00.1Z reims-vgpu: the rt platform's device on GPU (1234:def0) \
+                    was lost at vkQueueSubmit2 (ERROR_DEVICE_LOST), with 3 command buffers \
+                    committed and not complete: every command buffer fails from here on, and \
+                    nothing makes the device again (rt-device-lost)\n";
+        let window = "reims-vgpu: window stopped: display 0: its GPU's device is lost; it keeps \
+                      its last frame, and the VM runs on\n";
+        for log in [
+            format!("{head}{lost}"),
+            format!("{head}{lost}{window}"),
+            format!("{head}{window}{lost}"),
+        ] {
+            let said = guest_drivers_said(&log);
+            assert_eq!(
+                guest_drivers_advice("t", &said, true, false),
+                [
+                    "The GPU has stopped working for t, so its picture stands still while macOS \
+                     runs on. To get the picture back, run reims-ctl stop t, then start it again."
+                ],
+                "{log}"
             );
             assert!(guest_drivers_advice("t", &said, false, false).is_empty());
             let next = guest_drivers_said(&format!("{log}{head}"));

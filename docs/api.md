@@ -281,7 +281,8 @@ SDL picks the window system as it does on its own (Wayland, or XWayland where th
 fifo-v1); where it does not, the windows open through X11. These lines are written whatever
 `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's log, and says a VM's window is open
 only after the first; while the VM runs on, its `show` and its pane say where the window stopped or
-its desktop ended, and what brings the picture back.
+its desktop ended, and what brings the picture back. For a VM without a window they say that the GPU
+was lost, from the platform's own line of it (`...: every command buffer fails from here on, ...`).
 
 ### The guest drivers' lines
 
