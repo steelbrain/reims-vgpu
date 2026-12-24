@@ -23,7 +23,9 @@
 //!   or the device's stop within that time says that the leave was not meant for the host. The
 //!   hold ends as the host takes events, which it does only while the VM runs, and starts again
 //!   where the VM was paused as it was due;
-//! - one while a join runs gives up that join alone.
+//! - one while a join runs gives up that join alone;
+//! - one just after a join was refused (`CLEARS`) is macOS clearing up after that join: the guest
+//!   is told of the host's network again, and nothing ends.
 //!
 //! **A move.** As the host goes from one access point of its network to another, the guest is told
 //! of a link on the new one, with no end before it. A kext may end the link all the same, and as
@@ -307,6 +309,11 @@ const SETTLES: Duration = Duration::from_secs(30);
 /// first join came 0.4 s after the link's end (**measured**, macOS 26.7.2), and a person's choice
 /// of another network is to wait no longer than that takes.
 const MOVES: Duration = Duration::from_secs(5);
+/// For this long after a join of the guest's is refused, its next leaves are macOS's own: it clears
+/// up after the join, and leaves the host's network that it was just told of again. The leave came
+/// 0.2 s after the join on macOS 26.7.2 and at most 1.05 s after it on 15.8.2 (**measured**). A
+/// person who disconnects that soon after a refusal has to do it again.
+const CLEARS: Duration = Duration::from_secs(5);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
@@ -353,6 +360,8 @@ struct State {
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
     choice: Option<Choice>,
+    /// When a join of the guest was last refused for `choice`.
+    refused: Option<Instant>,
     /// The network whose connection ended with no join of the guest's under way.
     lost: Option<Name>,
     /// When the connection the guest left ends.
@@ -440,6 +449,7 @@ impl Station {
                 connection: None,
                 guests: None,
                 choice: None,
+                refused: None,
                 lost: None,
                 hold: None,
                 holds,
@@ -590,6 +600,7 @@ impl State {
         self.powered = on;
         if on {
             self.choice = None;
+            self.refused = None;
             self.hidden = false;
             self.tell(0);
             return;
@@ -657,14 +668,21 @@ impl State {
 
     /// After a join that is refused: the guest is to be on the network the host is on. As
     /// its link to the one before ends, macOS may leave by itself while it asks for another, which
-    /// is no leave of this one: so it is told again.
+    /// is no leave of this one: so it is told again, here and where it leaves next.
     fn show_choice(&mut self) {
         if let Some(Choice::On { until, lasts }) = &mut self.choice {
-            *until = now() + *lasts;
-            if !self.told {
-                self.hidden = false;
-                self.tell(0);
-            }
+            let now = now();
+            *until = now + *lasts;
+            self.refused = Some(now);
+            self.show_again();
+        }
+    }
+
+    /// The guest left the host's network, which nobody asked for.
+    fn show_again(&mut self) {
+        if !self.told {
+            self.hidden = false;
+            self.tell(0);
         }
     }
 
@@ -687,6 +705,12 @@ impl State {
         self.heard(now);
         let awake = self.awake.is_some_and(|awake| now < awake + AWAKE);
         self.untell(records::Down::Left);
+        // This does not put that time off, so a macOS that will not have the network is not told of
+        // it for good.
+        if self.refused.is_some_and(|refused| now < refused + CLEARS) {
+            self.show_again();
+            return;
+        }
         self.hidden = true;
         if guests && !awake && self.hold.is_none() {
             self.hold_from(now);

@@ -821,9 +821,38 @@ fn a_guest_that_leaves_as_it_is_refused_is_shown_the_chosen_network_again() {
     p.station.request(&open(4, "cafe"));
     assert_eq!(p.events(), [refused(4)], "it knows");
     assert_eq!(p.held(Duration::ZERO), [], "the host leaves nothing");
-    // A leave with no join behind it is a person's.
-    p.station.request(&leave());
-    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
+}
+
+/// As macOS 15 does it: told of the host's network again, it leaves that too, with no join after it
+/// that would have it told once more. After a choice of the host's user and after a move alike.
+#[test]
+fn a_leave_just_after_a_refused_join_hides_nothing() {
+    let chosen = taken_off();
+    chosen.report(connection("home", 36));
+    // A network the guest joined itself, whose connection a leave ends.
+    let moved = Played::joined("home");
+    moved.report(connection("home", 36));
+    for (p, what) in [(chosen, "a choice"), (moved, "a move")] {
+        p.events();
+        p.station.request(&open(2, "cafe"));
+        assert_eq!(p.events(), [refused(2)], "after {what}");
+        for _ in 0..2 {
+            p.station.request(&leave());
+            let again = Seen::Up { id: 0, channel: 36 };
+            assert_eq!(
+                p.events(),
+                [Seen::Down(RWL_DOWN_LEFT), again],
+                "after {what}"
+            );
+        }
+        assert_eq!(p.held(HOLD), [], "the host leaves nothing after {what}");
+        // Later it is a person's, and no leave before it put that time off.
+        let mut state = p.station.shared.state.lock();
+        state.refused = state.refused.map(|at| at - CLEARS);
+        drop(state);
+        p.station.request(&leave());
+        assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)], "after {what}");
+    }
 }
 
 /// Where the radio tells of the other network first, the guest is not kept from it for good.
