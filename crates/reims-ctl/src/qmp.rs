@@ -344,6 +344,18 @@ mod tests {
         assert!(format!("{e:#}").starts_with(&says), "{e:#}");
     }
 
+    /// A path with no socket there is no refusal of QEMU's, which would have taken nothing: the
+    /// error says that the connect failed, and where. Windows itself answers the two alike.
+    #[test]
+    fn a_socket_that_is_not_there_is_no_refusal() {
+        let dir = crate::testenv::SocketDir::new("qmp-none");
+        let sock = dir.0.join("none.sock");
+        let e = Qmp::connect(&sock, Duration::from_secs(2)).err().unwrap();
+        assert!(!untaken(&e), "{e:#}");
+        let says = format!("connect to {}: ", sock.display());
+        assert!(format!("{e:#}").starts_with(&says), "{e:#}");
+    }
+
     /// Every client of a QEMU that stands still, and so accepts none, ends at its timeout, however
     /// many gave up before it: QEMU's socket has room for two on Linux, where a third's connect
     /// waits for room; macOS refuses one there is no room for at once.

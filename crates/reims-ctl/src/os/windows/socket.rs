@@ -84,6 +84,9 @@ fn raw(s: &OwnedSocket) -> ws::SOCKET {
 pub struct UnixStream(Arc<OwnedSocket>);
 
 impl UnixStream {
+    /// A connection to the socket at `path`. Windows refuses one to a path that holds nothing as
+    /// it does one to a socket that nobody listens on (WSAECONNREFUSED); here the first is
+    /// `NotFound`, as on Linux and macOS.
     pub fn connect(path: &Path) -> io::Result<UnixStream> {
         let a = address(path)?;
         let s = socket()?;
@@ -96,7 +99,11 @@ impl UnixStream {
             )
         };
         if r != 0 {
-            return Err(last_error());
+            let refused = last_error();
+            return Err(match std::fs::symlink_metadata(path) {
+                Err(none) if none.kind() == io::ErrorKind::NotFound => none,
+                _ => refused,
+            });
         }
         Ok(UnixStream(Arc::new(s)))
     }
