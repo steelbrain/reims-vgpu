@@ -133,7 +133,11 @@ const PLAIN: &[(&str, &str)] = &[
     ),
     (
         "wireless",
-        "macOS uses this computer's Wi-Fi and Bluetooth, and so does this computer still.",
+        "macOS shares this computer's Wi-Fi and Bluetooth.",
+    ),
+    (
+        "audio",
+        "macOS plays and records on this computer's speakers and microphone.",
     ),
 ];
 
