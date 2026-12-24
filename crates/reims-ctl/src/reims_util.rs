@@ -54,24 +54,12 @@ pub fn binary() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("REIMS_CTL_UTIL") {
         return Ok(paths::native(PathBuf::from(p)));
     }
-    let beside = beside();
-    let on_path: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p)
-                .map(|d| d.join(UTIL_FILE))
-                .collect()
-        })
-        .unwrap_or_default();
-    beside
-        .into_iter()
-        .chain(on_path)
-        .find(|p| p.is_file())
-        .with_context(|| {
-            format!(
-                "reims-util is not installed: {}, which installs it",
-                crate::install::run_install_again()
-            )
-        })
+    beside().or_else(|| which(UTIL_FILE)).with_context(|| {
+        format!(
+            "reims-util is not installed: {}, which installs it",
+            crate::install::run_install_again()
+        )
+    })
 }
 
 /// cargo's file name: `cargo`, and `cargo.exe` on Windows.

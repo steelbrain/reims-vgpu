@@ -529,20 +529,10 @@ fn create_until(
         // host's CPU cannot run, are refused before the download where the asked version names
         // it, by reims-util's whole list, and after it where only the download does (a build).
         if let Some(v) = asked_version(&d.version, &reims_util::listed) {
-            if !reims_util::downloads(&v) {
-                bail!("{}", reims_util::not_downloaded(&v));
-            }
-            if let Some(why) = crate::host::without_avx2(reims_util::major(&v)) {
-                bail!("{why}");
-            }
+            refuse_unrunnable(&v)?;
         }
         let i = reims_util::installer(&d, progress)?;
-        if !reims_util::downloads(&i.version) {
-            bail!("{}", reims_util::not_downloaded(&i.version));
-        }
-        if let Some(why) = crate::host::without_avx2(reims_util::major(&i.version)) {
-            bail!("{why}");
-        }
+        refuse_unrunnable(&i.version)?;
         spec.installer = Some(i.image);
         macos = Some(i.version);
     }
@@ -588,6 +578,18 @@ fn create_until(
         }
     });
     finish(&spec.name, &dir, taken, result, progress)
+}
+
+/// Refuses macOS `version` where reims-ctl doesn't download it, or where the host's CPU can't run
+/// its x86-64 guests.
+fn refuse_unrunnable(version: &str) -> Result<()> {
+    if !reims_util::downloads(version) {
+        bail!("{}", reims_util::not_downloaded(version));
+    }
+    if let Some(why) = crate::host::without_avx2(reims_util::major(version)) {
+        bail!("{why}");
+    }
+    Ok(())
 }
 
 /// What a create says first, before a download that can be 25 GB, where the host's `kernel` runs
@@ -1159,9 +1161,18 @@ pub fn check_disk_format(path: &Path, profile: Profile, then: &str) -> Result<()
     }
     bail!(
         "{} is a {format} image: a VM's disk is qcow2 or raw, and the guest would see this \
-         file's bytes as its disk, not the disk in it, and could overwrite it. Convert it, `{} \
-         convert -O qcow2 {} <new>.qcow2`, and {then}",
+         file's bytes as its disk, not the disk in it, and could overwrite it. Convert it, {}, \
+         and {then}",
         paths::tilde(path),
+        convert_by_hand(&img, path)
+    )
+}
+
+/// The command that converts the image at `path` to qcow2 with the qemu-img at `img`, as a person
+/// types it.
+fn convert_by_hand(img: &Path, path: &Path) -> String {
+    format!(
+        "`{} convert -O qcow2 {} <new>.qcow2`",
         crate::qemu::quote(&img.to_string_lossy()),
         crate::qemu::quote(&path.to_string_lossy())
     )
@@ -1201,16 +1212,20 @@ fn probe(img: &Path, path: &Path) -> Option<Probe> {
     })
 }
 
-/// What qemu-img at `img` answers in JSON to `args` then `path`, made absolute so that a name
-/// starting with `-` is no option: none where it fails.
-fn qemu_img_json(img: &Path, args: &[&str], path: &Path) -> Option<serde_json::Value> {
-    let path = std::path::absolute(path).ok()?;
-    let out = Command::new(img)
+/// Runs the qemu-img at `img` with `args` then `path`, made absolute so that a name starting with
+/// `-` is no option.
+fn ask_img(img: &Path, args: &[&str], path: &Path) -> std::io::Result<std::process::Output> {
+    let path = std::path::absolute(path)?;
+    Command::new(img)
         .args(args)
-        .arg(&path)
+        .arg(path)
         .stdin(Stdio::null())
         .output()
-        .ok()?;
+}
+
+/// What qemu-img at `img` answers in JSON to `args` then `path`: none where it fails.
+fn qemu_img_json(img: &Path, args: &[&str], path: &Path) -> Option<serde_json::Value> {
+    let out = ask_img(img, args, path).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -1250,27 +1265,20 @@ pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<O
         return Ok(None);
     };
     let what = format!("{} is a {} image", paths::tilde(path), p.format);
-    if p.encrypted && p.format == "qcow2" {
-        bail!(
-            "{what}, encrypted, which reims-ctl can't open: it takes no image's key. Give a \
-             decrypted copy of it"
-        );
-    }
-    let qcow2 = p.format == "qcow2";
-    let over = p.backing.is_some();
-    if p.format == "raw" || (qcow2 && !(over && mode == ImportMode::Copy)) {
+    if p.format == "raw" {
         return Ok(None);
     }
-    let yourself = format!(
-        "`{} convert -O qcow2 {} <new>.qcow2`",
-        crate::qemu::quote(&img.to_string_lossy()),
-        crate::qemu::quote(&path.to_string_lossy())
-    );
+    let qcow2 = p.format == "qcow2";
     if p.encrypted {
         bail!(
-            "{what}, encrypted, which reims-ctl doesn't convert: it takes no image's key. Give a \
-             decrypted copy of it"
+            "{what}, encrypted, which reims-ctl {}: it takes no image's key. Give a decrypted copy \
+             of it",
+            if qcow2 { "can't open" } else { "doesn't convert" }
         );
+    }
+    let over = p.backing.is_some();
+    if qcow2 && !(over && mode == ImportMode::Copy) {
+        return Ok(None);
     }
     if let Some(b) = &p.backing
         && let Err(e) = images_under(&img, path)
@@ -1285,9 +1293,10 @@ pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<O
         bail!(
             "{what} holding {} snapshot{}, which reims-ctl doesn't convert: the conversion keeps \
              the disk as it is now and drops them. To use one state, convert it yourself, \
-             {yourself} (with -l <snapshot> for a snapshot's), and give the copy",
+             {} (with -l <snapshot> for a snapshot's), and give the copy",
             p.snapshots,
-            if p.snapshots == 1 { "" } else { "s" }
+            if p.snapshots == 1 { "" } else { "s" },
+            convert_by_hand(&img, path)
         );
     }
     let needed = qemu_img_json(
@@ -1309,14 +1318,8 @@ pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<O
 /// Whether the qemu-img at `img` opens each image under the one at `path`, its backing file and
 /// that one's; what it says where it doesn't.
 fn images_under(img: &Path, path: &Path) -> std::result::Result<(), String> {
-    let out = std::path::absolute(path).and_then(|path| {
-        Command::new(img)
-            .args(["info", "--backing-chain", "--output=json", "-U"])
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-    });
-    match out {
+    let args = ["info", "--backing-chain", "--output=json", "-U"];
+    match ask_img(img, &args, path) {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => {
             let said = String::from_utf8_lossy(&o.stderr);
@@ -1875,14 +1878,7 @@ fn make_q35(
         Some(src) => {
             progress("copying the OpenCore image");
             let format = ImageFormat::detect(src)?;
-            let name = format!(
-                "opencore.{}",
-                if format == ImageFormat::Qcow2 {
-                    "qcow2"
-                } else {
-                    "img"
-                }
-            );
+            let name = format!("opencore.{}", format.ext());
             copy::file(src, &dir.join(&name), progress)?;
             // The Mac it presents was chosen for the macOS it was made for, which may not be
             // the disk's.
@@ -1951,12 +1947,7 @@ fn import_disk(
         ImportMode::InPlace => (src, format),
         ImportMode::Copy => {
             progress(&format!("copying {}", file_name(&src)));
-            let ext = if format == ImageFormat::Qcow2 {
-                "qcow2"
-            } else {
-                "img"
-            };
-            let name = format!("{stem}.{ext}");
+            let name = format!("{stem}.{}", format.ext());
             copy::image(&src, &dir.join(&name), progress, cancel)?;
             let _ = crate::os::make_writable(&dir.join(&name));
             // The snapshots reims-ctl kept inside the disk are its VM's: their records stay with

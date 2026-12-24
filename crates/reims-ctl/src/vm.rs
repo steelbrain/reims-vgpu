@@ -127,6 +127,14 @@ impl ImageFormat {
         }
     }
 
+    /// The extension reims-ctl gives the file of an image it copies in this format.
+    pub fn ext(self) -> &'static str {
+        match self {
+            ImageFormat::Qcow2 => "qcow2",
+            ImageFormat::Raw => "img",
+        }
+    }
+
     /// The format of the image at `path`, from its first bytes: qcow2's magic, else raw.
     pub fn detect(path: &Path) -> Result<ImageFormat> {
         use std::io::Read;
