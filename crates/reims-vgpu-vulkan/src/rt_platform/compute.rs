@@ -613,7 +613,7 @@ mod tests {
     use crate::core::platform::resource::{Buffer as _, Heap as _, Library as _};
     use crate::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlRegion};
     use crate::core::platform::values::{
-        ComputePassDesc, HeapDesc, OptionSet, SamplerDesc, TextureDesc,
+        ComputePassDesc, FullComputePipelineDesc, HeapDesc, OptionSet, SamplerDesc, TextureDesc,
     };
     use crate::rt_platform::diag::gaps_named;
     use crate::rt_platform::unbuilt::{RtRefusal, Unbuilt};
@@ -756,7 +756,7 @@ mod tests {
         let hidden = holding([0; 4]);
         let inputs: Vec<_> = (1..31_u32).map(|n| holding([1 << n, n, 1, 0])).collect();
         // The sums of the inputs 1 to 27.
-        let sums = [(1 << 28) - 2, 27 * 28 / 2, 27, 0];
+        let sums: [u32; 4] = [(1 << 28) - 2, 27 * 28 / 2, 27, 0];
         for (name, buffers) in [("sums_28", 28), ("sums_28_of_31", 31)] {
             let made = state(name, true).expect("a state").expect("a state");
             let out = holding([0; 4]);
@@ -773,7 +773,8 @@ mod tests {
                     range: NsRange::new(index, 1),
                 });
             // One bind a buffer, the last first, then all in one.
-            let mut cmds: Vec<_> = binds.rev().collect();
+            let mut cmds: Vec<_> = binds.collect();
+            cmds.reverse();
             cmds.push(ComputeCmd::SetComputePipelineState { state: Some(&made) });
             cmds.push(threads(4));
             assert_eq!(run(&queue, None, cmds), CommandBufferStatus::COMPLETED);
