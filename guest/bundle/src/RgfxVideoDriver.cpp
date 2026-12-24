@@ -926,8 +926,9 @@ void notCarriedOut(const Command *c)
 {
 	const std::pair<uint32_t, uint64_t> kind =
 	    c ? std::pair(c->function_id, c->sub_id) : std::pair(0u, uint64_t{0});
-	static std::mutex lock;
-	static std::vector<std::pair<uint32_t, uint64_t>> said;
+	// Never destroyed, as another thread may schedule while the process exits.
+	static std::mutex &lock = *new std::mutex;
+	static auto &said = *new std::vector<std::pair<uint32_t, uint64_t>>;
 	{
 		std::lock_guard<std::mutex> hold(lock);
 		// The kinds AppleGVA has are few; a caller that makes them up is not logged without end.
