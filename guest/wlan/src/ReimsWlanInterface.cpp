@@ -149,6 +149,13 @@ ReimsWlanInterface *ReimsWlanInterface::withController(ReimsWlan *controller, Rw
 	return made;
 }
 
+#if RWLN_MACOS == 14
+// macOS 14 makes no network interface of a link with four transmit queues unless each of its four
+// classes of service has one: background, best effort, video and voice. A queue made with no class
+// named has none of its own.
+static constexpr uint32_t kServiceClasses[] = {0x00100080, 0x00000000, 0x00380100, 0x00400180};
+#endif
+
 bool ReimsWlanInterface::makeQueues()
 {
 	IOSkywalkPacketBufferPool::PoolOptions options = {};
@@ -167,11 +174,18 @@ bool ReimsWlanInterface::makeQueues()
 	for (uint32_t i = 0; i < kSubmissions; i++) {
 		submissions[i] = IOSkywalkTxSubmissionQueue::withPool(
 		    pool, kTransmitDepth, i, this,
+#if RWLN_MACOS == 14
+		    nullptr,
+#endif
 		    [](OSObject *owner, IOSkywalkTxSubmissionQueue *, IOSkywalkPacket *const *packets,
 		       uint32_t count, void *) -> uint32_t {
 			    return static_cast<ReimsWlanInterface *>(owner)->submit(packets, count);
 		    },
+#if RWLN_MACOS == 14
+		    this, 0, kServiceClasses[i]);
+#else
 		    this, 0);
+#endif
 		made = made && submissions[i];
 	}
 	sentQueue = IOSkywalkTxCompletionQueue::withPool(

@@ -69,6 +69,13 @@ public:
 	    uint32_t (*action)(OSObject *, IOSkywalkTxSubmissionQueue *, IOSkywalkPacket *const *,
 	                       uint32_t, void *),
 	    void *context, uint32_t options);
+	// The same with a class of service, and an action told of packets that wait, or none.
+	static IOSkywalkTxSubmissionQueue *withPool(
+	    IOSkywalkPacketBufferPool *pool, uint32_t capacity, uint32_t id, OSObject *owner,
+	    uint32_t (*notify)(OSObject *, IOSkywalkTxSubmissionQueue *, uint32_t *),
+	    uint32_t (*action)(OSObject *, IOSkywalkTxSubmissionQueue *, IOSkywalkPacket *const *,
+	                       uint32_t, void *),
+	    void *context, uint32_t options, uint32_t serviceClass);
 	IOReturn requestDequeue(void *context, uint32_t options);
 };
 
