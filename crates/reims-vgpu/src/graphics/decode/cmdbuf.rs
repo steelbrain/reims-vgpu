@@ -15390,10 +15390,7 @@ mod tests {
     fn a_surface_s_buffer_that_waits_for_a_compile_alone_is_committed_in_parts() {
         let passes = [render_ops(), render_ops(), render_ops()].concat();
         let Split {
-            p,
-            mut dec,
-            posted,
-            ..
+            p, mut dec, posted, ..
         } = splitting();
         let device = p.device();
         let compile = dec.compiling(1).expect("the queue is held");
