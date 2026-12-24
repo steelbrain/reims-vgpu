@@ -230,8 +230,8 @@ bool rgfxVideoSourceTaken(IOSurfaceRef _Nonnull source, bool deep);
 /// plane: (RgfxMetalDevice+Video.mm). Each asks its surface's block in place with a device cache,
 /// as every surface's (RgfxAskUncachedScope is a decoder's outputs' alone): where the device
 /// caches every surface, the kext refuses a block in place asked none, and the view would be a
-/// copy in a region block, its buffer at an address the guest picks and the host does not keep.
-/// The ask decides only where these textures are the first view of the surface in the process:
+/// copy in a region block, its buffer at the host's own GPU address, which its textures answer 0
+/// for. The ask decides only where these textures are the first view of the surface in the process:
 /// where a view of it is live already, as when a framework made a texture over it first, that
 /// view is given whatever the ask (the process's views by IOSurfaceID, shadowFor). Their own ask
 /// is met for a source nothing in the process viewed before its first encode, such as one the
