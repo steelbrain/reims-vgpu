@@ -15,7 +15,8 @@ struct Expected {
 };
 constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c, true};
 constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18, false};
-constexpr Expected kIs = RWLN_MACOS == 26 ? k26 : k15;
+constexpr Expected k14 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x14, false}; // 15's, but the last
+constexpr Expected kIs = RWLN_MACOS == 26 ? k26 : RWLN_MACOS == 15 ? k15 : k14;
 
 RwlNetwork network(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
 {
@@ -201,20 +202,26 @@ void extended()
 	      "no network, no rates");
 }
 
+// Where a request to join has the kinds of security, the name's length and the key's, each length
+// ahead of what it is of, and the access point's address.
+constexpr size_t kUpper = RWLN_MACOS >= 15 ? 0x14 : 0x08, kName = RWLN_MACOS >= 15 ? 0x1c : 0x0c,
+                 kKey = RWLN_MACOS >= 15 ? 0x44 : 0x3c, kAddress = RWLN_MACOS >= 15 ? 0x21c : 0x30;
+
 struct Request {
 	std::vector<uint8_t> bytes = std::vector<uint8_t>(0x2d8);
 
 	Request(uint32_t upper, uint32_t cipher, uint32_t keyLength)
 	{
-		rwlnPut<uint32_t>(bytes.data(), 0x14, upper);
-		rwlnPut<uint32_t>(bytes.data(), 0x1c, 7);
-		std::memcpy(&bytes[0x20], "made up", 7);
-		rwlnPut<uint32_t>(bytes.data(), 0x44, keyLength);
-		rwlnPut<uint32_t>(bytes.data(), 0x48, cipher);
-		std::memset(&bytes[0x50], 0x5a, keyLength < 0x80 ? keyLength : 0x80);
-		rwlnPut<uint32_t>(bytes.data(), 0x214, 1);
-		bytes[0x21c] = 2;
-		bytes[0x221] = 9;
+		rwlnPut<uint16_t>(bytes.data(), kUpper, static_cast<uint16_t>(upper));
+		rwlnPut<uint32_t>(bytes.data(), kName, 7);
+		std::memcpy(&bytes[kName + 4], "made up", 7);
+		rwlnPut<uint32_t>(bytes.data(), kKey, keyLength);
+		rwlnPut<uint32_t>(bytes.data(), kKey + 4, cipher);
+		std::memset(&bytes[kKey + 12], 0x5a, keyLength < 0x80 ? keyLength : 0x80);
+		if (RWLN_MACOS >= 15)
+			rwlnPut<uint32_t>(bytes.data(), 0x214, 1); // the candidates
+		bytes[kAddress] = 2;
+		bytes[kAddress + 5] = 9;
 	}
 	bool read(RwlJoin &join) const { return rwlnReadJoin(bytes.data(), join); }
 };
@@ -251,12 +258,15 @@ void joins()
 	rwlnJoinKind(Request(1u << 0, 8, 32).bytes.data(), security, cipher);
 	check(security == 1u << 0 && cipher == 8, "what kind of join it was");
 	Request named(0, 0, 0);
-	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 33);
+	rwlnPut<uint32_t>(named.bytes.data(), kName, 33);
 	check(!named.read(j), "a name too long");
-	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 0);
+	rwlnPut<uint32_t>(named.bytes.data(), kName, 0);
 	check(!named.read(j), "no name");
-	rwlnPut<uint32_t>(named.bytes.data(), 0x1c, 7);
-	rwlnPut<uint32_t>(named.bytes.data(), 0x214, 0);
+	rwlnPut<uint32_t>(named.bytes.data(), kName, 7);
+	if (RWLN_MACOS >= 15)
+		rwlnPut<uint32_t>(named.bytes.data(), 0x214, 0);
+	else
+		std::memset(&named.bytes[kAddress], 0, 6);
 	check(named.read(j) && j.bssid[0] == 0 && j.bssid[5] == 0, "no access point named");
 	rwlnClear(&j, sizeof(j));
 	check(j.ssid_length == 0 && j.ssid[0] == 0, "a secret is cleared");
@@ -300,6 +310,7 @@ void association()
 	      "a security element that says too much");
 }
 
+#if RWLN_MACOS >= 15 // macOS 14's is in payloads14_test.cpp
 void order()
 {
 	const RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
@@ -320,6 +331,7 @@ void order()
 	check(codes == std::vector<uint32_t>({0x4e, 0xd3, 0xd5}),
 	      "a join that failed has its last word, and no link");
 }
+#endif
 
 void link()
 {
@@ -359,9 +371,10 @@ void link()
 	check(a[0] == 3 && a[8] == 1 && rwlnGet<uint32_t>(a, 0x10) == 0xe0821803, "the adapter is there");
 	std::vector<uint8_t> can(kIs.capabilities + 1, 0xee);
 	rwlnPutCapabilities(can.data());
-	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == (RWLN_MACOS >= 26 ? 0x0a : 0x02) && can[0x17] == 0,
+	const size_t end = RWLN_MACOS >= 15 ? 0x18 : 0x14;
+	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == (RWLN_MACOS >= 26 ? 0x0a : 0x02) && can[end - 1] == 0,
 	      "what the adapter can do");
-	check(can[0x18] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past macOS 15's block");
+	check(can[end] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past the smallest block");
 	const auto does = [&](uint32_t bit) { return (can[4 + bit / 8] >> bit % 8 & 1) != 0; };
 	check(does(14) && !does(7) && !does(33), "WPA2, but no hotspot and none of WPA3's fast roaming");
 	check(does(52) == (RWLN_MACOS >= 26) && does(75) == (RWLN_MACOS >= 26),
@@ -380,7 +393,9 @@ int main()
 	frame();
 	extended();
 	joins();
+#if RWLN_MACOS >= 15
 	order();
+#endif
 	association();
 	link();
 	std::printf("payloads_test: OK (%d checks)\n", checks);

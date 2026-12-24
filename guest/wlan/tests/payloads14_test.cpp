@@ -1,0 +1,134 @@
+// What the kext writes for macOS 14 alone (RwlnPayloads14.hpp), at the offsets that release has.
+#include "RwlnPayloads.hpp"
+#include "check.hpp"
+
+#if RWLN_MACOS < 15
+#include <cstring>
+#include <vector>
+
+namespace {
+
+RwlNetwork network(uint32_t elements)
+{
+	RwlNetwork n = {};
+	std::memcpy(n.ssid, "made up", 7);
+	n.ssid_length = 7;
+	const uint8_t bssid[6] = {2, 0, 0, 0, 0, 9};
+	std::memcpy(n.bssid, bssid, 6);
+	n.band = RWL_BAND_5;
+	n.channel = 44;
+	n.center = 42;
+	n.width = 80;
+	n.signal = -52;
+	n.noise = -95;
+	n.beacon_interval = 100;
+	n.capability = 0x0411;
+	n.elements_length = elements;
+	return n;
+}
+
+const uint8_t kElements[] = {0,  7,  'm', 'a', 'd', 'e', ' ', 'u', 'p',  1,    3, 0x8c, 0x12, 0xe0,
+                             48, 20, 1,   0,   0,   0x0f, 0xac, 4, 1,    0,    0, 0x0f, 0xac, 4,
+                             1,  0,  0,   0x0f, 0xac, 2,  0,   0,  7 /* an element cut short */};
+constexpr uint32_t kWhole = sizeof(kElements) - 1;
+
+void results()
+{
+	std::vector<uint8_t> d(0x4cc + 1, 0xee);
+	rwlnPutScanResult(d.data(), network(sizeof(kElements)), kElements);
+	check(rwlnGet<uint32_t>(d.data(), 0) == 1 && rwlnGet<uint32_t>(d.data(), 4) == 1 &&
+	          rwlnGet<uint32_t>(d.data(), 8) == 44 && rwlnGet<uint32_t>(d.data(), 0xc) == 0x410,
+	      "a result's channel");
+	check(rwlnGet<int16_t>(d.data(), 0x12) == -95 && rwlnGet<int16_t>(d.data(), 0x16) == -52 &&
+	          rwlnGet<uint16_t>(d.data(), 0x18) == 100 && rwlnGet<uint16_t>(d.data(), 0x1a) == 0x411,
+	      "its signal and beacon");
+	check(d[0x1c] == 2 && d[0x21] == 9 && d[0x60] == 7 && std::memcmp(&d[0x61], "made up", 7) == 0,
+	      "its address and name");
+	check(d[0x22] == 3 && rwlnGet<uint32_t>(d.data(), 0x24) == 6 &&
+	          rwlnGet<uint32_t>(d.data(), 0x28) == 9 && rwlnGet<uint32_t>(d.data(), 0x2c) == 48,
+	      "its rates");
+	check(rwlnGet<uint16_t>(d.data(), 0x8a) == kWhole &&
+	          std::memcmp(&d[0x8c], kElements, kWhole) == 0 && d[0x8c + kWhole] == 0,
+	      "its whole elements");
+	check(d[0x4cb] == 0 && d[0x4cc] == 0xee, "the result, and nothing past it");
+
+	// More elements than there is room for, and more rates.
+	std::vector<uint8_t> many;
+	for (int i = 0; i < 5; i++) {
+		many.insert(many.end(), {1, 8, 2, 4, 6, 8, 10, 12, 14, 16, 221, 250});
+		many.resize(many.size() + 250, 0x5a);
+	}
+	rwlnPutScanResult(d.data(), network(static_cast<uint32_t>(many.size())), many.data());
+	check(d[0x22] == 15 && d[0x24 + 4 * 15] == 7, "15 rates, and then the name");
+	check(rwlnGet<uint16_t>(d.data(), 0x8a) <= 0x440 && rwlnGet<uint16_t>(d.data(), 0x8a) == 4 * 262 + 10 &&
+	          d[0x4cc] == 0xee,
+	      "as many elements as there is room for");
+}
+
+void joined()
+{
+	std::vector<uint8_t> d(0x408 + 1, 0xee);
+	rwlnPutName(d.data(), network(0));
+	check(rwlnGet<uint32_t>(d.data(), 4) == 7 && std::memcmp(&d[8], "made up", 7) == 0 &&
+	          d[0x27] == 0 && d[0x28] == 0xee,
+	      "the name");
+	check(rwlnPutSecurity(d.data(), network(sizeof(kElements)), kElements) &&
+	          rwlnGet<uint16_t>(d.data(), 4) == 22 && d[6] == 48 && d[7] == 20 && d[0x107] == 0 &&
+	          d[0x108] == 0xee,
+	      "the security element");
+	check(!rwlnPutSecurity(d.data(), network(14), kElements), "an open network has none");
+	rwlnPutElements(d.data(), network(sizeof(kElements)), kElements);
+	check(rwlnGet<uint32_t>(d.data(), 4) == kWhole && std::memcmp(&d[8], kElements, kWhole) == 0 &&
+	          d[0x408] == 0xee,
+	      "all of the elements");
+	check(rwlnUpperOf(RWL_SECURITY_OPEN) == 0 && rwlnUpperOf(RWL_SECURITY_WPA2) == 8 &&
+	          rwlnUpperOf(RWL_SECURITY_WPA3) == 0x1000,
+	      "the kinds of security");
+	check(rwlnPhyMode(RWL_PHY_LEGACY, RWL_BAND_2) == 8 && rwlnPhyMode(RWL_PHY_LEGACY, RWL_BAND_5) == 2 &&
+	          rwlnPhyMode(RWL_PHY_HT, RWL_BAND_5) == 0x10 && rwlnPhyMode(RWL_PHY_VHT, RWL_BAND_5) == 0x80,
+	      "the standard of the link");
+}
+
+void ends()
+{
+	std::vector<uint32_t> codes;
+	std::vector<std::vector<uint8_t>> told;
+	const auto tell = [&](uint32_t code, void *data, size_t length) {
+		codes.push_back(code);
+		const auto *bytes = static_cast<const uint8_t *>(data);
+		told.emplace_back(bytes, bytes + length);
+	};
+	const RwlNetwork n = network(0);
+	rwlnTellJoined(nullptr, n, nullptr, tell);
+	check(codes == std::vector<uint32_t>({0x4a, 0x4e, 9}), "a join's steps, and its end");
+	check(told[0] == std::vector<uint8_t>(0x68) && told[1] == std::vector<uint8_t>(8), "that worked");
+	check(told[2].size() == 0x98 && told[2][4] == 0x8c && told[2][8] == 0 && told[2][0xc] == 0 &&
+	          std::memcmp(&told[2][0x18], n.bssid, 6) == 0,
+	      "at the access point");
+	codes.clear();
+	told.clear();
+	rwlnTellJoinFailed(n.bssid, RWL_JOIN_FAILED_KEY, tell);
+	check(codes == std::vector<uint32_t>({0x4e, 9}) && told[0][0] == 1 && told[1][8] == 1 &&
+	          told[1][0xc] == 15,
+	      "a refused key ends the join");
+	uint8_t a[0xb8];
+	check(kRwlnAvailableSize == sizeof(a) && kRwlnScanDone == 0xa, "macOS 14's own sizes and numbers");
+	rwlnPutAvailable(a);
+	check(a[4] == 0x7f, "the adapter is there");
+}
+
+} // namespace
+#endif
+
+int main()
+{
+#if RWLN_MACOS < 15
+	results();
+	joined();
+	ends();
+#else
+	check(kRwlnScanDone == 0xed, "the later releases have their own");
+#endif
+	std::printf("payloads14_test: OK (%d checks)\n", checks);
+	return 0;
+}

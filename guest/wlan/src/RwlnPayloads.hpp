@@ -5,7 +5,7 @@
  * What macOS's Wi-Fi family and the reims-wlan device say to each other, in the family's
  * layouts: each request's and event's fields by their offsets, written from and read into the
  * device's records (reims_wlan_wire.h). macOS 15 and 26 have the same ones but where RWLN_MACOS
- * chooses between two. Only offsets, sizes and values are the family's; the code is ours. Nothing
+ * chooses between two, and macOS 14 more of its own (RwlnPayloads14.hpp). Only offsets, sizes and values are the family's; the code is ours. Nothing
  * here needs the kernel, so the native tests run it (tests/payloads_test.cpp).
  */
 
@@ -54,11 +54,17 @@ enum RwlnMessage : uint32_t {
 	kRwlnConnected = 0xd5,        // kRwlnConnectedSize
 	kRwlnJoinAborted = 0xd6,      // nothing
 	kRwlnLinkStatus = 0xd8,       // kRwlnLinkStatusSize
+#if RWLN_MACOS >= 15
 	kRwlnScanDone = 0xed,         // u32 status
+#else
+	kRwlnScanDone = 0x0a,
+	kRwlnJoinEnd = 0x09,       // kRwlnJoinEndSize
+	kRwlnAuthenticated = 0x4a, // kRwlnAuthenticatedSize, the status first
+#endif
 };
 
 // The family takes each of these at exactly this size.
-static constexpr size_t kRwlnAvailableSize = 0xf8;
+static constexpr size_t kRwlnAvailableSize = RWLN_MACOS >= 15 ? 0xf8 : 0xb8;
 static constexpr size_t kRwlnLinkQualitySize = 0x1dc;
 static constexpr size_t kRwlnBeaconsSize = 0x58;
 static constexpr size_t kRwlnJoinDoneSize = 0x1c;
@@ -379,12 +385,26 @@ inline void rwlnPutAssociate(void *data, const RwlNetwork &network, const uint8_
 	memcpy(bytes + 0x200, station, 6);
 }
 
+// Where a scan's request has the name it is for, and its length ahead of it.
+static constexpr size_t kRwlnScanName = RWLN_MACOS >= 15 ? 0x1c : 0x10;
+
+// Where a request to join has its fields: from the family's core with its candidates, and on macOS
+// 14 from macOS itself (apple80211_assoc_data), whose kinds of security are half as wide.
+#if RWLN_MACOS >= 15
+using RwlnUpper = uint32_t;
+static constexpr size_t kRwlnJoinUpper = 0x14, kRwlnJoinName = 0x1c, kRwlnJoinKey = 0x44;
+#else
+using RwlnUpper = uint16_t;
+static constexpr size_t kRwlnJoinUpper = 0x08, kRwlnJoinName = 0x0c, kRwlnJoinKey = 0x3c;
+static constexpr size_t kRwlnJoinAddress = 0x30;
+#endif
+
 // Of a request to join, the kinds of security and the key's cipher: numbers of the family's, for
 // the registry's counters.
 inline void rwlnJoinKind(const void *candidates, uint32_t &security, uint32_t &cipher)
 {
-	security = rwlnGet<uint32_t>(candidates, 0x14);
-	cipher = rwlnGet<uint32_t>(candidates, 0x48);
+	security = rwlnGet<RwlnUpper>(candidates, kRwlnJoinUpper);
+	cipher = rwlnGet<uint32_t>(candidates, kRwlnJoinKey + 4);
 }
 
 // What the family asks to join (apple80211AssocCandidates), as the device's record; false for
@@ -392,22 +412,28 @@ inline void rwlnJoinKind(const void *candidates, uint32_t &security, uint32_t &c
 // candidate.
 inline bool rwlnReadJoin(const void *candidates, RwlJoin &join)
 {
-	const uint32_t nameLength = rwlnGet<uint32_t>(candidates, 0x1c);
-	const uint32_t upper = rwlnGet<uint32_t>(candidates, 0x14); // the kinds of security, a bit each
-	const uint32_t keyLength = rwlnGet<uint32_t>(candidates, 0x44);
-	const uint32_t cipher = rwlnGet<uint32_t>(candidates, 0x48);
-	const uint32_t count = rwlnGet<uint32_t>(candidates, 0x214);
+	const uint32_t nameLength = rwlnGet<uint32_t>(candidates, kRwlnJoinName);
+	// The kinds of security, a bit each.
+	const uint32_t upper = rwlnGet<RwlnUpper>(candidates, kRwlnJoinUpper);
+	const uint32_t keyLength = rwlnGet<uint32_t>(candidates, kRwlnJoinKey);
+	const uint32_t cipher = rwlnGet<uint32_t>(candidates, kRwlnJoinKey + 4);
 	const auto *bytes = static_cast<const uint8_t *>(candidates);
+#if RWLN_MACOS >= 15
+	const uint32_t count = rwlnGet<uint32_t>(candidates, 0x214);
+	const uint8_t *const address = count != 0 ? bytes + 0x21c : nullptr;
+#else
+	const uint8_t *const address = bytes + kRwlnJoinAddress;
+#endif
 	// WPA3's password alone, and WPA's and WPA2's shared keys.
 	static constexpr uint32_t kSae = 1u << 12, kShared = 1u << 1 | 1u << 3 | 1u << 10;
 	static constexpr uint32_t kPassword = 10; // the cipher of a password's own bytes
 	memset(&join, 0, sizeof(join));
 	if (nameLength == 0 || nameLength > RWL_SSID_MAX || keyLength > RWL_KEY_MAX)
 		return false;
-	memcpy(join.ssid, bytes + 0x20, nameLength);
+	memcpy(join.ssid, bytes + kRwlnJoinName + 4, nameLength);
 	join.ssid_length = static_cast<uint8_t>(nameLength);
-	if (count != 0 && !(bytes[0x21c] & 1))
-		memcpy(join.bssid, bytes + 0x21c, 6);
+	if (address && !(address[0] & 1))
+		memcpy(join.bssid, address, 6);
 	if (keyLength == 0) {
 		if (upper != 0)
 			return false;
@@ -425,7 +451,7 @@ inline bool rwlnReadJoin(const void *candidates, RwlJoin &join)
 		return false;
 	}
 	join.key_length = static_cast<uint8_t>(keyLength);
-	memcpy(join.key, bytes + 0x50, keyLength);
+	memcpy(join.key, bytes + kRwlnJoinKey + 0xc, keyLength);
 	return true;
 }
 
@@ -504,6 +530,7 @@ inline void rwlnPutConnected(void *data, const uint8_t bssid[6], const RwlnOutco
 	rwlnPut<uint32_t>(data, 0xc, outcome.driver);
 }
 
+#if RWLN_MACOS >= 15
 // All that a join which worked is told by: the network as a scan finds it, then, in WTLWireless's
 // order, the link up, which macOS leaves at once where it comes after the join's last word, and the
 // join's steps. `room` holds kRwlnBeaconMax bytes.
@@ -538,6 +565,10 @@ inline void rwlnTellJoinFailed(const uint8_t bssid[6], uint32_t reason, Tell tel
 	rwlnPutConnected(data, bssid, outcome);
 	tell(kRwlnConnected, data, kRwlnConnectedSize);
 }
+
+#else
+#include "RwlnPayloads14.hpp"
+#endif
 
 // The link's quality, in macOS 26's layout: 15 has another, and is not told
 // (ReimsWlanInterface::onQuality). The family ends a link whose beacons and traffic have both been silent for
@@ -576,14 +607,15 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 // of a chip's or its firmware's features stay clear, but on macOS 26 for the three named here.
 // Without the first two, macOS finds no way into a network of WPA3 alone and says so to its user
 // before it asks the driver; the host's adapter does what they promise. The third says that there
-// may be networks on 6 GHz. The block is 0x18 bytes on macOS 15 and four more on 26, which stay as
-// the caller has them.
+// may be networks on 6 GHz. The block is 0x18 bytes on macOS 15, four fewer on 14 and four more on
+// 26, which stay as the caller has them.
 static constexpr uint32_t kRwlnProtectedFrames = 52; // protected management frames
 static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
 static constexpr uint32_t kRwlnSixGhzBand = 94;      // the 6 GHz band
 inline void rwlnPutCapabilities(void *data)
 {
-	static constexpr uint8_t kBits[0x14] = {0x6f, 0xe6, 0x73, 0x04, 0, 0x41, 0x04, 0, 0x01, 0x02};
+	static constexpr uint8_t kBits[RWLN_MACOS >= 15 ? 0x14 : 0x10] = {0x6f, 0xe6, 0x73, 0x04, 0,
+	                                                                  0x41, 0x04, 0,    0x01, 0x02};
 	auto *bits = static_cast<uint8_t *>(data) + 4;
 	rwlnPut<uint32_t>(data, 0, 1);
 	memcpy(bits, kBits, sizeof(kBits));
@@ -599,6 +631,9 @@ inline void rwlnPutAvailable(void *data)
 {
 	memset(data, 0, kRwlnAvailableSize);
 	rwlnPut<uint32_t>(data, 0x00, 3);
+#if RWLN_MACOS < 15
+	rwlnPut<uint32_t>(data, 0x04, 0x7f);
+#endif
 	rwlnPut<uint32_t>(data, 0x08, 1);
 	rwlnPut<uint32_t>(data, 0x10, 0xe0821803);
 }
