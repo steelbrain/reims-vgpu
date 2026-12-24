@@ -152,6 +152,12 @@ pub fn memory_mib() -> Option<u64> {
     memory_status().map(|m| m.ullTotalPhys / (1024 * 1024))
 }
 
+/// Whether the computer has no network at all: not asked on Windows, where Hyper-V's own switch is
+/// an interface that is up with no network too.
+pub fn no_network() -> bool {
+    false
+}
+
 /// The memory a new process can commit now, in MiB, where the host says: what is left of
 /// Windows' commit limit, the host's RAM and page file together (`ullAvailPageFile`).
 pub fn memory_room_mib() -> Option<u64> {

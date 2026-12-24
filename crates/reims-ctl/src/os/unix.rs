@@ -194,6 +194,51 @@ pub fn affinity_cpus() -> Option<u32> {
     None
 }
 
+/// Whether the computer has no network at all: no interface but the loopback's holds an address
+/// and has its link, a cable in it or a Wi-Fi network joined ([`is_network`]). A computer with
+/// only a VPN's interface, or only link-local addresses, has a network by this, whatever its
+/// routes lead to.
+#[cfg(target_os = "linux")]
+pub fn no_network() -> bool {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs writes a list it allocates to `list`, or fails and writes none.
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return false;
+    }
+    let (mut at, mut network) = (list, false);
+    // SAFETY: every entry of the list, and the address it points to where it has one, stays
+    // valid until freeifaddrs, which is called once and after the last read.
+    unsafe {
+        while let Some(i) = at.as_ref() {
+            let family = i.ifa_addr.as_ref().map(|a| libc::c_int::from(a.sa_family));
+            network |= is_network(i.ifa_flags, family);
+            at = i.ifa_next;
+        }
+        libc::freeifaddrs(list);
+    }
+    !network
+}
+
+/// Whether an interface with `flags` and an address of `family` is a network: up, not the
+/// loopback, its link there (`IFF_RUNNING`, which a bridge of Docker's or libvirt's with nothing
+/// on it lacks), and the address IPv4's or IPv6's (Linux lists each interface's hardware address
+/// too).
+#[cfg(target_os = "linux")]
+fn is_network(flags: libc::c_uint, family: Option<libc::c_int>) -> bool {
+    let has = |flag: libc::c_int| flags & flag as libc::c_uint != 0;
+    has(libc::IFF_UP)
+        && has(libc::IFF_RUNNING)
+        && !has(libc::IFF_LOOPBACK)
+        && matches!(family, Some(libc::AF_INET | libc::AF_INET6))
+}
+
+/// Whether the computer has no network at all: not asked on a Mac, whose own interfaces to
+/// nearby devices are up with no network too.
+#[cfg(not(target_os = "linux"))]
+pub fn no_network() -> bool {
+    false
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {
@@ -1201,6 +1246,62 @@ mod tests {
         );
         // SAFETY: the disposition the test found.
         unsafe { libc::signal(libc::SIGHUP, before) };
+    }
+
+    /// A VPN alone and link-local addresses alone are networks; the loopback, an interface with no
+    /// link and one with no address are not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vpn_or_a_link_local_address_alone_is_a_network() {
+        use libc::{AF_INET, AF_INET6, AF_PACKET};
+        use libc::{IFF_BROADCAST, IFF_LOOPBACK, IFF_NOARP, IFF_POINTOPOINT, IFF_RUNNING, IFF_UP};
+        let on = IFF_UP | IFF_RUNNING;
+        for (flags, family, network, what) in [
+            (
+                on | IFF_BROADCAST,
+                Some(AF_INET),
+                true,
+                "Ethernet, or an address of 169.254/16",
+            ),
+            (
+                on | IFF_BROADCAST,
+                Some(AF_INET6),
+                true,
+                "IPv6, or an address of fe80::/10",
+            ),
+            (
+                on | IFF_POINTOPOINT | IFF_NOARP,
+                Some(AF_INET),
+                true,
+                "a VPN's tunnel",
+            ),
+            (on | IFF_LOOPBACK, Some(AF_INET), false, "the loopback"),
+            (
+                IFF_UP | IFF_BROADCAST,
+                Some(AF_INET),
+                false,
+                "a bridge with nothing on it",
+            ),
+            (
+                IFF_BROADCAST,
+                Some(AF_INET),
+                false,
+                "an interface that is down",
+            ),
+            (
+                on | IFF_BROADCAST,
+                Some(AF_PACKET),
+                false,
+                "a hardware address",
+            ),
+            (on | IFF_POINTOPOINT, None, false, "no address"),
+        ] {
+            assert_eq!(
+                super::is_network(flags as libc::c_uint, family),
+                network,
+                "{what}"
+            );
+        }
     }
 
     /// The memory a Linux host has available is read from `MemAvailable` as the kernel writes it.

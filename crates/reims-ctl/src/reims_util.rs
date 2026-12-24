@@ -556,10 +556,10 @@ enum Event {
 
 /// Runs reims-util with `--json` and `args`, passing its steps and notes to `progress`, and its
 /// progress as [`DownloadLine`] tells it, at most once a second but for the first and the last;
-/// returns its result. Where the computer has no network at all ([`no_network`]), its second try
-/// is its last ([`Offline`]).
+/// returns its result. Where the computer has no network at all ([`crate::os::no_network`]), its
+/// second try is its last ([`Offline`]).
 fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Value> {
-    run_on(args, progress, &no_network)
+    run_on(args, progress, &crate::os::no_network)
 }
 
 /// [`run`], with `no_network` telling whether the computer has none.
@@ -668,16 +668,6 @@ impl Offline {
         self.failures += u32::from(note.contains(": trying again in "));
         self.failures >= 2 && !self.arrived && no_network()
     }
-}
-
-/// Whether the computer has no way out to a network: neither IPv4 nor IPv6 has a route to an
-/// address outside it. Connecting a UDP socket looks the route up and sends nothing, and the two
-/// addresses are ones kept for documentation, which no host has.
-fn no_network() -> bool {
-    let routed = |from: &str, to: &str| {
-        std::net::UdpSocket::bind(from).is_ok_and(|socket| socket.connect(to).is_ok())
-    };
-    !routed("0.0.0.0:0", "192.0.2.1:9") && !routed("[::]:0", "[2001:db8::1]:9")
 }
 
 /// "Downloading OpenCore 1.0.8" as reims-ctl's steps read: "downloading OpenCore 1.0.8". A step
