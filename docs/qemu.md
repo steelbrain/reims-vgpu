@@ -1832,8 +1832,10 @@ hw/usb/host-libusb.c):
   new QEMU. A device without a serial number that moved to another port while
   the VM was suspended stays the host's until it is plugged in anew. A VM that
   starts knows only the IDs, and takes the first device that has them.
-  **Tested** with a stand-in for libusb (tests/qtest/usb-host-test.c), not
-  with devices pulled out of a host.
+  **Tested** with a stand-in for libusb (tests/qtest/usb-host-test.c), and
+  with reims-ctl in a Linux VM whose QEMU emulated the devices and pulled them
+  out, over restarts, suspends and resumes of a VM with no graphics device and
+  no macOS; not with devices pulled out of a real host.
 - QEMU takes a device from the host's drivers as it opens it
   (`libusb_detach_kernel_driver`), so a file system the host has mounted from
   a USB stick or disk loses its disk mid-use, with what the host had not
