@@ -25,9 +25,9 @@ On Windows the device also tries NVIDIA first. If that arm declines, it
 uses VA-API through libva-win32 on the DXGI adapter of
 the runtime device's GPU (the LUID Vulkan answers for it) and Mesa's VA-API driver on Direct3D 12,
 `vaon12`, which reims-ctl's install takes from MSYS2's CLANG64 packages. Windows makes no
-dma-buf: its pictures decode into shared Direct3D 12 textures, which the runtime device's GPU
-copies into the guest's planes, or their device caches; where the device imports none, they come
-back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.md), "Loading libva"). On Intel's UHD 630 (driver 31.0.101.2145)
+dma-buf: its pictures decode into shared Direct3D 12 textures, and one draw a plane writes them
+into the Direct3D 11 textures under a cache's surface, which the runtime imports; where there are
+none, they come back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.md), "Loading libva"). On Intel's UHD 630 (driver 31.0.101.2145)
 `vaon12` decodes H.264 Constrained Baseline, Main and High, HEVC Main and Main 10, and VP9 profile
 0 and profile 2 at 10 bits, all 4:2:0 and up to 8192x4352, and encodes nothing: it lists no AV1,
 no HEVC range extensions, no VP9 at 12 bits or other than 4:2:0, and no encoder entrypoint

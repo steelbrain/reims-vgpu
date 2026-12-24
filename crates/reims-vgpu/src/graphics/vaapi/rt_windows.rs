@@ -1,14 +1,19 @@
 //! The rt platform's GPU copies of the VA-API arm's pictures on Windows (`super::open_on_rt`):
-//! none yet. A picture there is decoded into a shared Direct3D 12 texture of the VA crate's pool
-//! (`Frame::texture`), which rt imports no image of, so [`RtCopies`]' copier declines each
-//! picture at the GPU's copy, the module doc's second way, and counts it ([`DECLINED_CODE`]); the
-//! picture then lands by the CPU's copy, the third way: read back by `vaGetImage` and copied into
-//! the session's staging, which is copied into the output's device cache.
+//! the draws into a cache's surface, and a copier that takes no picture. A picture there is
+//! decoded into a shared Direct3D 12 texture of the VA crate's pool (`Frame::texture`). Where its
+//! output is its cache's surface, it is drawn into the Direct3D 11 textures under the surface's
+//! planes (`graphics::drawn`), and the copier is not asked. Elsewhere, as for a picture that
+//! lands in a cache's buffer, [`RtCopies`]' copier declines it at the GPU's copy, the module
+//! doc's second way, as rt imports no image of the Direct3D 12 texture, and counts it
+//! ([`DECLINED_CODE`]); the picture then lands by the CPU's copy, the third way: read back by
+//! `vaGetImage` and copied into the session's staging, which is copied into the output's device
+//! cache.
 //!
 //! **Measured** (2026-11-19, Intel UHD 630, Vulkan driver 101.2145, Mesa 26.2.7's `vaon12`): the
-//! Vulkan platform's GPU copy of a 1080p NV12 picture took 1.47 ms at the mean, a 4K NV12
-//! picture's 4.18 ms and a 4K P010 picture's 10.36 ms; the CPU's copy took 18.77 ms, 68.35 ms
-//! and 79.28 ms, of which the read back took 15.09 ms, 57.00 ms and 60.49 ms.
+//! CPU's copy of a 1080p NV12 picture took 18.77 ms at the mean, a 4K NV12 picture's 68.35 ms
+//! and a 4K P010 picture's 79.28 ms, of which the read back took 15.09 ms, 57.00 ms and
+//! 60.49 ms. The draws took 0.6 to 3.6 ms a picture by stream, 6.8 ms at most (2026-12-03, the
+//! same GPU, 75 streams of the conformance suite).
 //!
 //! **The draws.** The copies also make the video's draws into a cache's planes over Direct3D 11
 //! textures (`graphics::drawn`), at the video's open, so that no picture waits for their devices

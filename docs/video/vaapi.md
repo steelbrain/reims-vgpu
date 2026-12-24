@@ -535,10 +535,13 @@ answers for the device (`rt_platform::HostGpu`). The arm
      cache, staged by the hardware and copied`. A copy that failed once
      submitted fails its picture, and the next takes its scratch and
      arguments again.
-     On Windows the platform's copier declines every picture, each counted as
-     `rt-video-gpu-copy-declined` (reims-vgpu's
-     `src/graphics/vaapi/rt_windows.rs`): rt imports no image of the shared
-     texture yet, so each lands the third way ([bugs.md](bugs.md), B94);
+     On Windows a picture whose output is its cache's surface is drawn into
+     the two Direct3D 11 textures under the surface's planes, and needs no
+     copy (reims-vgpu's `src/graphics/drawn.rs`; [hand-overs.md](hand-overs.md),
+     row 20). The copier there declines every picture that reaches it, each
+     counted as `rt-video-gpu-copy-declined` (`src/graphics/vaapi/rt_windows.rs`):
+     rt imports no image of the shared texture, so a picture that lands in a
+     cache's buffer lands the third way;
   3. by the CPU: the frame read back ("The copy back") and copied into the
      planes' host bytes, or into the session's staging where a plane lies
      in a device cache.

@@ -71,8 +71,9 @@
 //!      copies those rows from it into the cache, so that a cache whose layout the driver's
 //!      import refuses (CoreVideo's planes 32 bytes into their memory, rows narrower than the
 //!      driver's pitch) is still written on the GPU; it declines a plane in the guest's pages. On
-//!      Windows the rt platform's copier declines each picture, counted, so that each lands by
-//!      the CPU (`rt_windows`).
+//!      Windows a picture is drawn into its cache's surface before this way is asked
+//!      (`graphics::drawn`), and the rt platform's copier declines each picture that is not,
+//!      counted, so that it lands by the CPU (`rt_windows`).
 //!   3. **By the CPU**: the frame read back (staged, or `vaGetImage`, the VA crate's way back),
 //!      and copied into the planes' host bytes, or into the session's staging for a plane in a
 //!      device cache, with the coded rows below the crop that the planes hold where the first
