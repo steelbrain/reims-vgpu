@@ -116,8 +116,11 @@ buffer's alignment, 256, or the texture-buffer alignment, the larger
 nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`), and a copy
 between regions of two textures over one buffer whose bytes meet where rt cannot cut the copy
 into ordered slabs, or between two textures whose memory meets where one is placed in a heap
-(`Gap::OverlappingCopy`). A guest's blit or compute command refused so, for any reason that is
-not Metal's (`Error::basis`), fails its command buffer with `MTLCommandBufferErrorInternal`, but
+(`Gap::OverlappingCopy`). So is a copy between two buffers over the same memory, or of an indirect
+command buffer's commands onto its own, whose ranges lie so few bytes apart that rt would record
+more than 65,536 copies for it (`Limit::OverlappingCopy`, `rt-refused-limit`): a Mac makes it. A
+guest's blit or compute command refused so, for any reason that is not Metal's (`Error::basis`),
+fails its command buffer with `MTLCommandBufferErrorInternal`, but
 for one that names what is not there: a buffer offset set on an empty slot, a copy past a
 texture's levels, slices or bounds, an indirect dispatch whose arguments run past their buffer
 (`rt_platform/blit.rs`, `Stop::answer`). rt makes no texture over a buffer but a 2D texture of one
