@@ -1350,9 +1350,9 @@ It was built in stages, which the sections are named after:
         fails the frame. The driver cannot refuse such a session at its create
         either, which gets the same record for both depths and names NV12.
       - **HLG frames have to name their transfer function.** For a Main 10
-        session of HLG (`HDRMetadataInsertionMode` Auto, which `AVAssetWriter`
-        gives too) VideoToolbox measures each frame in the app's process before
-        the plug-in gets it, and refuses one whose buffer carries neither HLG
+        session of HLG, an app's own with `HDRMetadataInsertionMode` Auto or an
+        `AVAssetWriter`'s, VideoToolbox measures each frame in the app's
+        process before the plug-in gets it, and refuses one that carries no HLG
         nor PQ as `kCVImageBufferTransferFunctionKey`: every callback says
         −12902 (`kVTParameterErr`), an `AVAssetWriter` fails with it, and the
         guest's log has `VTHDRImageStatisticsGenerationSession` "signalled
