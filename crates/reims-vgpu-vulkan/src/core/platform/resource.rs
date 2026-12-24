@@ -532,8 +532,9 @@ pub trait ComputePipeline<P: Platform>: Handle {
     /// buffer's address the kernel may keep past its dispatch: it makes a number of the pointer,
     /// stores it, encodes it into a command, or hands it on where the platform does not follow it.
     /// A slot's bit is clear only where every use of its pointer is known to be an access or an
-    /// address compare; the default, which knows nothing, has every bit set. The answer may take a
-    /// look at the kernel's code, so it is asked where no guest's work waits for it.
+    /// address compare; a slot of 32 or more, which has no bit, is clear in every answer but the
+    /// one of every bit set. The default, which knows nothing, has every bit set. The answer may
+    /// take a look at the kernel's code, so it is asked where no guest's work waits for it.
     fn kept_addresses(&self) -> u32 {
         u32::MAX
     }

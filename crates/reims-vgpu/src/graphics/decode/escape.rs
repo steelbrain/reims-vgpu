@@ -146,16 +146,19 @@ struct Kept {
     bound: Mutex<BTreeMap<(u64, Stage), Bound>>,
 }
 
-/// The slots of a pipeline's function a buffer was bound at, a bit each.
+/// The slots of a pipeline's function a buffer was bound at: a bit each below 32, and the first of
+/// 32 or more, which has no bit.
 struct Bound {
     pipeline: u64,
     slots: u32,
+    past: Option<u64>,
     keeper: Arc<dyn Keeper>,
 }
 
 /// A pipeline whose functions a buffer's address was handed to.
 pub(crate) trait Keeper: Send + Sync {
-    /// The buffer slots, a bit each, whose buffer's address the function of `stage` may keep.
+    /// The buffer slots, a bit each, whose buffer's address the function of `stage` may keep. It
+    /// may keep one of slot 32 or more only where every bit is set.
     fn kept_addresses(&self, stage: Stage) -> u32;
     /// Its functions' names, for a refused save's line.
     fn functions(&self) -> Vec<String>;
@@ -208,18 +211,14 @@ impl Handed {
         (pipeline, number): (u64, u64),
         keeper: impl FnOnce() -> Arc<dyn Keeper>,
     ) {
-        let Some(slot) = u32::try_from(index).ok().and_then(|i| 1u32.checked_shl(i)) else {
-            return self.kept(KeptAt {
-                stage,
-                index,
-                pipeline,
-                functions: Vec::new(),
-            });
-        };
+        let slot = u32::try_from(index).ok().and_then(|i| 1u32.checked_shl(i));
+        let past = slot.is_none().then_some(index);
+        let slots = slot.unwrap_or(0);
         let oldest = {
             let mut bound = self.0.bound.lock();
             if let Some(noted) = bound.get_mut(&(number, stage)) {
-                noted.slots |= slot;
+                noted.slots |= slots;
+                noted.past = noted.past.or(past);
                 return;
             }
             let oldest = (bound.len() >= MOST_ASKED)
@@ -227,7 +226,8 @@ impl Handed {
                 .flatten();
             let noted = Bound {
                 pipeline,
-                slots: slot,
+                slots,
+                past,
                 keeper: keeper(),
             };
             bound.insert((number, stage), noted);
@@ -252,11 +252,17 @@ impl Handed {
         if self.to(handed_to(stage)) {
             return;
         }
-        let kept = bound.slots & bound.keeper.kept_addresses(stage);
-        if kept != 0 {
+        let may_keep = bound.keeper.kept_addresses(stage);
+        let kept = bound.slots & may_keep;
+        let index = if kept != 0 {
+            Some(kept.trailing_zeros().into())
+        } else {
+            bound.past.filter(|_| may_keep == u32::MAX)
+        };
+        if let Some(index) = index {
             self.kept(KeptAt {
                 stage,
-                index: kept.trailing_zeros().into(),
+                index,
                 pipeline: bound.pipeline,
                 functions: bound.keeper.functions(),
             });
@@ -702,7 +708,7 @@ mod tests {
 
     /// An address a function of one stage may have kept is held for its kind of encoder, whose
     /// other pipelines are not asked; the first slot kept is told of. A slot past the answer's
-    /// bits, and a command of an indirect command buffer's, hold it unasked
+    /// bits is held where the answer has every bit set, and by no other answer
     #[test]
     fn an_address_is_held_by_the_first_function_that_may_keep_it() {
         let asked = Arc::new(AtomicUsize::new(0));
@@ -733,10 +739,14 @@ mod tests {
         assert!(escape.handed_at(Stage::Vertex).is_none());
         assert!(escape.handed_at(Stage::Kernel).is_some());
 
-        let escape = Escape::made(NoCopy::Pages);
-        let handed = escape.handed_at(Stage::Kernel).unwrap();
-        handed.bound((Stage::Kernel, 32), (7, 1), || unreachable!("held unasked"));
-        assert!(!escape.unheld());
+        for (kept, at) in [(u32::MAX, Some(40)), (u32::MAX - 1, None)] {
+            let escape = Escape::made(NoCopy::Pages);
+            let handed = escape.handed_at(Stage::Kernel).unwrap();
+            handed.bound((Stage::Kernel, 40), (7, 1), keeper(kept));
+            handed.bound((Stage::Kernel, 32), (7, 1), || unreachable!("noted before"));
+            assert_eq!(escape.unheld(), at.is_none());
+            assert_eq!(escape.kept_at().map(|at| at.index), at);
+        }
     }
 
     /// A buffer bound with more pipelines than it waits to ask asks the oldest made as each comes,
