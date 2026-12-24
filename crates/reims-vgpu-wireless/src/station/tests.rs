@@ -811,15 +811,13 @@ fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
 fn a_guest_that_leaves_as_it_is_refused_is_shown_the_chosen_network_again() {
     let p = taken_off();
     p.report(connection("home", 36));
-    p.station.request(&open(2, "cafe"));
     p.station.request(&leave());
     let up = Seen::Up { id: 0, channel: 36 };
-    let down = Seen::Down(RWL_DOWN_LEFT);
-    assert_eq!(p.events(), [up.clone(), refused(2), down]);
+    assert_eq!(p.events(), [up.clone(), Seen::Down(RWL_DOWN_LEFT)]);
+    p.station.request(&open(2, "cafe"));
+    assert_eq!(p.events(), [refused(2), up], "the end of the join first");
     p.station.request(&open(3, "cafe"));
-    assert_eq!(p.events(), [refused(3), up], "the end of the join first");
-    p.station.request(&open(4, "cafe"));
-    assert_eq!(p.events(), [refused(4)], "it knows");
+    assert_eq!(p.events(), [refused(3)], "it knows");
     assert_eq!(p.held(Duration::ZERO), [], "the host leaves nothing");
 }
 
