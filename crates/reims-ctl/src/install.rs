@@ -673,7 +673,10 @@ pub(crate) fn homebrew_note(list: &str, homebrew: &Path) -> Option<String> {
     let packages = match missing.as_slice() {
         [] => return None,
         [one] => format!("a package of Homebrew's that this Mac doesn't have, {one}"),
-        all => format!("packages of Homebrew's that this Mac doesn't have, {}", all.join(", ")),
+        all => format!(
+            "packages of Homebrew's that this Mac doesn't have, {}",
+            all.join(", ")
+        ),
     };
     let how = brew_install(&missing, homebrew);
     Some(format!("QEMU needs {packages}: {how}"))
@@ -683,7 +686,9 @@ pub(crate) fn homebrew_note(list: &str, homebrew: &Path) -> Option<String> {
 /// each once: those whose libraries its programs name, which `.github/release.sh` lists as
 /// "  - glib [2.90.2]" below its line on Homebrew, and those its links lead to.
 fn homebrew_packages(list: &str) -> Vec<&str> {
-    let below = list.lines().skip_while(|l| !l.starts_with("- Homebrew, at "));
+    let below = list
+        .lines()
+        .skip_while(|l| !l.starts_with("- Homebrew, at "));
     let named = (below.skip(1).take_while(|l| l.starts_with("  ")))
         .filter_map(|l| Some(l.strip_prefix("  - ")?.split_once(" [")?.0));
     let linked = (list.lines())
