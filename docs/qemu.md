@@ -1547,6 +1547,33 @@ The guest's first take waits about 50 ms, nearly all of it making the first
 piece, as the pool starts with none. Later takes find room: 0.7 to 0.8 ms at
 the median and 5.9 ms at most.
 
+### Windows hosts: a guest's CPU time
+
+A guest's CPU work costs about what it does on a Linux host, but for the
+processors' own speed. **Measured** on the WebGL Aquarium at 30,000 fish in
+Safari (macOS 26.7.2, 8 vCPUs and 8 GiB), on a Windows host under WHPX (an
+i7-8700B with its UHD 630, one boot, 2026-12-24) and a Linux host under KVM (an
+i9-13900H with its Iris Xe, four boots, 2026-12-22), in milliseconds a frame:
+
+| | Windows | Linux |
+|---|---|---|
+| QEMU's CPU time in all | 105 and 122 | 92 to 112 |
+| its vCPUs | 87 and 100 | 77 to 95 |
+| the threads that decode the guest's Metal calls | 15 to 17 | 12 |
+| metal2vulkan's submit and completion threads | 1.4 | 1.8 |
+| the page's own script, by the guest's clock | 34.6 | 29.8 |
+
+- **The script is the CPU's speed.** It took 1.16 times as long on the older
+  processor, and the vCPUs 1.08 to 1.13 times, so the exits leave no excess
+  that shows.
+- **The exits are few.** The Linux host took 14,190 a second, 35.6 ms of each
+  second without the halts, 2% of the vCPUs' time. The Windows host's were not
+  counted: its hypervisor's own time, which the VM's exits are part of, was 1.1
+  to 1.4% of the CPUs' with the VM, and 1.3 to 1.5% with Edge on the same page
+  and no VM.
+- **The idle desktop** took 254 ms of CPU a second on Windows and 296 to 476 on
+  Linux, and raised the Windows host's package power from 8.2 to 8.6 W.
+
 ### Windows hosts: sound
 
 Of the audio backends QEMU has on Windows (none, dbus, dsound, wav, as
