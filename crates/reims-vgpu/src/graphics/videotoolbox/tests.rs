@@ -40,7 +40,7 @@ use super::super::decode::GuestSource;
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
     GuestEncoder as _, GuestOutput, IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy,
-    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, declines, decode_error, decoder_list, encode,
+    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, decode_error, decoder_list, encode,
     make_error, plane_copies, units_of,
 };
 
@@ -200,8 +200,14 @@ fn a_stream_the_host_answers_none_of_is_declined() {
         ..vp9(10)
     };
     let why = super::declines(&offers, Codec::Vp9, &sized(64, 64), refused).expect("declined");
-    assert!(why.contains("of 64x64 in hardware") && why.contains("-12911"), "{why}");
-    assert_eq!(super::declines(&offers, Codec::Vp9, &sized(640, 360), refused), None);
+    assert!(
+        why.contains("of 64x64 in hardware") && why.contains("-12911"),
+        "{why}"
+    );
+    assert_eq!(
+        super::declines(&offers, Codec::Vp9, &sized(640, 360), refused),
+        None
+    );
 }
 
 /// An H.264 or HEVC sample goes to VideoToolbox by its NAL units, and a VP9 one whole, though its
