@@ -108,20 +108,19 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
     }
 }
 
-/// What the card sent for in the same time with nothing to send, with action frames for all, with
-/// data for all, and with frames for one node, in milliseconds.
+/// What the card sent for in the same time with nothing to send, with action frames for all, and
+/// with frames for one node, in milliseconds.
 #[derive(Debug, Default)]
 struct Sent {
     nothing: Vec<u64>,
     action: Vec<u64>,
-    data: Vec<u64>,
     one: u64,
 }
 
 impl Sent {
     /// Whether the action frames for all go out, by which nodes find each other. None where nothing
     /// says so: a count that frames for one node don't move says nothing of those for all. Data for
-    /// all is only told of, as a card may keep that back and be of use.
+    /// all doesn't count, as it goes to each node by itself ([`crate::near`]).
     fn goes_out(&self) -> Option<bool> {
         // The one in the middle, as the host's own frames count too.
         let middle = |of: &[u64]| {
@@ -144,7 +143,6 @@ fn time(radio: &mut Radio, packets: &Packets, nobody: Address) -> Option<Sent> {
     // Of no maker's kind, and no packet: a node that hears them leaves them.
     let action = [&[127, 2, 0, 0][..], &[0; LONG]].concat();
     let action = radiotap::write(&write_action(Address::ALL, own, &action), true);
-    let data = radiotap::write(&write_data(Address::ALL, own, 0, &[0; LONG]), true);
     let one = radiotap::write(&write_data(nobody, own, 0, &[0; LONG]), false);
     let mut window = |frame: Option<&[u8]>| {
         let end = serve::after(WINDOW);
@@ -162,7 +160,6 @@ fn time(radio: &mut Radio, packets: &Packets, nobody: Address) -> Option<Sent> {
     for _ in 0..3 {
         sent.nothing.push(window(None)?);
         sent.action.push(window(Some(&action))?);
-        sent.data.push(window(Some(&data))?);
     }
     // Last, as a card tries each of these for long.
     sent.one = window(Some(&one))?;
@@ -263,11 +260,10 @@ mod tests {
     #[test]
     fn action_frames_for_all_that_take_no_time_do_not_go_out() {
         let goes = |nothing: [u64; 3], action: [u64; 3], one| {
-            let (nothing, action, data) = (nothing.into(), action.into(), Vec::new());
+            let (nothing, action) = (nothing.into(), action.into());
             let sent = Sent {
                 nothing,
                 action,
-                data,
                 one,
             };
             sent.goes_out()
