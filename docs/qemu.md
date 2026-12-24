@@ -2923,9 +2923,28 @@ start. A 2 GiB file written and deleted brought TRIMs for 2,054 MiB in 5
 requests, and the disk's file took 2,047 MiB less within a second; without
 `discard=unmap` it took as much as before. Of 4 KiB writes with `fsync` made
 every 50 ms, the longest took 54 ms beside the deletion and 20 ms before it. A
-file kept beside the deleted one read the same after a second start.
+file kept beside the deleted one read the same after a second start. A
+second run on the same Mac gave back 2,048 MiB of 2,048, with 65 ms the
+longest `fsync` write beside the deletion.
 
-**Unknown**: an arm64 guest's TRIMs on a Linux or Windows host.
+**Measured** the same day under TCG on an x86-64 Linux host with a Radeon
+780M, macOS 14.6.1, the same disk first without `discard=unmap` and then
+with it:
+- A 2 GiB file written and deleted brought TRIMs for 2,049 MiB in 6
+  requests within 3 s, and the disk's file took 2,048 MiB less. Without
+  `discard=unmap` the guest sent as many, and the file took as much as
+  before.
+- The first start with `discard=unmap` gave back 2,176 MiB, the 2,048 MiB
+  the guest had freed without it among them, as macOS TRIMs its volumes'
+  free space when it starts.
+- Of 4 KiB writes with `fsync` made every 50 ms, the longest took 3 ms
+  beside the deletion and 8 ms before it. In the run without
+  `discard=unmap` the longest took 265 ms and 376 ms, so what else the
+  drive does weighs more than the TRIMs.
+- The kept file read the same after a second start, and `diskutil
+  verifyVolume` found the Data volume OK.
+
+**Unknown**: an arm64 guest's TRIMs on a Windows host.
 
 ### arm64 guests: the Neural Engine
 
