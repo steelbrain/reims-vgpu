@@ -18,6 +18,7 @@ mod cli;
 mod compact;
 mod copy;
 mod create;
+mod disc;
 mod disks;
 mod downloads;
 mod film;

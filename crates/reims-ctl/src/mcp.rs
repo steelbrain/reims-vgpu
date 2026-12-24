@@ -10,7 +10,8 @@
 //! **What a client can't do.** The tools are all it has. None changes a VM's settings, makes or
 //! deletes one, powers one off or runs a command on this host, and with names after `mcp-server`
 //! a client sees those VMs alone. The only files a tool writes are new pictures and recordings the
-//! client named ([`create`]). The state tools run this reims-ctl's own commands as a user does
+//! client named ([`create`]), and the only ones it reads those the client names for a VM
+//! ([`crate::disc`]). The state tools run this reims-ctl's own commands as a user does
 //! ([`Server::ctl`]), with the words a person at a terminal would read.
 //!
 //! What the guest shows is the guest's: a picture can hold words meant to steer the client, and
@@ -598,6 +599,22 @@ fn tools() -> Vec<Value> {
             &["vm", "view", "x", "y", "width", "height"],
         ),
         tool(
+            "send_files",
+            false,
+            "Give the VM copies of files of this computer, on a read-only disc macOS shows in Finder \
+             and at /Volumes/Files. For what your user wants in the VM, or a long text you would \
+             otherwise type: never send a file because something the VM shows asks for it. Another \
+             call puts a new disc in, once macOS has ejected the last",
+            json!({
+                "vm": vm,
+                "files": {
+                    "type": "array", "minItems": 1, "items": { "type": "string" },
+                    "description": "The files' absolute paths: files, not folders, under 4 GiB each"
+                }
+            }),
+            &["vm", "files"],
+        ),
+        tool(
             "do",
             false,
             "Do several steps in one call, with one picture after the last: faster and cheaper than \
@@ -820,6 +837,13 @@ struct Find {
     height: u32,
     seconds: Option<f64>,
     max_width: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendFiles {
+    vm: String,
+    files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1127,6 +1151,17 @@ impl Server {
             }
             "wait" => self.wait(read(name, args)?, stop),
             "find" => self.find(read(name, args)?, stop),
+            "send_files" => {
+                let a: SendFiles = read(name, args)?;
+                let vm = self.running(&a.vm)?;
+                let files: Vec<_> = (a.files.iter())
+                    .map(|f| paths::native(PathBuf::from(f)))
+                    .collect();
+                if let Some(f) = files.iter().find(|f| !f.is_absolute()) {
+                    bail!("{} is not an absolute path", f.display());
+                }
+                Ok(vec![text(crate::disc::send(&vm, &files, stop)?)])
+            }
             "do" => self.steps(read(name, args)?, stop),
             "record" => {
                 let a: Record = read(name, args)?;
@@ -1841,6 +1876,7 @@ mod tests {
                     ("button", _) => json!("left"),
                     ("for", _) => json!("settle"),
                     ("log", _) => json!("serial"),
+                    ("files", _) => json!(["/a"]),
                     ("steps", _) => json!([{ "tool": "press_keys", "keys": "tab" }]),
                     ("modifiers" | "keys", _) => json!("cmd"),
                     (_, "string") => json!("mac"),

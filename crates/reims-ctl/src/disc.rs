@@ -1,0 +1,425 @@
+//! Files of this computer handed to a running VM on a disc: `reims-ctl send` and the MCP server's
+//! `send_files`.
+//!
+//! The files a user names are copied to an image of a CD, and the VM gets a USB CD drive with it
+//! in: macOS mounts the disc as it does any, read-only, in Finder and at `/Volumes/Files`, so
+//! nothing in the guest takes part, and nothing the guest does reaches the files. A VM has one such
+//! drive, and one disc at a time: the next files go on a new disc, for which macOS is asked to
+//! eject the old one, as by the button of a real drive, and is never made to.
+//!
+//! The image is ISO 9660 with Joliet's second directory, whose names are Unicode: every macOS
+//! reads it, and it is written from its start to its end. Its files lie flat in the disc's one
+//! folder, and a folder is refused: it may hold more than its user has in mind.
+
+use crate::build_version::civil_date;
+use crate::host::Profile;
+use crate::qmp::Qmp;
+use crate::vm::Vm;
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::{BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+const SECTOR: usize = 2048;
+/// The most of one file, whose length has 32 bits, in whole sectors.
+const LONGEST: u64 = u32::MAX as u64 / SECTOR as u64 * SECTOR as u64;
+/// The most UTF-16 units of a name: what a directory's record, of at most 255 bytes, holds.
+const LONGEST_NAME: usize = 103;
+/// The most files of one disc.
+const MOST_FILES: usize = 500;
+/// The disc's name, and its folder in macOS's `/Volumes`.
+pub const NAME: &str = "Files";
+
+/// The drive's USB device in QEMU, the drive on it, and the disc in it.
+const USB: &str = "files-usb";
+const DRIVE: &str = "files";
+const DISC: &str = "files-disc";
+/// How long macOS has to eject a disc it is asked for.
+const TO_EJECT: Duration = Duration::from_secs(10);
+/// How the name of an image's directory begins, in the VM's. It is the user's alone, as a file
+/// may be.
+const IMAGE: &str = "files-disc-";
+
+/// A file for a disc.
+struct Sent {
+    name: String,
+    file: File,
+    bytes: u64,
+    /// When it last changed, in seconds since 1970.
+    changed: i64,
+}
+
+/// Opens the files at `paths` for a disc, or says which can't be on it.
+fn opened(paths: &[PathBuf]) -> Result<Vec<Sent>> {
+    if paths.is_empty() || paths.len() > MOST_FILES {
+        bail!("a disc holds 1 to {MOST_FILES} files, not {}", paths.len());
+    }
+    let mut files: Vec<Sent> = Vec::new();
+    for path in paths {
+        let shown = crate::paths::tilde(path);
+        // Before it is opened, which waits on a pipe.
+        let is = std::fs::metadata(path).with_context(|| format!("read {shown}"))?;
+        if is.is_dir() {
+            bail!("{shown} is a folder: name the files, or make a zip of it and send that");
+        }
+        if !is.is_file() {
+            bail!("{shown} is not a file");
+        }
+        let file = File::open(path).with_context(|| format!("read {shown}"))?;
+        let is = file.metadata()?;
+        let name = path.file_name().and_then(|n| n.to_str());
+        let name = name.with_context(|| format!("{shown} has a name that is no text"))?;
+        let bad = |c: char| c.is_control() || "*/:;?\\".contains(c);
+        if let Some(c) = name.chars().find(|c| bad(*c)) {
+            bail!("a disc holds no name with {c:?}, as {shown} has: rename it first");
+        }
+        if name.encode_utf16().count() > LONGEST_NAME {
+            bail!("a disc holds no name longer than {LONGEST_NAME} characters, as {shown} has");
+        }
+        if is.len() > LONGEST {
+            bail!("{shown} is larger than 4 GiB, the most a file on a disc can be");
+        }
+        let lower = name.to_lowercase();
+        if files.iter().any(|f| f.name.to_lowercase() == lower) {
+            bail!("two of the files are named {name}, and a disc holds one of a name");
+        }
+        let changed = is.modified().ok();
+        let changed = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        files.push(Sent {
+            name: name.to_string(),
+            file,
+            bytes: is.len(),
+            changed: changed.map_or(0, |t| t.as_secs() as i64),
+        });
+    }
+    Ok(files)
+}
+
+fn sectors(bytes: u64) -> u32 {
+    bytes.div_ceil(SECTOR as u64) as u32
+}
+
+/// `n` in both byte orders, as the format has its numbers.
+fn both(n: u32) -> [u8; 8] {
+    let mut b = [0; 8];
+    b[..4].copy_from_slice(&n.to_le_bytes());
+    b[4..].copy_from_slice(&n.to_be_bytes());
+    b
+}
+
+fn ucs2(s: &str) -> Vec<u8> {
+    s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// A directory's record of what the `id` names: `bytes` at sector `at`.
+fn record(id: &[u8], at: u32, bytes: u32, changed: i64, folder: bool) -> Vec<u8> {
+    let (year, month, day) = civil_date(changed.div_euclid(86_400));
+    let time = changed.rem_euclid(86_400);
+    let mut r = vec![0, 0];
+    r.extend(both(at));
+    r.extend(both(bytes));
+    let date = [
+        (year - 1900).clamp(0, 255),
+        month,
+        day,
+        time / 3600,
+        time / 60 % 60,
+        time % 60,
+    ];
+    r.extend(date.map(|n| n as u8));
+    // The time's distance from UTC, none.
+    r.push(0);
+    r.extend([if folder { 2 } else { 0 }, 0, 0, 1, 0, 0, 1, id.len() as u8]);
+    r.extend(id);
+    r.resize(r.len().next_multiple_of(2), 0);
+    r[0] = r.len() as u8;
+    r
+}
+
+/// The one folder of a disc, at sector `at`: `files`, each its name as the disc has it, its first
+/// sector, its length and when it changed.
+fn folder(at: u32, files: &[(Vec<u8>, u32, u32, i64)], now: i64) -> Vec<u8> {
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort();
+    let mut out = Vec::new();
+    // Itself and the one above it, the same, whose length is known last.
+    let own = |bytes: u32| [[0u8], [1]].map(|id| record(&id, at, bytes, now, true)).concat();
+    out.extend(own(0));
+    for (name, at, bytes, changed) in files {
+        let r = record(name, *at, *bytes, *changed, false);
+        // No record lies across two sectors.
+        if out.len() % SECTOR + r.len() > SECTOR {
+            out.resize(out.len().next_multiple_of(SECTOR), 0);
+        }
+        out.extend(r);
+    }
+    out.resize(out.len().next_multiple_of(SECTOR), 0);
+    let own = own(out.len() as u32);
+    out[..own.len()].copy_from_slice(&own);
+    out
+}
+
+/// One of the two descriptions of a disc of `all` sectors, whose folder is `bytes` at `at`, and
+/// whose list of folders is at `paths` and, in the other byte order, after it: Joliet's where
+/// `unicode`.
+fn descriptor(unicode: bool, all: u32, at: u32, bytes: u32, paths: u32, now: i64) -> Vec<u8> {
+    let mut d = vec![0; SECTOR];
+    let mut put = |at: usize, b: &[u8]| d[at..at + b.len()].copy_from_slice(b);
+    put(0, &[if unicode { 2 } else { 1 }]);
+    put(1, b"CD001\x01");
+    // Each text to its field's end, spaces after it.
+    let text = |s: &str, long: usize| -> Vec<u8> {
+        let mut t = match unicode {
+            true => ucs2(&format!("{s:long$}")),
+            false => format!("{:long$}", s.to_uppercase()).into_bytes(),
+        };
+        t.truncate(long);
+        t
+    };
+    put(8, &text("", 32));
+    put(40, &text(NAME, 32));
+    put(80, &both(all));
+    if unicode {
+        put(88, b"%/E");
+    }
+    put(120, &[1, 0, 0, 1, 1, 0, 0, 1]);
+    put(128, &[0, 8, 8, 0]);
+    put(132, &both(PATHS.len() as u32));
+    put(140, &paths.to_le_bytes());
+    put(148, &(paths + 1).to_be_bytes());
+    put(156, &record(&[0], at, bytes, now, true));
+    for (at, long) in [(190, 128), (318, 128), (446, 128), (574, 128)] {
+        put(at, &text("", long));
+    }
+    for at in [702, 739, 776] {
+        put(at, &text("", 37));
+    }
+    // When it was made and changed, and when it expires and starts to count: none is said.
+    for at in [813, 830, 847, 864] {
+        put(at, &[b'0'; 16]);
+    }
+    put(881, &[1]);
+    d
+}
+
+/// The list of a disc's folders, its one folder's sector to be put at 2, least byte first; the
+/// other order's differs in that and in the 1, which says the folder is its own parent.
+const PATHS: [u8; 10] = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+
+/// The start of a disc of `files`, by their names, lengths and times, up to the first one's bytes,
+/// and each one's first sector.
+fn head(files: &[(&str, u64, i64)], now: i64) -> Result<(Vec<u8>, Vec<u32>)> {
+    // The names' lengths alone decide the folders' sizes.
+    let listed = |starts: &[u32], unicode: bool, at: u32| {
+        let of = |(i, f): (usize, &(&str, u64, i64))| {
+            let name = match unicode {
+                true => ucs2(f.0),
+                // What a reader without Joliet sees, which none of macOS's is.
+                false => format!("FILE{i:04}.;1").into_bytes(),
+            };
+            (name, starts[i], f.1 as u32, f.2)
+        };
+        let files: Vec<_> = files.iter().enumerate().map(of).collect();
+        folder(at, &files, now)
+    };
+    let nowhere = vec![0; files.len()];
+    let (short, long) = (listed(&nowhere, false, 0), listed(&nowhere, true, 0));
+    // Two descriptions and their end, two lists in two orders, two folders, then the files.
+    let (paths, first) = (19u32, 23u32);
+    let second = first + sectors(short.len() as u64);
+    let mut next = u64::from(second + sectors(long.len() as u64));
+    let mut starts = Vec::new();
+    for f in files {
+        starts.push(next as u32);
+        next += u64::from(sectors(f.1));
+    }
+    let all = u32::try_from(next).context("the files are too much for a disc")?;
+    let (short, long) = (listed(&starts, false, first), listed(&starts, true, second));
+    let mut out = vec![0; 16 * SECTOR];
+    out.extend(descriptor(false, all, first, short.len() as u32, paths, now));
+    out.extend(descriptor(true, all, second, long.len() as u32, paths + 2, now));
+    out.extend(b"\xffCD001\x01");
+    for at in [first, second] {
+        for big in [false, true] {
+            out.resize(out.len().next_multiple_of(SECTOR), 0);
+            let mut p = PATHS;
+            p[2..6].copy_from_slice(&if big { at.to_be_bytes() } else { at.to_le_bytes() });
+            p[6..8].copy_from_slice(&if big { [0, 1] } else { [1, 0] });
+            out.extend(p);
+        }
+    }
+    out.resize(out.len().next_multiple_of(SECTOR), 0);
+    out.extend(short);
+    out.extend(long);
+    Ok((out, starts))
+}
+
+/// Writes a disc of `files` to `to`. An error where a file is cut short meanwhile, or `cut` ends it.
+fn write(files: &mut [Sent], to: File, now: i64, cut: &dyn Fn() -> bool) -> Result<()> {
+    let of = |f: &Sent| (f.name.clone(), f.bytes, f.changed);
+    let named: Vec<_> = files.iter().map(of).collect();
+    let named: Vec<_> = named.iter().map(|(n, b, c)| (n.as_str(), *b, *c)).collect();
+    let mut to = BufWriter::new(to);
+    to.write_all(&head(&named, now)?.0)?;
+    let mut some = vec![0; 1 << 20];
+    for f in files {
+        let mut left = f.bytes;
+        while left > 0 {
+            if cut() {
+                bail!("cancelled");
+            }
+            let n = some.len().min(left as usize);
+            let read = f.file.read_exact(&mut some[..n]);
+            read.with_context(|| format!("{} changed as it was read", f.name))?;
+            to.write_all(&some[..n])?;
+            left -= n as u64;
+        }
+        let after = f.bytes.next_multiple_of(SECTOR as u64) - f.bytes;
+        to.write_all(&vec![0; after as usize])?;
+    }
+    to.flush()?;
+    Ok(())
+}
+
+/// The drive as QEMU's `query-block` lists it, where the VM of `q` has it.
+fn drive(q: &mut Qmp) -> Result<Option<Value>> {
+    let all = q.execute("query-block", None)?;
+    let ours = |b: &&Value| b["qdev"].as_str().is_some_and(|d| d.ends_with(DRIVE));
+    Ok(all.as_array().into_iter().flatten().find(ours).cloned())
+}
+
+/// Whether macOS has a disc of ours in the VM of `q`: false once it was ejected there.
+fn has_disc(drive: &Value) -> bool {
+    drive["tray_open"] != true && !drive["inserted"].is_null()
+}
+
+/// Takes the drive out of the VM of `q`, named `name`, for a suspend, which keeps nothing of this
+/// computer's. Refused while a disc is in it.
+pub fn take_out(q: &mut Qmp, name: &str) -> Result<()> {
+    let Some(d) = drive(q)? else { return Ok(()) };
+    if has_disc(&d) {
+        bail!("{name} has the disc {NAME} in, with files you sent it: eject it in macOS first");
+    }
+    q.execute("device_del", Some(json!({ "id": USB })))?;
+    let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
+    Ok(())
+}
+
+/// Puts the disc `image` in the VM of `q`, named `name`: in a new drive on the USB bus `bus`
+/// gives, or in the one it has, from which macOS is asked to eject the last. `cut` ends the wait
+/// for that.
+fn insert(
+    q: &mut Qmp,
+    name: &str,
+    image: &Path,
+    bus: impl FnOnce(&mut Qmp) -> Result<String>,
+    cut: &dyn Fn() -> bool,
+) -> Result<()> {
+    let had = drive(q)?;
+    if let Some(d) = &had {
+        if has_disc(d) {
+            q.execute("blockdev-open-tray", Some(json!({ "id": DRIVE })))?;
+            let asked = Instant::now();
+            while drive(q)?.is_some_and(|d| has_disc(&d)) {
+                if asked.elapsed() > TO_EJECT {
+                    bail!(
+                        "{name} still uses the disc {NAME} it was sent before: eject it in macOS, \
+                         then send again"
+                    );
+                }
+                crate::screen::rest(Duration::from_millis(200), cut)?;
+            }
+        }
+        let _ = q.execute("blockdev-remove-medium", Some(json!({ "id": DRIVE })));
+        let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
+    }
+    let bus = if had.is_none() { Some(bus(q)?) } else { None };
+    let file = json!({ "driver": "file", "filename": image });
+    let disc = json!({ "driver": "raw", "node-name": DISC, "read-only": true, "file": file });
+    q.execute("blockdev-add", Some(disc))?;
+    let steps = match bus {
+        None => vec![
+            (
+                "blockdev-insert-medium",
+                json!({ "id": DRIVE, "node-name": DISC }),
+            ),
+            ("blockdev-close-tray", json!({ "id": DRIVE })),
+        ],
+        Some(bus) => vec![
+            (
+                "device_add",
+                json!({ "driver": "usb-bot", "id": USB, "bus": bus }),
+            ),
+            (
+                "device_add",
+                json!({
+                    "driver": "scsi-cd", "id": DRIVE, "bus": format!("{USB}.0"), "drive": DISC
+                }),
+            ),
+            // macOS sees the drive only now that it is whole.
+            (
+                "qom-set",
+                json!({
+                    "path": format!("/machine/peripheral/{USB}"), "property": "attached",
+                    "value": true
+                }),
+            ),
+        ],
+    };
+    for (command, arguments) in steps {
+        if let Err(e) = q.execute(command, Some(arguments)) {
+            // A drive that is half there would stay in the next one's way.
+            if had.is_none() {
+                let _ = q.execute("device_del", Some(json!({ "id": USB })));
+            }
+            let _ = q.execute("blockdev-del", Some(json!({ "node-name": DISC })));
+            return Err(e.context(format!("give {name} the disc")));
+        }
+    }
+    Ok(())
+}
+
+/// Copies the files at `paths` to a disc and puts it in the running `vm`, and says what is there.
+pub fn send(vm: &Vm, paths: &[PathBuf], cut: &dyn Fn() -> bool) -> Result<String> {
+    let mut files = opened(paths)?;
+    let (name, dir) = (vm.name(), &vm.dir);
+    // Those an earlier QEMU had open, which Windows keeps until it ends.
+    for old in std::fs::read_dir(dir)?.flatten() {
+        if old.file_name().to_string_lossy().starts_with(IMAGE) {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let own = dir.join(format!("{IMAGE}{}", now.as_millis()));
+    let image = own.join("disc.iso");
+    let file = crate::os::create_private_dir(&own).and_then(|()| File::create(&image));
+    let file = file.with_context(|| format!("write {}", crate::paths::tilde(&image)))?;
+    let bus = |q: &mut Qmp| match vm.config.profile {
+        Profile::VmappleArm64 => Ok(crate::usb::controller_bus(Profile::VmappleArm64, 0)),
+        Profile::Q35X86_64 => crate::usb::free_bus(q)?
+            .with_context(|| format!("{name} has no free USB port for a drive: take a device out")),
+    };
+    let done = write(&mut files, file, now.as_secs() as i64, cut).and_then(|()| {
+        let mut q = Qmp::connect(&vm.qmp_socket(), crate::qmp::ANSWER)?;
+        insert(&mut q, name, &image, bus, cut)
+    });
+    // QEMU has it open, and it is gone from the disk once QEMU closes it.
+    let _ = std::fs::remove_dir_all(&own);
+    done?;
+    let named: Vec<_> = files.iter().take(20).map(|f| f.name.as_str()).collect();
+    let more = match files.len().saturating_sub(20) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    Ok(format!(
+        "sent {}{more}: in a few seconds macOS shows the disc {NAME}, in Finder and at \
+         /Volumes/{NAME}, which can only be read. Eject it there when done",
+        named.join(", ")
+    ))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,211 @@
+use super::*;
+use crate::testenv::{Env, SocketDir, fake_qmp};
+use std::sync::{Arc, Mutex};
+
+fn at(image: &[u8], sector: u32) -> &[u8] {
+    &image[sector as usize * SECTOR..]
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    let le = u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let be = u32::from_be_bytes(b[at + 4..at + 8].try_into().unwrap());
+    assert_eq!(le, be, "a number's two byte orders");
+    le
+}
+
+/// The files of `image`, their names, bytes and dates, as a reader walks the folder of the
+/// description of `kind` (1, and 2 for Joliet's), which it finds by the list of folders too.
+fn read(image: &[u8], kind: u8) -> Vec<(Vec<u8>, Vec<u8>, [u8; 7])> {
+    let d = (16..)
+        .map(|s| at(image, s))
+        .find(|d| d[0] == kind || d[0] == 255)
+        .unwrap();
+    assert_eq!((d[0], &d[1..7]), (kind, &b"CD001\x01"[..]));
+    assert_eq!(image.len(), u32_at(d, 80) as usize * SECTOR);
+    let root = &d[156..190];
+    let (start, long) = (u32_at(root, 2), u32_at(root, 10) as usize);
+    let paths = u32::from_le_bytes(d[140..144].try_into().unwrap());
+    assert_eq!(at(image, paths)[2..6], start.to_le_bytes());
+    let paths = u32::from_be_bytes(d[148..152].try_into().unwrap());
+    assert_eq!(at(image, paths)[2..8], [&start.to_be_bytes()[..], &[0, 1]].concat());
+    let folder = &at(image, start)[..long];
+    let (mut found, mut i) = (Vec::new(), 0);
+    while i < long {
+        let r = &folder[i..];
+        if r[0] == 0 {
+            i = (i + 1).next_multiple_of(SECTOR);
+            continue;
+        }
+        assert!(i % SECTOR + usize::from(r[0]) <= SECTOR, "a record across two sectors");
+        let name = r[33..33 + usize::from(r[32])].to_vec();
+        let (from, bytes) = (u32_at(r, 2), u32_at(r, 10) as usize);
+        if r[25] & 2 != 0 {
+            assert_eq!((from, bytes), (start, long), "the folder itself");
+        } else {
+            let data = at(image, from)[..bytes].to_vec();
+            found.push((name, data, r[18..25].try_into().unwrap()));
+        }
+        i += usize::from(r[0]);
+    }
+    found
+}
+
+/// A disc holds each file whole under its own name, Unicode ones too, in both its folders, in the
+/// order of the names, with the day it last changed; so do the many files whose folder is longer
+/// than a sector, and one with nothing in it.
+#[test]
+fn a_disc_holds_the_files() {
+    let env = Env::new("disc-files");
+    let dir = env.root.clone();
+    let mut wanted = Vec::new();
+    for i in 0..60 {
+        let name = format!("Größe {i:02} 😀.txt");
+        wanted.push((name, vec![i as u8; i * 100]));
+    }
+    wanted.push((format!("{}.x", "n".repeat(101)), b"long".to_vec()));
+    let mut paths = Vec::new();
+    for (name, data) in &wanted {
+        std::fs::write(dir.join(name), data).unwrap();
+        paths.insert(0, dir.join(name));
+    }
+    let mut files = opened(&paths).unwrap();
+    for f in &mut files {
+        f.changed = 1_786_000_000;
+    }
+    let to = dir.join("disc.iso");
+    write(&mut files, File::create(&to).unwrap(), 0, &|| false).unwrap();
+    let image = std::fs::read(&to).unwrap();
+    let long = read(&image, 2);
+    wanted.sort_by_key(|(name, _)| ucs2(name));
+    assert_eq!(long.len(), wanted.len());
+    for ((name, data, date), (n, d)) in long.iter().zip(&wanted) {
+        assert_eq!((name, data), (&ucs2(n), d));
+        // 2026-08-06, 07:06:40 UTC.
+        assert_eq!(date, &[126, 8, 6, 7, 6, 40, 0]);
+    }
+    let mut short: Vec<_> = read(&image, 1).into_iter().map(|f| f.1).collect();
+    assert_eq!(short.len(), wanted.len());
+    let mut all: Vec<_> = wanted.into_iter().map(|w| w.1).collect();
+    short.sort();
+    all.sort();
+    assert_eq!(short, all);
+    let e = write(&mut files, File::create(&to).unwrap(), 0, &|| true).unwrap_err();
+    assert_eq!(e.to_string(), "cancelled");
+}
+
+/// What a disc can't hold is refused by name: a folder, a file that isn't there, two files of one
+/// name, a name the format has no room for, and nothing at all.
+#[test]
+fn what_a_disc_cannot_hold_is_refused() {
+    let env = Env::new("disc-refused");
+    let dir = env.root.clone();
+    let (one, two) = (dir.join("one"), dir.join("two"));
+    for d in [&one, &two] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let long = "a".repeat(104);
+    for name in ["Notes.txt", "a;b", &long] {
+        std::fs::write(one.join(name), "x").unwrap();
+    }
+    std::fs::write(two.join("notes.TXT"), "x").unwrap();
+    let said = |paths: &[PathBuf]| format!("{:#}", opened(paths).err().unwrap());
+    let folder = said(std::slice::from_ref(&one));
+    assert!(folder.contains("is a folder: name the files"), "{folder}");
+    assert!(said(&[one.join("none")]).starts_with("read "));
+    let same = said(&[one.join("Notes.txt"), two.join("notes.TXT")]);
+    assert_eq!(
+        same,
+        "two of the files are named notes.TXT, and a disc holds one of a name"
+    );
+    assert!(said(&[one.join("a;b")]).contains("';'"));
+    assert!(said(&[one.join(long)]).contains("longer than 103"));
+    assert!(said(&[]).ends_with("not 0"));
+}
+
+/// A VM gets a drive with its first disc, whole before macOS sees it, and each further disc in
+/// that drive: once macOS has ejected the last, by itself or as it is asked, and not while it is
+/// in use there. A suspend takes the drive out where it is empty alone.
+#[test]
+fn a_second_disc_waits_for_the_first_to_be_ejected() {
+    let dir = SocketDir::new("disc-qmp");
+    let socket = dir.0.join("qmp.sock");
+    // The drive: none, or whether it has a disc and its tray is open; and if macOS lets go of it.
+    let drive = Arc::new(Mutex::new((None::<(bool, bool)>, true)));
+    let state = drive.clone();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let noted = asked.clone();
+    fake_qmp(&socket, move |a| {
+        let mut s = state.lock().unwrap();
+        let command = a["execute"].as_str().unwrap_or_default().to_string();
+        let mut answer = json!({});
+        match command.as_str() {
+            "query-block" => {
+                answer = match s.0 {
+                    None => json!([{ "qdev": "/machine/peripheral/system" }]),
+                    Some((disc, open)) => json!([{
+                        "qdev": DRIVE, "tray_open": open,
+                        "inserted": if disc { json!({ "ro": true }) } else { Value::Null }
+                    }]),
+                };
+            }
+            "qom-set" => s.0 = Some((true, false)),
+            "blockdev-open-tray" if s.1 => s.0 = Some((true, true)),
+            "blockdev-remove-medium" => s.0 = Some((false, true)),
+            "blockdev-insert-medium" => s.0 = Some((true, true)),
+            "blockdev-close-tray" => s.0 = s.0.map(|d| (d.0, false)),
+            "device_del" => s.0 = None,
+            _ => {}
+        }
+        if command != "query-block" {
+            let what = &a["arguments"];
+            let on = what["driver"].as_str().or(what["id"].as_str());
+            noted
+                .lock()
+                .unwrap()
+                .push(format!("{command} {}", on.unwrap_or_default()));
+        }
+        json!({ "return": answer })
+    });
+    let mut q = Qmp::connect(&socket, Duration::from_secs(5)).unwrap();
+    let image = Path::new("/a/disc.iso");
+    let steps = || std::mem::take(&mut *asked.lock().unwrap());
+    steps();
+    let bus = |_: &mut Qmp| Ok("xhci.0".to_string());
+    let never = |_: &mut Qmp| -> Result<String> { panic!("a second drive") };
+    insert(&mut q, "mac", image, bus, &|| false).unwrap();
+    assert_eq!(
+        steps(),
+        [
+            "blockdev-add raw",
+            "device_add usb-bot",
+            "device_add scsi-cd",
+            "qom-set "
+        ]
+    );
+    let e = take_out(&mut q, "mac").unwrap_err().to_string();
+    assert!(e.starts_with("mac has the disc Files in"), "{e}");
+    let swap = [
+        "blockdev-remove-medium files",
+        "blockdev-del ",
+        "blockdev-add raw",
+        "blockdev-insert-medium files",
+        "blockdev-close-tray files",
+    ];
+    insert(&mut q, "mac", image, never, &|| false).unwrap();
+    let asked_first = [&["blockdev-open-tray files"][..], &swap].concat();
+    assert_eq!(steps(), asked_first);
+    // Ejected in macOS.
+    drive.lock().unwrap().0 = Some((true, true));
+    insert(&mut q, "mac", image, never, &|| false).unwrap();
+    assert_eq!(steps(), swap);
+    // In use there.
+    drive.lock().unwrap().1 = false;
+    let e = insert(&mut q, "mac", image, never, &|| true).unwrap_err();
+    assert_eq!(e.to_string(), "cancelled");
+    assert_eq!(steps(), ["blockdev-open-tray files"]);
+    drive.lock().unwrap().0 = Some((false, true));
+    take_out(&mut q, "mac").unwrap();
+    assert_eq!(steps(), ["device_del files-usb", "blockdev-del "]);
+    take_out(&mut q, "mac").unwrap();
+    assert!(steps().is_empty());
+}

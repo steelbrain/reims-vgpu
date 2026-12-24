@@ -343,6 +343,16 @@ pub enum Cmd {
         #[arg(long, value_name = "SECONDS", default_value = "10", value_parser = up_to_a_wait)]
         seconds: Duration,
     },
+    /// Give a running VM copies of files, on a read-only disc
+    ///
+    /// Give a running VM copies of files. macOS shows them on a disc named Files, in Finder and at
+    /// /Volumes/Files, which can only be read; nothing is installed in it. It takes files, not
+    /// folders, each smaller than 4 GiB. Sending again asks macOS to eject the last disc.
+    Send {
+        name: String,
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<PathBuf>,
+    },
     /// Record a running VM's screen, without sound, as an animated PNG, which browsers play
     ///
     /// Record a running VM's screen as an animated PNG, which browsers and most picture viewers
@@ -1708,6 +1718,15 @@ pub fn main(cli: Cli) -> Result<i32> {
             for p in places {
                 println!("{} {}", p.x + p.w / 2, p.y + p.h / 2);
             }
+        }
+        Cmd::Send { name, files } => {
+            let vm = Registry::load()?.open(&name)?;
+            if runtime::pid(&vm).is_none() {
+                bail!("{name} is not running: reims-ctl start {name} starts it");
+            }
+            runtime::refuse_silent(&vm)?;
+            crate::os::set_at_interrupt(&INTERRUPTED);
+            println!("{}", crate::disc::send(&vm, &files, &interrupted)?);
         }
         Cmd::Record {
             name,
@@ -4927,6 +4946,7 @@ mod tests {
             "reims-ctl record t --seconds 61",
             "reims-ctl wait t change --seconds 121",
             "reims-ctl find t",
+            "reims-ctl send t",
             "reims-ctl find t p.png --seconds 121",
             "reims-ctl key t hyper+c",
         ] {

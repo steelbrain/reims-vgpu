@@ -33,13 +33,15 @@ prints (`where.exe reims-ctl` on Windows).
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
 | `wait` | waits until the screen changes, or stands still for a second |
 | `find` | finds a button, an icon or a word from an earlier picture again, wherever it is now, or waits for it |
+| `send_files` | gives the VM copies of files the client names, on a read-only disc that shows up in Finder |
 | `do` | several of the steps above in one call, with one picture at the end |
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
 
 It can't change a VM's settings, make or delete a VM, or run a command on your computer.
 `stop_vm` asks macOS to shut down and never cuts its power. The only files it writes are
-new pictures and recordings, where the client says; it replaces none.
+new pictures and recordings, where the client says; it replaces none. The only ones it reads are
+those the client names for `send_files`, each by itself: it takes no folder.
 
 ## Good to know
 
@@ -68,6 +70,7 @@ reims-ctl scroll mac 640 400 --down 5
 reims-ctl find mac button.png --seconds 60     # waits for what the picture shows, prints its middle
 reims-ctl type mac "hello"
 reims-ctl key mac cmd+space
+reims-ctl send mac notes.txt photos.zip        # copies of them, on a disc in Finder
 reims-ctl record mac --seconds 20 -o demo.png  # an animated PNG: open it in a browser
 reims-ctl wait mac settle --seconds 30         # until the screen stands still
 ```

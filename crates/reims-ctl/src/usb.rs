@@ -708,7 +708,14 @@ fn live_bus(used: &[usize]) -> Option<String> {
         .map(|(i, _)| controller_bus(Profile::Q35X86_64, i))
 }
 
-/// How many `usb-host` devices each of a running x86-64 VM's xHCI controllers has, by index, as
+/// The bus with a free port for a drive of files ([`crate::disc`]) on the running x86-64 VM of
+/// QMP's `q`, where it has one.
+pub fn free_bus(q: &mut qmp::Qmp) -> Result<Option<String>> {
+    Ok(live_bus(&running_usb(q)?))
+}
+
+/// How many devices beside its keyboard and tablet, the host's and the drive of files
+/// ([`crate::disc`]), each of a running x86-64 VM's xHCI controllers has, by index, as
 /// its QEMU lists them over QMP: the controllers reims-ctl gave it (`xhci`, `xhciN`) and the
 /// host's devices among its devices with ids, each by the bus it is on (`parent_bus`, whose path
 /// ends in the bus's name).
@@ -723,7 +730,7 @@ fn running_usb(q: &mut qmp::Qmp) -> Result<Vec<usize>> {
         .max()
         .map_or(0, |i| i + 1);
     let mut used = vec![0; n];
-    for d in given(q)? {
+    for d in [given(q)?, peripherals(q, "usb-bot")?].concat() {
         let at = q.execute(
             "qom-get",
             Some(json!({ "path": format!("/machine/peripheral/{d}"), "property": "parent_bus" })),
