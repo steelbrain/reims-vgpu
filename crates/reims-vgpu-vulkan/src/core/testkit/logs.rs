@@ -118,6 +118,7 @@ pub fn written(level: LevelFilter) -> Written {
 impl Written {
     /// Waits until a message written since the hook was set holds `text`, for one that another
     /// thread writes after what the test saw of its work. Panics after 10 s without it.
+    #[allow(clippy::disallowed_methods)] // real time ends a test's wait
     pub fn wait_for(&self, text: &str) {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
