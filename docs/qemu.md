@@ -2050,6 +2050,26 @@ rounds (`job 25414`). QEMU captures only while the guest has receive buffers
 posted, so the host's default source is suspended while the guest only plays.
 The first recording raises the guest's microphone prompt.
 
+**A recording's buffers.** macOS takes the completion of an input buffer for
+the device's clock. It posts four buffers of 4096 frames, and where one comes
+more than about 10 ms after the time that the ones before it lead macOS to
+expect, every app that records gets a gap. A buffer is full when QEMU's audio
+timer finds it so, up to 10 ms late and more on a busy host. So a full buffer
+waits for its turn in an even beat (vendor/qemu's
+`hw/audio/virtio-snd-pace.h`), which costs 12 ms of delay at a stream's start
+and never more than the buffer's own length. The beat follows the source's
+clock, and where the two part, the beat gives way, not the sound. A guest
+with no empty buffer left gets all of them back at once, so one that posts a
+few short ones loses nothing.
+**Measured** 2026-12-24 with a made-up microphone in a 26.7.2 guest under KVM,
+100 s read at 128, 512 and 2048 frames at once:
+- At rest, without the beat: 2 gaps on one host, 7 gaps and some 90 breaks on
+  a busier one. With it, on the first: none.
+- Beside one busy loop for each of the guest's CPUs: 4 breaks without, 28
+  with, all but 3 of them within half a second. Beside two: 37 and 35. The
+  buffers kept within 2 ms of the beat all the while, so what was late there
+  was the guest's own CPUs.
+
 **The boot chime.** OpenCore hands over to macOS once its chime has ended. The
 codec's `ahead-ms`, a property of reims-vgpu's QEMU which reims-ctl sets on
 this codec, takes up to that much of the guest's sound ahead of what it plays,
