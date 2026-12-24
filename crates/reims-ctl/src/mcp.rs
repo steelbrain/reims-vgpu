@@ -1259,7 +1259,14 @@ impl Server {
                     Log::Serial => vm.serial_log(),
                 };
                 if !file.exists() {
-                    bail!("{} has no such log yet", a.vm);
+                    let name = &a.vm;
+                    match a.log {
+                        Log::Serial if !vm.config.logs.enabled => bail!(
+                            "{name} keeps no serial log: reims-ctl set {name} --logs turns it on, \
+                             from the VM's next start"
+                        ),
+                        _ => bail!("{name} has no such log yet: its next start makes it"),
+                    }
                 }
                 let end = crate::logs::shared_tail(&vm, &file, lines as usize);
                 Ok(vec![text(end)])
