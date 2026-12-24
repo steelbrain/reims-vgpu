@@ -206,7 +206,9 @@ fn format_description(
             return described_by(codec, "vpcC", record.as_deref(), destination);
         }
         Codec::Av1 => {
-            let record = parameter_sets.first().and_then(|sequence| av1c_of(sequence));
+            let record = parameter_sets
+                .first()
+                .and_then(|sequence| av1c_of(sequence));
             return described_by(codec, "av1C", record.as_deref(), destination);
         }
     };
@@ -708,33 +710,42 @@ mod tests {
             assert_eq!(av1_sequence(&sequence), Some(sequence));
         }
         assert_eq!(av1_sequence(&[0x12, 0x00]), None, "a temporal delimiter");
-        assert_eq!(av1_sequence(&[0x0a, 0x05, 0x00]), None, "an OBU past its end");
+        assert_eq!(
+            av1_sequence(&[0x0a, 0x05, 0x00]),
+            None,
+            "an OBU past its end"
+        );
     }
 
     /// Our AV1 streams decode on the hardware decoder to dav1d's frames, film grain applied, in
     /// the decoder's order, as an MP4 track carries their samples. VideoToolbox makes no hardware
-    /// session of the 98x62 one: it answers `kVTVideoDecoderMalfunctionErr`.
+    /// session of the 98x62 one: it answers `kVTVideoDecoderMalfunctionErr`. The arm asks that
+    /// before a guest's session starts ([`super::super::hardware_takes`]), so the guest's app is
+    /// refused its session, as an app on the Mac is.
     #[test]
     #[ignore = "needs VideoToolbox's hardware decoder of AV1: run on a Mac host that has one"]
     fn av1_streams_decode_on_the_hardware_decoder_to_dav1ds_frames() {
         assert!(super::super::hardware_decodes(Codec::Av1), "no AV1 here");
         let (mut wrong, mut refused) = (Vec::new(), Vec::new());
         for stream in av1::tests::STREAMS.iter().filter(|s| s.decodes) {
-            let format = if stream.bit_depth > 8 { *b"x420" } else { *b"420v" };
+            let format = if stream.bit_depth > 8 {
+                *b"x420"
+            } else {
+                *b"420v"
+            };
             let samples: Vec<Vec<u8>> = (av1::tests::samples(stream.ivf).into_iter())
                 .map(av1::tests::without_temporal_delimiters)
                 .collect();
             let sequence = av1_sequence(&samples[0]).expect("a sequence header");
             let destination = landing(format, stream.size);
-            let mut decoder =
-                match Decoder::new(Codec::Av1, &[&sequence], &destination, true) {
-                    Ok(decoder) => decoder,
-                    Err(error) => {
-                        eprintln!("{}, {:?}: {error}", stream.name, stream.size);
-                        refused.push((stream.name, error.status));
-                        continue;
-                    }
-                };
+            let mut decoder = match Decoder::new(Codec::Av1, &[&sequence], &destination, true) {
+                Ok(decoder) => decoder,
+                Err(error) => {
+                    eprintln!("{}, {:?}: {error}", stream.name, stream.size);
+                    refused.push((stream.name, error.status));
+                    continue;
+                }
+            };
             let got: Vec<Result<Option<String>, i32>> = (samples.iter())
                 .map(|sample| {
                     (decoder.decode(&[sample]))
@@ -801,7 +812,7 @@ mod tests {
             chroma_format_idc: 1,
             bit_depth: 8,
         };
-        let sets = super::super::probe::parameter_sets(&main).expect("the probe's sets");
+        let sets = super::super::probe::parameter_sets(&main, (64, 64)).expect("the probe's sets");
         // A prefix SEI (type 39, layer 0, temporal ID 0) of a `user_data_unregistered` message
         // (payloadType 5) of 20 bytes, a UUID and four more, none zero, then the stop bit.
         let mut sei = vec![0x4e, 0x01, 0x05, 0x14];
@@ -854,8 +865,16 @@ mod tests {
             format.as_bytes().try_into().expect("4 bytes"),
         ));
         let (units, sets, size) = match codec {
-            Codec::H264 => (h264::nal::access_units(&stream), split_annex_b(&stream), (0, 0)),
-            Codec::Hevc => (hevc::nal::access_units(&stream), split_annex_b(&stream), (0, 0)),
+            Codec::H264 => (
+                h264::nal::access_units(&stream),
+                split_annex_b(&stream),
+                (0, 0),
+            ),
+            Codec::Hevc => (
+                hevc::nal::access_units(&stream),
+                split_annex_b(&stream),
+                (0, 0),
+            ),
             Codec::Vp9 | Codec::Av1 => (ivf_frames(&stream), Vec::new(), ivf_size(&stream)),
         };
         let sets: Vec<&[u8]> = (sets.into_iter())

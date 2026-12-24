@@ -2,14 +2,15 @@
 //! chroma format the arm would list, a session that requires the hardware decoder, made for a
 //! stream of parameter sets written here (a 64x64 picture's; a VP9 stream has none, an AV1 one
 //! its sequence header), is the host's answer. VideoToolbox has no list of its decoders'
-//! profiles; a session it refuses is a stream it does not decode in hardware.
+//! profiles; a session it refuses is a stream it does not decode in hardware. Nor does it list
+//! the sizes a decoder takes: [`hardware_takes`] asks it of a VP9 or AV1 stream's own.
 
 use crate::codec::encode::bits::BitWriter;
 use crate::codec::encode::hevc::{Pps, Sps, Tools, Vui};
 use crate::codec::encode::{Profile, nal};
 use crate::core::fourcc::FourCc;
 
-use super::{Codec, Decoder, Destination};
+use super::{Codec, Decoder, Destination, VtError};
 
 /// A stream the host's hardware decodes, as the paravirtual decoder lists name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,54 +58,70 @@ pub fn hardware_offers() -> Vec<Offer> {
     CANDIDATES
         .into_iter()
         .filter(|offer| super::hardware_decodes(offer.codec))
-        .filter(|offer| {
-            let Some(sets) = parameter_sets(offer) else {
-                return false;
-            };
-            let sets: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
-            Decoder::new(offer.codec, &sets, &destination(offer), true).is_ok()
-        })
+        .filter(|offer| made(offer, (PROBE_SIZE, PROBE_SIZE)).is_some_and(|made| made.is_ok()))
         .collect()
+}
+
+/// Whether the host's hardware takes a VP9 or AV1 stream of `offer` whose pictures are `width` by
+/// `height`: the error VideoToolbox answers the make of its session with where it does not. The
+/// pictures' size is no part of an [`Offer`], and the hardware refuses some small ones. `Ok` for
+/// H.264 and HEVC, whose probes' parameter sets say one size alone.
+pub fn hardware_takes(offer: &Offer, width: u32, height: u32) -> Result<(), VtError> {
+    match offer.codec {
+        Codec::H264 | Codec::Hevc => Ok(()),
+        Codec::Vp9 | Codec::Av1 => made(offer, (width, height)).unwrap_or(Ok(())),
+    }
+}
+
+/// What the make of a session of `offer`, its pictures of `size` where it is VP9's or AV1's, that
+/// requires the hardware decoder answers; `None` where no writer here makes its parameter sets.
+fn made(offer: &Offer, size: (u32, u32)) -> Option<Result<(), VtError>> {
+    let sets = parameter_sets(offer, size)?;
+    let sets: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+    Some(Decoder::new(offer.codec, &sets, &destination(offer, size), true).map(drop))
 }
 
 /// The size of the probes' picture, a multiple of each codec's largest block.
 const PROBE_SIZE: u32 = 64;
 
 /// The two-plane CoreVideo format a picture of `offer` lands in, as the guest's own decoder
-/// lands one (`paravirt`'s `Dpba`): video range, `420v`, `x420` or `x422`; at the picture's size
+/// lands one (`paravirt`'s `Dpba`): video range, `420v`, `x420` or `x422`; of the picture's `size`
 /// for VP9 and AV1, whose sessions have it from there.
-fn destination(offer: &Offer) -> Destination {
+fn destination(offer: &Offer, size: (u32, u32)) -> Destination {
     let format = match (offer.chroma_format_idc, offer.bit_depth) {
         (1, 8) => *b"420v",
         (1, _) => *b"x420",
         _ => *b"x422",
     };
-    let side = match offer.codec {
-        Codec::H264 | Codec::Hevc => 0,
-        Codec::Vp9 | Codec::Av1 => PROBE_SIZE,
+    let (width, height) = match offer.codec {
+        Codec::H264 | Codec::Hevc => (0, 0),
+        Codec::Vp9 | Codec::Av1 => size,
     };
     Destination {
         pixel_format: FourCc(u32::from_be_bytes(format)),
-        width: side,
-        height: side,
+        width,
+        height,
         bytes_per_row_alignment: 64,
         plane_alignment: 256,
     }
 }
 
-/// The parameter sets of a stream of `offer`, none for VP9; `None` for one no writer here makes.
-pub(crate) fn parameter_sets(offer: &Offer) -> Option<Vec<Vec<u8>>> {
+/// The parameter sets of a stream of `offer`, none for VP9, of a 64x64 picture's or AV1's of
+/// `size`; `None` for one no writer here makes, or an AV1 size its sequence header cannot say.
+pub(crate) fn parameter_sets(offer: &Offer, size: (u32, u32)) -> Option<Vec<Vec<u8>>> {
     match offer.codec {
         Codec::H264 => Some(h264_sets(offer)),
         Codec::Hevc => hevc_sets(offer),
         Codec::Vp9 => Some(Vec::new()),
-        Codec::Av1 => Some(vec![av1_sequence_of(offer)]),
+        Codec::Av1 => Some(vec![av1_sequence_of(offer, size)?]),
     }
 }
 
-/// An AV1 sequence header OBU of `offer`'s profile and depth, 4:2:0, for a 64x64 picture, level
-/// 3.0, with no coding tool past the bare ones (5.5).
-fn av1_sequence_of(offer: &Offer) -> Vec<u8> {
+/// An AV1 sequence header OBU of `offer`'s profile and depth, 4:2:0, for pictures of `size`, up to
+/// 65536 a side, at level 6.3, with no coding tool past the bare ones (5.5).
+fn av1_sequence_of(offer: &Offer, (width, height): (u32, u32)) -> Option<Vec<u8>> {
+    let less_one = |side: u32| side.checked_sub(1).filter(|&n| n <= 0xffff);
+    let (width, height) = (less_one(width)?, less_one(height)?);
     let mut w = BitWriter::new();
     w.u(3, u32::from(offer.profile_idc));
     w.flag(false); // still_picture
@@ -113,11 +130,12 @@ fn av1_sequence_of(offer: &Offer) -> Vec<u8> {
     w.flag(false); // initial_display_delay_present_flag
     w.u(5, 0); // operating_points_cnt_minus_1
     w.u(12, 0); // operating_point_idc
-    w.u(5, 4); // seq_level_idx
-    w.u(4, 5); // frame_width_bits_minus_1
-    w.u(4, 5); // frame_height_bits_minus_1
-    w.u(6, PROBE_SIZE - 1); // max_frame_width_minus_1
-    w.u(6, PROBE_SIZE - 1); // max_frame_height_minus_1
+    w.u(5, 19); // seq_level_idx
+    w.flag(false); // seq_tier
+    w.u(4, 15); // frame_width_bits_minus_1
+    w.u(4, 15); // frame_height_bits_minus_1
+    w.u(16, width); // max_frame_width_minus_1
+    w.u(16, height); // max_frame_height_minus_1
     w.flag(false); // frame_id_numbers_present_flag
     w.flag(false); // use_128x128_superblock
     w.flag(false); // enable_filter_intra
@@ -144,7 +162,7 @@ fn av1_sequence_of(offer: &Offer) -> Vec<u8> {
     // OBU_SEQUENCE_HEADER with its size, of one byte.
     let mut obu = vec![0x0a, payload.len() as u8];
     obu.extend_from_slice(&payload);
-    obu
+    Some(obu)
 }
 
 /// An H.264 SPS and PPS of `offer`'s profile, chroma format and depth, for a 64x64 picture of
@@ -254,7 +272,7 @@ mod tests {
     #[test]
     fn every_candidate_has_its_parameter_sets() {
         for offer in CANDIDATES {
-            let sets = parameter_sets(&offer).expect("its parameter sets");
+            let sets = parameter_sets(&offer, (64, 64)).expect("its parameter sets");
             let types: Vec<u8> = sets
                 .iter()
                 .map(|set| match offer.codec {
@@ -291,6 +309,40 @@ mod tests {
         assert_eq!(sps.bit_depth_luma_minus8, 2);
         assert_eq!(sps.bit_depth_chroma_minus8, 2);
         assert_eq!(sps.chroma_format_idc, 1);
+    }
+
+    /// An AV1 sequence header says the size asked, of 1 to 65536 a side, and none past them.
+    #[test]
+    fn an_av1_probe_says_its_size() {
+        let av1 = offer(Codec::Av1, 0, 1, 8);
+        for size in [(1, 1), (98, 62), (8192, 4352), (65536, 65536)] {
+            let set = av1_sequence_of(&av1, size).expect("a sequence header");
+            let unit = obus(&set).next().expect("an OBU").expect("reads");
+            let header = SequenceHeader::parse(unit.payload).expect("a header");
+            assert_eq!((header.max_frame_width, header.max_frame_height), size);
+        }
+        assert_eq!(av1_sequence_of(&av1, (0, 64)), None);
+        assert_eq!(av1_sequence_of(&av1, (64, 65537)), None);
+    }
+
+    /// The sizes at which the host's hardware makes no session of VP9 or AV1, printed; among
+    /// them, of AV1, our 98x62 stream's, and neither 640x360 nor 1920x1080 of either.
+    #[test]
+    #[ignore = "needs VideoToolbox's hardware decoder of AV1: run on a Mac host that has one"]
+    fn the_hardware_refuses_av1_streams_of_some_small_sizes() {
+        for of in [offer(Codec::Vp9, 0, 1, 8), offer(Codec::Av1, 0, 1, 8)] {
+            let sides = [2, 16, 32, 48, 62, 63, 64, 66, 98, 128];
+            let small = sides.iter().flat_map(|&w| sides.map(|h| (w, h)));
+            let large = [(8192, 4352), (8192, 8192), (16384, 16384)];
+            let refused: Vec<_> = (small.chain(large))
+                .filter_map(|(w, h)| Some((w, h, hardware_takes(&of, w, h).err()?.status)))
+                .collect();
+            eprintln!("{:?} sizes refused: {refused:?}", of.codec);
+            for (width, height) in [(640, 360), (1920, 1080), (1080, 1920)] {
+                assert!(hardware_takes(&of, width, height).is_ok(), "{of:?}");
+            }
+        }
+        assert!(hardware_takes(&offer(Codec::Av1, 0, 1, 8), 98, 62).is_err());
     }
 
     /// The candidates the host's hardware decodes, printed, H.264 High and HEVC Main among them,

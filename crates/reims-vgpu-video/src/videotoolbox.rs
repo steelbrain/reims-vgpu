@@ -39,7 +39,7 @@ mod probe;
 
 pub use decoder::{Decoder, PixelBuffer, Surface, SurfaceLock, SurfacePlane, av1_sequence};
 pub use encoder::{Encoded, Encoder, EncoderOffer, Output, Sample, encoder_offers};
-pub use probe::{Offer, hardware_offers};
+pub use probe::{Offer, hardware_offers, hardware_takes};
 
 /// A codec VideoToolbox decodes here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

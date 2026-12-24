@@ -19,7 +19,8 @@ use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
     RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
-    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps,
+    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
+    RgfxVideoCodecCaps,
 };
 
 use reims_vgpu_video::codec::encode::{
@@ -169,20 +170,38 @@ fn a_stream_the_host_answers_none_of_is_declined() {
         offer(Codec::Hevc, 4, 2, 10),
         offer(Codec::Vp9, 2, 1, 10),
     ];
+    let declines =
+        |codec, stream: &Stream| super::declines(&offers, codec, stream, |_, _, _| Ok(()));
     let h264 = |chroma, bits| stream(paravirt::Codec::H264, 100, chroma, bits);
-    assert_eq!(declines(&offers, Codec::H264, &h264(1, 8)), None);
-    let why = declines(&offers, Codec::H264, &h264(1, 10)).expect("declined");
+    assert_eq!(declines(Codec::H264, &h264(1, 8)), None);
+    let why = declines(Codec::H264, &h264(1, 10)).expect("declined");
     assert!(why.contains("at 10 and 10 bits"), "{why}");
-    assert!(declines(&offers, Codec::H264, &h264(2, 8)).is_some());
+    assert!(declines(Codec::H264, &h264(2, 8)).is_some());
     let hevc = |profile, chroma, bits| stream(paravirt::Codec::Hevc, profile, chroma, bits);
-    assert_eq!(declines(&offers, Codec::Hevc, &hevc(1, 1, 8)), None);
-    assert_eq!(declines(&offers, Codec::Hevc, &hevc(4, 2, 10)), None);
-    let why = declines(&offers, Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
+    assert_eq!(declines(Codec::Hevc, &hevc(1, 1, 8)), None);
+    assert_eq!(declines(Codec::Hevc, &hevc(4, 2, 10)), None);
+    let why = declines(Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
     assert!(why.contains("profile 4, chroma format 1"), "{why}");
     let vp9 = |bits| stream(paravirt::Codec::Vp9, 2, 1, bits);
-    assert_eq!(declines(&offers, Codec::Vp9, &vp9(10)), None);
-    let why = declines(&offers, Codec::Vp9, &vp9(12)).expect("declined");
+    assert_eq!(declines(Codec::Vp9, &vp9(10)), None);
+    let why = declines(Codec::Vp9, &vp9(12)).expect("declined");
     assert!(why.contains("at 12 and 12 bits"), "{why}");
+    // One of a size the hardware makes no session of, as it answers.
+    let refused = |_: &Offer, width, height| match (width, height) {
+        (64, 64) => Err(vt::VtError {
+            call: "a make",
+            status: -12911,
+        }),
+        _ => Ok(()),
+    };
+    let sized = |width, height| Stream {
+        width,
+        height,
+        ..vp9(10)
+    };
+    let why = super::declines(&offers, Codec::Vp9, &sized(64, 64), refused).expect("declined");
+    assert!(why.contains("of 64x64 in hardware") && why.contains("-12911"), "{why}");
+    assert_eq!(super::declines(&offers, Codec::Vp9, &sized(640, 360), refused), None);
 }
 
 /// An H.264 or HEVC sample goes to VideoToolbox by its NAL units, and a VP9 one whole, though its

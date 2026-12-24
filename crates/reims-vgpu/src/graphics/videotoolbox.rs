@@ -7,7 +7,8 @@
 //!   ([`reims_vgpu_video::videotoolbox::hardware_offers`]), listed to the guest by profile
 //!   ([`VtVideo::guest_decoder_list`]) at its codec's top level, as the arms list VP9's, the
 //!   host answering no level. A stream of any other profile, depth or chroma format is declined
-//!   at its session's start ([`VtVideo::guest_declines`]). The device's video caps hold a
+//!   at its session's start ([`VtVideo::guest_declines`]), and so is a VP9 or AV1 stream of a
+//!   size the hardware makes no session of ([`vt::hardware_takes`]). The device's video caps hold a
 //!   decode entry of each codec of whose profiles the caps name the host answers one
 //!   ([`caps_of`]): an arm64 guest's kext serves its paravirtual decoders only where the caps list
 //!   a decoder of H.264 or HEVC (`rgfxVtServesDecoders`, `guest/kext/src/RgfxVtRoutes.hpp`), and
@@ -170,20 +171,34 @@ pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
 }
 
 /// Why `offers` decode none of `stream`, a stream of `codec`: no offer of its codec, profile,
-/// chroma format and depth, the host having answered for those alone.
-pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Option<String> {
-    let taken = offers.iter().any(|o| {
+/// chroma format and depth, or the hardware takes none of its size, as `takes` asks it
+/// ([`vt::hardware_takes`]). A session refused for it at its start is an app's refused session in
+/// the guest; one taken would fail each picture.
+pub(crate) fn declines(
+    offers: &[Offer],
+    codec: Codec,
+    stream: &Stream,
+    takes: impl FnOnce(&Offer, u32, u32) -> Result<(), vt::VtError>,
+) -> Option<String> {
+    let offer = offers.iter().find(|o| {
         o.codec == codec
             && o.profile_idc == stream.profile
             && o.chroma_format_idc == stream.chroma_format_idc
             && o.bit_depth == stream.luma_bits
             && o.bit_depth == stream.chroma_bits
     });
-    (!taken).then(|| {
-        format!(
+    let Some(offer) = offer else {
+        return Some(format!(
             "the host's VideoToolbox decodes no {codec:?} stream of profile {}, chroma format {} \
              at {} and {} bits in hardware",
             stream.profile, stream.chroma_format_idc, stream.luma_bits, stream.chroma_bits
+        ));
+    };
+    let (width, height) = (stream.width, stream.height);
+    takes(offer, width, height).err().map(|error| {
+        format!(
+            "the host's VideoToolbox decodes no {codec:?} stream of {width}x{height} in hardware: \
+             {error}"
         )
     })
 }
@@ -220,10 +235,7 @@ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
             Codec::Vp9,
             RGFX_VIDEO_CODEC_VP9,
             vp9::TOP_LEVEL,
-            &[
-                (0, RGFX_VIDEO_VP9_PROFILE_0),
-                (2, RGFX_VIDEO_VP9_PROFILE_2),
-            ],
+            &[(0, RGFX_VIDEO_VP9_PROFILE_0), (2, RGFX_VIDEO_VP9_PROFILE_2)],
         ),
     ];
     bits.into_iter()
@@ -281,7 +293,7 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
 
     fn guest_declines(&self, codec: u32, stream: &Stream) -> Option<String> {
         match codec_of(codec) {
-            Some(codec) => declines(&self.offers, codec, stream),
+            Some(codec) => declines(&self.offers, codec, stream, vt::hardware_takes),
             None => Some("the host's VideoToolbox decodes no such codec here".to_owned()),
         }
     }
