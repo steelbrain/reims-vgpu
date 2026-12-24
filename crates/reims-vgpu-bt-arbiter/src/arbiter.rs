@@ -54,6 +54,7 @@ use crate::buffers::{self, Buffers, Refusal, Shares};
 use crate::claims::{self, Claims};
 use crate::classify::{self, Class};
 use crate::conn;
+use crate::connects::{Beside, Connects, Ending};
 use crate::counts::Counts;
 use crate::drv::{self, Driver};
 use crate::hci::{self, Command, Event};
@@ -491,6 +492,8 @@ pub struct Arbiter {
     /// Why R could not be shared, if it could not.
     refused: Option<&'static str>,
     counts: Counts,
+    /// How the guest's classic connects and pairings that came to nothing ended.
+    connects: Connects,
     /// The time, in milliseconds, as the caller last told it.
     now: u64,
     /// Each stack's LE event mask.
@@ -611,6 +614,7 @@ impl Arbiter {
             sco: Sco::new(config.owners),
             refused: None,
             counts: Counts::default(),
+            connects: Connects::default(),
             now: 0,
             masks: PerStack::both(conn::DEFAULT_MASK),
             real_mask: conn::DEFAULT_MASK,
@@ -744,6 +748,30 @@ impl Arbiter {
     /// Every kind the arbiter has counted, with its count.
     pub fn counts(&self) -> Vec<(&'static str, u64)> {
         self.counts.all()
+    }
+
+    /// How the guest's classic connects and pairings that came to nothing ended, each in words, with
+    /// its count.
+    pub fn connects(&self) -> Vec<(String, u64)> {
+        self.connects.all()
+    }
+
+    /// What the adapter does now beside a connect of the guest's.
+    fn beside(&self) -> Beside {
+        if self.host_searches() {
+            Beside::HostSearches
+        } else if self.reads_names() {
+            Beside::Name
+        } else if self.creating.as_ref().is_some_and(|c| c.on_r) {
+            Beside::LeConnect
+        } else {
+            Beside::Nothing
+        }
+    }
+
+    /// Notes that a connect of the guest's, or its pairing, ended so now.
+    fn guest_ended(&mut self, ending: Ending, status: u8) {
+        self.connects.note(ending, status, self.beside());
     }
 
     /// One thing `end`'s splitter gave.
@@ -955,6 +983,7 @@ impl Arbiter {
         let refusal = refusal.or_else(|| self.bridge_refusal(stack, &command));
         if let Some((status, kind)) = refusal {
             self.counts.note(kind);
+            self.connect_refused(stack, &command, status);
             self.send(stack.end(), hci::refusal_of(&command, status));
             return;
         }
@@ -1373,6 +1402,9 @@ impl Arbiter {
                     self.ended_first.remove(&h);
                     if self.sco.closed(h) {
                         self.switch_setting();
+                    }
+                    if self.guest_pairs(h) {
+                        self.guest_ended(Ending::LinkEnded, hci::u8_at(&event.params, 3));
                     }
                     self.classic_closed(h);
                     self.link_closed(h);

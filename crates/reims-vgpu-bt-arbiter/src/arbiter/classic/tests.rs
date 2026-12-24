@@ -585,3 +585,82 @@ fn a_connection_request_past_the_offers_kept_is_the_hosts_untracked() {
     a.input(End::Real, &done);
     assert_eq!(drain(&mut a, End::Host), vec![status(0x0409, 0), done]);
 }
+
+/// Each of the guest's connects and pairings that comes to nothing is noted, with what ended it,
+/// the controller's status and what the adapter did beside it, and with no address; one that makes
+/// its link, and the host's own, are not.
+#[test]
+fn how_the_guests_connects_end_is_noted() {
+    let mut a = raw();
+    let toward = |peer| command(0x0405, &create_connection(peer));
+    // The host connects the headset, then has it.
+    a.input(End::Host, &toward(HEADSET));
+    answer_r(&mut a);
+    a.input(End::Guest, &toward(HEADSET));
+    a.input(End::Real, &connection_complete(0, 0x0040, HEADSET));
+    a.input(End::Guest, &toward(HEADSET));
+    // R refuses one, and one ends in Page Timeout while the host searches.
+    a.input(End::Guest, &toward(SPEAKER));
+    let _ = a.next_packet(End::Real);
+    a.input(End::Real, &status(0x0405, 0x0c));
+    a.input(End::Host, &command(0x0401, &[0x33, 0x8b, 0x9e, 8, 0]));
+    answer_r(&mut a);
+    for _ in 0..2 {
+        a.input(End::Guest, &toward(SPEAKER));
+        answer_r(&mut a);
+        a.input(End::Real, &connection_complete(0x04, 0, SPEAKER));
+        answer_r(&mut a);
+    }
+    a.input(End::Host, &command(0x0402, &[]));
+    answer_r(&mut a);
+    // One gives way to the host's, and then makes its link, which ends before a pairing did.
+    a.input(End::Guest, &toward(SPEAKER));
+    answer_r(&mut a);
+    a.input(End::Host, &toward(KEYBOARD));
+    a.at(a.deadline().unwrap());
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0x02, 0, SPEAKER));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0x04, 0, KEYBOARD));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0, 0x0041, SPEAKER));
+    a.input(
+        End::Real,
+        &event(hci::DISCONNECTION_COMPLETE, &[0, 0x41, 0, 0x13]),
+    );
+    // The next one's pairing fails.
+    a.input(End::Guest, &toward(SPEAKER));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0, 0x0041, SPEAKER));
+    a.input(
+        End::Real,
+        &event(hci::AUTHENTICATION_COMPLETE, &[0x05, 0x41, 0]),
+    );
+    a.input(
+        End::Real,
+        &event(hci::DISCONNECTION_COMPLETE, &[0, 0x41, 0, 0x13]),
+    );
+    let want = [
+        (
+            "connect was refused: the host has the device, status 0x0b",
+            1,
+        ),
+        (
+            "connect was refused: the host connects the device, status 0x0b",
+            1,
+        ),
+        ("connect was refused by the adapter, status 0x0c", 1),
+        ("connect failed, status 0x04", 2),
+        ("connect gave way to the host's, status 0x02", 1),
+        ("pairing failed, status 0x05", 1),
+        ("link ended before a pairing on it, status 0x13", 1),
+    ]
+    .map(|(ending, n)| {
+        let beside = match n {
+            2 => "while the host searched",
+            _ => "with nothing beside it",
+        };
+        (format!("the guest's {ending}, {beside}"), n)
+    });
+    assert_eq!(a.connects(), want);
+}

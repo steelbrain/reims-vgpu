@@ -293,6 +293,12 @@ mod tests {
             says("bluetooth", &count, Some(&count));
         }
         says("bluetooth", "Anna's phone: 12", None);
+        let ended = "the guest's connect failed, status 0x04, while the host searched";
+        for whole in [format!("bt arbiter: {ended}"), format!("{ended}: 3")] {
+            says("bluetooth", &whole, Some(&whole));
+        }
+        let anna = "bt arbiter: the guest's connect failed, status 0x04, while Anna searched";
+        says("bluetooth", anna, None);
     }
 
     /// Of many lines of one shape the first two and the last six are kept, and those of no known
@@ -375,6 +381,7 @@ mod tests {
                 "bluetooth",
                 &[
                     "reims-vgpu-bt-arbiter/src/bin/reims-vgpu-bt-arbiter.rs",
+                    "reims-vgpu-bt-arbiter/src/connects.rs",
                     "reims-vgpu-bt-arbiter/src/counts.rs",
                     "reims-vgpu-bt-arbiter/src/mend.rs",
                     "reims-vgpu-bt-arbiter/src/service.rs",
@@ -457,5 +464,12 @@ mod tests {
             }
         }
         assert!(kinds > 90, "{kinds}");
+        // How the guest's connects ended, and what was beside each.
+        let text = code(&crates.join("reims-vgpu-bt-arbiter/src/connects.rs"));
+        let said: Vec<String> = (text.match_indices("=> \""))
+            .map(|(at, _)| string(&text[at..]).unwrap())
+            .collect();
+        let listed = [&shapes()["ending"][..], &shapes()["beside"][..]].concat();
+        assert_eq!(said, listed);
     }
 }

@@ -255,6 +255,9 @@ mod linux {
         for (kind, n) in a.counts() {
             log::info!("{kind}: {n}");
         }
+        for (ending, n) in a.connects() {
+            log::info!("{ending}: {n}");
+        }
         death
     }
 

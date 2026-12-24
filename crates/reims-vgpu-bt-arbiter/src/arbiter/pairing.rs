@@ -68,6 +68,7 @@ use reims_vgpu_wireless::bluetooth::h4;
 use super::classic::REJECT_CONNECTION;
 use super::{Arbiter, End, Stack, Step, Then};
 use crate::bounded::Table;
+use crate::connects::Ending;
 use crate::hci::{self, Command, Event};
 use crate::records::{Claim, LinkKey, Records, Shared};
 
@@ -635,7 +636,9 @@ impl Arbiter {
             return;
         };
         let pending = self.pairing.pending.remove(&peer);
-        if hci::u8_at(&event.params, 0) != hci::SUCCESS {
+        let status = hci::u8_at(&event.params, 0);
+        if status != hci::SUCCESS {
+            self.guest_ended(Ending::PairingFailed, status);
             return;
         }
         if let Some(Pending::Replied(host_key, key)) = pending {

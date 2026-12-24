@@ -115,6 +115,9 @@ pub(super) const NAMES_FULL: &str = "a remote name request past the ones kept, r
 /// start again before it ends.
 pub(super) const PAUSES_FULL: &str = "a create past the ones pausing R's inquiry, not kept";
 
+/// How long after the host's search it is still taken to look for devices: BlueZ, asked to look for
+/// them, waits 5 s between two searches (INFERRED).
+const SEARCH_GAP_MS: u64 = 10_000;
 /// How long the guest's new link pauses R's inquiry at most, where nothing ends its pairing: 30 s,
 /// in which a person compares and confirms a number (INFERRED: the time a link's two ends give
 /// each other for an answer in a pairing, the LMP response timeout).
@@ -280,6 +283,8 @@ pub(super) struct Inquiry {
     heard: Vec<(u8, Vec<u8>)>,
     /// The earliest R is asked for an inquiry of the arbiter's own again, after it refused one.
     retry_at: u64,
+    /// Until when the host is taken to look for devices.
+    host_until: u64,
     /// What pauses R's inquiry, at most [`PAUSES_MOST`].
     pauses: Vec<Pause>,
     /// The peers whose names R reads.
@@ -294,6 +299,7 @@ impl Default for Inquiry {
             r: None,
             heard: Vec::new(),
             retry_at: 0,
+            host_until: 0,
             pauses: Vec::new(),
             names: Vec::new(),
         }
@@ -484,6 +490,9 @@ impl Arbiter {
             self.reply(stack, INQUIRY, hci::INVALID_PARAMETERS);
             return true;
         };
+        if stack == Stack::Host {
+            self.inquiry.host_until = ask.until.saturating_add(SEARCH_GAP_MS);
+        }
         let alone = self.inquiry.r.is_none()
             && self.inquiry.pauses.is_empty()
             && self.inquiry.asks.get(other(stack)).is_none();
@@ -512,6 +521,9 @@ impl Arbiter {
     /// R's is being cancelled or paused, or the stack's own ended here; else it goes to R as it
     /// did before the arbiter shared BR/EDR's inquiry.
     fn inquiry_cancelled(&mut self, stack: Stack, c: &Command) -> bool {
+        if stack == Stack::Host {
+            self.inquiry.host_until = 0;
+        }
         let mine = self.inquiry.asks.get_mut(stack).take();
         let others = self.inquiry.asks.get(other(stack)).is_some();
         if let Some(on) = self.inquiry.r.as_mut()
@@ -983,6 +995,23 @@ impl Arbiter {
             pauses.push(Pause { peer, pairing });
         }
         pauses.swap_remove(i);
+    }
+
+    /// Whether the host looks for devices, by its last search.
+    pub(super) fn host_searches(&self) -> bool {
+        self.now < self.inquiry.host_until
+    }
+
+    /// Whether R reads a name for a stack.
+    pub(super) fn reads_names(&self) -> bool {
+        !self.inquiry.names.is_empty()
+    }
+
+    /// Whether the guest's create made the link `handle`, and no authentication on it ended yet
+    /// nor its time.
+    pub(super) fn guest_pairs(&self, handle: u16) -> bool {
+        let of = |p: &Pause| p.pairing.is_some_and(|(h, _)| h == handle);
+        self.inquiry.pauses.iter().any(of)
     }
 
     /// The guest's pairing on the link `handle` ended, well or not, for the guest: it pauses R's

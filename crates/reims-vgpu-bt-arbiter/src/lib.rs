@@ -85,6 +85,7 @@ pub mod chosen;
 pub mod claims;
 pub mod classify;
 pub mod conn;
+pub mod connects;
 mod counts;
 pub mod drv;
 #[cfg(target_os = "linux")]

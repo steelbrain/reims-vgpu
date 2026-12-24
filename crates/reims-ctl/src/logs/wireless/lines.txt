@@ -11,6 +11,8 @@
 usage: {error}
 bt arbiter: {kind} (first; later ones counted)
 {kind}: {n}
+bt arbiter: {ending}, status 0x{hex}, {beside}
+{ending}, status 0x{hex}, {beside}: {n}
 R cannot be shared: {kind}
 R's end closed: R is gone
 R is hci{n}, H is hci{n}, guests connect at the socket systemd passed
@@ -31,6 +33,23 @@ hci{n} could not be switched off: {error}
 which adapter was taken is not recorded: {error}
 
 thread '{hidden}
+
+[ending]
+the guest's connect was refused: the host has the device
+the guest's connect was refused: the host connects the device
+the guest's connect was refused by the service
+the guest's connect was refused by the adapter
+the guest's connect failed
+the guest's connect gave way to the host's
+the guest's pairing failed
+the device refused the host's key for the guest
+the guest's link ended before a pairing on it
+
+[beside]
+while the host searched
+while the adapter read a name
+while the adapter made an LE link
+with nothing beside it
 
 [systemd]
 Main process exited, code={code}, status={n}/{exit}

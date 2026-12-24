@@ -55,6 +55,7 @@ use reims_vgpu_wireless::bluetooth::h4;
 
 use super::{Arbiter, End, HOST_STATE, PREEMPTED, PerStack, Stack, Step, Then};
 use crate::bounded::Table;
+use crate::connects::{Beside, Ending};
 use crate::hci::{self, Command, Event};
 
 /// Create Connection, BR/EDR's.
@@ -237,6 +238,8 @@ struct Create {
     dropped: bool,
     /// Whether its stack's Reset cancelled it: its completion goes to neither stack.
     reset: bool,
+    /// What the adapter did beside it as it began.
+    beside: Beside,
 }
 
 /// What the arbiter keeps of the stacks' classic links and creates.
@@ -385,6 +388,21 @@ impl Arbiter {
         true
     }
 
+    /// Notes that `stack`'s command `c` was refused with `status` before it reached R, where it is
+    /// the guest's Create Connection: for the host's link or connect to the peer, or else.
+    pub(super) fn connect_refused(&mut self, stack: Stack, c: &Command, status: u8) {
+        if stack != Stack::Guest || c.opcode != CREATE_CONNECTION {
+            return;
+        }
+        let peer = self.classic.peers.get(&hci::peer_at(&c.params, 0));
+        let ending = match peer.filter(|p| p.owner == Stack::Host) {
+            Some(p) if p.link == Link::Creating => Ending::HostConnects,
+            Some(_) => Ending::HostHas,
+            None => Ending::Refused,
+        };
+        self.guest_ended(ending, status);
+    }
+
     /// Whose classic create R has or is about to have.
     fn classic_creating_of(&self) -> Option<Stack> {
         self.classic.creating.as_ref().map(|k| k.stack)
@@ -400,13 +418,16 @@ impl Arbiter {
         let busy =
             self.classic.waiting.get(stack).is_some() || creating.is_some_and(|k| k.stack == stack);
         if busy {
+            self.connect_refused(stack, c, hci::COMMAND_DISALLOWED);
             return self.reply(stack, op, hci::COMMAND_DISALLOWED);
         }
         if self.peer_owner(peer).is_some() {
+            self.connect_refused(stack, c, hci::ACL_EXISTS);
             return self.reply(stack, op, hci::ACL_EXISTS);
         }
         let entry = Peer::new(stack, Link::Creating);
         if self.classic.peers.insert(peer, entry).is_err() {
+            self.connect_refused(stack, c, hci::COMMAND_DISALLOWED);
             return self.refuse(stack, op, hci::COMMAND_DISALLOWED, PEERS_FULL);
         }
         self.reply(stack, op, hci::SUCCESS);
@@ -500,6 +521,7 @@ impl Arbiter {
         if stack == Stack::Host {
             self.classic.host_since = None;
         }
+        let beside = self.beside();
         let mut steps = self.before_link(stack, CREATE_CONNECTION, peer);
         // It goes whatever became of the steps ahead of it, which are no part of its answer.
         steps.push(Step::new(c.clone(), Then::Classic(stack)).always());
@@ -511,6 +533,7 @@ impl Arbiter {
             cancelling: false,
             dropped: false,
             reset: false,
+            beside,
         });
         if !self.script(stack, steps) {
             self.classic_failed(stack, hci::COMMAND_DISALLOWED);
@@ -520,6 +543,10 @@ impl Arbiter {
     /// R answered `stack`'s classic create with `status`: R has it, or it ended without a link.
     pub(super) fn classic_answered(&mut self, stack: Stack, status: u8) {
         if status != hci::SUCCESS {
+            let of_guest = |k: &&Create| k.stack == Stack::Guest && stack == k.stack;
+            if let Some(k) = self.classic.creating.as_ref().filter(of_guest) {
+                self.connects.note(Ending::RefusedByR, status, k.beside);
+            }
             return self.classic_failed(stack, status);
         }
         if let Some(k) = self.classic.creating.as_mut().filter(|k| k.stack == stack) {
@@ -591,9 +618,13 @@ impl Arbiter {
                 self.send(of.end(), event.h4());
             } else {
                 self.counts.note(PREEMPTED);
+                self.connects.note(Ending::GaveWay, status, k.beside);
                 *self.classic.waiting.get_mut(of) = Some(k.command);
             }
             return self.link_completed(Some(of), peer, None);
+        }
+        if !success && of == Stack::Guest {
+            self.connects.note(Ending::Failed, status, k.beside);
         }
         self.create_ended(peer, of, made);
         self.send(of.end(), event.h4());

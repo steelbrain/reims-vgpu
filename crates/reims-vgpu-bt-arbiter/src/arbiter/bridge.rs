@@ -73,6 +73,7 @@ use super::pairing::{LINK_KEY_NEGATIVE, LINK_KEY_REPLY, Pending};
 use super::{Arbiter, End, Stack, Step, Then};
 use crate::bounded::{Fifo, Table};
 use crate::buffers::Refusal;
+use crate::connects::Ending;
 use crate::hci::{self, Command, Event};
 use crate::records::{LinkKey, Shared};
 
@@ -336,7 +337,8 @@ impl Arbiter {
         }
         match hci::u8_at(&event.params, 0) {
             hci::SUCCESS => self.stand_in_given(peer),
-            AUTHENTICATION_FAILURE | KEY_MISSING => {
+            status @ (AUTHENTICATION_FAILURE | KEY_MISSING) => {
+                self.guest_ended(Ending::KeyRefused, status);
                 self.keep_pending(peer, Pending::Unbridged);
                 self.authenticate_again(handle);
                 return true;
