@@ -3350,13 +3350,16 @@ fn resolve_audio_stream(
         ),
         [] => {}
     }
-    if devices.missing_tool.is_some() {
-        crate::os::warn(&format!(
-            "warning: {flag} {value:?} can't be checked here, as the host's devices can't be \
-             listed (no pactl); it is taken as a device name as given. If nothing on the host has \
-             that name, the VM starts with the {which} off."
-        ));
-        return Ok(vm::AudioStream::Device(v.to_string()));
+    if let Some(tool) = devices.missing_tool {
+        // Without the tool to list them, a name can't be checked, and one the host doesn't have
+        // would make the guest record or play the host's default device. Rather than save such a
+        // name with a false promise, refuse until the tool is there.
+        bail!(
+            "{flag} {value:?} can't be checked here: {tool} is not installed, so the host's sound \
+             devices can't be listed, and a name that is not among them would fall back to the \
+             host's default device. Install {tool} (its PipeWire bridge is pipewire-pulse) to pin \
+             a device, or set {flag} to off or default."
+        );
     }
     let have: Vec<String> = list
         .iter()
@@ -5403,7 +5406,8 @@ mod tests {
             .contains("refused")
         );
 
-        // Where the host can't list its devices (no pactl), an exact name is taken as given.
+        // Where the host can't list its devices (no pactl), a device is refused, not saved on a
+        // promise: a name that isn't there would fall back to the host's default device.
         let no_tool = |_: &Option<String>, _: Host| crate::os::PinnableDevices {
             missing_tool: Some("pactl"),
             ..crate::os::PinnableDevices::default()
@@ -5412,7 +5416,7 @@ mod tests {
             dir: "/vms/t".into(),
             config: toml::from_str(&config("")).unwrap(),
         };
-        apply_set(
+        let e = apply_set(
             &mut vm,
             &set_args(&["reims-ctl", "set", "t", "--audio-input", "some.device"]),
             None,
@@ -5420,8 +5424,8 @@ mod tests {
             linux,
             &no_tool,
         )
-        .unwrap();
-        assert_eq!(vm.config.audio.input, Device("some.device".into()));
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("pactl is not installed"), "{e:#}");
 
         // The master switch is separate and keeps working.
         assert!(!apply(&["reims-ctl", "set", "t", "--audio", "false"]).enabled);
