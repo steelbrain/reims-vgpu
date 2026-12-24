@@ -302,19 +302,29 @@ Unset or unparsable values give the defaults below.
   `manual` (on a 1920 × 1200 screen at 1.25x, full screen, choose 1536 × 960
   in the guest's Displays settings: the text is as large as the host's and
   the image fills the screen)
-- That guest is told the scale of the screen the window was last drawn on,
-  and its display is as dense as that screen, 110 pixels per inch a point
-  of it. An arm64 guest runs at 1x on a screen at 1x and HiDPI on one above
-  1x, at every window size. An x86-64 guest starts HiDPI on a screen at 1.5x
-  or more at every window size from 2048 × 1536 pixels, and at 1x below that
-  and on a screen at 1.45x or less, up to 3840 × 2160 pixels, from which
-  macOS starts any display HiDPI. Each window size is a display of its own
-  to an x86-64 guest: a mode the person chooses is kept for that size,
-  through restarts, and comes back when the window is that size again, and a
-  resize to another size gives that size's mode. So on a screen above 1x and
-  under 1.5x a chosen HiDPI mode does not follow a resize. A window moved to
-  a screen of another scale gives the guest a new mode.
+- That guest is told the scale of the screen the window was last drawn on, and
+  its display is as dense as that screen, 110 pixels per inch a point of it.
+  An arm64 guest runs at 1x on a screen at 1x, but HiDPI in a 3840 × 2160
+  window there (macOS 27.3), and HiDPI on a screen above 1x, at every window
+  size. It keeps one chosen mode for its display, the last one, through
+  restarts (measured on macOS 27.3): the mode comes back at each window size
+  that offers it, and any other size gets its own. An x86-64 guest starts
+  HiDPI on a screen at 1.5x or more at every window size from 2048 × 1536
+  pixels, and at 1x below that and on a screen at 1.45x or less, up to 3840 ×
+  2160 pixels, from which macOS starts any display HiDPI. Each window size is
+  a display of its own to an x86-64 guest: a mode the person chooses is kept
+  for that size, through restarts, and comes back when the window is that size
+  again, and a resize to another size gives that size's mode. So on a screen
+  above 1x and under 1.5x a chosen HiDPI mode does not follow a resize. A
+  window moved to a screen of another scale gives the guest a new mode.
   `test: geometry::the_layout_carries_the_screen_s_scale`, `manual`
+- A window's resize leaves the guest's displays in their places. With several
+  displays, an arm64 guest's macOS keeps the one resized plugged in: the
+  arrangement stays, one made by hand included, and so do the windows on the
+  other displays. A change of scale, and a guest's only display, are an
+  unplug and a plug to macOS, after which a single display's windows come
+  back to where they were. `manual` (on an arm64 VM with two displays side
+  by side, resize the first one's window: the second stays on the right)
 - Sharp on every screen: one drawable pixel per screen pixel, following the
   window across screens of different scale. `manual`
 - Native full screen (the green button, ⌃⌘F) keeps the ratio. The window keeps
