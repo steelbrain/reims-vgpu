@@ -824,52 +824,47 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> Result<Option<Vec<u8>>, DecodeError> {
         let mut libraries = self.shared.libraries.lock();
         let chunks = &mut libraries.chunks;
-        let Some(chunk) = usize::try_from(m.byte_length)
-            .ok()
-            .filter(|_| self.in_own_block(m.region_offset, m.byte_length))
-            .and_then(|len| self.region.read(m.region_offset, len))
-        else {
-            drop(chunks.take(m.obj_id));
+        let before = chunks.take(m.obj_id);
+        let Some(len) = usize::try_from(m.byte_length).ok().filter(|_| {
+            self.in_own_block(m.region_offset, m.byte_length)
+                && self.region.contains(m.region_offset, m.byte_length)
+        }) else {
             return Err(DecodeError::BadReference);
         };
+        // What came before of the library, where this is its next chunk; a first chunk starts it.
+        let before = if m.chunk_offset == 0 {
+            Some(Vec::new())
+        } else {
+            before
+        };
+        let bytes = before
+            .filter(|bytes| {
+                bytes.len() as u64 == m.chunk_offset
+                    && (m.chunk_offset.checked_add(m.byte_length))
+                        .is_some_and(|end| end <= m.total_length)
+            })
+            .map(|mut bytes| {
+                // Copied once, straight behind what came: at most twice that, and never past the
+                // stated length, which the check above holds the chunk within.
+                let (at, came) = (bytes.len(), bytes.len() + len);
+                if came > bytes.capacity() {
+                    let stated = usize::try_from(m.total_length).unwrap_or(usize::MAX);
+                    bytes.reserve_exact(came.max(at.saturating_mul(2)).min(stated) - at);
+                }
+                bytes.resize(came, 0);
+                self.region.read_into(m.region_offset, &mut bytes[at..]);
+                bytes
+            });
         // The bytes are out of the block: the guest may write it again.
         if !m.ack_offset.is_multiple_of(8)
             || !self.in_own_block(m.ack_offset, 8)
             || !self.region.write(m.ack_offset, &m.ack_value.to_le_bytes())
         {
-            drop(chunks.take(m.obj_id));
             return Err(DecodeError::BadReference);
         }
-        let mut bytes = if m.chunk_offset == 0 {
-            drop(chunks.take(m.obj_id));
-            Vec::new()
-        } else {
-            match chunks.take(m.obj_id) {
-                Some(b) => b,
-                None => return Err(DecodeError::Malformed),
-            }
-        };
-        if bytes.len() as u64 != m.chunk_offset
-            || m.chunk_offset
-                .checked_add(m.byte_length)
-                .is_none_or(|end| end > m.total_length)
-        {
+        let Some(bytes) = bytes else {
             return Err(DecodeError::Malformed);
-        }
-        if bytes.is_empty() {
-            // The first chunk is already an owned snapshot, independent of the reused block.
-            bytes = chunk;
-        } else {
-            // At most twice what came, and never past the stated length, which the check above
-            // holds the chunk within.
-            let came = bytes.len() + chunk.len();
-            if came > bytes.capacity() {
-                let stated = usize::try_from(m.total_length).unwrap_or(usize::MAX);
-                let grown = came.max(bytes.len().saturating_mul(2)).min(stated);
-                bytes.reserve_exact(grown - bytes.len());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        };
         if (bytes.len() as u64) < m.total_length {
             if !chunks.keep(m.obj_id, bytes) {
                 return Err(DecodeError::OutOfMemory);
