@@ -25,11 +25,15 @@
 //!   picture of a stream of one ([`Encoder::go_on_from`]), where it codes it to the same bytes:
 //!   its headers say other references, which [`crate::codec::encode::h264_written`] makes alike.
 //!   Each layer has a QP of its own, set with the layer selected
-//!   (`CODECAPI_AVEncVideoSelectLayer`): with none selected it is the first's, and a picture
-//!   between, asked at 32 after a key frame at 20, came at 26.
-//!   The pictures between cost bytes: at QP 28 of the tests' moving pictures 10 to 17 KB each at
-//!   1920x1080, where one layer's took 1 to 7, and 5 to 8 KB at 1280x720 for 1 to 3 (measured, the
-//!   same GPU and day). So a stream has them only where the guest asks two layers.
+//!   (`CODECAPI_AVEncVideoSelectLayer`). Microsoft documents that for the QPs by frame type: the
+//!   page of `CODECAPI_AVEncVideoEncodeFrameTypeQP` says that they are for the layer selected, and
+//!   for layer 0 where none was. The page of `CODECAPI_AVEncVideoEncodeQP`, the one set here, says
+//!   nothing of layers, and it did the same: with the layer selected, 36 pictures of both layers
+//!   came at the QPs asked, and with none selected each picture between came at 26, whatever it was
+//!   asked (measured, the same GPU and day). At the same QP two layers take a third more bytes, as
+//!   their references lie two pictures apart: at QP 28 the tests' moving pictures took 4.0 KB each
+//!   at 1920x1080, key frames aside, where one layer's took 3.0, and 2.1 KB at 1280x720 for 1.6
+//!   (measured, the same). So a stream has them only where the guest asks two layers.
 //! - **Against the guest's software encoder** it loses on that GPU, so a guest is offered it for
 //!   low-latency sessions alone, which macOS never codes in software. In a macOS 26.7.2 guest,
 //!   asked for 8 Mbit/s at 1920x1080, it gave 45.9 dB in 6.4 Mbit/s and macOS's software 47.9 dB in

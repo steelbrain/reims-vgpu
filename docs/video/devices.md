@@ -743,11 +743,12 @@ runtime device's DXGI adapter, from NV12, whatever its vendor
   picture waits for a later one (`max_num_reorder_frames` 0), so a decoder shows each at once. A
   later such picture an encoder of one layer cannot code is refused, and the layers change at the
   next keyframe. A keyframe asked between two references starts a new encoder, as the old one made
-  it a picture late. The pictures between two references cost bits whatever they show: on an Intel
-  UHD 630, the one GPU measured, about 12 KB each at 1920x1080 and QP 28 even where nothing moved,
-  1.4 Mbit/s at 30 frames a second, which a call at a low bitrate loses in quality. A stream has
-  them only where the app asks two layers (**measured**, driver 31.0.101.2140, 2026-12-24, potluck
-  job 120157).
+  it a picture late. Each layer has its own QP, set with the layer selected, and the trial holds
+  the pictures of both to the QPs asked. At one QP a stream of two layers takes a third more bytes
+  than one of one, key frames aside, as its references lie two pictures apart: on an Intel UHD 630,
+  the one GPU measured, 4.0 KB a picture for 3.0 at 1920x1080 and QP 28. A stream has them only
+  where the app asks two layers (**measured**, driver 31.0.101.2140, 2026-12-24, potluck job
+  120221).
 - **A frame's planes** are read as host bytes, a plane in a device cache through the session's
   staging, and copied by the CPU into the encoder's own buffer.
 - **The stream** is the encoder's own, its parameter sets too, but the guest gets them once with
