@@ -122,6 +122,18 @@ $(BUILD)/obj/$(ARCH)/shell/%.o: src/%.mm $(HEADERS) $(WIRE)/reims_graphics_wire.
 	@mkdir -p $(@D)
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(SDK_COMPAT) $(PROTOCOL_FLAGS) -c $< -o $@
 
+# What lowers a GL shader variant: these files whole, so that the variants an app keeps on disk
+# (src/RgfxGLStore.hpp) are named by a digest of them, not by the bundle's build, and stay good in
+# a bundle in which only other files changed. A file the lowering takes code from and this list
+# lacks would leave a stale variant in use: `make test` checks the list against the compiler's
+# (tests/gl_lowering_sources_check.sh).
+GL_LOWERING_SRCS = src/RgfxGLLowering.cpp src/RgfxGLLowering.hpp src/RgfxMetallibWriter.cpp \
+	src/RgfxMetallibWriter.hpp
+GL_LOWERING_DIGEST = $(shell cat $(GL_LOWERING_SRCS) | shasum -a 256 | cut -c1-32)
+GL_LOWERING_OBJ = $(BUILD)/obj/$(ARCH)/core/RgfxGLLowering.o
+$(GL_LOWERING_OBJ): CXXFLAGS += -DRGFX_GL_LOWERING_DIGEST='"$(GL_LOWERING_DIGEST)"'
+$(GL_LOWERING_OBJ): $(GL_LOWERING_SRCS)
+
 # The device's files keep the protocol diagnostics quiet (above).
 $(patsubst src/%.mm,$(BUILD)/obj/$(ARCH)/shell/%.o,$(wildcard src/RgfxMetalDevice*.mm)): \
 	PROTOCOL_FLAGS = $(PROTOCOL_QUIET)

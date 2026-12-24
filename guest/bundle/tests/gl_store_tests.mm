@@ -8,8 +8,9 @@
  * a whole entry or none; past the cap the least recently used go first. A lowering's write is
  * queued, so its caller waits for none; queued writes keep the cap, hold at most its bytes, and a
  * write the process ends before is lost alone. A process's memo answers
- * a variant asked for again with the bytes it answered first, the oldest going past its cap. No GL
- * generator: the guest's runs check the store under the real lowering.
+ * a variant asked for again with the bytes it answered first, the oldest going past its cap. The
+ * identity of a lowering names its sources, not the bundle's build. The GL
+ * generator is not run: the guest's runs check the store under the real lowering.
  */
 #include <dirent.h>
 #include <fcntl.h>
@@ -579,11 +580,31 @@ void test_memo_answers_repeats()
 	CHECK(!RgfxGLLowerKept(nullptr, keyOf(4), bad.fn(), e, why, &hit, &none) && none.bytes() == 0);
 }
 
+// The identity a kept variant is keyed by names the lowering's sources by the digest the Makefile
+// takes of them (RGFX_GL_LOWERING_DIGEST, in the environment), and nothing of the image it is asked
+// in: this program, which is not the bundle, gives the digest the bundle gives. The system's
+// generator is read, not run.
+void test_identity_is_the_lowerings_sources()
+{
+	const char *digest = getenv("RGFX_GL_LOWERING_DIGEST");
+	CHECK(digest != nullptr && strlen(digest) == 32);
+	std::string identity, why;
+	if (!RgfxGLLoweringIdentity(identity, why)) {
+		printf("note: the GL lowering's identity is not checked: %s\n", why.c_str());
+		return;
+	}
+	CHECK(digest != nullptr && identity.rfind(std::string("lowering ") + digest + " ", 0) == 0);
+	CHECK(identity.find("\nbundle ") == std::string::npos);
+	CHECK(identity.find("\ngenerator ") != std::string::npos);
+	CHECK(identity.find("\nos ") != std::string::npos);
+}
+
 } // namespace
 
 void rgfxGLStoreTests()
 {
 	@autoreleasepool {
+		test_identity_is_the_lowerings_sources();
 		test_keys();
 		test_value_codec();
 		test_hit_is_miss();

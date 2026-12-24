@@ -1771,8 +1771,10 @@ bool RgfxGLLoweringIdentity(std::string &identity, std::string &why)
 		why = l.why;
 		return false;
 	}
+	// The digest of the lowering's sources, from the Makefile (GL_LOWERING_SRCS).
+	static_assert(sizeof RGFX_GL_LOWERING_DIGEST == 33, "the lowering's digest is 32 hex digits");
 	std::call_once(once, [&l] {
-		text = "bundle " + imageUUID(reinterpret_cast<const void *>(&RgfxLowerGLIR)) + "\n";
+		text = "lowering " RGFX_GL_LOWERING_DIGEST " compiler " __VERSION__ "\n";
 		text += "generator " + l.pluginPath + " " + imageUUID(reinterpret_cast<const void *>(l.generate)) + "\n";
 		text += "llvm " + l.llvmPath + " " + imageUUID(reinterpret_cast<const void *>(l.contextCreate)) + "\n";
 		char build[64] = {};

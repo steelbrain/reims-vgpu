@@ -22,7 +22,9 @@
 #                   parks no object in its caller's autorelease pool to read a pointer into it
 #                   (tests/bundle_autorelease_check.py, over the built bundle) nor through an
 #                   out-parameter that names no ownership (the same, over src), and that each
-#                   device makes one copy reserve, once, as it starts (tests/copy_reserve_check.py).
+#                   device makes one copy reserve, once, as it starts (tests/copy_reserve_check.py),
+#                   and that the digest a kept GL variant is named by takes every file it is
+#                   lowered by (tests/gl_lowering_sources_check.sh).
 #                   With ARCH=arm64 the arch's checks run natively instead, over the
 #                   arm64 bundle, as `make -C .. test` runs them on an Apple-silicon Mac
 #                   in BUILD=build/arm64.
@@ -327,6 +329,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 		RGFX_UNDECIDED_LOCATIONS=$(BUILD)/undecided_locations.metallib \
 		RGFX_ORACLE_BUNDLE_DS=$(ORACLE_BUNDLE_DS_LIB) \
 		RGFX_ORACLE_FNREFLECT_SRC=tools/oracle/oracle_fnreflect.metal \
+		RGFX_GL_LOWERING_DIGEST=$(GL_LOWERING_DIGEST) \
 		arch -$(ARCH) $(SHELL_TESTBIN)
 	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN)
 	arch -$(ARCH) $(MEMBERS_TESTBIN) $(BUNDLEBIN) tests/protocol_members.txt \
@@ -336,6 +339,8 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 	arch -$(ARCH) $(VIDEO_H265_TESTBIN)
 	arch -$(ARCH) $(VIDEO_DRIVER_TESTBIN)
 	bash tests/bundle_files_check.sh $(BUNDLEBIN)
+	$(CXX) -arch $(ARCH) $(CXXFLAGS) -MM $(filter %.cpp,$(GL_LOWERING_SRCS)) | \
+		bash tests/gl_lowering_sources_check.sh $(GL_LOWERING_SRCS)
 	bash tests/bundle_sync_check.sh $(BUNDLEBIN) src
 	bash tests/bundle_log_check.sh $(BUNDLEBIN) Info.plist src/RgfxLog.hpp
 	python3 -I -B tests/bundle_autorelease_check.py --sources src $(BUNDLEBIN)

@@ -204,7 +204,9 @@ bool RgfxGLSpecializeStageIn(const std::string &stageInText, const RgfxGLStageIn
 
 /// Everything outside a variant's IR and plugin data that its lowering reads, as text, for the
 /// key a lowered variant is kept under (RgfxGLStore.hpp), in `identity`:
-///   - the build of the image that holds this code (the bundle's LC_UUID, its slice's);
+///   - the lowering's own code: a digest of its sources (the Makefile's GL_LOWERING_SRCS) and the
+///     version of the compiler that built it. Not the bundle's build, so what an app keeps stays
+///     good in a new bundle that lowers as the one before it did;
 ///   - the GL code generator's and the system's LLVM's paths and LC_UUIDs (the libraries
 ///     RgfxLowerGLIR calls);
 ///   - the OS's build (kern.osversion): the generator's own libraries (libGLVMPlugin) and its
