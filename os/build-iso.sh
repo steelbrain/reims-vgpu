@@ -158,7 +158,7 @@ thrice() {
         "$@" > /dev/null && return
         ((n == 3)) || sleep 20
     done
-    die "Arch Linux's archive did not answer (pacman's error above)"
+    die "Arch Linux's archive gave nothing that pacman takes (its error above)"
 }
 
 # from_archive LIBRARY: the package that had LIBRARY in Arch Linux's repositories on the day the
