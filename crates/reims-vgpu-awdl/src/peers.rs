@@ -23,6 +23,8 @@ pub const SILENT: u64 = 5_000_000;
 struct Peer {
     /// Its time, by its own frames: a node of another group has windows of its own.
     clock: Clock,
+    /// The channels it says it is on.
+    sequence: Option<Sequence>,
     /// The slots it is on this radio's channel in.
     here: Slots,
     /// When it was last heard.
@@ -47,6 +49,14 @@ impl Peers {
         }
     }
 
+    /// The radio is on `channel` from now on.
+    pub fn serve(&mut self, channel: u8) {
+        self.channel = channel;
+        for peer in self.peers.values_mut() {
+            peer.here = (peer.sequence).map_or(Slots::default(), |s| s.on(channel));
+        }
+    }
+
     /// Takes a node's action frame. False where there is no room for a new node.
     pub fn action(
         &mut self,
@@ -64,6 +74,7 @@ impl Peers {
         }
         let peer = self.peers.entry(from).or_insert(Peer {
             clock: Clock::new(now),
+            sequence: None,
             here: Slots::default(),
             heard: now,
             number: None,
@@ -75,6 +86,7 @@ impl Peers {
         }
         if let Some(sequence) = value(element::SEQUENCE).and_then(Sequence::read) {
             peer.here = sequence.on(self.channel);
+            peer.sequence = Some(sequence);
         }
         true
     }
@@ -162,6 +174,17 @@ mod tests {
         let mut other = Peers::new(44);
         heard(&mut other, node(1), Slots::ALL, 100);
         assert_eq!(other.here(node(1), 200), None, "it is on another channel");
+    }
+
+    #[test]
+    fn a_node_is_here_by_its_last_word_once_the_radio_moved() {
+        let mut p = Peers::new(6);
+        assert!(heard(&mut p, node(1), Slots(1 << 8), 100));
+        let at = |slot: u64| ROUND + slot * SLOT + SLOT / 2;
+        p.serve(149);
+        assert_eq!(p.here(node(1), at(8)), None);
+        p.serve(6);
+        assert!(p.here(node(1), at(8)).is_some() && p.here(node(1), at(7)).is_none());
     }
 
     #[test]

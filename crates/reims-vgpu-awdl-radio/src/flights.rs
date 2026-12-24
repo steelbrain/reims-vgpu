@@ -1,5 +1,5 @@
-//! The frames the card has, the copies of a group's among them, and which of them the kernel gives back with its outcome. It gives
-//! back the frame itself, so a frame is known again by its bytes.
+//! The frames the card has, the copies of a group's among them, and which of them the kernel gives
+//! back with its outcome. It gives back the frame itself, so a frame is known again by its bytes.
 
 use std::collections::VecDeque;
 
@@ -59,6 +59,11 @@ impl Flights {
         let first = self.0.front()?;
         let lost = now.saturating_sub(first.since) >= LOST;
         lost.then(|| self.0.pop_front()).flatten()
+    }
+
+    /// All of them, as the card has none any more.
+    pub fn all(&mut self) -> Vec<Flight> {
+        self.0.drain(..).collect()
     }
 
     /// The card has `frame`, which the guest calls `number`.

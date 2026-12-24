@@ -456,3 +456,51 @@ fn a_guest_s_frame_that_can_t_go_is_counted_by_its_cause() {
     assert_eq!(sends(&mut end, &mut { ROUND }, 2 * ROUND).len(), 1);
     assert_eq!(end.counts(), counts, "one that goes counts for nothing");
 }
+
+#[test]
+fn a_radio_that_moves_sends_where_its_node_is_and_says_so() {
+    let mut end = End::new(ME, ALL, 0);
+    let mut now = 0;
+    // The peer is on channel 6 in slot 8, and on 149 in slots 0 to 3.
+    let mut sequence = Sequence::one(6, Slots(1 << 8)).bytes();
+    for slot in 0..4 {
+        sequence[6 + 2 * slot..][..2].copy_from_slice(&[149, 124]);
+    }
+    let (mut elements, of_peer) = (Vec::new(), Clock::new(0));
+    let mut timers = Clock::timers(6, &Sequence::read(&sequence).unwrap());
+    of_peer.write(0, 6, &mut timers);
+    element::add(&mut elements, element::TIMERS, &timers);
+    element::add(&mut elements, element::SEQUENCE, &sequence);
+    let mut body = frame::begin_body(PERIODIC);
+    body.extend(&elements);
+    end.heard(
+        &frame::write_action(Address::ALL, PEER, &body),
+        0,
+        true,
+        None,
+    );
+    end.periodic(PERIODIC, &[], 110, 0).unwrap();
+    let mut own = Vec::new();
+    element::add(&mut own, element::VERSION, &[0x34, 1]);
+    end.periodic(PERIODIC, &own, 110, 0).unwrap();
+    let there = Served {
+        channel: 149,
+        slots: Slots::ALL,
+    };
+    end.serve(there);
+    end.packet(PEER, &[0x60; 1400], now);
+    let sent = sends(&mut end, &mut now, SLOT);
+    let data = sent.iter().find(|(_, s)| s.one.is_some());
+    assert!(data.unwrap().0 < 2 * GUARD, "it goes in slot 0, not in 8");
+    let (_, all) = sent.iter().find(|(_, s)| s.one.is_none()).unwrap();
+    let Is::Action(a) = frame::read(&all.bytes).unwrap().is else {
+        panic!("no action frame");
+    };
+    let said = element::first(&a.elements, element::SEQUENCE).unwrap();
+    assert_eq!(Sequence::read(said.value).unwrap().on(149), Slots::ALL);
+    let told = std::iter::from_fn(|| end.next_event(now)).find_map(|e| match e {
+        Event::Clock(time) => Some(time.served),
+        _ => None,
+    });
+    assert_eq!(told, Some(there));
+}

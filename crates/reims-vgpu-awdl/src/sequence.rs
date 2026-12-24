@@ -52,6 +52,11 @@ impl Slots {
         Slots(self.0 & other.0)
     }
 
+    /// How many there are.
+    pub fn count(self) -> u32 {
+        self.0.count_ones()
+    }
+
     /// Whether there are none.
     pub fn none(self) -> bool {
         self.0 == 0

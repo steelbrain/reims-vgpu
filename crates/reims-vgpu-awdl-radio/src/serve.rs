@@ -13,12 +13,14 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::element;
+use reims_vgpu_awdl::follow::Follow;
 use reims_vgpu_awdl::frame::{self, Is, copy_for};
-use reims_vgpu_awdl::sequence::Slots;
+use reims_vgpu_awdl::sequence::{Sequence, Slots};
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 use reims_vgpu_awdl::template::Served;
 
-use crate::card::{Card, Interface, No, place, plan};
+use crate::card::{Card, Interface, MEETING, No, others, place, plan};
 use crate::check;
 use crate::gate::{self, Often};
 use crate::host::{self, Seat};
@@ -121,6 +123,51 @@ struct InUse {
     mhz: u32,
     /// When the addresses in reach were looked up.
     around: u64,
+    /// The channels it may be on in turn, none where it stays, and which of them is best now.
+    may: Vec<u8>,
+    follow: Follow,
+    sent: Sent,
+}
+
+/// What became of the frames for one node, for the log: how fast the link was, and why.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sent {
+    frames: u64,
+    heard: u64,
+    /// How many more times they were sent.
+    retries: u64,
+    /// Those with a rate, and the sum of the rates in halves of a Mbit/s.
+    rated: u64,
+    rates: u64,
+    /// The sum of the times until their outcomes, in microseconds.
+    took: u64,
+}
+
+impl Sent {
+    fn add(&mut self, got: &radiotap::Got<'_>, took: u64) {
+        let more = |of: &mut u64, by: u64| *of = of.saturating_add(by);
+        more(&mut self.frames, 1);
+        more(&mut self.heard, u64::from(got.sent == Some(true)));
+        more(&mut self.retries, got.retries.unwrap_or(0).into());
+        more(&mut self.rated, u64::from(got.rate.is_some()));
+        more(&mut self.rates, got.rate.unwrap_or(0).into());
+        more(&mut self.took, took);
+    }
+}
+
+impl std::fmt::Display for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mean = |sum: u64, of: u64| sum.checked_div(of).unwrap_or(0);
+        write!(
+            f,
+            "{} frames for one node, {} acknowledged, {} sent again, {} Mbit/s and {} us each",
+            self.frames,
+            self.heard,
+            self.retries,
+            mean(self.rates, self.rated) / 2,
+            mean(self.took, self.frames)
+        )
+    }
 }
 
 /// Why there is no radio.
@@ -386,6 +433,7 @@ impl Service {
                 }
             }
             self.send_held();
+            self.follow();
             if came(1) {
                 self.accept();
             }
@@ -775,6 +823,12 @@ impl Service {
         let made = self.place(channels, true).and_then(|place| {
             let (card, mhz, channel) = (place.card.clone(), place.mhz, place.channel);
             let station = trial::station(&card, &place.there);
+            // An end that takes no move is told of none.
+            let may = if channels.moves() {
+                others(&card, &place.there, channels, mhz)
+            } else {
+                Vec::new()
+            };
             let now = self.now();
             if !self.joins.may(now) {
                 return Err(Why::Now("it is asked for too often".into()));
@@ -791,6 +845,9 @@ impl Service {
                 station,
                 mhz,
                 around: now,
+                may,
+                follow: Follow::new(channel),
+                sent: Sent::default(),
             };
             Ok((used, channel))
         });
@@ -891,15 +948,70 @@ impl Service {
         }
     }
 
+    /// Has the radio go where the node that its guest exchanges data with is most, and come back,
+    /// and tells the guest.
+    fn follow(&mut self) {
+        let now = self.now();
+        let Some(used) = &mut self.radio else { return };
+        let Some(channel) = used.follow.next(&used.may, now) else {
+            return;
+        };
+        let Some(to) = MEETING.iter().copied().find(|(c, _)| *c == channel) else {
+            return;
+        };
+        let mut news = Vec::new();
+        match used.radio.go(to, now) {
+            Ok((went, lost)) => {
+                let numbers = lost.iter().filter_map(|f| f.number);
+                news.extend(numbers.map(|number| Report::Sent {
+                    number,
+                    heard: false,
+                }));
+                if went {
+                    let slots = used.follow.slots(channel, now).unwrap_or(0);
+                    log::info!(
+                        "the direct link goes to channel {channel}, where its node is in {slots} \
+                         of 16 slots"
+                    );
+                    used.mhz = to.1;
+                    used.follow.moved(channel, now);
+                    news.push(Report::Moved(Served {
+                        channel,
+                        slots: Slots::ALL,
+                    }));
+                } else {
+                    // Not there again.
+                    used.may.retain(|c| *c != channel);
+                }
+            }
+            Err(e) => {
+                log::warn!("the direct link is on no channel: {e}");
+                self.look(true);
+                return;
+            }
+        }
+        if let Some(guest) = self.guests.iter_mut().find(|g| g.has_radio) {
+            for report in news {
+                guest.write(&report.bytes());
+            }
+        }
+    }
+
     /// Gives a frame to the card. Its outcome, None for one node's: the card tells that later. No
     /// node acknowledges a group's frame, and some drivers never say that it is out.
     fn transmit(&mut self, frame: Frame) -> Option<bool> {
         let to = frame.to();
         let Frame { number, one, bytes } = frame;
         let now = self.now();
-        let Some(InUse { radio, card, .. }) = &mut self.radio else {
+        let Some(used) = &mut self.radio else {
             return Some(false);
         };
+        let InUse {
+            radio,
+            card,
+            follow,
+            ..
+        } = used;
         // A group's data goes to each node near, and only so: some cards never send it. It is paid
         // for by the copy.
         let data = !one && !Frame::acts(&bytes);
@@ -939,6 +1051,9 @@ impl Service {
             return Some(copies > 0);
         }
         if one {
+            if !Frame::acts(&bytes) {
+                follow.data(to, now);
+            }
             radio.near.written(to, now);
             if !radio.answers(to, now) {
                 self.counts.absent = self.counts.absent.saturating_add(1);
@@ -977,13 +1092,22 @@ impl Service {
             };
             let now = u64::try_from(now().saturating_duration_since(self.start).as_micros());
             let now = now.unwrap_or(u64::MAX);
-            let (Some(InUse { radio, .. }), Some(got)) = (&mut self.radio, radiotap::read(got))
-            else {
+            let (Some(used), Some(got)) = (&mut self.radio, radiotap::read(got)) else {
                 continue;
             };
+            let InUse {
+                radio,
+                follow,
+                sent,
+                ..
+            } = used;
             let from = got.frame.get(10..16);
             let report = if let Some(heard) = got.sent {
-                let Some(number) = radio.outcome(&got, now).and_then(|f| f.number) else {
+                let Some(flight) = radio.outcome(&got, now) else {
+                    continue;
+                };
+                sent.add(&got, now.saturating_sub(flight.since));
+                let Some(number) = flight.number else {
                     continue;
                 };
                 Report::Sent { number, heard }
@@ -994,14 +1118,23 @@ impl Service {
                     count(&mut self.counts.long, "frames longer than the link has");
                     continue;
                 }
-                // A whole frame by which nodes find each other, from no access point.
-                let acts = frame::read(got.frame).is_ok_and(|f| matches!(f.is, Is::Action(_)));
-                if let Some(from) = from.and_then(|a| a.try_into().ok()).map(Address)
-                    && acts
-                    && radio.is_node(from)
-                {
-                    radio.near.heard(from, got.signal, now);
-                    radio.heard(from);
+                let from = from.and_then(|a| a.try_into().ok()).map(Address);
+                if let Some(from) = from.filter(|from| radio.is_node(*from)) {
+                    match frame::read(got.frame).map(|f| f.is) {
+                        // A whole frame by which nodes find each other, from no access point.
+                        Ok(Is::Action(a)) => {
+                            radio.near.heard(from, got.signal, now);
+                            radio.heard(from);
+                            let said = element::first(&a.elements, element::SEQUENCE);
+                            if let Some(said) = said.and_then(|e| Sequence::read(e.value)) {
+                                follow.heard(from, said, now);
+                            }
+                        }
+                        Ok(Is::Data(_)) if got.frame.get(4..10) == Some(&radio.address.0) => {
+                            follow.data(from, now);
+                        }
+                        _ => {}
+                    }
                 }
                 Report::Heard {
                     ago: got.time.map_or(0, |time| radio.stamp.ago(time, now)),
@@ -1064,6 +1197,9 @@ impl Service {
         log::info!("the Wi-Fi card is the host's alone again: {why}");
         // Each VM's own, so its log says the whole of what it lost.
         log::info!("left out: {}", std::mem::take(&mut self.counts));
+        if used.sent.frames > 0 {
+            log::info!("sent: {}", used.sent);
+        }
         Some((used.seat?, used.card, used.station, used.mhz))
     }
 }

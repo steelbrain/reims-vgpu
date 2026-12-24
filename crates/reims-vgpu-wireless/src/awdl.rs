@@ -572,7 +572,7 @@ impl State {
         self.stream += 1;
         let stream = self.stream;
         let connect = Arc::clone(&self.connect);
-        let join = Order::Join(address, self.plan.channels).bytes();
+        let join = Order::Join(address, self.plan.channels.and_moves()).bytes();
         let shared: Weak<Shared> = Arc::downgrade(shared);
         thread("reims-vgpu.awdl-radio", move || {
             let link = connect().and_then(|mut link| {
@@ -618,6 +618,7 @@ impl State {
                     self.ask(request);
                 }
             }
+            (Report::Moved(served), Power::On { end, .. }) => end.serve(served),
             (Report::Refused, Power::Asked { address, .. }) => {
                 let address = *address;
                 self.off();

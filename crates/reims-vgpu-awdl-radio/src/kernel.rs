@@ -19,6 +19,7 @@ mod command {
     pub const NEW_INTERFACE: u8 = 7;
     pub const DEL_INTERFACE: u8 = 8;
     pub const START_AP: u8 = 15;
+    pub const STOP_AP: u8 = 16;
     pub const NEW_STATION: u8 = 19;
     pub const DEL_STATION: u8 = 20;
     pub const SET_BSS: u8 = 25;
@@ -293,8 +294,18 @@ impl Wifi {
     ) -> io::Result<u32> {
         let [name, _] = names(card);
         let index = self.make(card, GROUP_OWNER, &name, at)?;
+        self.begin(index, at, channel, mhz)?;
+        Ok(index)
+    }
+
+    /// Has the group owner numbered `owner`, at `at`, begin on the channel numbered `channel` at
+    /// `mhz`. The kernel refuses one where the rules of the place let the card start nothing.
+    ///
+    /// # Errors
+    /// The kernel's, the driver's among them.
+    pub fn begin(&mut self, owner: u32, at: Address, channel: u8, mhz: u32) -> io::Result<()> {
         let a = Attributes::default()
-            .number(attribute::IFINDEX, index)
+            .number(attribute::IFINDEX, owner)
             .number(given::BEACON_INTERVAL, BEACON.into())
             .number(given::DTIM_PERIOD, 1)
             .with(given::BEACON_HEAD, &beacon(at, channel))
@@ -303,8 +314,17 @@ impl Wifi {
             .number(attribute::WIPHY_FREQ, mhz)
             .number(given::CHANNEL_WIDTH, 0);
         self.ask(command::START_AP, 0, &a)?;
-        self.isolate(index, true)?;
-        Ok(index)
+        self.isolate(owner, true)
+    }
+
+    /// Has the group owner numbered `owner` stop, so that it can begin on another channel. The
+    /// kernel forgets its nodes with that.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn stop(&mut self, owner: u32) -> io::Result<()> {
+        let a = Attributes::default().number(attribute::IFINDEX, owner);
+        self.ask(command::STOP_AP, 0, &a).map(drop)
     }
 
     /// Whether the kernel leaves the nodes of the group owner numbered `owner` apart. By itself it

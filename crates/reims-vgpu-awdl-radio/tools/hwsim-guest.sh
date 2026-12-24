@@ -90,6 +90,7 @@ try node "/run/awdl/$N0" one 40 > one.txt 2>&1 & T=$!; sleep 2; try node "/run/a
 is "case 1: two whole nodes, each its own program" [ $r = 0 ]; same "case 1, the nodes"
 rh "loaded after: $(lsmod | grep -cE "^($SHUTS) ") of the 3"
 /rvg/reims-vgpu-awdl-radio-try reach "/run/awdl/$N0" "$N0" "$N1" 198.51.100.2 > reach.txt 2>&1; r=$?; sed 's/^/RH   /' reach.txt; is "case 1: no node reaches the host" [ $r = 0 ]; same "case 1, the node that means harm"
+/rvg/reims-vgpu-awdl-radio-try moves "/run/awdl/$N0" "$N0" "$N1" > moves.txt 2>&1; r=$?; sed 's/^/RH   /' moves.txt; is "case 1: the radio goes where a Mac is most, and comes back" [ $r = 0 ]; same "case 1, the radio that moves"
 try flood "/run/awdl/$N0" "/run/awdl/$N1" > flood.txt 2>&1; r=$?; sed 's/^/RH   /' flood.txt; is "case 1: a guest that sends all it can" [ $r = 0 ]; same "case 1, the guest that sends all it can"
 if [ -e wireless-tests ]; then
   chmod 755 wireless-tests; RVG_AWDL_SERVICES="/run/awdl/$N0 /run/awdl/$N1" nobody ./wireless-tests --ignored --exact awdl::tests::two_guests_meet_over_two_cards > tests.txt 2>&1
@@ -121,7 +122,7 @@ is "case 9: that is in the log" eval 'journalctl -u "awdl$N0" -o cat | grep -q "
 systemctl stop "awdl$N0.service"; rm -f "$KEPT"; is "case 9: and the card can again" asks
 hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
 is "case 9: the connection stays" on "$W0"; grep -o 'channel: [0-9]*' hold.txt; kill -9 $H; wait $H 2> /dev/null; same "case 9"
-hold "$N0" 44; is "case 9: a guest that started on 44 is on 44" grep -q 'channel: 44' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, channel 44"
+hold "$N0" 44; is "case 9: a guest that was told of 44 starts on 6 beside a connection elsewhere" grep -q 'channel: 6' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, a guest told of 44"
 hold "$N0"; kill -9 "$(pid "$N0")"; told "case 9"; systemctl reset-failed; same "case 9, the service killed"; is "case 9: and the connection stays" on "$W0"
 nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44 a; is "case 9: the network is on channel 44" join "$W0"
 hold "$N0"; is "case 9: the link shares its channel" grep -q 'channel: 44' hold.txt; is "case 9: the connection stays there" on "$W0"; kill -9 $H; wait $H 2> /dev/null

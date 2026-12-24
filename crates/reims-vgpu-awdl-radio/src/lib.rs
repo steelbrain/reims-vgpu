@@ -23,6 +23,12 @@
 //! It takes a channel the connection leaves free ([`card::place`]), and on a card with one
 //! channel it gives the radio up as soon as the connection goes to another.
 //!
+//! **It goes where the guest's peer is.** The link starts on channel 6, where every node comes by,
+//! though one may be there in few slots of a round. While data flows it goes to the meeting channel
+//! where the node at its other end is most ([`reims_vgpu_awdl::follow`]), and then comes back. It
+//! goes only where the card may begin to send, by its driver's word of the rules of the place
+//! ([`card::others`]), and nowhere beside a connection whose channel it shares.
+//!
 //! **A card is tried first** (the module `trial`), and what came out is kept ([`memory`]): no driver
 //! says whether its card stands this. A card that stops working, then or with a guest, is left alone
 //! until the computer starts again, and one that fails twice until its kernel is another.

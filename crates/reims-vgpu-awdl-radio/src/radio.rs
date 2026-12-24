@@ -144,7 +144,8 @@ pub struct Place {
 pub struct Radio {
     wifi: Wifi,
     card: Card,
-    mhz: u32,
+    /// The channel it is on, by its number and frequency.
+    at: (u8, u32),
     owner: u32,
     listener: u32,
     /// The guest's address, which both have.
@@ -162,7 +163,7 @@ pub struct Radio {
     pub pace: Pace,
     /// The card's clock against the service's.
     pub stamp: Stamp,
-    /// When it was made.
+    /// When it was made, or went to its channel.
     since: u64,
     /// When it was last looked after.
     pub looked: u64,
@@ -193,7 +194,7 @@ impl Radio {
             connected: connected(&card, &there),
             wifi,
             card,
-            mhz,
+            at: (channel, mhz),
             owner,
             listener,
             address,
@@ -208,6 +209,41 @@ impl Radio {
             looked: now,
             away: None,
         })
+    }
+
+    /// Has the group owner go on on the channel `to`, by its number and frequency, and says whether
+    /// it did: where the card doesn't take that, it is on its old one again. The listener stays,
+    /// as it hears whatever channel the group owner is on. What the card still had is given back,
+    /// as it sends none of that any more.
+    ///
+    /// # Errors
+    /// The kernel's, where the group owner is on none.
+    pub fn go(&mut self, to: (u8, u32), now: u64) -> io::Result<(bool, Vec<Flight>)> {
+        // The nodes first, and with them what waits for them, as in [`Radio::end`].
+        while let Ok(true) = self.forget_one() {}
+        self.known.clear();
+        let lost = self.flights.all();
+        for flight in &lost {
+            // It is paid for as sent once.
+            let once = gate::airtime(flight.frame.len());
+            self.pace.share.settle(once, once, now);
+        }
+        if let Err(e) = self.wifi.stop(self.owner) {
+            log::warn!("the direct link doesn't leave its channel: {e}");
+            return Ok((false, lost));
+        }
+        // Some cards start their clock again.
+        self.stamp = Stamp::default();
+        self.since = now;
+        let (channel, mhz) = to;
+        if let Err(e) = self.wifi.begin(self.owner, self.address, channel, mhz) {
+            log::warn!("the Wi-Fi card doesn't take the direct link to channel {channel}: {e}");
+            let (channel, mhz) = self.at;
+            self.wifi.begin(self.owner, self.address, channel, mhz)?;
+            return Ok((false, lost));
+        }
+        self.at = to;
+        Ok((true, lost))
     }
 
     /// Has the card know the node at `to`, the one not used for the longest making room where the
@@ -346,10 +382,11 @@ impl Radio {
             return Err(Fell::Unknown);
         };
         let is = |index: u32| there.iter().find(|i| i.index == Some(index));
-        if is(self.listener).is_none() || is(self.owner).is_none_or(|i| !i.on.contains(&self.mhz)) {
+        let (_, mhz) = self.at;
+        if is(self.listener).is_none() || is(self.owner).is_none_or(|i| !i.on.contains(&mhz)) {
             return Err(Fell::Stopped);
         }
-        if !keeps(&self.card, &there, self.mhz) {
+        if !keeps(&self.card, &there, mhz) {
             return Err(Fell::Channel);
         }
         if connected(&self.card, &there) {

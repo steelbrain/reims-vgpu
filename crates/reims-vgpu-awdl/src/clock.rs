@@ -46,6 +46,8 @@ mod place {
     /// The channel of the next slot (1 byte).
     pub const CHANNEL: usize = 0;
     pub const TO_NEXT: usize = 1;
+    /// The channel of the sender's own (1 byte).
+    pub const OWN: usize = 3;
     /// TU left of the present window, where it is a slot's first, and zero in the others.
     pub const LEFT: usize = 15;
     pub const MASTER: usize = 21;
@@ -270,6 +272,12 @@ impl Clock {
         v.extend(sequence.bytes());
         v.extend([0, 0]);
         v
+    }
+
+    /// Writes `channel` as the sender's own in `value`, a timers element's value that is the
+    /// radio's ([`Clock::timers`]). False where it is too short.
+    pub fn write_channel(channel: u8, value: &mut [u8]) -> bool {
+        put(value, place::OWN, &[channel])
     }
 
     /// Writes `master` over the group's in `value`, a timers element's value. False where it is

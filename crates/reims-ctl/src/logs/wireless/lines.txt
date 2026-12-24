@@ -223,6 +223,7 @@ left out: frames for a node the card doesn't take: {error}
 left out: frames longer than the link has
 left out: {n} refused, {n} past the share, {n} longer than the kernel takes, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
 left out: {n} refused, {n} past the share, {n} not sent, {n} to nodes the card won't know, {n} to nodes that aren't there, {n} too long to hear
+sent: {n} frames for one node, {n} acknowledged, {n} sent again, {n} Mbit/s and {n} us each
 the host's Wi-Fi is not watched: {error}
 an interface of an earlier run was still there
 a VM's process sent what is no message
@@ -244,6 +245,10 @@ the Wi-Fi card is the host's alone again: {end}
 a VM's process doesn't read what its link hears
 a VM's packets longer than {n} bytes stay off its direct link: the kernel leaves its interface at 1500: {error}
 the Wi-Fi card doesn't take the direct link: {error}
+the Wi-Fi card doesn't take the direct link to channel {n}: {error}
+the direct link goes to channel {n}, where its node is in {n} of 16 slots
+the direct link doesn't leave its channel: {error}
+the direct link is on no channel: {error}
 a node is not forgotten: {error}
 the networks in reach are not known: {error}
 an interface is left to the kernel to delete: {error}

@@ -1,5 +1,5 @@
 //! The radio's end of the link, whole: what a guest's macOS asks of its Wi-Fi card, carried out on
-//! a radio that stays on one channel.
+//! a radio that is on one channel at a time, and moves to another now and then ([`End::serve`]).
 //!
 //! The caller passes in the guest's orders and every frame its radio hears, takes what to send
 //! ([`End::next_frame`]) and hands each one's outcome back ([`End::sent`]), and takes the events
@@ -262,6 +262,28 @@ impl End {
             data_sent: 0,
             counts: Counts::default(),
         }
+    }
+
+    /// The radio serves `served` from now on. What waits for its node goes out as that is there on
+    /// the new channel, and the guest is told.
+    pub fn serve(&mut self, served: Served) {
+        if self.served == served {
+            return;
+        }
+        self.served = served;
+        self.peers.serve(served.channel);
+        let mut all: Vec<&mut Template> = Vec::new();
+        all.extend(self.periodic.iter_mut().map(|p| &mut p.template));
+        all.extend(self.repeated.iter_mut().map(|r| &mut r.template));
+        all.extend(self.waiting.iter_mut().filter_map(|w| match &mut w.what {
+            What::Action(_, template) => Some(template),
+            What::Data(_) => None,
+        }));
+        for template in all {
+            // Each has its room, as it was written there before.
+            template.serve(served);
+        }
+        self.told = None;
     }
 
     /// The guest's address on the link.

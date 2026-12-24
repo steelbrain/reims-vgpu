@@ -947,8 +947,8 @@ void rvg_awdl_reset(RvgAwdl *awdl);
 
 // The channels beside 6 that the host may put the radio on for the guest, the wire's
 // RWL_AWDL_CHANNEL_* bits, the same for the handle's life. 0, also where the radio's service did
-// not answer at the create, is channel 6 alone. The radio stays on one channel for as long as
-// AWDL is on, and the clock events say which. On any thread. Calls back: never.
+// not answer at the create, is channel 6 alone. The radio is on one channel at a time and may
+// move while AWDL is on, and the clock events say which. On any thread. Calls back: never.
 //
 // # Safety
 // `awdl` is a live AWDL handle.

@@ -181,6 +181,9 @@ arrive.
 - If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
   that card for good. To try the card again, remove the services and install them again.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.
+- While a file goes to or from the VM, the link may move from channel 6 to 44 or 149, where the other
+  device spends more of its time. A third device that is only on channel 6 may then not find the VM
+  for up to 20 seconds.
 - A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
   shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins

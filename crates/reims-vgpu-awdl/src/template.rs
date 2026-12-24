@@ -12,7 +12,7 @@ use crate::sequence::{Sequence, Slots};
 /// How a radio serves the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Served {
-    /// The one channel it is on.
+    /// The one channel it is on at a time.
     pub channel: u8,
     /// The slots it is there in.
     pub slots: Slots,
@@ -23,6 +23,8 @@ pub struct Served {
 pub struct Template {
     /// The body, its sequences already the served ones.
     body: Vec<u8>,
+    /// The guest's own sequences, and where each is in it.
+    named: Vec<(usize, Sequence)>,
     /// Where the timers' value is in it, and how long it is.
     timers: Option<(usize, usize)>,
     /// Whether the timers are the radio's own, whose master changes with the guest's.
@@ -43,7 +45,7 @@ impl Template {
         if body.len() > frame::LONGEST_BODY {
             return Err(Refused::Long);
         }
-        let mut timers = None;
+        let (mut timers, mut all) = (None, Vec::new());
         for e in element::walk(elements)? {
             let at = ELEMENTS_AT.saturating_add(e.at);
             let skip = match e.kind {
@@ -55,19 +57,36 @@ impl Template {
                 _ => continue,
             };
             let named = e.value.get(skip..).and_then(Sequence::read);
-            let sequence = named
-                .ok_or(Refused::Elements)?
-                .served(served.channel, served.slots);
-            if !put(&mut body, at.saturating_add(skip), &sequence.bytes()) {
-                return Err(Refused::Elements);
-            }
+            all.push((at.saturating_add(skip), named.ok_or(Refused::Elements)?));
         }
-        Ok(Template {
+        let mut template = Template {
             body,
+            named: all,
             timers,
             ours: false,
             standing: None,
             served,
+        };
+        if template.serve(served) {
+            Ok(template)
+        } else {
+            Err(Refused::Elements)
+        }
+    }
+
+    /// The radio serves `served` from now on, and the frame says so. False, and part of it
+    /// unwritten, where a sequence has no room.
+    pub fn serve(&mut self, served: Served) -> bool {
+        self.served = served;
+        if self.ours
+            && let Some((at, len)) = self.timers
+            && let Some(value) = self.body.get_mut(at..at.saturating_add(len))
+        {
+            Clock::write_channel(served.channel, value);
+        }
+        self.named.iter().all(|(at, named)| {
+            let sequence = named.served(served.channel, served.slots);
+            put(&mut self.body, *at, &sequence.bytes())
         })
     }
 
@@ -246,6 +265,26 @@ mod tests {
         assert_eq!(a.elements[1].value, word);
         let sequence = Sequence::read(a.elements[2].value).unwrap();
         assert_eq!(sequence.on(6), SERVED.slots);
+    }
+
+    #[test]
+    fn a_frame_says_where_the_radio_is_once_it_moved_and_keeps_the_guest_s_own_words() {
+        let there = Served {
+            channel: 44,
+            slots: Slots::ALL,
+        };
+        for b in [elements(), Vec::new()] {
+            let mut moved = Template::whole(frame::PERIODIC, &b, SERVED).unwrap();
+            assert!(moved.serve(there));
+            // As one written there from the start: its class is the guest's, not one of ours.
+            let fresh = Template::whole(frame::PERIODIC, &b, there).unwrap();
+            let clock = Clock::new(0);
+            let at = |t: &Template| t.at(SLOT, &clock, &STANDS);
+            assert_eq!(at(&moved), at(&fresh));
+            assert!(moved.serve(SERVED));
+            let first = Template::whole(frame::PERIODIC, &b, SERVED).unwrap();
+            assert_eq!(at(&moved), at(&first));
+        }
     }
 
     #[test]

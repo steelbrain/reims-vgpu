@@ -12,7 +12,10 @@
 //! still has some. `as SOCKET ADDRESS` joins at an access point's address, and then sends it data.
 //! `reach SOCKET CARD OTHER-CARD
 //! HOST-ADDRESS`, as root, has a guest on the first card, and on the second a node that sends the
-//! host at that address, and another node, what a client of an access point's would. Each line begins
+//! host at that address, and another node, what a client of an access point's would. `moves SOCKET
+//! CARD OTHER-CARD`, as root, has a guest on the first card and on the second a node that says it is
+//! on channel 149 in more slots than on 6, as a Mac may be: the guest's radio goes there while data
+//! flows between the two, and comes back. Each line begins
 //! with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
 
 #![allow(
@@ -179,6 +182,153 @@ mod reach {
     }
 }
 
+/// A node with a Mac's channels, on a card of its own.
+#[cfg(target_os = "linux")]
+mod moves {
+    use std::time::{Duration, Instant};
+
+    use reims_vgpu_awdl::Address;
+    use reims_vgpu_awdl::element;
+    use reims_vgpu_awdl::frame::{PERIODIC, begin_body, write_action, write_data};
+    use reims_vgpu_awdl::sequence::{Sequence, Slots};
+    use reims_vgpu_awdl::service::{Order, Report};
+    use reims_vgpu_awdl_radio::kernel::{Wifi, names};
+    use reims_vgpu_awdl_radio::packet::Packets;
+    use reims_vgpu_awdl_radio::radiotap;
+
+    use crate::unix::{Guest, ONE, Said, TWO, all};
+
+    /// The presence frame of a node that is on 6 in 5 slots, on 149 in 7 and on 157 in 4.
+    fn presence() -> Vec<u8> {
+        let mut value = Sequence::one(6, Slots::ALL).bytes();
+        let channels = [[149; 7].as_slice(), &[6; 5], &[157; 4]].concat();
+        for (slot, channel) in channels.into_iter().enumerate() {
+            value[6 + 2 * slot] = channel;
+        }
+        let mut body = begin_body(PERIODIC);
+        element::add(&mut body, element::VERSION, &[0x34, 1]);
+        element::add(&mut body, element::SEQUENCE, &value);
+        write_action(Address::ALL, TWO, &body)
+    }
+
+    /// What came of a while.
+    #[derive(Debug, Default)]
+    struct Came {
+        /// The guest's frames, and those the node acknowledged.
+        sent: u64,
+        heard: u64,
+        /// The node's that the guest heard.
+        others: u64,
+        moved: Option<u8>,
+        after: Duration,
+    }
+
+    /// Both are there for `lasts`, or until the guest's radio moves where `until_moved`, and
+    /// exchange data where they `talk`, each frame with the next `number`.
+    fn go(
+        guest: &mut Guest,
+        packets: &Packets,
+        number: &mut u64,
+        talk: bool,
+        lasts: Duration,
+        until_moved: bool,
+    ) -> Came {
+        let (start, mut came) = (Instant::now(), Came::default());
+        for turn in 0.. {
+            if start.elapsed() >= lasts {
+                break;
+            }
+            if turn % 10 == 0 {
+                let _ = packets.send(&radiotap::for_all(&presence(), 0));
+            }
+            if talk {
+                let count = u16::try_from(*number % 0xffff).unwrap();
+                let its = write_data(ONE, TWO, count, &[0x60; 40]);
+                let _ = packets.send(&radiotap::for_one(&its));
+                guest.say(&Order::Send {
+                    number: *number,
+                    one: true,
+                    bytes: write_data(TWO, ONE, count, &[0x60; 40]),
+                });
+                (*number, came.sent) = (*number + 1, came.sent + 1);
+            }
+            for report in all(guest, Duration::from_millis(10)) {
+                match report {
+                    Report::Sent { heard: true, .. } => came.heard += 1,
+                    Report::Heard { bytes, .. } if bytes[4..10] == ONE.0 => came.others += 1,
+                    Report::Moved(served) => came.moved = Some(served.channel),
+                    _ => {}
+                }
+            }
+            if until_moved && came.moved.is_some() {
+                break;
+            }
+        }
+        came.after = start.elapsed();
+        came
+    }
+
+    pub fn run(socket: &str, card: u32, other: u32) -> u32 {
+        let mut said = Said { red: 0 };
+        let mut guest = Guest::at(socket);
+        let joined = guest.join_and_move(ONE);
+        said.is(
+            matches!(joined, Some(Report::Joined(served)) if served.channel == 6),
+            &format!("it starts on channel 6: {joined:?}"),
+        );
+        let mut wifi = Wifi::new().unwrap();
+        let owner = wifi.group_owner(other, TWO, 6, 2437).unwrap();
+        let listener = wifi.listener(other, TWO).unwrap();
+        let packets = Packets::new().unwrap();
+        packets.bind(listener).unwrap();
+        let mut number = 0;
+        let mut lasts = |talk, seconds, until_moved| {
+            let lasts = Duration::from_secs(seconds);
+            go(&mut guest, &packets, &mut number, talk, lasts, until_moved)
+        };
+        let came = lasts(false, 3, false);
+        said.is(
+            came.moved.is_none(),
+            &format!("it stays with no data: {came:?}"),
+        );
+        let came = lasts(true, 10, true);
+        said.is(
+            came.moved == Some(149) && came.after < Duration::from_secs(3),
+            &format!("it goes to channel 149 with data: {came:?}"),
+        );
+        let on = |wifi: &mut Wifi| {
+            let there = wifi.interfaces().unwrap();
+            let [name, _] = names(card);
+            there.into_iter().find(|i| i.name == name).unwrap().on
+        };
+        let is = on(&mut wifi);
+        said.is(is == [5745], &format!("the kernel has it there: {is:?}"));
+        wifi.stop(owner).unwrap();
+        wifi.begin(owner, TWO, 149, 5745).unwrap();
+        let came = lasts(true, 5, false);
+        said.is(
+            came.heard * 10 >= came.sent * 9 && came.others * 10 >= came.sent * 9,
+            &format!("frames go both ways there: {came:?}"),
+        );
+        let came = lasts(false, 20, true);
+        said.is(
+            came.moved == Some(6) && came.after > Duration::from_secs(3),
+            &format!("it comes back once no data flows: {came:?}"),
+        );
+        let is = on(&mut wifi);
+        said.is(is == [2437], &format!("the kernel has it there: {is:?}"));
+        wifi.stop(owner).unwrap();
+        wifi.begin(owner, TWO, 6, 2437).unwrap();
+        // Less than what moves it.
+        let came = lasts(true, 1, true);
+        said.is(
+            came.others > 0 && came.heard > 0,
+            &format!("and frames go both ways again: {came:?}"),
+        );
+        said.red
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::collections::{BTreeMap, BTreeSet};
@@ -252,6 +402,12 @@ mod unix {
                 return None;
             };
             self.join_on(address, told.channels)
+        }
+
+        /// The same for a guest whose process takes a move.
+        #[cfg(target_os = "linux")]
+        pub fn join_and_move(&mut self, address: Address) -> Option<Report> {
+            self.join_on(address, Channels::ALL.and_moves())
         }
 
         fn join_on(&mut self, address: Address, channels: Channels) -> Option<Report> {
@@ -941,6 +1097,12 @@ mod unix {
                 args[3].parse().expect("a card"),
                 args[4].parse().expect("an address"),
             ),
+            #[cfg(target_os = "linux")]
+            Some("moves") if args.len() == 4 => crate::moves::run(
+                &args[1],
+                args[2].parse().expect("a card"),
+                args[3].parse().expect("a card"),
+            ),
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
                 let mut ask = || match args.get(2).map(String::as_str) {
@@ -985,7 +1147,8 @@ mod unix {
                     "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44] | \
                      ask SOCKET | node SOCKET one|two SECONDS | \
                      flood SOCKET SOCKET | as SOCKET ADDRESS | \
-                     reach SOCKET CARD OTHER-CARD HOST-ADDRESS"
+                     reach SOCKET CARD OTHER-CARD HOST-ADDRESS | \
+                     moves SOCKET CARD OTHER-CARD"
                 );
                 2
             }

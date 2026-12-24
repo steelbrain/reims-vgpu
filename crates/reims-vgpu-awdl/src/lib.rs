@@ -12,6 +12,7 @@
 //!   round, as the followed node's frames give it;
 //! - [`template`] is a frame of the guest's, with its timers written as it is sent;
 //! - [`peers`] is who was heard, and when each is on this radio's channel;
+//! - [`follow`] is which channel a radio that moves is best on;
 //! - [`end`] is the whole: the guest's orders and the radio's frames in, frames for the radio and
 //!   events for the guest out.
 //!
@@ -23,8 +24,9 @@
 //! `testkit` feature's `hub` is such a service with the made-up air, and the program
 //! `reims-vgpu-awdl-air` runs it.
 //!
-//! A radio on a Linux host stays on one channel. So an end serves only the slots its radio is on
-//! that channel for, says so in every frame it sends, and tells the guest.
+//! A radio on a Linux host is on one channel at a time, and can't change it from slot to slot. So an
+//! end serves only the slots its radio is on that channel for, says so in every frame it sends, and
+//! tells the guest. The radio may move, for a file, to the channel where the other node is most.
 //!
 //! Every frame heard, and every order of a guest, is untrusted input. Nothing in either makes this
 //! crate panic, and every queue and table is bounded, each bound stated where it is kept. What is
@@ -54,6 +56,7 @@ pub mod clock;
 pub mod election;
 pub mod element;
 pub mod end;
+pub mod follow;
 pub mod frame;
 #[cfg(all(unix, any(test, feature = "testkit")))]
 pub mod hub;
