@@ -20,8 +20,14 @@
 // two-plane RGB10A8_2P_XR10 (550), YCBCR8_420_2P (500), YCBCR8_444_2P (503), YCBCR10_420_2P (505),
 // RGB8_420_2P (540), RGB8_444_2P (542) and RGB10_420_2P (543), each over a surface of its layout;
 // and R8Unorm (10) and BGRA8Unorm (80), of which nothing is mapped. Each texel is read, sampled
-// nearest and sampled linear, and every float must be the same bits. No format's texels may all
-// read alike.
+// nearest and sampled linear, and every float must be the same bits, but for the linear samples of
+// four formats. YCBCR8_420_2P's, YCBCR8_444_2P's and YCBCR10_420_2P's are converted in floats, which
+// the device rounds its own way in each kernel: they may lie 1/65536 apart. BGR10_XR_sRGB's are a filter
+// of the decoded texels at an index and the decode of a filter of the codes through an argument
+// buffer (metal2vulkan's docs/API.md, metal2vulkan-degrade-srgb-texel-decode): halfway between two
+// texels of any codes the two lie at most 0.620 apart, by the sRGB transfer, and here they may lie
+// 0.625 apart. No format's texels may all read alike. Each format's line gives the farthest its
+// linear samples lie apart.
 //
 //   planes_probe    runs every case; prints a line a case and FAIL for each check that does not
 //                   hold, then PLANES OK or PLANES FAILED with the count, and exits 0 where all hold
@@ -301,13 +307,15 @@ static void run(id<MTLCommandQueue> q, id<MTLLibrary> library, NSString *functio
 
 // A format read alike by index and by argument: its raw value, the bytes of a block of its texels
 // and the block's width, or, for one over a surface, the surface's OSType, the bytes of an element
-// of its planes, and how many texels a chroma element spans across and down.
+// of its planes, and how many texels a chroma element spans across and down; and how far apart its
+// linear samples' floats may lie, 0 for the same bits.
 struct Mapped {
 	NSUInteger format;
 	unsigned bytes, across;
 	uint32_t osType;
 	unsigned element[2], spans;
 	CFStringRef matrix;
+	float apart;
 };
 
 static uint8_t byteAt(size_t i)
@@ -405,21 +413,22 @@ static id<MTLBuffer> readsOf(id<MTLCommandQueue> q, id<MTLLibrary> library, NSSt
 
 static void runMapped(id<MTLCommandQueue> q, id<MTLLibrary> library)
 {
+	const float kRounding = 1.0f / 65536;
 	const struct Mapped formats[] = {
-	    {10, 1, 1, 0, {0, 0}, 1, NULL},
-	    {80, 4, 1, 0, {0, 0}, 1, NULL},
-	    {240, 4, 2, 0, {0, 0}, 1, NULL},
-	    {241, 4, 2, 0, {0, 0}, 1, NULL},
-	    {552, 8, 1, 0, {0, 0}, 1, NULL},
-	    {554, 4, 1, 0, {0, 0}, 1, NULL},
-	    {555, 4, 1, 0, {0, 0}, 1, NULL},
-	    {550, 0, 1, 'b3a8', {4, 1}, 1, NULL},
-	    {500, 0, 1, '420v', {1, 2}, 2, CFSTR("ITU_R_709_2")},
-	    {503, 0, 1, '444f', {1, 2}, 1, NULL},
-	    {505, 0, 1, 'x420', {2, 4}, 2, CFSTR("ITU_R_2020")},
-	    {540, 0, 1, '420f', {1, 2}, 2, NULL},
-	    {542, 0, 1, '444v', {1, 2}, 1, NULL},
-	    {543, 0, 1, 'xf20', {2, 4}, 2, NULL},
+	    {10, 1, 1, 0, {0, 0}, 1, NULL, 0},
+	    {80, 4, 1, 0, {0, 0}, 1, NULL, 0},
+	    {240, 4, 2, 0, {0, 0}, 1, NULL, 0},
+	    {241, 4, 2, 0, {0, 0}, 1, NULL, 0},
+	    {552, 8, 1, 0, {0, 0}, 1, NULL, 0},
+	    {554, 4, 1, 0, {0, 0}, 1, NULL, 0},
+	    {555, 4, 1, 0, {0, 0}, 1, NULL, 0.625f},
+	    {550, 0, 1, 'b3a8', {4, 1}, 1, NULL, 0},
+	    {500, 0, 1, '420v', {1, 2}, 2, CFSTR("ITU_R_709_2"), kRounding},
+	    {503, 0, 1, '444f', {1, 2}, 1, NULL, kRounding},
+	    {505, 0, 1, 'x420', {2, 4}, 2, CFSTR("ITU_R_2020"), kRounding},
+	    {540, 0, 1, '420f', {1, 2}, 2, NULL, 0},
+	    {542, 0, 1, '444v', {1, 2}, 1, NULL, 0},
+	    {543, 0, 1, 'xf20', {2, 4}, 2, NULL, 0},
 	};
 	for (size_t i = 0; i < sizeof formats / sizeof formats[0]; i++) {
 		@autoreleasepool {
@@ -432,20 +441,31 @@ static void runMapped(id<MTLCommandQueue> q, id<MTLLibrary> library)
 			const float *argument = readsOf(q, library, @"reads_by_argument", t, name).contents;
 			if (!check(bound != NULL && argument != NULL, name))
 				continue;
-			int wrongs[3] = {0, 0, 0};
+			int unlike[3] = {0, 0, 0}, wrong = 0;
+			float farthest = 0;
 			bool alike = true;
 			for (int k = 0; k < 3 * kTexels; k++) {
-				wrongs[k / kTexels] += memcmp(bound + 4 * k, argument + 4 * k, 16) != 0;
 				alike = alike && memcmp(bound + 4 * k, bound, 16) == 0;
+				if (memcmp(bound + 4 * k, argument + 4 * k, 16) == 0)
+					continue;
+				unlike[k / kTexels]++;
+				bool within = k >= 2 * kTexels && formats[i].apart > 0;
+				for (int c = 4 * k; c < 4 * k + 4; c++) {
+					const float apart = fabsf(bound[c] - argument[c]);
+					farthest = fmaxf(farthest, apart);
+					within = within && apart <= formats[i].apart;
+				}
+				wrong += !within;
 			}
 			const int at = (3 * kWidth + 5) * 4;
-			printf("%s: ID's upper half %#llx; of %d texels unlike: read %d, nearest %d, linear %d; "
-			       "texel (5, 3) %.5f %.5f %.5f %.5f, by argument %.5f %.5f %.5f %.5f\n",
-			       name, t.gpuResourceID._impl >> 32, kTexels, wrongs[0], wrongs[1], wrongs[2],
-			       (double)bound[at], (double)bound[at + 1], (double)bound[at + 2],
+			printf("%s: ID's upper half %#llx; of %d texels unlike: read %d, nearest %d, linear %d, "
+			       "at most %.3g apart; texel (5, 3) %.5f %.5f %.5f %.5f, "
+			       "by argument %.5f %.5f %.5f %.5f\n",
+			       name, t.gpuResourceID._impl >> 32, kTexels, unlike[0], unlike[1], unlike[2],
+			       (double)farthest, (double)bound[at], (double)bound[at + 1], (double)bound[at + 2],
 			       (double)bound[at + 3], (double)argument[at], (double)argument[at + 1],
 			       (double)argument[at + 2], (double)argument[at + 3]);
-			check(!alike && !wrongs[0] && !wrongs[1] && !wrongs[2], name);
+			check(!alike && wrong == 0, name);
 		}
 	}
 }
