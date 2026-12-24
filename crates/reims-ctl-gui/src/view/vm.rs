@@ -165,8 +165,10 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
         }
     };
     // As high as leaves what there is to do with the VM in sight below it.
+    // A picture's corners stay inside the frame's round ones.
     let framed = container(shown)
         .width(Fill)
+        .padding(if picture.is_some() { 4 } else { 0 })
         .max_height((app.size.height - 330.0).max(250.0))
         .style(|theme: &Theme| container::Style {
             background: Some(theme::SCREEN.into()),
