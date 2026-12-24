@@ -2490,6 +2490,28 @@ under btrfs, macOS 26.7.2, two rounds, NVMe without `discard`:
 | random writes, depth 1 and 32 | 7,456, 9,424 IOPS | 27,504, 27,465 IOPS |
 | Font Book's first launch | 3.13 s | 2.59 s |
 
+**What tells the controller nothing.** At each interrupt macOS writes both
+interrupt mask registers and the completion queue's doorbell, and with MSI-X
+the controller needs none of the three at once. On a Linux host KVM notes them
+and the vCPU goes on, where each write used to leave the guest for QEMU; the
+notes come ahead of the next request's doorbell (`hw/nvme/ctrl.c`,
+`nvme_note_doorbells`). **Measured** on 2026-12-24, one boot of macOS 26.7.2 on
+a Radeon 780M host, on drives with nothing behind them (`null-co`), so that
+what is left is the way through the guest and QEMU; medians of three rounds:
+
+| | each write leaves the guest | noted |
+|---|---|---|
+| writes a read at depth 1 takes to QEMU | 4.1 | 1.1 |
+| random 4 KiB reads, depth 1 and 32 | 16,538, 66,227 IOPS | 21,284, 70,810 IOPS |
+| random 4 KiB writes, depth 1 and 32 | 16,501, 67,235 IOPS | 20,667, 71,968 IOPS |
+| sequential reads | 5,045 MiB/s | 6,023 MiB/s |
+
+A read at depth 1 takes 47 us in place of 60 there. On virtio it takes 25 us.
+
+**Starting a command in its doorbell's own exit** saved nothing at depth 1 and
+lost at depth 32 in the same boot, on images 17 % of the reads and 20 % of the
+writes, so a command starts in QEMU's main loop, beside the guest's vCPU.
+
 **The guest's TRIMs**, **measured** on 2026-12-13 on the same SSD, two cold boots
 a way, each writing and deleting a 4 GiB file while a 4 KiB write with an
 `fsync` every 100 ms timed the guest's disk (a wait as in "Linux hosts: the
