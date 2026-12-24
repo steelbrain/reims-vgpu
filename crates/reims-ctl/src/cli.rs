@@ -1369,8 +1369,9 @@ pub struct Settings {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub logs: Option<bool>,
     /// Two virtio sound devices on the host's sound, a speaker and a microphone, and the HDA
-    /// controller OpenCore's boot chime plays on (default true). An arm64 VM has sound only on an
-    /// arm64 Linux host
+    /// controller OpenCore's boot chime plays on (default true). An arm64 VM has the two sound
+    /// devices alone on an arm64 Linux host, a speaker and no microphone on a Mac, and no sound on
+    /// an x86-64 host
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub audio: Option<bool>,
     /// Its network card, on user-mode NAT (default true); --network false gives it none, as an
@@ -2373,9 +2374,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         println!("{name}: {n}");
     }
     if vm.config.audio.enabled
-        && let Some(why) = crate::qemu::silent(vm.config.profile, host)
+        && let Some(lacks) = crate::qemu::lacks_sound(vm.config.profile, host)
     {
-        println!("{name} has no sound: {why}");
+        println!("{name} has {lacks}");
     }
     if vm.config.wireless {
         set_up_wireless(&vm, host);
@@ -2824,7 +2825,13 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
         match crate::qemu::silent(c.profile, host) {
             _ if !c.audio.enabled => "off".into(),
             Some(why) => format!("off: {why}"),
-            None => c.audio.backend.clone().unwrap_or_else(|| "on".into()),
+            None => {
+                let on = c.audio.backend.clone().unwrap_or_else(|| "on".into());
+                match crate::qemu::no_microphone(host) {
+                    Some(why) => format!("{on}, with no microphone: {why}"),
+                    None => on,
+                }
+            }
         },
     );
     add(

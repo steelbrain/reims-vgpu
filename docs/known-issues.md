@@ -359,11 +359,15 @@ desktop started there, as sway often is and as Reims OS's is, unless your user l
 (`loginctl enable-linger`), and one on a Linux with no systemd user session. `reims-ctl start`
 says so as it starts one.
 
-## An Apple silicon VM has sound only on an arm64 Linux host
+## An Apple silicon VM has no microphone on a Mac, and no sound on an x86-64 host
 
-On a Mac, and emulated on an x86-64 host, an Apple silicon VM has no speaker and no microphone,
-even with its audio setting on. `reims-ctl show` says so. Intel Mac VMs have sound on Linux and
-Windows hosts.
+On a Mac, an Apple silicon VM plays its sound on the Mac's sound output, in stereo, and has no
+microphone, as QEMU can't record sound on a Mac: apps in the VM find no input device. A VM you made
+before it had sound gets it at its next start, unless you turned its audio off (`reims-ctl set mac
+--audio false`). We tested it with macOS 27.3 and the sound recorded to a file, and haven't listened
+to it on a Mac's speakers. On an arm64 Linux host the VM has a speaker and a microphone, and we
+haven't tried to record there. Emulated on an x86-64 host, it has neither. `reims-ctl show` says
+what a VM has.
 
 ## With a VPN's DNS on, an online macOS install can fail to find Apple's servers
 

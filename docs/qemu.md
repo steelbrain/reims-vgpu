@@ -3104,8 +3104,11 @@ Text uses:
 
 An arm64 VM with audio on gets, under KVM, an x86-64 VM's two virtio sound
 devices on the same backend ("x86-64 macOS guests: audio", above): one with an output
-stream alone and one with an input stream alone. They follow the GPU, at the
+stream alone and one with an input stream alone. On a Mac, under HVF, it gets
+the output's alone, on QEMU's CoreAudio backend, which has no input voice, so
+that a guest records nothing there. They follow the GPU, at the
 slots QEMU picks, and there is no HDA, since Ambrosia plays no boot chime.
+Under TCG, on an x86-64 host, it has none.
 arm64 macOS's `AppleVirtIO` kext has `AppleVirtIOSound`, matching virtio
 device type 0x19 (`IOVirtIOPrimaryMatch` `0x00191af4`), and its
 `AppleVirtIOPCITransport` matches every `0x1af4` PCI device (on 14.0 and
@@ -3128,8 +3131,7 @@ under KVM on an M1 Pro, with a macOS 27.2.1 (26B131) guest:
   Virtual Sound Device"s: 2 output channels at 48 kHz as the default output,
   and 2 input channels as the default input. `afplay` in the guest plays
   through a `qemu-system-aarch64` PipeWire stream on the host's speakers.
-- Recording, and sound under TCG, are **unknown**. reims-ctl gives an arm64 VM
-  sound under KVM alone (`crates/reims-ctl/src/qemu.rs`, `vmapple`).
+- Recording, and sound under TCG, are **unknown**.
 
 **Measured** under HVF on an M3 Max, 2026-12-23 and 24, with QEMU's queues of
 64 entries: 10 of 83 boots of macOS 27.3 with both devices stopped for minutes
@@ -3144,6 +3146,15 @@ memory is over a page. With 16 KiB pages that takes 256 entries, which
 `virtio-sound-pci` has (`VIRTIO_SND_QUEUE_SIZE`). virtio-net's control queue,
 which `vmapple` does not offer, has 64. The guest's driver and its memory are
 the same under KVM, where the stall was not looked for.
+
+QEMU calls the Mac's audio service on a queue of its own, so that a device
+that is slow to start, as Bluetooth's are, or a service that hangs never holds
+the VM (`audio/coreaudio.m`). Where the Mac has no output device, or 2 s after
+one last took sound, the guest's sound is dropped at its rate, and a device
+that comes is taken. `tests/unit/test-coreaudio-voice.c` holds that without a
+Mac's audio service. The Mac converts the guest's rate and channels, and the
+device keeps its own. The driver's traces (`coreaudio_*`) say how long each
+call took. No run has opened a real device yet, so its sound is **unknown**.
 
 ### arm64 guests: a request to a running vCPU
 

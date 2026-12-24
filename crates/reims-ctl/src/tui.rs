@@ -2623,12 +2623,15 @@ impl App {
             fields.push(self.gpu_field(&c.gpu).show_if("graphics", LIBRARY));
         }
         // Not where the VM has no sound devices either way (crate::qemu::has_sound).
-        if !arm64 || c.profile.accel(self.host) == "kvm" {
+        if crate::qemu::silent(c.profile, self.host).is_none() {
             fields.push(Field::toggle(
                 "audio",
                 "Audio",
                 c.audio.enabled,
-                if arm64 {
+                if crate::qemu::no_microphone(self.host).is_some() {
+                    "A virtio sound device on the Mac's sound, a speaker. The VM has no \
+                     microphone: QEMU can't record sound on a Mac."
+                } else if arm64 {
                     "Two virtio sound devices on the host's sound, a speaker and a microphone."
                 } else {
                     "Two virtio sound devices on the host's sound, a speaker and a microphone, and \
@@ -2802,10 +2805,8 @@ impl App {
                 self.spawn_for(f, &name, "creating", move |p| {
                     let vm = create::create(spec, host, p)?;
                     if vm.config.profile == Profile::VmappleArm64 {
-                        let sound = match crate::qemu::silent(vm.config.profile, host) {
-                            Some(why) => format!(" · no sound: {why}"),
-                            None => String::new(),
-                        };
+                        let sound = crate::qemu::lacks_sound(vm.config.profile, host)
+                            .map_or(String::new(), |lacks| format!(" · {lacks}"));
                         return Ok(format!(
                             "created {} in {}: its macOS is restored · s starts it, and its \
                              first start makes its Data volume and starts it again{sound}",
@@ -6437,8 +6438,8 @@ mod tests {
 
     /// An arm64 VM's edit form has what `reims-ctl set` takes for one: no graphics, disk
     /// controller, installer or boot selection, a GPU where the host lets it pick one, Audio under
-    /// KVM, where the VM has sound, and Wireless on Linux. A save changes what was edited and
-    /// keeps the rest, Audio where the form does not show it too.
+    /// KVM and HVF, where the VM has sound, and Wireless on Linux. A save changes what was edited
+    /// and keeps the rest, Audio where the form does not show it too.
     #[test]
     fn an_arm64_vm_s_edit_form_has_what_an_arm64_vm_has() {
         let mut arm = vm_row("a");
@@ -6457,7 +6458,7 @@ mod tests {
         let vm = app.rows[0].vm.clone().unwrap();
         let host = |os, arch| Host { os, arch };
         for (host, gpu, audio, wireless) in [
-            (host(Os::Mac, Arch::Aarch64), false, false, false),
+            (host(Os::Mac, Arch::Aarch64), false, true, false),
             (host(Os::Linux, Arch::Aarch64), true, true, true),
             (host(Os::Linux, Arch::X86_64), true, false, true),
         ] {
