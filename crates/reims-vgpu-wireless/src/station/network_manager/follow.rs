@@ -8,6 +8,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use super::super::host::{admits, hex};
 use super::super::{
     Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Secret, Security,
 };
@@ -1516,13 +1517,6 @@ fn refusal(error: &str) -> JoinFailure {
     }
 }
 
-/// Whether a network of the security `offered` lets in a station that comes with `asked`.
-fn admits(offered: Security, asked: Security) -> bool {
-    offered == asked
-        || offered == Security::Wpa2Wpa3 && asked != Security::Open
-        || asked == Security::Wpa2Wpa3 && offered != Security::Open
-}
-
 /// Whether a profile is for the network `name`: its priority and the time it was last used, by
 /// which NetworkManager puts profiles in order. The host's own hotspots and networks without
 /// access points are not.
@@ -1574,15 +1568,4 @@ fn fits(settings: &Value, join: &Join, device: (Option<&str>, Option<&str>)) -> 
         && address("bssid")
             .is_none_or(|bound| bound.is_empty() || join.bssid.is_none_or(|bssid| bound == bssid))
         && open == (join.security == Security::Open)
-}
-
-/// The key as NetworkManager takes one that is no password: 64 hex digits.
-fn hex(key: &[u8]) -> Secret {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = Secret(Vec::with_capacity(2 * key.len()));
-    for byte in key {
-        text.0.push(DIGITS[usize::from(byte >> 4)]);
-        text.0.push(DIGITS[usize::from(byte & 15)]);
-    }
-    text
 }

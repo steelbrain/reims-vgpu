@@ -75,6 +75,7 @@ use parking_lot::Mutex;
 
 use self::bus::{Incoming, Message};
 use self::follow::Follower;
+use super::host::{Asker, Does, Look, Waiting, Way, Word, now, thread};
 use super::{Join, Name, Radio, Reports};
 
 /// The system bus.
@@ -133,71 +134,44 @@ impl From<Refusal> for io::Error {
     }
 }
 
-/// What was asked last about scans.
-enum Look {
-    For(Option<Name>),
-    Stop,
-}
-
-/// What was asked last about joins.
-enum Way {
-    To(Join),
-    GiveUp,
-}
-
-/// What the radio was asked and its thread has not taken yet: the newest alone, which each time
-/// makes up for the ones before it, so that a guest that asks without end fills no memory.
-#[derive(Default)]
-struct Waiting {
-    look: Option<Look>,
-    /// To leave, before `way`.
-    leave: bool,
-    way: Option<Way>,
-}
-
-impl Waiting {
-    fn is_empty(&self) -> bool {
-        self.look.is_none() && !self.leave && self.way.is_none()
+impl Does for Follower {
+    fn scan(&mut self, name: Option<&Name>, now: Instant) {
+        self.scan(name, now);
     }
 
-    /// Any join is over with it.
-    fn leave(&mut self) {
-        self.leave = true;
-        self.way = None;
+    fn stop_scan(&mut self) {
+        self.stop_scan();
     }
 
-    fn carry_out(self, follower: &mut Follower, now: Instant) {
-        match self.look {
-            Some(Look::For(name)) => follower.scan(name.as_ref(), now),
-            Some(Look::Stop) => follower.stop_scan(),
-            None => {}
-        }
-        if self.leave {
-            follower.leave();
-        }
-        match self.way {
-            Some(Way::To(join)) => follower.join(join, now),
-            Some(Way::GiveUp) => follower.give_up_join(),
-            None => {}
-        }
+    fn join(&mut self, join: Join, now: Instant) {
+        self.join(join, now);
     }
 
-    /// Answers a scan and a join as failed. To leave or give up is no question, and is done.
-    fn refuse(self, follower: &mut Follower, now: Instant) {
-        let scans = matches!(self.look, Some(Look::For(_)));
-        let joins = matches!(self.way, Some(Way::To(_)));
-        let rest = Waiting {
-            look: self.look.filter(|_| !scans),
-            leave: self.leave,
-            way: self.way.filter(|_| !joins),
-        };
-        rest.carry_out(follower, now);
-        if scans {
-            follower.refuse_scan();
-        }
-        if joins {
-            follower.refuse_join();
-        }
+    fn give_up_join(&mut self, _: Instant) {
+        self.give_up_join();
+    }
+
+    fn leave(&mut self, _: Instant) {
+        self.leave();
+    }
+}
+
+/// Answers a scan and a join that wait as failed. To leave or give up is no question, and is
+/// done.
+fn refuse(waits: Waiting, follower: &mut Follower, now: Instant) {
+    let scans = matches!(waits.look, Some(Look::For(_)));
+    let joins = matches!(waits.way, Some(Way::To(_)));
+    let rest = Waiting {
+        look: waits.look.filter(|_| !scans),
+        leave: waits.leave,
+        way: waits.way.filter(|_| !joins),
+    };
+    rest.carry_out(follower, now);
+    if scans {
+        follower.refuse_scan();
+    }
+    if joins {
+        follower.refuse_join();
     }
 }
 
@@ -223,7 +197,7 @@ fn serve(
     if takes {
         waits.carry_out(follower, now);
     } else if stuck.take().is_some() {
-        waits.refuse(follower, now);
+        refuse(waits, follower, now);
     }
 }
 
@@ -239,14 +213,17 @@ enum Told {
     End,
 }
 
-/// The host's radio. Its threads end once it is dropped.
-pub struct NetworkManager {
-    told: Sender<Told>,
-    waiting: Arc<Mutex<Waiting>>,
+impl Word for Told {
+    const ASKED: Told = Told::Asked;
+    const END: Told = Told::End;
 }
+
+/// The host's radio.
+pub struct NetworkManager;
 
 impl NetworkManager {
     /// The host's radio, whose connection, where there is one, is reported before this returns.
+    /// Its threads end once it is dropped.
     ///
     /// # Errors
     /// A [`Refusal`], within 10 s, or the host's own where it starts no thread.
@@ -269,68 +246,8 @@ impl NetworkManager {
         thread("reims-vgpu.station-network-manager", move || {
             run(follower, &path, &hears, &again, &waits);
         })?;
-        Ok(Box::new(NetworkManager { told, waiting }))
+        Ok(Box::new(Asker::new(told, waiting)))
     }
-
-    fn tell(&self, told: Told) {
-        // The thread outlives the radio.
-        let _ = self.told.send(told);
-    }
-
-    fn ask(&self, ask: impl FnOnce(&mut Waiting)) {
-        let mut waiting = self.waiting.lock();
-        let first = waiting.is_empty();
-        ask(&mut waiting);
-        drop(waiting);
-        if first {
-            self.tell(Told::Asked);
-        }
-    }
-}
-
-impl Radio for NetworkManager {
-    fn scan(&mut self, name: Option<&Name>) {
-        self.ask(|waiting| waiting.look = Some(Look::For(name.cloned())));
-    }
-
-    fn stop_scan(&mut self) {
-        self.ask(|waiting| waiting.look = Some(Look::Stop));
-    }
-
-    fn join(&mut self, join: Join) {
-        self.ask(|waiting| waiting.way = Some(Way::To(join)));
-    }
-
-    fn give_up_join(&mut self) {
-        self.ask(|waiting| waiting.way = Some(Way::GiveUp));
-    }
-
-    fn leave(&mut self) {
-        self.ask(Waiting::leave);
-    }
-}
-
-impl Drop for NetworkManager {
-    fn drop(&mut self) {
-        self.tell(Told::End);
-    }
-}
-
-fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    #[allow(
-        clippy::disallowed_types,
-        reason = "the radio's own threads, which call no driver"
-    )]
-    std::thread::Builder::new().name(name.into()).spawn(body)?;
-    Ok(())
-}
-
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the time a host's service takes, which no guest's clock knows of"
-)]
-fn now() -> Instant {
-    Instant::now()
 }
 
 /// Connects `follower` to the bus and reads NetworkManager's state, or finds that it does not

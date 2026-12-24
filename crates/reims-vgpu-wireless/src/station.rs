@@ -39,6 +39,8 @@
 //! Names, addresses and keys never go to a log: none of these types can be printed.
 
 mod elements;
+#[cfg(target_os = "linux")]
+mod host;
 pub mod made_up;
 #[cfg(target_os = "linux")]
 pub mod network_manager;
