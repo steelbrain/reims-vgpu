@@ -5897,8 +5897,7 @@ mod tests {
         let parts = parts_of_1k(&calls);
         assert!(parts.iter().all(|p| p.1 == image), "out of the image");
         // (the surface's byte, the piece's, the texels) of each part, in the rounds' order.
-        let got: Vec<(u64, u64, Arg)> =
-            (parts.iter().map(|p| (p.0, p.3, p.4.clone()))).collect();
+        let got: Vec<(u64, u64, Arg)> = (parts.iter().map(|p| (p.0, p.3, p.4.clone()))).collect();
         assert_eq!(
             got,
             [
@@ -5928,8 +5927,8 @@ mod tests {
     /// A promotion between the rounds of a long straight download leaves the plain image as the
     /// first round found it: nothing writes it, the texture made over it is a view of the storage
     /// image, and a command buffer that writes the surface waits for the last round. The later
-    /// rounds copy out of the plain image, which the download alone keeps once the caches let go
-    /// of it, until it lands (`surface_cache`'s `RoundsFrom`)
+    /// rounds copy out of the plain image, which stays until the download landed, though the
+    /// texture made over it goes meanwhile (`surface_cache`'s `RoundsFrom`)
     #[test]
     fn a_promotion_between_a_long_downloads_rounds_leaves_its_image_unwritten() {
         use reims_vgpu_vulkan::core::platform::ObjId;
@@ -5952,9 +5951,8 @@ mod tests {
         let moved = retargets(&calls);
         assert_eq!(moved.len(), 1, "{moved:?}");
         assert_eq!((moved[0].0, moved[0].1), (named, storage), "promoted");
-        assert_eq!(r.dec.caches().counts().shapes.promoted_let_go, 1);
         let alive = |r: &Rig| r.p.world().find(ObjId(plain)).is_some();
-        assert!(alive(&r), "the download keeps it");
+        assert!(alive(&r), "its later rounds read it");
         let own = (calls.iter())
             .find(|c| c.sel == "encodeSignalEvent:value:" && c.args[1].as_u64() == Some(1))
             .and_then(|c| c.args[0].as_obj())
@@ -5977,7 +5975,9 @@ mod tests {
             .chain(texture_copies(&calls).iter().map(|c| c.1))
             .any(|into| into == plain);
         assert!(!written, "nothing into it");
-        assert!(!alive(&r), "let go of once it landed");
+        use_surfaces(&mut r, 1, 0x103, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert!(!alive(&r), "let go of at the first begin once it landed");
     }
 
     /// A shape is not moved in place over its pages while a download into them is on its way, as
@@ -8242,10 +8242,11 @@ mod tests {
     }
 
     /// A copy of the cache into the surface's pages in flight (a download of a shader's write)
-    /// refuses a make in place over them as `busy`: the copy would land between the make's copy of
-    /// the bytes out and its copy of them back, which would lose it. Here the copy lands inside
+    /// refuses a make in place over them as `busy`, before the platform is asked: the pages lack
+    /// its bytes, and it would land between the copy out and the copy back of a make that copies
+    /// the pages' bytes, which would lose it. Here the copy lands inside
     /// the make's span where the make goes on; refused, it lands after, and the pages keep it
-    /// (`shapes`, "The hold").
+    /// (`shapes`, "In place").
     #[test]
     fn a_copy_into_the_pages_in_flight_refuses_the_make_in_place() {
         let mut r = shaped_staged();
@@ -8274,7 +8275,7 @@ mod tests {
         let code = "rt-shape-in-place-refused-busy";
         let was = counted(code);
         writable_pitched(&mut r, 27, 0, 256);
-        assert_eq!(made.lock().len(), 1, "asked");
+        assert!(made.lock().is_empty(), "not asked");
         assert_eq!(counted(code) - was, 1);
         assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
         complete_staged(&r);
