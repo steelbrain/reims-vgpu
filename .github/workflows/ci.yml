@@ -61,6 +61,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - &install-packages
         name: Install packages
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           . .github/retry.sh
@@ -68,6 +69,7 @@ jobs:
           retry apt_install "${packages[@]}"
       - &install-rust
         name: Install Rust
+        timeout-minutes: 10
         run: |
           . .github/retry.sh
           retry rustup toolchain install
@@ -85,10 +87,12 @@ jobs:
       # lines, which cargo's first resolve writes back, here as in the build.
       - &fetch-crates
         name: Fetch crates
+        timeout-minutes: 10
         run: |
           . .github/retry.sh
           retry cargo fetch
       - name: Install cbindgen
+        timeout-minutes: 15
         run: |
           . .github/retry.sh
           retry cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
@@ -125,6 +129,7 @@ jobs:
       # x86_64-pc-windows-gnullvm; clang, for the Ambrosia module reims-ctl's build makes;
       # qemu-utils, for the tests' qemu-img.
       - name: Install packages
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           . .github/retry.sh
@@ -141,6 +146,7 @@ jobs:
       # --locked, as scripts/install-ctl.sh builds them.
       - &fetch-ctl-crates
         name: Fetch crates
+        timeout-minutes: 10
         run: |
           . .github/retry.sh
           retry cargo fetch --locked --manifest-path crates/reims-ctl/Cargo.toml
@@ -206,6 +212,7 @@ jobs:
           submodules: true
       # QEMU's build tools and the libraries it links, as scripts/install-ctl.sh installs them.
       - name: Install packages
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           . .github/retry.sh
@@ -396,6 +403,7 @@ jobs:
       # (run 47448102351: HTTP/2 PROTOCOL_ERROR), so pacman tries three times, keeping in the
       # package cache what each try fetched.
       - name: Add cc and git to the image
+        timeout-minutes: 10
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
         run: |
@@ -500,6 +508,7 @@ jobs:
       # MinGW's gcc and ar, for the C ring's build script compiles in clippy for
       # x86_64-pc-windows-gnullvm; and QEMU, for the tests' qemu-img.
       - name: Install mingw-w64 and QEMU
+        timeout-minutes: 10
         run: |
           . .github/retry.sh
           retry brew install mingw-w64 qemu
@@ -547,6 +556,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        timeout-minutes: 10
         with:
           msystem: CLANG64
           path-type: inherit
@@ -555,6 +565,7 @@ jobs:
             mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
       - &install-rust-windows
         name: Install Rust
+        timeout-minutes: 10
         run: |
           . .github/retry.sh
           channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
@@ -594,6 +605,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        timeout-minutes: 10
         with:
           msystem: CLANG64
           path-type: inherit
@@ -614,6 +626,7 @@ jobs:
           path: ${{ runner.temp }}/qemu-img
           key: release-qemu-img-${{ env.QEMU_IMG_SHA256 }}
       - name: Get a release's qemu-img
+        timeout-minutes: 15
         if: steps.qemu-img.outputs.cache-hit != 'true'
         run: |
           . .github/retry.sh

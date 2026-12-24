@@ -138,11 +138,14 @@ jobs:
       # GitHub's Ubuntu runners hold and install-ctl.sh does not install, so that QEMU keeps its
       # -sandbox, as the archives built on those runners had it.
       - name: The container's git, sudo and libseccomp
+        timeout-minutes: 10
         if: matrix.container
         run: |
           echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates sudo libseccomp-dev
+          packages=(git ca-certificates sudo libseccomp-dev)
+          fetch() { timeout 60 apt-get update && timeout 120 apt-get install -y --no-install-recommends --download-only "${packages[@]}"; }
+          fetch || fetch
+          apt-get install -y --no-install-recommends "${packages[@]}"
           git config --global --add safe.directory '*'
       # vendor/qemu alone, at its gitlink; none of QEMU's own submodules.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,6 +156,7 @@ jobs:
       # MSYS2, brought up to date as install.ps1 does before install-ctl.sh; install-ctl.sh
       # installs CLANG64's packages.
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        timeout-minutes: 10
         if: runner.os == 'Windows'
         with:
           msystem: CLANG64
@@ -163,6 +167,7 @@ jobs:
       # root. It may run sudo for its packages alone. The host's checks for VMs are skipped: a
       # runner runs none.
       - name: scripts/install-ctl.sh
+        timeout-minutes: 90
         env:
           REIMS_INSTALL_SKIP_HOST_CHECKS: '1'
           XDG_DATA_HOME: ${{ runner.temp }}/stage/data
@@ -196,6 +201,7 @@ jobs:
       # by install-ctl.sh and by that install's `reims-ctl update`; their reims-ctl must
       # print the archive's version line.
       - name: A user's install and update print the archive's version
+        timeout-minutes: 40
         if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
         env:
           ARCHIVE: ${{ steps.pack.outputs.archive }}
@@ -233,10 +239,11 @@ jobs:
       # tree as an archive): build-pkgs.sh reads the commit's version and clones it.
       - &install-git
         name: Install git
+        timeout-minutes: 10
         run: |
           pacman-key --init
           pacman-key --populate archlinux
-          pacman -Syu --noconfirm --needed git
+          pacman -Syu --noconfirm --needed git || pacman -Syu --noconfirm --needed git
       # The whole tree: reims-vgpu's build clones it, and fetches vendor/qemu into the clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
