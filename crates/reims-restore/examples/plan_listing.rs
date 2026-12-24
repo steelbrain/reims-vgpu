@@ -124,7 +124,8 @@ fn main() -> Result<()> {
         policy_recovery: ("POLICY.recovery.img4".into(), b("policy recovery")),
         recovery_os_policy: b("recovery os policy"),
         ronh: "RONH".into(),
-        eacs_store: Uuid::nil(),
+        eacs_store: Some(Uuid::nil()),
+        records: Vec::new(),
     })?;
     let masks = [
         (args.group.to_string().to_uppercase(), "<G>"),
