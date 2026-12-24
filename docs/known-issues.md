@@ -436,9 +436,11 @@ VM](wireless.md)):
   for VMs you trust.
 - The guest can't connect to a Bluetooth device that your computer has connected. Disconnect it there
   first.
-- If the guest's Bluetooth devices stop working after you installed the Bluetooth sharing service
-  again, or after your computer's Bluetooth adapter was off or unplugged, turn Bluetooth off and on
-  in the guest, where macOS shows it as on meanwhile. You don't have to pair the devices again.
+- The guest's Bluetooth devices stop working while your computer's Bluetooth adapter is off or
+  unplugged, and while you install the Bluetooth sharing service again. macOS shows Bluetooth as on
+  meanwhile. They come back by themselves, often within seconds and at most about 5 minutes after
+  the adapter or the service is back. To have them back sooner, turn Bluetooth off and on in the
+  guest. You don't have to pair them again.
 - If you put a Bluetooth device into pairing mode and pair it in the guest, you have to pair it with
   your computer again before your computer can use it.
 - A Bluetooth device you paired only in the guest waits for that VM. To use it on your computer,
