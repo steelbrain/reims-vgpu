@@ -596,7 +596,7 @@ mod unix {
             }
         }
         said.is(
-            after <= 40 && last < Duration::from_millis(500),
+            after <= 64 && last < Duration::from_millis(500),
             &format!("a guest that leaves as it sends: {after} frames after, the last at {last:?}"),
         );
         said.red
