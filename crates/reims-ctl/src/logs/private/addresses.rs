@@ -152,9 +152,11 @@ fn ip(text: &[u8], line: &[u8]) -> Option<(usize, String)> {
             Some(rest) if !rest.ends_with(':') => rest,
             _ => said,
         };
-        // A name in C++ can have the form too, `add::dead`.
         let ip: Ipv6Addr = said.parse().ok()?;
-        said.bytes().any(|b| b.is_ascii_digit()).then_some(())?;
+        // A name in C++ can have the form too, `add::dead`: two parts at most, and no digit.
+        let parts = said.split(':').filter(|part| !part.is_empty()).count();
+        let name = parts <= 2 && !said.bytes().any(|b| b.is_ascii_digit());
+        (!name).then_some(())?;
         let nobodys =
             ip.is_loopback() || ip.is_unspecified() || ip.segments()[..4] == [0xfec0, 0, 0, 0];
         (!nobodys).then(|| (said.len(), ip.to_string()))
@@ -192,6 +194,11 @@ mod tests {
                 "to <IP 1>. Then <IP 4>:80",
             ),
             ("8 groups 02:00:00:0a:00:00:00:0b", "8 groups <address 3>"),
+            // No digit, as a C++ name, but more parts.
+            (
+                "from fdab:cdef::feed:beef, dead::beef:cafe",
+                "from <IP 5>, <IP 6>",
+            ),
         ] {
             assert_eq!(hides(text), said);
         }
