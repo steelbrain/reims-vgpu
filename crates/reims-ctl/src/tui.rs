@@ -450,6 +450,8 @@ struct HostWireless {
     check: fn(&Vm, Host) -> Result<(), crate::wireless::Refusal>,
     /// Whether to offer the Bluetooth sharing service.
     offers_service: fn(&Vm, Host) -> bool,
+    /// Installs it, on the plain terminal.
+    install_service: fn(Host) -> Result<String>,
 }
 
 struct App {
@@ -545,6 +547,7 @@ impl App {
             host_wireless: HostWireless {
                 check: crate::wireless::check_vm,
                 offers_service: crate::wireless::can_install_the_service,
+                install_service: |host| bluetooth_sharing::install(host, &|_| true),
             },
             macos_versions: None,
             ipsw_catalog: None,
@@ -1135,9 +1138,8 @@ impl App {
     /// Installs the host's Bluetooth sharing service on the plain terminal, where sudo asks for the
     /// password: [`sharing_offer`] had the yes to it.
     fn install_sharing(&mut self, terminal: &mut DefaultTerminal, vm: &str) -> Result<()> {
-        let host = self.host;
-        let install = || bluetooth_sharing::install(host, &|_| true);
-        match self.on_plain_terminal(terminal, install)? {
+        let (host, install) = (self.host, self.host_wireless.install_service);
+        match self.on_plain_terminal(terminal, || install(host))? {
             Ok(said) => self.say(&said, Level::Ok),
             Err(e) => self.failed(vm, format!("{e:#}")),
         }
@@ -4659,34 +4661,17 @@ mod tests {
         assert!(out.status.success(), "{said}");
     }
 
-    /// The interface whose terminal closes ends as at a quit, its work undone first, and neither
-    /// dies of the signal nor reads the dead terminal for ever. The test runs itself again on a
-    /// terminal of its own, with a restore that waits to be stopped.
+    /// The test `name` run again, with `var` set to `dir`, on a terminal of its own, 100 columns by
+    /// 30 rows: its process, and what it shows there, where what is written is typed.
     #[cfg(unix)]
-    #[test]
-    fn a_closed_terminal_ends_the_interface_as_a_quit_does() {
-        use std::io::Read;
+    fn on_a_terminal(
+        name: &str,
+        var: &str,
+        dir: &std::path::Path,
+    ) -> (std::process::Child, std::fs::File) {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
         use std::ptr::null_mut;
-        const CHILD: &str = "REIMS_CTL_TEST_CLOSED_TERMINAL";
-        if let Some(dir) = std::env::var_os(CHILD) {
-            let dir = PathBuf::from(dir);
-            let restore = crate::restore::RUNNING.one();
-            let undone = dir.join("undone");
-            std::thread::spawn(move || {
-                while !crate::restore::cancel_flag().load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                // The word of the terminal's close is printed first, and must not end the process.
-                std::thread::sleep(Duration::from_millis(200));
-                std::fs::write(undone, "").unwrap();
-                drop(restore);
-            });
-            std::fs::write(dir.join("ended"), format!("{:?}", run())).unwrap();
-            return;
-        }
-        let env = crate::testenv::Env::new("tui-closed");
         let (mut ours, mut theirs) = (-1, -1);
         // SAFETY: openpty fills the two descriptors, which these then own; the names, modes and
         // size are optional.
@@ -4705,11 +4690,10 @@ mod tests {
             assert_eq!(libc::ioctl(theirs, libc::TIOCSWINSZ, &size), 0);
             (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
         };
-        let name = "tui::tests::a_closed_terminal_ends_the_interface_as_a_quit_does";
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args([name, "--exact", "--nocapture", "--test-threads=1"])
-            .env(CHILD, &env.root)
+            .env(var, dir)
             .env("TERM", "xterm-256color");
         let fd = theirs.as_raw_fd();
         // SAFETY: login_tty makes the terminal the new process's own and its stdin, stdout and
@@ -4720,9 +4704,36 @@ mod tests {
                 _ => Err(std::io::Error::last_os_error()),
             });
         }
-        let mut child = child.spawn().unwrap();
-        drop(theirs);
-        let mut screen = std::fs::File::from(ours);
+        (child.spawn().unwrap(), std::fs::File::from(ours))
+    }
+
+    /// The interface whose terminal closes ends as at a quit, its work undone first, and neither
+    /// dies of the signal nor reads the dead terminal for ever. The test runs itself again on a
+    /// terminal of its own, with a restore that waits to be stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_terminal_ends_the_interface_as_a_quit_does() {
+        use std::io::Read;
+        const CHILD: &str = "REIMS_CTL_TEST_CLOSED_TERMINAL";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let restore = crate::restore::RUNNING.one();
+            let undone = dir.join("undone");
+            std::thread::spawn(move || {
+                while !crate::restore::cancel_flag().load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // The word of the terminal's close is printed first, and must not end the process.
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(undone, "").unwrap();
+                drop(restore);
+            });
+            std::fs::write(dir.join("ended"), format!("{:?}", run())).unwrap();
+            return;
+        }
+        let env = crate::testenv::Env::new("tui-closed");
+        let name = "tui::tests::a_closed_terminal_ends_the_interface_as_a_quit_does";
+        let (mut child, mut screen) = on_a_terminal(name, CHILD, &env.root);
         let mut said = Vec::new();
         let mut some = [0; 4096];
         // Drawn: "No VMs yet. Press n to create one."
@@ -6081,6 +6092,7 @@ mod tests {
         app.host_wireless = HostWireless {
             check: |_, _| Ok(()),
             offers_service: if lacks { |_, _| true } else { |_, _| false },
+            install_service: |_| bail!("a test installs nothing"),
         };
         app.reload().unwrap();
         app.table.select(Some(0));
@@ -6140,6 +6152,93 @@ mod tests {
             press(&mut app, [KeyCode::Esc]);
             assert_eq!(asks_of_sharing(&app), on);
         }
+    }
+
+    /// A yes to the sharing service leaves the interface's screen for the plain terminal, where the
+    /// install's program asks for the password and has what is typed, and comes back to say how it
+    /// went; Ctrl-C there ends that program alone. A shell that asks for a password stands in for
+    /// the install and its sudo. The test runs itself again on a terminal of its own.
+    #[cfg(unix)]
+    #[test]
+    fn the_sharing_service_is_installed_on_the_plain_terminal() {
+        use std::io::{Read, Write};
+        const CHILD: &str = "REIMS_CTL_TEST_SHARING_TERMINAL";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let ended = || -> Result<()> {
+                let mut terminal = ratatui::try_init()?;
+                let mut app = App::with(LINUX);
+                app.host_wireless.install_service = |_| {
+                    let asks = "printf 'stand-in-password:'; read -r p; [ \"$p\" = made-up ]";
+                    let mut sh = std::process::Command::new("/bin/sh");
+                    sh.args(["-c", asks]);
+                    match crate::os::run_in_terminal(sh)?.success() {
+                        true => Ok("stand-in-agreed".into()),
+                        false => bail!("stand-in-refused"),
+                    }
+                };
+                for _ in 0..2 {
+                    app.quit = false;
+                    app.overlay = Some(sharing_offer("t".into()));
+                    terminal.clear()?;
+                    app.run(&mut terminal)?;
+                }
+                app.hand_over()
+            };
+            let ended = format!("{:?}", ended());
+            crate::os::restore_terminal();
+            std::fs::write(PathBuf::from(dir).join("ended"), ended).unwrap();
+            return;
+        }
+        let env = crate::testenv::Env::new("tui-sharing-terminal");
+        let name = "tui::tests::the_sharing_service_is_installed_on_the_plain_terminal";
+        let (mut child, mut keys) = on_a_terminal(name, CHILD, &env.root);
+        let mut screen = keys.try_clone().unwrap();
+        let (tx, shown) = channel();
+        std::thread::spawn(move || {
+            let mut some = [0; 4096];
+            while let Ok(n @ 1..) = screen.read(&mut some) {
+                if tx.send(some[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        // Types `keys` once the terminal has shown `word`, and gives what it showed until then. The
+        // interface draws no blanks, so it is one word.
+        let mut said = String::new();
+        let mut once = |word: &str, typed: &[u8]| -> String {
+            while !said.contains(word) {
+                match shown.recv_timeout(Duration::from_secs(30)) {
+                    Ok(some) => said.push_str(&String::from_utf8_lossy(&some)),
+                    Err(e) => panic!("no {word}: {e}: {said:?}"),
+                }
+            }
+            keys.write_all(typed).unwrap();
+            std::mem::take(&mut said)
+        };
+        const LEAVES: &str = "\x1b[?1049l";
+        const COMES_BACK: &str = "\x1b[?1049h";
+        for (typed, says) in [
+            (&b"made-up\n"[..], "stand-in-agreed"),
+            (b"\x03", "stand-in-refused"),
+        ] {
+            // Right, to Install, and Enter.
+            once("trust.", b"\x1b[C\r");
+            assert!(once("stand-in-password:", typed).contains(LEAVES));
+            assert!(once(says, b"q").contains(COMES_BACK));
+        }
+        // Its end closes the terminal.
+        let end = loop {
+            if let Err(e) = shown.recv_timeout(Duration::from_secs(30)) {
+                break e;
+            }
+        };
+        if end == std::sync::mpsc::RecvTimeoutError::Timeout {
+            child.kill().unwrap();
+        }
+        let status = child.wait().unwrap();
+        let ended = std::fs::read_to_string(env.root.join("ended"));
+        assert_eq!(ended.ok().as_deref(), Some("Ok(())"), "{status}");
+        assert!(status.success(), "{status}");
     }
 
     /// The edit form's extra QEMU args and extra environment refuse a backslash typed outside
