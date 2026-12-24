@@ -215,7 +215,11 @@ pub fn choose(arg: &str, devices: &[HostDevice]) -> Result<Webcam> {
     let arg = arg.trim();
     let written = Webcam::parse(arg);
     let cams = cameras(devices);
-    let choice = |d: &HostDevice| Ok(Webcam::Device(usb::choice_of(d, devices)));
+    // As the settings hold it, without the device's name: a save reads back what it wrote, and is
+    // refused where that is not what it was given.
+    let choice = |d: &HostDevice| {
+        Webcam::parse(&Webcam::Device(usb::choice_of(d, devices)).to_string())
+    };
     if let Ok(w @ (Webcam::Off | Webcam::Default)) = written {
         return Ok(w);
     }
@@ -535,6 +539,20 @@ mod tests {
         assert_eq!(choose("3", &two).unwrap().to_string(), "046d:0825@3-2");
         let e = format!("{:#}", choose("desk", &two).unwrap_err());
         assert!(e.contains("names several webcams"), "{e}");
+    }
+
+    /// A VM's settings, saved before it had a webcam, are saved over with each choice of one.
+    #[test]
+    fn a_chosen_webcam_is_saved_over_the_settings() {
+        let ds = devices();
+        let file = std::path::Path::new("vm.toml");
+        let mut c = q35_vm().config;
+        let mut old = toml::to_string_pretty(&c).unwrap();
+        for a in ["default", "desk", "1", "0c45:6366", "3-1", "off"] {
+            c.webcam = choose(a, &ds).unwrap();
+            old = crate::record::text_over(&c, file, Some(&old), &[]).unwrap();
+            assert_eq!(toml::from_str::<VmConfig>(&old).unwrap().webcam, c.webcam);
+        }
     }
 
     /// Linux hosts give any VM a webcam and Windows hosts an x86-64 one; elsewhere a VM whose
