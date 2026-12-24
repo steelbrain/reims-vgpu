@@ -331,10 +331,12 @@ impl RtPlatform {
     }
 
     /// The most bytes of the host's memory each device the platform makes from now on may hold
-    /// at once for the guest, `bytes` (`None`: no limit): the pool's Shared allocations and the
-    /// Private memory that spilled out of the GPU's Private memory type, which rt counts
-    /// (`Gauges::host_bytes`) and refuses an allocation past, before it calls the driver (rt's
-    /// `DeviceOptions::host_memory_limit`, `Limit::HostMemory`). A graphics device states the
+    /// at once for the guest, `bytes` (`None`: no limit): the pool's Shared allocations and, where
+    /// the GPU shares the host's memory, its Private memory and textures, else the Private memory
+    /// that spilled out of the GPU's Private memory type, which rt counts (`Gauges::host_bytes`)
+    /// and refuses an allocation past, before it calls the driver (rt's
+    /// `DeviceOptions::host_memory_limit`, `Limit::HostMemory`). A GPU that shares the host's
+    /// memory may be held to less (`device::open`). A graphics device states the
     /// guest's RAM before it asks for its device (reims-vgpu's `ApiPlatform::limit_host_memory`),
     /// and the device is made at the first ask ([`Self::system_default_device`]). Where a device
     /// is made already, it keeps the limit it was made with, and a line at debug says so: the

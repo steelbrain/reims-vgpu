@@ -155,8 +155,9 @@ pub trait ApiPlatform: Platform {
     /// ([`Self::metal_device`]): the guest's RAM (`graphics::GraphicsDevice::with_platform`), as a
     /// Mac's GPU holds what it keeps outside its own memory in the Mac's RAM. A platform whose
     /// device holds host memory for the guest past its own memory (metal2vulkan-runtime's: the
-    /// Shared pool's allocations and Private memory that spilled out of the GPU's) refuses an
-    /// allocation that would take it past them, as one for memory. Nothing by default.
+    /// Shared pool's allocations, and Private memory that spilled out of the GPU's, or all of it
+    /// where the GPU shares the host's memory) refuses an allocation that would take it past them,
+    /// as one for memory. Nothing by default.
     fn limit_host_memory(&self, bytes: Option<u64>) {
         let _ = bytes;
     }

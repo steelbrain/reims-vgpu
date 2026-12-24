@@ -1100,29 +1100,42 @@ fn device_line(
         .join("\t")
 }
 
-/// What a host whose GPU shares its memory keeps of it for itself, past a VM's RAM and what the VM's
-/// device holds ([`limit_beside_the_guest`]).
+/// What a host whose GPU shares its memory keeps of it for itself, beside a sixteenth of it, past a
+/// VM's RAM and what the VM's device holds ([`limit_beside_the_guest`]).
 const HOST_S_OWN: u64 = 2 << 30;
 
+/// The least of the host's memory a device whose GPU shares it may hold for a guest of as much RAM
+/// ([`limit_beside_the_guest`]): past the most a guest's work was seen to hold, 3.19 GiB, in
+/// Geekbench's OpenCL run.
+const DEVICE_S_LEAST: u64 = 13 << 28;
+
 /// The most memory a device whose GPU shares the host's `host` bytes may hold for a guest of
-/// `guest_ram` bytes: what the guest's RAM and [`HOST_S_OWN`] leave, at most the guest's RAM, and
-/// at least the three quarters of it that the guest's apps are told they may use
-/// (`recommendedMaxWorkingSetSize`). On a host of 16 GiB a guest of 8 has 6. The guest's RAM where
-/// the OS does not say what the host has.
+/// `guest_ram` bytes: what the guest's RAM, [`HOST_S_OWN`] and a sixteenth of the host's leave, in
+/// whole MiB, at least [`DEVICE_S_LEAST`], and at most the guest's RAM. On a host of 16 GiB a guest of 8 has 5.
+/// The guest's RAM where the OS does not say what the host has. All the device holds counts there,
+/// its Private memory and textures too (rt's `DeviceOptions::host_memory_limit`).
 fn limit_beside_the_guest(guest_ram: u64, host: Option<u64>) -> u64 {
-    let told = guest_ram.saturating_sub(guest_ram >> 2);
     host.map_or(guest_ram, |host| {
-        let left = host.saturating_sub(guest_ram).saturating_sub(HOST_S_OWN);
-        left.clamp(told, guest_ram)
+        let left = (host.saturating_sub(guest_ram))
+            .saturating_sub(HOST_S_OWN)
+            .saturating_sub(host >> 4);
+        (left >> 20 << 20).max(DEVICE_S_LEAST).min(guest_ram)
     })
+}
+
+/// `bytes` of the GPU's memory, held to `limit`, what a device whose GPU shares the host's memory
+/// may hold of it ([`limit_beside_the_guest`]); a GPU with memory of its own has none.
+fn within_limit(bytes: u64, limit: Option<u64>) -> u64 {
+    limit.map_or(bytes, |limit| bytes.min(limit))
 }
 
 /// Makes the process's rt device (the module's docs), on a host of pages of `page_size` bytes,
 /// holding at most `host_memory_limit` bytes of the host's memory for the guest at once, the
 /// guest's RAM, or on a GPU that shares the host's memory at most [`limit_beside_the_guest`] (rt's
-/// `DeviceOptions::host_memory_limit`: its pool's Shared allocations and Private memory spilled out
-/// of the Private memory type; `None`, no limit), and logs it, then the answers rt chose its forms
-/// on there ([`RtForms`]), then, at warn, the library's build and the device's Shared memory type
+/// `DeviceOptions::host_memory_limit`: its pool's Shared allocations, and Private memory and
+/// textures where the GPU shares the host's memory, else the Private memory spilled out of the
+/// Private memory type; `None`, no limit), and logs it, then the answers rt chose its forms on
+/// there ([`RtForms`]), then, at warn, the library's build and the device's Shared memory type
 /// ([`BuildLine`]).
 pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDevice>, Unopened> {
     let instance = crate::os::rt_instance(&crate::os::rt_instance_extensions())?;
@@ -1220,6 +1233,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         }
         limit => limit,
     };
+    let shared_limit = options.host_memory_limit.filter(|_| shares);
     let device = rt::Device::new(physical, options)?;
     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
     // from its files from the first (`buffer`'s docs, "Pages no pin takes").
@@ -1232,6 +1246,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
     // Its gauges in the log, where the log asks for them (`super::gauge_log`).
     super::gauge_log::start();
     let mut facts = facts(&device, floor, &uuid, page_size);
+    facts.shared_limit = shared_limit;
     let driver = {
         let mut driver = vk::PhysicalDeviceDriverProperties::default();
         let mut asked = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
@@ -1605,6 +1620,7 @@ fn facts(
         float32_msaa: msaa,
         // SAFETY: as above.
         device_local: unsafe { identity::device_local_bytes_of(instance, physical) },
+        shared_limit: None,
         page_size,
         heap_buffer_page_private: {
             let sized = device.heap_buffer_size_and_align(page_size, STORAGE_PRIVATE);
@@ -2263,11 +2279,16 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         true
     }
 
-    /// The device-local heaps' budgets (`crate::gpu::identity::device_local_budget_of`).
+    /// The device-local heaps' budgets (`crate::gpu::identity::device_local_budget_of`), on a GPU
+    /// that shares the host's memory at most what the device may hold of it
+    /// ([`Facts::shared_limit`]): the surfaces' caches, which take a share of the answer, count
+    /// against that limit.
     fn own_memory_budget(&self) -> u64 {
         let raw = self.rt.raw();
         // SAFETY: the instance and physical device are rt's, read only, while the device lives.
-        unsafe { identity::device_local_budget_of(raw.instance, raw.physical_device) }
+        let budget =
+            unsafe { identity::device_local_budget_of(raw.instance, raw.physical_device) };
+        within_limit(budget, self.facts.shared_limit)
     }
 
     /// Every heap's size, as the Vulkan platform answers.
@@ -2686,20 +2707,28 @@ mod tests {
     use super::*;
     use crate::core::platform::values::{OptionSet, TextureDesc};
 
-    /// On a GPU that shares the host's memory, a guest of 8 GiB is left 6 on a host of 16 and its
-    /// own 8 from 18 on; never less than the three quarters of its RAM its apps are told, and its
-    /// RAM where the OS does not say what the host has.
+    /// On a GPU that shares the host's memory, a guest of 8 GiB is left 5 on a host of 16 and its
+    /// own 8 from 19.2 on; never less than 3.25, but where its RAM is less, and its RAM where the
+    /// OS does not say what the host has. The caches' budget is held to it; a GPU with memory of
+    /// its own keeps its budget.
     #[test]
     fn a_gpu_that_shares_the_host_s_memory_leaves_the_host_its_own() {
         const GIB: u64 = 1 << 30;
         let limit = |guest: u64, host| limit_beside_the_guest(guest * GIB, host);
-        assert_eq!(limit(8, Some(16 * GIB)), 6 * GIB);
-        assert_eq!(limit(8, Some(17 * GIB)), 7 * GIB);
-        assert_eq!(limit(8, Some(18 * GIB)), 8 * GIB);
-        assert_eq!(limit(8, Some(64 * GIB)), 8 * GIB);
-        assert_eq!(limit(12, Some(16 * GIB)), 9 * GIB);
-        assert_eq!(limit(4, Some(4 * GIB)), 3 * GIB);
+        assert_eq!(limit(8, Some(16 * GIB)), 5 * GIB);
+        assert_eq!(limit(16, Some(32 * GIB)), 12 * GIB);
+        assert_eq!(limit(8, Some(19 * GIB)), 8 * GIB - (3 * GIB / 16));
+        assert_eq!(limit(8, Some(20 * GIB)), 8 * GIB);
+        assert_eq!(limit(16, Some(64 * GIB)), 16 * GIB);
+        assert_eq!(limit(4, Some(8 * GIB)), 13 * GIB / 4);
+        assert_eq!(limit(12, Some(16 * GIB)), 13 * GIB / 4);
+        assert_eq!(limit(2, Some(8 * GIB)), 2 * GIB);
+        assert_eq!(limit(8, Some(16 * GIB - 4096)), 5 * GIB - (1 << 20));
         assert_eq!(limit(8, None), 8 * GIB);
+
+        assert_eq!(within_limit(11 * GIB, Some(5 * GIB)), 5 * GIB);
+        assert_eq!(within_limit(3 * GIB, Some(5 * GIB)), 3 * GIB);
+        assert_eq!(within_limit(11 * GIB, None), 11 * GIB);
     }
 
     /// The options a device is opened with carry the helper's memory ceiling on this host, the

@@ -174,6 +174,9 @@ pub struct Facts {
     pub float32_msaa: bool,
     /// The bytes of its device-local memory heaps, summed.
     pub device_local: u64,
+    /// On a GPU that shares the host's memory, the most of it the device may hold for the guest,
+    /// rt's `DeviceOptions::host_memory_limit`, where it was opened with one.
+    pub shared_limit: Option<u64>,
     /// The host's page size.
     pub page_size: u64,
     /// rt's `heapBufferSizeAndAlignWithLength:options:` of a page of Private storage.
@@ -214,6 +217,16 @@ pub fn registry_id(uuid: &[u8; vk::UUID_SIZE]) -> u64 {
     let (low, high) = uuid.split_at(8);
     let word = |half: &[u8]| u64::from_le_bytes(<[u8; 8]>::try_from(half).unwrap_or_default());
     word(low) ^ word(high)
+}
+
+/// `recommendedMaxWorkingSetSize`: the device's own memory, and where it shares the host's at most
+/// what the device may hold ([`Facts::shared_limit`]) less 1 GiB, or less half of a limit under
+/// 2 GiB. An app that fills what it is told then leaves the desktop that GiB, where at the limit
+/// the runtime refuses the next allocation, any process's.
+fn working_set(facts: &Facts) -> u64 {
+    const DESKTOP_S: u64 = 1 << 30;
+    let told = |limit: u64| limit - DESKTOP_S.min(limit / 2);
+    (facts.shared_limit).map_or(facts.device_local, |limit| facts.device_local.min(told(limit)))
 }
 
 /// `maxArgumentBufferSamplerCount`: the indices of rt's sampler class, each of which a sampler
@@ -366,7 +379,7 @@ pub fn identity(
             })
             .collect(),
         sizes: IdentitySizes {
-            recommended_max_working_set_size: Some(facts.device_local),
+            recommended_max_working_set_size: Some(working_set(facts)),
             max_buffer_length: Some(metal2vulkan_runtime::MAX_BUFFER_LENGTH),
             max_argument_buffer_sampler_count: Some(sampler_count()),
             argument_buffers_support: Some(metal::ARGUMENT_BUFFERS_TIER),
@@ -425,6 +438,7 @@ pub(crate) mod tests {
             float32_filtering: true,
             float32_msaa: true,
             device_local: 8 << 30,
+            shared_limit: None,
             page_size: 4096,
             heap_buffer_page_private: SizeAndAlign {
                 size: 4096,
@@ -617,6 +631,28 @@ pub(crate) mod tests {
             id.architecture_name.as_deref(),
             Some("vulkan_1002_15bf_abababababababababababababababab_g00x")
         );
+    }
+
+    /// On a GPU that shares the host's memory `recommendedMaxWorkingSetSize` leaves a GiB of what
+    /// the device may hold, or half of a limit under 2 GiB, and never passes the device's heaps;
+    /// a GPU with memory of its own answers that memory whole.
+    #[test]
+    fn a_gpu_that_shares_the_host_s_memory_tells_a_gib_less_than_it_may_hold() {
+        const GIB: u64 = 1 << 30;
+        let told = |device_local: u64, shared_limit: Option<u64>| {
+            let facts = Facts {
+                device_local,
+                shared_limit,
+                ..roomy()
+            };
+            let id = identity(&facts, &caps(&facts), |_| None, |_| None);
+            id.sizes.recommended_max_working_set_size.unwrap()
+        };
+        assert_eq!(told(11 * GIB, Some(5 * GIB)), 4 * GIB);
+        assert_eq!(told(11 * GIB, Some(13 * GIB / 4)), 9 * GIB / 4);
+        assert_eq!(told(11 * GIB, Some(GIB)), GIB / 2);
+        assert_eq!(told(2 * GIB, Some(5 * GIB)), 2 * GIB);
+        assert_eq!(told(16 * GIB, None), 16 * GIB);
     }
 
     /// `supportsFunctionPointers` is rt's answer, on every device.

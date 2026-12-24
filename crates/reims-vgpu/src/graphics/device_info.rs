@@ -445,7 +445,8 @@ fn lane(mut identity: IdentityCaps, guest_ram: Option<u64>) -> IdentityCaps {
 /// (`VRAM,totalMB`, its `RgfxMemorySize.hpp`) and [`lane_max_buffer_length`] follows, on a GPU
 /// that shares the CPU's memory (`unified`) for a guest with `guest_ram` bytes of RAM where the
 /// host maps it: three quarters of that RAM, rounded down to 16 KiB, or the platform's where that
-/// is less; on a GPU of its own memory, or with no map, the platform's. A Mac's GPU that shares
+/// is less, as on a host whose RAM leaves the device less than the guest's (the Vulkan platform's
+/// `limit_beside_the_guest`: 4 GiB for a guest of 8 on a host of 16); on a GPU of its own memory, or with no map, the platform's. A Mac's GPU that shares
 /// its memory answers a share of the Mac's RAM, from an Intel UHD Graphics 630's 1610612736 bytes
 /// of 64 GiB (0.023, macOS 26.7.1) to an Apple M3 Max's 55662788608 of 64 GiB (0.81, macOS
 /// 27.0.1), and three quarters lies between. The Vulkan platform answers the host GPU's

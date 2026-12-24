@@ -122,7 +122,7 @@ impl ApiPlatform for RtPlatform {
 
     /// The limit rt's device is opened with from now on (`RtPlatform::set_host_memory_limit`):
     /// rt refuses a Shared allocation of its pool, or a Private one spilling out of the GPU's
-    /// Private memory type, that would take the host memory it holds past it (rt's
+    /// Private memory type (any, where the GPU shares the host's memory), that would take the host memory it holds past it (rt's
     /// `DeviceOptions::host_memory_limit` and `Limit::HostMemory`).
     fn limit_host_memory(&self, bytes: Option<u64>) {
         self.set_host_memory_limit(bytes);
