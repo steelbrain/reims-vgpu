@@ -16,7 +16,7 @@
 //!
 //! **The host stays out of reach.** The group owner is an interface of the host's, and the nodes it
 //! knows need no key. So it has no address, it passes nothing in or out, and the kernel hands
-//! nothing on from one node to another ([`kernel::Wifi::group_owner`]). What does this belongs to
+//! nothing on from one node to another (the module `kernel`). What does this belongs to
 //! the interface and goes with it: the host's firewall is not touched, and can't open it.
 //!
 //! **The host's connection goes first.** The service asks nothing of the host's network manager.

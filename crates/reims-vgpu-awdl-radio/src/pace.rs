@@ -1,7 +1,7 @@
 //! When a guest's frames go to the card. A guest has a share of the air ([`Share`]), and its data
 //! past that waits here for its turn: were it left out instead, macOS would lose every other packet
 //! of a transfer. The guest's end has a few frames with the radio at once, so few wait. Data also
-//! waits while the card has as many frames for its node as it may ([`crate::radio`]).
+//! waits while the card has as many frames for its node as it may (the module `radio`).
 
 use std::collections::VecDeque;
 
