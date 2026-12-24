@@ -65,6 +65,17 @@ pub mod handle;
 // parsing stays reachable, through `env`, and the rest is dead by design rather than by mistake.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod host_drop;
+// The cross-OS drag-out policy: only part of it is wired on platforms whose host drag source is
+// not written yet (Linux's will plug into `native::drag_out`), so its unused helpers are by
+// design rather than by mistake.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "Linux's host drag source is still to be written; the shared policy waits for it"
+    )
+)]
+pub(crate) mod drag_out;
 mod icon;
 mod input;
 pub mod keymap;

@@ -157,9 +157,89 @@ impl Guest {
         self.away.is_away()
     }
 
-    /// Whether the host's pointer is held still: gone past the image's edge, or driving the
-    /// guest's mouse. Its moves are its device's motion alone ([`Self::drive`],
-    /// [`Self::moved_away`]).
+    /// Whether any button is held, as the guest was told: a drag in progress.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(
+            dead_code,
+            reason = "the macOS window uses AppKit's input path, not the SDL one"
+        )
+    )]
+    pub(crate) fn buttons_held(&self) -> bool {
+        self.buttons != 0
+    }
+
+    /// Whether the guest pointer last sent lies within reach of an edge of `image` showing
+    /// `mode`: where a guest drag is about to leave the window.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(
+            dead_code,
+            reason = "the macOS window uses AppKit's input path, not the SDL one"
+        )
+    )]
+    pub(crate) fn near_edge(&self, image: Rect, mode: (u16, u16)) -> bool {
+        let Some(last) = self.last else {
+            return false;
+        };
+        if mode.0 == 0 || mode.1 == 0 {
+            return false;
+        }
+        let (reach_x, reach_y) = crate::beyond::reach(image, mode);
+        u32::from(last.at.0) < u32::from(reach_x)
+            || u32::from(last.at.0) + u32::from(reach_x) >= u32::from(mode.0)
+            || u32::from(last.at.1) < u32::from(reach_y)
+            || u32::from(last.at.1) + u32::from(reach_y) >= u32::from(mode.1)
+    }
+
+    /// Lets the guest's own mouse and a drag gone past another display's edge go where they
+    /// were held, before the host's own drag takes the pointer.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(
+            dead_code,
+            reason = "the macOS window uses AppKit's input path, not the SDL one"
+        )
+    )]
+    fn let_go_game(&mut self) {
+        self.game.lift(self.motion.as_deref());
+        if let Some(hold) = self.game.end() {
+            self.hold = Some(hold);
+        }
+    }
+
+    /// Lets the host's pointer go before the host's own drag takes it: a lock driving the
+    /// guest's mouse or a drag gone past another display's edge ends where it was held.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(
+            dead_code,
+            reason = "the macOS window uses AppKit's input path, not the SDL one"
+        )
+    )]
+    pub(crate) fn release_for_drag(&mut self) {
+        self.let_go_game();
+        self.let_go_away();
+    }
+
+    /// The host's own drag of the guest's files ended: the guest's drag it stood in for ends
+    /// with it. Every button the guest was told is down is lifted (its up sent where it was,
+    /// as OLE's capture took the physical release), a game's lock lifted, and a drag gone past
+    /// another display's edge let go.
+    #[cfg_attr(
+        target_os = "macos",
+        allow(
+            dead_code,
+            reason = "the macOS window uses AppKit's input path, not the SDL one"
+        )
+    )]
+    pub(crate) fn host_drag_ended(&mut self) {
+        self.lift_buttons();
+        self.let_go_game();
+        self.let_go_away();
+    }
+
+    /// Whether the locked pointer drives the guest's own mouse.
     pub(crate) fn is_locked(&self) -> bool {
         self.away.is_away() || self.game.is_on()
     }

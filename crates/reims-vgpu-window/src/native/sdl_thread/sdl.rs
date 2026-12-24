@@ -875,6 +875,52 @@ pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) {
     }
 }
 
+/// One pass of the host's drag-out: when the host has staged a guest drag's files (a
+/// `request` under `REIMS_DRAG_OUT_DIR`) and the guest's drag is at the image's edge with a
+/// button held, the window runs the host's own drag of them, so the pointer follows the drag
+/// past the window instead of being held in it.
+///
+/// Called each pass of the UI thread's loop, not only on an input event: a request that lands
+/// while the pointer already rests at the edge must still start the drag.
+pub(crate) fn drag_out_tick(shell: &mut Shell) {
+    if shell.closed
+        || shell.window.drag_active()
+        || !shell.input.buttons_held()
+        || !crate::drag_out::request_waits()
+    {
+        return;
+    }
+    let Some(mode) = shell.window.mode().filter(|&(w, h)| w > 0 && h > 0) else {
+        return;
+    };
+    if !shell.input.near_edge(shell.layout.image, mode) {
+        return;
+    }
+    let Some((generation, paths)) = crate::drag_out::take_request() else {
+        return;
+    };
+    // A held pointer is let go first: OLE takes it from the window's hands only.
+    if shell.input.is_locked() {
+        shell.input.release_for_drag();
+        apply_hold(shell);
+    }
+    drag_out_now(shell, generation, paths);
+}
+
+/// Runs the host's drag of `paths` now, on this thread, and ends the guest's drag it stands
+/// in for once OLE returns.
+fn drag_out_now(shell: &mut Shell, generation: u64, paths: Vec<std::path::PathBuf>) {
+    log::info!(
+        target: "reims_vgpu_window",
+        "window {:?}: the guest's drag reached the image's edge: the host drags {} file(s) (gen {generation})",
+        shell.window.title(),
+        paths.len()
+    );
+    shell.window.drag_out(generation, paths);
+    shell.input.host_drag_ended();
+    shell.flush();
+}
+
 /// Whether the wheel event handed over now is a touchpad's fingers', where the host says so
 /// (`super::super::fingers_scrolled`): on a Wayland session, or an X server on libinput.
 fn fingers_scrolled() -> bool {
@@ -980,8 +1026,22 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
     let Some(hold) = shell.input.take_hold() else {
         return;
     };
+    // The host's own drag of files owns the pointer while it runs: the
+    // guest's cursor is not locked to the window, nor put on it.
+    if shell.window.drag_active() {
+        return;
+    }
     match hold {
         Hold::Lock | Hold::Raw => {
+            // A guest drag that reached the image's edge with files staged goes out as the
+            // host's own drag: the pointer follows it past the window instead of locking in it.
+            if hold == Hold::Lock
+                && shell.input.buttons_held()
+                && let Some((generation, paths)) = crate::drag_out::take_request()
+            {
+                drag_out_now(shell, generation, paths);
+                return;
+            }
             let raw = hold == Hold::Raw;
             let scale = if raw { c"0" } else { c"1" };
             // SAFETY: the window is SDL's, on this thread; both strings are NUL-terminated, and
@@ -1054,6 +1114,10 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
 /// `stays_away`, from the window's [`State`]'s `warps` as it opened), so no window drops one and
 /// none comes here; one that did would move nothing.
 pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
+    // The host's own drag of files owns the pointer while it runs.
+    if shell.window.drag_active() {
+        return;
+    }
     if !shell.os.warps {
         log::debug!(
             "window {:?}: a drag past another image's edge ended here, where no warp moves the host's pointer: it is moved nowhere",

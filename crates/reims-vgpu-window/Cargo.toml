@@ -43,6 +43,22 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The OLE drag source of files dragged out of a window (`native/windows/drag.rs`): the generated
+# `IDataObject` and `IDropSource` interfaces (`#[implement]`), `DoDragDrop`, the global memory a
+# `CF_HDROP` lives in, and the key state a drag query reads.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+] }
+# What `#[implement]`'s expansion names (the COM implementation macros of `windows`).
+windows-core = "0.62.2"
 
 [features]
 # SDL's library left unbuilt and unlinked: for a check of the Linux or Windows target on another

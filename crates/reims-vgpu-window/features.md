@@ -1265,6 +1265,22 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: env::the_host_drop_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drop_token_is_the_trimmed_value_or_none`,
   `test: env::the_token_never_shows_in_debug`
+- With `REIMS_DRAG_OUT_DIR` set, a guest drag whose button is held at a
+  window's image edge leaves the SDL window as the host's own drag of the
+  staged files named in a `request` under it: the host drag takes the
+  pointer and drops ordinary local files at the target under it. The
+  request's generation is recorded in `taken`, a drop over a target waits
+  for `ready` of its generation before the target copies, and the drag's
+  `result` reports `dropped` or `cancelled`. A cancelled drag copies
+  nothing. Windows runs the host's OLE drag (`IDataObject` with
+  `CF_HDROP`, `IDropSource`); Linux has no host drag source yet, so its
+  request is taken and reported cancelled.
+  `test: drag_out::a_query_cancels_on_escape_drops_on_button_up_and_drags_while_held`,
+  `test: drag_out::a_checked_drag_takes_absolute_existing_files_up_to_the_bound`,
+  `test: drag_out::a_request_round_trips_its_generation_and_paths`,
+  `test: native::windows::drag::the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul`,
+  `manual` (on Windows: a real VM drag of a text file, a 13.5 MB mp4 and
+  a PDF to Explorer and the desktop)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the
