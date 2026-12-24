@@ -5,11 +5,11 @@ A bound consumer tells Graft what it needs in a manifest: a Mach-O section,
 Graft holds no consumer's offsets or personalities, so changing a consumer
 only rebuilds the consumer.
 
-This document specifies format version 4, for an x86-64 consumer, and version 5,
+This document specifies format version 6, for an x86-64 consumer, and version 7,
 for an arm64e consumer. The two share the header and every table. They differ in
 a site's two trailing bytes: an x86-64 site is a pointer or a branch
 displacement, an arm64e site a signed pointer that carries its signing context.
-Only version 5 fills the segment, fill and synthesis tables; version 4 leaves
+Only version 7 fills the segment, fill and synthesis tables; version 6 leaves
 them empty. Graft reads no other version, and refuses a consumer whose manifest
 has another by naming that version, since its fix is a rebuild with the SDK of
 the Graft release it boots with. The definitions, and the validator below, are in
@@ -42,7 +42,7 @@ still points at its placeholder plus its addend.
 | field | type | value |
 |---|---|---|
 | `magic` | u32 | `0x54465247`, "GRFT" |
-| `version` | u32 | 4 for an x86-64 consumer, 5 for arm64e |
+| `version` | u32 | 6 for an x86-64 consumer, 7 for arm64e |
 | `size` | u32 | the manifest's length in bytes |
 | `headerSize` | u32 | 136 |
 | `strings`, `libraries`, `imports`, `candidates`, `sites`, `classes`, `slots`, `vtables`, `overrides`, `segments`, `fills`, `selectors`, `synthOverrides`, `synthClasses` | table each | the tables below, in this order |
@@ -93,19 +93,19 @@ import.
 | `addend` | i64 | the addend of the original reference |
 | `import` | u32 | index into imports |
 | `width` | u8 | 8 for a pointer, 4 for a call's displacement |
-| `opcode` | u8 | version 4: 0 for a pointer, `0xe8` (call) or `0xe9` (jump) for a call. version 5: the auth byte |
-| `reserved` | u16 | version 4: 0. version 5: the diversity |
+| `opcode` | u8 | version 6: 0 for a pointer, `0xe8` (call) or `0xe9` (jump) for a call. version 7: the auth byte |
+| `reserved` | u16 | version 6: 0. version 7: the diversity |
 
-The last two bytes differ by version. A version-4 (x86-64) site is a pointer
+The last two bytes differ by version. A version-6 (x86-64) site is a pointer
 (`width` 8, `opcode` 0) or a branch displacement (`width` 4, `opcode` `0xe8` or
-`0xe9`), and `reserved` is 0. A version-5 (arm64e) site is always a pointer
+`0xe9`), and `reserved` is 0. A version-7 (arm64e) site is always a pointer
 (`width` 8). Its `opcode` is an auth byte, and its `reserved` is the 16-bit
 diversity. In the auth byte, bit 0 is set when the pointer is signed, bits 1-2
 are the key (0=IA, 1=IB, 2=DA, 3=DB), and bit 3 blends the slot's address into
 the discriminator. A plain (unsigned) arm64e pointer has both bytes 0. Graft
 signs its replacement pointer with this context before writing the slot.
 
-**classes**, 28 bytes each. One per System-collection class the consumer
+**classes**, 32 bytes each. One per System-collection class the consumer
 derives from.
 
 | field | type | meaning |
@@ -117,9 +117,15 @@ derives from.
 | `parentSlots` | u32 | the number of vtable slots the consumer was compiled against |
 | `firstSlot` | u32 | index of its first entry in slots |
 | `slotCount` | u32 | how many slot entries |
+| `siblingClass` | u32 | string: a concrete subclass of the class, against which Graft checks its pure slots ([Siblings](#siblings)), or 0 |
 
-**slots**, 8 bytes each: a vtable slot `index` (u32) and the string naming
-the `method` (u32) that must be there.
+**slots**, 12 bytes each. One per vtable slot of a class that Graft checks.
+
+| field | type | meaning |
+|---|---|---|
+| `index` | u32 | the slot |
+| `method` | u32 | string: the symbol that must be there, `___cxa_pure_virtual` for a method the class leaves pure |
+| `implementation` | u32 | string: for a pure slot of a class with a sibling, the consumer's own mangled symbol for the method it implements there; otherwise 0 |
 
 **vtables**, 32 bytes each. One per consumer class whose vtable inherits
 from a System-collection class. A C++ vtable starts with 16 bytes of offset
@@ -140,10 +146,10 @@ pointer points, is the first slot after them.
 method stays.
 
 **segments**, 24 bytes each. The consumer's own segments, present only on a
-version-5 (arm64e) manifest. Graft relocates each image offset through the
+version-7 (arm64e) manifest. Graft relocates each image offset through the
 placed segment of the same name, because the arm64e loader coalesces segments
 by name and a segment is not placed at its origin plus a single slide. A
-version-4 manifest has none: its segments are contiguous, so an offset is the
+version-6 manifest has none: its segments are contiguous, so an offset is the
 load address plus the offset.
 
 | field | type | meaning |
@@ -154,10 +160,10 @@ load address plus the offset.
 | `reserved` | u32 | 0 |
 
 **fills**, 8 bytes each. The inherited vtable slots Graft re-signs, present
-only on a version-5 (arm64e) manifest, one per parent slot a vtable does not
+only on a version-7 (arm64e) manifest, one per parent slot a vtable does not
 override, in slot order. Each carries the slot's own signing context, so Graft
 signs the live parent method for this slot exactly as the consumer
-authenticates it. A version-4 manifest has none: it copies each inherited slot
+authenticates it. A version-6 manifest has none: it copies each inherited slot
 verbatim.
 
 | field | type | meaning |
@@ -168,7 +174,7 @@ verbatim.
 | `reserved` | u8 | 0 |
 
 The last three tables describe synthesized classes, and are present only on a
-version-5 (arm64e) manifest. A synthesized class derives from a parent that no
+version-7 (arm64e) manifest. A synthesized class derives from a parent that no
 Apple SDK header declares and whose vtable changes between releases, so the
 consumer cannot record the parent's slots. Its overrides name methods instead of
 slot indices, and Graft lays out the vtable when it binds
@@ -244,30 +250,33 @@ manifest it builds, and refuses a build whose manifest breaks one:
 - Every index fits its table, and every range of candidates, slots,
   overrides, fills, selectors or synthesized overrides fits too.
 - An import has at least one candidate and no flag but the weak bit.
-- A version-4 site's `reserved` field is 0, and its width is 8 with opcode 0
-  or 4 with opcode `0xe8` or `0xe9` and an offset above 0. A version-5 site's
+- A version-6 site's `reserved` field is 0, and its width is 8 with opcode 0
+  or 4 with opcode `0xe8` or `0xe9` and an offset above 0. A version-7 site's
   width is 8, its opcode sets no bit outside the auth byte, and an unsigned one
   carries no auth bits and no diversity.
 - Sites are sorted by offset and do not overlap. For a call, the overlap
   check includes the opcode byte before its displacement.
 - A class has a nonzero size and parent slot count. Its slot entries are
   sorted, lie within its parent slot count, and follow the previous class's
-  entries with no gaps. Together the classes use every slot entry.
+  entries with no gaps. Together the classes use every slot entry. A slot's
+  `implementation` is 0 or a member function's nested name with a plain class
+  name. A class has a `siblingClass` exactly when one of its slots has an
+  `implementation`.
 - Vtables are sorted by address point. An address point is 8-byte aligned
   and at least 16 bytes in, and its slot count is nonzero and covers its
   parent's, and its parent is not a class that a synthesized class names as
   its parent. Its overrides are sorted and within the parent's slots. A
   vtable, from 16 bytes before its address point, overlaps no site and not
   the vtable before it. Together the vtables use every override.
-- The segment and fill tables are empty on a version-4 manifest. On a
-  version-5 one, segments are sorted by origin, each named, nonzero in size,
+- The segment and fill tables are empty on a version-6 manifest. On a
+  version-7 one, segments are sorted by origin, each named, nonzero in size,
   bounded and disjoint. A vtable's fills are the parent slots it does not
   override: their count is the parent slot count minus the overrides, and the
   fills and overrides together name each parent slot once, in slot order. A
   plain (unsigned) fill carries no auth bits and no diversity. Together the
   vtables use every fill.
 - The selector, synthesized override and synthesized class tables are empty
-  on a version-4 manifest. On a version-5 one, every selector names a string.
+  on a version-6 manifest. On a version-7 one, every selector names a string.
   A synthesized override has a nonzero `impl`, at least one selector, no flag
   but the required bit and a `reserved` of 0. Its opcode sets no bit outside
   the auth byte, and an unsigned one carries no auth bits and no diversity.
@@ -356,7 +365,7 @@ If no candidate is defined:
 Candidates, fallbacks and weak imports are how a consumer copes with a
 symbol that only some releases have, without a version check.
 
-Graft resolves an import only to write its sites. A version-4 branch site is
+Graft resolves an import only to write its sites. A version-6 branch site is
 written with the displacement to the import, or, when the import lies beyond
 the branch's 32-bit reach, to a branch island that jumps to it
 ([design.md](design.md#branch-islands)). An import with no site is
@@ -380,6 +389,37 @@ synthesis and checks neither, and the SDK records no slots for it. Its
 When the bind runs, each inherited slot of a consumer vtable is filled from
 the parent's live vtable, except the slots listed as overrides, which keep
 the consumer's own methods.
+
+### Siblings
+
+Every pure slot of a class holds the same stub, `___cxa_pure_virtual`. A
+release that reorders a class's pure methods, at the same class size and slot
+count, therefore passes the checks above, and the consumer's methods would
+answer each other's calls. A class that names a sibling closes that gap. The
+sibling is a concrete Apple subclass of the class. A subclass keeps its parent's
+slot order, so the method the sibling has in a slot is the one the parent's
+callers reach there.
+
+For each slot with an `implementation`, Graft reads the sibling's method in the
+same slot, and requires a symbol at that method's address to name the same
+method: the same member name, qualifiers and parameters. The class in the symbol
+does not matter, since a sibling can inherit the method from a class between it
+and the parent. The names are those in the symbol tables of the sibling's kext,
+the kernel and the consumer's libraries.
+
+Graft reads the sibling from whichever entry of the boot collection defines its
+vtable. The entry need not be loaded, and Graft never calls it. It refuses the
+consumer, naming the class, and the slot and method where there is one, when:
+
+- no single entry of the boot collection defines the sibling's vtable;
+- the sibling's vtable ends before a slot, or holds the stub there too;
+- no symbol at the sibling's method names the consumer's;
+- the sibling has one body in two of the slots, so that its names cannot tell
+  them apart.
+
+The check covers which method each slot holds. It cannot see a changed return
+type, which a mangled name leaves out, or a changed structure behind a
+parameter whose type keeps its name.
 
 ## Synthesized classes
 

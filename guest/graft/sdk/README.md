@@ -192,6 +192,7 @@ staging removes it.
 | `header` | the header that declares it, found through `CXXFLAGS` or `src/` |
 | `library` | the index of its provider |
 | `required` | the inherited methods whose slots the consumer calls, by mangled name |
+| `sibling` | optional: a concrete Apple subclass of the class, by which Graft checks the slots of the methods the class leaves pure |
 
 The probe records each class's size and parent slot count, and Graft
 requires the live class to match both. Of the slots, Graft checks those
@@ -202,6 +203,17 @@ slot is checked except the headers' `_RESERVED` placeholders, whose names say
 nothing about the method a running kernel keeps there. A shorter list is only
 right when it comes from a complete census of the virtual calls the consumer
 makes.
+
+A pure slot holds no method's name, so without a `sibling` Graft checks only
+that it is still pure. With one, Graft requires the sibling to have, in the same
+slot, the method the consumer implements there: the same name, qualifiers and
+parameters. So declare the parent's pure methods with Apple's own parameter
+types. The sibling must implement every pure method, be in the boot collection,
+and need not be loaded; Graft refuses the consumer where it is absent
+([docs/manifest.md](../docs/manifest.md#siblings)). The build refuses a `sibling`
+on a class with no pure method, on one with a pure method no consumer class
+implements, and on a synthesized class's parent, whose own `sibling` goes on the
+synthesized class.
 
 **`consumers`**: the consumer's own classes that derive from those.
 
@@ -488,11 +500,11 @@ for arm64e. The C++ tests link every source in `tool/` but its command line,
 `cli.cpp`, and read what those builds wrote.
 
 - `tests/staging_test.cpp` checks, on the fixture, probing, the import census,
-  weak imports, anchors, required methods, placeholders, the renumbered symbol
+  weak imports, anchors, required methods, siblings, placeholders, the renumbered symbol
   table, the renamed markers, a short reservation, truncated Mach-O files and
   the dormant bundle with its provider matching. On the arm64e build it checks
   the chained fixups the tool reads (each import bind by name, the weak ones
-  flagged, every rebase inside the image) and the version-5 manifest: signed
+  flagged, every rebase inside the image) and the version-7 manifest: signed
   sites carry their signing context, and each provider import becomes a
   rebase at its placeholder.
 - `tests/synth_emit_test.cpp` checks the synthesized-class and override

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 // Host test of the consumer manifest (src/Manifest.h) and everything planned
 // from it: import resolution, the site plan and target check (src/Consumer.h),
-// and vtable planning (src/Vtable.h). Its argument is the kext that
-// `make kernel-check` links, whose manifest section it reads back.
+// vtable planning (src/Vtable.h) and the sibling check (src/Sibling.h). Its argument is the kext
+// that `make kernel-check` links, whose manifest section it reads back.
 #include "Check.h"
 #include "Consumer.h"
 #include "Manifest.h"
 #include "Resolve.h"
+#include "Sibling.h"
 #include "Vtable.h"
 #include <fstream>
 #include <iterator>
@@ -82,8 +83,8 @@ struct Fixture {
         h.imports = append<Import>({{0, 0, 2, 0, NoFallback}});
         h.candidates = append<uint32_t>({method, renamed});
         h.sites = append<Site>({{8, 32, 0, 0, 8, 0, 0}});
-        h.classes = append<Class>({{cls, vtable, 0, 64, 3, 0, 3}});
-        h.slots = append<Slot>({{0, method}, {1, method}, {2, method}});
+        h.classes = append<Class>({{cls, vtable, 0, 64, 3, 0, 3, 0}});
+        h.slots = append<Slot>({{0, method, 0}, {1, method, 0}, {2, method, 0}});
         h.vtables = append<Vtable>({});
         h.overrides = append<uint32_t>({});
         h.segments = append<Segment>({});
@@ -119,7 +120,7 @@ static void validation() {
     // Only the current versions are read: the earlier ones, which named a device
     // rather than carrying provider matching, and any later one are refused, and
     // the refusal names the version, so its consumer's author knows to rebuild.
-    for (uint32_t version : {2u, 3u, VersionArm64e + 1}) {
+    for (uint32_t version : {2u, 3u, 4u, 5u, VersionArm64e + 1}) {
         f.h.version = version;
         f.save();
         auto failure = f.open(v);
@@ -130,7 +131,7 @@ static void validation() {
     f.save();
     CHECK(!unsupportedVersion(f.bytes.data(), f.open(v)));
     f.h.magic = Magic;
-    // A version-5 (arm64e) manifest: the base site is a valid plain pointer,
+    // A version-7 (arm64e) manifest: the base site is a valid plain pointer,
     // and an authenticated site carries key, addrDiv and diversity.
     f.h.version = VersionArm64e;
     f.save();
@@ -178,10 +179,10 @@ static void validation() {
     f.set<Site>(f.h.sites, 0, {0, 32, 0, 0, 4, 0xe8, 0});
     CHECK(f.open(v).error == Error::Site);
     f = Fixture{};
-    f.set<Slot>(f.h.slots, 0, {3, f.method});
+    f.set<Slot>(f.h.slots, 0, {3, f.method, 0});
     CHECK(f.open(v).error == Error::Slot);
     f = Fixture{};
-    f.set<Class>(f.h.classes, 0, {f.cls, f.vtable, 0, 64, 3, 1, 1});
+    f.set<Class>(f.h.classes, 0, {f.cls, f.vtable, 0, 64, 3, 1, 1, 0});
     CHECK(f.open(v).error == Error::Class);
     f = Fixture{};
     f.bytes[f.h.strings.offset + f.h.strings.count - 1] = 'x';
@@ -594,7 +595,7 @@ static void vtables() {
     puts("vtables: pass (live inherited slots, preserved overrides/appended methods, refusal)");
 }
 
-// A version-5 (arm64e) manifest's segment table and vtable fills: the segments
+// A version-7 (arm64e) manifest's segment table and vtable fills: the segments
 // are sorted, bounded, disjoint and named; the fills partition [0, parentSlots)
 // with the overrides, in slot order, each a valid signing context. x86-64
 // carries neither. The real staged forms are cross-checked at build time; this
@@ -649,7 +650,7 @@ static void segmentsAndFills() {
     puts("segments and fills: pass (sorted/bounded segments, fill partition, version gate)");
 }
 
-// A version-5 (arm64e) manifest's synthesis tables: selector strings, overrides
+// A version-7 (arm64e) manifest's synthesis tables: selector strings, overrides
 // that partition the selectors in order with a valid signing context, and classes
 // that partition the overrides. x86-64 carries none. The real staged form is
 // cross-checked at build time; this exercises the refusals open() must make on a
@@ -748,7 +749,7 @@ static void synthParentVtable() {
         f = Fixture{};
         f.h.version = VersionArm64e;
         // A synth-parent class declares no slots; its parentSlots is a stand-in cap.
-        f.h.classes = f.append<Class>({{f.cls, f.vtable, 0, 64, 4, 0, 0}});
+        f.h.classes = f.append<Class>({{f.cls, f.vtable, 0, 64, 4, 0, 0, 0}});
         f.h.slots = f.append<Slot>({});
         f.h.vtables = f.append<Vtable>({{32, 0, 4, 0, 0, 0, 4}});
         f.h.fills = f.append<Fill>({{0, 0, 0, 0}, {1, 0, 0, 0}, {2, 0, 0, 0}, {3, 0, 0, 0}});
@@ -768,6 +769,118 @@ static void synthParentVtable() {
     f.set<SynthClass>(f.h.synthClasses, 0, {16, f.renamed, f.method, 0, 0, 600, 0x3000, 0, 1});
     CHECK(f.open(v).error == Error::None);
     puts("synth-parent vtable: pass (a Vtable record of a synthesized parent is refused)");
+}
+
+// A class's pure slots, checked against its sibling: the sibling's method in the
+// same slot must be the consumer's, by name, qualifiers and parameters, whatever
+// class defines it.
+static void siblings() {
+    CHECK(sameMethod("__ZN4Ours3getEPv", "__ZN6Theirs3getEPv"));
+    CHECK(sameMethod("__ZNK4Ours3getEv", "__ZNK6Theirs3getEv"));
+    CHECK(!sameMethod("__ZN4Ours3getEPv", "__ZN4Ours3setEPv"));
+    CHECK(!sameMethod("__ZN4Ours3getEPv", "__ZN4Ours3getEPi")); // another parameter
+    CHECK(!sameMethod("__ZN4Ours3getEv", "__ZNK4Ours3getEv"));  // another qualifier
+    CHECK(!sameMethod("___cxa_pure_virtual", "___cxa_pure_virtual"));
+
+    // Four parent slots: 0 is a method of the parent's, 1 to 3 are pure.
+    Fixture f;
+    uint32_t get = 0, set = 0, run = 0, sibling = 0;
+    auto build = [&] {
+        f = Fixture{};
+        std::vector<uint8_t> strings(f.bytes.begin() + f.h.strings.offset,
+                                     f.bytes.begin() + f.h.strings.offset + f.h.strings.count);
+        auto string = [&](const char *s) {
+            auto offset = static_cast<uint32_t>(strings.size());
+            strings.insert(strings.end(), s, s + strlen(s) + 1);
+            return offset;
+        };
+        get = string("__ZN4Ours3getEPv");
+        set = string("__ZN4Ours3setEPv");
+        run = string("__ZNK4Ours3runEv");
+        sibling = string("FixtureSibling");
+        f.h.strings = f.append(strings);
+        f.h.classes = f.append<Class>({{f.cls, f.vtable, 0, 64, 4, 0, 4, sibling}});
+        f.h.slots = f.append<Slot>(
+                {{0, f.method, 0}, {1, f.method, get}, {2, f.method, set}, {3, f.method, run}});
+        f.h.size = static_cast<uint32_t>(f.bytes.size());
+        f.save();
+    };
+    View v;
+    build();
+    CHECK(f.open(v).error == Error::None);
+    // A sibling with nothing to check, a method with no sibling, and an
+    // implementation that names no method are refused.
+    f.set<Class>(f.h.classes, 0, {f.cls, f.vtable, 0, 64, 4, 0, 4, 0});
+    CHECK(f.open(v).error == Error::Class);
+    build();
+    for (uint32_t slot = 1; slot < 4; ++slot)
+        f.set<Slot>(f.h.slots, slot, {slot, f.method, 0});
+    CHECK(f.open(v).error == Error::Class);
+    build();
+    f.set<Class>(f.h.classes, 0, {f.cls, f.vtable, 0, 64, 4, 0, 4, UINT32_MAX});
+    CHECK(f.open(v).error == Error::Class);
+    build();
+    f.set<Slot>(f.h.slots, 1, {1, f.method, f.renamed});
+    CHECK(f.open(v).error == Error::Slot);
+    build();
+    CHECK(f.open(v).error == Error::None);
+
+    const uint64_t Stub = 0x9000;
+    uint64_t parent[4] = {0x9100, Stub, Stub, Stub};
+    uint64_t live[5];
+    std::vector<std::pair<uint64_t, const char *>> names;
+    auto reset = [&] {
+        const uint64_t slots[5] = {0x9100, 0xa000, 0xa010, 0xa020, 0xa030};
+        memcpy(live, slots, sizeof(live));
+        // set comes from a class between the parent and the sibling, and get's body
+        // has a second name.
+        names = {{Stub, "___cxa_pure_virtual"},           {0xa000, "_alias"},
+                 {0xa000, "__ZN14FixtureSibling3getEPv"}, {0xa010, "__ZN6Middle3setEPv"},
+                 {0xa020, "__ZNK14FixtureSibling3runEv"}, {0xa030, "__ZN14FixtureSibling3addEv"}};
+    };
+    uint32_t checked = 0;
+    auto check = [&](uint32_t count = 5) {
+        auto eachName = [&](uint64_t address, auto visit) {
+            for (const auto &entry : names)
+                if (entry.first == address)
+                    visit(entry.second);
+        };
+        return checkSibling(v, v.row<Class>(v.header().classes, 0),
+                            reinterpret_cast<const uint8_t *>(parent),
+                            reinterpret_cast<const uint8_t *>(live), count, eachName, checked);
+    };
+    auto fails = [&](SiblingError error, uint32_t slot, uint32_t implementation,
+                     uint32_t count = 5) {
+        auto failure = check(count);
+        return failure.error == error && failure.slot == slot &&
+               failure.implementation == implementation;
+    };
+    reset();
+    CHECK(check().error == SiblingError::None && checked == 3);
+    std::swap(live[1], live[3]); // the reorder a size and a slot count cannot show
+    CHECK(fails(SiblingError::Method, 1, get) && check().body == 0xa020);
+    reset();
+    std::swap(live[3], live[4]); // a method moved out of the parent's range
+    CHECK(fails(SiblingError::Method, 3, run));
+    reset();
+    names[3].second = "__ZN6Middle3setEPi"; // a changed parameter
+    CHECK(fails(SiblingError::Method, 2, set));
+    reset();
+    names.erase(names.begin() + 3); // a body no table names
+    CHECK(fails(SiblingError::Method, 2, set));
+    reset();
+    live[2] = Stub;
+    CHECK(fails(SiblingError::Pure, 2, set));
+    live[2] = 0;
+    CHECK(fails(SiblingError::Pure, 2, set));
+    reset();
+    live[2] = live[1]; // two methods folded into one body, which has both names
+    names.push_back({0xa000, "__ZN14FixtureSibling3setEPv"});
+    CHECK(fails(SiblingError::Shared, 2, set));
+    reset();
+    CHECK(fails(SiblingError::Short, 3, run, 3));
+    puts("siblings: pass (pure slots matched by method; a reorder, a changed parameter, a stub, "
+         "a shared body and a short vtable refused)");
 }
 
 static void linkedImage(const char *path) {
@@ -800,6 +913,7 @@ int main(int argc, char **argv) {
     segmentsAndFills();
     synthesis();
     synthParentVtable();
+    siblings();
     CHECK(argc == 2);
     linkedImage(argv[1]);
 }

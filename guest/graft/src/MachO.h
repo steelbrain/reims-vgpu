@@ -249,17 +249,23 @@ inline bool snapshotSymbols(const SymbolTable &table, void *storage, size_t size
     return true;
 }
 
-// Whether `name` is defined exactly at `address`: used
-// to tell which of a duplicated name's copies sits at a slot's address.
-inline bool definesAt(const SymbolTable &t, const char *name, uint64_t address) {
+// Call visit(name) for each name defined exactly at `address`.
+template <typename Visit>
+inline void eachNameAt(const SymbolTable &t, uint64_t address, Visit visit) {
     for (uint32_t i = 0; i < t.count; ++i) {
         if (symbolAddress(t, i) != address)
             continue;
-        const char *s = definedName(t, i);
-        if (s && !strcmp(s, name))
-            return true;
+        if (const char *s = definedName(t, i))
+            visit(s);
     }
-    return false;
+}
+
+// Whether `name` is defined exactly at `address`: used
+// to tell which of a duplicated name's copies sits at a slot's address.
+inline bool definesAt(const SymbolTable &t, const char *name, uint64_t address) {
+    bool found = false;
+    eachNameAt(t, address, [&](const char *s) { found = found || !strcmp(s, name); });
+    return found;
 }
 
 // Each fileset entry of the collection `mh`, in load-command order, until

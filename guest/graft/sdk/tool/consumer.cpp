@@ -27,6 +27,8 @@ constexpr uint64_t PlaceholderAlignment = 16;
 constexpr uint64_t PlaceholderSize = 32;
 
 const std::string ProbeClass = "GraftLayoutProbe";
+// What a vtable slot holds for a method its class leaves pure.
+const std::string PureVirtual = "___cxa_pure_virtual";
 
 // The suffix that forms a consumer's activation property key from its bundle
 // identifier. Graft sets the key on each provider nub once it has bound the
@@ -126,7 +128,8 @@ Declaration parseDeclaration(const Json &config) {
         out.classes.push_back({text(cls.find("name"), where + ".name"),
                                text(cls.find("header"), where + ".header"),
                                integer(cls.find("library"), where + ".library"),
-                               optionalNames(cls.find("required"), where + ".required")});
+                               optionalNames(cls.find("required"), where + ".required"),
+                               optionalText(cls.find("sibling"), where + ".sibling")});
     }
     const std::vector<Json> &consumers = list(config.find("consumers"), "consumers");
     for (size_t i = 0; i < consumers.size(); ++i) {
@@ -1082,6 +1085,8 @@ Declaration readDeclaration(const std::string &path) {
         identifier(cls.name);
         if (cls.header.empty() || !inRange(cls.library, libraries.size()))
             throw Error("class has no header or provider");
+        if (cls.sibling)
+            identifier(*cls.sibling);
     }
     // Graft confirms each provider through a class's registered metaclass: a class
     // the consumer declares from it, or its anchor where the consumer only imports
@@ -1116,6 +1121,10 @@ Declaration readDeclaration(const std::string &path) {
             throw Error("synthesized class has no header or parent");
         if (synth.sibling)
             identifier(*synth.sibling);
+        // Graft measures a synthesized class's parent rather than checking its slots.
+        if (classes[static_cast<size_t>(synth.parent)].sibling)
+            throw Error("class " + classes[static_cast<size_t>(synth.parent)].name +
+                        " is a synthesized class's parent; name the sibling on " + synth.name);
         if (synth.overrides.empty())
             throw Error("synthesized class must declare its overrides");
         for (const OverrideDeclaration &spec : synth.overrides) {
@@ -1261,6 +1270,42 @@ std::vector<uint32_t> requiredSlots(const ClassDeclaration &declaration, const C
     return std::vector<uint32_t>(slots.begin(), slots.end());
 }
 
+std::map<uint32_t, std::string> siblingMethods(const Declaration &config, const Layouts &layouts,
+                                               size_t index) {
+    std::map<uint32_t, std::string> methods;
+    const ClassDeclaration &declaration = config.classes[index];
+    if (!declaration.sibling)
+        return methods;
+    requirePaired(config.consumers.size(), layouts.consumers.size());
+    const std::vector<std::string> &parent = layouts.classes[index].slots;
+    for (size_t slot = 0; slot < parent.size(); ++slot) {
+        if (parent[slot] != PureVirtual)
+            continue;
+        std::string method;
+        for (size_t i = 0; i < config.consumers.size(); ++i) {
+            const std::vector<std::string> &own = layouts.consumers[i].slots;
+            if (config.consumers[i].parent != static_cast<int64_t>(index) || slot >= own.size() ||
+                own[slot] == PureVirtual)
+                continue;
+            if (!manifest::methodIdentity(own[slot].c_str()).valid())
+                throw Error(own[slot] + " in " + declaration.name + "'s pure slot " +
+                            std::to_string(slot) + " is not a method a sibling can be checked by");
+            if (!method.empty() && !manifest::sameMethod(method.c_str(), own[slot].c_str()))
+                throw Error("two consumer classes implement different methods in " +
+                            declaration.name + "'s pure slot " + std::to_string(slot));
+            method = own[slot];
+        }
+        if (method.empty())
+            throw Error("no consumer class implements " + declaration.name + "'s pure slot " +
+                        std::to_string(slot) + ", so its sibling cannot be checked there");
+        methods[static_cast<uint32_t>(slot)] = method;
+    }
+    if (methods.empty())
+        throw Error("class " + declaration.name +
+                    " names a sibling but leaves no method pure to check against it");
+    return methods;
+}
+
 Bytes packManifest(const Declaration &config, const Layouts &layouts, const Census &found,
                    const Activation &activation,
                    const std::map<std::string, uint64_t> &placeholders, uint32_t version) {
@@ -1312,13 +1357,19 @@ Bytes packManifest(const Declaration &config, const Layouts &layouts, const Cens
             required = requiredSlots(declaration, layout, children);
         }
         uint32_t first = slots.count;
-        for (uint32_t slot : required)
-            slots.add(manifest::Slot{slot, strings.add(layout.slots[slot])});
+        std::map<uint32_t, std::string> methods = siblingMethods(config, layouts, i);
+        for (uint32_t slot : required) {
+            uint32_t method = strings.add(layout.slots[slot]);
+            auto own = methods.find(slot);
+            slots.add(manifest::Slot{slot, method,
+                                     own == methods.end() ? 0 : strings.add(own->second)});
+        }
         uint32_t name = strings.add(declaration.name);
         uint32_t vtable = strings.add(vtableName(declaration.name));
+        uint32_t sibling = declaration.sibling ? strings.add(*declaration.sibling) : 0;
         classes.add(manifest::Class{name, vtable, static_cast<uint32_t>(declaration.library),
                                     layout.size, static_cast<uint32_t>(layout.slots.size()), first,
-                                    static_cast<uint32_t>(required.size())});
+                                    static_cast<uint32_t>(required.size()), sibling});
     }
     for (const VtableRecord &vtable : found.vtables) {
         vtables.add(manifest::Vtable{vtable.offset, vtable.parent, vtable.count, overrides.count,

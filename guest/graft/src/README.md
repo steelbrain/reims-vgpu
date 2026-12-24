@@ -83,8 +83,8 @@ After that:
 
 ### The manifest and the binding plan
 
-- [Manifest.h](Manifest.h): the manifest format, version 4 for x86-64 and
-  version 5 for arm64e, and its validator, which it takes from the SDK's
+- [Manifest.h](Manifest.h): the manifest format, version 6 for x86-64 and
+  version 7 for arm64e, and its validator, which it takes from the SDK's
   [ManifestFormat.h](../sdk/include/graft/ManifestFormat.h), shared with the
   SDK's build tool; and each provider's anchor class
   ([docs/manifest.md](../docs/manifest.md)).
@@ -99,6 +99,8 @@ After that:
   the running class's size and vtable length.
 - [Vtable.h](Vtable.h): plan the inherited vtable slots Graft fills. A class
   that a synthesized class names as its parent is measured, not checked.
+- [Sibling.h](Sibling.h): check the slots a class leaves pure against the
+  methods a concrete subclass has in them, when the consumer names one.
 - [Memory.h](Memory.h): allocate and free a zeroed array through the kernel
   allocator.
 
@@ -117,7 +119,8 @@ After that:
   keeps a record for each placed kext whose `__DATA,__graft` starts with the
   manifest's magic, and each record holds that consumer's state and gate.
   `attemptBind` runs named stages for one consumer: open the manifest, verify the providers and class layouts,
-  parse its provider matching, plan the import and vtable writes, build any
+  parse its provider matching, plan the import and vtable writes, check each
+  named sibling, build any
   synthesized vtable, check each write's target, write the branch islands its
   calls need and commit the writes, and
   open the consumer's activation gate on every nub a personality's provider
@@ -237,10 +240,10 @@ directory:
 - how a call reaches an import beyond its displacement (`Island.cpp`, behind
   [Island.h](Island.h)).
 
-The manifest carries both site forms ([Manifest.h](Manifest.h)): a version-4
-x86-64 pointer or `0xe8`/`0xe9` branch, and a version-5 arm64e pointer whose
+The manifest carries both site forms ([Manifest.h](Manifest.h)): a version-6
+x86-64 pointer or `0xe8`/`0xe9` branch, and a version-7 arm64e pointer whose
 two trailing bytes hold its signing context. The SDK's `graft-kext` writes the
-right one from the consumer's relocations or chained fixups. Version 5 also
+right one from the consumer's relocations or chained fixups. Version 7 also
 carries the segment, fill and synthesized-class tables, which only arm64e
 uses.
 

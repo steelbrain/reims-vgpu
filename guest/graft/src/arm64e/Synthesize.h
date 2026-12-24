@@ -17,9 +17,9 @@
 // over every slot of the parent.
 //
 // This header is the pure part, host-tested against synthetic IOKit-shaped
-// symbols (tests/arm64e_synthesize_test.cpp):
-//   - methodIdentity extracts the part of a mangled name a method and its
-//     overrides share (everything but the class component);
+// symbols (tests/arm64e_synthesize_test.cpp). A method's identity, the part of a
+// mangled name it shares with its overrides, is the manifest format's
+// (methodIdentity in ManifestFormat.h):
 //   - composeMemberSymbol rebuilds that method's symbol under another class;
 //   - scanVtable finds the unique slot of a vtable holding an address;
 //   - fallbackTargetFits accepts a slot the discriminator fallback found only
@@ -39,80 +39,15 @@
 // override's implementation where planSynthesis mapped one there, else the live
 // parent's slot n re-signed for the new slot's own address.
 #pragma once
+#include <graft/ManifestFormat.h>
 #include <stddef.h>
 #include <stdint.h>
 
 namespace graft {
 namespace synth {
 
-// A member function's identity: the part of an Itanium-mangled name a method and
-// any subclass's override of it share -- everything except the class component.
-// That is the cv/ref-qualifiers (which precede the class in a nested-name and so
-// are part of the signature, distinguishing `foo()` from `foo() const`) and the
-// `tail`: the member-name component, any further nested components and the
-// parameter mangling (which follow the class). composeMemberSymbol rebuilds a
-// full symbol by placing another class component between the two.
-struct Identity {
-    const char *tail = nullptr; // after the class component; null if not a method
-    uint8_t quals = 0;          // bit0 const (K), bit1 volatile (V), bit2 restrict (r)
-    uint8_t refqual = 0;        // 'R' (&) or 'O' (&&), else 0
-    bool valid() const { return tail != nullptr; }
-};
-
-// The identity of `mangled`, or an invalid Identity for a symbol that is not a
-// nested member function in the handled form (a non-method slot, an RTTI or
-// metaclass pointer, a pure-virtual stub). A single asm-linkage underscore
-// before the _Z ABI prefix is accepted, so both the symbol-table form (__Z...)
-// and a bare _Z... are read. Only plain length-prefixed class components are
-// handled; a substitution or operator-name form yields invalid, so it never
-// matches an override (synthesis refuses an unmatched pure slot rather than
-// guessing).
-inline Identity methodIdentity(const char *mangled) {
-    Identity id;
-    if (!mangled)
-        return id;
-    const char *p = mangled;
-    if (p[0] == '_' && p[1] == '_' && p[2] == 'Z')
-        p += 3;
-    else if (p[0] == '_' && p[1] == 'Z')
-        p += 2;
-    else
-        return id;
-    if (*p != 'N') // only nested names (member functions) carry a class
-        return id;
-    ++p;
-    for (;; ++p) { // cv-qualifiers, in any order, part of the signature
-        if (*p == 'K')
-            id.quals |= 1;
-        else if (*p == 'V')
-            id.quals |= 2;
-        else if (*p == 'r')
-            id.quals |= 4;
-        else
-            break;
-    }
-    if (*p == 'R' || *p == 'O') { // a ref-qualifier, at most one
-        id.refqual = static_cast<uint8_t>(*p);
-        ++p;
-    }
-    if (*p < '1' || *p > '9') // a substitution or operator form, not a plain class
-        return id;
-    size_t length = 0;
-    while (*p >= '0' && *p <= '9') {
-        size_t digit = static_cast<size_t>(*p - '0');
-        if (length > (SIZE_MAX - digit) / 10)
-            return id;
-        length = length * 10 + digit;
-        ++p;
-    }
-    for (size_t i = 0; i < length; ++i)
-        if (!p[i]) // the class name runs past the string: malformed
-            return id;
-    const char *tail = p + length;
-    if (*tail) // something must follow the class component
-        id.tail = tail;
-    return id;
-}
+using manifest::Identity;
+using manifest::methodIdentity;
 
 // Rebuild `id`'s method symbol under `className`: the Itanium nested-name
 // `__ZN <cv> <ref> <len><className> <tail>` the live KC holds for that class's own

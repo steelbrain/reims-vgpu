@@ -41,7 +41,7 @@ later with only its standard library.
 |---|---|
 | `macho_test.cpp` | the Mach-O reader: duplicate-aware symbol lookup, malformed and truncated load commands, fileset entries and their identifiers, which Graft finds the x86-64 consumers by, `__LINKEDIT` bounds, symbol-table snapshots, and a real dylib built from `fixture.c` |
 | `binding_test.cpp` | pointer and branch fixup arithmetic, the whole-plan checks on import sites (bounds, order, missing and ambiguous symbols), the branch island a call beyond its reach takes, the island pool's reservations and code, and the class size and vtable length comparison |
-| `manifest_test.cpp` | manifest validation, including the versions it reads, the version it names when it refuses another, and the provider matching string, import resolution with candidates and fallbacks, weak imports through the plan and the target check, a far call through its branch island and the island's destination checked, provider anchors, vtable planning, and a manifest section read back from a linked kext |
+| `manifest_test.cpp` | manifest validation, including the versions it reads, the version it names when it refuses another, and the provider matching string, import resolution with candidates and fallbacks, weak imports through the plan and the target check, a far call through its branch island and the island's destination checked, provider anchors, vtable planning, a class's pure slots checked against its sibling, and a manifest section read back from a linked kext |
 | `x86_route_test.cpp` | x86-64 instruction decoding and route building, with 20,000 generated instruction streams, refusal of unsupported forms, and routes run on the host |
 | `write_plan_test.cpp` | the write transaction: every old value checked before any store, read-back, rollback, and refusal of overlapping or malformed declarations |
 | `arm64e_fixup_test.cpp` | the arm64e import fixup: a signed placeholder is re-signed for the real target under the same key and discriminator, checked against an independent signer, and a tampered slot or discriminator is refused |
@@ -54,7 +54,7 @@ later with only its standard library.
 
 | test | covers |
 |---|---|
-| `staging_test.cpp` | staging the consumer fixture: class probes, the import census, the staged image, weak imports, provider anchors, the dormant bundle and its provider matching, and refusing a short or zerofill reservation; for arm64e, its chained fixups and a version-5 manifest whose signed sites carry their signing context |
+| `staging_test.cpp` | staging the consumer fixture: class probes, the import census, the staged image, weak imports, provider anchors, the pure slots recorded for a sibling, the dormant bundle and its provider matching, and refusing a short or zerofill reservation; for arm64e, its chained fixups and a version-7 manifest whose signed sites carry their signing context |
 | `sdk_standin_test.py` | a subclass of the SDK's `IOMobileFramebufferLegacy` stand-in, compiled for both architectures: its reserved slots and the symbols its overrides produce |
 | `synth_emit_test.cpp` | staging an arm64e synthesized consumer: the synthesized-class and override records |
 | `prelink_test.cpp` | the prelinked-collection check, on synthetic x86-64 collections built from the staged consumer, intact and corrupted, and what `graft-kext check-prelinked` prints and exits with |

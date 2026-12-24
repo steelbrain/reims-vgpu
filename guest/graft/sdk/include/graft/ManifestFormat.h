@@ -19,11 +19,11 @@ namespace graft {
 namespace manifest {
 
 constexpr uint32_t Magic = 0x54465247; // "GRFT"
-// Version 4 is an x86-64 consumer, version 5 an arm64e one. They share the
+// Version 6 is an x86-64 consumer, version 7 an arm64e one. They share the
 // header and every table, but a site's two trailing bytes differ (Site), and
-// only version 5 carries segments, fills and synthesized classes.
-constexpr uint32_t Version = 4;
-constexpr uint32_t VersionArm64e = 5;
+// only version 7 carries segments, fills and synthesized classes.
+constexpr uint32_t Version = 6;
+constexpr uint32_t VersionArm64e = 7;
 // An import's fallback when the consumer gives none.
 constexpr uint64_t NoFallback = UINT64_MAX;
 
@@ -66,9 +66,9 @@ struct Import {
     uint64_t fallback;
 };
 
-// A reference to an import at an image offset. On a version-4 manifest width is
+// A reference to an import at an image offset. On a version-6 manifest width is
 // 8 for a pointer, with opcode OpcodePointer, or 4 for a branch displacement,
-// with the branch's opcode; reserved is 0. On a version-5 manifest every site is
+// with the branch's opcode; reserved is 0. On a version-7 manifest every site is
 // an 8-byte pointer, opcode is its auth byte (SiteSigned, SiteKeyMask,
 // SiteAddrDiv) and reserved its 16-bit diversity; a plain pointer has both 0.
 struct Site {
@@ -78,12 +78,12 @@ struct Site {
     uint8_t width, opcode;
     uint16_t reserved;
 };
-// A version-4 site's opcode: a pointer, or the instruction before a branch's
+// A version-6 site's opcode: a pointer, or the instruction before a branch's
 // 32-bit displacement.
 constexpr uint8_t OpcodePointer = 0;
 constexpr uint8_t OpcodeCall = 0xe8;
 constexpr uint8_t OpcodeJump = 0xe9;
-// A version-5 site's auth byte.
+// A version-7 site's auth byte.
 constexpr uint8_t SiteSigned = 0x1;  // bit 0: the pointer is signed
 constexpr uint8_t SiteKeyMask = 0x6; // bits 1-2: key, 0=IA 1=IB 2=DA 3=DB
 constexpr uint8_t SiteAddrDiv = 0x8; // bit 3: blend the slot address into the diversity
@@ -92,11 +92,17 @@ constexpr uint8_t siteAuthKey(uint8_t opcode) {
     return (opcode & SiteKeyMask) >> 1;
 }
 
+// siblingClass names a concrete subclass of the class, or is 0. A class's pure
+// slots all hold one stub, so their names cannot show that a release reordered
+// them. Graft checks each against the method the sibling has in the same slot.
 struct Class {
-    uint32_t name, vtable, library, instanceSize, parentSlots, firstSlot, slotCount;
+    uint32_t name, vtable, library, instanceSize, parentSlots, firstSlot, slotCount, siblingClass;
 };
+// method is the symbol the live slot must hold. For a pure slot of a class with
+// a sibling, implementation is the consumer's own symbol for the method it
+// implements there, whose class does not matter (sameMethod); otherwise 0.
 struct Slot {
-    uint32_t index, method;
+    uint32_t index, method, implementation;
 };
 // offset is the image offset of the vtable's address point, 16 bytes in.
 struct Vtable {
@@ -104,14 +110,14 @@ struct Vtable {
     uint32_t classIndex, slotCount, firstOverride, overrideCount, firstFill, fillCount;
 };
 
-// One of the consumer's own segments (version 5 only): its first byte as an
+// One of the consumer's own segments (version 7 only): its first byte as an
 // image offset and its size. The arm64e loader places segments by name, so
 // Graft maps an image offset through the placed segment that holds it.
 struct Segment {
     uint64_t origin, size;
     uint32_t name, reserved;
 };
-// An inherited vtable slot Graft fills from the live parent (version 5 only),
+// An inherited vtable slot Graft fills from the live parent (version 7 only),
 // with the signing context the consumer's build gave the slot: opcode is an auth
 // byte, as a site's, and diversity its constant discriminator.
 struct Fill {
@@ -120,7 +126,7 @@ struct Fill {
     uint8_t opcode, reserved;
 };
 
-// A synthesized class (version 5 only) derives from a parent whose vtable
+// A synthesized class (version 7 only) derives from a parent whose vtable
 // changes between releases, so Graft lays out its vtable when it binds, placing
 // each override on the live slot that holds the same method.
 constexpr uint8_t SynthRequired = 1; // the bind must place the override
@@ -146,10 +152,86 @@ struct SynthClass {
 };
 
 static_assert(sizeof(Header) == 136 && sizeof(Library) == 8 && sizeof(Import) == 24 &&
-                      sizeof(Site) == 32 && sizeof(Class) == 28 && sizeof(Slot) == 8 &&
+                      sizeof(Site) == 32 && sizeof(Class) == 32 && sizeof(Slot) == 12 &&
                       sizeof(Vtable) == 32 && sizeof(Segment) == 24 && sizeof(Fill) == 8 &&
                       sizeof(SynthOverride) == 24 && sizeof(SynthClass) == 40,
               "manifest record layout");
+
+// A member function's identity: the part of an Itanium-mangled name a method and
+// any subclass's override of it share -- everything except the class component.
+// That is the cv/ref-qualifiers (which precede the class in a nested-name and so
+// are part of the signature, distinguishing `foo()` from `foo() const`) and the
+// `tail`: the member-name component, any further nested components and the
+// parameter mangling (which follow the class). The class component goes between
+// the two.
+struct Identity {
+    const char *tail = nullptr; // after the class component; null if not a method
+    uint8_t quals = 0;          // bit0 const (K), bit1 volatile (V), bit2 restrict (r)
+    uint8_t refqual = 0;        // 'R' (&) or 'O' (&&), else 0
+    bool valid() const { return tail != nullptr; }
+};
+
+// The identity of `mangled`, or an invalid Identity for a symbol that is not a
+// nested member function in the handled form (a non-method slot, an RTTI or
+// metaclass pointer, a pure-virtual stub). A single asm-linkage underscore
+// before the _Z ABI prefix is accepted, so both the symbol-table form (__Z...)
+// and a bare _Z... are read. Only plain length-prefixed class components are
+// handled; a substitution or operator-name form yields invalid, so it never
+// matches another method.
+inline Identity methodIdentity(const char *mangled) {
+    Identity id;
+    if (!mangled)
+        return id;
+    const char *p = mangled;
+    if (p[0] == '_' && p[1] == '_' && p[2] == 'Z')
+        p += 3;
+    else if (p[0] == '_' && p[1] == 'Z')
+        p += 2;
+    else
+        return id;
+    if (*p != 'N') // only nested names (member functions) carry a class
+        return id;
+    ++p;
+    for (;; ++p) { // cv-qualifiers, in any order, part of the signature
+        if (*p == 'K')
+            id.quals |= 1;
+        else if (*p == 'V')
+            id.quals |= 2;
+        else if (*p == 'r')
+            id.quals |= 4;
+        else
+            break;
+    }
+    if (*p == 'R' || *p == 'O') { // a ref-qualifier, at most one
+        id.refqual = static_cast<uint8_t>(*p);
+        ++p;
+    }
+    if (*p < '1' || *p > '9') // a substitution or operator form, not a plain class
+        return id;
+    size_t length = 0;
+    while (*p >= '0' && *p <= '9') {
+        size_t digit = static_cast<size_t>(*p - '0');
+        if (length > (SIZE_MAX - digit) / 10)
+            return id;
+        length = length * 10 + digit;
+        ++p;
+    }
+    for (size_t i = 0; i < length; ++i)
+        if (!p[i]) // the class name runs past the string: malformed
+            return id;
+    const char *tail = p + length;
+    if (*tail) // something must follow the class component
+        id.tail = tail;
+    return id;
+}
+
+// Whether mangled symbols `a` and `b` name one method, whatever their classes:
+// the same member name, qualifiers and parameters.
+inline bool sameMethod(const char *a, const char *b) {
+    Identity x = methodIdentity(a), y = methodIdentity(b);
+    return x.valid() && y.valid() && x.quals == y.quals && x.refqual == y.refqual &&
+           !strcmp(x.tail, y.tail);
+}
 
 enum class Error {
     None,
@@ -313,16 +395,23 @@ inline Failure open(const void *bytes, size_t size, View &out) {
         auto r = v.row<Class>(h.classes, i);
         if (!v.string(r.name) || !v.string(r.vtable) || r.library >= h.libraries.count ||
             !r.instanceSize || !r.parentSlots || r.firstSlot != first ||
-            !contains(r.firstSlot, r.slotCount, h.slots.count))
+            !contains(r.firstSlot, r.slotCount, h.slots.count) ||
+            (r.siblingClass && !v.string(r.siblingClass)))
             return {Error::Class, i};
-        uint32_t previous = 0;
+        uint32_t previous = 0, implementations = 0;
         for (uint32_t j = 0; j < r.slotCount; ++j) {
             auto slot = v.row<Slot>(h.slots, r.firstSlot + j);
             if (!v.string(slot.method) || slot.index >= r.parentSlots ||
-                (j && slot.index <= previous))
+                (j && slot.index <= previous) ||
+                (slot.implementation && !methodIdentity(v.string(slot.implementation)).valid()))
                 return {Error::Slot, r.firstSlot + j};
             previous = slot.index;
+            implementations += slot.implementation != 0;
         }
+        // A sibling with no slot to check, or a slot with no sibling to check it
+        // against, is a check that would never run.
+        if ((r.siblingClass != 0) != (implementations != 0))
+            return {Error::Class, i};
         first += r.slotCount;
     }
     if (first != h.slots.count)

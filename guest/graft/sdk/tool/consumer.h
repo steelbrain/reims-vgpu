@@ -45,6 +45,7 @@ struct ClassDeclaration {
     std::string name, header;
     int64_t library = 0;
     std::optional<std::vector<std::string>> required;
+    std::optional<std::string> sibling;
 };
 struct ConsumerDeclaration {
     std::string name, header;
@@ -178,6 +179,12 @@ Bytes packManifest(const Declaration &declaration, const Layouts &layouts, const
 // The parent slots whose methods Graft must find unchanged, in order.
 std::vector<uint32_t> requiredSlots(const ClassDeclaration &declaration, const ClassLayout &layout,
                                     const std::vector<const VtableRecord *> &vtables);
+
+// The method the consumer implements in each pure slot of parent class index, by
+// slot: the consumer class's own symbol, against which Graft checks the class's
+// sibling. Empty for a class that names no sibling.
+std::map<uint32_t, std::string> siblingMethods(const Declaration &declaration,
+                                               const Layouts &layouts, size_t index);
 
 // The consumer's activation, from its Info.plist. Refuses a personality that is
 // not a dictionary, names no IOProviderClass, has an IOPropertyMatch that is

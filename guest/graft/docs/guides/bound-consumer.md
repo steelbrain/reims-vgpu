@@ -57,7 +57,10 @@ the classes it derives from, and its own classes. The example's:
   methods whose slots your code calls. Graft checks that each one is in the
   live class's vtable where your build expects it. Leave `required` out to
   check every slot except the headers' `_RESERVED` placeholders. An empty
-  list checks only the slots your class overrides.
+  list checks only the slots your class overrides. When you implement methods
+  the class leaves pure, name a `sibling`: a concrete Apple subclass of it. The
+  live class has no names for its pure methods, so without one Graft cannot see
+  that a release reordered them.
 - `consumers` lists your own classes, each with the index of its parent in
   `classes`.
 - `imports`, optional, gives an import candidate names to try in order, or a

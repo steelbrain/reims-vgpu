@@ -5,6 +5,28 @@ Each release of Graft, newest first. A version is the kext's
 that lists `ai.aneesiqbal.graft` 0.1.0 in its `OSBundleLibraries` loads with
 each later release that keeps it.
 
+## 0.5.0
+
+**Upgrading**
+
+- Rebuild every bound consumer with this release's SDK. The manifest format is
+  now version 6 for x86-64 and version 7 for arm64e, and Graft reads no other.
+  It refuses a consumer built with an earlier SDK by naming its version.
+- An owned client needs no rebuild. `Graft.h` is unchanged, and Graft still
+  declares `OSBundleCompatibleVersion` 0.1.0.
+- The arm64 boot firmware hands over nothing new.
+
+**Binding**
+
+- A class in `graft.json` can name a `sibling`, a concrete Apple subclass of
+  it. Every pure slot of a class holds one stub, so a release that reordered a
+  class's pure methods at the same size and slot count would have bound, and
+  the consumer's methods would have answered each other's calls. With a
+  sibling, Graft checks at bind that the sibling has the consumer's method in
+  each such slot, and refuses the consumer by class, slot and method when it
+  does not. A class that names none binds as before
+  ([docs/manifest.md](docs/manifest.md#siblings)).
+
 ## 0.4.1
 
 **Upgrading**

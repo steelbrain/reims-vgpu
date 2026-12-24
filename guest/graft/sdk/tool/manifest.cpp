@@ -115,11 +115,16 @@ void encode(Bytes &out, const manifest::Class &record) {
             .FIELD(Class, record, parentSlots)
             .FIELD(Class, record, firstSlot)
             .FIELD(Class, record, slotCount)
+            .FIELD(Class, record, siblingClass)
             .appendTo(out);
 }
 
 void encode(Bytes &out, const manifest::Slot &record) {
-    Fields<manifest::Slot>().FIELD(Slot, record, index).FIELD(Slot, record, method).appendTo(out);
+    Fields<manifest::Slot>()
+            .FIELD(Slot, record, index)
+            .FIELD(Slot, record, method)
+            .FIELD(Slot, record, implementation)
+            .appendTo(out);
 }
 
 void encode(Bytes &out, const manifest::Vtable &record) {

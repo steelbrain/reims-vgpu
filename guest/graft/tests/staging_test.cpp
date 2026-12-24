@@ -354,6 +354,73 @@ void requiredMethodSubsetKeepsOverrides(const Built &x86) {
     puts("required methods: pass (a named subset keeps the overridden slots)");
 }
 
+// A class that names a sibling records, for each of its pure slots, the
+// consumer's own method there, and refuses what a sibling could not check. The
+// fixture's layouts stand for a parent that leaves the overridden method pure.
+void siblingRecordsPureSlots(const Built &x86, const std::string &scratch) {
+    const std::string Pure = "___cxa_pure_virtual", Own = "__ZN8Consumer7changedEi";
+    Declaration config = x86.declaration;
+    Layouts layouts = x86.layouts;
+    std::vector<std::string> &parent = layouts.classes.at(0).slots;
+    std::vector<std::string> &own = layouts.consumers.at(0).slots;
+    auto slot = static_cast<size_t>(std::find(own.begin(), own.end(), Own) - own.begin());
+    CHECK(slot < parent.size());
+    Census found = census(Image(x86.unbound), x86.declaration, x86.layouts);
+    auto pack = [&] {
+        return packManifest(config, layouts, found, x86.activation, {}, manifest::Version);
+    };
+    config.classes.at(0).sibling = "Concrete";
+    CHECK(refuses(pack, "class Parent names a sibling but leaves no method pure"));
+    parent[slot] = Pure;
+    Bytes bytes = pack();
+    manifest::View view = manifestOf(bytes);
+    auto cls = view.row<manifest::Class>(view.header().classes, 0);
+    CHECK(std::string(view.string(cls.siblingClass)) == "Concrete");
+    size_t implementations = 0;
+    for (uint32_t i = 0; i < cls.slotCount; ++i) {
+        auto row = view.row<manifest::Slot>(view.header().slots, cls.firstSlot + i);
+        if (!row.implementation)
+            continue;
+        ++implementations;
+        CHECK(row.index == slot && view.string(row.method) == Pure);
+        CHECK(view.string(row.implementation) == Own);
+    }
+    CHECK(implementations == 1);
+    config.classes.at(0).sibling.reset(); // no sibling, no recorded method
+    bytes = pack();
+    view = manifestOf(bytes);
+    cls = view.row<manifest::Class>(view.header().classes, 0);
+    CHECK(!cls.siblingClass);
+    config.classes.at(0).sibling = "Concrete";
+    own[slot] = Pure;
+    CHECK(refuses(pack, "no consumer class implements Parent's pure slot"));
+    own[slot] = "_not_a_method";
+    CHECK(refuses(pack, "is not a method a sibling can be checked by"));
+    own[slot] = Own;
+    config.consumers.push_back({"Second", "Fixture.h", 0});
+    layouts.consumers.push_back(layouts.consumers.at(0));
+    pack(); // two consumers of one parent that agree
+    layouts.consumers.at(1).slots[slot] = "__ZN6Second5otherEi";
+    CHECK(refuses(pack, "two consumer classes implement different methods in Parent's pure slot"));
+
+    auto declaration = [&](const std::string &sibling, const std::string &synthesized) {
+        std::string path = scratch + "/sibling.json";
+        writeText(path, R"({"libraries": [{"id": ")" + Provider + R"("}],
+  "classes": [{"name": "Parent", "header": "Fixture.h", "library": 0, "sibling": ")" +
+                                sibling + R"("}])" + synthesized + "}\n");
+        return path;
+    };
+    CHECK(readDeclaration(declaration("Concrete", "")).classes.at(0).sibling == "Concrete");
+    CHECK(refuses([&] { readDeclaration(declaration("Some::Concrete", "")); },
+                  "only top-level C++ class names"));
+    std::string synthesized = R"(, "synthesized": [{"name": "Synth", "header": "Fixture.h",
+  "parent": 0, "overrides": {"changed": {}}}])";
+    CHECK(refuses([&] { readDeclaration(declaration("Concrete", synthesized)); },
+                  "name the sibling on Synth"));
+    puts("siblings: pass (each pure slot records the consumer's method, and what cannot be "
+         "checked is refused)");
+}
+
 // With no required list every parent slot is verified except the kernel's
 // reserved placeholders, whose live slot may hold a method the header does not
 // name.
@@ -512,7 +579,7 @@ void arm64eCensusMatchesX86(const Census &arm64e, const Built &x86) {
     puts("arm64e census: pass (the imports, vtables and sited symbols of the x86-64 build)");
 }
 
-// Staging writes a version-5 manifest whose authenticated sites carry their
+// Staging writes a version-7 manifest whose authenticated sites carry their
 // signing context, and rewrites each provider-import bind into a rebase at its
 // placeholder, so the dormant consumer carries nothing the boot linker cannot
 // resolve.
@@ -549,7 +616,7 @@ void arm64eStaging(const Built &arm64e, const Census &found) {
         CHECK(slot->auth->key == site.auth->key && slot->auth->diversity == site.auth->diversity &&
               slot->auth->addrDiv == site.auth->addrDiv);
     }
-    puts("arm64e staging: pass (a version-5 manifest, signed sites keep their context)");
+    puts("arm64e staging: pass (a version-7 manifest, signed sites keep their context)");
 }
 
 // Graft fills each inherited slot of an arm64e consumer's vtable with the live
@@ -598,6 +665,7 @@ int main(int argc, char **argv) {
     externalPointerToOwnCode(x86);
     truncatedMachO(x86);
     requiredMethodSubsetKeepsOverrides(x86);
+    siblingRecordsPureSlots(x86, scratch.path().string());
     defaultRequiredSkipsReservedSlots();
     chainedFixups(arm64e, x86);
     malformedChainedFixups(arm64e);

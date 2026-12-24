@@ -15,6 +15,7 @@
 #include "Log.h"
 #include "Memory.h"
 #include "Resolve.h"
+#include "Sibling.h"
 #include "Vtable.h"
 #include "arm64e/Synthesize.h"
 #include "arm64e/SynthesizeVtable.h"
@@ -478,6 +479,79 @@ bool planInheritedVtables(const manifest::View &view, const RuntimeImage &consum
     return false;
 }
 
+// Call visit(name) for each symbol name Graft's snapshots hold at address: the
+// kernel's and each provider's.
+template <typename Visit>
+void eachNameAt(const LibraryState *states, uint32_t libraryCount, uint64_t address, Visit visit) {
+    macho::eachNameAt(kernel->symbols, address, visit);
+    for (uint32_t i = 0; i < libraryCount; ++i)
+        macho::eachNameAt(states[i].image.symbols, address, visit);
+}
+
+// Open className's live vtable in whichever entry of the Boot collection defines
+// it: a concrete subclass of a consumer's parent class, read only to learn which
+// method each slot holds, never called. It need not be in the parent's provider,
+// nor loaded, so its symbols take the kernel's own bias. False, with image's
+// error set or the table unusable, when no single entry defines the vtable.
+bool openSibling(const char *className, RuntimeImage &image, uint64_t &table, uint32_t &slots) {
+    char symbol[160];
+    int n = snprintf(symbol, sizeof(symbol), "__ZTV%zu%s", strlen(className), className);
+    return n > 0 && static_cast<size_t>(n) < sizeof(symbol) &&
+           image.openEntryDefining(bootCollection, symbol, kernel->symbols.bias) &&
+           liveVtable(image, symbol, table, slots);
+}
+
+// Check the pure slots of each class that names a sibling against the methods
+// the sibling has in them (Sibling.h). planInheritedVtables has already checked
+// that each of these slots holds the pure stub in the live parent. On refusal,
+// name the class, the slot and the method.
+bool checkSiblings(const manifest::View &view, const LibraryState *states,
+                   const ActualClass *classes, char *reason, size_t reasonSize) {
+    const auto &h = view.header();
+    for (uint32_t i = 0; i < h.classes.count; ++i) {
+        auto declared = view.row<manifest::Class>(h.classes, i);
+        if (!declared.siblingClass)
+            continue;
+        const char *name = view.string(declared.name);
+        const char *siblingName = view.string(declared.siblingClass);
+        RuntimeImage sibling;
+        uint64_t table = 0;
+        uint32_t slots = 0, checked = 0;
+        if (!openSibling(siblingName, sibling, table, slots)) {
+            snprintf(reason, reasonSize, "%s: cannot read sibling %s's vtable (%s)", name,
+                     siblingName, sibling.error() ? sibling.error() : "unbounded vtable");
+            return false;
+        }
+        auto names = [&](uint64_t address, auto visit) {
+            macho::eachNameAt(sibling.symbols, address, visit);
+            eachNameAt(states, h.libraries.count, address, visit);
+        };
+        auto result =
+                checkSibling(view, declared, classes[i].slots,
+                             reinterpret_cast<const uint8_t *>(table + 16), slots, names, checked);
+        if (result.error == SiblingError::None) {
+            note("binding: %s: %u pure slots hold the consumer's methods in sibling %s", name,
+                 checked, siblingName);
+            continue;
+        }
+        const char *method = view.string(result.implementation);
+        const char *held = nullptr;
+        names(result.body, [&](const char *at) { held = held ? held : at; });
+        if (result.error == SiblingError::Method)
+            snprintf(reason, reasonSize, "%s slot %u: sibling %s holds %s, not %s", name,
+                     result.slot, siblingName, held ? held : "an unnamed method", method);
+        else
+            snprintf(reason, reasonSize, "%s slot %u: sibling %s %s %s", name, result.slot,
+                     siblingName,
+                     result.error == SiblingError::Shared ? "shares one body between two methods at"
+                     : result.error == SiblingError::Pure ? "leaves pure"
+                                                          : "has no slot for",
+                     method);
+        return false;
+    }
+    return true;
+}
+
 // Read the donor vtable-discriminator table the boot firmware handed over for
 // `symbol` from `/chosen/ambrosia/vtable-disc` (one device-tree child per vtable
 // symbol, named and tagged by it). Each child carries the slid vtable-base, the
@@ -577,17 +651,7 @@ bool fallbackFits(const manifest::View &view, const manifest::SynthOverride &ov,
     auto selector = [&](uint32_t s) {
         return view.string(view.row<uint32_t>(h.selectors, ov.firstSelector + s));
     };
-    auto eachName = [&](auto visit) {
-        auto scan = [&](const macho::SymbolTable &table) {
-            for (uint32_t i = 0; i < table.count; ++i)
-                if (macho::symbolAddress(table, i) == target)
-                    if (auto name = macho::definedName(table, i))
-                        visit(name);
-        };
-        scan(kernel->symbols);
-        for (uint32_t i = 0; i < libraryCount; ++i)
-            scan(states[i].image.symbols);
-    };
+    auto eachName = [&](auto visit) { eachNameAt(states, libraryCount, target, visit); };
     return synth::fallbackTargetFits(selector, ov.selectorCount, eachName);
 }
 
@@ -753,21 +817,15 @@ bool synthesizeClass(const manifest::View &view, const RuntimeImage &consumer, u
         scratch.parentStripped[i] = fixup::stripCode(value);
     }
     // The sibling need not be in the parent's provider: on vmapple it is another
-    // kext of the boot collection, placed but never started. It is read only for
-    // method identity, never called, so Graft opens whichever entry defines its
-    // vtable, with the kernel's own symbol bias. Where none does, the pure
-    // overrides fall back to the discriminator match below.
+    // kext of the boot collection, placed but never started. Where no entry
+    // defines its vtable, the pure overrides fall back to the discriminator match
+    // below.
     uint32_t siblingCount = 0;
     RuntimeImage sibling;
     if (siblingName) {
-        char siblingSymbol[160];
-        int n = snprintf(siblingSymbol, sizeof(siblingSymbol), "__ZTV%zu%s", strlen(siblingName),
-                         siblingName);
         uint64_t table = 0;
         uint32_t slots = 0;
-        if (n > 0 && static_cast<size_t>(n) < sizeof(siblingSymbol) &&
-            sibling.openEntryDefining(bootCollection, siblingSymbol, kernel->symbols.bias) &&
-            liveVtable(sibling, siblingSymbol, table, slots)) {
+        if (openSibling(siblingName, sibling, table, slots)) {
             auto entries = reinterpret_cast<const uint8_t *>(table + 16);
             uint32_t scan = slots < parentCount ? slots : parentCount;
             for (uint32_t i = 0; i < scan; ++i) {
@@ -1245,6 +1303,8 @@ void attemptBind(Consumer &record) {
     if (complete)
         complete = planInheritedVtables(view, consumer, base, states, classes, writes, vtableWrites,
                                         capacity, reason, sizeof(reason));
+    if (complete)
+        complete = checkSiblings(view, states, classes, reason, sizeof(reason));
     if (complete)
         // Build each synthesized class's vtable (arm64e): the consumer subclasses a
         // header-less, per-release parent, so Graft fills its own oversized __ZTV in
