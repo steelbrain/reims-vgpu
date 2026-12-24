@@ -1265,22 +1265,39 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: env::the_host_drop_url_is_the_loopback_url_or_off`,
   `test: env::the_host_drop_token_is_the_trimmed_value_or_none`,
   `test: env::the_token_never_shows_in_debug`
-- With `REIMS_DRAG_OUT_DIR` set, a guest drag whose button is held at a
-  window's image edge leaves the SDL window as the host's own drag of the
-  staged files named in a `request` under it: the host drag takes the
-  pointer and drops ordinary local files at the target under it. The
-  request's generation is recorded in `taken`, a drop over a target waits
-  for `ready` of its generation before the target copies, and the drag's
-  `result` reports `dropped` or `cancelled`. A cancelled drag copies
-  nothing. Windows runs the host's OLE drag (`IDataObject` with
-  `CF_HDROP`, `IDropSource`); Linux has no host drag source yet, so its
-  request is taken and reported cancelled.
-  `test: drag_out::a_query_cancels_on_escape_drops_on_button_up_and_drags_while_held`,
-  `test: drag_out::a_checked_drag_takes_absolute_existing_files_up_to_the_bound`,
-  `test: drag_out::a_request_round_trips_its_generation_and_paths`,
+- Files dragged out of the guest, on a Windows host, for a launcher that
+  names a directory in `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the window takes the
+  guest's drag over as the host's own (OLE's, `CF_HDROP`, a copy) of files
+  the launcher staged for it, and drops them where the person lets go. The
+  launcher writes `request` (`gen=<number>`, then a full path a line) and,
+  once the files are whole, `ready` (`gen=<number>`); the window writes
+  `taken` as it takes the request and `result`, `dropped` or `cancelled`
+  (`src/drag_out.rs` has the format). Nothing in this repository writes
+  requests, so with no launcher that does, the variable does nothing.
+  The window takes a request only while the left button alone is held and
+  the guest's pointer is within a point of an edge of the guest's desktop:
+  a drag toward another display of the guest's, or in one, stays the
+  guest's. It looks at each press and release of the button, and every
+  50 ms while the drag is at the edge, and never waits for the files: until
+  `ready` the drag stays the guest's. A request that waits as the button
+  goes down or up is answered `cancelled`. Escape cancels the host's drag,
+  and so does the window's end. While the host's drag runs, the guest runs
+  and its picture goes on, and the input of the VM's windows waits, as
+  while a window is moved.
+  With the variable unset, and on a Linux or macOS host, which has no such
+  drag, a drag ends in the guest as ever.
+  `test: drag_out::a_request_is_taken_once_its_files_are_ready`,
+  `test: drag_out::a_request_left_behind_is_cancelled`,
+  `test: drag_out::a_refused_request_is_answered`,
+  `test: drag_out::the_exchange_is_looked_at_only_in_a_drag_at_the_edge`,
+  `test: drag_out::a_query_cancels_on_escape_or_the_end_drops_on_button_up_and_drags_while_held`,
+  `test: input::a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone`,
+  `test: input::a_drag_toward_another_display_stays_in_the_guest`,
+  `test: env::the_drag_out_directory_is_a_full_path_or_off`,
   `test: native::windows::drag::the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul`,
-  `manual` (on Windows: a real VM drag of a text file, a 13.5 MB mp4 and
-  a PDF to Explorer and the desktop)
+  `manual` (on a Windows host: files staged by hand, dragged from the guest
+  to an Explorer window and to the desktop, cancelled with Escape, and the
+  VM turned off in a drag)
 - Nothing is presented while the compositor suspends the window (Wayland's
   suspended state, as KWin and Mutter set it for a covered window or one on
   another desktop): from SDL's occluded event until it is exposed again, the

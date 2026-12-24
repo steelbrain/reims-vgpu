@@ -16,7 +16,12 @@
 //!   value. Default: off.
 //! - `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`: the bearer token such a post carries; empty is none.
 //!   Default: none.
+//! - `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the full path of a directory: on a Windows host, files a
+//!   launcher stages there for a drag that leaves the guest go out as the host's own drag
+//!   (`crate::drag_out`). A path that is not absolute leaves it off, and so does a host other
+//!   than Windows, each logged once. Default: off.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// The borderless switch's variable.
@@ -31,6 +36,8 @@ pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
 pub const HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
 /// The host-drop post's bearer token's variable.
 pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN";
+/// The drag-out exchange's variable.
+pub const DRAG_OUT_DIR_VAR: &str = "REIMS_VGPU_WINDOW_DRAG_OUT_DIR";
 
 /// What the variables say.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,6 +55,9 @@ pub struct Settings {
     /// The bearer token such a post carries (`REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`); `None` when
     /// unset or empty. Its `Debug` writes nothing ([`HostDropToken`]).
     pub host_drop_token: Option<HostDropToken>,
+    /// Where a launcher stages files dragged out of the guest, `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`;
+    /// `None` when unset, empty or not absolute, and on a host other than Windows.
+    pub drag_out_dir: Option<PathBuf>,
 }
 
 /// A host-drop post's bearer token ([`HOST_DROP_TOKEN_VAR`]). Its `Debug` writes nothing, so no
@@ -115,6 +125,13 @@ fn host_drop_token(value: Option<&str>) -> Option<HostDropToken> {
     }
 }
 
+/// The drag-out exchange's directory a value names: `None` where unset, empty or not an absolute
+/// path, and where the host's window has no drag of its own to give the files to (`supported`).
+fn drag_out_dir(value: Option<&str>, supported: bool) -> Option<PathBuf> {
+    let dir = PathBuf::from(value?);
+    (supported && dir.is_absolute()).then_some(dir)
+}
+
 /// Whether a switch's value turns it on.
 fn parse_switch(value: &str) -> bool {
     let value = value.trim();
@@ -146,7 +163,15 @@ pub fn settings() -> &'static Settings {
                 "{HOST_DROP_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drop stays off"
             );
         }
+        let drag_out = var(DRAG_OUT_DIR_VAR).filter(|value| !value.is_empty());
+        let drag_out_dir = drag_out_dir(drag_out.as_deref(), cfg!(target_os = "windows"));
+        if drag_out.is_some() && drag_out_dir.is_none() {
+            log::warn!(
+                "{DRAG_OUT_DIR_VAR} is not a full path on a Windows host: no file is dragged out of a window"
+            );
+        }
         Settings {
+            drag_out_dir,
             refresh_mhz: parse_refresh_rate(var(REFRESH_RATE_VAR).as_deref()),
             host_drop_token: host_drop_token(drop_token.as_deref()),
             host_drop_url,
@@ -240,6 +265,18 @@ mod tests {
         assert_eq!(host_drop_token(Some("sek\trit")), None);
     }
 
+    /// The drag-out exchange is an absolute path, and off where the host has no drag for it
+    #[test]
+    fn the_drag_out_directory_is_a_full_path_or_off() {
+        let full = std::env::temp_dir();
+        let value = full.to_str();
+        assert_eq!(drag_out_dir(value, true), Some(full.clone()));
+        assert_eq!(drag_out_dir(value, false), None);
+        for off in [None, Some(""), Some("staged"), Some("../staged")] {
+            assert_eq!(drag_out_dir(off, true), None, "{off:?}");
+        }
+    }
+
     /// Every variable the window reads is named for the window: `REIMS_VGPU_WINDOW_*`
     #[test]
     fn every_variable_is_named_for_the_window() {
@@ -249,6 +286,7 @@ mod tests {
             REFRESH_RATE_VAR,
             HOST_DROP_URL_VAR,
             HOST_DROP_TOKEN_VAR,
+            DRAG_OUT_DIR_VAR,
         ] {
             assert!(name.starts_with("REIMS_VGPU_WINDOW_"), "{name}");
         }

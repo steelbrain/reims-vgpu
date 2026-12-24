@@ -275,29 +275,6 @@ fn wake() {
     }
 }
 
-/// Watches for the host's drag-out request so the UI thread leaves its (up to a second
-/// long) SDL wait as soon as one lands; once one is there, the short wait and the per-pass
-/// [`crate::sdl::shell::drag_out_tick`] take it when the guest's drag reaches the edge.
-fn start_drag_wake() {
-    // No driver is called here: only SDL events are pushed to wake the UI thread's wait.
-    spawn_named(
-        &OsThreads::new(),
-        "reims-vgpu.drag-wake",
-        DRIVER_STACK,
-        || {
-            let mut waiting = false;
-            loop {
-                std::thread::sleep(Duration::from_millis(15));
-                let waits = crate::drag_out::request_waits();
-                if waits && !waiting {
-                    wake();
-                }
-                waiting = waits;
-            }
-        },
-    );
-}
-
 /// The host's screens (the module doc): the snapshot, waited for up to [`FIRST_SNAPSHOT`] where
 /// none is taken yet, off the UI thread, and taken after SDL's events are handed over where the
 /// UI thread waits for work with no window open. Empty where none comes.
@@ -413,11 +390,6 @@ fn start_video_through(choice: Choice) -> bool {
     // SAFETY: SDL's video runs.
     let kind = unsafe { SDL_RegisterEvents(1) };
     WAKE.store(kind, Ordering::Release);
-    // Where a host hands drag-out requests through REIMS_DRAG_OUT_DIR, an arriving
-    // request wakes the UI thread's wait and the wait stays short while one waits.
-    if crate::drag_out::configured() {
-        start_drag_wake();
-    }
     let driver = super::sdl::video_driver();
     log::info!(
         "windows open through SDL's {driver} driver{}",
@@ -474,7 +446,8 @@ fn serve(started: bool) {
     QUEUE.lock().phase = Phase::Running;
     loop {
         run_jobs();
-        crate::sdl::shell::drag_out_tick();
+        #[cfg(target_os = "windows")]
+        super::super::windows::drag::pass();
         if has_window() && !DESKTOP_ENDED.get() {
             wait_in_sdl();
         } else {
@@ -504,26 +477,24 @@ fn has_window() -> bool {
 }
 
 /// Waits in SDL for its next event, up to [`WAIT_MS`] (on Linux a drag's settle's shorter wait, or
-/// a touchpad gesture's, whose end SDL gives no event: `super::super::fingers_lifted`),
-/// and hands over the events it has.
+/// a touchpad gesture's, whose end SDL gives no event: `super::super::fingers_lifted`; on Windows
+/// a drag's that a launcher may take out of the guest: `super::super::windows::drag::wait`), and
+/// hands over the events it has.
 fn wait_in_sdl() {
     // SAFETY: an all-zero event is a valid one for SDL to fill.
     let mut event: SDL_Event = unsafe { std::mem::zeroed() };
     #[cfg(target_os = "linux")]
-    let mut wait = if crate::sdl::shell::settling() {
+    let wait = if crate::sdl::shell::settling() {
         SETTLE_MS
     } else {
         // SAFETY: SDL's clock.
         let now = unsafe { SDL_GetTicksNS() };
         crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
     };
-    #[cfg(not(target_os = "linux"))]
-    let mut wait = WAIT_MS;
-    // A host's staged drag waiting for the guest's pointer to reach the edge: look
-    // closely enough that a pointer already resting there still starts the host's drag.
-    if crate::drag_out::request_waits() {
-        wait = wait.min(15);
-    }
+    #[cfg(target_os = "windows")]
+    let wait = super::super::windows::drag::wait().unwrap_or(WAIT_MS);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let wait = WAIT_MS;
     // SAFETY: SDL's video runs on this thread.
     if unsafe { SDL_WaitEventTimeout(&mut event, wait) } {
         dispatch(&event);

@@ -1,21 +1,19 @@
-//! The OLE drag source of files dragged out of a window: the host's drag, started with host
-//! files, so a drop target reads them as any other local file.
+//! The host's own drag of files dragged out of a guest's window, on Windows: OLE's, whose drop
+//! targets read the files as any others of the host's (`crate::drag_out` says which files, and
+//! when).
 //!
-//! `DoDragDrop` runs its own message loop until the drop, on the window's thread: OLE's loop
-//! needs that thread's message queue to see the pointer and the button, which a thread of its
-//! own does not have. The window's SDL loop is inside the drag for its length, and OLE's loop
-//! pumps the window's messages meanwhile; the drag ends on the drop or the cancel, and the
-//! pointer is the host's again. The files are the host's (a staged copy of the guest's).
+//! `DoDragDrop` runs a loop of its own on the window's thread until the person drops or cancels,
+//! as moving a window does ("Modal loops" in `super`): it needs that thread's messages to see the
+//! pointer and the button. The loop hands on the thread's messages, and the guest runs and its
+//! windows draw meanwhile; the work posted to the thread and the windows' input wait for its end.
+//! No window is borrowed while it runs.
 
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::time::Duration;
 
-use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
-use reims_vgpu_vulkan::os::OsClock;
-
+use sdl3_sys::everything::SDL_GetTicks;
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL,
     GlobalFree, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK,
@@ -27,13 +25,110 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource,
-    IDropSource_Impl, OleInitialize,
+    IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-use windows::core::{BOOL, HRESULT, Interface, Result, implement};
+use windows::core::{BOOL, HRESULT, Result, implement};
 
-use crate::drag_out::{Continue, continue_drag, trace};
+use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Watch, continue_drag};
+use crate::handle::Window;
+use crate::sdl::shell::{each_open, with_shell};
+
+thread_local! {
+    /// When the UI thread looks at the exchange.
+    static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
+}
+
+/// The window a drag that may leave the guest is under way in, and whether it is at an edge of
+/// the guest's desktop.
+fn dragging() -> Option<(u64, bool)> {
+    let found = each_open(|shell| {
+        let mode = shell
+            .window
+            .mode()
+            .filter(|&(width, height)| width > 0 && height > 0)?;
+        (!shell.closed && shell.input.drags()).then(|| {
+            let leaving = shell.input.at_outer_edge(shell.layout.image, mode);
+            (shell.window.id(), leaving)
+        })
+    });
+    found.first().copied()
+}
+
+/// How long the UI thread may wait in SDL, in ms, while a drag that may leave the guest is under
+/// way, as a request may come with the pointer still; `None` in every other case, and always with
+/// no exchange named.
+pub(in super::super) fn wait() -> Option<i32> {
+    crate::env::settings().drag_out_dir.as_ref()?;
+    dragging().map(|_| i32::try_from(LOOK_MS).unwrap_or(i32::MAX))
+}
+
+/// One pass of the UI thread, between its events, over the drag-out's exchange
+/// (`crate::drag_out`): it takes a request whose files are ready while the guest's drag is at an
+/// edge of its desktop, and runs the host's drag of them. Nothing with no exchange named.
+pub(in super::super) fn pass() {
+    let Some(dir) = crate::env::settings().drag_out_dir.as_deref() else {
+        return;
+    };
+    let exchange = Exchange::new(dir);
+    let drag = dragging();
+    let (held, leaving) = (drag.is_some(), drag.is_some_and(|(_, leaving)| leaving));
+    // SAFETY: SDL's clock.
+    let now = unsafe { SDL_GetTicks() };
+    match WATCH.with_borrow_mut(|watch| watch.pass(held, leaving, now)) {
+        Pass::Nothing => {}
+        Pass::Cancel => exchange.cancel(),
+        Pass::Look => {
+            if let Some((id, _)) = drag
+                && button_down()
+                && let Some((generation, files)) = exchange.take()
+            {
+                exchange.answer(generation, drag_out(id, &files));
+            }
+        }
+    }
+}
+
+/// Has the host drag `files` out of window `id` in the place of the guest's drag, which ends with
+/// it: whether they were dropped on a target that took them.
+fn drag_out(id: u64, files: &[PathBuf]) -> bool {
+    let Some(window) = with_shell(id, |shell| Arc::clone(&shell.window)) else {
+        return false;
+    };
+    log::info!(
+        "window {:?}: a drag leaves the guest with {} files",
+        window.title(),
+        files.len()
+    );
+    let (answer, effect) = ole_drag(files, Arc::clone(&window));
+    let dropped = answer == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
+    log::info!(
+        "window {:?}: the drag out of the guest ended ({answer:?}): {}",
+        window.title(),
+        if dropped { "dropped" } else { "cancelled" }
+    );
+    with_shell(id, |shell| {
+        shell.input.drag_out_ended();
+        shell.flush();
+    });
+    dropped
+}
+
+/// Runs OLE's drag of `files` out of `window` on this thread, whose OLE SDL started with its video
+/// (read from SDL 3.4.22's code, `WIN_VideoInit`): OLE's answer, an error where it did not start,
+/// and the effect the drag ended with.
+fn ole_drag(files: &[PathBuf], window: Arc<Window>) -> (HRESULT, DROPEFFECT) {
+    let data: IDataObject = DragFiles {
+        bytes: hdrop_payload(files),
+    }
+    .into();
+    let source: IDropSource = DragSource { window }.into();
+    let mut effect = DROPEFFECT_NONE;
+    // SAFETY: both objects live for the call, and `effect` is its out parameter.
+    let answer = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
+    (answer, effect)
+}
 
 /// The Windows `CF_HDROP` (`DROPFILES`) payload of `paths`: a 20-byte header (`pFiles = 20`,
 /// point 0,0, `fNC = 0`, `fWide = 1`), each path NUL-terminated UTF-16LE, then a last NUL.
@@ -55,131 +150,24 @@ fn hdrop_payload(paths: &[PathBuf]) -> Vec<u8> {
     bytes
 }
 
-/// Whether the physical left button is down, read globally: the same answer from any thread or
-/// message loop, where OLE's `grfKeyState` only knows what the loop itself saw.
-fn left_button_down() -> bool {
+/// Whether the left button is down now, whatever messages of it wait to be read.
+fn button_down() -> bool {
     // SAFETY: a plain query of the button's state.
-    (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16) & 0x8000 != 0
+    (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16) & 0x8000 != 0
 }
 
-thread_local! {
-    /// Whether this thread's OLE apartment is up: taken once, and kept for the thread's life
-    /// (uninitializing could pull it from under the window's own OLE use).
-    static OLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Starts the host's drag of `paths` on this thread, the window's; nothing where the list is
-/// empty. `generation` is the drag-out request's generation; `active` is the window's flag for
-/// the drag's run, cleared here when it ends.
-pub(crate) fn drag_out(generation: u64, paths: Vec<PathBuf>, active: Arc<AtomicBool>) {
-    let paths = match crate::drag_out::checked(paths) {
-        Ok(paths) => paths,
-        Err(why) => {
-            trace(&format!("gen={generation} no host drag: {why}"));
-            active.store(false, Ordering::Release);
-            crate::drag_out::record_result(generation, false);
-            return;
-        }
-    };
-    let count = paths.len();
-    // The drag is the button's: one started after its release would only drop where the
-    // pointer happens to be, unasked.
-    if !left_button_down() {
-        trace(&format!(
-            "gen={generation} no host drag of {count} file(s): the button is up"
-        ));
-        active.store(false, Ordering::Release);
-        crate::drag_out::record_result(generation, false);
-        return;
-    }
-    OLE.with(|ready| {
-        if !ready.get() {
-            // SAFETY: the window's thread, once: the apartment is the drag's, and stays.
-            if let Err(error) = unsafe { OleInitialize(None) } {
-                trace(&format!(
-                    "gen={generation} OLE did not start on this thread: {error}"
-                ));
-            }
-            ready.set(true);
-        }
-    });
-    trace(&format!(
-        "gen={generation} begin host drag of {count} file(s)"
-    ));
-    let (answer, effect) = drag_files(&paths, generation);
-    let dropped = answer == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
-    trace(&format!(
-        "gen={generation} end answer={answer:?} effect={effect:?} dropped={dropped}"
-    ));
-    active.store(false, Ordering::Release);
-    crate::drag_out::record_result(generation, dropped);
-}
-
-/// Now, on the monotonic clock the library's platform reads (`OsClock`).
-fn now() -> MonoTime {
-    OsClock::new().now_mono()
-}
-
-/// Waits for the host's `ready` for `generation` (an early request's
-/// staged bytes may still stream): true where the staged files are
-/// complete in time, false on the timeout. Runs inside OLE's drop callback,
-/// so the drag loop holds where the pointer stopped until the target can
-/// copy complete files.
-fn wait_until_ready(generation: u64) -> bool {
-    if crate::drag_out::ready_for(generation) {
-        return true;
-    }
-    trace(&format!("gen={generation} drop waits for the staged files"));
-    let started = now();
-    loop {
-        std::thread::sleep(Duration::from_millis(20));
-        if crate::drag_out::ready_for(generation) {
-            trace(&format!(
-                "gen={generation} files ready after {} ms; dropping",
-                now().saturating_duration_since(started).as_millis()
-            ));
-            return true;
-        }
-        if now().saturating_duration_since(started) >= Duration::from_secs(120) {
-            trace(&format!(
-                "gen={generation} files not ready within 120 s; cancelling the drop"
-            ));
-            return false;
-        }
-    }
-}
-
-/// Runs the drag of `paths` on this thread, which has an OLE apartment: OLE's answer and the
-/// effect it ended with.
-fn drag_files(paths: &[PathBuf], generation: u64) -> (HRESULT, DROPEFFECT) {
-    let data: IDataObject = DragFiles {
-        bytes: hdrop_payload(paths),
-        generation,
-        last_effect: AtomicU32::new(DROPEFFECT_NONE.0),
-    }
-    .into();
-    let Ok(source) = data.cast::<IDropSource>() else {
-        return (DRAGDROP_S_CANCEL, DROPEFFECT_NONE);
-    };
-    let mut effect: DROPEFFECT = DROPEFFECT_COPY;
-    // SAFETY: both objects live for the call, and `effect` is its out parameter; the thread
-    // has an OLE apartment.
-    let answer = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
-    (answer, effect)
-}
-
-/// The data object of a file drag: its `CF_HDROP` payload, given to the target as global memory
-/// it owns.
-#[implement(IDataObject, IDropSource)]
+/// The data object of a drag: its files as `CF_HDROP`, given to a target as global memory it owns.
+/// A target may keep it past the drag, so it holds nothing of the window's.
+#[implement(IDataObject)]
 struct DragFiles {
-    /// The `DROPFILES` payload from [`hdrop_payload`].
+    /// The `DROPFILES` payload ([`hdrop_payload`]).
     bytes: Vec<u8>,
-    /// The drag-out request's generation this drag carries; a drop waits
-    /// for the request's `ready` of this generation when it needs to.
-    generation: u64,
-    /// The effect the target last told OLE to show; 0 (`DROPEFFECT_NONE`)
-    /// while the pointer is over no target.
-    last_effect: AtomicU32,
+}
+
+/// The source of a drag out of `window`: when it ends.
+#[implement(IDropSource)]
+struct DragSource {
+    window: Arc<Window>,
 }
 
 /// Whether `format` asks for a `CF_HDROP` in `HGLOBAL` at the content aspect.
@@ -262,7 +250,6 @@ impl IDataObject_Impl for DragFiles_Impl {
     }
 
     fn EnumFormatEtc(&self, dwdirection: u32) -> Result<IEnumFORMATETC> {
-        trace(&format!("EnumFormatEtc dir={dwdirection}"));
         if dwdirection != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
@@ -290,51 +277,18 @@ impl IDataObject_Impl for DragFiles_Impl {
     }
 }
 
-impl IDropSource_Impl for DragFiles_Impl {
+impl IDropSource_Impl for DragSource_Impl {
     fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
-        let escape = fescapepressed.as_bool();
-        let offered = grfkeystate.contains(MK_LBUTTON);
-        let physical = left_button_down();
-        // The physical button is the truth: OLE's announced state can miss a press that came
-        // before its loop started, while the button the person still holds has not moved.
-        let held = offered || physical;
-        let answer = continue_drag(escape, held);
-        static LAST: AtomicI32 = AtomicI32::new(-1);
-        let state = i32::from(escape) | (i32::from(offered) << 1) | (i32::from(physical) << 2);
-        if LAST.swap(state, Ordering::Relaxed) != state {
-            trace(&format!(
-                "query: escape={escape} ole_left={offered} physical_left={physical} -> {answer:?}"
-            ));
-        }
-        match answer {
+        // OLE's word of the button can miss a press from before its loop.
+        let held = grfkeystate.contains(MK_LBUTTON) || button_down();
+        match continue_drag(fescapepressed.as_bool(), self.window.is_closed(), held) {
             Continue::Drag => S_OK,
-            Continue::Drop => {
-                if crate::drag_out::ready_for(self.generation) {
-                    return DRAGDROP_S_DROP;
-                }
-                if self.last_effect.load(Ordering::Relaxed) == DROPEFFECT_NONE.0 {
-                    // Released over nothing that accepts a drop: OLE
-                    // cancels right away, so do not hold it for files.
-                    trace(&format!(
-                        "gen={} dropped outside a target while staging still ran",
-                        self.generation
-                    ));
-                    return DRAGDROP_S_DROP;
-                }
-                if wait_until_ready(self.generation) {
-                    DRAGDROP_S_DROP
-                } else {
-                    DRAGDROP_S_CANCEL
-                }
-            }
+            Continue::Drop => DRAGDROP_S_DROP,
             Continue::Cancel => DRAGDROP_S_CANCEL,
         }
     }
 
-    fn GiveFeedback(&self, dweffect: DROPEFFECT) -> HRESULT {
-        if self.last_effect.swap(dweffect.0, Ordering::Relaxed) != dweffect.0 {
-            trace(&format!("feedback effect={dweffect:?}"));
-        }
+    fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }

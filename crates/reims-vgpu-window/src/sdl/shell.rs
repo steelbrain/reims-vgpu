@@ -147,6 +147,7 @@ pub(crate) fn each_open<R>(mut f: impl FnMut(&Shell) -> Option<R>) -> Vec<R> {
 /// Runs `f` on each open window's shell, unless the shells are in use on this thread: a hook
 /// SDL calls inside a window message may run while a shell's work pumps SDL's messages
 /// (`native/windows.rs`).
+#[cfg(target_os = "windows")]
 pub(crate) fn try_each_open_mut(mut f: impl FnMut(&mut Shell)) {
     OPEN.with(|open| {
         if let Ok(mut open) = open.try_borrow_mut() {
@@ -329,19 +330,6 @@ pub(crate) fn screens_changed() {
             shell.tell_screen();
         });
     }
-}
-
-/// One pass of the host's drag-out over the open windows: where the host staged a guest
-/// drag's files and a window's guest drag sits at its image's edge with a button held, that
-/// window runs the host's own drag of them (`os::drag_out_tick`). Runs on the UI thread each
-/// pass of its loop, so a request landing between input events is still taken.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-pub(crate) fn drag_out_tick() {
-    try_each_open_mut(|shell| {
-        if !shell.closed {
-            os::drag_out_tick(shell);
-        }
-    });
 }
 
 /// SDL has handed over every event it had queued: each window that an event of the batch showed

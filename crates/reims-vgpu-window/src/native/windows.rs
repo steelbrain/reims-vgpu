@@ -107,9 +107,7 @@
 //!   it. The message is sent, not posted, so SDL's message hook does not get it, and the window's
 //!   procedure is ours in front of SDL's.
 
-mod drag;
-
-pub(crate) use drag::drag_out;
+pub(super) mod drag;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;

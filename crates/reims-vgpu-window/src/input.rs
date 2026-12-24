@@ -157,91 +157,46 @@ impl Guest {
         self.away.is_away()
     }
 
-    /// Whether any button is held, as the guest was told: a drag in progress.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "the macOS window uses AppKit's input path, not the SDL one"
-        )
-    )]
-    pub(crate) fn buttons_held(&self) -> bool {
-        self.buttons != 0
-    }
-
-    /// Whether the guest pointer last sent lies within reach of an edge of `image` showing
-    /// `mode`: where a guest drag is about to leave the window.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "the macOS window uses AppKit's input path, not the SDL one"
-        )
-    )]
-    pub(crate) fn near_edge(&self, image: Rect, mode: (u16, u16)) -> bool {
-        let Some(last) = self.last else {
-            return false;
-        };
-        if mode.0 == 0 || mode.1 == 0 {
-            return false;
-        }
-        let (reach_x, reach_y) = crate::beyond::reach(image, mode);
-        u32::from(last.at.0) < u32::from(reach_x)
-            || u32::from(last.at.0) + u32::from(reach_x) >= u32::from(mode.0)
-            || u32::from(last.at.1) < u32::from(reach_y)
-            || u32::from(last.at.1) + u32::from(reach_y) >= u32::from(mode.1)
-    }
-
-    /// Lets the guest's own mouse and a drag gone past another display's edge go where they
-    /// were held, before the host's own drag takes the pointer.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "the macOS window uses AppKit's input path, not the SDL one"
-        )
-    )]
-    fn let_go_game(&mut self) {
-        self.game.lift(self.motion.as_deref());
-        if let Some(hold) = self.game.end() {
-            self.hold = Some(hold);
-        }
-    }
-
-    /// Lets the host's pointer go before the host's own drag takes it: a lock driving the
-    /// guest's mouse or a drag gone past another display's edge ends where it was held.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "the macOS window uses AppKit's input path, not the SDL one"
-        )
-    )]
-    pub(crate) fn release_for_drag(&mut self) {
-        self.let_go_game();
-        self.let_go_away();
-    }
-
-    /// The host's own drag of the guest's files ended: the guest's drag it stood in for ends
-    /// with it. Every button the guest was told is down is lifted (its up sent where it was,
-    /// as OLE's capture took the physical release), a game's lock lifted, and a drag gone past
-    /// another display's edge let go.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "the macOS window uses AppKit's input path, not the SDL one"
-        )
-    )]
-    pub(crate) fn host_drag_ended(&mut self) {
-        self.lift_buttons();
-        self.let_go_game();
-        self.let_go_away();
-    }
-
-    /// Whether the locked pointer drives the guest's own mouse.
+    /// Whether the host's pointer is held still: gone past the image's edge, or driving the
+    /// guest's mouse. Its moves are its device's motion alone ([`Self::drive`],
+    /// [`Self::moved_away`]).
     pub(crate) fn is_locked(&self) -> bool {
         self.away.is_away() || self.game.is_on()
+    }
+
+    /// Whether a drag with the left button alone is under way over this window's display: not one
+    /// gone past the image's edge, nor in a game.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn drags(&self) -> bool {
+        self.buttons == crate::config::BUTTON_LEFT && !self.is_locked()
+    }
+
+    /// Whether the guest's pointer is at an edge of `image`, showing `mode`, that no other display
+    /// of the guest's meets: within one of the window's points of it, where a pointer past the
+    /// image is held too.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn at_outer_edge(&self, image: Rect, mode: (u16, u16)) -> bool {
+        let Some(at) = self.last.map(|last| last.at) else {
+            return false;
+        };
+        let point =
+            |pixels: u16, points: f64| (f64::from(pixels) / points).ceil().clamp(1.0, 64.0) as u16;
+        let reach = (point(mode.0, image.width), point(mode.1, image.height));
+        let near = |at: u16, pixels: u16, reach: u16| {
+            at < reach || u32::from(at) + u32::from(reach) >= u32::from(pixels)
+        };
+        (near(at.0, mode.0, reach.0) || near(at.1, mode.1, reach.1))
+            && !self
+                .beyond
+                .as_deref()
+                .is_some_and(|beyond| crate::beyond::at_shared_edge(beyond, at, mode, reach, None))
+    }
+
+    /// The host's own drag took the guest's over and ended: the button goes up where the guest
+    /// last had it.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn drag_out_ended(&mut self) {
+        self.lift_buttons();
     }
 
     /// What the window does with the host's pointer next, taken: hold it still as it goes past the
@@ -583,6 +538,61 @@ pub(crate) mod tests {
     /// What the events so far sent, taken.
     fn sent(input: &mut Guest) -> Vec<ToHost> {
         std::mem::take(&mut input.out)
+    }
+
+    /// A drag may leave the guest while the left button alone is held, at the image's edges alone,
+    /// where a pointer past the image is held too; as the host's drag of it ends the button goes up
+    /// where the guest last had it, and its own up sends nothing after
+    #[test]
+    fn a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone() {
+        let image = at((0.0, 0.0)).image;
+        let mut input = Guest::default();
+        input.moved(&at((99.9, 25.0)), true);
+        assert!(!input.drags());
+        input.button_down(BUTTON_LEFT, None, &at((50.0, 25.0)));
+        assert!(input.drags());
+        for (point, leaves) in [
+            ((50.0, 25.0), false),
+            ((97.0, 25.0), false),
+            ((99.0, 25.0), true),
+            ((150.0, 25.0), true),
+            ((0.5, 25.0), true),
+            ((50.0, 0.0), true),
+            ((50.0, 49.5), true),
+        ] {
+            input.moved(&at(point), true);
+            assert_eq!(input.at_outer_edge(image, (200, 100)), leaves, "{point:?}");
+        }
+        input.button_down(BUTTON_RIGHT, None, &at((50.0, 25.0)));
+        assert!(!input.drags());
+        input.button_up(BUTTON_RIGHT, &at((99.9, 25.0)));
+        assert!(input.drags());
+        sent(&mut input);
+        input.drag_out_ended();
+        assert_eq!(sent(&mut input), vec![pointer(199, 50, 0)]);
+        assert!(!input.drags());
+        input.button_up(BUTTON_LEFT, &at((50.0, 25.0)));
+        assert_eq!(sent(&mut input), vec![]);
+    }
+
+    /// At an edge another display of the guest's meets the drag stays the guest's, and at the
+    /// other edges it may leave
+    #[test]
+    fn a_drag_toward_another_display_stays_in_the_guest() {
+        let mut input = beside(&Arc::new(RightOfIt::default()));
+        let image = at((0.0, 0.0)).image;
+        input.last = Some(PointerAt {
+            at: (199, 50),
+            mode: (200, 100),
+            buttons: BUTTON_LEFT,
+        });
+        assert!(!input.at_outer_edge(image, (200, 100)));
+        input.last = Some(PointerAt {
+            at: (0, 50),
+            mode: (200, 100),
+            buttons: BUTTON_LEFT,
+        });
+        assert!(input.at_outer_edge(image, (200, 100)));
     }
 
     /// Before the guest has a mode, or with a mode of no pixels, the pointer sends nothing

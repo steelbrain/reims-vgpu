@@ -28,30 +28,7 @@ use linux::{
     fingers_scrolled, listen_to_fingers, window_system, x11_fingers_event,
 };
 #[cfg(target_os = "windows")]
-pub(crate) use windows::drag_out;
-#[cfg(target_os = "windows")]
 use windows::{HOST_OS, compositor_device, window_system};
-
-/// The host drag source of a platform that has none yet: the request ends cancelled, so a
-/// host cleans its staged files. A Linux backend (Wayland data-source / X11 XDND) exports
-/// `drag_out` with the same signature under `native/linux/` and replaces this fallback.
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn drag_out(
-    generation: u64,
-    paths: Vec<std::path::PathBuf>,
-    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) {
-    log::warn!(
-        target: "reims_vgpu_window",
-        "no host drag of {} file(s): this platform has no drag source yet",
-        paths.len()
-    );
-    crate::drag_out::trace(&format!(
-        "gen={generation} no host drag source on this platform"
-    ));
-    active.store(false, std::sync::atomic::Ordering::Release);
-    crate::drag_out::record_result(generation, false);
-}
 
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::a_target;

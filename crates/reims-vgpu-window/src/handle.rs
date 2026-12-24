@@ -305,10 +305,6 @@ pub struct Window {
     open_posted: AtomicBool,
     /// A cursor refresh is posted to the UI thread and has not run yet.
     cursor_posted: AtomicBool,
-    /// Set while the host's own drag of files runs ([`Window::drag_out`]): the
-    /// pointer is OLE's then, so the guest's cursor is not put on it and no
-    /// hold locks it.
-    drag_active: Arc<AtomicBool>,
     /// How many frames the window was asked to draw ([`Window::new_frame`]).
     frames_asked: AtomicU64,
     /// Set at the window's first frame presented ([`Window::shown`]).
@@ -363,7 +359,6 @@ impl Window {
             attached: AtomicBool::new(false),
             open_posted: AtomicBool::new(false),
             cursor_posted: AtomicBool::new(false),
-            drag_active: Arc::new(AtomicBool::new(false)),
             frames_asked: AtomicU64::new(0),
             shown: AtomicBool::new(false),
             awaits_frame: AtomicBool::new(false),
@@ -586,25 +581,6 @@ impl Window {
         if self.is_open() && width > 0 && height > 0 {
             (self.posts.pointer_dropped)(self.id, (x, y), (width, height));
         }
-    }
-
-    /// Starts the host's drag of `paths`, files of the host's (a staged copy of the guest's),
-    /// out of this window: a drop target reads them as any other local file. Nothing while the
-    /// window is not open, or for an empty list. `generation` is the drag-out request's
-    /// generation, written back with the drag's result. The OS's host drag source runs on this
-    /// thread (Windows OLE in `native/windows/drag.rs`; a Linux source plugs into `native`).
-    pub fn drag_out(&self, generation: u64, paths: Vec<std::path::PathBuf>) {
-        if !self.is_open() || paths.is_empty() {
-            return;
-        }
-        self.drag_active.store(true, Ordering::Release);
-        crate::native::drag_out(generation, paths, Arc::clone(&self.drag_active));
-    }
-
-    /// Whether the host's own drag of files runs ([`Window::drag_out`]): the pointer is OLE's
-    /// until its drop, and the guest's cursor must not be put on it, nor locked.
-    pub fn drag_active(&self) -> bool {
-        self.drag_active.load(Ordering::Acquire)
     }
 
     /// Why the VM stands changed, as [`vm_disk_full`](crate::vm_disk_full),
