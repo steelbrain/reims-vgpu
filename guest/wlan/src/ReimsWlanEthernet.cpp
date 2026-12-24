@@ -77,6 +77,10 @@ IOService *ReimsWlan::probe(IOService *provider, SInt32 *score)
 		provider->setProperty(kRefused, version);
 		IOLog("ReimsWlan: no " RWLN_WITHOUT " on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
 		      version);
+		// The kext without AWDL says it for both.
+		IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
+		if (!RWLN_AWDL && pci)
+			rwlnTell(pci, RWL_DRIVER_NO_TYPES);
 		return nullptr;
 	}
 	return super::probe(provider, score) ? this : nullptr;
@@ -118,7 +122,9 @@ bool ReimsWlan::start(IOService *provider)
 			dropInterface();
 	}
 	registerService();
-	if (!interface)
+	if (interface)
+		device.tellStarted();
+	else
 		// The adapter stays, with no interface; the device stays stopped.
 		IOLog("ReimsWlan: macOS has no Wi-Fi interface: %s\n",
 		      medium ? "it was not taken" : "there is no medium");

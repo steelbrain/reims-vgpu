@@ -631,6 +631,25 @@ messages an adapter's firmware causes.
   that is the same the kext refuses by itself, as neither can tell that a request's data is laid out
   the same: the kernel's version is then on the device in the registry, as `ReimsWlanUnknownKernel`.
   The guest then has its wired card.
+- **The list is reims-ctl's too.** The comments in `src/RwlnBuild.hpp` name each kernel's macOS
+  releases, and reims-ctl's build reads them (`crates/reims-ctl/src/wlan_builds.rs`), so it tells a
+  user of no other releases than the kexts start on.
+- **On a build that is not listed the kext looks before it refuses** (`src/RwlnTypes.hpp`; for macOS
+  14 to 26 on x86-64, the kext without AWDL). Apple's kexts have a record of each type they
+  allocate, with its name, its size and which of its eight-byte fields are pointers, and
+  `src/RwlnBuild.hpp` has a sum over those of `IO80211Family` and `IOSkywalkFamily`. It reads the
+  running ones, inside the segments their headers name, and compares. `RWL_REG_DRIVER` takes what it
+  found as a small number, once a boot, and 1 from a kext that starts; QEMU passes it to the library,
+  which logs it, and `reims-ctl report` tells it in a sentence. The sums themselves are in the
+  registry, as `ReimsWlanTypes`. The kext starts none the more: no type's record says what a
+  request's block means, and most of those blocks have no record or one with their size alone.
+- **What a new build of Apple's has changed so far** (**read** from the kernel collections of macOS
+  14.8.9 and 14.8.10, 15.8.2 and 15.8.5, and 26.6.2, 26.7.2 and 26.7.5): within a release all the
+  records are the same. Of the Wi-Fi family's functions none differ in the two of 14, two do in the
+  last two of 15 and of 26 (`bpfTapInput` and `updateCountryCodeProperty`), and 36 from 26.6.2 to
+  26.7.2, nearly all of Wi-Fi Aware and none of a join. Between releases dozens of records differ: from 14 to 15 there are 74 changed, 6 gone and 123 new, from 15
+  to 26 67 changed, 1 gone and 4 new. So a new build of a release we have is likely to need only its
+  place in the list. It gets that after a comparison of the records and of the code, and boots.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.

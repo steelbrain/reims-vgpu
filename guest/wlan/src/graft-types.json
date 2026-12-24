@@ -1,0 +1,12 @@
+{
+  "imports": {
+    "_rwlnFamilyKmod": {
+      "library": 0,
+      "candidates": ["_kmod_info"]
+    },
+    "_rwlnSkywalkKmod": {
+      "library": 1,
+      "candidates": ["_kmod_info"]
+    }
+  }
+}

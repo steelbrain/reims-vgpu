@@ -68,3 +68,33 @@ inline bool rwlnKernelKnown(const char *version)
 	}
 	return false;
 }
+
+#if RWLN_TYPES
+#include "RwlnTypes.hpp"
+
+// The types of Apple's two Wi-Fi kexts in the builds above, where we have compared them. All builds
+// of one release that we have looked at have the same. A build that is not in the list and has them
+// is one its driver needs nothing new for, as far as they tell; the kext says so, and starts none
+// the more.
+struct RwlnKnownTypes {
+	const char *macos;
+	RwlnTypes family, skywalk; // IO80211Family's, IOSkywalkFamily's
+};
+static constexpr RwlnKnownTypes kRwlnKnownTypes[] = {
+#if RWLN_MACOS >= 26
+    {"26.6.2 to 26.7.5", {0x17c, 0xa6e98addad684e76}, {0x40, 0x6ed60174b8272bf9}},
+#elif RWLN_MACOS >= 15
+    {"15.8.2 to 15.8.5", {0x179, 0x224ebbb51dd55c5d}, {0x40, 0x48fe4631410af1c0}},
+#else
+    {"14.8.9 and 14.8.10", {0x109, 0xd6514f3b8af8b0a9}, {0x3b, 0x54ae27d8733382cd}},
+#endif
+};
+
+inline const RwlnKnownTypes *rwlnTypesKnown(const RwlnTypes &family, const RwlnTypes &skywalk)
+{
+	for (const RwlnKnownTypes &known : kRwlnKnownTypes)
+		if (known.family == family && known.skywalk == skywalk)
+			return &known;
+	return nullptr;
+}
+#endif

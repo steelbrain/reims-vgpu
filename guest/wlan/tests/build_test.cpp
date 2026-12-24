@@ -79,6 +79,14 @@ int main()
 	                                           : "xnu-7195.";
 	for (const char *known : kRwlnKernels)
 		check(std::strncmp(known, xnu, std::strlen(xnu)) == 0, "a kernel of the kext's own macOS");
+#if RWLN_TYPES
+	for (const RwlnKnownTypes &known : kRwlnKnownTypes) {
+		check(rwlnTypesKnown(known.family, known.skywalk) == &known, "known types");
+		check(!rwlnTypesKnown({known.family.count, known.family.sum + 1}, known.skywalk), "a type changed");
+		check(!rwlnTypesKnown(known.family, {known.skywalk.count + 1, known.skywalk.sum}), "a type more");
+	}
+	check(!rwlnTypesKnown({}, {}), "no types");
+#endif
 	std::printf("build_test: OK (%d checks)\n", checks);
 	return 0;
 }

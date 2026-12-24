@@ -28,6 +28,15 @@
 #elif RWLN_AWDL && (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS < 26
 #error "AWDL's classes are not declared for this release"
 #endif
+// Whether the kext, on a macOS build it does not know, looks whether Apple's Wi-Fi is built of the
+// types of one it knows (../RwlnTypes.hpp): the kext without AWDL, for the releases that still get
+// updates, on x86-64. It then says so to the host, and starts no more than without it.
+#if RWLN_SKYWALK && !RWLN_AWDL && !defined(__arm64e__) && !defined(RWLN_TEST_ARM64E)
+#define RWLN_TYPES 1
+#else
+#define RWLN_TYPES 0
+#endif
+
 #if RWLN_AWDL
 #define ReimsWlan ReimsWlanDirect
 #define ReimsWlanInterface ReimsWlanDirectInterface

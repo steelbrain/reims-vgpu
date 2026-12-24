@@ -34,6 +34,11 @@ private:
 	bool prepared = false;
 };
 
+// Says once a boot to the device how the kext stands with the running macOS (RWL_DRIVER_*), where
+// the kext does not start and the device is not open. A device that does not know the register
+// drops the word.
+void rwlnTell(IOPCIDevice *device, uint32_t word);
+
 // One side of the device: its description, its four rings with their buffers, and its registers.
 class RwlnSide {
 public:
@@ -106,6 +111,9 @@ public:
 	IOPCIDevice *pci() const { return device; }
 	// The device's interrupt's index at its provider, of both sides.
 	int interrupt() const { return vector; }
+
+	// Says to the open device that the kext knows the running macOS and has started.
+	void tellStarted() { write(RWL_REG_DRIVER, RWL_DRIVER_STARTS); }
 
 	// Says whether macOS has the link, by its own account: where it has not, the guest needs its
 	// wired card.

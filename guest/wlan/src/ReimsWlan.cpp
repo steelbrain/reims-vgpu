@@ -6,6 +6,7 @@
 #include "ReimsWlanInterface.hpp"
 #include "RwlnBuild.hpp"
 #include "RwlnPayloads.hpp"
+#include "RwlnTypes.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/network/IONetworkMedium.h>
@@ -189,6 +190,15 @@ IOService *ReimsWlan::probe(IOService *provider, SInt32 *score)
 		IOLog("ReimsWlan: no " RWLN_WITHOUT
 		      " on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
 		      version);
+#if RWLN_TYPES
+		const uint32_t word = rwlnCompareTypes(provider);
+#else
+		const uint32_t word = RWL_DRIVER_NO_TYPES;
+#endif
+		// The kext without AWDL says it for both.
+		IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
+		if (!RWLN_AWDL && pci)
+			rwlnTell(pci, word);
 		return nullptr;
 	}
 	return super::probe(provider, score) ? this : nullptr;
@@ -239,6 +249,7 @@ bool ReimsWlan::start(IOService *provider)
 		      medium ? "it was not taken" : "there is no medium");
 		return true;
 	}
+	device.tellStarted();
 	return true;
 }
 

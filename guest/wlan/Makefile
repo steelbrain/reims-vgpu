@@ -77,6 +77,20 @@ all: $(BINARY) $(NOTICE)
 # With AWDL it makes one more.
 GRAFT_DECL = src/graft$(if $(filter 12 13,$(RWLN_MACOS)),13,$(filter 11 14,$(RWLN_MACOS)))$(if $(AWDL),-awdl).json
 
+# The kext that compares the types of Apple's Wi-Fi (RWLN_TYPES, src/abi/Release.h) has Graft find
+# the headers of two of Apple's kexts too. A name graft.json gives and the kext does not use is an
+# error of Graft's, so it is in the declaration of that kext alone.
+ifeq ($(ARCH_NAME)$(AWDL),x86_64)
+ifneq ($(filter 14 15 26,$(RWLN_MACOS)),)
+GRAFT_CLASSES := $(GRAFT_DECL)
+GRAFT_DECL = $(BUILD)/graft.json
+OBJECTS += $(BUILD)/obj/RwlnTypes.o
+$(GRAFT_DECL): $(GRAFT_CLASSES) src/graft-types.json Makefile
+	@mkdir -p $(@D)
+	{ sed '$$d' $(GRAFT_CLASSES); echo '  ,'; sed 1d src/graft-types.json; } > $@
+endif
+endif
+
 # The kext for these is linked against that family, and against neither Skywalk nor the capture of
 # Wi-Fi faults.
 ETHERNET_LIBRARIES = -e '/com.apple.driver.corecapture/,/<string>/d' \

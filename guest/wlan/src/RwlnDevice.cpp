@@ -201,6 +201,19 @@ void RwlnSide::stop()
 	started = false;
 }
 
+void rwlnTell(IOPCIDevice *device, uint32_t word)
+{
+	const bool enabled = device->setMemoryEnable(true);
+	if (IOMemoryMap *map = device->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
+		auto *registers = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+		if (map->getLength() >= RWL_BAR_SIZE && registers[RWL_REG_MAGIC / 4] == RWL_MAGIC &&
+		    registers[RWL_REG_VERSION / 4] == RWL_VERSION)
+			registers[RWL_REG_DRIVER / 4] = word;
+		map->release();
+	}
+	device->setMemoryEnable(enabled);
+}
+
 const char *RwlnDevice::open(IOPCIDevice *provider)
 {
 	device = provider;
