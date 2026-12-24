@@ -439,7 +439,7 @@ VM](wireless.md)):
   computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
   network your computer joined stays when the guest leaves it.
 - macOS leaves your computer's network by itself at times: as you log in or wake the guest, when you
-  save another network, and as sound on Bluetooth headphones starts or ends. Wi-Fi comes back by
+  save another network, and 3 seconds after sound on Bluetooth headphones ends. Wi-Fi comes back by
   itself, mostly within 1 to 3 seconds, but connections can break. When macOS leaves several times in
   a row, each wait is longer, up to 30 seconds. After a usual login that makes about 10 seconds in
   all, and more on a busy or slow computer. The guest uses its wired network meanwhile. When you
