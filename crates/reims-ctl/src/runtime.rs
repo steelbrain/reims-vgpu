@@ -3871,6 +3871,14 @@ fn stop_qemu(
                 progress("shut down");
                 return Ok(Off::Shut);
             }
+            if !vm.pidfile().exists() {
+                progress(ENDING);
+                if !wait_gone(p, crate::os::QUIT_WAIT) {
+                    power_off(vm, p, &mut progress)?;
+                }
+                progress("shut down");
+                return Ok(Off::Shut);
+            }
             if timeout.is_none() && looked.elapsed() >= PAUSE_LOOK {
                 if failed()? {
                     break;
@@ -3987,7 +3995,12 @@ fn unreachable(vm: &Vm) -> String {
 const STOP_REQUEST_PROPERTY: &str = "x-stop-request";
 
 /// What a stop says once QEMU took the keys that ask the guest to shut down.
-const KEYS_SENT: &str = "asked the guest to shut down (Control-Option-Command-Power)";
+pub const KEYS_SENT: &str = "asked the guest to shut down (Control-Option-Command-Power)";
+
+/// What a stop says once the guest is off and QEMU has yet to end: QEMU removes its pid file as its
+/// exit ends (`qemu_unlink_pidfile`, its system/vl.c), and on Windows its process can take many
+/// seconds more to go ([`crate::os::QUIT_WAIT`]). Nothing is left for a person to do or to lose.
+pub const ENDING: &str = "macOS is off; QEMU is still closing";
 
 /// How long a stop none of whose requests QEMU took waits before it asks again.
 const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
@@ -8450,6 +8463,33 @@ mod tests {
         .unwrap();
         ends.unwrap().join().unwrap();
         assert_eq!(steps, [KEYS_SENT, "shut down"]);
+        assert_eq!(f.commands(), ["query-status", "send-key"]);
+    }
+
+    /// Where QEMU has removed its pid file and its process still ends, the stop says so once, and
+    /// waits past its timeout for it: the guest shut down, and was not powered off.
+    #[test]
+    fn a_stop_says_that_qemu_is_still_closing_and_waits_for_it() {
+        let f = FakeQemu::new("stop-closing", "running", false);
+        let mut ends = None;
+        let mut steps = Vec::new();
+        let off = stop(&f.vm, false, Some(Duration::from_secs(1)), |s| {
+            if s == KEYS_SENT {
+                std::fs::remove_file(f.vm.pidfile()).unwrap();
+                let qemu = f.qemu.clone();
+                ends = Some(std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(3));
+                    let mut q = qemu.lock().unwrap().take().unwrap();
+                    let _ = q.kill();
+                    let _ = q.wait();
+                }));
+            }
+            steps.push(s.to_string());
+        })
+        .unwrap();
+        ends.unwrap().join().unwrap();
+        assert_eq!(off, Off::Shut);
+        assert_eq!(steps, [KEYS_SENT, ENDING, "shut down"]);
         assert_eq!(f.commands(), ["query-status", "send-key"]);
     }
 

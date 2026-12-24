@@ -1639,8 +1639,10 @@ impl App {
             .join("\n")
     }
 
+    /// Quits, after asking where work runs that quitting stops: a stop that only waits for QEMU to
+    /// close ([`runtime::ENDING`]) is none.
     fn try_quit(&mut self) {
-        if self.activity.is_empty() {
+        if self.activity.values().all(|a| a == runtime::ENDING) {
             self.quit = true;
             return;
         }
@@ -5431,7 +5433,13 @@ mod tests {
             (true, false, None)
         );
 
+        app.activity.insert("t".into(), runtime::ENDING.into());
+        app.try_quit();
+        assert!(app.quit && app.overlay.is_none(), "nothing is left to stop");
+        app.quit = false;
         app.activity.insert("t".into(), "creating".into());
+        app.try_quit();
+        assert!(!app.quit && app.overlay.take().is_some(), "work runs");
         app.restart_offer(exe.clone());
         let Some(Overlay::Confirm { body, .. }) = &app.overlay else {
             panic!("nothing offers the restart");

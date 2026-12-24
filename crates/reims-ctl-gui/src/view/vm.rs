@@ -40,7 +40,7 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let more = card.more.as_ref().unwrap_or(&NONE);
     let mut all = column![].spacing(18);
     if card.look == Look::Busy {
-        let mut work = column![progress(&card.word)].spacing(12);
+        let mut work = column![progress(&capital(&card.word))].spacing(12);
         if let Some(secs) = card.save_within {
             work = work.push(body(format!(
                 "Save your work in its window now: reims-ctl shuts it down without asking after \

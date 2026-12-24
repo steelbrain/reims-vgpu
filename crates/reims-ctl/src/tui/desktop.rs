@@ -969,7 +969,8 @@ impl Desk {
     /// asks of unsaved work, while that is to come.
     fn save_within(&self, name: &str) -> Option<u64> {
         let (began, after) = self.stopping.get(name)?;
-        (self.app.activity.contains_key(name) && began.elapsed() < *after)
+        let asks = |step: &String| step != runtime::ENDING;
+        (self.app.activity.get(name).is_some_and(asks) && began.elapsed() < *after)
             .then_some(after.as_secs())
     }
 
@@ -1481,6 +1482,8 @@ fn checks_of(lines: &[String]) -> Vec<Check> {
 
 /// What the terminal interface's texts say of its keys, and what a window says in its place.
 const KEYED: &[(&str, &str)] = &[
+    (runtime::KEYS_SENT, "asked macOS to shut down"),
+    (runtime::ENDING, "macOS is off; the VM is still closing"),
     (" (Ctrl-C starts the VM now)", ""),
     (" Ctrl-C starts the VM now, on its disk as it is", ""),
     ("; v shows its screen in this terminal", ""),

@@ -355,7 +355,7 @@ fn what_was_said_can_be_closed_and_said_again() {
 }
 
 /// While a VM shuts down its card says how long the person has to save, and no longer once macOS is
-/// told to, or once another work of it runs.
+/// told to, once it is off, or once another work of it runs.
 #[test]
 fn a_vm_shutting_down_says_how_long_there_is_to_save() {
     let _env = Env::new("desktop-save");
@@ -366,6 +366,9 @@ fn a_vm_shutting_down_says_how_long_there_is_to_save() {
     assert_eq!(desk.save_within("tahoe"), None);
     (desk.app.activity).insert("tahoe".into(), "shutting down".into());
     assert_eq!(desk.save_within("tahoe"), Some(30));
+    (desk.app.activity).insert("tahoe".into(), runtime::ENDING.into());
+    assert_eq!(desk.save_within("tahoe"), None, "macOS is off");
+    (desk.app.activity).insert("tahoe".into(), "shutting down".into());
     if let Some(past) = began.checked_sub(after) {
         desk.stopping.insert("tahoe".into(), (past, after));
         assert_eq!(desk.save_within("tahoe"), None);
