@@ -28,8 +28,8 @@
 //! until the computer starts again, and one that fails twice until its kernel is another.
 //!
 //! **What a guest can send** is the link's own frames from its own address ([`gate`]), to no access
-//! point, for half of the air's time at most, every time that the card sends one counted. What it hears is the link's own frames: the kernel's filter passes
-//! nothing else up.
+//! point, for half of the air's time at most, every time that the card sends one counted. What it
+//! hears is the link's own frames: the kernel's filter passes nothing else up.
 //!
 //! The service runs with CAP_NET_ADMIN and CAP_NET_RAW, and needs no other right. What there is on
 //! every system but Linux is plain state over bytes, tested without a card.
