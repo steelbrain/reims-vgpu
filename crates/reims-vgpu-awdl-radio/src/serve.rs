@@ -970,7 +970,7 @@ impl Service {
         let Err(why) = stands else {
             return;
         };
-        let used = self.give_back(why);
+        let used = self.give_back(&why.to_string());
         for guest in self.guests.iter_mut().filter(|g| g.has_radio) {
             guest.has_radio = false;
             guest.write(&Report::Busy.bytes());
