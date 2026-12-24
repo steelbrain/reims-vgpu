@@ -63,10 +63,14 @@ inline void rwlnPutScanResult(void *data, const RwlNetwork &network, const uint8
 #endif
 }
 
-// What a change of the link was, which the family asks for in the middle of it and passes on to
-// airportd (LINK_CHANGED_EVENT_DATA): whether the link is DOWN, the signal where it is not, and
-// whether it ended without macOS having left. Told that it was down after a join that had worked,
-// macOS 13 left the new network at once and went back to the one before.
+// 802.11's reason for a change of the link, as setLinkState() has it: 8 where macOS left, "the
+// station leaves", and for one that broke 4, that nothing was heard any more. The family of macOS 13
+// and 11 makes the event airportd gets of it, and calls every end but 8 involuntary. With 0 at the
+// leave a join begins with, airportd left the new network at once and went back to the one before.
+inline uint32_t rwlnLinkReason(bool up, bool parted) { return up ? 0 : parted ? 8 : 4; }
+// What the change was, which the family asks for in the middle of it, and macOS 14's passes on to
+// airportd (LINK_CHANGED_EVENT_DATA): whether the link is DOWN, the signal where it is not, whether
+// it ended without macOS having left, and the reason, in the family's numbers and in 802.11's.
 static constexpr size_t kRwlnLinkChangeSize = 0x20;
 inline void rwlnPutLinkChange(void *data, bool up, int32_t signal, bool parted)
 {
@@ -74,9 +78,9 @@ inline void rwlnPutLinkChange(void *data, bool up, int32_t signal, bool parted)
 	rwlnPut<uint8_t>(data, 0x00, up ? 0 : 1);
 	rwlnPut<int32_t>(data, 0x04, up ? signal : 0);
 	rwlnPut<uint8_t>(data, 0x10, up || parted ? 0 : 1);
+	rwlnPut<uint32_t>(data, 0x14, up ? 0 : parted ? 7 : 1);
+	rwlnPut<uint32_t>(data, 0x18, up ? 0 : parted ? 1 : rwlnLinkReason(false, false));
 }
-// 802.11's reason for the end of a link macOS left, "the station leaves". 0 is any other.
-static constexpr uint32_t kRwlnStationLeaves = 8;
 
 // The security element of the network joined, whole (RSN_IE); false where it has none.
 static constexpr size_t kRwlnSecuritySize = 0x108;

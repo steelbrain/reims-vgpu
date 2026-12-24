@@ -172,18 +172,26 @@ void a_failed_join_says_how()
 	      "every other failure, and never a wrong password");
 }
 
-// macOS takes the first byte for "down": the other way round it left each network it had joined.
-void a_link_that_is_up_is_not_down()
+// What a change of the link is told by: its first byte says "down", and any reason but 8 is an end
+// nobody asked for, after which airportd leaves whatever network it is on by then.
+void a_link_macos_left_ends_as_asked()
 {
-	uint8_t data[kRwlnLinkChangeSize];
-	rwlnPutLinkChange(data, true, -50, false);
-	check(data[0] == 0 && data[0x10] == 0 && rwlnGet<int32_t>(data, 4) == -50, "a link that came up");
-	rwlnPutLinkChange(data, false, -50, true);
-	check(data[0] == 1 && data[0x10] == 0 && rwlnGet<int32_t>(data, 4) == 0, "one macOS left");
-	rwlnPutLinkChange(data, false, -50, false);
-	check(data[0] == 1 && data[0x10] == 1, "one that broke");
-	for (size_t i = 8; i < sizeof(data); i++)
-		check(data[i] == 0 || i == 0x10, "and nothing else is said");
+	const struct {
+		bool up, parted;
+		uint32_t reason;
+		uint8_t block[kRwlnLinkChangeSize];
+	} changes[] = {
+	    {true, false, 0, {0, 0, 0, 0, 0xce, 0xff, 0xff, 0xff}},
+	    {false, true, 8, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1}},
+	    {false, false, 4, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 4}},
+	};
+	for (const auto &change : changes) {
+		uint8_t data[kRwlnLinkChangeSize];
+		memset(data, 0xaa, sizeof(data));
+		rwlnPutLinkChange(data, change.up, -50, change.parted);
+		check(memcmp(data, change.block, sizeof(data)) == 0, "the whole block");
+		check(rwlnLinkReason(change.up, change.parted) == change.reason, "and the reason");
+	}
 }
 
 } // namespace
@@ -197,7 +205,7 @@ int main()
 	ends();
 	a_join_that_runs_has_no_end_yet();
 	a_failed_join_says_how();
-	a_link_that_is_up_is_not_down();
+	a_link_macos_left_ends_as_asked();
 #else
 	check(kRwlnScanDone == 0xed, "the later releases have their own");
 #endif

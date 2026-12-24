@@ -1063,10 +1063,12 @@ inline void ReimsWlanInterface::setState(bool up)
 	const auto state = static_cast<IO80211LinkState>(up ? 2 : 1);
 #if RWLN_MACOS >= 26
 	setLinkState(state, 0, false, 0, 0);
-#elif RWLN_SKYWALK
+#elif RWLN_MACOS == 15
 	setLinkState(state, 0, false, 0);
+#elif RWLN_MACOS == 14
+	setLinkState(state, rwlnLinkReason(up, hostLink.parted), false, 0);
 #else
-	setLinkState(state, !up && hostLink.parted ? kRwlnStationLeaves : 0);
+	setLinkState(state, rwlnLinkReason(up, hostLink.parted));
 #endif
 }
 
