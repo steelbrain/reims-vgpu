@@ -200,7 +200,9 @@ impl<'a, W: Write + Seek> Writer<'a, W> {
         };
         w.write(SIGNATURE)?;
         let png = first.png()?;
-        let (_, header) = chunks(&png).find(|(name, _)| name == b"IHDR").context("no header")?;
+        let (_, header) = chunks(&png)
+            .find(|(name, _)| name == b"IHDR")
+            .context("no header")?;
         w.chunk(b"IHDR", &[header])?;
         w.count_at = w.bytes;
         // One picture, until it is known; played over and over.
@@ -254,7 +256,10 @@ impl<'a, W: Write + Seek> Writer<'a, W> {
     /// Ends the file: how many pictures it has, and its bytes.
     fn end(mut self) -> Result<(u32, u64)> {
         self.chunk(b"IEND", &[])?;
-        let count = chunk(b"acTL", &[&self.pictures.to_be_bytes(), &0u32.to_be_bytes()]);
+        let count = chunk(
+            b"acTL",
+            &[&self.pictures.to_be_bytes(), &0u32.to_be_bytes()],
+        );
         let written = self
             .out
             .seek(SeekFrom::Start(self.count_at))

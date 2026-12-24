@@ -1283,7 +1283,10 @@ impl Server {
             std::thread::sleep(LEAD);
             done.store(true, Ordering::SeqCst);
             let film = film.join().unwrap_or_else(|_| bail!("it failed"));
-            (said, film.unwrap_or_else(|e| format!("no recording: {e:#}")))
+            (
+                said,
+                film.unwrap_or_else(|e| format!("no recording: {e:#}")),
+            )
         });
         match said {
             Ok(said) => {
@@ -1710,9 +1713,15 @@ mod tests {
             (json!({ "x": 1 }), "one of click, move"),
             (json!({ "tool": "do", "steps": [] }), "one of click, move"),
             (json!({ "tool": "stop_vm" }), "one of click, move"),
-            (json!({ "tool": "wait", "for": "change", "vm": "b" }), "vm is do's"),
+            (
+                json!({ "tool": "wait", "for": "change", "vm": "b" }),
+                "vm is do's",
+            ),
             (json!({ "tool": "wait" }), "missing field `for`"),
-            (json!({ "tool": "press_keys", "keys": "hyper+a" }), "no modifier"),
+            (
+                json!({ "tool": "press_keys", "keys": "hyper+a" }),
+                "no modifier",
+            ),
             (json!({ "tool": "click", "x": 1 }), "missing field"),
         ] {
             let e = format!("{:#}", step(wrong, "mac", Some(4)).unwrap_err());

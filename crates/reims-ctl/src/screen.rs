@@ -187,7 +187,8 @@ pub fn wait(
 fn changed(a: &Picture, b: &Picture) -> bool {
     let pixels = |p: &Picture| p.w as usize * p.h as usize;
     let differ = || {
-        let both = a.rgb.chunks_exact(3).zip(b.rgb.chunks_exact(3));
+        let (a, b) = (a.rgb.as_chunks::<3>().0, b.rgb.as_chunks::<3>().0);
+        let both = a.iter().zip(b);
         both.filter(|(a, b)| a != b).count()
     };
     (a.w, a.h) != (b.w, b.h) || differ() * 1000 > pixels(a)

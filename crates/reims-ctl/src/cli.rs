@@ -1684,8 +1684,8 @@ pub fn main(cli: Cli) -> Result<i32> {
             screen::picture(&vm, display, &Cut::default(), &dir)?;
             let out = output
                 .unwrap_or_else(|| paths::downloads_dir().join(screen::picture_name(&vm, display)));
-            let mut file = std::fs::File::create(&out)
-                .with_context(|| format!("write {}", out.display()))?;
+            let mut file =
+                std::fs::File::create(&out).with_context(|| format!("write {}", out.display()))?;
             crate::os::set_at_interrupt(&INTERRUPTED);
             let how = film::How {
                 display,
