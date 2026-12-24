@@ -25,6 +25,35 @@ pub fn run(args: &[&str]) -> Result<()> {
     open(&ctl(), args)
 }
 
+/// Runs `command`, a `brew install`, in a new terminal window, by Homebrew's own path: a shell may
+/// not have it on its PATH.
+pub fn brew(command: &str) -> Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    run_line(&format!("{}/bin/{command}", crate::install::HOMEBREW))
+}
+
+/// Opens Homebrew's page in the person's browser.
+pub fn homebrew_page() -> Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    let ran = Command::new("/usr/bin/open")
+        .arg(crate::install::HOMEBREW_PAGE)
+        .status()
+        .context("run open")?;
+    if !ran.success() {
+        bail!("no browser opened {}", crate::install::HOMEBREW_PAGE);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_line(line: &str) -> Result<()> {
+    bail!("run this on the Mac it is for: {line}")
+}
+
 /// The terminals tried, each with what comes before the command: the desktop's own choice first.
 #[cfg(any(target_os = "linux", test))]
 const TERMINALS: &[(&str, &[&str])] = &[
@@ -76,14 +105,18 @@ fn open(ctl: &std::path::Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Terminal runs a file whose name ends in `.command`, which removes itself as it starts.
 #[cfg(target_os = "macos")]
 fn open(ctl: &std::path::Path, args: &[&str]) -> Result<()> {
     let mut line = vec![ctl.to_string_lossy().into_owned()];
     line.extend(args.iter().map(ToString::to_string));
-    let line = shlex::try_join(line.iter().map(String::as_str)).context("the command's line")?;
+    run_line(&shlex::try_join(line.iter().map(String::as_str)).context("the command's line")?)
+}
+
+/// Terminal runs a file whose name ends in `.command`, which removes itself as it starts.
+#[cfg(target_os = "macos")]
+fn run_line(line: &str) -> Result<()> {
     let file = std::env::temp_dir().join(format!("reims-ctl-{}.command", std::process::id()));
-    let hold = HOLD.replacen(r#""$0" "$@""#, &line, 1);
+    let hold = HOLD.replacen(r#""$0" "$@""#, line, 1);
     std::fs::write(&file, format!("#!/bin/sh\nrm -f \"$0\"\nclear\n{hold}\n"))
         .with_context(|| format!("write {}", file.display()))?;
     crate::os::set_mode(&file, 0o700)?;

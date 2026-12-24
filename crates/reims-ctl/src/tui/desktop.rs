@@ -81,6 +81,8 @@ pub enum Ask {
     Check,
     /// Has Windows turn its Hypervisor Platform on ([`Check::can_turn_on`]).
     TurnOn,
+    /// Mends the [`Check`] that says how: see [`Mend`].
+    Mend,
     Update,
     /// Ends, once the person agreed where work runs.
     Quit,
@@ -169,6 +171,17 @@ pub struct Check {
     pub detail: String,
     /// It is the Windows Hypervisor Platform, which is off: [`Ask::TurnOn`] turns it on.
     pub can_turn_on: bool,
+    /// What [`Ask::Mend`] does about it.
+    pub mend: Option<Mend>,
+}
+
+/// What the window does for a Mac that lacks packages of Homebrew's which its VMs need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mend {
+    /// Runs this `brew install` in a terminal window.
+    Install(String),
+    /// Opens Homebrew's page, for a Mac without it.
+    GetHomebrew,
 }
 
 /// What a VM is doing.
@@ -465,6 +478,9 @@ struct Desk {
     turning_on: bool,
     /// Windows turned its Hypervisor Platform on, which works after a restart.
     turned_on: bool,
+    /// The person was sent to a terminal window or a page to mend a check, and the host is checked
+    /// again as they come back.
+    mending: bool,
 }
 
 /// The session: until the App quits.
@@ -562,6 +578,7 @@ impl Desk {
             checks: None,
             turning_on: false,
             turned_on: false,
+            mending: false,
         }
     }
 
@@ -630,7 +647,10 @@ impl Desk {
                     self.picture(vm, true);
                 }
             }
-            Event::Checks(c) => self.checks = Some(c),
+            Event::Checks(c) => {
+                self.mending &= c.iter().any(|c| c.mend.is_some());
+                self.checks = Some(c);
+            }
             Event::TurnedOn(r) => {
                 self.turning_on = false;
                 match r {
@@ -723,6 +743,10 @@ impl Desk {
                 if came {
                     self.pictured = None;
                     self.reload();
+                    // What was begun may go on yet, so it is looked at each time until it is done.
+                    if self.mending && self.checks.is_some() {
+                        self.check_host();
+                    }
                     if self.app.overlay.is_none()
                         && !self.offered
                         && let Some(exe) = update::binary_replaced()
@@ -906,6 +930,7 @@ impl Desk {
             },
             Ask::Check => self.check_host(),
             Ask::TurnOn => self.turn_on(),
+            Ask::Mend => self.mend(),
             Ask::Update => app.ask_update(),
             Ask::Quit => app.try_quit(),
         }
@@ -1076,6 +1101,29 @@ impl Desk {
             let lines = cli::doctor_checks(host, &gpus);
             let _ = tx.send(Event::Checks(checks_of(&lines)));
         });
+    }
+
+    /// Sends the person to where the first check that says how is mended.
+    fn mend(&mut self) {
+        let mut checks = self.checks.iter().flatten();
+        let Some(mend) = checks.find_map(|c| c.mend.clone()) else {
+            return;
+        };
+        let (done, said) = match &mend {
+            Mend::Install(command) => (
+                terminal::brew(command),
+                format!("{command} runs in a terminal window"),
+            ),
+            Mend::GetHomebrew => (
+                terminal::homebrew_page(),
+                "Homebrew's page is open in your browser".to_string(),
+            ),
+        };
+        self.mending = done.is_ok();
+        match done {
+            Ok(()) => self.app.say(&said, Level::Info),
+            Err(e) => self.app.say(&format!("{e:#}"), Level::Warn),
+        }
     }
 
     /// Has a thread wait for Windows, which asks for an administrator first.
@@ -1475,7 +1523,18 @@ fn checks_of(lines: &[String]) -> Vec<Check> {
             what: what.trim().to_string(),
             detail: detail.to_string(),
             can_turn_on: !ok && what.trim() == PLATFORM && off == Some(detail),
+            mend: None,
         });
+    }
+    // The first names every package that is missing, those of the ones after it too.
+    let lacks = |c: &&mut Check| !c.ok && c.detail.contains("brew install ");
+    if let Some(c) = checks.iter_mut().find(lacks) {
+        c.mend = match c.detail.contains(crate::install::HOMEBREW_PAGE) {
+            true => Some(Mend::GetHomebrew),
+            false => (commands(&c.detail).into_iter())
+                .find(|c| c.starts_with("brew install "))
+                .map(Mend::Install),
+        };
     }
     checks
 }

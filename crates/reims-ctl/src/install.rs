@@ -653,7 +653,10 @@ pub fn library_note(qemu: &Path, said: &str) -> Option<String> {
 }
 
 /// Homebrew's directory on an Apple silicon Mac.
-const HOMEBREW: &str = "/opt/homebrew";
+pub(crate) const HOMEBREW: &str = "/opt/homebrew";
+
+/// Where Homebrew comes from.
+pub(crate) const HOMEBREW_PAGE: &str = "https://brew.sh";
 
 /// What keeps the release archive that `qemu` lies in from running a VM on this Mac: a package of
 /// Homebrew's it needs, which isn't here. None where it needs none more, and for a QEMU built here.
@@ -709,7 +712,7 @@ fn brew_install(packages: &[&str], homebrew: &Path) -> String {
     if homebrew.join("bin/brew").exists() {
         format!("run {command}")
     } else {
-        format!("install Homebrew (https://brew.sh), then run {command}")
+        format!("install Homebrew ({HOMEBREW_PAGE}), then run {command}")
     }
 }
 

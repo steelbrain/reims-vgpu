@@ -458,6 +458,43 @@ fn the_hypervisor_platform_is_turned_on_once() {
     assert!(!desk.board().checks.unwrap()[0].can_turn_on);
 }
 
+/// A Mac without packages its VMs need gets one button that installs them all, or that leads to
+/// Homebrew where there is none, and is checked again each time the person comes back, until none
+/// is missing.
+#[test]
+fn a_macs_missing_packages_are_installed_from_the_window() {
+    let _env = Env::new("desktop-mend");
+    let (mut desk, _rx) = session(linux());
+    let qemu = |how: &str| format!("FAIL qemu: QEMU needs more: {how} brew install glib mesa");
+    let vulkan = "FAIL vulkan: a link leads nowhere: run brew install mesa".to_string();
+    let mends = |lines: &[String]| -> Vec<Option<Mend>> {
+        checks_of(lines).into_iter().map(|c| c.mend).collect()
+    };
+    let here = [qemu("run"), vulkan.clone()];
+    let all = Mend::Install("brew install glib mesa".into());
+    assert_eq!(mends(&here), [Some(all), None]);
+    let none = [qemu("install Homebrew (https://brew.sh), then run"), vulkan];
+    assert_eq!(mends(&none), [Some(Mend::GetHomebrew), None]);
+    assert_eq!(mends(&["ok   qemu: 11.1".to_string()]), [None]);
+
+    told(&mut desk, Event::Checks(checks_of(&here)));
+    told(&mut desk, Event::Ask(Ask::Focus(false)));
+    told(&mut desk, Event::Ask(Ask::Focus(true)));
+    assert!(desk.checks.is_some(), "nothing was begun");
+    told(&mut desk, Event::Ask(Ask::Mend));
+    let said = desk.board().status.unwrap().0;
+    assert!(said.starts_with("brew install glib mesa runs"), "{said}");
+    for lines in [&here[..], &["ok   qemu: 11.1".to_string()]] {
+        told(&mut desk, Event::Ask(Ask::Focus(false)));
+        told(&mut desk, Event::Ask(Ask::Focus(true)));
+        assert!(desk.checks.is_none(), "it is checked again");
+        told(&mut desk, Event::Checks(checks_of(lines)));
+    }
+    told(&mut desk, Event::Ask(Ask::Focus(false)));
+    told(&mut desk, Event::Ask(Ask::Focus(true)));
+    assert!(desk.checks.is_some(), "nothing is missing any more");
+}
+
 /// The screen that shows is looked at often while its VM starts, seldom from then on, and without
 /// the focus not at all by then; and none where none shows.
 #[test]

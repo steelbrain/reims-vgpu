@@ -6,7 +6,8 @@ use iced::Size;
 use iced::theme::Mode;
 use iced::widget::image;
 use reims_ctl::desktop::{
-    Answer, Board, Check, Device, Dialog, Download, Look, Problem, Shot, TextOf, Tone, samples,
+    Answer, Board, Check, Device, Dialog, Download, Look, Mend, Problem, Shot, TextOf, Tone,
+    samples,
 };
 
 const X86_64: &str = "q35-x86_64";
@@ -43,6 +44,7 @@ fn checks() -> Vec<Check> {
         what: what.into(),
         detail: detail.into(),
         can_turn_on: false,
+        mend: None,
     };
     vec![
         check(
@@ -138,6 +140,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
                  an AMD GPU the wrong pages of the guest's memory"
             .into(),
         can_turn_on: false,
+        mend: None,
     });
     wrong.checks.get_or_insert_default().push(Check {
         ok: false,
@@ -146,6 +149,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
                  $USER) and log in again"
             .into(),
         can_turn_on: false,
+        mend: None,
     });
     add("03-welcome-problem", wrong.clone(), &same);
     let mut windows = empty.clone();
@@ -157,8 +161,26 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
                  turned it on, it works after the restart"
             .into(),
         can_turn_on: true,
+        mend: None,
     }]);
     add("04-welcome-windows", windows, &same);
+    let brew = "brew install glib gnutls libslirp pixman mesa vulkan-loader";
+    let mac = |how: &str, mend: Mend| Check {
+        ok: false,
+        what: "qemu".into(),
+        detail: format!(
+            "QEMU needs packages of Homebrew's that this Mac doesn't have, glib, gnutls, \
+             libslirp, pixman, mesa, vulkan-loader: {how} {brew}"
+        ),
+        can_turn_on: false,
+        mend: Some(mend),
+    };
+    let mut lacks = empty.clone();
+    lacks.checks = Some(vec![mac("run", Mend::Install(brew.into()))]);
+    add("05-welcome-mac-packages", lacks.clone(), &same);
+    let how = "install Homebrew (https://brew.sh), then run";
+    lacks.checks = Some(vec![mac(how, Mend::GetHomebrew)]);
+    add("06-welcome-mac-homebrew", lacks, &same);
 
     add("10-create-macos", samples::create(X86_64), &same);
     add("11-create-macos-more", samples::create(X86_64), &every);

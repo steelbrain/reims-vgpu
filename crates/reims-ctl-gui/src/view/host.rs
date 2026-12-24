@@ -7,7 +7,7 @@ use crate::theme::STRONG;
 use crate::widget::Look;
 use iced::widget::{column, container, row, space, text};
 use iced::{Center, Fill};
-use reims_ctl::desktop::{Ask, Board, Check};
+use reims_ctl::desktop::{Ask, Board, Check, Mend};
 
 /// The window's first page.
 pub fn welcome(board: &Board) -> E<'_> {
@@ -26,7 +26,11 @@ pub fn welcome(board: &Board) -> E<'_> {
     if !bad.is_empty() {
         let list = (bad.iter()).map(|c| {
             let said = problem(&format!("{}: {}", named(&c.what), c.detail));
-            column![said].spacing(10).push(turn_on(board, c)).into()
+            column![said]
+                .spacing(10)
+                .push(turn_on(board, c))
+                .push(mend(c))
+                .into()
         });
         all = all
             .push(heading("Look at this first"))
@@ -90,6 +94,23 @@ pub fn page(board: &Board) -> E<'_> {
     )
 }
 
+/// The button that has Homebrew install what `c` says this Mac lacks, or that leads to Homebrew.
+fn mend<'a>(c: &Check) -> Option<E<'a>> {
+    let (label, note) = match c.mend.as_ref()? {
+        Mend::Install(_) => (
+            "Install them",
+            "Homebrew lists them in a Terminal window and asks first. Come back when it is done.",
+        ),
+        Mend::GetHomebrew => (
+            "Get Homebrew",
+            "Its page has the one line that installs it. Come back here when it is done.",
+        ),
+    };
+    let button = button(Look::Plain, None, label).on(Message::Ask(Ask::Mend));
+    let row = row![button, small(note)].spacing(12);
+    Some(row.align_y(Center).into())
+}
+
 /// The button that turns the Windows Hypervisor Platform on, where `c` is that it is off.
 fn turn_on<'a>(board: &Board, c: &Check) -> Option<E<'a>> {
     let (label, note) = match board.turning_on {
@@ -127,7 +148,8 @@ fn check<'a>(board: &'a Board, c: &'a Check) -> E<'a> {
         column![detail]
             .spacing(10)
             .push(commands)
-            .push(turn_on(board, c)),
+            .push(turn_on(board, c))
+            .push(mend(c)),
         space(),
     ]
     .spacing(12)
