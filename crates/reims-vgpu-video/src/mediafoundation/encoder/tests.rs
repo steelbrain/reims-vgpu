@@ -310,3 +310,130 @@ fn measure_the_sizes() {
         );
     }
 }
+
+/// `CODECAPI_AVEncCommonQualityVsSpeed`: 0 the fastest, 100 the best.
+const QUALITY_VS_SPEED: Guid = guid(
+    0x9833_2df8,
+    0x03cd,
+    0x476b,
+    [0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f],
+);
+
+/// Where a picture's time goes, by stage, at each of the encoder's speeds, with samples made for
+/// each picture and with ones kept, and after an idle as a guest leaves; and the bytes and the
+/// quality at each speed: printed, for the arm's docs.
+#[test]
+#[ignore = "a measurement on the Windows host's GPU"]
+fn measure_the_stages() {
+    const PICTURES: usize = 60;
+    let runtime = runtime();
+    let ms = |from| runtime.elapsed_since(from).as_secs_f64() * 1e3;
+    let api = Api::get().unwrap();
+    let encoders = api.h264_encoders(first_adapter()).unwrap();
+    let make = |size, speed: Option<u32>| {
+        let settings = settings(Profile::H264High, size);
+        let encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
+        let before = speed.map(|v| set_codec(&encoder.codec, &QUALITY_VS_SPEED, Value::U32(v)));
+        encoder.configure(&settings).unwrap();
+        let after = speed.map(|v| set_codec(&encoder.codec, &QUALITY_VS_SPEED, Value::U32(v)));
+        (encoder, format!("{before:?} {after:?}"))
+    };
+    for (size, speed, kept, idle) in [
+        ([1920, 1080], None, false, 0),
+        ([1920, 1080], None, true, 0),
+        ([1920, 1080], None, false, 4),
+        ([1920, 1080], Some(0), false, 0),
+        ([1920, 1080], Some(33), false, 0),
+        ([1920, 1080], Some(66), false, 0),
+        ([1920, 1080], Some(100), false, 0),
+        ([1920, 1080], Some(0), false, 4),
+        ([1280, 720], None, false, 0),
+        ([1280, 720], Some(0), false, 0),
+        ([1080, 1920], Some(0), false, 0),
+        ([1088, 1920], Some(0), false, 0),
+    ] {
+        let sources: Vec<TrialPicture> = (0..8)
+            .map(|i| {
+                let mut source = TrialPicture::new(size[0], size[1]);
+                source.draw(i);
+                source
+            })
+            .collect();
+        let (mut encoder, set) = make(size, speed);
+        let held: Vec<Sample> = (sources.iter())
+            .map(|source| encoder.sample(source.planes()).unwrap())
+            .collect();
+        // The copy in, the wait for its asking, the call that gives it, the wait for its access
+        // unit, and that read out.
+        let mut stages = [0.0f64; 5];
+        let mut out = Vec::new();
+        for i in 0..PICTURES + 20 {
+            if i == 20 {
+                stages = [0.0; 5];
+            }
+            if idle > 0 {
+                runtime.sleep_until(runtime.now().saturating_add(Duration::from_millis(idle)));
+            }
+            out.clear();
+            let at = runtime.now();
+            let made = (!kept).then(|| encoder.sample(sources[i % 8].planes()).unwrap());
+            stages[0] += ms(at);
+            let at = runtime.now();
+            assert!(encoder.wait(|encoder| encoder.asked > 0).unwrap());
+            stages[1] += ms(at);
+            let at = runtime.now();
+            let sample = made.as_ref().unwrap_or(&held[i % 8]);
+            encoder.give(sample, 24 + (i % 8) as u8, false).unwrap();
+            stages[2] += ms(at);
+            let at = runtime.now();
+            assert!(encoder.wait(|encoder| encoder.ready > 0).unwrap());
+            stages[3] += ms(at);
+            let at = runtime.now();
+            encoder.take(&mut out).unwrap();
+            stages[4] += ms(at);
+        }
+        let [copy, asked, given, coded, read] = stages.map(|all| all / PICTURES as f64);
+        eprintln!(
+            "mediafoundation: stages {size:?} speed {speed:?} ({set}) samples kept {kept} idle \
+             {idle} ms: {:.2} ms: the copy in {copy:.2}, its asking {asked:.2}, given {given:.2}, \
+             coded {coded:.2}, read out {read:.2}",
+            copy + asked + given + coded + read
+        );
+    }
+    let display =
+        Display::open_adapter(Some(first_adapter()), Arc::clone(&runtime)).expect("a VA display");
+    for speed in [None, Some(0), Some(33), Some(66), Some(100)] {
+        for qp in [24, 32, 40] {
+            let size = [1280, 720];
+            let (mut encoder, _) = make(size, speed);
+            let mut decoder = H264Decoder::new_annex_b(&display);
+            let mut source = TrialPicture::new(size[0], size[1]);
+            let (mut bytes, mut streams) = (0, Vec::new());
+            for i in 0..30 {
+                source.draw(i);
+                let mut out = Vec::new();
+                encoder.encode(source.planes(), qp, false, &mut out).unwrap();
+                bytes += out.len();
+                streams.push(out);
+            }
+            drop(encoder);
+            let mut frames = Vec::new();
+            for (i, out) in streams.iter().enumerate() {
+                frames.extend(decoder.decode(out, i as u64).unwrap());
+            }
+            frames.extend(decoder.flush().unwrap());
+            let mut error = 0.0;
+            for (i, frame) in frames.iter().enumerate() {
+                source.draw(i);
+                error += mean_error(frame, &source);
+            }
+            eprintln!(
+                "mediafoundation: speed {speed:?} qp {qp}: {} bytes a picture, a mean error of \
+                 {:.3} over {} pictures",
+                bytes / 30,
+                error / frames.len() as f64,
+                frames.len()
+            );
+        }
+    }
+}
