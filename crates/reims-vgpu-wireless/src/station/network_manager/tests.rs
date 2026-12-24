@@ -70,6 +70,7 @@ fn show(report: &Report) -> String {
         ),
         Report::Connection(None) => "down".into(),
         Report::Connection(Some(on)) => format!("up {}", text(&on.network.name)),
+        Report::Left(name) => format!("left {}", text(name)),
         Report::Quality(quality) => {
             format!(
                 "quality {} dBm {} kbit/s",
@@ -1224,7 +1225,103 @@ fn what_the_host_does_by_itself_is_told() {
     played.change(far, POINT, &address("02:00:00:00:0A:05"));
     assert_eq!(played.reports(), ["up Attic"]);
     played.state(110, 39);
-    assert_eq!(played.reports(), ["down"]);
+    assert_eq!(played.reports(), ["down", "left Attic"]);
+}
+
+/// NetworkManager's reasons as its source gives them: 39 for "Disconnect" and a connection that is
+/// deactivated, 38 for one whose profile is removed, 60 for one another takes the place of.
+#[test]
+fn an_end_by_the_hosts_user_is_told_apart_from_a_loss() {
+    let ends: [(u32, u32, &[&str]); 7] = [
+        (110, 39, &["down", "left Attic"]),
+        (110, 38, &["down", "left Attic"]),
+        (110, 60, &["down", "left Attic"]),
+        (120, 53, &["down"]),
+        (120, 8, &["down"]),
+        (110, 37, &["down"]),
+        (20, 42, &["down"]),
+    ];
+    for (state, reason, told) in ends {
+        let mut played = Played::on(true);
+        played.reports();
+        played.state(state, reason);
+        played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+        played.state(30, reason);
+        assert_eq!(played.reports(), told, "state {state}, reason {reason}");
+    }
+
+    // One the guest has left is not, but the next one is again.
+    let mut played = Played::on(true);
+    played.follower.leave();
+    played.state(110, 39);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+    played.state(30, 39);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(HOME))]);
+    played.connects(HOME, ATTIC);
+    played.state(110, 39);
+    let told = ["up Attic", "down", "up Attic", "down", "left Attic"];
+    assert_eq!(played.reports(), told);
+    // Nor is it where NetworkManager did not carry the leave out.
+    let mut played = Played::on(true);
+    played.follower.leave();
+    let serial = played.calls()[0].serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.Failed");
+    played.reports();
+    played.state(110, 39);
+    assert_eq!(played.reports(), ["down", "left Attic"]);
+}
+
+#[test]
+fn a_network_the_hosts_user_chooses_is_not_taken_from_them_by_a_join() {
+    let mut played = Played::on(true);
+    played.reports();
+    played.add(LOFT_PROFILE, &profile());
+    played.add(JOINED, &active(LOFT_PROFILE, 1));
+    played.state(110, 60);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
+    played.state(30, 60);
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(JOINED))]);
+    assert_eq!(played.reports(), ["down", "left Attic"]);
+    // 60: its user is asked for the key.
+    for state in [40, 50, 60, 50, 70] {
+        played.state(state, 0);
+        // The second time as the first.
+        for _ in 0..2 {
+            played.join("Attic", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+            assert_eq!(played.reports(), ["join failed: other"], "state {state}");
+        }
+    }
+    assert!(played.calls().is_empty(), "the host is left alone");
+    played.connects(JOINED, LOFT);
+    assert_eq!(played.reports(), ["up Loft"]);
+    // Then the guest may choose.
+    played.join("Attic", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+    assert_eq!(played.named().0, ["GetSettings", "GetSettings"]);
+}
+
+#[test]
+fn the_guests_own_way_from_one_network_to_another_is_not_the_hosts_users() {
+    let member = "AddAndActivateConnection2";
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Loft"));
+    played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
+    played.connects(JOINED, LOFT);
+    for (name, point, path, old) in [
+        ("Attic", ATTIC, LATER, JOINED),
+        ("Loft", LOFT, HOME, LATER),
+    ] {
+        played.reports();
+        played.join(name, Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+        let calls = played.calls();
+        for call in &calls {
+            played.reply(call.serial, &[Arg::Groups(&saved("Shed"))]);
+        }
+        played.starts(member, path, NEW_PROFILE, Some(old));
+        played.connects(path, point);
+        let up = format!("up {name}");
+        assert_eq!(played.reports(), ["down", up.as_str()]);
+        played.calls();
+    }
 }
 
 #[test]

@@ -44,6 +44,11 @@
 //! **Leaving** is what "Disconnect" is on the host: the radio stays off every network until
 //! somebody joins one, on the host or in the guest.
 //!
+//! **What the host's user does** comes first. Where they end the connection, remove its profile or
+//! choose another network, NetworkManager gives that as the reason for the end, and the station is
+//! told ([`Report::Left`](super::Report::Left)). A join is refused while the host connects by
+//! itself, which its user may have asked for.
+//!
 //! **Permission.** NetworkManager asks polkit, which may ask the host's user for a password. The
 //! radio starts only where scanning and connecting are allowed without that ([`Refusal`]), and
 //! asks for neither while they are not.

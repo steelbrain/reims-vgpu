@@ -237,6 +237,10 @@ fn quality(signal: i16) -> Quality {
     }
 }
 
+fn left(name: &str) -> Report {
+    Report::Left(Name::new(name.as_bytes()).unwrap())
+}
+
 fn connection(name: &str, channel: u8) -> Report {
     Report::Connection(Some(Connection {
         network: network(name, channel),
@@ -713,6 +717,93 @@ fn what_is_told_of_the_old_connection_ends_no_join() {
 }
 
 /// By the clock, as QEMU does it: it takes events as it is woken.
+/// The host's user has taken the host off "cafe", which the guest had joined.
+fn taken_off() -> Played {
+    let p = Played::joined("cafe");
+    p.report(Report::Connection(None));
+    p.report(left("cafe"));
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_HOST)]);
+    p
+}
+
+#[test]
+fn a_network_the_host_s_user_left_is_not_joined_again_at_once() {
+    let refused = |id| Seen::JoinFailed {
+        id,
+        reason: RWL_JOIN_FAILED_OTHER,
+    };
+    // Off every network.
+    let p = taken_off();
+    for id in 2..4 {
+        p.station.request(&open(id, "cafe"));
+        assert_eq!(p.events(), [refused(id)]);
+    }
+    assert_eq!(p.asked(), [], "the host stays where its user put it");
+    // Its user's choice of another network, which the guest may join too.
+    p.report(connection("home", 36));
+    p.station.request(&open(4, "cafe"));
+    p.station.request(&open(5, "home"));
+    assert_eq!(
+        p.events(),
+        [
+            Seen::Up { id: 0, channel: 36 },
+            refused(4),
+            Seen::Down(RWL_DOWN_HOST),
+            Seen::Up { id: 5, channel: 36 },
+        ]
+    );
+    assert_eq!(p.asked(), []);
+    // The guest's user may choose any other one.
+    p.station.request(&open(6, "work"));
+    assert_eq!(p.asked(), [Asked::Join(0)]);
+    // And no join that runs is left running by one that is refused.
+    p.station.request(&open(7, "cafe"));
+    assert_eq!(p.asked(), [Asked::GiveUpJoin]);
+    let replaced = Seen::JoinFailed {
+        id: 6,
+        reason: RWL_JOIN_FAILED_REPLACED,
+    };
+    assert_eq!(p.events(), [replaced, refused(7)]);
+}
+
+#[test]
+fn a_network_the_host_s_user_left_can_be_joined_again_soon() {
+    let again = |p: &Played| {
+        p.station.request(&open(9, "cafe"));
+        assert_eq!(p.asked(), [Asked::Join(0)]);
+        p.report(connection("cafe", 6));
+        assert_eq!(p.events().last(), Some(&Seen::Up { id: 9, channel: 6 }));
+    };
+    let p = taken_off();
+    let mut state = p.station.shared.state.lock();
+    if let Some((_, until)) = &mut state.left {
+        *until -= STANDS;
+    }
+    drop(state);
+    again(&p);
+    // Or once the host was on it again.
+    let p = taken_off();
+    p.report(connection("cafe", 6));
+    p.report(Report::Connection(None));
+    again(&p);
+    // What was lost, and not left, at once.
+    let p = Played::joined("cafe");
+    p.report(Report::Connection(None));
+    again(&p);
+    // And what the guest itself has left, for another network or none.
+    let p = Played::joined("cafe");
+    p.station.request(&open(2, "home"));
+    p.report(Report::Connection(None));
+    p.report(connection("home", 36));
+    assert_eq!(p.asked(), [Asked::Join(0)]);
+    again(&p);
+    p.station.request(&leave());
+    p.events();
+    assert_eq!(p.held(Duration::ZERO), [Asked::Leave]);
+    p.report(Report::Connection(None));
+    again(&p);
+}
+
 #[test]
 fn a_hold_wakes_the_host() {
     let p = Played::joined("cafe");
@@ -1043,7 +1134,7 @@ fn the_made_up_host_connects_by_itself() {
     let a = Aired::new("net name=home channel=44 width=80 security=wpa3 password=long%20one");
     a.made_up.command("connect name=home").unwrap();
     assert_eq!(a.event(), Seen::Up { id: 0, channel: 44 });
-    a.made_up.command("disconnect").unwrap();
+    a.made_up.command("lose").unwrap();
     assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
     let sae = |id, key: &[u8]| join(id, "home", RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, key);
     a.made_up.command("fail reason=timeout").unwrap();
@@ -1062,6 +1153,34 @@ fn the_made_up_host_connects_by_itself() {
     assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
 }
 
+/// What macOS does by itself as a link ends: it joins the network again, 0.4 s after.
+#[test]
+fn what_the_made_up_host_s_user_does_stands() {
+    let a = Aired::new("net name=home channel=44; net name=cafe channel=6");
+    let refused = |id| Seen::JoinFailed {
+        id,
+        reason: RWL_JOIN_FAILED_OTHER,
+    };
+    a.station.request(&open(1, "home"));
+    assert_eq!(a.event(), Seen::Up { id: 1, channel: 44 });
+    a.made_up.command("connect name=cafe").unwrap();
+    assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
+    assert_eq!(a.event(), Seen::Up { id: 0, channel: 6 });
+    a.station.request(&open(2, "home"));
+    assert_eq!(a.event(), refused(2));
+    a.made_up.command("disconnect").unwrap();
+    assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
+    a.station.request(&open(3, "cafe"));
+    assert_eq!(a.event(), refused(3));
+    // The guest's own choice, from one to the other and back, and a lost connection.
+    a.station.request(&open(4, "home"));
+    assert_eq!(a.event(), Seen::Up { id: 4, channel: 44 });
+    a.made_up.command("lose").unwrap();
+    assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
+    a.station.request(&open(5, "home"));
+    assert_eq!(a.event(), Seen::Up { id: 5, channel: 44 });
+}
+
 #[test]
 fn a_command_that_is_none_changes_nothing() {
     let a = Aired::new("");
@@ -1077,6 +1196,7 @@ fn a_command_that_is_none_changes_nothing() {
         "connect",
         "fail reason=bad",
         "disconnect now",
+        "lose name=y",
     ] {
         let all = format!("net name=y channel=1; {wrong}");
         assert_eq!(a.made_up.command(&all), Err(wrong.to_owned()));

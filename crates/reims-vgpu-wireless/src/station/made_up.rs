@@ -10,8 +10,9 @@
 //!   [security=open|wpa2|wpa3|wpa2wpa3] [pmk=HEX] [password=P]`: a network from now on, in place
 //!   of one of the same address; WPA2 takes the master key alone, WPA3 the password;
 //! - `gone name=N`: no such network from now on; a connection to it ends;
-//! - `connect name=N`: the host connects to it by itself;
-//! - `disconnect`: the host's connection ends;
+//! - `connect name=N`: the host's user connects it to that network, and a join is over;
+//! - `disconnect`: the host's user ends its connection;
+//! - `lose`: the host's connection ends as where its network is out of reach;
 //! - `fail reason=key|timeout|other|none`: every join fails so, until `none`;
 //! - `anykey on=1|0`: whether a join is let in whatever its key.
 
@@ -40,6 +41,7 @@ enum Command {
     Gone(Name),
     Connect(Name),
     Disconnect,
+    Lose,
     Fail(Option<JoinFailure>),
     AnyKey(bool),
 }
@@ -174,7 +176,12 @@ impl Air {
             Told::StopScan => self.scan = None,
             Told::Join(join) => self.join = Some((Instant::now() + JOIN_TAKES, join)),
             Told::GiveUpJoin => self.join = None,
-            Told::Leave | Told::Command(Command::Disconnect) => {
+            Told::Command(Command::Disconnect) => {
+                self.join = None;
+                self.left(None);
+                self.disconnect();
+            }
+            Told::Leave | Told::Command(Command::Lose) => {
                 self.join = None;
                 self.disconnect();
             }
@@ -192,6 +199,8 @@ impl Air {
             Told::Command(Command::Connect(name)) => {
                 if let Some(made) = self.find(&name, None) {
                     let network = made.network.clone();
+                    self.join = None;
+                    self.left(Some(&network.name));
                     self.connect(network);
                 }
             }
@@ -257,6 +266,14 @@ impl Air {
         (self.reports)(Report::Connection(Some(Connection { network, quality })));
     }
 
+    /// The host's user takes it off the network it is on, for `on` where there is one.
+    fn left(&self, on: Option<&Name>) {
+        let old = self.connection.as_ref().map(|old| &old.name);
+        if let Some(old) = old.filter(|old| Some(*old) != on) {
+            (self.reports)(Report::Left(old.clone()));
+        }
+    }
+
     fn disconnect(&mut self) {
         self.quality = None;
         if self.connection.take().is_some() {
@@ -305,6 +322,7 @@ fn parse(text: &str) -> Option<Command> {
         "gone" => Command::Gone(Name::new(&take("name")?)?),
         "connect" => Command::Connect(Name::new(&take("name")?)?),
         "disconnect" => Command::Disconnect,
+        "lose" => Command::Lose,
         "fail" => Command::Fail(match take("reason")?.as_slice() {
             b"key" => Some(JoinFailure::Key),
             b"timeout" => Some(JoinFailure::Timeout),

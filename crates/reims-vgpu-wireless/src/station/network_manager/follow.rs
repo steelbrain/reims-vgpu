@@ -64,7 +64,10 @@ const NO_SECRETS: i64 = 7;
 const SUPPLICANT_DISCONNECT: i64 = 8;
 const SUPPLICANT_CONFIG_FAILED: i64 = 9;
 const SUPPLICANT_TIMEOUT: i64 = 11;
+const PROFILE_REMOVED: i64 = 38;
+const USER_REQUESTED: i64 = 39;
 const SSID_NOT_FOUND: i64 = 53;
+const OTHER_CHOSEN: i64 = 60;
 
 /// What a call was made for.
 enum Call {
@@ -195,6 +198,10 @@ pub(super) struct Follower {
     /// The Wi-Fi device followed.
     radio: Option<String>,
     told: Option<Told>,
+    /// The connection last told of, up or not, and its network's name.
+    last: Option<(String, Name)>,
+    /// The guest has left it: its end is not the host's user's doing.
+    leaving: bool,
     /// A join's connection whose Wi-Fi link is up while the host waits for its addresses, and its
     /// network's name.
     early: Option<(String, Name)>,
@@ -233,6 +240,8 @@ impl Follower {
             objects: Objects::default(),
             radio: None,
             told: None,
+            last: None,
+            leaving: false,
             early: None,
             addressless: Vec::new(),
             quality: None,
@@ -519,11 +528,12 @@ impl Follower {
                 }
             }
             Call::Leave => {
-                if let Err(error) = answer
-                    && self.told.is_some()
-                {
-                    say("the connection was not ended", error);
-                    self.tell();
+                if let Err(error) = answer {
+                    self.leaving = false;
+                    if self.told.is_some() {
+                        say("the connection was not ended", error);
+                        self.tell();
+                    }
                 }
             }
             Call::Agent => {
@@ -784,6 +794,8 @@ impl Follower {
             self.join = None;
         }
         self.quality = Some(now + QUALITY_EVERY);
+        self.last = Some((active.clone(), heard.network.name.clone()));
+        self.leaving = false;
         self.told = Some(Told {
             network: heard.network.clone(),
             active,
@@ -912,8 +924,13 @@ impl Follower {
 
     // Joins.
 
-    /// Joins, by the user's own profile for the network where there is one that fits.
+    /// Joins, by the user's own profile for the network where there is one that fits. Not while the
+    /// host connects by itself: that would end what its user has just chosen.
     pub(super) fn join(&mut self, join: Join, now: Instant) {
+        if self.hosts_turn() {
+            (self.reports)(Report::JoinFailed(JoinFailure::Other));
+            return;
+        }
         self.earlier = self.before();
         if let Some(Joining {
             active: Some(active),
@@ -1182,8 +1199,42 @@ impl Follower {
         }
     }
 
+    /// Whether the host connects by itself, not for the guest: its user may have chosen a network,
+    /// and be typing its key still.
+    fn hosts_turn(&self) -> bool {
+        let Some(active) = self.active() else {
+            return false;
+        };
+        let profile = self.objects.object(active, ACTIVE, "Connection");
+        (DISCONNECTED + 1..CONNECTED).contains(&self.device("State"))
+            && self.told.is_none()
+            && self.join.is_none()
+            && self.given_up.is_none()
+            && self.tried.as_deref() != Some(active)
+            && (self.earlier.is_none() || profile != self.earlier.as_deref())
+    }
+
+    /// Reports it where the connection the station was told of ends by the host's user: they
+    /// ended it, removed its profile, or chose another network.
+    fn left(&mut self, reason: i64) {
+        let guests = match reason {
+            USER_REQUESTED | PROFILE_REMOVED => std::mem::take(&mut self.leaving),
+            OTHER_CHOSEN => self.join.is_some() || self.given_up.is_some(),
+            _ => return,
+        };
+        if let Some((last, name)) = &self.last
+            && !guests
+            && self.active() == Some(last.as_str())
+        {
+            (self.reports)(Report::Left(name.clone()));
+        }
+    }
+
     /// The radio went into `state`.
     fn device_is(&mut self, state: i64, reason: i64, now: Instant) {
+        if state == ENDING {
+            self.left(reason);
+        }
         let on = self.active().map(str::to_owned);
         if state == FAILED
             && let Some(ended) = on.as_deref().filter(|on| self.is_early(on))
@@ -1325,6 +1376,7 @@ impl Follower {
         let allowed = self.rights.is_some_and(|rights| rights.control);
         let radio = self.radio.clone().filter(|_| allowed && !self.elsewhere());
         if let Some(radio) = radio {
+            self.leaving = true;
             self.call(Call::Leave, &radio, DEVICE, "Disconnect", &[]);
         } else {
             // The guest is to hear of a connection that is still there.

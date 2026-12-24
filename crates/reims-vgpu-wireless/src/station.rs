@@ -269,6 +269,10 @@ pub enum Report {
     JoinFailed(JoinFailure),
     /// The host's connection from now on.
     Connection(Option<Connection>),
+    /// The host's user has taken the host off this network, or put it on another in its place.
+    /// Told beside the connection's own end, before or after it, and not where the guest asked
+    /// for that end or the network was lost.
+    Left(Name),
     /// How the connection's link does: at least every 5 s while there is one, since macOS gives
     /// up a link it hears nothing of for 60 s.
     Quality(Quality),
@@ -288,6 +292,11 @@ const LATE: Duration = Duration::from_millis(500);
 /// macOS leaves a network by itself where it hears no [`Report::Quality`] for 60 s, as in a VM
 /// that was paused. So a guest that has taken no event for this long is taken for paused.
 const SILENT: Duration = Duration::from_secs(30);
+/// What the host's user does with the host's Wi-Fi stands: for this long after they took the host
+/// off a network, no join of that one is carried out. macOS joins a network it knows by itself as
+/// soon as the link to it ends, asking 0.4 s after that, and would take the host back. A person's
+/// choice of it in the guest looks the same, so this ends.
+const STANDS: Duration = Duration::from_secs(15);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
@@ -317,6 +326,8 @@ struct State {
     connection: Option<Connection>,
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
+    /// The network the host's user took the host off, and until when no join leads back.
+    left: Option<(Name, Instant)>,
     /// When the connection the guest left ends.
     hold: Option<Instant>,
     /// Tells the thread that waits for `hold`.
@@ -401,6 +412,7 @@ impl Station {
                 joining: None,
                 connection: None,
                 guests: None,
+                left: None,
                 hold: None,
                 holds,
                 waiting: None,
@@ -574,6 +586,10 @@ impl State {
                 self.untell(records::Down::Host);
                 self.tell(id);
             }
+            Some(join) if self.powered && self.stands(&join.name) => {
+                self.give_up_join();
+                self.push(records::join_failed(id, JoinFailure::Other.into()));
+            }
             Some(join) if self.powered => {
                 self.end_join(records::Failed::Replaced);
                 self.joining = Some(Joining {
@@ -589,6 +605,12 @@ impl State {
                 self.push(records::join_failed(id, JoinFailure::Security.into()));
             }
         }
+    }
+
+    /// Whether the host's user has just taken the host off this network.
+    fn stands(&self, name: &Name) -> bool {
+        let left = self.left.as_ref();
+        left.is_some_and(|(left, until)| left == name && now() < *until)
     }
 
     /// The guest leaves: the join `join` alone where that is not 0, or where any runs.
@@ -710,6 +732,7 @@ impl State {
                 self.untell(records::Down::Host);
             }
             Report::Connection(Some(connection)) => self.connected(connection),
+            Report::Left(name) => self.left = Some((name, now() + STANDS)),
             Report::Quality(quality) => {
                 let Some(connection) = &mut self.connection else {
                     return;
@@ -749,6 +772,7 @@ impl State {
         if self.guests.as_ref() != Some(&name) {
             self.guests = None;
         }
+        self.left.take_if(|(left, _)| *left == name);
         self.connection = Some(connection);
         if id == 0 && (stays && self.hidden || same && self.told) {
             return; // nothing the guest does not know, or is to be told
