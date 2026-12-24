@@ -826,13 +826,6 @@ IOReturn ReimsWlanAwdl::setAWDL_ELECTION_METRIC(apple80211_awdl_election_metric 
 	});
 }
 
-// The windows' measures, which are the host's and the same everywhere.
-IOReturn ReimsWlanAwdl::setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data)
-{
-	RWLN_TAKE(setAWDL_SYNC_PARAMS);
-	return kIOReturnSuccess;
-}
-
 IOReturn ReimsWlanAwdl::setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *data)
 {
 	RWLN_TAKE(setAWDL_SYNC_FRAME_TEMPLATE);

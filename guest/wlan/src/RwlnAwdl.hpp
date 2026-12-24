@@ -22,7 +22,7 @@
 // How much of each block is read and written.
 static constexpr size_t kRwlnAwdlEnabledSize = 0x0c, kRwlnAwdlMasterChannelSize = 0x08,
                         kRwlnAwdlSyncStateSize = 0x18, kRwlnAwdlElectionSize = 0x24,
-                        kRwlnAwdlSequenceSize = 0x190, kRwlnAwdlIndicationSize = 0x38;
+                        kRwlnAwdlSequenceSize = 0x190;
 static constexpr size_t kRwlnAwdlSequenceEntries = 0x0c, kRwlnAwdlEntrySize = 0x0c;
 static_assert(kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize <=
                   kRwlnAwdlSequenceSize,
