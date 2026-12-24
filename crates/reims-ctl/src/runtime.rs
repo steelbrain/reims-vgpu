@@ -3051,6 +3051,7 @@ pub fn start_after(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
     let held = hold_to_start(vm, progress)?;
+    let _starting = crate::webcam::Starting(vm.dir.clone());
     let asked = AskedDriver::new(vm, host, extras);
     if crate::suspend::saved(vm) {
         return bring_back(vm, host, headless, extras, asked, held, progress);

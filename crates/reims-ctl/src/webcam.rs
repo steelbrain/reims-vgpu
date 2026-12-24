@@ -296,7 +296,8 @@ fn pick(
 }
 
 /// The file in a VM's directory that says which camera its QEMU was given last, as the settings
-/// name one, and the process that gave it. It is the VM's claim on the camera ([`claimed`]).
+/// name one, and the process that starts the VM with it, 0 once that has ended ([`Starting`]). It
+/// is the VM's claim on the camera ([`claimed`]).
 const CLAIM: &str = ".reims-ctl-webcam";
 
 /// The camera `vm`'s QEMU was given last, whether it runs or not. Only Linux is asked to give a
@@ -326,12 +327,28 @@ fn write_claim(dir: &std::path::Path, camera: Option<&UsbDevice>) {
     };
 }
 
+/// A start of the VM in this directory, until it drops: from then on the VM has the camera it
+/// claimed ([`claimed`]) for as long as it runs, and not for as long as this process does, which
+/// in the interface goes on after the VM has stopped.
+pub struct Starting(pub std::path::PathBuf);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some((camera, by)) = read_claim(&self.0)
+            && by == std::process::id() as i32
+        {
+            let ended = format!("{} 0\n", Webcam::Device(camera));
+            let _ = std::fs::write(self.0.join(CLAIM), ended);
+        }
+    }
+}
+
 /// The camera `vm` has: the one its QEMU was given, while it runs, and from before QEMU runs,
 /// while the command that starts it does. QEMU itself holds a camera only once the guest uses it,
 /// and Windows doesn't say who has one.
 pub fn claimed(vm: &Vm) -> Option<UsbDevice> {
     let (camera, by) = read_claim(&vm.dir)?;
-    let starting = || crate::os::alive(by) && crate::hold::held(vm);
+    let starting = || by > 0 && crate::os::alive(by) && crate::hold::held(vm);
     (runtime::running(vm) || starting()).then_some(camera)
 }
 
@@ -759,7 +776,12 @@ mod tests {
         let (claimed, by) = read_claim(&dir).unwrap();
         assert_eq!(usb::qemu_id(&claimed), DESK);
         assert_eq!(by, std::process::id() as i32);
+        // The start has ended, and this process goes on.
+        drop(Starting(dir.clone()));
+        let (claimed, by) = read_claim(&dir).unwrap();
+        assert_eq!((usb::qemu_id(&claimed).as_str(), by), (DESK, 0));
         write_claim(&dir, None);
+        drop(Starting(dir.clone()));
         assert_eq!(read_claim(&dir), None);
         std::fs::write(dir.join(CLAIM), "default 1\n").unwrap();
         assert_eq!(read_claim(&dir), None);
