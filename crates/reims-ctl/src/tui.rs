@@ -499,8 +499,8 @@ struct App {
     ipsws_asked: bool,
     /// The works `spawn` started: the last one's id.
     spawned: u64,
-    /// The settings of the VM whose edit form opened last, as that form, by its id, shows them.
-    opened: Option<(u64, crate::vm::VmConfig)>,
+    /// The settings that each edit form, by its id, shows, or saved itself.
+    opened: BTreeMap<u64, crate::vm::VmConfig>,
     /// The forms closed while the work they started runs, by its id: one whose work fails
     /// opens again.
     closed_forms: BTreeMap<u64, (FormKind, Form)>,
@@ -557,7 +557,7 @@ impl App {
             ipsw_catalog: None,
             ipsws_asked: false,
             spawned: 0,
-            opened: None,
+            opened: BTreeMap::new(),
             closed_forms: BTreeMap::new(),
             failed_forms: Vec::new(),
             failed_errors: Vec::new(),
@@ -1218,6 +1218,12 @@ impl App {
                             self.say(&format!("{vm}: {e}"), Level::Error);
                             f.busy = None;
                             f.error = Some(e);
+                            // What failed may have changed the settings before it did.
+                            if let FormKind::Edit(name) = &kind
+                                && let Ok(vm) = Registry::load().and_then(|r| r.open(name))
+                            {
+                                self.opened.insert(f.id, vm.config);
+                            }
                             self.failed_forms.push((kind, f));
                         }
                         None => self.failed(&vm, e),
@@ -2789,7 +2795,7 @@ impl App {
             ""
         };
         let form = Form::new(&format!("Edit {}{note}", c.name), "save", fields);
-        self.opened = Some((form.id, c.clone()));
+        self.opened.insert(form.id, c.clone());
         self.overlay = Some(Overlay::Form(FormKind::Edit(c.name.clone()), form));
     }
 
@@ -2853,10 +2859,10 @@ impl App {
             }
             FormKind::Edit(name) => {
                 let was = Registry::load()?.open(name)?;
-                let opened = self.opened.as_ref().filter(|o| o.0 == f.id);
-                let (mut vm, (installer, picker, image, wireless)) = Vm::change(&was.dir, |vm| {
+                let opened = self.opened.get(&f.id);
+                let saved = Vm::change(&was.dir, |vm| {
                     // Each field is saved: one that a command changed meanwhile would go back.
-                    if opened.is_some_and(|(_, shown)| *shown != vm.config) {
+                    if opened.is_some_and(|shown| *shown != vm.config) {
                         bail!(
                             "{name}'s settings changed since you opened them here: close this, and \
                              open them again"
@@ -2889,9 +2895,16 @@ impl App {
                         update::refuse_replaced()?;
                     }
                     Ok((installer, picker, image, wireless))
-                })?;
-                // Submitted again, after a failure of what follows, it finds its own changes.
-                self.opened = None;
+                });
+                let (mut vm, (installer, picker, image, wireless)) = match saved {
+                    Ok(saved) => saved,
+                    Err(e) => {
+                        // So that one opened again shows what the settings are now.
+                        let _ = self.reload();
+                        return Err(e);
+                    }
+                };
+                self.opened.insert(f.id, vm.config.clone());
                 if wireless {
                     self.wireless_on = Some(name.clone());
                 }
@@ -5562,7 +5575,7 @@ mod tests {
         assert!(e.contains("changed since you opened them"), "{e}");
         assert_ne!(Vm::load(&dir).unwrap().config.cpus, 3);
 
-        app.reload().unwrap();
+        // The refusal read them again, so that the next form shows them.
         app.open_edit();
         let Some(Overlay::Form(kind, mut f)) = app.overlay.take() else {
             panic!("no form");
@@ -5571,6 +5584,13 @@ mod tests {
         app.submit(&kind, &mut f).unwrap();
         let saved = Vm::load(&dir).unwrap().config;
         assert_eq!((saved.cpus, saved.memory_mib), (3, 6144));
+
+        // Submitted again, as after a failure of what followed, it saves over its own changes, and
+        // over no other's.
+        app.submit(&kind, &mut f).unwrap();
+        vm.config.memory_mib = 5120;
+        vm.save().unwrap();
+        assert!(app.submit(&kind, &mut f).is_err());
     }
 
     /// A start of a paused VM says that R resumes it, but where the hypervisor failed on it,

@@ -1143,7 +1143,7 @@ fn group_in(groups: &str, gid: u32) -> Option<String> {
 
 /// [`udmabuf_problem`]'s message for `e`, the node's group (its id and name) where it exists, and
 /// whether reims-ctl runs over ssh.
-fn udmabuf_message(e: &std::io::Error, group: Option<(u32, String)>, over_ssh: bool) -> String {
+pub fn udmabuf_message(e: &std::io::Error, group: Option<(u32, String)>, over_ssh: bool) -> String {
     const WHY: &str = "the guest's memory reaches the GPU through it, and without it the guest \
                        can crash at higher resolutions, at 4K even at its desktop";
     let load = "Load it with sudo modprobe udmabuf, and put udmabuf in a file in \
@@ -1212,7 +1212,7 @@ pub fn closed_render_node() -> Option<String> {
 
 /// [`closed_render_node`]'s message for `node`, which the group `gid`, named `group`, owns, and
 /// whether reims-ctl runs over ssh.
-fn render_node_message(node: &Path, gid: u32, group: &str, over_ssh: bool) -> String {
+pub fn render_node_message(node: &Path, gid: u32, group: &str, over_ssh: bool) -> String {
     let node = node.display();
     if gid == 0 {
         return format!(

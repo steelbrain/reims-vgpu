@@ -136,6 +136,7 @@ pub struct App {
     /// What the person did that would lose what they filled in, while they are asked whether to.
     pub leaving: Option<Box<Message>>,
     pub size: Size,
+    window: Option<window::Id>,
     /// The program to run in this one's place, once the window closed.
     pub next: Option<PathBuf>,
 }
@@ -145,6 +146,7 @@ impl App {
         let app = App {
             every: desktop::every_option(),
             size: WINDOW,
+            window: None,
             ..App::default()
         };
         (app, iced::system::theme().map(Message::Mode))
@@ -177,9 +179,18 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // One that was minimized comes back, for what it may ask.
+        let shown = match (&message, self.window) {
+            (Message::CloseAsked, Some(id)) => window::minimize(id, false),
+            _ => Task::none(),
+        };
+        if self.leaving.is_some() && matches!(message, Message::CloseAsked) {
+            // The question is open: it stands until it is answered.
+            return shown;
+        }
         if self.leaving.is_none() && self.unsaved() && message.leaves() {
             self.leaving = Some(Box::new(message));
-            return Task::none();
+            return shown;
         }
         match message {
             Message::Started(s) => self.session = Some(s),
@@ -287,6 +298,7 @@ impl App {
             Message::Opened(id, s) => {
                 #[cfg(target_os = "macos")]
                 crate::quit::closes_the_window();
+                self.window = Some(id);
                 self.size = s;
                 return window::monitor_size(id).then(move |screen| match screen {
                     Some(screen) if !fits(screen) => window::maximize(id, true),
@@ -296,7 +308,10 @@ impl App {
             Message::Resized(s) => self.size = s,
             Message::Entered => self.ask(Ask::Look),
             Message::CloseAsked => match &self.session {
-                Some(s) => s.ask(Ask::Quit),
+                Some(s) => {
+                    s.ask(Ask::Quit);
+                    return shown;
+                }
                 None => return iced::exit(),
             },
         }

@@ -391,7 +391,7 @@ fn error<'a>(s: &str) -> E<'a> {
 
 /// The commands that `said` names, each with a button that copies it.
 fn commands<'a>(said: &str) -> Option<E<'a>> {
-    let all = crate::commands::of(said);
+    let all = reims_ctl::desktop::commands(said);
     let rows = all.iter().map(|c| {
         row![
             text(c.clone())

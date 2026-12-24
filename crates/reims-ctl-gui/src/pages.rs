@@ -434,6 +434,9 @@ mod tests {
         let _ = app.update(Message::Text("cpus", "3".into()));
         click(&mut app, "This computer");
         assert_eq!(app.page, Page::Vm);
+        // Nor does the window close while that is asked, however often it is told to.
+        assert_eq!(app.update(Message::CloseAsked).units(), 0);
+        assert!(app.leaving.is_some() && app.filling.is_some());
         click(&mut app, "Keep editing");
         assert!(app.leaving.is_none());
         assert_eq!(app.filling.as_ref().unwrap().form.text("cpus"), "3");

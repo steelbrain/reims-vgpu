@@ -22,6 +22,7 @@ pub use runtime::InstallGuide;
 pub const VERSION: &str = crate::release::VERSION;
 
 pub use super::VmCommand;
+pub use crate::commands::of as commands;
 pub use crate::form::{Field, Form, Value};
 
 /// What the person did in the window.

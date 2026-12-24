@@ -720,7 +720,7 @@ pub fn vulkan_driver_note() -> String {
 /// [`vulkan_driver_note`] on the distribution `os_release` names, by its package list of
 /// 2026-12-24. Each command installs the Vulkan loader too. NVIDIA's driver is the user's to
 /// choose: the distributions have it under names that change with its release, or not at all.
-fn vulkan_packages(os_release: &str) -> Option<String> {
+pub fn vulkan_packages(os_release: &str) -> Option<String> {
     let of = |names: &[&str]| distribution_of(os_release, names);
     let each = |install: &str, amd: &str, intel: &str| {
         format!(" (AMD: {install} {amd}; Intel: {install} {intel}; NVIDIA: NVIDIA's own driver)")
@@ -782,7 +782,7 @@ const ARCH_PACKAGES: [(&str, &[&str]); 14] = [
 /// How to install `libraries`, which a release archive's QEMU loads and this system lacks: by
 /// `list`, the archive's THIRD-PARTY.txt, which names Debian's package of each, on the
 /// distribution `os_release` names, an /etc/os-release, and by Homebrew's path of each on macOS.
-fn packages_note(libraries: &[String], list: &str, os_release: &str) -> String {
+pub fn packages_note(libraries: &[String], list: &str, os_release: &str) -> String {
     let (what, it, the_package) = match libraries.len() {
         1 => ("a library", "it", "the package that has it"),
         _ => ("libraries", "them", "the packages that have them"),

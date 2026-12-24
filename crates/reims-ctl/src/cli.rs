@@ -4121,7 +4121,7 @@ const MAC_VULKAN: [(&str, &str); 2] = [
 /// an install leaves KosmicKrisp before macOS 26, whose mesa has none. Without KosmicKrisp the
 /// library finds no GPU device it can use, and a VM does not start.
 #[cfg(any(target_os = "macos", all(test, unix)))]
-fn mac_vulkan_check(qemu: &Path) -> (bool, String) {
+pub fn mac_vulkan_check(qemu: &Path) -> (bool, String) {
     let bin = qemu.parent().unwrap_or(Path::new(""));
     let lib = bin.parent().unwrap_or(bin).join("lib");
     let mut found = Vec::new();

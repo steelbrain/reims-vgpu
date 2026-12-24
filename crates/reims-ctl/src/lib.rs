@@ -20,6 +20,7 @@ mod build_stamp;
 mod build_version;
 mod cells;
 mod cli;
+mod commands;
 mod compact;
 mod copy;
 mod create;
