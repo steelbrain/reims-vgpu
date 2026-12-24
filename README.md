@@ -219,7 +219,7 @@ displays opens in a window), stop it (the guest shuts down, or is powered off af
 edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
 logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
 host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has
-threads gets one for each.
+threads gets one for each thread.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run

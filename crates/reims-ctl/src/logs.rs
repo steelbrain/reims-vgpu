@@ -904,7 +904,12 @@ fn system_info(
                 "cpu",
                 run(
                     "sysctl",
-                    &["machdep.cpu.brand_string", "hw.ncpu", "hw.memsize"],
+                    &[
+                        "machdep.cpu.brand_string",
+                        "hw.physicalcpu",
+                        "hw.ncpu",
+                        "hw.memsize",
+                    ],
                 ),
             );
             section(
@@ -920,7 +925,7 @@ fn system_info(
             section(
                 "cpu",
                 sh(
-                    "grep -m1 'model name' /proc/cpuinfo; echo \"cpus: $(nproc)\"; grep MemTotal /proc/meminfo",
+                    "grep -m1 'model name' /proc/cpuinfo; echo \"threads: $(nproc)\"; grep MemTotal /proc/meminfo",
                 ),
             );
             section(

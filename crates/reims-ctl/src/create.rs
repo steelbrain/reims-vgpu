@@ -50,6 +50,7 @@ use crate::reims_util::{self, Download};
 use crate::restore::{self, Restorer};
 use crate::vm::*;
 use anyhow::{Context, Result, bail};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -168,24 +169,24 @@ pub fn vm_cpus(asked: u32, present: u32) -> u32 {
     asked.min(present.max(1))
 }
 
-/// `present` logical CPUs by the name people know them by, as a CPU's cores are fewer.
-fn threads(present: u32) -> String {
-    match present {
-        1 => "1 thread".into(),
-        n => format!("{n} threads"),
+/// `n` of what `one` names one of.
+fn count_of(n: u32, one: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
     }
 }
 
-/// What a start says, after "the VM", where a VM asks for more vCPUs than the host has threads
-/// ([`vm_cpus`]); None where it gets what it asks for.
+/// What a start says, after "the VM", where a VM asks for more vCPUs than the threads, by the name
+/// people know logical CPUs by, that the host gives this process ([`vm_cpus`]); None where it gets what it asks for.
 pub fn cpus_note(asked: u32, present: u32) -> Option<String> {
     let gets = vm_cpus(asked, present);
     if gets == asked {
         return None;
     }
     Some(format!(
-        "asks for {asked} vCPUs; this host has {}, so it gets {gets}",
-        threads(present)
+        "asks for {asked} vCPUs; this host gives reims-ctl {}, so it gets {gets}",
+        count_of(present, "thread")
     ))
 }
 
@@ -205,8 +206,8 @@ pub fn cpus_line(asked: u32, present: u32) -> String {
         return asked.to_string();
     }
     format!(
-        "{asked} (this host has {}: the VM gets {gets})",
-        threads(present)
+        "{asked} (this host gives reims-ctl {}: the VM gets {gets})",
+        count_of(present, "thread")
     )
 }
 
@@ -245,7 +246,7 @@ pub fn default_cpus() -> u32 {
 }
 
 /// [`default_cpus`]'s count for a host whose process may run on `logical` CPUs and whose `cores`
-/// are known, or not. Cores of one kind count for no more than `logical`.
+/// are known, or not. The cores count for no more than `logical`.
 pub fn cpus_for(logical: u32, cores: Option<HostCores>) -> u32 {
     match cores {
         Some(HostCores {
@@ -256,7 +257,10 @@ pub fn cpus_for(logical: u32, cores: Option<HostCores>) -> u32 {
             performance: 0,
             efficiency: n,
         }) => n.min(logical).clamp(2, 8),
-        Some(c) => (c.performance + c.efficiency / 2).clamp(2, 16),
+        Some(c) => {
+            let n = c.performance + c.efficiency / 2;
+            n.min(logical).clamp(2, 16)
+        }
         None => (logical / 2).clamp(2, 8),
     }
 }
@@ -293,7 +297,7 @@ fn shown_cores() -> Option<HostCores> {
 /// is recommended.
 fn cpus_help_for(count: u32, logical: u32, cores: Option<HostCores>) -> String {
     let has = match cores {
-        None => format!("runs {logical} threads"),
+        None => format!("runs {}", count_of(logical, "thread")),
         Some(c) => {
             let n = c.performance + c.efficiency;
             let kinds = match c {
@@ -303,11 +307,13 @@ fn cpus_help_for(count: u32, logical: u32, cores: Option<HostCores>) -> String {
                     c.performance, c.efficiency
                 ),
             };
-            let threads = match logical > n {
-                true => format!(" ({logical} threads)"),
-                false => String::new(),
+            let threads = match logical.cmp(&n) {
+                Ordering::Greater => format!(" ({logical} threads)"),
+                Ordering::Equal => String::new(),
+                // By this process's affinity mask, or its cgroup.
+                Ordering::Less => format!(", and reims-ctl may use {logical} of its threads"),
             };
-            format!("has {n} cores{kinds}{threads}")
+            format!("has {}{kinds}{threads}", count_of(n, "core"))
         }
     };
     format!("This host {has}: we recommend {count}.")
@@ -2493,6 +2499,14 @@ mod tests {
                 "This host has 24 cores, 8 performance and 16 efficiency: we recommend 16.",
                 None,
             ),
+            // The same one, of which a container has 4 CPUs.
+            (
+                4,
+                cores(8, 16),
+                "This host has 24 cores, 8 performance and 16 efficiency, and reims-ctl may use 4 \
+                 of its threads: we recommend 4.",
+                None,
+            ),
             // A Mac of 12 and 4.
             (
                 16,
@@ -2554,15 +2568,15 @@ mod tests {
         assert_eq!(vm_cpus(16, 8), 8);
         assert_eq!(
             cpus_note(16, 8).as_deref(),
-            Some("asks for 16 vCPUs; this host has 8 threads, so it gets 8")
+            Some("asks for 16 vCPUs; this host gives reims-ctl 8 threads, so it gets 8")
         );
         assert_eq!(
             cpus_comment(16, 8),
-            "\nThe VM asks for 16 vCPUs; this host has 8 threads, so it gets 8."
+            "\nThe VM asks for 16 vCPUs; this host gives reims-ctl 8 threads, so it gets 8."
         );
         assert_eq!(
             cpus_line(16, 8),
-            "16 (this host has 8 threads: the VM gets 8)"
+            "16 (this host gives reims-ctl 8 threads: the VM gets 8)"
         );
         for asked in [8, 4] {
             assert_eq!(vm_cpus(asked, 8), asked);
@@ -2578,7 +2592,7 @@ mod tests {
         assert_eq!(vm_cpus(cpus_for(1, None), 1), 1);
         assert_eq!(
             cpus_note(cpus_for(1, None), 1).as_deref(),
-            Some("asks for 2 vCPUs; this host has 1 thread, so it gets 1")
+            Some("asks for 2 vCPUs; this host gives reims-ctl 1 thread, so it gets 1")
         );
     }
 
