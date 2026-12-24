@@ -488,8 +488,8 @@ a video the guest plays, while a window is open), `reims-vgpu.station-made-up`,
 radio), `reims-vgpu.station-bus` (which
 reads the system bus for it), `reims-vgpu.station-hold` (which calls the station's `wake` as a
 leave's hold ends), `reims-vgpu.awdl` (which waits for AWDL's next frame's time) and
-`reims-vgpu.awdl-radio` (which reads what its service heard), and `reims-vgpu.graphics-video-<i>`,
-`reims-vgpu.graphics-let-go-<i>` and
+`reims-vgpu.awdl-radio` (which asks its service for the radio and reads what that heard), and
+`reims-vgpu.graphics-video-<i>`, `reims-vgpu.graphics-let-go-<i>` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's), and `reims-vgpu.graphics-load`, on which
 `rvg_graphics_device_snapshot_load` makes the guest's objects and compiles its pipelines while the
 calling thread, whose stack may be small, waits. The names are diagnostics, not contract. Each of

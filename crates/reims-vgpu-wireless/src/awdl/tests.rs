@@ -1,5 +1,5 @@
 use std::mem::{offset_of, size_of};
-use std::os::unix::net::UnixStream;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reims_vgpu_awdl::hub::Hub;
@@ -29,7 +29,7 @@ struct Guest {
 }
 
 impl Guest {
-    fn new(connect: impl Fn() -> io::Result<Link> + Send + 'static) -> Guest {
+    fn new(connect: impl Fn() -> io::Result<Link> + Send + Sync + 'static) -> Guest {
         let woken = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&woken);
         let wake = move || {
@@ -257,6 +257,77 @@ fn a_guest_with_no_service_is_told_so_and_can_ask_again() {
     assert_eq!(sent(&answer), RWL_AWDL_SENT_REFUSED);
 }
 
+/// A socket's path of this test's own.
+fn socket(name: &str) -> String {
+    let name = format!("rvg-awdl-{}-{name}", std::process::id());
+    std::env::temp_dir().join(name).to_str().unwrap().into()
+}
+
+#[test]
+fn a_service_that_takes_no_one_holds_up_neither_the_guest_nor_the_vm_s_start() {
+    let path = socket("full");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // SAFETY: the descriptor is the live listener's: its queue gets as short as it can be.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let queue: Vec<_> = (0..1000).map_while(|_| connect(&path).ok()).collect();
+    assert!((1..1000).contains(&queue.len()), "{}", queue.len());
+
+    let start = now();
+    assert_eq!(plan_at(&path), Plan::default());
+    let mut guest = Guest::new(service_at(&path));
+    for _ in 0..2 {
+        guest.awdl.request(&power(1, ONE));
+        assert_eq!(guest.state(), (RWL_AWDL_BUSY, [0; 6]));
+    }
+    assert!(start.elapsed() < JOINS, "{:?}", start.elapsed());
+    assert_eq!(guest.awdl.shared.state.lock().warned.len(), 1, "said once");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_service_that_never_answers_is_a_busy_one_after_a_while() {
+    let path = socket("mute");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let mut guest = Guest::new(service_at(&path));
+    let start = now();
+    guest.awdl.request(&power(1, ONE));
+    guest.awdl.request(&template(1, &elements(b"\x03\x03one")));
+    assert!(guest.awdl.next_event(usize::MAX).is_none());
+    assert_eq!(guest.state(), (RWL_AWDL_BUSY, [0; 6]));
+    assert!(start.elapsed() >= JOINS);
+    assert!(guest.awdl.shared.state.lock().write.is_none(), "the stream");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_stream_that_takes_long_to_make_is_waited_for_by_no_one() {
+    let hub = Hub::new(6, 0);
+    let gate = Arc::new(Mutex::new(()));
+    let shut = gate.lock();
+    let (behind, tries) = (Arc::clone(&gate), AtomicUsize::new(0));
+    let mut guest = Guest::new(move || {
+        // Each is there after the guest has asked for the last.
+        drop(behind.lock());
+        let (ours, its) = UnixStream::pair()?;
+        let hub = hub.clone();
+        let number = tries.fetch_add(1, Ordering::Relaxed) as u32;
+        thread("test-air", move || hub.serve(number, its))?;
+        let close = ours.try_clone()?;
+        Ok(Link {
+            read: Box::new(ours.try_clone()?),
+            write: Box::new(ours),
+            close: Box::new(move || drop(close.shutdown(std::net::Shutdown::Both))),
+        })
+    });
+    guest.awdl.request(&power(1, ONE));
+    guest.awdl.request(&power(0, ONE));
+    assert_eq!(guest.state(), (RWL_AWDL_OFF, ONE));
+    guest.awdl.request(&power(1, ONE));
+    guest.awdl.request(&power(1, TWO));
+    drop(shut);
+    assert_eq!(guest.state(), (RWL_AWDL_ON, TWO));
+}
+
 #[test]
 fn a_service_that_ends_takes_awdl_off_and_a_new_one_brings_it_back() {
     let hub = Hub::new(6, 0);
@@ -362,8 +433,7 @@ fn a_guest_is_told_of_the_radio_s_channels_and_put_on_those_alone() {
     // The guests here were told of 44.
     assert_eq!([6, 44, 149].map(clock_s), [Some(6), Some(44), None]);
 
-    let folder = std::env::temp_dir().join(format!("rvg-awdl-{}", std::process::id()));
-    let path = folder.to_str().unwrap();
+    let path = &socket("plan");
     assert_eq!(plan_at(path), Plan::default(), "no service");
     let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
     thread("test-air", move || {

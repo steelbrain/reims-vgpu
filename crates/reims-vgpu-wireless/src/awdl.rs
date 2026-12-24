@@ -10,7 +10,8 @@
 //! - the service that has the radio, over a stream ([`reims_vgpu_awdl::service`]). It is asked for
 //!   the radio each time the guest turns AWDL on, and gives it up as the stream ends.
 //!
-//! One thread waits for the next frame's time, and one more reads the stream while there is one.
+//! One thread waits for the next frame's time, and one more makes the stream and reads it while
+//! there is one: the guest's calls never wait for the service.
 
 mod records;
 #[cfg(unix)]
@@ -19,6 +20,10 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, OwnedFd};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -56,17 +61,59 @@ pub struct Link {
     pub close: Box<dyn Fn() + Send>,
 }
 
+/// How long the service may take to answer a guest that turned AWDL on, from the start of its stream
+/// on. The guest is told that there is no radio then, and asks again by itself.
+const JOINS: Duration = Duration::from_secs(5);
+
 /// The longest a write to the service waits: the service reads all the time, and the guest's
 /// frames are worth nothing later.
 #[cfg(unix)]
 const UNREAD: Duration = Duration::from_millis(100);
 
+/// A stream to the service at `path`, or its error, at once: where a service takes no one and its
+/// queue is full, a plain connect(2) waits for as long as that goes on.
+#[cfg(unix)]
+fn connect(path: &str) -> io::Result<UnixStream> {
+    // SAFETY: a sockaddr_un is numbers alone, for which zeros are values.
+    let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    to.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // A zero has to end it.
+    if path.len() >= to.sun_path.len() || path.contains('\0') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for (to, byte) in to.sun_path.iter_mut().zip(path.bytes()) {
+        *to = byte as libc::c_char;
+    }
+    // SAFETY: a call with no pointers.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor was just made, and nothing else has it.
+    let stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    stream.set_nonblocking(true)?;
+    // SAFETY: the descriptor is the live stream's, and the address is live and of its own size.
+    let failed = unsafe {
+        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
+            || libc::connect(
+                fd,
+                (&raw const to).cast(),
+                size_of_val(&to) as libc::socklen_t,
+            ) < 0
+    };
+    if failed {
+        return Err(io::Error::last_os_error());
+    }
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
 /// Streams to the service that listens on the socket at `path`.
 #[cfg(unix)]
-pub fn service_at(path: &str) -> impl Fn() -> io::Result<Link> + Send + 'static {
+pub fn service_at(path: &str) -> impl Fn() -> io::Result<Link> + Send + Sync + 'static {
     let path = path.to_owned();
     move || {
-        let stream = std::os::unix::net::UnixStream::connect(&path)?;
+        let stream = connect(&path)?;
         stream.set_write_timeout(Some(UNREAD))?;
         let close = stream.try_clone()?;
         Ok(Link {
@@ -77,17 +124,19 @@ pub fn service_at(path: &str) -> impl Fn() -> io::Result<Link> + Send + 'static 
     }
 }
 
-/// The longest the service is waited for as the VM starts, systemd starting it first: one that
-/// doesn't answer is as one that isn't there.
+/// The longest the service is waited for as the VM starts, systemd starting it first.
 #[cfg(unix)]
 const ANSWERS: Duration = Duration::from_secs(2);
 
-/// What a guest is to plan for on the radio of the service at `path`, which is channel 6 alone
-/// where no service answers. It is asked for that alone, and the radio stays as it is.
+/// What a guest is to plan for on the radio of the service at `path`. It is asked for that alone,
+/// and the radio stays as it is. The VM's start waits for this, 2 s at most: where no service is
+/// there, or none answered by then, the guest is told of channel 6 alone and of no newer rates, and
+/// that holds until the VM starts again. AWDL works then, but not on a card that the host's
+/// connection keeps on channel 44 or 149.
 #[cfg(unix)]
 pub fn plan_at(path: &str) -> Plan {
     let ask = || -> io::Result<Option<Plan>> {
-        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        let mut stream = connect(path)?;
         stream.set_write_timeout(Some(UNREAD))?;
         stream.write_all(&Order::Which.bytes())?;
         let end = now() + ANSWERS;
@@ -123,12 +172,12 @@ pub fn plan_at(_: &str) -> Plan {
 
 /// No service runs on this host.
 #[cfg(not(unix))]
-pub fn service_at(_: &str) -> impl Fn() -> io::Result<Link> + Send + 'static {
+pub fn service_at(_: &str) -> impl Fn() -> io::Result<Link> + Send + Sync + 'static {
     || Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Makes a stream to the service, or says why there is none.
-type Connect = Box<dyn Fn() -> io::Result<Link> + Send>;
+type Connect = Arc<dyn Fn() -> io::Result<Link> + Send + Sync>;
 /// The host's own function that says events or frames wait.
 type Wake = Box<dyn Fn() + Send + Sync>;
 
@@ -139,6 +188,8 @@ enum Power {
     /// The guest turned it on, and the service has not answered yet.
     Asked {
         address: Address,
+        /// When it has to have answered.
+        until: Instant,
         /// What the guest asked for since, in order.
         since: Vec<Request>,
     },
@@ -165,6 +216,8 @@ struct State {
     held: bool,
     /// What was left out as the log last said so.
     said: Counts,
+    /// Why the guest had no radio, as the log has said once each: it asks again and again.
+    warned: Vec<&'static str>,
     /// The device is gone, and the thread is to end.
     over: bool,
 }
@@ -208,19 +261,19 @@ fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<()> {
 impl Awdl {
     /// AWDL the guest has not turned on yet, which is told of `plan` for good, the one
     /// [`plan_at`] gives. `connect` makes a stream to the service with the
-    /// radio each time the guest turns it on. `wake` is called, on any thread and under no lock of
+    /// radio each time the guest turns it on, on a thread of its own. `wake` is called, on any thread and under no lock of
     /// this device's, as an event comes where none waits to be taken, or a frame where none does.
     ///
     /// # Errors
     /// The host's, where it starts no thread.
     pub fn new(
         wake: impl Fn() + Send + Sync + 'static,
-        connect: impl Fn() -> io::Result<Link> + Send + 'static,
+        connect: impl Fn() -> io::Result<Link> + Send + Sync + 'static,
         plan: Plan,
     ) -> io::Result<Awdl> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                connect: Box::new(connect),
+                connect: Arc::new(connect),
                 plan,
                 power: Power::Off,
                 write: None,
@@ -229,6 +282,7 @@ impl Awdl {
                 frames: VecDeque::new(),
                 held: false,
                 said: Counts::default(),
+                warned: Vec::new(),
                 over: false,
             }),
             sooner: Condvar::new(),
@@ -355,6 +409,30 @@ impl Shared {
         }
     }
 
+    /// Gives the guest's stream numbered `stream` its `link`, whose service was asked for the radio,
+    /// and reads that until it ends. One whose guest doesn't wait for it any more is closed.
+    fn linked(self: &Arc<Self>, stream: u64, link: io::Result<Link>) {
+        let mut read = None;
+        self.with(|state, _| {
+            if stream != state.stream || !matches!(state.power, Power::Asked { .. }) {
+                return;
+            }
+            match link {
+                Ok(mut link) => {
+                    read = Some(std::mem::replace(&mut link.read, Box::new(io::empty())));
+                    state.write = Some(link);
+                }
+                Err(error) => {
+                    state.warn("no radio for the guest's direct link", Some(&error));
+                    state.ended(stream);
+                }
+            }
+        });
+        if let Some(read) = read {
+            self.read(stream, read);
+        }
+    }
+
     /// Reads the stream numbered `stream` until it ends.
     fn read(self: &Arc<Self>, stream: u64, mut read: Box<dyn Read + Send>) {
         let mut inbox = Inbox::default();
@@ -374,9 +452,10 @@ impl Shared {
                         self.with(|state, _| state.report(stream, report, at));
                     }
                     Ok(Some(None)) | Err(_) => {
-                        log::warn!(target: "reims_vgpu::awdl",
-                            "awdl: the radio's service sent what is no message");
-                        self.with(|state, _| state.ended(stream));
+                        self.with(|state, _| {
+                            state.warn("the radio's service sent what is no message", None);
+                            state.ended(stream);
+                        });
                         return;
                     }
                 }
@@ -403,6 +482,16 @@ impl State {
         if self.events.len() < MOST_ANSWERS {
             self.events.push_back(event);
         }
+    }
+
+    /// Logs why the guest has no radio, the first time that is so.
+    fn warn(&mut self, why: &'static str, error: Option<&io::Error>) {
+        if self.warned.contains(&why) {
+            return;
+        }
+        self.warned.push(why);
+        let error = error.map_or_else(String::new, |e| format!(": {e}"));
+        log::warn!(target: "reims_vgpu::awdl", "awdl: {why}{error}");
     }
 
     /// Ends the link, and says nothing of it to the guest.
@@ -452,39 +541,39 @@ impl State {
             }
             return;
         };
-        match self.connect(address, shared) {
-            Ok(()) => {
-                let since = Vec::new();
-                self.power = Power::Asked { address, since };
-            }
-            Err(error) => {
-                log::warn!(target: "reims_vgpu::awdl",
-                    "awdl: no radio for the guest's direct link: {error}");
-                self.off();
-                self.state(Told::Busy, address);
-            }
+        self.power = Power::Asked {
+            address,
+            until: now() + JOINS,
+            since: Vec::new(),
+        };
+        if let Err(error) = self.connect(address, shared) {
+            self.warn("no thread for the guest's direct link", Some(&error));
+            self.ended(self.stream);
         }
     }
 
+    /// Starts the thread that makes a stream, asks for the radio over it, and reads it. The device's
+    /// caller holds up the whole VM, and waits for none of that.
     fn connect(&mut self, address: Address, shared: &Arc<Shared>) -> io::Result<()> {
-        let mut link = (self.connect)()?;
-        link.write
-            .write_all(&Order::Join(address, self.plan.channels).bytes())?;
         self.stream += 1;
         let stream = self.stream;
-        let read = std::mem::replace(&mut link.read, Box::new(io::empty()));
-        self.write = Some(link);
+        let connect = Arc::clone(&self.connect);
+        let join = Order::Join(address, self.plan.channels).bytes();
         let shared: Weak<Shared> = Arc::downgrade(shared);
         thread("reims-vgpu.awdl-radio", move || {
+            let link = connect().and_then(|mut link| {
+                link.write.write_all(&join)?;
+                Ok(link)
+            });
             if let Some(shared) = shared.upgrade() {
-                shared.read(stream, read);
+                shared.linked(stream, link);
             }
         })
     }
 
     /// The stream numbered `stream` ended.
     fn ended(&mut self, stream: u64) {
-        if stream != self.stream || self.write.is_none() {
+        if stream != self.stream {
             return;
         }
         let address = match &self.power {
@@ -500,11 +589,11 @@ impl State {
 
     /// The service's word, which came at `at`.
     fn report(&mut self, stream: u64, report: Report, at: Instant) {
-        if stream != self.stream || self.write.is_none() {
+        if stream != self.stream {
             return;
         }
         match (report, &mut self.power) {
-            (Report::Joined(served), Power::Asked { address, since }) => {
+            (Report::Joined(served), Power::Asked { address, since, .. }) => {
                 let (address, since) = (*address, std::mem::take(since));
                 self.power = Power::On {
                     end: Box::new(End::new(address, served, 0)),
@@ -615,7 +704,11 @@ impl State {
             }
         }
         if failed {
-            log::warn!(target: "reims_vgpu::awdl", "awdl: the radio's service takes no frames");
+            self.warn("the radio's service takes no frames", None);
+            self.ended(self.stream);
+        }
+        if matches!(&self.power, Power::Asked { until, .. } if now() >= *until) {
+            self.warn("the radio's service doesn't answer", None);
             self.ended(self.stream);
         }
         self.log_counts();
@@ -626,7 +719,8 @@ impl State {
                 let next = Duration::from_micros(end.wakes_at(at));
                 start.checked_add(next).map_or(idle, |t| t.min(idle))
             }
-            _ => idle,
+            Power::Asked { until, .. } => idle.min(*until),
+            Power::Off => idle,
         }
     }
 
