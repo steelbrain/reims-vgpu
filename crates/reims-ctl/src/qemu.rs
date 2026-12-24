@@ -2611,7 +2611,7 @@ pub(crate) mod tests {
         let card = "virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:aa:bb:cc,addr=0x3";
         assert_eq!(gone, [card]);
         // With the VM's address kept, the adapter is given the file, a comma in its path doubled.
-        let ctx = Ctx {
+        let kept = Ctx {
             wireless: crate::wireless::Given {
                 bluetooth: true,
                 ..Default::default()
@@ -2619,7 +2619,7 @@ pub(crate) mod tests {
             bluetooth_address: Some("/vms/a,b/bluetooth-address".into()),
             ..ctx(linux())
         };
-        let kept = of(&invocation(&vm, &ctx).unwrap().args);
+        let kept = of(&invocation(&vm, &kept).unwrap().args);
         let file = ",host-address-file=/vms/a,,b/bluetooth-address";
         assert_eq!(kept, [bluetooth[0], &format!("{}{file}", bluetooth[1])]);
         // AirDrop's link is the Wi-Fi card's, over the service's socket.
