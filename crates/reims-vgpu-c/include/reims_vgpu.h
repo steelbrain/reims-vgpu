@@ -105,6 +105,10 @@
 // Momentum scrolling stopped.
 #define RVG_WINDOW_SCROLL_MOMENTUM_ENDED 3
 
+// AWDL's radio (RvgAwdlConfig): a made-up air, which every guest on its service's socket shares.
+// Hosts with Unix sockets that this library uses, Linux and macOS, alone have it.
+#define RVG_AWDL_RADIO_MADE_UP 1
+
 // The most of the controller's bytes the library keeps waiting for the guest; past it, an
 // answer is dropped whole and counted.
 #define RVG_BLUETOOTH_MAX_PENDING 65536
@@ -198,6 +202,9 @@
 // A station's radio: the host's own, by Windows' Native Wifi API. Windows hosts alone have it.
 #define RVG_STATION_RADIO_NATIVE_WIFI 3
 
+// One device's AWDL.
+typedef struct RvgAwdl RvgAwdl;
+
 // The Bluetooth device.
 typedef struct RvgBluetoothDevice RvgBluetoothDevice;
 
@@ -213,6 +220,37 @@ typedef struct RvgStation RvgStation;
 
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
+
+// `wake(ctx)`: events or frames for the guest wait, and none did before; the host calls
+// rvg_awdl_next_event and rvg_awdl_receive until each gives none, once the VM runs. On any
+// thread, one call at a time: a thread of the library's, or the host's own inside
+// rvg_awdl_request or rvg_awdl_send. It calls no rvg_awdl_* function, and waits for no lock the
+// host holds while it calls one: rvg_awdl_release waits for a call under way. QEMU's schedules a
+// bottom half.
+typedef void (*RvgAwdlWakeFn)(void *ctx);
+
+// AWDL's callbacks.
+typedef struct {
+  // sizeof(RvgAwdlCallbacks) as the host was compiled.
+  uint32_t struct_size;
+  // The host's own pointer, which wake gets as its `ctx`: no call of it comes once AWDL's
+  // release has returned.
+  void *ctx;
+  // Tells the host that events or frames wait (RvgAwdlWakeFn); required.
+  RvgAwdlWakeFn wake;
+} RvgAwdlCallbacks;
+
+// What AWDL is made with.
+typedef struct {
+  // sizeof(RvgAwdlConfig) as the host was compiled.
+  uint32_t struct_size;
+  // The radio: RVG_AWDL_RADIO_MADE_UP.
+  uint32_t radio;
+  // The path of the socket its service listens on, in UTF-8; required. The library copies it.
+  const char *socket;
+  // The callbacks; required.
+  const RvgAwdlCallbacks *callbacks;
+} RvgAwdlConfig;
 
 // `bytes_waiting(ctx)`: bytes for the guest came on their own, from the Bluetooth sharing
 // arbiter or at the end of an inquiry the device ran itself, and wait for
@@ -880,6 +918,62 @@ extern "C" {
 // A static, NUL-terminated description of `status`; "unknown status" for a value this
 // library does not define. Any thread, inside any callback.
 const char *rvg_status_message(RvgStatus status);
+
+// A new AWDL, which the guest has not turned on yet. The radio's service may be away: it is asked
+// for each time the guest turns AWDL on, and the guest is told where there is none. Refusals:
+// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket or one not in UTF-8, no wake, a
+// radio this host has none of), RVG_ERR_HOST_RESOURCES (no thread). Calls back: never.
+//
+// # Safety
+// `config` is NULL or a live config; `awdl` is NULL or writable.
+RvgStatus rvg_awdl_create(const RvgAwdlConfig *config, RvgAwdl **awdl);
+
+// Releases AWDL, which goes off the air; a wake under way ends first, and none comes after. NULL
+// does nothing. Calls back: never.
+//
+// # Safety
+// `awdl` is NULL or a live AWDL handle, not used again.
+void rvg_awdl_release(RvgAwdl *awdl);
+
+// The device's reset (the machine's, or the guest's driver stopping it): AWDL is off until the
+// guest turns it on, and the events and frames that wait for it are dropped. On any thread. Calls
+// back: never.
+//
+// # Safety
+// `awdl` is a live AWDL handle.
+void rvg_awdl_reset(RvgAwdl *awdl);
+
+// Takes one record of the guest's AWDL request ring, `len` bytes at `record` as the guest wrote
+// them: the library checks every field, and drops a malformed one. The host passes on a copy the
+// guest cannot write to. On any thread. Calls back: wake.
+//
+// # Safety
+// `awdl` is a live AWDL handle; `record` has `len` readable bytes, or `len` is 0.
+void rvg_awdl_request(RvgAwdl *awdl, const uint8_t *record, size_t len);
+
+// Moves the next AWDL event for the guest into `buf` and answers its length, a record for one
+// slot of the event ring; 0 where none waits, or where the next is longer than `cap`, which then
+// stays. A `cap` of RWL_AWDL_EVENT_MAX takes every event. On any thread. Calls back: never.
+//
+// # Safety
+// `awdl` is a live AWDL handle; `buf` has `cap` writable bytes, or `cap` is 0.
+size_t rvg_awdl_next_event(RvgAwdl *awdl, uint8_t *buf, size_t cap);
+
+// Sends one Ethernet frame of the guest's, `len` bytes at `frame` with no check sequence, under
+// rvg_awdl_request's rules for the bytes. The link carries IPv6 from the guest's own address: any
+// other frame is dropped, as is every one while AWDL is off. On any thread. Calls back: wake.
+//
+// # Safety
+// `awdl` is a live AWDL handle; `frame` has `len` readable bytes, or `len` is 0.
+void rvg_awdl_send(RvgAwdl *awdl, const uint8_t *frame, size_t len);
+
+// Moves the next Ethernet frame for the guest into `buf` and answers its length, with no check
+// sequence; 0 where none waits, or where the next is longer than `cap`, which then stays. A `cap`
+// of RWL_FRAME_MAX takes every frame. On any thread. Calls back: never.
+//
+// # Safety
+// `awdl` is a live AWDL handle; `buf` has `cap` writable bytes, or `cap` is 0.
+size_t rvg_awdl_receive(RvgAwdl *awdl, uint8_t *buf, size_t cap);
 
 // A new Bluetooth device, as the controller comes out of power-on. Refusals:
 // RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros, an identity that
