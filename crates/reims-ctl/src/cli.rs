@@ -3878,7 +3878,8 @@ fn checkout_line() -> (bool, String) {
 }
 
 fn doctor(host: Host) -> Result<i32> {
-    doctor_on(host, &runtime::host_kernel, &gpu::list, &mut |l| {
+    let service = &bluetooth_sharing::renewal;
+    doctor_on(host, &runtime::host_kernel, &gpu::list, service, &mut |l| {
         println!("{l}");
         let min_ttl = Path::new(runtime::MIN_TTL_FILE);
         if l.contains(MIN_TTL_LINE) && runtime::min_ttl_ms(min_ttl).is_some_and(|ms| ms > 0) {
@@ -3896,7 +3897,9 @@ pub fn doctor_lines(host: Host, gpus: &[gpu::GpuInfo]) -> String {
 pub fn doctor_checks(host: Host, gpus: &[gpu::GpuInfo]) -> Vec<String> {
     let mut lines = Vec::new();
     let gpus = || gpus.to_vec();
-    if let Err(e) = doctor_on(host, &runtime::host_kernel, &gpus, &mut |l| lines.push(l)) {
+    let service = &bluetooth_sharing::renewal;
+    let mut line = |l| lines.push(l);
+    if let Err(e) = doctor_on(host, &runtime::host_kernel, &gpus, service, &mut line) {
         lines.push(format!("{e:#}"));
     }
     lines
@@ -3906,11 +3909,13 @@ pub fn doctor_checks(host: Host, gpus: &[gpu::GpuInfo]) -> Vec<String> {
 const MIN_TTL_LINE: &str = "lru_gen min_ttl_ms";
 
 /// [`doctor`], with the running kernel's version read by `kernel`, a Linux host's GPUs listed by
-/// `gpus` and each line given to `out`.
+/// `gpus`, what is told of a Bluetooth sharing or AirDrop service of an older install by `service`
+/// ([`bluetooth_sharing::renewal`]) and each line given to `out`.
 fn doctor_on(
     host: Host,
     kernel: &dyn Fn() -> Option<(u32, u32)>,
     gpus: &dyn Fn() -> Vec<gpu::GpuInfo>,
+    service: &dyn Fn() -> Option<String>,
     out: &mut dyn FnMut(String),
 ) -> Result<i32> {
     let mut bad = 0;
@@ -4063,6 +4068,13 @@ fn doctor_on(
             "kernel",
             problem.unwrap_or_else(|| format!("Linux {}.{}", v.0, v.1)),
         );
+    }
+    // A Bluetooth sharing service an update of reims-vgpu left as it was, which only its own
+    // install renews; never a failure, as VMs run with it.
+    if host.os == crate::host::Os::Linux
+        && let Some(older) = service()
+    {
+        line(true, "Bluetooth sharing", older);
     }
     let checked = || gpu::checked(&install::qemu_binary_or_default(profile));
     match host.os {
@@ -4568,7 +4580,10 @@ mod tests {
         };
         let kernel_line = |v: (u32, u32)| {
             let mut lines = Vec::new();
-            doctor_on(host, &move || Some(v), &Vec::new, &mut |l| lines.push(l)).unwrap();
+            doctor_on(host, &move || Some(v), &Vec::new, &|| None, &mut |l| {
+                lines.push(l)
+            })
+            .unwrap();
             lines.into_iter().find(|l| l.contains(" kernel: "))
         };
         let old = kernel_line((7, 1)).unwrap_or_default();
@@ -4583,6 +4598,33 @@ mod tests {
         );
     }
 
+    /// doctor names a sharing service of an older install on Linux, with the command that renews it,
+    /// whether or not a VM has wireless on, and does not fail for it; it says nothing where the
+    /// service is this install's or not there, nor on another host.
+    #[test]
+    fn doctor_names_an_older_bluetooth_sharing_service() {
+        use crate::host::{Arch, Os};
+        let _env = Env::new("doctor-old-service");
+        let told = "this host's Bluetooth sharing service is from an earlier version of \
+                    reims-vgpu: reims-ctl bluetooth-sharing install renews it";
+        let lines = |os, older: Option<&str>| {
+            let host = Host {
+                os,
+                arch: Arch::X86_64,
+            };
+            let mut lines = Vec::new();
+            let service = || older.map(String::from);
+            let kernel = || Some((7, 3));
+            doctor_on(host, &kernel, &Vec::new, &service, &mut |l| lines.push(l)).unwrap();
+            lines.retain(|l| l.contains("Bluetooth"));
+            lines
+        };
+        let named = format!("ok   Bluetooth sharing: {told}");
+        assert_eq!(lines(Os::Linux, Some(told)), [named]);
+        assert!(lines(Os::Linux, None).is_empty());
+        assert!(lines(Os::Windows, Some(told)).is_empty());
+    }
+
     /// doctor looks at /dev/udmabuf on an arm64 Linux host as on an x86-64 one: a start on either
     /// warns where it doesn't open.
     #[test]
@@ -4594,7 +4636,10 @@ mod tests {
                 arch,
             };
             let mut lines = Vec::new();
-            doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap();
+            doctor_on(host, &|| Some((7, 3)), &Vec::new, &|| None, &mut |l| {
+                lines.push(l)
+            })
+            .unwrap();
             let found: Vec<&String> = (lines.iter())
                 .filter(|l| l.contains(" /dev/udmabuf: "))
                 .collect();
@@ -4711,7 +4756,10 @@ mod tests {
             let mut lines = Vec::new();
             crate::host::tests::with_cpu_brand(Some(ivy), || {
                 crate::host::tests::with_avx2(Some(avx2), || {
-                    doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap()
+                    doctor_on(host, &|| Some((7, 3)), &Vec::new, &|| None, &mut |l| {
+                        lines.push(l)
+                    })
+                    .unwrap()
                 })
             });
             lines
@@ -4744,7 +4792,10 @@ mod tests {
         let cpu_line = |features| {
             let mut lines = Vec::new();
             with_arm64_features(features, || {
-                doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap()
+                doctor_on(host, &|| Some((7, 3)), &Vec::new, &|| None, &mut |l| {
+                    lines.push(l)
+                })
+                .unwrap()
             });
             (lines.into_iter())
                 .find(|l| l.contains(" cpu: "))
@@ -4775,8 +4826,10 @@ mod tests {
         env.set("REIMS_CTL_QEMU", &qemu);
         let fails = || {
             let mut lines = Vec::new();
-            let code =
-                doctor_on(host, &|| Some((7, 3)), &Vec::new, &mut |l| lines.push(l)).unwrap();
+            let code = doctor_on(host, &|| Some((7, 3)), &Vec::new, &|| None, &mut |l| {
+                lines.push(l)
+            })
+            .unwrap();
             assert_ne!(code, 0);
             let line = lines.iter().find(|l| l.contains(" qemu: ")).unwrap();
             let start = format!("FAIL qemu: {} can't start: ", qemu.display());
@@ -6127,7 +6180,10 @@ mod tests {
         };
         let vulkan = |gpus: &dyn Fn() -> Vec<gpu::GpuInfo>| {
             let mut lines = Vec::new();
-            doctor_on(host, &|| Some((7, 3)), gpus, &mut |l| lines.push(l)).unwrap();
+            doctor_on(host, &|| Some((7, 3)), gpus, &|| None, &mut |l| {
+                lines.push(l)
+            })
+            .unwrap();
             lines.retain(|l| l.contains(" vulkan: "));
             lines
         };
