@@ -1159,8 +1159,8 @@ BIN="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/reims-ctl"
 install_ctl() { # its crate
   (cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path "crates/$1")
 }
-# Both are built before either is replaced, and the window last: one that is open offers to start
-# again once its file is another (crates/reims-ctl/src/update.rs, binary_replaced).
+# The window is built first and replaced last: one that is open offers to start again once its file
+# is another (crates/reims-ctl/src/update.rs, binary_replaced), and is to find the new reims-ctl.
 (cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo build --release --locked --quiet --manifest-path crates/reims-ctl-gui/Cargo.toml)
 replacing "$BIN" install_ctl reims-ctl
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
