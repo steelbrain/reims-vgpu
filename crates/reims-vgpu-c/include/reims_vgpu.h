@@ -1485,7 +1485,8 @@ RvgStatus rvg_graphics_device_snapshot_check(const RvgGraphicsDevice *device,
 // this call, as QEMU's `route_doorbell` waits for the BQL), a completion ring of the guest's has
 // had no room for the device's answers by then, the pool's takes or the GPU's work are still busy
 // after 5 s, a pipeline is still being compiled after 10 s, the guest still waits for an answer or
-// a completion of the device's 1 s after that, or a surface cache could not be written back.
+// a completion of the device's 1 s after that, a surface cache could not be written back, or the
+// guest is part way through sending a library.
 //
 // `why`, where it is not NULL, takes the reason of a refusal in words, for the host to show its
 // user: UTF-8 with a NUL, as much of it as fits `why_length` bytes and RVG_WHY_LENGTH. It is for

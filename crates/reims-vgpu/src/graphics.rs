@@ -2106,8 +2106,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, the
     /// pool's takes are still busy after 5 s, a pipeline is still being compiled after 10 s
     /// ([`COMPILES_WITHIN`]), the platform refused a surface's flush, the GPU's work has not ended
-    /// after 5 s, or the guest still waits for an answer or a completion a second after that
-    /// ([`Self::answers_given`]), leaving the device's quiesce as it found it.
+    /// after 5 s, the guest still waits for an answer or a completion a second after that
+    /// ([`Self::answers_given`]), or it is part way through sending a library, which only the
+    /// stopped device can tell from one a lane still makes: refused here, a save has written none
+    /// of the guest's memory yet. A refusal leaves the device's quiesce as it found it.
     /// From here to [`Self::unquiesce`] the windows end no VM: their titles say that it is being
     /// saved, and so does a close ([`reims_vgpu_window::vm_saving`]), and they hold neither the
     /// keyboard nor the pointer.
@@ -2116,7 +2118,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let was_quiesced = self.device.is_quiesced();
             reims_vgpu_window::vm_saving(true);
             self.tell_windows();
-            let quiesced = self.quiesce_device(self.ending.upgrade().as_deref());
+            let control = self.ending.upgrade();
+            let quiesced =
+                (self.quiesce_device(control.as_deref())).and_then(|()| match &control {
+                    Some(control) if control.decoder().library_under_way() => {
+                        self.refuse_held(control, true)
+                    }
+                    _ => Ok(()),
+                });
             if quiesced.is_err() && !was_quiesced {
                 self.go_on();
                 reims_vgpu_window::vm_saving(false);

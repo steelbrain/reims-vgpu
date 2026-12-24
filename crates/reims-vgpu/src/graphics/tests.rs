@@ -18529,6 +18529,54 @@ fn with_error_lines<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     (answer, lines)
 }
 
+/// A quiesce while the guest is part way through sending a library is refused, with its reason, and
+/// leaves the device running, so that a save is refused before it writes any of the guest's memory.
+/// The check of the running device lets it pass, and once the library is whole and gone, so does
+/// the quiesce
+#[test]
+fn a_quiesce_is_refused_while_a_library_is_still_being_sent() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000;
+    // SAFETY: as `Guest`'s helpers; the span lies in the region.
+    unsafe { guest.write((BLOCK + 0x1000) as usize, &[1u8, 2, 3, 4]) };
+    guest.send(&device, block_grant(1, BLOCK, 0x1_0000));
+    let half = |at: u64| {
+        RgfxLibraryFromRegion {
+            header: RgfxMsgHeader::of(RGFX_CMD_LIBRARY_FROM_REGION, 0, 0),
+            obj_id: obj(1, 10),
+            region_offset: BLOCK + 0x1000 + at,
+            byte_length: 2,
+            total_length: 4,
+            chunk_offset: at,
+            ack_offset: BLOCK,
+            ack_value: at + 1,
+            ..RgfxLibraryFromRegion::default()
+        }
+        .as_bytes()
+        .to_vec()
+    };
+    guest.send(&device, half(0));
+    // SAFETY: as above.
+    let acked = || unsafe { guest.load_u64(BLOCK as usize) } == 1;
+    assert!(eventually(acked), "the first half was not taken");
+    assert_eq!(kind(device.snapshot_check()), Ok(()));
+    let refused = device.quiesce().unwrap_err();
+    assert_eq!(refused.error(), Error::HostResources);
+    let why = refused.why();
+    assert!(why.contains("a library still being sent"), "{why}");
+    assert!(!device.device.is_quiesced());
+
+    let made = answered(&device, &mut guest, half(2));
+    assert_eq!(made, RGFX_STATUS_OK);
+    guest.send(&device, object_destroy(obj(1, 10)));
+    assert!(holds_objects(&device, 0), "the library was not destroyed");
+    assert_eq!(kind(device.quiesce()), Ok(()));
+    device.unquiesce();
+}
+
 /// A quiesce whose copy of a cached surface's last GPU write into the guest's pages the platform
 /// refuses is refused, with an error line, and leaves the device running: a snapshot of the pages
 /// would lack the write. The next quiesce copies it
