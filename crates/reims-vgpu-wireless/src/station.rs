@@ -39,7 +39,7 @@
 //! leaves unanswered fail here, by a clock of the station's own, and the radio is told that they
 //! are over.
 //!
-//! macOS waits for a join no longer than about 10 s, and a host may need more, as for an address.
+//! macOS waits for a join no longer than about 10 s, and a host may need more, by a slow radio.
 //! The radio then says that it goes on ([`Report::JoinLate`]): the guest hears of a failure, and of
 //! the connection once it is up. Whatever ends a join ends this one too: a leave, Wi-Fi off, the
 //! device's stop, or a join of something else.
@@ -306,7 +306,7 @@ pub enum Report {
     ScanFailed,
     /// The join failed.
     JoinFailed(JoinFailure),
-    /// The network has let the host in, and the join takes longer than macOS waits: it goes on.
+    /// The join takes longer than macOS waits, and goes on.
     JoinLate,
     /// The host's connection from now on.
     Connection(Option<Connection>),

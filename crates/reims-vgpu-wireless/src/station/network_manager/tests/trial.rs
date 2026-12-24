@@ -622,7 +622,7 @@ impl Station {
     }
 
     /// The first report that `is` takes, within `seconds`, and the milliseconds it took.
-    fn wait<T>(&self, seconds: u64, what: &str, is: impl Fn(Report) -> Option<T>) -> T {
+    fn wait<T>(&self, seconds: u64, what: &str, mut is: impl FnMut(Report) -> Option<T>) -> T {
         let began = now();
         loop {
             let left = Duration::from_secs(seconds).saturating_sub(began.elapsed());
@@ -810,7 +810,8 @@ fn a_station_with_a_password() {
 }
 
 /// The access point is heard and answers nobody, for as long as whoever started this holds it from
-/// one line of the two to the other: the join has its end in time, and the next one works.
+/// one line of the two to the other: the guest has its answer in time, scans go on, and so does
+/// the join once the access point is back.
 #[test]
 #[ignore = "joins the trial's access point, which falls silent, by the host's idle Wi-Fi"]
 fn a_station_of_a_silent_network() {
@@ -824,9 +825,14 @@ fn a_station_of_a_silent_network() {
     station.find(name);
     say("the network is to fall silent");
     std::thread::sleep(Duration::from_secs(3));
+    let mut late = false;
     for _ in 0..2 {
         station.join(name, &key);
-        station.wait(9, "the join had its end", |report| match report {
+        station.wait(9, "the join had its answer", |report| match report {
+            Report::JoinLate => {
+                late = true;
+                Some(())
+            }
             Report::JoinFailed(reason) => {
                 say(match reason {
                     JoinFailure::Timeout => "it was not answered in time",
@@ -840,11 +846,10 @@ fn a_station_of_a_silent_network() {
             _ => None,
         });
     }
+    assert!(late, "the host gave each of them up");
     station.find(name);
     say("the network is to answer again");
-    std::thread::sleep(Duration::from_secs(3));
-    station.join(name, &key);
-    station.up(name, 9, "joined");
+    station.up(name, 25, "the late join came up");
     addressed(&mut caller, &radio);
     station.radio.leave();
     station.down(10, "left");

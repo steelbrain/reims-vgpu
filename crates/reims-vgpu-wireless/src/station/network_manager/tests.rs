@@ -1424,10 +1424,10 @@ fn a_connection_is_not_given_up_for_what_cannot_be_joined() {
 }
 
 /// NetworkManager may never say how a join ends, nor answer the call at all: the guest has its
-/// answer before macOS gives up, what is tried is ended, and scans and joins go on.
+/// answer before macOS gives up, and what is tried ends later.
 #[test]
 fn a_join_without_an_end_is_over_in_time() {
-    for on in [false, true] {
+    for (on, within) in [(false, 28), (true, 15)] {
         let mut played = Played::on(on);
         played.join_loft(&saved("Attic"));
         let old = on.then_some(HOME);
@@ -1435,6 +1435,10 @@ fn a_join_without_an_end_is_over_in_time() {
         played.reports();
         played.after(Duration::from_secs(7));
         assert_eq!(played.reports(), [""; 0]);
+        played.after(Duration::from_secs(1));
+        assert_eq!(played.reports(), ["join late"]);
+        played.after(Duration::from_secs(within - 9));
+        assert!(played.reports().is_empty() && played.calls().is_empty());
         played.after(Duration::from_secs(1));
         assert_eq!(played.reports(), ["join failed: timeout"]);
         let back = if on {
@@ -1444,47 +1448,39 @@ fn a_join_without_an_end_is_over_in_time() {
         };
         assert_eq!(played.named().0, [back]);
     }
+}
 
+/// The guest scans on, and joins another network, while NetworkManager has not answered the call.
+#[test]
+fn a_join_nobody_answers_holds_nothing_up() {
     let mut played = Played::on(false);
     played.join_loft(&saved("Attic"));
     let unanswered = played.calls();
     played.after(Duration::from_secs(8));
-    assert_eq!(played.reports(), ["join failed: timeout"]);
+    assert_eq!(played.reports(), ["join late"]);
     let now = played.now;
     played.follower.scan(None, now);
-    assert_eq!(played.named().0, ["RequestScan"]);
-    played.join_loft(&saved("Attic"));
+    let calls = played.calls();
+    let serial = find(&calls, "RequestScan").serial;
+    played.refuse(serial, "org.freedesktop.NetworkManager.Device.NotAllowed");
+    assert_eq!(played.reports(), ["heard Attic Loft"], "what is known");
+    played.join("Attic", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
     let args = [Arg::Path(NEXT_PROFILE), Arg::Path(LATER), Arg::Map(&[])];
     played.answer(&unanswered, "AddAndActivateConnection2", &args);
     let calls = played.calls();
+    find(&calls, "GetSettings");
     let ended = find(&calls, "DeactivateConnection").args().unwrap();
-    assert_eq!(
-        ended[0].text(),
-        Some(LATER),
-        "what comes of the first after all"
-    );
-    played.reply(
-        find(&calls, "AddAndActivateConnection2").serial,
-        &[Arg::Path(NEW_PROFILE), Arg::Path(JOINED), Arg::Map(&[])],
-    );
+    assert_eq!(ended[0].text(), Some(LATER), "what comes of the first");
 }
 
-/// The host waits for an address: the guest is not kept, and the connection comes up all the same.
+/// By a slow radio the key is still being checked: the guest is not kept, and the connection comes
+/// up all the same.
 #[test]
-fn a_join_past_the_networks_door_goes_on() {
+fn a_late_join_goes_on() {
     let waits = || {
         let mut played = Played::on(false);
-        let member = "AddAndActivateConnection2";
-        // Told only once it stands, as it ended without an address before.
         played.join_loft(&saved("Attic"));
-        played.starts(member, LATER, NEXT_PROFILE, None);
-        played.associates(LOFT);
-        played.state(120, 5);
-        played.calls();
-        played.join_loft(&saved("Attic"));
-        played.starts(member, JOINED, NEW_PROFILE, Some(LATER));
-        played.associates(LOFT);
-        assert_eq!(played.reports(), ["up Loft", "down"]);
+        played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
         played.after(Duration::from_secs(8));
         assert_eq!(played.reports(), ["join late"]);
         assert!(played.calls().is_empty());
@@ -1492,8 +1488,14 @@ fn a_join_past_the_networks_door_goes_on() {
     };
     let mut played = waits();
     played.after(Duration::from_secs(4));
-    played.state(100, 0);
+    played.associates(LOFT);
     assert_eq!(played.reports(), ["up Loft"]);
+    // A wrong key is told as soon as NetworkManager says so.
+    let mut played = waits();
+    played.after(Duration::from_secs(1));
+    played.state(60, 8);
+    assert_eq!(played.reports(), ["join failed: key"]);
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
 
     // macOS asks again by itself: that is the same join, and it has as long again.
     let mut played = waits();

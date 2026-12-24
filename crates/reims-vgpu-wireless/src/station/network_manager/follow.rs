@@ -40,13 +40,14 @@ const IWD_SETTLES: Duration = Duration::from_millis(200);
 /// band takes.
 const IWD_SCANS: Duration = Duration::from_secs(12);
 /// The guest has its answer to a join after this long: macOS gives one up 10.2 s after it asked
-/// (**measured**, on 26.7.2 alone). A host that needs another scan of every band joined in 4.9 s.
+/// (**measured**, on 26.7.2 alone). A slow radio may need longer, so the join goes on.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(8);
-/// A join that the network has let the host in for by then goes on for this long, as the host may
-/// wait for its addresses still.
+/// A join has failed after this long: NetworkManager's own bound on reaching a network is 25 s,
+/// after which it says why.
 const JOIN_WITHIN: Duration = Duration::from_secs(28);
-/// And for this long where the join costs the host a connection, which NetworkManager ends as
-/// the new one starts: no longer than the host has to be without.
+/// And after this long where the join costs the host a connection, which NetworkManager ends as
+/// the new one starts: longer than a network that is heard takes to let a station in, which is a
+/// matter of seconds, and no longer than the host has to be without.
 const REPLACE_WITHIN: Duration = Duration::from_secs(15);
 const QUALITY_EVERY: Duration = Duration::from_secs(5);
 /// The log is told of the link's signal where it has changed by this many dB, and not so soon after
@@ -545,7 +546,12 @@ impl Follower {
                     if failed {
                         self.scan = None;
                         self.scans.forget();
-                        (self.reports)(Report::ScanFailed);
+                        if self.join.is_some() {
+                            // It may scan for no one while it connects.
+                            self.networks();
+                        } else {
+                            (self.reports)(Report::ScanFailed);
+                        }
                     }
                 }
             }
@@ -819,21 +825,14 @@ impl Follower {
             .is_some_and(|(early, _)| early == active)
     }
 
-    /// Whether the network has let the host in for the join that runs. NetworkManager tells that
-    /// from its next step alone: a link whose key is checked looks as one that does not come up.
-    fn has_let_in(&self) -> bool {
-        let active = self.join.as_ref().and_then(|join| join.active.as_deref());
-        active.is_some()
-            && self.active() == active
-            && (ADDRESSING..CONNECTED).contains(&self.device("State"))
-    }
-
     /// Takes the join's connection as one from its Wi-Fi link on: macOS gives a join up after
     /// 10 s, and a host can wait longer for its addresses, which the guest needs none of.
     fn associated(&mut self) {
-        if self.has_let_in()
-            && let Some(joining) = &self.join
+        let state = self.device("State");
+        if let Some(joining) = &self.join
             && let Some(active) = &joining.active
+            && self.active() == Some(active.as_str())
+            && (ADDRESSING..CONNECTED).contains(&state)
             && !self.addressless.contains(&joining.join.name)
         {
             self.early = Some((active.clone(), joining.join.name.clone()));
@@ -1142,8 +1141,7 @@ impl Follower {
             return;
         }
         // macOS asks again by itself after a failure.
-        if self.has_let_in()
-            && let Some(late) = self.join.as_mut().filter(|late| late.answer.is_none())
+        if let Some(late) = self.join.as_mut().filter(|late| late.answer.is_none())
             && late.join.is(&join)
         {
             late.answer = Some(now + ANSWERS_WITHIN);
@@ -1668,11 +1666,7 @@ impl Follower {
         if self.join.as_ref().is_some_and(|join| join.due <= now) {
             self.fail(JoinFailure::Timeout);
         } else if self.join.as_mut().and_then(answers).is_some() {
-            if self.has_let_in() {
-                (self.reports)(Report::JoinLate);
-            } else {
-                self.fail(JoinFailure::Timeout);
-            }
+            (self.reports)(Report::JoinLate);
         }
         if self.quality.is_some_and(|due| due <= now) {
             self.quality = Some(now + QUALITY_EVERY);
