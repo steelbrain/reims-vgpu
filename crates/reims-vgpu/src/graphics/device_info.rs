@@ -1293,12 +1293,12 @@ mod tests {
     /// back 64 bytes for a store and its driver rounds a row to the texel alone, the format's
     /// answer and the SPI ones are 64, and the alignment the bundle takes surfaces in place by is
     /// still the driver's. A driver that rounds to more keeps its answer, a format no buffer
-    /// backs answers none, and an arm64 guest reads the driver's
+    /// backs answers none, and an arm64 guest reads the driver's, as every guest does on a device
+    /// that writes back a store's own bytes alone
     #[test]
     fn an_x86_guests_linear_textures_share_no_written_line() {
         let p = Arc::new(FakePlatform::new());
         let mut caps = (*p.device().caps()).clone();
-        caps.written_line = 64;
         let mut identity = p.device().identity_caps();
         let mut set = |format: u64, alignment: u64| {
             let answers = identity.formats.iter_mut().find(|f| f.format == format);
@@ -1306,7 +1306,8 @@ mod tests {
         };
         set(10, 1); // R8Unorm
         set(125, 256); // RGBA32Float
-        let answers = |guest| {
+        let mut answers = |guest, line| {
+            caps.written_line = line;
             let info = device_info(&caps, identity.clone(), guest, None);
             let at = |f: u32| info.formats.iter().find(|a| a.format == f).unwrap();
             let formats = [10, 80, 125, 130].map(|f| at(f).linear_alignment);
@@ -1314,9 +1315,10 @@ mod tests {
             (formats, spi, info.min_linear_alignment_bgra8)
         };
         let whole_lines = ([64, 64, 256, 0], [64, 64], 16);
-        assert_eq!(answers(GuestArch::X86_64), whole_lines);
+        assert_eq!(answers(GuestArch::X86_64, 64), whole_lines);
         let drivers_own = ([1, 16, 256, 0], [16, 16], 16);
-        assert_eq!(answers(GuestArch::Arm64), drivers_own);
+        assert_eq!(answers(GuestArch::Arm64, 64), drivers_own);
+        assert_eq!(answers(GuestArch::X86_64, 1), drivers_own);
     }
 
     /// On a GPU that shares the CPU's memory the working set is three quarters of the guest's RAM

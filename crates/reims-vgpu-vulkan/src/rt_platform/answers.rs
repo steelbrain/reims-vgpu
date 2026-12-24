@@ -458,6 +458,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// The line a store writes back is the device's own `nonCoherentAtomSize`, whatever the device
+    /// is called: 64 of one that states 64, and 1 of one that states no more
+    #[test]
+    fn the_written_line_is_the_device_s_atom() {
+        for atom in [1, 64] {
+            let mut facts = roomy();
+            facts.limits.non_coherent_atom_size = atom;
+            assert_eq!(caps(&facts).written_line, atom);
+        }
+    }
+
     /// On a device of Metal's limits or more, the counts are Metal's, the primitive types the five
     /// public ones rt draws, and the heap buffer query answers rt's of the page.
     #[test]
