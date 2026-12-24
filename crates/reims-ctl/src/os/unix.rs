@@ -965,6 +965,22 @@ pub fn held_against_delete(_p: &Path) -> bool {
     false
 }
 
+/// Marks the file `p` as in use while the file returned lives, for [`marked_in_use`] in another
+/// reims-ctl or this one: a shared lock (flock), which stops nothing else done with the file, and
+/// which the OS lets go of however its holder ends. `None` where the file doesn't open, or its
+/// file system takes no lock.
+pub fn mark_in_use(p: &Path) -> Option<std::fs::File> {
+    let f = std::fs::File::open(p).ok()?;
+    f.try_lock_shared().ok()?;
+    Some(f)
+}
+
+/// Whether a reims-ctl has the file `p` marked as in use ([`mark_in_use`]).
+pub fn marked_in_use(p: &Path) -> bool {
+    let held = |f| matches!(reims_restore::download::try_lock_let_go(&f), Ok(false));
+    std::fs::File::open(p).is_ok_and(held)
+}
+
 /// The flag [`set_at_interrupt`] gave, for its signal handler.
 static INTERRUPT_FLAG: std::sync::atomic::AtomicPtr<std::sync::atomic::AtomicBool> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());

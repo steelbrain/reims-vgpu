@@ -6,7 +6,7 @@
 //! of its macOS downloads it again.
 //!
 //! A file a VM boots from (an offline installer, which a VM uses where it is) isn't deleted, nor
-//! one being downloaded.
+//! an installer a VM is being made with, nor one being downloaded.
 
 use crate::ipsw;
 use crate::paths;
@@ -121,6 +121,9 @@ pub fn delete(name: &str) -> Result<String> {
     }
     if being_downloaded(&item.path) {
         bail!("{name} is being downloaded now: delete it once its download ends or is stopped");
+    }
+    if crate::os::marked_in_use(&item.path) {
+        bail!("{name} is in use, as by a VM being made with it: delete it once that ends");
     }
     std::fs::remove_file(&item.path)
         .with_context(|| format!("delete {}", paths::tilde(&item.path)))?;

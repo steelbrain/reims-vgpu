@@ -1347,6 +1347,24 @@ pub fn held_against_delete(p: &Path) -> bool {
     matches!(open, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
 }
 
+/// Marks the file `p` as in use while the file returned lives, for [`marked_in_use`]: opened, as
+/// QEMU opens it, so that Windows refuses its delete ([`held_against_delete`]), while others read
+/// and write it. A lock would stop their writes. `None` where the file doesn't open so.
+pub fn mark_in_use(p: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let mut how = std::fs::OpenOptions::new();
+    how.read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    how.open(p).ok()
+}
+
+/// Whether a reims-ctl has the file `p` marked as in use ([`mark_in_use`]), or another program
+/// holds it against a delete.
+pub fn marked_in_use(p: &Path) -> bool {
+    held_against_delete(p)
+}
+
 /// Whether a process runs one of `programs`, whoever runs it: Windows refuses to open the file of
 /// a running program for writing. One this can't tell of counts as run.
 pub fn any_running(programs: &[std::path::PathBuf]) -> bool {

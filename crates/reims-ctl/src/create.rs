@@ -536,6 +536,9 @@ fn create_until(
         spec.installer = Some(i.image);
         macos = Some(i.version);
     }
+    // Until the VM is on the list, where its installer is seen to be its own
+    // ([`crate::downloads::delete`]).
+    let _in_use = (spec.installer.as_deref()).and_then(crate::os::mark_in_use);
     // A disk's conversion or copy, and a DMG installer's conversion, stop at Ctrl-C and as the
     // interface quits, which waits while what the create made is removed.
     let copies = matches!(
@@ -4492,6 +4495,52 @@ esac
         assert!(said.iter().any(|p| p.starts_with(removing)), "{said:?}");
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         assert!(Registry::load().unwrap().find("t").is_none());
+    }
+
+    /// The installer a create downloaded isn't deleted while the create makes the VM, which boots
+    /// from it where it is: until its settings are written, no VM names it. After the create, a
+    /// failed one here, it is deleted.
+    #[test]
+    fn a_new_vms_installer_is_kept_while_the_vm_is_made() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("create-installer-kept");
+        let installers = paths::installers_dir();
+        std::fs::create_dir_all(&installers).unwrap();
+        let name = "macOS-Tahoe-26.6.2-25G83-offline-installer.img";
+        let image = installers.join(name);
+        std::fs::write(&image, b"installer").unwrap();
+        let done = serde_json::json!({ "event": "done", "result": {
+            "installer": { "version": "26.6.2" }, "image": image } });
+        let script = format!("#!/bin/sh\ncat <<'END'\n{done}\nEND\n");
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        // No QEMU, so the create fails at its disk, after the download.
+        let qemu = env.root.join("none").join("qemu-system-x86_64");
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let mut spec = Spec::new("t");
+        spec.profile = Some(Profile::Q35X86_64);
+        spec.disk = Some(DiskSource::New { size_mib: 1024 });
+        spec.macos = Some(Download {
+            version: "26.6.2".into(),
+            offline: true,
+        });
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut tried = None;
+        let r = create(spec, host, &mut |p| {
+            if p == "creating the disk" {
+                tried = Some(crate::downloads::delete(name).map_err(|e| e.to_string()));
+            }
+        });
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("is missing"), "{e}");
+        let refused = tried.expect("a create that got to its disk").unwrap_err();
+        assert!(refused.contains("in use"), "{refused}");
+        assert!(image.exists());
+        crate::downloads::delete(name).unwrap();
+        assert!(!image.exists());
     }
 
     /// A create stops before it takes a directory, downloads or says anything where the list of VMs
