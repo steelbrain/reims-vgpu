@@ -293,9 +293,10 @@ const LATE: Duration = Duration::from_millis(500);
 /// that was paused. So a guest that has taken no event for this long is taken for paused.
 const SILENT: Duration = Duration::from_secs(30);
 /// What the host's user does with the host's Wi-Fi stands: for this long after they took the host
-/// off a network, no join of that one is carried out. macOS joins a network it knows by itself as
-/// soon as the link to it ends, asking 0.4 s after that, and would take the host back. A person's
-/// choice of it in the guest looks the same, so this ends.
+/// off a network, no join of that one is carried out, and while the host is on none, no join at
+/// all. As a link ends, macOS looks for the networks it knows and joins one by itself, asking 0.4 s
+/// after the end, and would undo what they did. A person's choice in the guest looks the same, so
+/// this ends.
 const STANDS: Duration = Duration::from_secs(15);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
@@ -326,7 +327,7 @@ struct State {
     connection: Option<Connection>,
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
-    /// The network the host's user took the host off, and until when no join leads back.
+    /// The network the host's user took the host off, and until when that stands.
     left: Option<(Name, Instant)>,
     /// When the connection the guest left ends.
     hold: Option<Instant>,
@@ -607,10 +608,11 @@ impl State {
         }
     }
 
-    /// Whether the host's user has just taken the host off this network.
+    /// Whether a join of this network would undo what the host's user has just done.
     fn stands(&self, name: &Name) -> bool {
+        let undoes = |left: &Name| self.connection.is_none() || left == name;
         let left = self.left.as_ref();
-        left.is_some_and(|(left, until)| left == name && now() < *until)
+        left.is_some_and(|(left, until)| undoes(left) && now() < *until)
     }
 
     /// The guest leaves: the join `join` alone where that is not 0, or where any runs.

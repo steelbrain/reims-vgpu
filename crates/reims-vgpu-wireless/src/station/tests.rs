@@ -716,7 +716,6 @@ fn what_is_told_of_the_old_connection_ends_no_join() {
     );
 }
 
-/// By the clock, as QEMU does it: it takes events as it is woken.
 /// The host's user has taken the host off "cafe", which the guest had joined.
 fn taken_off() -> Played {
     let p = Played::joined("cafe");
@@ -732,10 +731,10 @@ fn a_network_the_host_s_user_left_is_not_joined_again_at_once() {
         id,
         reason: RWL_JOIN_FAILED_OTHER,
     };
-    // Off every network.
+    // Off every network: macOS would try the others it knows too.
     let p = taken_off();
-    for id in 2..4 {
-        p.station.request(&open(id, "cafe"));
+    for (id, name) in [(2, "cafe"), (3, "work"), (4, "cafe")] {
+        p.station.request(&open(id, name));
         assert_eq!(p.events(), [refused(id)]);
     }
     assert_eq!(p.asked(), [], "the host stays where its user put it");
@@ -804,6 +803,7 @@ fn a_network_the_host_s_user_left_can_be_joined_again_soon() {
     again(&p);
 }
 
+/// By the clock, as QEMU does it: it takes events as it is woken.
 #[test]
 fn a_hold_wakes_the_host() {
     let p = Played::joined("cafe");
@@ -1170,15 +1170,16 @@ fn what_the_made_up_host_s_user_does_stands() {
     assert_eq!(a.event(), refused(2));
     a.made_up.command("disconnect").unwrap();
     assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
-    a.station.request(&open(3, "cafe"));
-    assert_eq!(a.event(), refused(3));
-    // The guest's own choice, from one to the other and back, and a lost connection.
-    a.station.request(&open(4, "home"));
-    assert_eq!(a.event(), Seen::Up { id: 4, channel: 44 });
-    a.made_up.command("lose").unwrap();
+    for (id, name) in [(3, "cafe"), (4, "home")] {
+        a.station.request(&open(id, name));
+        assert_eq!(a.event(), refused(id));
+    }
+    // A lost connection is no choice of theirs.
+    a.made_up.command("connect name=cafe; lose").unwrap();
+    assert_eq!(a.event(), Seen::Up { id: 0, channel: 6 });
     assert_eq!(a.event(), Seen::Down(RWL_DOWN_HOST));
-    a.station.request(&open(5, "home"));
-    assert_eq!(a.event(), Seen::Up { id: 5, channel: 44 });
+    a.station.request(&open(5, "cafe"));
+    assert_eq!(a.event(), Seen::Up { id: 5, channel: 6 });
 }
 
 #[test]
