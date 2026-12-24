@@ -406,6 +406,11 @@ VM](wireless.md)):
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
   computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
   network your computer joined stays when the guest leaves it.
+- When you disconnect from Wi-Fi on your computer, the guest's Wi-Fi disconnects too, and the guest
+  can't join any network. Join one on your computer again, or turn Wi-Fi off and on in the guest. A
+  connection that was only lost comes back by itself.
+- When you switch your computer to another network, the guest follows. For 15 seconds after that, it
+  can't go back to the network you left.
 - Your computer saves a network you join in the guest, and may join it by itself later.
 - If you disconnect in the guest shortly after logging in or waking the guest, the connection comes
   back. Wait 30 seconds, then disconnect again, or turn Wi-Fi off in the guest.
