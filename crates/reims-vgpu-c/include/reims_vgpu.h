@@ -105,9 +105,9 @@
 // Momentum scrolling stopped.
 #define RVG_WINDOW_SCROLL_MOMENTUM_ENDED 3
 
-// AWDL's radio (RvgAwdlConfig): a made-up air, which every guest on its service's socket shares.
-// Hosts with Unix sockets that this library uses, Linux and macOS, alone have it.
-#define RVG_AWDL_RADIO_MADE_UP 1
+// AWDL's radio (RvgAwdlConfig): one that a service on this host has, over the socket it listens
+// on. Hosts with Unix sockets that this library uses, Linux and macOS, alone have it.
+#define RVG_AWDL_RADIO_SERVICE 1
 
 // The most of the controller's bytes the library keeps waiting for the guest; past it, an
 // answer is dropped whole and counted.
@@ -244,7 +244,7 @@ typedef struct {
 typedef struct {
   // sizeof(RvgAwdlConfig) as the host was compiled.
   uint32_t struct_size;
-  // The radio: RVG_AWDL_RADIO_MADE_UP.
+  // The radio: RVG_AWDL_RADIO_SERVICE.
   uint32_t radio;
   // The path of the socket its service listens on, in UTF-8; required. The library copies it.
   const char *socket;

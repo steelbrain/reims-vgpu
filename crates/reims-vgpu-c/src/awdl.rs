@@ -12,9 +12,9 @@ use crate::status::{RVG_ERR_HOST_RESOURCES, RVG_ERR_INVALID_ARGUMENT, RVG_OK, Rv
 use crate::table::Ctx;
 use crate::{ffi, handle, null_handle, sized};
 
-/// AWDL's radio (RvgAwdlConfig): a made-up air, which every guest on its service's socket shares.
-/// Hosts with Unix sockets that this library uses, Linux and macOS, alone have it.
-pub const RVG_AWDL_RADIO_MADE_UP: u32 = 1;
+/// AWDL's radio (RvgAwdlConfig): one that a service on this host has, over the socket it listens
+/// on. Hosts with Unix sockets that this library uses, Linux and macOS, alone have it.
+pub const RVG_AWDL_RADIO_SERVICE: u32 = 1;
 
 /// `wake(ctx)`: events for the guest wait where none did, or frames where none did; the host
 /// calls rvg_awdl_next_event and rvg_awdl_receive until each gives none, once the VM runs. On any
@@ -46,7 +46,7 @@ unsafe impl sized::HostStruct for RvgAwdlCallbacks {}
 pub struct RvgAwdlConfig {
     /// sizeof(RvgAwdlConfig) as the host was compiled.
     pub struct_size: u32,
-    /// The radio: RVG_AWDL_RADIO_MADE_UP.
+    /// The radio: RVG_AWDL_RADIO_SERVICE.
     pub radio: u32,
     /// The path of the socket its service listens on, in UTF-8; required. The library copies it.
     pub socket: *const c_char,
@@ -107,7 +107,7 @@ unsafe fn create(config: *const RvgAwdlConfig, awdl: *mut *mut RvgAwdl) -> RvgSt
         Ok(t) => t,
         Err(s) => return s,
     };
-    let known = cfg!(unix) && c.radio == RVG_AWDL_RADIO_MADE_UP;
+    let known = cfg!(unix) && c.radio == RVG_AWDL_RADIO_SERVICE;
     let there = known && !c.socket.is_null() && !awdl.is_null();
     let (Some(wake), true) = (callbacks.wake, there) else {
         return RVG_ERR_INVALID_ARGUMENT;
@@ -301,7 +301,7 @@ mod tests {
     fn config(callbacks: &RvgAwdlCallbacks) -> RvgAwdlConfig {
         RvgAwdlConfig {
             struct_size: sized::size_u32::<RvgAwdlConfig>(),
-            radio: RVG_AWDL_RADIO_MADE_UP,
+            radio: RVG_AWDL_RADIO_SERVICE,
             socket: c"/nonexistent/air".as_ptr(),
             callbacks,
         }

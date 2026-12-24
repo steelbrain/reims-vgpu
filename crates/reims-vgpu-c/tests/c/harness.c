@@ -648,7 +648,7 @@ static void on_awdl_wake(void *ctx) {
 
 static void check_awdl(void) {
     RvgAwdlCallbacks cb = {sizeof cb, NULL, NULL};
-    RvgAwdlConfig c = {sizeof c, RVG_AWDL_RADIO_MADE_UP, "/nonexistent/air", &cb};
+    RvgAwdlConfig c = {sizeof c, RVG_AWDL_RADIO_SERVICE, "/nonexistent/air", &cb};
     RvgAwdl *a = NULL;
     static const uint8_t on[28] = {1, 0, 0, 0, 28, [16] = 1, [20] = 2, [25] = 7};
     uint8_t buf[4096];
@@ -657,7 +657,7 @@ static void check_awdl(void) {
     cb.wake = on_awdl_wake;
     c.radio = 0;
     CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_ERR_INVALID_ARGUMENT);
-    c.radio = RVG_AWDL_RADIO_MADE_UP;
+    c.radio = RVG_AWDL_RADIO_SERVICE;
     c.socket = NULL;
     CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_ERR_INVALID_ARGUMENT);
     c.socket = "/nonexistent/air";

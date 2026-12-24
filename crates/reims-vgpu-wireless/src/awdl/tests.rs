@@ -348,6 +348,9 @@ fn a_guest_is_told_of_the_radio_s_channels_and_put_on_those_alone() {
             clock[offset_of!(RwlAwdlClock, windows) + offset_of!(RwlAwdlChannel, channel)]
         })
     };
+    // The service's channels are the device's register's.
+    let bits = [Channels::C44, Channels::C149].map(|c| u32::from(c.0));
+    assert_eq!(bits, [RWL_AWDL_CHANNEL_44, RWL_AWDL_CHANNEL_149]);
     // The guests here were told of 44.
     assert_eq!([6, 44, 149].map(clock_s), [Some(6), Some(44), None]);
 
