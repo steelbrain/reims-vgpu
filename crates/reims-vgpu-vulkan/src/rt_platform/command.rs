@@ -199,9 +199,9 @@ use crate::core::platform::values::{ComputePassDesc, NilCause, RenderPassDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
 use crate::core::raise::refusals;
 use crate::core::raise::{Raise, RaiseId, RaiseResult};
-use crate::core::rt::{SerialQueue, enter_ours};
 use crate::core::sync::{Condvar, Mutex};
 use crate::core::trace;
+use crate::core::work::{SerialQueue, enter_ours};
 use crate::recorder::recorded;
 
 use super::blit::{RtBlitEncoder, Stop};

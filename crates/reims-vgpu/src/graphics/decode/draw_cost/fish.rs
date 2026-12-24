@@ -715,7 +715,7 @@ const FRAME_FIGURES: [&str; 6] = [
 fn measure_fish<P: ApiPlatform>(name: &str, mut bench: Fish<P>) {
     let frames = env_u64("FISH_COST_FRAMES", 60);
     let shape = bench.shape;
-    let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+    let _pool = reims_vgpu_vulkan::core::work::Pool::here();
     let ops = frame_ops(shape, bench.case);
     bench.fill();
     // The arms cut a pass that resolves too, which the rule keeps whole.

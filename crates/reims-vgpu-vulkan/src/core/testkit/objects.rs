@@ -145,8 +145,8 @@ pub const FAKE_MAX_BYTES: u64 = 1 << 30;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompleteOn {
     /// On the calling thread, as a foreign thread would run them: marked ours
-    /// (`rt::enter_ours`), with no handler live, as every completion handler runs, so a raise in a
-    /// handler dies as it does on Metal's completion thread. The calling thread's locks stay held,
+    /// (`work::enter_ours`), with no handler live, as every completion handler runs, so a raise in
+    /// a handler dies as it does on Metal's completion thread. The calling thread's locks stay held,
     /// though, which Metal's thread never holds: use it only where the caller holds no core lock (a
     /// test thread, or `commit` under auto-complete from code that holds none); otherwise use
     /// `Thread`.
@@ -2225,7 +2225,7 @@ pub fn complete_obj(
     };
     match on {
         CompleteOn::Caller => {
-            let _env = crate::core::rt::enter_ours();
+            let _env = crate::core::work::enter_ours();
             run()
         }
         CompleteOn::Thread | CompleteOn::Detached => {
@@ -2482,7 +2482,7 @@ mod tests {
     /// the caller's mark is restored after
     #[test]
     fn caller_mode_handlers_run_as_foreign_thread() {
-        use crate::core::rt::is_our_thread;
+        use crate::core::work::is_our_thread;
         let w = World::new();
         let cb: Fk<kind::CommandBuffer> =
             w.new_obj(Model::CommandBuffer(CommandBufferModel::default()));

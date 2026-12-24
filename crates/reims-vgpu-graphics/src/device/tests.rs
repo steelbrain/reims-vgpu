@@ -2253,10 +2253,10 @@ fn a_post_waiting_for_room_looks_again_at_its_poll_and_stops_at_a_reset() {
 /// Each queue a [`QueueTestHost`] was told is made, with what its ring had published then.
 type Made = Arc<Mutex<Vec<(u64, Option<u64>)>>>;
 
-/// A host that records the vectors it raises and the types of the stage-3 messages it is handed,
+/// A host that records the vectors it raises and the types of the Metal messages it is handed,
 /// and posts what a decoder would: a command buffer's completion through the queue's poster, and a
 /// render pipeline's reflection through ring 0's. A buffer create waits while `gate` is shut: a
-/// stand-in for the stage-3 decoder, so the device's rings can be exercised on their own.
+/// stand-in for the Metal decoder, so the device's rings can be exercised on their own.
 struct QueueTestHost {
     vectors: Arc<Mutex<Vec<u32>>>,
     handed: Arc<Mutex<Vec<u32>>>,
@@ -2343,7 +2343,7 @@ impl Host for QueueTestHost {
         }
         answer.answer(RGFX_STATUS_OK);
     }
-    fn stage3_message(&self, completion: &crate::device::CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &crate::device::CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.handed.lock().push(header.r#type);
         match header.r#type {
@@ -2695,7 +2695,7 @@ fn a_queue_s_rings_lie_in_its_process_s_blocks() {
 /// A `QUEUE_CREATE` on ring 0 with valid ring parameters makes a command queue's own submission and
 /// completion rings and a service thread before it is answered, and the host is handed the
 /// queue's `QUEUE_CREATE` first; a `COMMAND_BUFFER` published on the queue's submission ring
-/// reaches [`Host::stage3_message`], whose completion lands on the queue's own completion ring and
+/// reaches [`Host::metal_message`], whose completion lands on the queue's own completion ring and
 /// raises that queue's MSI-X vector; a `QUEUE_CREATE` with no ring parameters is refused; a
 /// pipeline create's reflection comes back on ring 0's completion ring; and an `OBJECT_DESTROY` of
 /// the queue and a `CONTEXT_CLOSE` end its service, the close answered once the host has dropped
@@ -2790,7 +2790,7 @@ impl Host for CloseOrderHost {
             .push((RGFX_CMD_CONTEXT_CLOSE, u64::from(context)));
         answer.answer(RGFX_STATUS_OK);
     }
-    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, _completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         let id = RgfxObjectDestroy::read_from_prefix(message).map_or(0, |(m, _)| m.obj_id);
         self.log.lock().push((header.r#type, id));
@@ -3102,7 +3102,7 @@ impl Host for HoldsHost {
     fn block_unshared(&self, unshare: &RgfxBlockGrant) {
         (self.seen.lock()).push((RGFX_CMD_BLOCK_UNSHARE, unshare.context, unshare.offset));
     }
-    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, _completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         if header.r#type == RGFX_CMD_BUFFER_CREATE {
             self.holding.store(true, Ordering::SeqCst);
@@ -3570,7 +3570,7 @@ fn a_reset_wakes_a_command_buffer_waiting_for_the_creates_before_it() {
 /// What a [`ResetTellingHost`] records: each message's type, or [`RESET_TOLD`], with its thread.
 type TypesTold = Arc<Mutex<Vec<(u32, Option<String>)>>>;
 
-/// A host that records, with each one's thread, the stage-3 messages it is handed and the
+/// A host that records, with each one's thread, the Metal messages it is handed and the
 /// device's resets it is told of ([`RESET_TOLD`] in place of a type).
 struct ResetTellingHost(TypesTold);
 
@@ -3579,7 +3579,7 @@ const RESET_TOLD: u32 = u32::MAX;
 
 impl Host for ResetTellingHost {
     fn raise_interrupt(&self, _vector: u32) {}
-    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, _completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.0.lock().push((header.r#type, thread_name()));
     }
@@ -4343,7 +4343,7 @@ struct Taking {
     on_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Each raise: its vector, and the name of the thread it ran on.
     raised: Mutex<Vec<(u32, Option<String>)>>,
-    /// The types of the messages handed to [`Host::stage3_message`], in order.
+    /// The types of the messages handed to [`Host::metal_message`], in order.
     handed: Mutex<Vec<u32>>,
     /// Each command buffer carried out, and the name of the thread it was carried out on.
     carried: Mutex<Vec<(u64, Option<String>)>>,
@@ -4491,7 +4491,7 @@ impl Host for TakingHost {
     fn queue_routed(&self, routed: bool, bells_before: u64) {
         self.0.routed_told.lock().push((routed, bells_before));
     }
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.0.handed.lock().push(header.r#type);
         if matches!(
@@ -5634,7 +5634,7 @@ mod threads;
 // ---------------------------------------------------------------------------------------------
 // Ring 0's lanes (`device::lanes`): what crosses contexts waits for the lanes it reads.
 
-/// What an [`OrderHost`] records, in the order it carries each out: a stage-3 message's type, a
+/// What an [`OrderHost`] records, in the order it carries each out: a Metal message's type, a
 /// present (`PRESENT_SURFACE`), a block's release (`BLOCK_RELEASE`), pages (`SURFACE_PAGES`) and
 /// download (`SURFACE_DOWNLOAD`), and a context's close (`CONTEXT_CLOSE`), each with the count of
 /// the control completion ring's records published as it began; and its gates, open.
@@ -5852,7 +5852,7 @@ impl Host for OrderHost {
     fn surface_textures(&self, _iosurface_id: u32) -> Vec<u64> {
         self.named.lock().clone()
     }
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.record(header.r#type);
         match header.r#type {
@@ -7049,7 +7049,7 @@ impl Host for PoolHost {
         (self.seen.lock()).push((RGFX_CMD_POOL_GIVE, give.context, give.pool_offset));
         answer.answer(RGFX_STATUS_OK);
     }
-    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, _completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.seen.lock().push((header.r#type, 0, 0));
     }
@@ -7397,7 +7397,7 @@ impl Host for PrivateHost {
         (self.seen.lock()).push((RGFX_CMD_PRIVATE_GIVE, give.context, give.gpu_address));
         answer.answer(RGFX_STATUS_OK);
     }
-    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, _completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.seen.lock().push((header.r#type, 0, 0));
     }

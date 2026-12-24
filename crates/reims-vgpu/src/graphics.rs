@@ -141,8 +141,8 @@ use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::present_call;
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseId, RaiseResult};
-use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::work::SerialQueue;
 use reims_vgpu_vulkan::first_time;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
@@ -683,8 +683,8 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     device: reims_vgpu_graphics::Device,
     /// Each display's guest cursor as the host is told it, display `i`'s at index `i`.
     cursors: Vec<Arc<HostCursor>>,
-    /// The stage-3 decoder and the device handle it drives, shared with the device's [`Host`],
-    /// which feeds it the control ring's stage-3 messages; held here for the tests' look at it.
+    /// The Metal decoder and the device handle it drives, shared with the device's [`Host`],
+    /// which feeds it the control ring's Metal messages; held here for the tests' look at it.
     #[cfg(any(test, feature = "testkit"))]
     control: Arc<GraphicsControl<P>>,
     /// What display 0's window shows, where there is one: the tests draw it.
@@ -693,7 +693,7 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     /// The host's reads of what each display shows ([`GraphicsDevice::display_frame_at`]),
     /// display `i`'s at index `i`.
     reads: Vec<DisplayRead<P>>,
-    /// The stage-3 decoder's state while it lives: once the device ended, what holds the GPU
+    /// The Metal decoder's state while it lives: once the device ended, what holds the GPU
     /// device until its threads, its objects and their GPU work let go ([`ENDING`]).
     ending: Weak<GraphicsControl<P>>,
     /// The guest's Shared pool, where the host reserved one.
@@ -1624,7 +1624,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.device.handed_over()
     }
 
-    /// The objects the stage-3 decoder holds: the tests check a create reached it.
+    /// The objects the Metal decoder holds: the tests check a create reached it.
     #[cfg(any(test, feature = "testkit"))]
     pub fn decoder_object_count(&self) -> usize {
         self.control
@@ -1633,7 +1633,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             .object_count()
     }
 
-    /// The GPU address of the stage-3 decoder's buffer or heap `obj_id`, where it holds one.
+    /// The GPU address of the Metal decoder's buffer or heap `obj_id`, where it holds one.
     #[cfg(test)]
     pub(crate) fn decoder_gpu_address(&self, obj_id: u64) -> Option<u64> {
         self.control
@@ -1642,7 +1642,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             .gpu_address_of(obj_id)
     }
 
-    /// The objects the stage-3 decoder holds, each with its kind's name: what
+    /// The objects the Metal decoder holds, each with its kind's name: what
     /// [`Self::decoder_object_count`] counts (for the tests' failure messages).
     #[cfg(test)]
     pub(crate) fn decoder_objects(&self) -> Vec<(u64, &'static str)> {
@@ -1652,7 +1652,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             .object_kinds()
     }
 
-    /// The ids that stand for a create the stage-3 decoder refused (`decode::refused`).
+    /// The ids that stand for a create the Metal decoder refused (`decode::refused`).
     #[cfg(test)]
     pub(crate) fn decoder_refused_ids(&self) -> Vec<u64> {
         self.control
@@ -1661,7 +1661,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             .refused_ids()
     }
 
-    /// The ids that stand for a create the stage-3 decoder refused, each with what it was refused
+    /// The ids that stand for a create the Metal decoder refused, each with what it was refused
     /// for (`decode::refused::Cause`).
     #[cfg(test)]
     pub(crate) fn decoder_refused_causes(&self) -> Vec<(u64, decode::refused::Cause)> {
@@ -2800,7 +2800,7 @@ fn held_up(bound: std::time::Duration, held: &str) -> String {
     line
 }
 
-/// The stage-3 decoder and the device handle it drives, shared by the device's [`Host`], which
+/// The Metal decoder and the device handle it drives, shared by the device's [`Host`], which
 /// feeds it ring 0's object lifecycle on each context's lane (`reims-vgpu-graphics`' device) and the
 /// command queues' own rings' messages on their service threads. Each message is carried out on a
 /// decoder of its own over the shared state ([`Decoders::sender`]), whose locks are each held for a
@@ -2895,7 +2895,7 @@ struct GraphicsControl<P: ApiPlatform> {
     /// metal2vulkan-runtime, whose Private blocks then fill it.
     private_blocks: PrivateBlocks,
     /// The pipeline creates waiting for their replies, timed for the counts line
-    /// (`create_waits`): from their take ([`Self::handle_stage3`]) to their reply's post.
+    /// (`create_waits`): from their take ([`Self::handle_metal`]) to their reply's post.
     create_waits: create_waits::CreateWaits,
 }
 
@@ -5150,7 +5150,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
     }
 
-    /// Carries out one stage-3 message under a library entry: from ring 0 an object-lifecycle create
+    /// Carries out one Metal message under a library entry: from ring 0 an object-lifecycle create
     /// or destroy, from a command queue's own submission ring a `COMMAND_BUFFER` (or the queue's
     /// own create and destroy). The decoder's completion and reflection sinks are pointed at that
     /// ring's completion ring (through `poster`) for the decode, so a buffer's completion handler,
@@ -5171,7 +5171,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// ([`Host::command_buffer`]), which goes to the buffer's lane as it is, with `claim`, its
     /// queue's claim on its messages, which a buffer carried out here lets go once begun
     /// ([`Self::carry_out`]).
-    fn handle_stage3(
+    fn handle_metal(
         self: &Arc<Self>,
         poster: &CompletionPoster,
         bytes: Cow<'_, [u8]>,
@@ -5404,7 +5404,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default())
     }
 
-    /// The sinks of the ring `poster` posts onto, for a message from it ([`Self::handle_stage3`]):
+    /// The sinks of the ring `poster` posts onto, for a message from it ([`Self::handle_metal`]):
     /// a buffer's completion, with the present waiting for it, its shared events' values, its
     /// `CB_SCHEDULED` and `CB_SUBMITTED`, and a pipeline's reflection.
     fn sinks(&self, poster: &CompletionPoster) -> Sinks {
@@ -5517,7 +5517,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         sinks
     }
 
-    /// Logs a stage-3 `message` the decoder did not carry out (`outcome`), and posts its command
+    /// Logs a Metal `message` the decoder did not carry out (`outcome`), and posts its command
     /// buffer's failure onto its ring through `poster` where no stand-in (`stood_in`) posts it.
     fn report(
         &self,
@@ -5574,7 +5574,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// A `COMMAND_BUFFER` `message` of the process's own queue, which `poster` posts onto, on the
-    /// queue's service thread ([`Self::handle_stage3`]): begun here, its turn in its queue's lane
+    /// queue's service thread ([`Self::handle_metal`]): begun here, its turn in its queue's lane
     /// taken first and its `CB_SUBMITTED` posted where it gets it at its take
     /// ([`GraphicsDecoder::begin_taken`]), then walked and committed on the lane, in its turn
     /// ([`Self::carry_out`]), so the thread goes on to the queue's next buffer meanwhile, `message`
@@ -5712,7 +5712,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// is walked and committed in its turn ([`GraphicsDecoder::finish_command_buffer`]), its
     /// pre-pass then closed before the decoder lets go of anything ([`Prepass::close`]), stood in
     /// for where it was not carried out, and reported through `poster` as
-    /// [`Self::handle_stage3`] reports a message, its failure posted in its turn too. The decoder
+    /// [`Self::handle_metal`] reports a message, its failure posted in its turn too. The decoder
     /// lets go of what the message holds, and `carried` of the reset gate and of its place among
     /// the walks under way, before the report, which may wait for room on the ring.
     ///
@@ -6511,7 +6511,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// after its `SURFACE_PAGES`' answer ([`GraphicsDecoder::on_surface_worker`]), so the view's
     /// mapping and import hold neither ring 0 nor the views' lock (`decode::surface_pages`). Until
     /// it is made its context and its block are unsettled ([`Self::pages_buffers`]): every later
-    /// message of the context waits for it ([`Self::handle_stage3`]), none of its command buffers
+    /// message of the context waits for it ([`Self::handle_metal`]), none of its command buffers
     /// is answered at a doorbell ([`Self::answer_command_buffer`]), and its block's release, a new
     /// `SURFACE_PAGES` of its block and its context's close wait for it, so each sees the buffer as
     /// right after its create. Made under the reset gate, held shared recursively, as the surface
@@ -6584,7 +6584,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// names the buffer before that answer: the bundle waits for it, for the buffer's
     /// `gpuResourceID`, before it hands the buffer out. So only the kext's destroy behind a create
     /// it stopped waiting for can name it while it is made, and that destroy waits for it
-    /// ([`Self::handle_stage3`]). Made under the reset gate, held shared (recursively, as for the
+    /// ([`Self::handle_metal`]). Made under the reset gate, held shared (recursively, as for the
     /// surface worker's jobs); where the device was reset since its begin, nothing is made and
     /// nothing answered.
     fn start_icb(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
@@ -6926,7 +6926,7 @@ fn present_without_texture(display: usize, iosurface_id: u32) {
     );
 }
 
-/// The host's callbacks and its stage-3 decoder as the device's [`Host`].
+/// The host's callbacks and its Metal decoder as the device's [`Host`].
 struct CallbackHost<P: ApiPlatform> {
     /// The host's callbacks: the device raises its interrupt through them.
     callbacks: GraphicsCallbacks,
@@ -6941,7 +6941,7 @@ struct CallbackHost<P: ApiPlatform> {
     /// The deferred blocks' budget ([`deferred_budget`]), read once at the device's make, so the
     /// kext's one read holds.
     deferred_budget: u64,
-    /// The stage-3 decoder, fed the stage-3 messages of ring 0 and of the queues' rings.
+    /// The Metal decoder, fed the Metal messages of ring 0 and of the queues' rings.
     control: Arc<GraphicsControl<P>>,
     /// The host's side of VideoToolbox's paravirtual messages ([`paravirt`]), over the decoders
     /// of the host's hardware video.
@@ -7163,10 +7163,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         stepped(|| self.control.downloaded_at_doorbell(block_offset))
     }
 
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         stepped(|| {
             self.control
-                .handle_stage3(completion, Cow::Borrowed(message), None);
+                .handle_metal(completion, Cow::Borrowed(message), None);
         });
     }
 
@@ -7180,7 +7180,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         message: Vec<u8>,
         claim: &mut QueueClaim<'_>,
     ) {
-        stepped(|| (self.control).handle_stage3(completion, Cow::Owned(message), Some(claim)));
+        stepped(|| (self.control).handle_metal(completion, Cow::Owned(message), Some(claim)));
     }
 
     fn answer_command_buffer(&self, completion: &CompletionPoster, message: &[u8]) -> bool {
@@ -8190,7 +8190,7 @@ fn opens_first(display: usize, connectable: bool) -> bool {
 /// and beside those reads it allocates, copies and waits.
 fn on_driver_stack<T: Send>(body: impl FnOnce() -> T + Send) -> Result<T, Refused> {
     let run = || entry::run_within(body);
-    reims_vgpu_vulkan::core::rt::on_driver_stack(LOAD_THREAD, run).map_err(|e| {
+    reims_vgpu_vulkan::core::work::on_driver_stack(LOAD_THREAD, run).map_err(|e| {
         let why = format!("no thread could be started to restore the VM's graphics on: {e}");
         Refused::load(Error::HostResources, why)
     })

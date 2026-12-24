@@ -719,7 +719,7 @@ mod tests {
 
         use super::super::surface_pages::guest_ram::{RAM, guest_ram};
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let page = platform.vm().page_size().max(4096);
@@ -826,7 +826,7 @@ mod tests {
 
         use super::super::surface_pages::guest_ram::{RAM, guest_ram};
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let page = platform.vm().page_size().max(4096);

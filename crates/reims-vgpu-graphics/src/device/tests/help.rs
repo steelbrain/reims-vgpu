@@ -61,7 +61,7 @@ fn seqnos(seen: &[Seen]) -> Vec<u64> {
 
 impl Host for HelpHost {
     fn raise_interrupt(&self, _vector: u32) {}
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         if header.r#type != RGFX_CMD_COMMAND_BUFFER {
             let slow = self.slow.lock().get(&header.seqno).copied();

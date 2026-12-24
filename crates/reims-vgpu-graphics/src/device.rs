@@ -13,7 +13,7 @@
 //! (creates and destroys, `QUEUE_CREATE`, `CONTEXT_CLOSE`), which the control thread hands, with
 //! no ring held, to the lane of the process's context (`lanes`): the context's lane carries its
 //! messages out in ring order, handing its creates and destroys to the host's decoder
-//! ([`Host::stage3_message`]), so one context's slow message holds up only its own later ones.
+//! ([`Host::metal_message`]), so one context's slow message holds up only its own later ones.
 //! Each display's presents' lane carries its `PRESENT_SURFACE`s out, in ring order, and a block's
 //! lane the block's `SURFACE_PAGES` and `SURFACE_DOWNLOAD`s, whichever process posted them, but for
 //! a download the host carries out on the control thread, where the block's lane has nothing left
@@ -64,7 +64,7 @@
 //! may write the ring once the create returns. The host is told of the queue then too, before the
 //! answer ([`Host::queue_made`]): a buffer of another queue may name the queue's buffers from the
 //! answer on, before the queue's thread has had the host make its handle. The thread first has
-//! the host make the queue's handle (the `QUEUE_CREATE` handed to [`Host::stage3_message`]), then
+//! the host make the queue's handle (the `QUEUE_CREATE` handed to [`Host::metal_message`]), then
 //! takes the queue's
 //! submission ring with the same `consumer_idle` handshake the control thread uses, hands each
 //! `COMMAND_BUFFER` to the host with a [`CompletionPoster`] onto the queue's completion ring (a
@@ -119,7 +119,7 @@
 //! ([`Host::answer_command_buffer`]), which the host may answer there: it posts the buffer's
 //! `CB_SUBMITTED`, raising the queue's vector inside the call. The buffer stays on the ring, and
 //! the service thread takes it next, as it takes any, and hands it to the host
-//! ([`Host::stage3_message`]) without waiting for ring 0 again: the doorbell's thread found ring 0
+//! ([`Host::metal_message`]) without waiting for ring 0 again: the doorbell's thread found ring 0
 //! carried out as far as the buffer waits for. The offer is made only where nothing need be
 //! waited for and nothing allocated: no lock of the device's is held elsewhere (each is tried; the
 //! queues' table, held elsewhere, is waited for as [`Device::mmio_write`] waits for it, and no
@@ -424,7 +424,7 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
 /// device's own: the queue's completion ring posts its `CB_SCHEDULED`s quiet, `ring`'s module
 /// doc) and [`RGFX_QUEUE_UNSHARED`]; with [`QUEUE_FLAGS_EXT`], every flag the host carries out, so
 /// a create that asks for any other flag is refused. The host hands a queue's flags to
-/// [`Host::stage3_message`] in its `QUEUE_CREATE`'s tail.
+/// [`Host::metal_message`] in its `QUEUE_CREATE`'s tail.
 const QUEUE_FLAGS: &[(u32, u64)] = &[
     (
         RGFX_QUEUE_QUIET_SCHEDULED,
@@ -462,7 +462,7 @@ const VT_RING: RingAt = RingAt {
 /// device at once, but [`Host::surface_downloaded`], which waits for nothing and calls nothing
 /// of the device's: it is asked with the control rings' locks held (a reset waits for the
 /// submission ring's). Of its own the device holds otherwise only a command queue's claim on its
-/// messages, around [`Host::stage3_message`] and [`Host::answer_command_buffer`] of the queue's
+/// messages, around [`Host::metal_message`] and [`Host::answer_command_buffer`] of the queue's
 /// messages and the raises inside them; a call of the device's only tries it.
 pub trait Host: Send + Sync + 'static {
     /// Raise MSI-X vector `vector`, the vector of the completion ring an event was published on
@@ -485,7 +485,7 @@ pub trait Host: Send + Sync + 'static {
     /// buffer of the context it had committed has finished, from any thread: the kext then gives
     /// the context's blocks out again. Called on the context's lane, in ring order, after the
     /// context's queues were ended. The default drops nothing and answers at once, for a host with
-    /// no stage-3 decoder.
+    /// no Metal decoder.
     fn context_closed(&self, context: u32, answer: CompleteAnswer) {
         let _ = context;
         answer.answer(RGFX_STATUS_OK);
@@ -503,7 +503,7 @@ pub trait Host: Send + Sync + 'static {
     /// system. Called on the
     /// context's lane, in ring order, after the lanes of the other contexts that held the block,
     /// and the block's own lane, have carried out what they were handed before it.
-    /// The default answers OK at once, for a host with no stage-3 decoder.
+    /// The default answers OK at once, for a host with no Metal decoder.
     fn block_released(&self, release: &RgfxBlockRelease, answer: CompleteAnswer) {
         let _ = release;
         answer.answer(RGFX_STATUS_OK);
@@ -519,7 +519,7 @@ pub trait Host: Send + Sync + 'static {
     /// unshare comes after the release, once that holder's lane has carried out what it was
     /// handed before the release. Never twice for one hold: an unshare that comes after the
     /// release or the close is not handed on.
-    /// The default does nothing, for a host with no stage-3 decoder.
+    /// The default does nothing, for a host with no Metal decoder.
     fn block_unshared(&self, unshare: &RgfxBlockGrant) {
         let _ = unshare;
     }
@@ -616,7 +616,7 @@ pub trait Host: Send + Sync + 'static {
     /// queue's service thread that has not yet seen its end may still hand the host a message of
     /// the queue's after this: its poster is then [`CompletionPoster::stale`], which the host
     /// checks under the lock this takes, and carries nothing of it out. The default does
-    /// nothing, for a host with no stage-3 decoder.
+    /// nothing, for a host with no Metal decoder.
     fn device_reset(&self) {}
 
     /// The device was reset ([`Device::reset`], or the guest's `STATUS` 0): before the reset
@@ -633,7 +633,7 @@ pub trait Host: Send + Sync + 'static {
     fn reset_settles(&self) {}
 
     /// The device's feature bits, which `FEATURES_LO` and `FEATURES_HI` read: the
-    /// `RGFX_FEATURE_*` the host carries out. The default is none, for a host with no stage-3
+    /// `RGFX_FEATURE_*` the host carries out. The default is none, for a host with no Metal
     /// decoder.
     fn features(&self) -> u64 {
         0
@@ -642,7 +642,7 @@ pub trait Host: Send + Sync + 'static {
     /// The feature bits 64 to 95 the host carries out, which `FEATURES_EXT` reads: the
     /// `RGFX_FEATURE_EXT_*` a guest uses with no take, and those it takes in
     /// `DRIVER_FEATURES_EXT` ([`TAKEN_EXT_FEATURES`]). The default is none, for a host with no
-    /// stage-3 decoder.
+    /// Metal decoder.
     fn features_ext(&self) -> u32 {
         0
     }
@@ -741,7 +741,7 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
-    /// Hands a stage-3 message to the host's decoder: from ring 0, on its context's lane, an
+    /// Hands a Metal message to the host's decoder: from ring 0, on its context's lane, an
     /// object-lifecycle create or destroy (on one of ring 0's threads, or, for a
     /// `BUFFER_AT_OFFSET` or an `OBJECT_DESTROY` of no queue, on the service thread of a queue of
     /// the context whose command buffer waits for it, `lanes`); for a command queue, on its
@@ -755,8 +755,8 @@ pub trait Host: Send + Sync + 'static {
     /// message may be carried out after this returns (a pipeline compile on the host's own
     /// threads, so ring 0 goes on meanwhile): the host then posts its reply when it is done, from
     /// that thread, and holds a later command buffer that names its object until it is. The
-    /// default does nothing, for a host with no stage-3 decoder.
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    /// default does nothing, for a host with no Metal decoder.
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let _ = (completion, message);
     }
 
@@ -780,7 +780,7 @@ pub trait Host: Send + Sync + 'static {
     /// is answered, so before the guest's processes know the queue, whose buffers a buffer of
     /// another queue may name from the answer on. The queue's service thread may hand the host the
     /// queue's create, and the buffers published before it, before or after this
-    /// ([`Host::stage3_message`]). [`CompletionPoster::published_seqno`] reads what the queue's
+    /// ([`Host::metal_message`]). [`CompletionPoster::published_seqno`] reads what the queue's
     /// submission ring has published, until the queue ends. Not called for a create the device
     /// refuses. The default does nothing.
     fn queue_made(&self, completion: &CompletionPoster) {
@@ -803,7 +803,7 @@ pub trait Host: Send + Sync + 'static {
     /// where it refuses it, the writes reach the device's write. Whether it took the route, so
     /// the device counts it among its [`MAX_DOORBELL_ROUTES`]; false where it refuses it. Asked
     /// only where the guest's driver took [`RGFX_FEATURE_DOORBELL_ASKS`], on the queue's service
-    /// thread once it has handed the host the queue's create ([`Host::stage3_message`]), before
+    /// thread once it has handed the host the queue's create ([`Host::metal_message`]), before
     /// or after the create is answered, holding no lock of the device's but the queue's
     /// `routing`, which no function a host calls takes: it may wait for a lock the host holds
     /// while it calls the device (the module doc, "Routed doorbells"). A snapshot's load
@@ -843,14 +843,14 @@ pub trait Host: Send + Sync + 'static {
 
     /// Hands a `COMMAND_BUFFER` from a command queue's own submission ring, or from the block a
     /// `COMMAND_BUFFER_IN_REGION` there names, to the host's decoder, on the queue's service
-    /// thread, as [`Host::stage3_message`] hands a message: `message` is the copy the device took
+    /// thread, as [`Host::metal_message`] hands a message: `message` is the copy the device took
     /// of it out of the region (the region's module doc), which the host keeps for as long as it
     /// carries the buffer out (on a thread of its own, after this returns), so it copies the
     /// message no more. `claim` is the queue's claim on its ring's messages, held into the call:
     /// a host that carries out more of the buffer here than its begin, which places it among the
     /// queue's buffers, lets it go first ([`QueueClaim::let_go`]), so the queue's next buffer is
     /// answered meanwhile as it would be with that work on a thread of the host's. The default
-    /// hands the message to [`Host::stage3_message`], the claim held.
+    /// hands the message to [`Host::metal_message`], the claim held.
     fn command_buffer(
         &self,
         completion: &CompletionPoster,
@@ -858,7 +858,7 @@ pub trait Host: Send + Sync + 'static {
         claim: &mut QueueClaim<'_>,
     ) {
         let _ = claim;
-        self.stage3_message(completion, &message);
+        self.metal_message(completion, &message);
     }
 
     /// Hands a `SCHEDULED_ASK` from a command queue's own submission ring to the host, on the
@@ -894,7 +894,7 @@ pub trait Host: Send + Sync + 'static {
     /// control thread as it hands a present to its display's presents' lane, with the lanes' lock
     /// held, so the present waits for the lanes whose messages before it change them
     /// (`device::lanes`): it waits for nothing and calls nothing of the device's. The default names
-    /// none, for a host with no stage-3 decoder.
+    /// none, for a host with no Metal decoder.
     fn surface_textures(&self, iosurface_id: u32) -> Vec<u64> {
         let _ = iosurface_id;
         Vec::new()
@@ -944,7 +944,7 @@ pub trait Host: Send + Sync + 'static {
     /// not before. `generation`, where the present carries one, is the CPU's generation of the
     /// surface ([`RgfxPresentSurfaceGen`]): a surface with a device cache shows its pages as of
     /// it. The default shows nothing and answers at once, refusing every surface but 0, for a
-    /// host with no stage-3 decoder.
+    /// host with no Metal decoder.
     fn present_surface(
         &self,
         display: u32,
@@ -3465,7 +3465,7 @@ impl CompleteAnswer {
     }
 }
 
-/// A handle that posts events from any thread onto the completion ring of the ring a stage-3
+/// A handle that posts events from any thread onto the completion ring of the ring a Metal
 /// message came from: a command queue's (the decoder's command-buffer completions for buffers
 /// submitted on that queue, which the GPU raises on a thread of its own), or the control one (a
 /// pipeline create's reflection). It writes the message and raises the ring's MSI-X vector where
@@ -6560,7 +6560,7 @@ impl Shared {
     fn queue_service(&self, queue: &Arc<QueueShared>) {
         let poster = self.queue_poster(queue);
         // The host makes the queue's handle first, so a command buffer on it can name it.
-        self.host.stage3_message(&poster, &queue.create_message());
+        self.host.metal_message(&poster, &queue.create_message());
         // Then its doorbell's route, which may wait for the host's lock (QEMU's BQL): here, so the
         // create's answer and its lane wait for none of it. Until the host takes the route, the
         // guest's doorbells come through the device's write.
@@ -6605,7 +6605,7 @@ impl Shared {
                     ),
                     obj_id: queue.obj_id,
                 };
-                self.host.stage3_message(poster, destroy.as_bytes());
+                self.host.metal_message(poster, destroy.as_bytes());
             }
         }
         self.queues

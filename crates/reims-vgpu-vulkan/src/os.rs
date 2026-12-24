@@ -137,7 +137,7 @@ pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::{learn_dma_buf_granule, views_need_files};
 /// The Objective-C runtime's autorelease pool, pushed and popped around each unit of work
-/// ([`crate::core::rt::Pool`]), on macOS (`os/macos.rs`).
+/// ([`crate::core::work::Pool`]), on macOS (`os/macos.rs`).
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{pool_pop, pool_push};
 /// An autorelease pool's push: nothing where no Objective-C runs, its token null.

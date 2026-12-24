@@ -3,7 +3,7 @@
 //! free under the contract, and nothing the guest sees changes.
 //!
 //! A render, mesh render or compute pipeline create waits from the host's take of it from ring 0,
-//! on its context's lane (`GraphicsControl::handle_stage3`), to its reply's post: by the compile's
+//! on its context's lane (`GraphicsControl::handle_metal`), to its reply's post: by the compile's
 //! thread (`GraphicsControl::post_reply`), by ring 0's for a create refused as it is prepared, or
 //! by the thread that ends the fill a held create waits for. Its process waits for that reply
 //! (`compile`, "Order"). Render and compute creates are counted together. Each reply counts one

@@ -67,7 +67,7 @@ table is retired and not reused.
 | D17 | One platform instance per process (`RtPlatform`), a singleton in production (`reims-vgpu/src/singleton.rs`). | Process-wide where the platform holds one state per process (its devices by registry ID, its compiled shaders); every test hermetic. |
 | D18 | The guest's RAM is reached only through the host's mapping of it, by copies and the platform's imports; there is never a Rust reference into guest memory (15.1). | The guest writes concurrently; a Rust reference into memory another writer changes is undefined behaviour. |
 | D19 | Integer widths and wrap points are visible: std's `wrapping_*`, `overflowing_*`, `checked_*`, `From`/`TryFrom`, and `num::` for the few with odd semantics (17.4). | Widths and wrap points are behaviour. |
-| D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what KosmicKrisp and Foundation autorelease on a Mac (7.4). | What they autorelease must be drained; the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
+| D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`work::Pool`) for what KosmicKrisp and Foundation autorelease on a Mac (7.4). | What they autorelease must be drained; the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
 | D24 | The display's present shaders are the library's own, in Metal Shading Language (`reims-vgpu-vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
 | D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
 | D29 | QEMU's `reims-graphics-pci` is C on the C API, and links the library statically through pkg-config (12). | |
@@ -162,7 +162,7 @@ reims-vgpu-graphics, reims-vgpu-video  <-  reims-vgpu  <-  reims-vgpu-c  <-  QEM
     through `msg::get`, so an exception ends
     the process at its send. An event passed on to AppKit and `setPresentationOptions:` catch
     theirs (`msg::catch`) and go on. Every `define_class!` method and every block posted to the
-    main thread starts with `rt::enter_ours`, which marks the thread as the library's, so a panic
+    main thread starts with `work::enter_ours`, which marks the thread as the library's, so a panic
     there aborts before it unwinds into AppKit.
 - **The device** (`reims-vgpu-graphics`) is the wire and the device's transport (9), with no platform:
   `reims-vgpu` drives the platform from what it carries.
@@ -394,7 +394,7 @@ scope, and the op is refused, logged as a bug; under the test capture it is the 
 API's singleton (`reims-vgpu/src/singleton.rs`) installs a chained panic hook that does this when
 the panicking thread is running the library's code (a worker running one of the library's blocks,
 one of the device's threads, a Metal completion handler or buffer deallocator, a public entry
-point, or a C export, each marked by `rt::enter_ours` or, for its life, `rt::become_ours`; or one of
+point, or a C export, each marked by `work::enter_ours` or, for its life, `work::become_ours`; or one of
 the runtime's threads that serve the device, told by their names), and leaves any other panic, the
 host's own, to the host's hook (D9). Every C export is `extern "C"` and runs its body in `ffi::export`
 (`reims-vgpu-c/src/ffi.rs`), which installs the hook and marks the thread first. `panic = "unwind"`
@@ -427,7 +427,7 @@ std ends the process where it reaches the catch's frame. The callback types stay
 
 | primitive | what it is | kept |
 |---|---|---|
-| serial queues (`reims-vgpu.display`, the display thread, among them) | `rt::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
+| serial queues (`reims-vgpu.display`, the display thread, among them) | `work::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
 | Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, holding none of the committer's locks |

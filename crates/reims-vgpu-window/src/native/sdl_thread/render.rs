@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ash::vk;
-use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, spawn_named};
+use reims_vgpu_vulkan::core::work::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::{SDL_Vulkan_CreateSurface, SDL_Window};

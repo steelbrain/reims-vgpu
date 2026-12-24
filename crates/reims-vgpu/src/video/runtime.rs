@@ -32,7 +32,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, Deadline, MonoTime as CoreTime};
 #[cfg(doc)]
 use reims_vgpu_vulkan::core::platform::os::{Clock, Threads};
-use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, enter_ours};
+use reims_vgpu_vulkan::core::work::{DRIVER_STACK, enter_ours};
 
 /// `P` as a video crate's runtime (module doc).
 pub(crate) struct PlatformRuntime<P: Platform>(Arc<P>);
@@ -93,8 +93,8 @@ mod tests {
     use reims_vgpu_video::core::device_wait::{QUICK_POLL, poll_until};
     use reims_vgpu_video::core::runtime::{Bell, StdRuntime, Unanswered, answer};
     use reims_vgpu_vulkan::RtPlatform;
-    use reims_vgpu_vulkan::core::rt::is_our_thread;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
+    use reims_vgpu_vulkan::core::work::is_our_thread;
 
     use super::*;
 

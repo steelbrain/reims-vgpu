@@ -151,7 +151,7 @@ fn start(writer: &'static Writer) {
     let spawned = std::thread::Builder::new()
         .name("reims-vgpu.trace".into())
         .spawn(move || {
-            crate::core::rt::thread::become_ours();
+            crate::core::work::thread::become_ours();
             let mut spare = Vec::with_capacity(1 << 20);
             loop {
                 std::thread::sleep(FLUSH);

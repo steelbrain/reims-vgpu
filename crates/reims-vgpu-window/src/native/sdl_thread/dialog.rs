@@ -24,8 +24,8 @@
 #[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 
-use reims_vgpu_vulkan::core::rt::spawn_named;
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::work::spawn_named;
 use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::SDL_Window;
 

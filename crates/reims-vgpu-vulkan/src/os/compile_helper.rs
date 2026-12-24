@@ -620,7 +620,7 @@ impl Helper {
         // Its place is taken here, on the caller's thread, so the helpers wait in the order they
         // were started, whatever order their threads run in.
         let place = Place::join(&run.seats.guard);
-        crate::core::rt::spawn_driver("reims-vgpu.compile-helper", move || {
+        crate::core::work::spawn_driver("reims-vgpu.compile-helper", move || {
             let (end, footprints, said) = watch(run, talk, place, &theirs);
             theirs.state.lock().end = Some(end.clone());
             theirs.changed.notify_all();
@@ -997,7 +997,7 @@ fn start_talk<T: Send + 'static>(
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("the process has no pipes"));
     };
-    crate::core::rt::spawn_driver("reims-vgpu.compile-helper-talk", move || {
+    crate::core::work::spawn_driver("reims-vgpu.compile-helper-talk", move || {
         host::mask_broken_pipes();
         refusing(|| talk(stdin, stdout)).ok()
     })

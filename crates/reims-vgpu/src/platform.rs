@@ -4,7 +4,7 @@
 //! **The display thread.** A graphics device queues its host's cursor callbacks onto one core
 //! [`SerialQueue`], made at the process's first device whose host takes them (`graphics`'
 //! `HostCursor`), so every display callback of the process runs one at a time in the order it
-//! was queued. The queue's worker exits after [`reims_vgpu_vulkan::core::rt::queue::IDLE_EXIT`] idle and
+//! was queued. The queue's worker exits after [`reims_vgpu_vulkan::core::work::queue::IDLE_EXIT`] idle and
 //! the next job starts another. The library never waits for it, and a queue's drop joins nothing.
 //!
 //! **By platform.** The rt platform's `ApiPlatform` is `platform/rt.rs`; on Linux the dma-bufs
@@ -17,8 +17,8 @@ use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::values::{PagesAccess, TextureDesc};
-use reims_vgpu_vulkan::core::rt::SerialQueue;
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::work::SerialQueue;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use crate::memory::MemoryMap;

@@ -26,7 +26,7 @@ use crate::core::platform::os::vm::HostVm;
 use crate::core::platform::types::MtlSize;
 use crate::core::platform::values::{RateMapDesc, RenderPassDesc, TextureDesc};
 use crate::core::platform::{Handle, ObjId, Platform};
-use crate::core::rt::SerialQueue;
+use crate::core::work::SerialQueue;
 
 /// The fake's device registry ID (`-[MTLDevice registryID]`).
 pub const FAKE_REGISTRY_ID: u64 = 0x1_0000_0f00;

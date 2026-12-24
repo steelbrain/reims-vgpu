@@ -4367,7 +4367,7 @@ mod tests {
             op(RGFX_OP_COMPUTE_DISPATCH_THREADS, dispatch.as_bytes())
         }
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();

@@ -32,7 +32,7 @@ impl Host for TimesHost {
     fn trace(&self, kind: &'static str, values: &[u64]) {
         self.0.events.lock().push((kind, values.to_vec()));
     }
-    fn stage3_message(&self, completion: &crate::device::CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &crate::device::CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         if header.r#type != RGFX_CMD_COMMAND_BUFFER {
             return;

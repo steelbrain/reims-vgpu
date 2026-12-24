@@ -1,4 +1,4 @@
-//! The stage-3 device-info caps blob: the host fills [`RgfxDeviceInfo`] from the
+//! The device-info caps blob: the host fills [`RgfxDeviceInfo`] from the
 //! platform's [`DeviceCaps`] and [`IdentityCaps`], so the guest bundle's `MTLDevice`
 //! answers `supportsFamily:` of every family, `supportsFeatureSet:` of every
 //! feature set, its identity (the host GPU's real name among it), the limits and

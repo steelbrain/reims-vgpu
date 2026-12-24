@@ -22,8 +22,8 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
-use reims_vgpu_vulkan::core::rt::spawn_named;
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::work::spawn_named;
 use reims_vgpu_vulkan::os::OsThreads;
 
 use crate::native;

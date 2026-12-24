@@ -33,7 +33,7 @@ use objc2::rc::Retained;
 use objc2_core_graphics::{CGColor, CGColorSpace, kCGColorBlack, kCGColorSpaceSRGB};
 use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::CAMetalLayer;
-use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, spawn_named};
+use reims_vgpu_vulkan::core::work::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
 use reims_vgpu_vulkan::os::msg;

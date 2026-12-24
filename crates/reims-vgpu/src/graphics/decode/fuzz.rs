@@ -5,7 +5,7 @@
 //! scope refuses its op in the product, logged as one, and under the test capture it passes every
 //! scope (`refusals::refusing`), so it fails the target. The decoder must answer every input with
 //! a result: carried out, refused, or a fault in the refusal scope (the decoder's `refusing`, as
-//! `GraphicsDevice::handle_stage3` runs it).
+//! `GraphicsDevice::handle_metal` runs it).
 //!
 //! Each target is a plain `#[test]` over a seeded generator: inputs are made from words that lean
 //! to the values the wire's fields take and the edges past them (object ids the decoder holds, ids
@@ -1600,7 +1600,7 @@ fn function_table(obj_id: u64, entries: u64) -> Vec<u8> {
 
 /// The wire's constants (reims-vgpu-graphics's `wire`), whose `pub const RGFX_CMD_…: u32` lines
 /// name every message type; the decoder's own source, whose `decode` carries a context's messages
-/// out; and the device's, whose `GraphicsControl::handle_stage3` routes ring 0's messages to it.
+/// out; and the device's, whose `GraphicsControl::handle_metal` routes ring 0's messages to it.
 /// The types the fuzz picks are read from them as they are written ([`fuzzed_types`]).
 const WIRE_SOURCE: &str = include_str!("../../../../reims-vgpu-graphics/src/wire.rs");
 const DECODE_SOURCE: &str = include_str!("mod.rs");
@@ -1664,7 +1664,7 @@ fn arm_types(source: &'static str, opens: &str, indent: usize) -> Vec<u32> {
 }
 
 /// The types ring 0 carries out through the decoder's own calls outside `decode`, as
-/// `GraphicsControl::handle_stage3` routes them: the queries and creates it answers at once, and
+/// `GraphicsControl::handle_metal` routes them: the queries and creates it answers at once, and
 /// the creates the ICB worker answers ([`carry_out`]).
 const ANSWERED: [u32; 20] = [
     RGFX_CMD_LIBRARY_LOOKUP,
@@ -1712,7 +1712,7 @@ fn message_type(rng: &mut Rng) -> u32 {
     types[rng.below(types.len() as u64) as usize]
 }
 
-/// `m` carried out as ring 0 carries it out (`GraphicsControl::handle_stage3`): one of
+/// `m` carried out as ring 0 carries it out (`GraphicsControl::handle_metal`): one of
 /// [`ANSWERED`] through the decoder's call that answers it, on a decoder of the sender's context
 /// made for the call; the rest by `decode`, an `ICB_SLOTS_IN_PAGES` after the read of the
 /// pipelines its slots name, which ring 0 waits for first. An answer of OK is carried out, one of
@@ -3993,16 +3993,16 @@ fn the_known_tags_are_the_wire_s() {
 }
 
 /// The fuzz's messages reach every type ring 0 carries out through the decoder: each type
-/// `decode`'s arms take and each `GraphicsControl::handle_stage3` routes ([`CONTROL_SOURCE`])
-/// is one [`fuzzed_types`] picks, and each of [`ANSWERED`] is one `handle_stage3` routes.
+/// `decode`'s arms take and each `GraphicsControl::handle_metal` routes ([`CONTROL_SOURCE`])
+/// is one [`fuzzed_types`] picks, and each of [`ANSWERED`] is one `handle_metal` routes.
 #[test]
 fn the_fuzz_s_types_are_every_one_ring_0_carries_out() {
     let fuzzed = fuzzed_types();
     let decoded = arm_types(DECODE_SOURCE, "    fn handle(", 12);
-    let routed = arm_types(CONTROL_SOURCE, "    fn handle_stage3(", 12);
+    let routed = arm_types(CONTROL_SOURCE, "    fn handle_metal(", 12);
     assert!(
         decoded.contains(&RGFX_CMD_QUEUE_CREATE) && routed.contains(&RGFX_CMD_LIBRARY_LOOKUP),
-        "the arms were not read: decode {decoded:#x?}, handle_stage3 {routed:#x?}"
+        "the arms were not read: decode {decoded:#x?}, handle_metal {routed:#x?}"
     );
     let unfuzzed: Vec<String> = (decoded.iter().chain(&routed))
         .filter(|t| !fuzzed.contains(t))
@@ -4013,9 +4013,6 @@ fn the_fuzz_s_types_are_every_one_ring_0_carries_out() {
         "types ring 0 carries out that the fuzz never picks: {unfuzzed:?}"
     );
     for t in ANSWERED {
-        assert!(
-            routed.contains(&t),
-            "{t:#x} is no type handle_stage3 routes"
-        );
+        assert!(routed.contains(&t), "{t:#x} is no type handle_metal routes");
     }
 }

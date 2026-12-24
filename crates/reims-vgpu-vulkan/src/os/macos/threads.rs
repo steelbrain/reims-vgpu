@@ -167,7 +167,7 @@ mod tests {
     /// still there
     #[test]
     fn what_a_block_autoreleases_goes_once_its_queue_ran_dry() {
-        use crate::core::rt::SerialQueue;
+        use crate::core::work::SerialQueue;
         use objc2::rc::Retained;
         use objc2::runtime::NSObject;
 
@@ -203,7 +203,7 @@ mod tests {
     /// thread and a queue's worker.
     mod a_raising_block_dies_uncaught {
         use super::*;
-        use crate::core::rt::SerialQueue;
+        use crate::core::work::SerialQueue;
 
         /// Prints `DROPPED` when dropped: a block's capture.
         struct Tracer;

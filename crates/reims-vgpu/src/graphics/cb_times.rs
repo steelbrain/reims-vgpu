@@ -5,7 +5,7 @@
 //! the host observes.
 //!
 //! - **The take**: `command buffer taken: context C queue Q seqno S at T us`, as the host takes a
-//!   queue's `COMMAND_BUFFER` off its ring ([`super::GraphicsControl`]'s `handle_stage3`), before
+//!   queue's `COMMAND_BUFFER` off its ring ([`super::GraphicsControl`]'s `handle_metal`), before
 //!   it waits for anything (a no-copy buffer of its context being made on the surface worker, a
 //!   pipeline still compiling).
 //! - **The answer**: `command buffer answered: context C queue Q seqno S at T us`, once its

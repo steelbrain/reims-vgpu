@@ -148,7 +148,7 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
 }
 
 /// Whether `message` is carried out with no ring held ([`unheld`]): the object lifecycle the
-/// accelerator kext posts on ring 0 (every stage-3 type from `QUEUE_CREATE` below
+/// accelerator kext posts on ring 0 (every Metal type from `QUEUE_CREATE` below
 /// `COMMAND_BUFFER`), and `PRESENT_SURFACE`, which the host may answer at once, raising the
 /// interrupt, or carry out under locks of its own, with the `DISPLAY_COLOR`s that stage its
 /// colour, which ride its display's presents' lane with it.
@@ -207,7 +207,7 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
             if !queue {
                 shared
                     .host
-                    .stage3_message(&shared.control_poster(epoch), &message.bytes);
+                    .metal_message(&shared.control_poster(epoch), &message.bytes);
             }
             None
         }
@@ -361,7 +361,7 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
         _ => {
             shared
                 .host
-                .stage3_message(&shared.control_poster(epoch), &message.bytes);
+                .metal_message(&shared.control_poster(epoch), &message.bytes);
             None
         }
     }

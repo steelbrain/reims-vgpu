@@ -1137,7 +1137,7 @@ impl Pool {
         let spawn = |name: &str, f: fn(&Arc<Shared>, &dyn BlockSource)| {
             let shared = Arc::clone(&shared);
             let source = Arc::clone(&source);
-            reims_vgpu_vulkan::core::rt::spawn_driver(name, move || {
+            reims_vgpu_vulkan::core::work::spawn_driver(name, move || {
                 reims_vgpu_vulkan::pacing::name_this_thread();
                 f(&shared, source.as_ref())
             })

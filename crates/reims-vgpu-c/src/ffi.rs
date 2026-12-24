@@ -17,7 +17,7 @@
 //! around an ABI that unwinds.
 
 use reims_vgpu_vulkan::core::raise::death::{DeathId, fatal};
-use reims_vgpu_vulkan::core::rt::enter_ours;
+use reims_vgpu_vulkan::core::work::enter_ours;
 
 mod catch;
 

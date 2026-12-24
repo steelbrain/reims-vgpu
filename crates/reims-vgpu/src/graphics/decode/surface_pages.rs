@@ -4374,7 +4374,7 @@ pub(super) mod tests {
         memory.identity().when_gone(move || {
             let look = HeldCall::new();
             vm.hold_view_room(look.clone());
-            reims_vgpu_vulkan::core::rt::spawn_named(
+            reims_vgpu_vulkan::core::work::spawn_named(
                 &*threads,
                 "reims-vgpu.test",
                 512 * 1024,

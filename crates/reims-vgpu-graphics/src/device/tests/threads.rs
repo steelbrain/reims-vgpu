@@ -53,7 +53,7 @@ impl GateHost {
 
 impl Host for GateHost {
     fn raise_interrupt(&self, _vector: u32) {}
-    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, _completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         let mut gated = self.0.state.lock();
         gated.seen += 1;

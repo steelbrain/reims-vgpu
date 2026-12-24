@@ -12,7 +12,7 @@
 use std::sync::{Arc, Once, OnceLock};
 
 use reims_vgpu_vulkan::RtPlatform;
-use reims_vgpu_vulkan::core::rt::{is_our_thread, spawn_driver};
+use reims_vgpu_vulkan::core::work::{is_our_thread, spawn_driver};
 use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
 
 static PLATFORM: OnceLock<Arc<RtPlatform>> = OnceLock::new();
@@ -55,7 +55,7 @@ pub fn platform() -> Arc<RtPlatform> {
 /// shortest CPU slice it grants on Linux, and for the walk threads' QoS class on macOS
 /// (`reims_vgpu_vulkan::os::ask_wake_slice`).
 fn device_thread_started() {
-    reims_vgpu_vulkan::core::rt::become_ours();
+    reims_vgpu_vulkan::core::work::become_ours();
     reims_vgpu_vulkan::pacing::name_this_thread();
     reims_vgpu_vulkan::os::ask_wake_slice();
 }
@@ -85,7 +85,7 @@ pub(crate) fn hook_message(info: &dyn std::fmt::Display) -> String {
 
 /// Installs the panic hook of architecture 6.5, once per process. A panic is a bug, and a panic
 /// in the library's code (on one of its threads, in one of its queue blocks, in a Metal completion
-/// handler, inside a public entry point or a C export, each marked by `rt::enter_ours`, or on one
+/// handler, inside a public entry point or a C export, each marked by `work::enter_ours`, or on one
 /// of the runtime's threads that serve the device, [`RUNTIME_THREADS`]) ends the
 /// process as a death does: one line on stderr, then `abort()`, before anything unwinds, so no
 /// panic crosses into the host's frames and no drop runs first. Inside a refusal scope (the
@@ -143,7 +143,7 @@ mod tests {
         if std::env::var_os("RVG_SCOPED_PANIC_CHILD").is_some() {
             reims_vgpu_vulkan::core::testkit::capture::set_capture_enabled(false);
             install_panic_hook();
-            let _ours = reims_vgpu_vulkan::core::rt::enter_ours();
+            let _ours = reims_vgpu_vulkan::core::work::enter_ours();
             let r: Result<(), _> = refusing(|| panic!("in a guest op"));
             assert_eq!(r.unwrap_err().id, DeathId::Panic);
             let _ = std::io::Write::write_all(&mut std::io::stderr(), b"the process goes on\n");
@@ -176,7 +176,7 @@ mod tests {
             let b = platform();
             assert!(Arc::ptr_eq(&a, &b));
             // The hook is in: a panic on our thread now aborts.
-            let _ours = reims_vgpu_vulkan::core::rt::enter_ours();
+            let _ours = reims_vgpu_vulkan::core::work::enter_ours();
             panic!("after platform()");
         }
         let out = child(
@@ -205,7 +205,7 @@ mod tests {
                 }
             }
             install_panic_hook();
-            let _ours = reims_vgpu_vulkan::core::rt::enter_ours();
+            let _ours = reims_vgpu_vulkan::core::work::enter_ours();
             let _l = Loud;
             panic!("ours panic");
         }

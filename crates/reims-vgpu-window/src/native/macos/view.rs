@@ -49,7 +49,7 @@ use objc2_core_foundation::{CGFloat, CGPoint};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CAMetalLayer;
-use reims_vgpu_vulkan::core::rt::enter_ours;
+use reims_vgpu_vulkan::core::work::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::cursor::CursorCache;

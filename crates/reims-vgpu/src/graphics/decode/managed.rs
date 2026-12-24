@@ -2524,7 +2524,7 @@ mod tests {
         use crate::platform::ApiPlatform;
         use crate::pool::{Pool as SharedPool, PoolConfig, PoolHost};
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();

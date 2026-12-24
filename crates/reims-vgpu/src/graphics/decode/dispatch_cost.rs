@@ -566,7 +566,7 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
             })
             .collect::<Vec<_>>()
     };
-    let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+    let _pool = reims_vgpu_vulkan::core::work::Pool::here();
     // On a Mac, the thread asks for the performance cores, which an efficiency core's slower
     // dispatches would otherwise mix into the figures.
     #[cfg(target_os = "macos")]

@@ -405,7 +405,7 @@ impl<P: ApiPlatform> Bench<P> {
 #[allow(clippy::disallowed_methods)] // a measurement: real time is what it measures
 fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
     let shape = bench.shape;
-    let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+    let _pool = reims_vgpu_vulkan::core::work::Pool::here();
     // On a Mac, the thread asks for the performance cores, as a lane's thread is mostly on one.
     #[cfg(target_os = "macos")]
     // SAFETY: sets this thread's own class, which takes no pointer.

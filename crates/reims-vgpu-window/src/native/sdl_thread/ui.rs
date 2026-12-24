@@ -107,8 +107,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use reims_vgpu_vulkan::core::rt::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
+use reims_vgpu_vulkan::core::work::{DRIVER_STACK, spawn_named};
 use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::*;

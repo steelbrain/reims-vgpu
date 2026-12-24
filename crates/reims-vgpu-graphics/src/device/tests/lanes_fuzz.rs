@@ -139,7 +139,7 @@ impl Host for FuzzHost {
         let seen = self.seen.lock();
         (seen.named.get(&iosurface_id)).map_or_else(Vec::new, |t| t.iter().copied().collect())
     }
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         self.carry_out(header.seqno, |seen| match header.r#type {
             RGFX_CMD_TEXTURE_FROM_IOSURFACE => {

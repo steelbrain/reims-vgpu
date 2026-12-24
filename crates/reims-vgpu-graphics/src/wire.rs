@@ -6287,7 +6287,7 @@ pub struct RgfxPipelineReflection {
     pub flags: u32,
 }
 
-// The stage-3 messages' layout.
+// The Metal messages' layout.
 const _: () = {
     use core::mem::size_of;
     assert!(RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize == size_of::<RgfxQueueCreate>());

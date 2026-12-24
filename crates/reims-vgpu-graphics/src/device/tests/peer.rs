@@ -73,7 +73,7 @@ impl Host for PeerHost {
     fn features_ext(&self) -> u32 {
         self.features_ext
     }
-    fn stage3_message(&self, completion: &CompletionPoster, message: &[u8]) {
+    fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
         if header.r#type == RGFX_CMD_QUEUE_CREATE {
             self.creates.lock().push(message.to_vec());

@@ -1,4 +1,4 @@
-//! The stage-3 Metal-call decoder: it reads the guest bundle's serialised Metal
+//! The Metal-call decoder: it reads the guest bundle's serialised Metal
 //! calls off a command queue's ring and drives the library's `Platform`
 //! (docs/graphics-kext/design.md, "Stage 3 wire protocol"). It is generic over
 //! the platform: the Vulkan platform in the library, the testkit's fake one in tests.
@@ -1056,10 +1056,10 @@ pub(crate) const TABLES_LET_GO: &str = "reims-vgpu.graphics-tables-let-go";
 fn let_go_off_thread<P: Platform>(shared: Arc<Shared<P>>) {
     if let Some(last) = Arc::into_inner(shared) {
         let threads = last.platform.threads().handle();
-        reims_vgpu_vulkan::core::rt::spawn_named(
+        reims_vgpu_vulkan::core::work::spawn_named(
             &*threads,
             TABLES_LET_GO,
-            reims_vgpu_vulkan::core::rt::DRIVER_STACK,
+            reims_vgpu_vulkan::core::work::DRIVER_STACK,
             move || drop(last),
         );
     }
@@ -1742,7 +1742,7 @@ impl LentView {
     }
 }
 
-/// The stage-3 decoder: a handle on the device's [`Shared`] state through which one message is
+/// The Metal decoder: a handle on the device's [`Shared`] state through which one message is
 /// carried out, with the message's sender and the sinks its records go to. It holds what the
 /// message named (its views of its contexts' tables, [`tables::View`]) until it drops, or until
 /// a new message begins on it ([`Self::decode`]) or it ends ([`Self::end_message`]), and a command
@@ -13062,7 +13062,7 @@ lacks {part}"
         use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
         use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsRange};
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let library = device.new_library(PROBE_LIBRARY).unwrap().unwrap();
         let f = library.new_function(kernel).unwrap();
         let state = device

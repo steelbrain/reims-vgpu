@@ -1,7 +1,7 @@
 //! `spawn_named` (a named thread of core's) and the "our thread" marker the panic hook reads.
 //!
 //! Core asks the platform's `Threads` for the threads it runs on (D35): named threads here,
-//! and each serial queue's worker (`rt::queue`). This wrapper adds what such a thread needs:
+//! and each serial queue's worker (`work::queue`). This wrapper adds what such a thread needs:
 //! the "ours" mark the panic hook reads (6.5), the thread's own last-resort pool, and, in tests,
 //! the creator's death slot. Its body starts with no handler.
 
@@ -90,7 +90,7 @@ pub fn on_driver_stack<T: Send>(name: &str, body: impl FnOnce() -> T + Send) -> 
 
 /// A detached thread named `name` with `stack_size` bytes of stack, from the platform's
 /// [`Threads::spawn`], whose body runs marked as ours, with the thread's last-resort real pool,
-/// which is popped once `body` returns ([`crate::core::rt::pool::drain_thread_end`]).
+/// which is popped once `body` returns ([`crate::core::work::pool::drain_thread_end`]).
 pub fn spawn_named(
     threads: &dyn Threads,
     name: &'static str,
@@ -99,9 +99,9 @@ pub fn spawn_named(
 ) {
     let slot = TestSlot::current();
     let run = move || {
-        crate::core::rt::pool::drain_idle();
+        crate::core::work::pool::drain_idle();
         body();
-        crate::core::rt::pool::drain_thread_end();
+        crate::core::work::pool::drain_thread_end();
     };
     threads.spawn(
         name,

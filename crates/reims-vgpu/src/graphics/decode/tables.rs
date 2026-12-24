@@ -1749,7 +1749,7 @@ mod tests {
         use super::super::draw_cost::fixture;
         use crate::platform::ApiPlatform as _;
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = RtPlatform::process();
         let device = (platform.metal_device(None)).expect("an rt device on the GPU it holds");
         let kernel = fixture::<RtPlatform>(&device, "rel");

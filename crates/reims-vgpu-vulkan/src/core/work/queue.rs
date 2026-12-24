@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::core::platform::os::Threads;
-use crate::core::rt::pool;
-use crate::core::rt::thread::{DRIVER_STACK, TestSlot, become_ours};
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
+use crate::core::work::pool;
+use crate::core::work::thread::{DRIVER_STACK, TestSlot, become_ours};
 
 /// How long a worker waits with nothing to do before it ends.
 pub const IDLE_EXIT: Duration = Duration::from_secs(5);
@@ -169,9 +169,9 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::core::raise::death::DeathSite;
-    use crate::core::rt::thread::is_our_thread;
-    use crate::core::rt::thread::test_threads::StdThreads;
     use crate::core::testkit::capture::{expect_death, raise};
+    use crate::core::work::thread::is_our_thread;
+    use crate::core::work::thread::test_threads::StdThreads;
     use std::sync::mpsc;
 
     const WAIT: Duration = Duration::from_secs(10);

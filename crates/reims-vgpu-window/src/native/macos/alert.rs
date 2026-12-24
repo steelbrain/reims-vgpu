@@ -18,7 +18,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
-use reims_vgpu_vulkan::core::rt::enter_ours;
+use reims_vgpu_vulkan::core::work::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::app::activate;

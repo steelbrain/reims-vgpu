@@ -50,7 +50,7 @@ use objc2_foundation::{
     NSActivityOptions, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSObject,
     NSObjectProtocol, NSProcessInfo, NSString, NSUserDefaults, ns_string,
 };
-use reims_vgpu_vulkan::core::rt::enter_ours;
+use reims_vgpu_vulkan::core::work::enter_ours;
 use reims_vgpu_vulkan::os::msg;
 
 use super::main_thread::{self, MainOnly, ns_text, responds, shared_app};

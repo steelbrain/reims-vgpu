@@ -85,13 +85,13 @@ mod tests {
     #[test]
     fn a_queues_worker_is_named_after_its_queue() {
         let th = FakeThreads::default();
-        let queue = crate::core::rt::SerialQueue::new(&th, "reims-vgpu.test-queue");
+        let queue = crate::core::work::SerialQueue::new(&th, "reims-vgpu.test-queue");
         let (tx, rx) = mpsc::channel();
         queue.exec_async(move || {
             let _ = tx.send(std::thread::current().name().map(str::to_owned));
         });
         assert_eq!(rx.recv().unwrap().as_deref(), Some("reims-vgpu.test-queue"));
-        let stack = crate::core::rt::DRIVER_STACK;
+        let stack = crate::core::work::DRIVER_STACK;
         assert_eq!(th.spawned(), [("reims-vgpu.test-queue", stack)]);
     }
 }

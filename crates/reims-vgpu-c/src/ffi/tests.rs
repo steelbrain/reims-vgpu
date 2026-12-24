@@ -3,8 +3,8 @@
 use std::process::Command;
 
 use reims_vgpu_vulkan::core::raise::death::{DeathKind, DeathSite};
-use reims_vgpu_vulkan::core::rt::is_our_thread;
 use reims_vgpu_vulkan::core::testkit::child::{exit_signal, no_core_at_spawn};
+use reims_vgpu_vulkan::core::work::is_our_thread;
 
 use super::*;
 

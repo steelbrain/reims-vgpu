@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
-use reims_vgpu_vulkan::core::rt::spawn_named;
+use reims_vgpu_vulkan::core::work::spawn_named;
 use reims_vgpu_vulkan::os::{OsClock, OsThreads};
 
 use crate::env::HostDropToken;

@@ -13,7 +13,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
 use crate::core::platform::event::{Notification, SharedEvent};
-use crate::core::rt::enter_ours;
+use crate::core::work::enter_ours;
 use crate::recorder::recorded;
 
 use super::unbuilt::rt_refused;

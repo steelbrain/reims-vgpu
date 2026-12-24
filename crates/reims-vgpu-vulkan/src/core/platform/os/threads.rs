@@ -9,8 +9,8 @@ use std::sync::Arc;
 /// drops. The fake uses `std::thread` (no Objective-C runs there).
 pub trait Threads: Send + Sync {
     /// Starts a detached thread named `name`, with `stack_size` bytes of stack (rounded up to
-    /// whole pages), that runs `body`: a named thread of core's (`rt::thread::spawn_named`) or a
-    /// serial queue's worker, named after its queue (`rt::SerialQueue`).
+    /// whole pages), that runs `body`: a named thread of core's (`work::thread::spawn_named`) or a
+    /// serial queue's worker, named after its queue (`work::SerialQueue`).
     fn spawn(&self, name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>);
 
     /// Gives the calling thread, one this service did not start, the scheduling hints of a

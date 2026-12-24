@@ -11371,7 +11371,7 @@ mod tests {
         use reims_vgpu_graphics::wire::RgfxSharedEventSetValue;
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         const LEN: u64 = 1 << 20;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -11511,7 +11511,7 @@ mod tests {
 
         const LEN: u64 = 1 << 20;
         const BLIT: u64 = 1 << 28;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = RtPlatform::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<RtPlatform>::new(
@@ -11607,7 +11607,7 @@ mod tests {
         // the process exits (`crate::rt_test_end`); the begins' thread uses it.
         let platform = reims_vgpu_vulkan::RtPlatform::process();
         let begins_thread = std::thread::spawn(move || {
-            let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+            let _pool = reims_vgpu_vulkan::core::work::Pool::here();
             let device = platform.metal_device(None).unwrap();
             let mut dec = GraphicsDecoder::<reims_vgpu_vulkan::RtPlatform>::new(
                 Arc::clone(&platform),
@@ -11677,7 +11677,7 @@ mod tests {
 
         const W: u64 = 64;
         const H: u64 = 32;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();
@@ -11885,7 +11885,7 @@ mod tests {
 
         use crate::platform::ApiPlatform as _;
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();
@@ -12056,7 +12056,7 @@ mod tests {
 
         use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
         const LEN: u64 = 1 << 20;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -12174,7 +12174,7 @@ mod tests {
         };
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         const LEN: u64 = 1 << 20;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -12239,7 +12239,7 @@ mod tests {
         std::thread::scope(|scope| {
             let device = &device;
             let taken_first = scope.spawn(|| {
-                let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+                let _pool = reims_vgpu_vulkan::core::work::Pool::here();
                 let begun = second
                     .begin_taken(device, &b, Some(2), false)
                     .unwrap()
@@ -12319,7 +12319,7 @@ mod tests {
         use reims_vgpu_graphics::wire::RgfxSharedEventSetValue;
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         const LEN: u64 = 1 << 20;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -12471,7 +12471,7 @@ mod tests {
         use super::super::draw_cost::fixture;
         const SIDE: u64 = 64;
         const BGRA8: u64 = 80;
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = P::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::<P>::new(
@@ -12714,7 +12714,7 @@ mod tests {
     fn on_vulkan_a_pin_meets_no_range_of_a_texture_buffer() {
         use reims_vgpu_graphics::wire::RGFX_CONTEXT_VA_BASE;
         let _pins = CONTEXT_RANGE_PINS.lock();
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let (mut dec, device) = decoder_with_a_texture_buffer();
         let buffer = buffer_at(11, RGFX_CONTEXT_VA_BASE + 0x8000, 0x1_0000);
         assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
@@ -12729,7 +12729,7 @@ mod tests {
         use reims_vgpu_graphics::wire::RGFX_CONTEXT_VA_BASE;
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         let _pins = CONTEXT_RANGE_PINS.lock();
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let (mut dec, device) = decoder_with_a_texture_buffer();
         let unpinned = crate::platform::counted("rt-gpu-address-unpinned");
         let guest = buffer_at(11, RGFX_CONTEXT_VA_BASE + 0x8000, 0x1_0000);
@@ -12804,7 +12804,7 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::Platform as _;
         use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
         let _pins = CONTEXT_RANGE_PINS.lock();
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let platform = reims_vgpu_vulkan::RtPlatform::process();
         let device = platform.metal_device(None).unwrap();
         let mut dec = GraphicsDecoder::new(
@@ -12893,7 +12893,7 @@ mod tests {
         };
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
         let _pins = CONTEXT_RANGE_PINS.lock();
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         let (mut dec, device) = decoder_with_a_texture_buffer();
         let outside = |what: &str, at: u64, length: u64| {
             let end = at.saturating_add(length);
@@ -14134,7 +14134,7 @@ mod tests {
 
         use crate::platform::ApiPlatform as _;
 
-        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();

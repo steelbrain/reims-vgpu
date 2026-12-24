@@ -14,7 +14,7 @@
 //! library's runs beside the driver's destructors. An entry inside another is part of it.
 
 use reims_vgpu_vulkan::core::raise::RaiseResult;
-use reims_vgpu_vulkan::core::rt::{Pool, enter_ours};
+use reims_vgpu_vulkan::core::work::{Pool, enter_ours};
 
 /// A raise that reaches an entry point: nothing catches it there, so it ends the process.
 pub(crate) fn no_catch<T>(r: RaiseResult<T>) -> T {
@@ -53,7 +53,7 @@ pub(crate) fn run_within<T>(body: impl FnOnce() -> T) -> T {
 
 #[cfg(test)]
 mod tests {
-    use reims_vgpu_vulkan::core::rt::is_our_thread;
+    use reims_vgpu_vulkan::core::work::is_our_thread;
 
     use super::*;
 

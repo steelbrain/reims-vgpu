@@ -1,4 +1,4 @@
-//! The stage-3 command-buffer completion: when a command buffer finishes, the
+//! The command-buffer completion: when a command buffer finishes, the
 //! host sends the guest an [`RgfxCbComplete`] carrying the GPU times and the
 //! outcome. [`cb_complete`] builds it, mapping the host's
 //! `MTLCommandBufferError` to our `RGFX_CB_*` status one for one (the IOGPU
