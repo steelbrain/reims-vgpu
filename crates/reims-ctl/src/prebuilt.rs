@@ -144,8 +144,8 @@ const AMBROSIA_KEXTS: [(&str, &str); 3] = [
     ("RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ];
 /// The drivers of QEMU's Wi-Fi card, for macOS 26, 15 and 14, which come after them in the bundle
-/// of a VM with wireless on alone: stage-config.py's `WLAN`. Ambrosia places all on any macOS, and Graft
-/// and the kexts themselves keep each from starting on one it does not know.
+/// of a VM with wireless on alone: stage-config.py's `WLAN`. Ambrosia places all on any macOS, and
+/// Graft and the kexts themselves keep each from starting on one it does not know.
 const AMBROSIA_WIFI: [(&str, &str); 3] = [
     ("ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan"),
     ("ReimsWlan15.kext", "ai.aneesiqbal.ReimsWlan15"),
