@@ -500,7 +500,7 @@ struct App {
     /// The works `spawn` started: the last one's id.
     spawned: u64,
     /// The settings of the VM whose edit form opened last, as that form, by its id, shows them.
-    opened: Option<(u64, crate::vm::Config)>,
+    opened: Option<(u64, crate::vm::VmConfig)>,
     /// The forms closed while the work they started runs, by its id: one whose work fails
     /// opens again.
     closed_forms: BTreeMap<u64, (FormKind, Form)>,
