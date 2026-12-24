@@ -1407,6 +1407,7 @@ fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
                 b
             }
         };
+        w.extend(crate::qemu::refused_note(&run_log(&vm.qemu_log())));
         w.extend(crate::qemu::sound_note(
             &backend,
             crate::os::sound_devices(),

@@ -2628,10 +2628,7 @@ impl App {
                 "audio",
                 "Audio",
                 c.audio.enabled,
-                if crate::qemu::no_microphone(self.host).is_some() {
-                    "A virtio sound device on the Mac's sound, a speaker. The VM has no \
-                     microphone: QEMU can't record sound on a Mac."
-                } else if arm64 {
+                if arm64 {
                     "Two virtio sound devices on the host's sound, a speaker and a microphone."
                 } else {
                     "Two virtio sound devices on the host's sound, a speaker and a microphone, and \

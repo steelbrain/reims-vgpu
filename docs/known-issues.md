@@ -365,26 +365,31 @@ desktop started there, as sway often is and as Reims OS's is, unless your user l
 (`loginctl enable-linger`), and one on a Linux with no systemd user session. `reims-ctl start`
 says so as it starts one.
 
-## macOS can ask for the microphone when a VM plays sound
+## macOS asks whether a VM may use the Mac's microphone
 
-Some headsets and audio interfaces are one device to macOS, with a sound output and a microphone. If
-that is your Mac's sound output, macOS asks at a VM's first sound whether the program you started the
-VM from, such as Terminal, may use the microphone. The VM isn't recording: macOS asks this of other
-programs that play to such a device too. You can answer Don't Allow, and it costs nothing. The VM's
-sound isn't heard until you answer, and then it plays either way. macOS doesn't ask again. With the
-Mac's own speakers it doesn't ask at all. We tested this on macOS 26 with virtual sound devices, not
-with a real headset.
+On a Mac, an Apple silicon VM plays its sound on the Mac's sound output, in stereo, and records from
+the Mac's microphone. The first time an app in the VM records, macOS asks whether the program you
+started the VM from, such as Terminal, may use the microphone. For a VM that starts at login, the
+question names `qemu-system-aarch64`. No VM asks as it starts. Until you answer, and after a No, the
+app in the VM records silence and doesn't say so. macOS doesn't ask again: after a No, allow it in
+System Settings, Privacy & Security, Microphone. `reims-ctl show` says where that is the reason. A VM
+you started over ssh records silence, and macOS doesn't ask.
 
-## An Apple silicon VM has no microphone on a Mac, and no sound on an x86-64 host
+macOS can also ask at a VM's first sound, though the VM isn't recording. Some headsets and audio
+interfaces are one device to macOS, with a sound output and a microphone, and macOS asks this of other
+programs that play to such a device too. You can answer Don't Allow: the VM's sound isn't heard until
+you answer, and then it plays either way. With the Mac's own speakers it doesn't ask.
 
-On a Mac, an Apple silicon VM plays its sound on the Mac's sound output, in stereo, and has no
-microphone, as QEMU can't record sound on a Mac: apps in the VM find no input device. A VM you made
-before it had sound gets it at its next start, unless you turned its audio off (`reims-ctl set mac
---audio false`). We tested the VM's part with macOS 27.3 and its sound in a file, and the Mac's part
-through macOS's sound service on a virtual output, sample by sample. We haven't listened to it on
-speakers or headphones. On an arm64 Linux host the VM has a speaker and a microphone, and we haven't
-tried to record there. Emulated on an x86-64 host, it has neither. `reims-ctl show` says what a VM
-has.
+A VM you made before it had sound or a microphone gets them at its next start, unless you turned its
+audio off (`reims-ctl set mac --audio false`). We tested the VM's part with macOS 27.3, its sound in
+a file and a made-up microphone, and the Mac's part through macOS 26's sound service on virtual
+devices, sample by sample. We haven't listened to it on speakers or headphones, nor spoken into a
+microphone.
+
+## An Apple silicon VM has no sound on an x86-64 host
+
+Emulated on an x86-64 host, an Apple silicon VM has neither a speaker nor a microphone. On an arm64
+Linux host it has both, and we haven't tried to record there. `reims-ctl show` says what a VM has.
 
 ## An online macOS install can fail while your host can't look up names
 

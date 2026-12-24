@@ -1371,8 +1371,8 @@ pub struct Settings {
     pub logs: Option<bool>,
     /// Two virtio sound devices on the host's sound, a speaker and a microphone, and the HDA
     /// controller OpenCore's boot chime plays on (default true). An arm64 VM has the two sound
-    /// devices alone on an arm64 Linux host, a speaker and no microphone on a Mac, and no sound on
-    /// an x86-64 host
+    /// devices alone, on a Mac or an arm64 Linux host, and no sound on an x86-64 host. On a Mac,
+    /// macOS asks whether the VM may use the microphone the first time one of its apps records
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub audio: Option<bool>,
     /// Its network card, on user-mode NAT (default true); --network false gives it none, as an
@@ -2835,8 +2835,8 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             Some(why) => format!("off: {why}"),
             None => {
                 let on = c.audio.backend.clone().unwrap_or_else(|| "on".into());
-                match crate::qemu::no_microphone(host) {
-                    Some(why) => format!("{on}, with no microphone: {why}"),
+                match crate::qemu::refused_note(&runtime::run_log(&vm.qemu_log())) {
+                    Some(refused) => format!("{on}; {refused}"),
                     None => on,
                 }
             }

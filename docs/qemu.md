@@ -3253,13 +3253,12 @@ Text uses:
 
 ### arm64 guests: audio
 
-An arm64 VM with audio on gets, under KVM, an x86-64 VM's two virtio sound
-devices on the same backend ("x86-64 macOS guests: audio", above): one with an output
-stream alone and one with an input stream alone. On a Mac, under HVF, it gets
-the output's alone, on QEMU's CoreAudio backend, which has no input voice, so
-that a guest records nothing there. They follow the GPU, at the
-slots QEMU picks, and there is no HDA, since Ambrosia plays no boot chime.
-Under TCG, on an x86-64 host, it has none.
+An arm64 VM with audio on gets an x86-64 VM's two virtio sound devices ("x86-64
+macOS guests: audio", above), one with an output stream alone and one with an
+input stream alone: under KVM on the same backend, and on a Mac, under HVF, on
+QEMU's CoreAudio backend. They follow the GPU, at the slots QEMU picks, and
+there is no HDA, since Ambrosia plays no boot chime. Under TCG, on an x86-64
+host, it has none.
 arm64 macOS's `AppleVirtIO` kext has `AppleVirtIOSound`, matching virtio
 device type 0x19 (`IOVirtIOPrimaryMatch` `0x00191af4`), and its
 `AppleVirtIOPCITransport` matches every `0x1af4` PCI device (on 14.0 and
@@ -3282,7 +3281,7 @@ under KVM on an M1 Pro, with a macOS 27.2.1 (26B131) guest:
   Virtual Sound Device"s: 2 output channels at 48 kHz as the default output,
   and 2 input channels as the default input. `afplay` in the guest plays
   through a `qemu-system-aarch64` PipeWire stream on the host's speakers.
-- Recording, and sound under TCG, are **unknown**.
+- Recording there, and sound under TCG, are **unknown**.
 
 **Measured** under HVF on an M3 Max, 2026-12-23 and 24, with QEMU's queues of
 64 entries: 10 of 83 boots of macOS 27.3 with both devices stopped for minutes
@@ -3307,6 +3306,17 @@ Mac's audio service. The Mac converts the guest's rate and channels, and the
 device keeps its own. The driver's traces (`coreaudio_*`) say how long each
 call took.
 
+**The microphone.** The driver opens the Mac's default input as the guest
+records and lets it go as the guest stops, on a queue apart from the output's.
+So a VM's start asks nothing of the person at the Mac. macOS asks whether the
+program may use the microphone at the call that opens the first input, and
+holds that call until it is answered. Meanwhile, and after a No, the guest
+records silence at its own rate, which is why no app in it can tell. After a
+No macOS gives the driver silence without a second question, and the driver's
+log says so once, which `reims-ctl show` and the next start pass on
+(`refused_note` in `crates/reims-ctl/src/qemu.rs`). macOS shows no reason of
+QEMU's with its question, though QEMU's Info.plist gives one.
+
 **Measured** on 2026-12-24 on GitHub's hosted Mac (macOS 26.7.3), where
 BlackHole's loopback driver gives back each sample it was given and nobody
 hears one. QEMU's AC'97 card, with no guest, was fed a sine at 48 kHz, and the
@@ -3326,6 +3336,27 @@ first channel was recorded:
   test socket took 242 ms. A voice holds 46 ms, so a sound breaks there. The
   cause is **unknown**.
 What a Bluetooth output does, and how the sound is to the ear, is **unknown**.
+
+**Measured** the same day on the same Mac, the card recording from BlackHole,
+into which another program played the sine, and playing to the Mac's own
+speakers:
+- QEMU's start opens no input and asks nothing. macOS asks within 3 s of the
+  card's first recording. In the 6 s until the answer the card recorded
+  silence at 48008 frames a second, and its output ran.
+- After Don't Allow, that recording and the next are silence, with no second
+  question, and QEMU ends in 0.1 s. After Allow the tone begins within the
+  same recording. That one, the next one of 15 s, one of a device at 44.1 kHz
+  and one across a change of the default input hold no break by the measure
+  above.
+- The question names Terminal where the VM was started there, and QEMU's
+  executable where launchd started it. Over ssh macOS asks nothing and gives
+  silence.
+- A device with inputs and outputs, as BlackHole's is, brings the same
+  question where a program only plays to it, whichever way it plays
+  ([known-issues.md](known-issues.md)).
+How a real microphone sounds, what a Mac with System Integrity Protection on
+does (it is off on the hosted one), and macOS 14, 15 and 27 as hosts are
+**unknown**.
 
 ### arm64 guests: a request to a running vCPU
 

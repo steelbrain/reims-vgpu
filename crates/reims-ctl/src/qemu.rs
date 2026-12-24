@@ -111,14 +111,13 @@
 //! Linux its RAM is a shared memfd allocated whole as QEMU starts, and on Windows a
 //! pagefile-backed section committed whole then, both as the x86-64 machine's.
 //! On a Linux host it takes the host's USB devices as an x86-64 VM does, on that controller's
-//! bus (usb.rs); it takes no host disk and no VMware SVGA. With audio on, under KVM,
+//! bus (usb.rs); it takes no host disk and no VMware SVGA. With audio on, under KVM and HVF,
 //! it has the same two virtio sound devices as an x86-64 VM, after the GPU, where QEMU puts them,
 //! and no HDA: arm64 macOS's AppleVirtIOSound drives them, on vendor/qemu's `virtio-sound-pci`
 //! whose capabilities vmapple links in address order, without which macOS 27's virtio transport
-//! never starts the device. On a Mac it has the output device alone ([`no_microphone`]). Under
-//! TCG it has none (docs/qemu.md, "arm64 guests: audio"). With wireless on it has the host's Wi-Fi
-//! as an x86-64 VM has it, on the card QEMU places after the machine's other PCI devices, and no
-//! Bluetooth ([`crate::wireless`]).
+//! never starts the device. Under TCG it has none (docs/qemu.md, "arm64 guests: audio"). With
+//! wireless on it has the host's Wi-Fi as an x86-64 VM has it, on the card QEMU places after the
+//! machine's other PCI devices, and no Bluetooth ([`crate::wireless`]).
 //!
 //! Each xHCI controller of a VM has seven ports (`p2=7,p3=7`), each taking a USB 2 and a USB 3
 //! device, so the host's devices run at their own speeds. Its 14 ports are within the 15 macOS
@@ -1064,7 +1063,7 @@ fn audiodev(backend: &str) -> String {
         "pipewire" | "pa" | "alsa" | "dsound" | "sdl" | "none" => {
             ",out.fixed-settings=off,out.voices=2,in.fixed-settings=off"
         }
-        "coreaudio" => ",out.fixed-settings=off",
+        "coreaudio" => ",out.fixed-settings=off,in.fixed-settings=off",
         _ => "",
     };
     format!("{},id=snd0{own}", opt(backend))
@@ -1075,15 +1074,13 @@ const CHIME_CODEC: &str = "hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000";
 
 /// The VM's audio backend and its two virtio sound devices (the module doc): one with an output
 /// stream alone and one with an input stream alone, which records from an audiodev of its own,
-/// `none`, where [`input_apart`] says so. On a Mac, the output's alone ([`no_microphone`]). At
-/// `slots`, the output's and the input's, where given (q35's); where QEMU puts them otherwise
-/// (vmapple's).
+/// `none`, where [`input_apart`] says so. At `slots`, the output's and the input's, where given
+/// (q35's); where QEMU puts them otherwise (vmapple's).
 fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> {
     let backend = audio_backend(vm, ctx);
     let input_apart = input_apart(backend, ctx.sound);
-    let microphone = no_microphone(ctx.host).is_none();
     let mut a = vec!["-audiodev".to_string(), audiodev(backend)];
-    if microphone && input_apart {
+    if input_apart {
         a.extend(["-audiodev".to_string(), "none,id=sndin".to_string()]);
     }
     let at = |slot: Option<&str>| slot.map_or(String::new(), |s| format!(",addr={s}"));
@@ -1094,23 +1091,26 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
             "virtio-sound-pci,id=audio,audiodev=snd0{},streams=1",
             at(slots.map(|s| s.0))
         ),
+        "-device".to_string(),
+        format!(
+            "virtio-sound-pci,id=audioin,audiodev={input}{},streams=1,input-streams=1",
+            at(slots.map(|s| s.1))
+        ),
     ]);
-    if microphone {
-        a.extend([
-            "-device".to_string(),
-            format!(
-                "virtio-sound-pci,id=audioin,audiodev={input}{},streams=1,input-streams=1",
-                at(slots.map(|s| s.1))
-            ),
-        ]);
-    }
     a
 }
 
-/// Why a VM on `host` has a speaker and no microphone, where that is so: on a Mac, whose sound
-/// QEMU plays on and does not record from (its CoreAudio backend has no input voice).
-pub fn no_microphone(host: Host) -> Option<&'static str> {
-    (host.os == Os::Mac).then_some("QEMU can't record sound on a Mac")
+/// What a start and `show` say where macOS refused the VM's QEMU, whose log is `log`, the
+/// microphone in its last run: the app in the VM recorded silence and could not know. macOS asks
+/// once, as the first app records, and never again after a No, so QEMU's backend reads the answer
+/// and warns in these words (vendor/qemu's `audio/coreaudio.m`).
+pub fn refused_note(log: &str) -> Option<String> {
+    crate::runtime::last_run_has(log, "coreaudio: macOS does not let QEMU use the microphone")
+        .then(|| {
+            "macOS doesn't let the VM use the microphone, so its apps recorded silence: allow it \
+             in System Settings, Privacy & Security, Microphone"
+                .into()
+        })
 }
 
 /// Whether `vm` started on `host` has sound devices: with audio on, an x86-64 VM does, and an
@@ -1127,8 +1127,7 @@ pub fn silent(profile: Profile, host: Host) -> Option<&'static str> {
 
 /// What a VM of `profile` lacks of its sound on `host`, and why, as its create says it.
 pub fn lacks_sound(profile: Profile, host: Host) -> Option<String> {
-    let sound = silent(profile, host).map(|why| format!("no sound: {why}"));
-    sound.or_else(|| no_microphone(host).map(|why| format!("no microphone: {why}")))
+    silent(profile, host).map(|why| format!("no sound: {why}"))
 }
 
 /// What a start says where its VM names no audio backend and `chosen`, the default, is `none`
@@ -1672,8 +1671,8 @@ pub(crate) mod tests {
 
     /// An arm64 VM with audio on gets, under KVM, an x86-64 VM's two virtio sound devices on its
     /// backend, after the GPU and before the bundle, where QEMU puts them, and no HDA; under HVF,
-    /// on a Mac, the output's alone, on CoreAudio at the guest's own rate and format; under TCG,
-    /// none; with audio off, none.
+    /// on a Mac, the same on CoreAudio, at the guest's own rate and format; under TCG, none; with
+    /// audio off, none.
     #[test]
     fn arm64_with_audio_has_virtio_sound() {
         let arm_linux = Host {
@@ -1726,16 +1725,13 @@ pub(crate) mod tests {
                 &[
                     "reims-graphics-pci,id=gfx",
                     "-audiodev",
-                    "coreaudio,id=snd0,out.fixed-settings=off",
+                    "coreaudio,id=snd0,out.fixed-settings=off,in.fixed-settings=off",
                     "-device",
                     "virtio-sound-pci,id=audio,audiodev=snd0,streams=1",
+                    "-device",
+                    "virtio-sound-pci,id=audioin,audiodev=snd0,streams=1,input-streams=1",
                 ]
             ),
-            "{a:?}"
-        );
-        assert_eq!(
-            a.iter().filter(|x| x.contains("virtio-sound")).count(),
-            1,
             "{a:?}"
         );
 
@@ -3446,9 +3442,22 @@ pub(crate) mod tests {
         assert_eq!(unheard_note(&format!("{head}{warned}{head}")), None);
     }
 
+    /// A VM whose QEMU macOS refused the microphone in its last run says so in one line, with
+    /// where to allow it, and one whose QEMU recorded says nothing, whatever an earlier run met.
+    #[test]
+    fn a_refused_microphone_is_said() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-aarch64 -display none\n----\n";
+        let warned = "qemu-system-aarch64: warning: coreaudio: macOS does not let QEMU use the \
+                      microphone: the guest records silence\n";
+        let note = refused_note(&format!("{head}{warned}")).unwrap();
+        assert!(note.contains("Privacy & Security, Microphone"), "{note}");
+        assert!(!note.contains('\n'), "{note}");
+        assert_eq!(refused_note(head), None);
+        assert_eq!(refused_note(&format!("{head}{warned}{head}")), None);
+    }
+
     /// `show` and the interface's details say that a VM with audio on has no sound where its host
-    /// gives it none, and why, and that it has no microphone where its host gives it a speaker
-    /// alone, whether or not it names its backend.
+    /// gives it none, and why, whether or not it names its backend.
     #[test]
     fn a_vms_summary_says_where_it_has_no_sound() {
         let said = |vm: &Vm, host| {
@@ -3459,10 +3468,9 @@ pub(crate) mod tests {
         arm.config.audio.enabled = true;
         let none = "off: an arm64 VM has sound only on a Mac or an arm64 Linux host";
         assert_eq!(said(&arm, linux()), none);
-        let speaker = "on, with no microphone: QEMU can't record sound on a Mac";
-        assert_eq!(said(&arm, mac()), speaker);
+        assert_eq!(said(&arm, mac()), "on");
         arm.config.audio.backend = Some("coreaudio".into());
-        assert_eq!(said(&arm, mac()), speaker.replacen("on", "coreaudio", 1));
+        assert_eq!(said(&arm, mac()), "coreaudio");
         arm.config.audio.backend = None;
         let arm_linux = Host {
             os: Os::Linux,
@@ -3475,10 +3483,7 @@ pub(crate) mod tests {
 
         let lacks = |host| lacks_sound(Profile::VmappleArm64, host);
         assert_eq!(lacks(linux()).unwrap(), none.replacen("off", "no sound", 1));
-        assert_eq!(
-            lacks(mac()).unwrap(),
-            "no microphone: QEMU can't record sound on a Mac"
-        );
+        assert_eq!(lacks(mac()), None);
         assert_eq!(lacks(arm_linux), None);
         assert_eq!(lacks_sound(Profile::Q35X86_64, linux()), None);
     }
