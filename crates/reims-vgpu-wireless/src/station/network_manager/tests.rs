@@ -1530,6 +1530,7 @@ fn what_waits_for_a_network_manager_that_never_answers_is_refused() {
     let mut played = Played::on(true);
     while played.follower.takes_more() {
         played.follower.scan(None, played.now);
+        played.now += Duration::from_secs(60);
     }
     played.follower.stop_scan();
     played.calls();
