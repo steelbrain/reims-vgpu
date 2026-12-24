@@ -34,6 +34,16 @@
 //! joins any network it knows. That would take the host along, so joins of other networks are
 //! refused then for a short time (`MOVES`), as they are after a choice of the host's user.
 //!
+//! **An answer for each.** A radio that hangs, in a call or in the host's service, tells nothing,
+//! not even that its own time is up. So a scan (`SCAN_WITHIN`) and a join (`JOIN_WITHIN`) that it
+//! leaves unanswered fail here, by a clock of the station's own, and the radio is told that they
+//! are over.
+//!
+//! macOS waits for a join no longer than about 10 s, and a host may need more, as for an address.
+//! The radio then says that it goes on ([`Report::JoinLate`]): the guest hears of a failure, and of
+//! the connection once it is up. Whatever ends a join ends this one too: a leave, Wi-Fi off, the
+//! device's stop, or a join of something else.
+//!
 //! A connection is the guest's where its network is the one the guest joined last: also where it
 //! was made again after a join of another network failed.
 //!
@@ -54,7 +64,7 @@ pub mod wire;
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -259,7 +269,8 @@ pub trait Radio: Send {
     fn stop_scan(&mut self);
 
     /// Joins a network in place of the connection there is; answered by [`Report::Connection`]
-    /// or [`Report::JoinFailed`]. A join that runs already is given up.
+    /// or [`Report::JoinFailed`], after a [`Report::JoinLate`] too. A join that runs already is
+    /// given up, but one that is late and the same as this one goes on as this one.
     fn join(&mut self, join: Join);
 
     /// Gives up the join that runs, where one does; nothing is reported for it. A connection from
@@ -280,6 +291,8 @@ pub enum Report {
     ScanFailed,
     /// The join failed.
     JoinFailed(JoinFailure),
+    /// The network has let the host in, and the join takes longer than macOS waits: it goes on.
+    JoinLate,
     /// The host's connection from now on.
     Connection(Option<Connection>),
     /// The host's user has ended the connection, or put the host on another in its place. Told
@@ -322,16 +335,25 @@ const CLEARS: Duration = Duration::from_secs(5);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
+/// A join the radio has not answered fails after this long, a second after the radio's own limit.
+/// macOS gives a join up 10.2 s after it asked (**measured**, on 26.7.2 alone), and is to have the
+/// answer before.
+const JOIN_WITHIN: Duration = Duration::from_secs(9);
+/// And a scan, which a radio ends within 20 s and the guest's kext waits 25 s for.
+const SCAN_WITHIN: Duration = Duration::from_secs(22);
+
 /// The guest's join the radio works on.
 struct Joining {
     id: u32,
     name: Name,
+    due: Instant,
 }
 
 /// The scan the radio works on.
 struct Scanning {
     id: u32,
     name: Option<Name>,
+    due: Instant,
 }
 
 /// Where the host's Wi-Fi was put by its user, or went by itself on the network it was on, which
@@ -375,6 +397,8 @@ struct State {
     malformed: bool,
     scanning: Option<Scanning>,
     joining: Option<Joining>,
+    /// The guest was told that its join of this network failed, and the radio goes on with it.
+    late: Option<Name>,
     /// The host's connection. The guest is told of its network as [`State::shown`] has it.
     connection: Option<Connection>,
     /// Where on 5 GHz a guest without 6 GHz is told that connection is, where it is on 6 GHz.
@@ -390,8 +414,10 @@ struct State {
     lost: Option<Name>,
     /// When the connection the guest left ends.
     hold: Option<Instant>,
-    /// Tells the thread that waits for `hold`.
-    holds: Sender<Instant>,
+    /// The host has not been woken for `hold` yet.
+    rings: bool,
+    /// Tells the thread that waits ([`wait`]) that something it waits for is new.
+    clock: Sender<()>,
     /// Since when events wait that the host has not taken.
     waiting: Option<Instant>,
     /// When the guest took events again after it had taken none for [`SILENT`].
@@ -434,15 +460,27 @@ fn now() -> Instant {
     Instant::now()
 }
 
-/// Wakes the host as a hold ends, until the station is gone.
-fn wait_for_holds(holds: &Receiver<Instant>, station: &Weak<Shared>) {
-    while let Ok(due) = holds.recv() {
-        std::thread::sleep(due.saturating_duration_since(now()));
+/// Wakes the host as a hold ends, and answers what the radio has not answered in time, until the
+/// station is gone.
+fn wait(told: &Receiver<()>, station: &Weak<Shared>) {
+    let mut due: Option<Instant> = None;
+    loop {
+        let heard = match due {
+            None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(due) => told.recv_timeout(due.saturating_duration_since(now())),
+        };
+        if heard == Err(RecvTimeoutError::Disconnected) {
+            return;
+        }
         let Some(shared) = station.upgrade() else {
             return;
         };
-        let over = shared.state.lock().hold.is_some_and(|due| due <= now());
-        if over {
+        let mut rings = false;
+        shared.with(|state| {
+            rings = state.pass(now());
+            due = state.next_due();
+        });
+        if rings {
             shared.wake();
         }
     }
@@ -460,7 +498,7 @@ impl Station {
         wake: impl Fn() + Send + Sync + 'static,
         make: impl FnOnce(Reports) -> io::Result<Box<dyn Radio>>,
     ) -> io::Result<Station> {
-        let (holds, held) = mpsc::channel();
+        let (clock, told) = mpsc::channel();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 radio: Box::new(Unstarted),
@@ -473,6 +511,7 @@ impl Station {
                 malformed: false,
                 scanning: None,
                 joining: None,
+                late: None,
                 connection: None,
                 stands_in: None,
                 fives: Vec::new(),
@@ -481,7 +520,8 @@ impl Station {
                 refused: None,
                 lost: None,
                 hold: None,
-                holds,
+                rings: false,
+                clock,
                 waiting: None,
                 awake: None,
             }),
@@ -494,8 +534,8 @@ impl Station {
             reason = "the station's own thread, which calls no driver"
         )]
         std::thread::Builder::new()
-            .name("reims-vgpu.station-hold".into())
-            .spawn(move || wait_for_holds(&held, &station))?;
+            .name("reims-vgpu.station-clock".into())
+            .spawn(move || wait(&told, &station))?;
         let radio = make(Arc::new(move |report| {
             if let Some(shared) = to.upgrade() {
                 shared.with(|state| state.report(report));
@@ -541,7 +581,8 @@ impl Station {
             if state.scanning.take().is_some() {
                 state.radio.stop_scan();
             }
-            if state.joining.take().is_some() {
+            let late = state.late.take().is_some();
+            if state.joining.take().is_some() || late {
                 state.radio.give_up_join();
             }
             state.powered = false;
@@ -613,10 +654,14 @@ impl State {
         match request {
             Request::Scan { id, name } if self.powered => {
                 // One that runs for the same is the answer to this one too.
-                if self.scanning.as_ref().is_none_or(|scan| scan.name != name) {
+                let runs = self.scanning.take().filter(|scan| scan.name == name);
+                if runs.is_none() {
                     self.radio.scan(name.as_ref());
                 }
-                self.scanning = Some(Scanning { id, name });
+                // Asked again and again, it is over no later for that.
+                let due = runs.map_or_else(|| now() + SCAN_WITHIN, |scan| scan.due);
+                self.scanning = Some(Scanning { id, name, due });
+                self.wind();
             }
             Request::Scan { id, .. } => self.push(records::scan_done(id, false, 0)),
             Request::StopScan => {
@@ -676,8 +721,11 @@ impl State {
                 self.joining = Some(Joining {
                     id,
                     name: join.name.clone(),
+                    due: now() + JOIN_WITHIN,
                 });
-                // It takes over from a join that runs.
+                self.wind();
+                // It takes over from a join that runs, a late one too.
+                self.late = None;
                 self.radio.join(join);
             }
             Some(_) => self.join_failed(id, JoinFailure::Other.into()),
@@ -734,6 +782,9 @@ impl State {
             }
             return;
         }
+        if join == 0 {
+            self.give_up_join();
+        }
         let Some(connection) = self.connection.as_ref().filter(|_| join == 0) else {
             return;
         };
@@ -760,8 +811,44 @@ impl State {
     fn hold_from(&mut self, now: Instant) {
         let due = now + HOLD;
         self.hold = Some(due);
+        self.rings = true;
+        self.wind();
+    }
+
+    /// Has the clock look at what is due again.
+    fn wind(&self) {
         // Its thread outlives the state.
-        let _ = self.holds.send(due);
+        let _ = self.clock.send(());
+    }
+
+    /// When [`State::pass`] has something to do.
+    fn next_due(&self) -> Option<Instant> {
+        let hold = self.hold.filter(|_| self.rings);
+        let scan = self.scanning.as_ref().map(|scan| scan.due);
+        let join = self.joining.as_ref().map(|join| join.due);
+        [hold, scan, join].into_iter().flatten().min()
+    }
+
+    /// Ends what the radio has not answered in time, and says whether the host is to be woken for
+    /// a hold that is over.
+    fn pass(&mut self, now: Instant) -> bool {
+        if let Some(scan) = self.scanning.take_if(|scan| scan.due <= now) {
+            log::warn!(target: "reims_vgpu::station",
+                "station: the host's Wi-Fi left a scan unanswered");
+            self.radio.stop_scan();
+            self.push(records::scan_done(scan.id, false, 0));
+        }
+        if self.joining.as_ref().is_some_and(|join| join.due <= now) {
+            log::warn!(target: "reims_vgpu::station",
+                "station: the host's Wi-Fi left a join unanswered");
+            self.lost = None;
+            self.end_join(JoinFailure::Timeout.into());
+            // One that comes about after all is ended with it.
+            self.radio.give_up_join();
+        }
+        let over = self.rings && self.hold.is_some_and(|due| due <= now);
+        self.rings &= !over;
+        over
     }
 
     /// The guest is there: again, where it has taken no event for long.
@@ -793,7 +880,8 @@ impl State {
 
     /// The guest's join, where one runs, is over for the guest and for the radio.
     fn give_up_join(&mut self) {
-        if self.joining.is_some() {
+        let late = self.late.take().is_some();
+        if self.joining.is_some() || late {
             self.end_join(records::Failed::Replaced);
             self.radio.give_up_join();
         }
@@ -873,7 +961,14 @@ impl State {
             Report::JoinFailed(reason) => {
                 // The host goes back to its network, and the person tries again.
                 self.lost = None;
+                self.late = None;
                 self.end_join(reason.into());
+            }
+            Report::JoinLate => {
+                if let Some(join) = &self.joining {
+                    self.late = Some(join.name.clone());
+                    self.end_join(JoinFailure::Timeout.into());
+                }
             }
             Report::Connection(None) => {
                 if let Some(old) = self.connection.take() {
@@ -975,6 +1070,12 @@ impl State {
             }
             None => 0,
         };
+        // The network it had before the late join may still move meanwhile.
+        if let Some(late) = self.late.take_if(|late| !stays || *late == name)
+            && late == name
+        {
+            self.guests = Some(late);
+        }
         if self.guests.as_ref() != Some(&name) {
             self.guests = None;
         }

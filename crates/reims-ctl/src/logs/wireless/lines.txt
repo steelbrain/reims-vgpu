@@ -282,6 +282,8 @@ awdl: left out in all: {lefts}
 station: the guest's Wi-Fi driver made its first request
 station: a malformed request
 station: the guest takes no events: its request is dropped
+station: the host's Wi-Fi left a scan unanswered
+station: the host's Wi-Fi left a join unanswered
 station: a scan for the guest broke the host's Wi-Fi link: it scans for the guest much less often while the host is on a network
 station: the host is on a network: it scans for the guest once a minute at most
 station: the host's system bus was lost: no Wi-Fi until it is back

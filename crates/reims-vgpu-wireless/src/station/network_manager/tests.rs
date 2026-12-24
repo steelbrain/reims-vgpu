@@ -71,6 +71,7 @@ fn show(report: &Report) -> String {
                 JoinFailure::Security => "security",
             }
         ),
+        Report::JoinLate => "join late".into(),
         Report::Connection(None) => "down".into(),
         Report::Connection(Some(on)) => format!("up {}", text(&on.network.name)),
         Report::Left => "left".into(),

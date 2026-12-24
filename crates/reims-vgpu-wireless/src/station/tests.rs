@@ -1089,6 +1089,143 @@ fn what_is_lost_or_left_by_the_guest_can_be_joined_at_once() {
     joins_cafe(&p);
 }
 
+/// What a radio that hangs leaves unanswered: `by` is how long ago the station's own time for it was
+/// up, as its clock finds it.
+fn passes(p: &Played, by: Duration) {
+    let mut state = p.station.shared.state.lock();
+    let due = super::now() - by;
+    if let Some(scan) = &mut state.scanning {
+        scan.due = due;
+    }
+    if let Some(join) = &mut state.joining {
+        join.due = due;
+    }
+    state.wind();
+}
+
+/// The next events, once there are any: the station's clock runs on a thread of its own.
+fn next(p: &Played) -> Vec<Seen> {
+    let began = super::now();
+    loop {
+        let events = p.events();
+        if !events.is_empty() {
+            return events;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "no event came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// One stuck in a call of the host's never says that its own time is up. macOS is answered all the
+/// same, and what it asks next reaches the radio.
+#[test]
+fn a_radio_that_stays_silent_after_a_join_holds_nothing_up() {
+    let p = Played::on();
+    let failed = |id| Seen::ScanDone {
+        id,
+        status: RWL_SCAN_FAILED,
+        count: 0,
+    };
+    let timeout = |id| Seen::JoinFailed {
+        id,
+        reason: RWL_JOIN_FAILED_TIMEOUT,
+    };
+    p.station.request(&open(1, "cafe"));
+    p.station.request(&scan(2, ""));
+    assert_eq!(p.asked(), [Asked::Join(0), Asked::Scan(false)]);
+    let state = p.station.shared.state.lock();
+    let left = |due: Instant| due.saturating_duration_since(super::now());
+    let join = left(state.joining.as_ref().unwrap().due);
+    let scan_for = left(state.scanning.as_ref().unwrap().due);
+    drop(state);
+    assert!(join <= Duration::from_secs(9), "before macOS gives up");
+    assert!(scan_for <= Duration::from_secs(22), "before the kext does");
+    assert_eq!(p.events(), [], "each has its time");
+    p.wakes.store(0, Ordering::SeqCst);
+    passes(&p, Duration::ZERO);
+    assert_eq!(next(&p), [failed(2), timeout(1)]);
+    assert_eq!(
+        p.wakes.load(Ordering::SeqCst),
+        1,
+        "the host is woken for it"
+    );
+    assert_eq!(p.asked(), [Asked::StopScan, Asked::GiveUpJoin]);
+
+    // The radio is asked anew, for the same as well.
+    p.station.request(&scan(3, ""));
+    p.station.request(&open(4, "cafe"));
+    assert_eq!(p.asked(), [Asked::Scan(false), Asked::Join(0)]);
+    p.report(Report::Networks(vec![network("cafe", 6)]));
+    p.report(connection("cafe", 6));
+    let done = Seen::ScanDone {
+        id: 3,
+        status: RWL_SCAN_OK,
+        count: 1,
+    };
+    let found = Seen::Network { id: 3, channel: 6 };
+    assert_eq!(p.events(), [found, done, Seen::Up { id: 4, channel: 6 }]);
+}
+
+/// Scans of one name that come while one runs are answered with it, and do not put its end off.
+#[test]
+fn a_scan_asked_for_again_ends_no_later() {
+    let p = Played::on();
+    let due = || {
+        let state = p.station.shared.state.lock();
+        state.scanning.as_ref().unwrap().due
+    };
+    p.station.request(&scan(1, ""));
+    let first = due();
+    p.station.request(&scan(2, ""));
+    assert!(due() == first);
+    p.station.request(&scan(3, "cafe"));
+    assert!(due() >= first);
+    assert_eq!(p.asked(), [Asked::Scan(false), Asked::Scan(true)]);
+}
+
+/// A host that waits for its address: macOS hears of a failure in time, and then of the link.
+#[test]
+fn a_late_join_comes_up_after_its_failure() {
+    let late = || {
+        let p = Played::on();
+        p.station.request(&open(1, "cafe"));
+        p.report(Report::JoinLate);
+        let reason = RWL_JOIN_FAILED_TIMEOUT;
+        assert_eq!(p.events(), [Seen::JoinFailed { id: 1, reason }]);
+        assert_eq!(p.asked(), [Asked::Join(0)], "the radio goes on");
+        p
+    };
+    let p = late();
+    p.report(connection("cafe", 6));
+    assert_eq!(p.events(), [Seen::Up { id: 0, channel: 6 }]);
+    p.station.request(&leave());
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
+    assert_eq!(p.held(Duration::ZERO), [Asked::Leave], "it is the guest's");
+
+    // Whatever ends a join ends this one too, once.
+    for ends in [leave(), power(false)] {
+        let p = late();
+        p.station.request(&ends);
+        assert_eq!((p.asked(), p.events()), (vec![Asked::GiveUpJoin], vec![]));
+        p.station.request(&power(false));
+        assert_eq!(p.asked(), []);
+    }
+    let p = late();
+    p.station.reset();
+    assert_eq!(p.asked(), [Asked::GiveUpJoin]);
+    // The radio takes a new join over from it at once.
+    let p = late();
+    p.station.request(&open(2, "attic"));
+    assert_eq!(p.asked(), [Asked::Join(0)]);
+    p.report(connection("attic", 36));
+    assert_eq!(p.events(), [Seen::Up { id: 2, channel: 36 }]);
+    // One that fails after all is nothing new to the guest.
+    let p = late();
+    p.report(Report::JoinFailed(JoinFailure::Other));
+    p.station.request(&leave());
+    assert_eq!((p.asked(), p.events()), (vec![], vec![]));
+}
+
 /// By the clock, as QEMU does it: it takes events as it is woken.
 #[test]
 fn a_hold_wakes_the_host() {

@@ -156,6 +156,7 @@ fn show(report: &Report) -> String {
                 JoinFailure::Security => "security",
             }
         ),
+        Report::JoinLate => "join late".into(),
         Report::Connection(None) => "down".into(),
         Report::Connection(Some(on)) if on.network.band == Band::Six => {
             format!("up {} on 6 GHz", text(&on.network.name))
