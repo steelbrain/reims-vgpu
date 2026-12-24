@@ -31,7 +31,7 @@ int main()
 	check(rwlnKernelKnown("Darwin Kernel Version 24.6.0: Thu Oct  8 2026; "
 	                      "root:xnu-11417.140.69.713.47~2/RELEASE_X86_64") == (RWLN_MACOS == 15),
 	      "macOS 15.8.2");
-	check(rwlnKernelKnown("root:xnu-11417.140.69.711.44~1/RELEASE_X86_64") == (RWLN_MACOS == 15),
+	check(rwlnKernelKnown("root:xnu-11417.140.69.711.44~1/RELEASE_X86_64") == (RWLN_MACOS == 15 && !RWLN_AWDL),
 	      "macOS 15.7.9");
 	check(rwlnKernelKnown("Darwin Kernel Version 23.6.0: Thu Oct  8 2026; "
 	                      "root:xnu-10063.141.1.713.39~1/RELEASE_X86_64") == (RWLN_MACOS == 14),

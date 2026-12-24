@@ -2,10 +2,12 @@
 // Copyright (c) 2026 thanhnndev and contributors. The notice and licence text are in NOTICE, beside
 // this file, which says where this one is from.
 //
-// IO80211VirtualInterface, a class of Apple's on macOS 26.7 (x86-64), whose interfaces are beside an
-// adapter's station: its size, its virtual methods in their slots' order and the methods it exports.
-// A number is a slot, counted from the vtable's first word. A return type is not in a method's
-// exported name, so those of methods we neither call nor override are a guess.
+// IO80211VirtualInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
+// (x86-64), whose interfaces are beside an adapter's station: its size, its virtual methods in their
+// slots' order and the methods it exports. A number is a slot of macOS 26's, counted from the
+// vtable's first word; where 15 has a method more or less, its slots from there on are a few off. A
+// return type is not in a method's exported name, so those of methods we neither call nor override
+// are a guess.
 
 #pragma once
 
@@ -20,6 +22,8 @@ class IO80211Buffer;
 class IO80211FlowQueueHash;
 struct packetCounters_t;
 struct peerSlotDataStats;
+
+static constexpr unsigned long kIO80211VirtualInterfaceSize = RWLN_MACOS >= 26 ? 0x130 : 0x120;
 
 class IO80211VirtualInterface : public IO80211SkywalkInterface {
 	OSDeclareDefaultStructors(IO80211VirtualInterface)
@@ -99,7 +103,7 @@ public:
 	uint32_t getEventPipeSize() override; // 441
 	IOReturn createEventPipe(IO80211APIUserClient *a1) override; // 442
 
-	// Its own, slots 463 to 506.
+	// Its own, slots 463 to 506, and 462 to 501 on macOS 15.
 	// 463
 	virtual bool init(IO80211Controller *a1, ether_addr *a2, uint32_t a3, char const *a4);
 	virtual IOReturn setLinkState(IO80211LinkState a1, uint32_t a2); // 464
@@ -115,7 +119,9 @@ public:
 	virtual bool isOutputFlowControlled(); // 474
 	virtual void setOutputFlowControlled(); // 475
 	virtual IOReturn clearOutputFlowControlled(); // 476
+#if RWLN_MACOS >= 26
 	virtual void flushFlowQueues(ether_addr *a1); // 477
+#endif
 	virtual IOReturn configureAQMOutput(); // 478
 	virtual IOReturn attachToBpf(); // 479
 	virtual IOReturn configureIfnet(); // 480
@@ -125,11 +131,15 @@ public:
 	virtual IOReturn freeMulticastPacket(IO80211NetworkPacket *a1); // 483
 	virtual IOReturn triggerAWDLMulticastTx(uint32_t a1, uint8_t a2); // 484
 	virtual IOReturn p2pMulticastTx(IO80211NetworkPacket **a1, uint32_t a2); // 485
+#if RWLN_MACOS >= 26
 	virtual IOReturn p2pMulticastTx(uint32_t a1, bool a2); // 486
 	virtual IOReturn signalMulticastPackets(uint32_t a1, uint32_t a2); // 487
+#endif
 	virtual IOReturn sendPendingPacketsToStack(IO80211NetworkPacket **a1, uint32_t a2); // 488
 	virtual IOReturn freePendingPackets(IO80211NetworkPacket **a1, uint32_t a2); // 489
-	virtual IOReturn setMacAddress(ether_addr &a1) = 0; // 490
+#if RWLN_MACOS >= 26
+	virtual IOReturn setMacAddress(ether_addr &a1) = 0; // 490, and the station's too on macOS 15
+#endif
 	virtual void _RESERVEDIO80211VirtualInterface0();
 	virtual void _RESERVEDIO80211VirtualInterface1();
 	virtual void _RESERVEDIO80211VirtualInterface2();
@@ -152,9 +162,11 @@ public:
 	void bpfTapInput(IO80211Buffer *buffer, unsigned int kind, void *about, unsigned long length);
 
 protected:
-	uint8_t opaqueIO80211VirtualInterface[0x130 - sizeof(IO80211SkywalkInterface)];
+	uint8_t opaqueIO80211VirtualInterface[kIO80211VirtualInterfaceSize -
+	                                     sizeof(IO80211SkywalkInterface)];
 };
 
-static_assert(sizeof(IO80211VirtualInterface) == 0x130, "IO80211VirtualInterface has another size");
+static_assert(sizeof(IO80211VirtualInterface) == kIO80211VirtualInterfaceSize,
+              "IO80211VirtualInterface has another size");
 
 #endif

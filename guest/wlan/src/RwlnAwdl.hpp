@@ -7,8 +7,8 @@
  * sends the frames in them and hears.
  *
  * Here are the blocks of macOS's requests and messages, and the clock as the guest follows it.
- * Offsets are of macOS 26.7 on x86-64. A window is 65536 microseconds long and 16 are a round;
- * macOS numbers quarters of one, in 16 bits.
+ * Offsets are of macOS 26.7 and 15.8 on x86-64. A window is 65536 microseconds long and 16 are a
+ * round; macOS numbers quarters of one, in 16 bits.
  *
  * Nothing here needs the kernel, so the native tests run it (tests/awdl_test.cpp).
  */
@@ -23,6 +23,8 @@
 static constexpr size_t kRwlnAwdlEnabledSize = 0x0c, kRwlnAwdlMasterChannelSize = 0x08,
                         kRwlnAwdlSyncStateSize = 0x18, kRwlnAwdlElectionSize = 0x24,
                         kRwlnAwdlSequenceSize = 0x190;
+// macOS 15 reads the state's first two words alone, and its block has no more.
+static constexpr size_t kRwlnAwdlStateTold = RWLN_MACOS >= 26 ? kRwlnAwdlSyncStateSize : 0x08;
 static constexpr size_t kRwlnAwdlSequenceEntries = 0x0c, kRwlnAwdlEntrySize = 0x0c;
 static_assert(kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize <=
                   kRwlnAwdlSequenceSize,

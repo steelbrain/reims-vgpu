@@ -6,13 +6,13 @@
 # the guest's kernel collection.
 #
 #   make        build/ReimsWlan.kext, for macOS 26, for macOS 15 to 11 one each,
-#               build/15/ReimsWlan15.kext and so on, and build/awdl/ReimsWlanAwdl.kext, macOS 26's
-#               with AWDL (AWDL below)
+#               build/15/ReimsWlan15.kext and so on, and with AWDL (AWDL below) macOS 26's,
+#               build/awdl/ReimsWlanAwdl.kext, and 15's, build/15/awdl/ReimsWlan15Awdl.kext
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
 #               macOS 26's alone, for an arm64 guest, in a build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
-#   make test-15  one release's alone, or test-awdl
+#   make test-15  one release's alone, or test-awdl, or test-15-awdl
 #   make clean  remove build/
 #
 # The family's classes have other sizes and slots on each release, which a kext derived from
@@ -28,9 +28,10 @@
 NAME     = ReimsWlan
 VERSION  = 1.0.0
 RWLN_MACOS = 26
-# 1: the kext for macOS 26 on x86-64 that has AWDL too, for a VM whose host offers it. It stands in
-# the VM's OpenCore image before the one that has not. Both match the device, and it comes first; where
-# Graft refuses it, for want of a class of AWDL's as it is declared here, the other takes the device.
+# 1: the kext for macOS 26, or 15, on x86-64 that has AWDL too, for a VM whose host offers it. It
+# stands in the VM's OpenCore image before the one that has not. Both match the device, and it comes
+# first; where Graft refuses it, for want of a class of AWDL's as it is declared here, the other
+# takes the device.
 AWDL =
 # The releases whose controller, and its interface's data path, are of the older kind.
 ETHERNET = 11 12 13
@@ -117,8 +118,9 @@ FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
 FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
+FOR_15-awdl = RWLN_MACOS=15 AWDL=1 BUILD=$(BUILD)/15/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 
-OLDER = 15 14 13 12 11 awdl
+OLDER = 15 14 13 12 11 awdl 15-awdl
 all: $(OLDER:%=all-%)
 $(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all
@@ -131,5 +133,5 @@ endif
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all all-11 all-12 all-13 all-14 all-15 all-awdl test-11 test-12 test-13 test-14 test-15 \
-	test-awdl clean
+.PHONY: all all-11 all-12 all-13 all-14 all-15 all-awdl all-15-awdl test-11 test-12 test-13 \
+	test-14 test-15 test-awdl test-15-awdl clean

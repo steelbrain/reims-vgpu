@@ -1,7 +1,7 @@
 /*
  * ReimsWlanAwdl: the interface macOS calls awdl0, for AWDL, the link between nearby Apple devices
- * that AirDrop uses (macOS 26 on x86-64). macOS makes it by a request to the station's interface once
- * the adapter says it can do AWDL, which it does where the host's radio can.
+ * that AirDrop uses (macOS 26 and 15 on x86-64). macOS makes it by a request to the station's
+ * interface once the adapter says it can do AWDL, which it does where the host's radio can.
  *
  * macOS's Wi-Fi family runs the protocol. What it sets here goes to the device (reims_wlan_wire.h) as
  * its frames' contents, its role and the channels it wants, and the host's radio sends and listens.

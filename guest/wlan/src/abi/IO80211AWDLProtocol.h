@@ -2,8 +2,8 @@
 // Copyright (c) 2026 thanhnndev and contributors. The notice and licence text are in NOTICE, beside
 // this file, which says where this one is from.
 //
-// IO80211AWDLProtocol, a class of Apple's on macOS 26.7 (x86-64): the requests an adapter's AWDL
-// interface answers (RequestsAwdl.h), each a pure virtual method of its own.
+// IO80211AWDLProtocol, a class of Apple's on macOS 26.7 and 15.8 (x86-64): the requests an adapter's
+// AWDL interface answers (RequestsAwdl.h), each a pure virtual method of its own.
 
 #pragma once
 
@@ -60,12 +60,13 @@ class IO80211AWDLProtocol : public IO80211VirtualInterface {
 	OSDeclareAbstractStructors(IO80211AWDLProtocol)
 
 public:
-	// Its own, slots 507 to 569.
+	// Its own, slots 507 to 569, and 502 to 564 on macOS 15.
 #define RWLN_PURE(kind, method, argument) virtual IOReturn method(argument data) = 0;
 	RWLN_AWDL_REQUESTS(RWLN_PURE)
 #undef RWLN_PURE
 };
 
-static_assert(sizeof(IO80211AWDLProtocol) == 0x130, "IO80211AWDLProtocol has another size");
+static_assert(sizeof(IO80211AWDLProtocol) == sizeof(IO80211VirtualInterface),
+              "IO80211AWDLProtocol has another size");
 
 #endif

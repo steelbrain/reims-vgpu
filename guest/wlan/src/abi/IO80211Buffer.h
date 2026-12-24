@@ -2,9 +2,9 @@
 // Copyright (c) 2026 thanhnndev and contributors. The notice and licence text are in NOTICE, beside
 // this file, which says where this one is from.
 //
-// The family's buffer for one received management frame, and the pool that makes them (macOS 26.7,
-// x86-64): the exported methods the kext calls, none of them virtual here. Both are held by pointer,
-// so nothing here gives their size. The parameters have the types of the exported names.
+// The family's buffer for one received management frame, and the pool that makes them (macOS 26.7
+// and 15.8, x86-64): the exported methods the kext calls, none of them virtual here. Both are held
+// by pointer, so nothing here gives their size. The parameters have the types of the exported names.
 
 #pragma once
 

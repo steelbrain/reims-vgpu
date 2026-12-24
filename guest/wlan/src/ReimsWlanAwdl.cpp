@@ -806,7 +806,7 @@ IOReturn ReimsWlanAwdl::getAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
 		rwlnPut<uint32_t>(keptState, 4, RWL_AWDL_MASTER);
 		memcpy(keptState + 8, self, 6);
 	}
-	memcpy(static_cast<void *>(data), keptState, sizeof(keptState));
+	memcpy(static_cast<void *>(data), keptState, kRwlnAwdlStateTold);
 	return kIOReturnSuccess;
 }
 

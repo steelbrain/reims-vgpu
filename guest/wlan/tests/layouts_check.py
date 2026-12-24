@@ -81,6 +81,22 @@ EXPECTED = {
             463: INFRA + "20getWCL_TX_RX_LATENCYEP28apple80211_wcl_tx_rx_latency",
             464: INFRA + "13createLQMDataEv",
         }),
+        "IO80211AWDLProtocol": (0x120, 563, {
+            206: VIRTUAL + "6attachEP9IOService",
+            352: VIRTUAL + "17createPeerManagerEv",
+            390: VIRTUAL + "16getWmeTxCountersEPy",
+            407: VIRTUAL + "20getP2PSkywalkPeerMgrEv",
+            415: PURE,
+            459: SKYWALK + "18getLastRxTimeStampERy",
+            460: VIRTUAL + "4initEP17IO80211ControllerP10ether_addrjPKc",
+            461: VIRTUAL + "12setLinkStateE16IO80211LinkStatej",
+            470: VIRTUAL + "34setAwdlCurrentChannelSequenceIndexEj",
+            474: VIRTUAL + "18configureAQMOutputEv",
+            481: VIRTUAL + "14p2pMulticastTxEPP20IO80211NetworkPacketj",
+            483: VIRTUAL + "18freePendingPacketsEPP20IO80211NetworkPacketj",
+            484: VIRTUAL + "33_RESERVEDIO80211VirtualInterface0Ev",
+            499: VIRTUAL + "34_RESERVEDIO80211VirtualInterface15Ev",
+        }),
     },
     "14": {
         "IO80211Controller": (0x128, 471, {
@@ -154,7 +170,7 @@ ANSWERED = {
 }
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
-AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", 505
+AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", {"26": 505, "15": 500}
 
 
 def on_arm64(slot):
@@ -196,7 +212,7 @@ def main(argv):
         for method in methods:
             check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
     if AWDL in expected:
-        requests = built.get(AWDL, {"slots": []})["slots"][AWDL_REQUESTS:]
+        requests = built.get(AWDL, {"slots": []})["slots"][AWDL_REQUESTS[release]:]
         check(requests and set(requests) == {PURE}, "a request of AWDL's is not pure")
     for error in errors:
         print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)
