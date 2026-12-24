@@ -741,7 +741,6 @@ IOReturn ReimsWlanAwdl::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(
 		if (!rwlnReadAwdlSequence(data, read))
 			return kIOReturnBadArgument;
 		memcpy(keptSequence, static_cast<const void *>(data), sizeof(keptSequence));
-		setProperty("Sequence", keptSequence, 0x30);
 		sequence = read;
 		set(kSequence);
 		return kIOReturnSuccess;
@@ -827,11 +826,10 @@ IOReturn ReimsWlanAwdl::setAWDL_ELECTION_METRIC(apple80211_awdl_election_metric 
 	});
 }
 
-// The windows' measures, which are the host's and the same everywhere: only noted.
+// The windows' measures, which are the host's and the same everywhere.
 IOReturn ReimsWlanAwdl::setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data)
 {
 	RWLN_TAKE(setAWDL_SYNC_PARAMS);
-	setProperty("SyncParams", data, 0x18);
 	return kIOReturnSuccess;
 }
 
@@ -861,7 +859,6 @@ IOReturn ReimsWlanAwdl::setAWDL_OOB_AUTO_REQUEST(apple80211_awdl_oob_request *da
 		if (records.length)
 			memcpy(frameRepeat, records.bytes, records.length);
 		repeatLength = records.length;
-		setProperty("Repeat", data, kRwlnAwdlIndicationSize - sizeof(void *));
 		offset = rwlnAwdlOffset(data);
 		windows = rwlnAwdlWindows(data);
 		counters.repeats++;
@@ -889,7 +886,6 @@ IOReturn ReimsWlanAwdl::setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *data)
 		const uint32_t id = nextId();
 		if (!post(&send, RWL_AWDL_REQUEST_SEND, sizeof(send), id, records.bytes, records.length))
 			return kIOReturnNoResources;
-		setProperty("Sent", data, kRwlnAwdlIndicationSize - sizeof(void *));
 		sends[id % kSends].id = id;
 		memcpy(sends[id % kSends].to, send.to, 6);
 		counters.sends++;
