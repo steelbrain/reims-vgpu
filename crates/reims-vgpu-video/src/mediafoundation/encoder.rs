@@ -655,6 +655,7 @@ fn tried(
 
 /// Codes a few pictures more on `encoder`, of two layers and one picture so far: every other one is
 /// to be one no other predicts from, and one asked to be a key frame, the first of the next two.
+/// The QP of a picture no other predicts from is the encoder's to pick (module doc).
 fn tried_two_layers(encoder: &mut Encoder, source: &mut TrialPicture) -> Result<(), String> {
     let mut out = Vec::new();
     for i in 1..=TRIED_KEY + 1 {
@@ -663,10 +664,15 @@ fn tried_two_layers(encoder: &mut Encoder, source: &mut TrialPicture) -> Result<
         let key = i == TRIED_KEY;
         let qp = TRIED_QPS.get(i).copied().unwrap_or(MOST_QP);
         let picture = encoder.encode(source.planes(), qp, key, &mut out)?;
+        let reference = i.is_multiple_of(2);
         let asked = Picture {
             idr: key,
-            reference: i.is_multiple_of(2),
-            qp: i32::from(qp),
+            reference,
+            qp: if reference {
+                i32::from(qp)
+            } else {
+                picture.qp
+            },
         };
         if picture != asked {
             return Err(format!(
