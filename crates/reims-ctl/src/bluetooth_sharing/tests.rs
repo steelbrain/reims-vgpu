@@ -161,16 +161,25 @@ fn the_socket_says_whether_a_vm_can_use_it() {
 /// Runs `script` as an install does, but as the user, with systemctl and restorecon standing in,
 /// which write down what they were run with: the whole of it, and whether the script ended well.
 fn run(root: &Path, script: &str, input: Stdio) -> (bool, String) {
+    run_failing("/bin/sh", root, script, input, "nothing")
+}
+
+/// [`run`] in the shell `sh`, the first `systemctl VERB` failing.
+fn run_failing(sh: &str, root: &Path, script: &str, input: Stdio, verb: &str) -> (bool, String) {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let log = root.join("ran");
     let _ = fs::remove_file(&log);
     for tool in ["systemctl", "restorecon"] {
-        let stand_in = format!("#!/bin/sh\necho {tool} \"$@\" >>'{}'\n", log.display());
+        let stand_in = format!(
+            "#!/bin/sh\necho {tool} \"$@\" >>'{0}'\n\
+             [ \"$1\" != {verb} ] || [ \"$(grep -c '^{tool} {verb}' '{0}')\" != 1 ]\n",
+            log.display()
+        );
         crate::testenv::program(&bin.join(tool), &stand_in);
     }
     let path = format!("{}:/usr/bin:/bin", bin.display());
-    let status = Command::new("/bin/sh")
+    let status = Command::new(sh)
         .args(["-c", script])
         .env("PATH", path)
         .stdin(input)
@@ -184,20 +193,17 @@ fn run(root: &Path, script: &str, input: Stdio) -> (bool, String) {
 
 /// The lines `run` has of an install of `services`.
 fn installed(services: &[&Service]) -> String {
-    let mut lines = String::new();
-    for s in services {
-        let labelled = [&s.program, &s.socket_unit, &s.service_unit]
-            .map(|p| p.display().to_string())
-            .join(" ");
-        lines += &format!("restorecon {labelled}\n");
-    }
+    let labelled: Vec<_> = (services.iter())
+        .flat_map(|s| [&s.program, &s.socket_unit, &s.service_unit])
+        .map(|p| p.display().to_string())
+        .collect();
     let sockets = units(services, &["socket"]);
     let all = units(services, &["socket", "service"]);
-    lines
-        + &format!(
-            "systemctl daemon-reload\nsystemctl reset-failed {all}\n\
-             systemctl enable --now {sockets}\n"
-        )
+    format!(
+        "restorecon {}\nsystemctl daemon-reload\nsystemctl reset-failed {all}\n\
+         systemctl enable --now {sockets}\n",
+        labelled.join(" ")
+    )
 }
 
 /// An install puts the program and the two units there and has systemd listen; once more, the
@@ -291,6 +297,66 @@ fn airdrops_service_comes_and_goes_with_it() {
     let first = format!("systemctl disable --now {NAME}.socket {name}.socket\n");
     assert!(ran.starts_with(&first), "{ran}");
     assert!(services.iter().all(|s| !s.is_there()));
+}
+
+/// An install that fails half way puts back what was there, whole, and starts it again; one on a
+/// host without the service leaves none of it. No file of the install's own stays either way. In
+/// dash too, some hosts' sh, where the test's host has it.
+#[test]
+fn an_install_that_fails_puts_back_what_was_there() {
+    let shells = ["/bin/sh", "/bin/dash"].map(Path::new);
+    for sh in shells.into_iter().filter(|sh| sh.exists()) {
+        fails_and_puts_back(sh.to_str().unwrap());
+    }
+}
+
+/// [`an_install_that_fails_puts_back_what_was_there`], in the shell `sh`.
+fn fails_and_puts_back(sh: &str) {
+    let env = crate::testenv::Env::new("bluetooth-undo");
+    let files = files(&env.root);
+    let (bluetooth, airdrop) = (&files.bluetooth, &files.airdrop);
+    let carried = env.root.join("carried");
+    let opened = || Stdio::from(fs::File::open(&carried).unwrap());
+    let there = || {
+        let mut there = Vec::new();
+        for folder in [bluetooth.program.parent().unwrap(), &env.root.join("units")] {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let mode = fs::metadata(&path).unwrap().permissions().mode();
+                there.push((path.clone(), mode, fs::read(&path).unwrap()));
+            }
+        }
+        there.sort();
+        there
+    };
+    let script =
+        |user| install_script(&[files.bluetooth_part(user, 3), files.airdrop_part(user, 3)]);
+    fs::write(&carried, "onetwo").unwrap();
+    for verb in ["daemon-reload", "enable"] {
+        assert!(!run_failing(sh, &env.root, &script(1000), opened(), verb).0);
+        assert!(there().is_empty(), "{verb}");
+    }
+    // Bluetooth's alone, as an earlier reims-vgpu installed it.
+    fs::write(&carried, "old").unwrap();
+    let old = install_script(&[files.bluetooth_part(1000, 3)]);
+    assert!(run(&env.root, &old, opened()).0);
+    let before = there();
+    assert_eq!(before.len(), 3);
+    fs::write(&carried, "onetwo").unwrap();
+    for verb in ["daemon-reload", "enable"] {
+        let (done, ran) = run_failing(sh, &env.root, &script(1000), opened(), verb);
+        assert!(!done && there() == before, "{verb}: {ran}");
+        let again = format!(
+            "systemctl daemon-reload\nsystemctl reset-failed {0}.socket {0}.service\n\
+             systemctl enable --now {0}.socket\n",
+            bluetooth.name
+        );
+        assert!(ran.ends_with(&again), "{verb}: {ran}");
+        let gone = format!("systemctl disable --now {}.socket\n", airdrop.name);
+        assert!(ran.contains(&gone), "{verb}: {ran}");
+    }
+    assert!(run(&env.root, &script(1000), opened()).0);
+    assert_eq!(there().len(), 6);
 }
 
 /// What is asked for before an install names each file it writes, and the units run the program

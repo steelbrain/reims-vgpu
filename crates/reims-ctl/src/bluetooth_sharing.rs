@@ -440,56 +440,109 @@ fn units(services: &[&Service], kinds: &[&str]) -> String {
 }
 
 /// The shell script that installs `parts`, as root, from their programs on its standard input, one
-/// after the other: the user's own process reads the user's files. All of them are there before
-/// anything installed is touched. A new program replaces the old one whole, and systemd refuses to
-/// start a socket whose service runs, so both stop first. A service that failed too often may start
-/// again.
+/// after the other: the user's own process reads the user's files.
+///
+/// Every new file is whole beside its place, and a copy of each one it replaces, before anything
+/// installed is touched: a full disk ends it there. From then on whatever fails, or a Ctrl-C, has
+/// it put the copies back and start the services that were there. systemd refuses to start a socket
+/// whose service runs, so both stop first. A service that failed too often may start again.
 fn install_script(parts: &[Part]) -> String {
     let services: Vec<_> = parts.iter().map(|p| p.service).collect();
-    let folder = services[0].program.parent().unwrap_or(Path::new("/"));
-    let folder = quoted(folder);
+    let folder = quoted(services[0].program.parent().unwrap_or(Path::new("/")));
     let all = format!("{}.all", quoted(&services[0].program));
     let size: u64 = parts.iter().map(|p| p.size).sum();
+    let files: Vec<_> = (services.iter())
+        .flat_map(|s| [&s.program, &s.socket_unit, &s.service_unit])
+        .map(|p| quoted(p))
+        .collect();
+    let lines = |of: &dyn Fn(&String) -> String| files.iter().map(of).collect::<String>();
+    let (both, sockets) = (
+        units(&services, &["socket", "service"]),
+        units(&services, &["socket"]),
+    );
+    let own = |of: &dyn Fn(&Service, String, String) -> String| {
+        let line = |s: &&Service| {
+            let both = units(&[*s], &["socket", "service"]);
+            of(s, quoted(&s.socket_unit), both)
+        };
+        services.iter().map(line).collect::<String>()
+    };
+    // What goes back, once the first of it has gone.
+    let back = [
+        own(&|s, unit, _| {
+            format!(
+                "[ -e {unit}.old ] || systemctl disable --now {}.socket\n",
+                s.name
+            )
+        }),
+        format!("systemctl stop {both}\n"),
+        lines(&|f| format!("if [ -e {f}.old ]; then mv -f {f}.old {f}; else rm -f {f}; fi\n")),
+        "systemctl daemon-reload\n".into(),
+        own(&|s, unit, both| {
+            format!(
+                "[ ! -e {unit} ] || {{ systemctl reset-failed {both}; \
+                 systemctl enable --now {}.socket; }}\n",
+                s.name
+            )
+        }),
+    ]
+    .concat();
+    let beside: String = files.iter().map(|f| format!(" {f}.new {f}.old")).collect();
     let mut script = format!(
         "set -eu\n\
          umask 022\n\
+         begun=\n\
+         finish() {{\n\
+         r=$?\n\
+         trap - EXIT\n\
+         trap '' HUP INT TERM\n\
+         set +e\n\
+         if [ $r != 0 ] && [ -n \"$begun\" ]; then\n\
+         {back}\
+         echo 'The install failed, and what was there before is back.' >&2\n\
+         elif [ $r != 0 ]; then\n\
+         echo 'The install failed before it changed anything.' >&2\n\
+         fi\n\
+         rm -f {all}{beside}\n\
+         exit $r\n\
+         }}\n\
+         trap finish EXIT\n\
+         trap 'exit 1' HUP INT TERM\n\
          mkdir -p {folder}\n\
+         rm -f{beside}\n\
          cat >{all}\n\
          [ $(wc -c <{all}) -eq {size} ]\n"
     );
     let mut first = 1;
     for p in parts {
-        let program = quoted(&p.service.program);
-        script.push_str(&format!(
-            "tail -c +{first} {all} | head -c {} >{program}.new\n\
-             chmod 755 {program}.new\n",
-            p.size
-        ));
-        first += p.size;
-    }
-    script.push_str(&format!("rm -f {all}\n"));
-    for p in parts {
         let s = p.service;
         let [program, socket_unit, service_unit] =
             [&s.program, &s.socket_unit, &s.service_unit].map(|p| quoted(p));
         script.push_str(&format!(
-            "[ ! -e {socket_unit} ] || systemctl stop {both} || :\n\
-             mv -f {program}.new {program}\n\
-             printf %s {} >{socket_unit}\n\
-             printf %s {} >{service_unit}\n\
-             ! command -v restorecon >/dev/null || \
-             restorecon {program} {socket_unit} {service_unit}\n",
+            "tail -c +{first} {all} | head -c {size} >{program}.new\n\
+             [ $(wc -c <{program}.new) -eq {size} ]\n\
+             chmod 755 {program}.new\n\
+             printf %s {} >{socket_unit}.new\n\
+             printf %s {} >{service_unit}.new\n",
             crate::qemu::quote(&p.socket_text),
             crate::qemu::quote(&p.service_text),
-            both = units(&[s], &["socket", "service"]),
+            size = p.size,
         ));
+        first += p.size;
     }
+    script.push_str(&format!("rm -f {all}\n"));
+    script.push_str(&lines(&|f| format!("[ ! -e {f} ] || cp -p {f} {f}.old\n")));
+    script.push_str("begun=yes\n");
+    script.push_str(&own(&|_, unit, both| {
+        format!("[ ! -e {unit} ] || systemctl stop {both} || :\n")
+    }));
+    script.push_str(&lines(&|f| format!("mv -f {f}.new {f}\n")));
     script.push_str(&format!(
-        "systemctl daemon-reload\n\
-         systemctl reset-failed {} || :\n\
-         systemctl enable --now {}\n",
-        units(&services, &["socket", "service"]),
-        units(&services, &["socket"]),
+        "! command -v restorecon >/dev/null || restorecon {}\n\
+         systemctl daemon-reload\n\
+         systemctl reset-failed {both} || :\n\
+         systemctl enable --now {sockets}\n",
+        files.join(" "),
     ));
     script
 }
@@ -643,7 +696,7 @@ pub fn install(host: Host, confirm: &dyn Fn(&str) -> bool) -> Result<String> {
         .spawn()
         .context("run cat")?;
     let from = programs.stdout.take().map_or(Stdio::null(), Stdio::from);
-    let done = as_root(&install_script(&parts), from);
+    let done = as_root(&install_script(&parts), from, "");
     // It ended as its reader did.
     let _ = programs.wait();
     done?;
@@ -687,7 +740,8 @@ pub fn remove(host: Host) -> Result<String> {
     } else {
         println!("Removing the Bluetooth sharing service, its program and its units, with sudo");
     }
-    as_root(&files.remove_script(), Stdio::null())?;
+    let half = ", so it may be half done: run it again";
+    as_root(&files.remove_script(), Stdio::null(), half)?;
     Ok(if airdrop {
         "The Bluetooth sharing and AirDrop services are removed: VMs have no Bluetooth of this \
          host's and no AirDrop"
@@ -709,9 +763,10 @@ fn refuse_elsewhere(host: Host) -> Result<()> {
 }
 
 /// Runs the shell script `script` as root through sudo, which asks for the user's password at
-/// their terminal, with `input` as its standard input. Ctrl-C there ends sudo alone
+/// their terminal, with `input` as its standard input. Where it fails, the error ends with what
+/// that `leaves`. Ctrl-C there ends sudo alone
 /// ([`crate::os::run_in_terminal`]): the interface may be making a VM meanwhile.
-fn as_root(script: &str, input: Stdio) -> Result<()> {
+fn as_root(script: &str, input: Stdio, leaves: &str) -> Result<()> {
     let mut sudo = Command::new("sudo");
     sudo.args(["sh", "-c", script]).stdin(input);
     match crate::os::run_in_terminal(sudo) {
@@ -719,7 +774,7 @@ fn as_root(script: &str, input: Stdio) -> Result<()> {
             bail!("sudo is not installed, which the Bluetooth sharing service is installed with")
         }
         Err(e) => Err(e).context("run sudo"),
-        Ok(s) if !s.success() => bail!("sudo did not finish it ({s}), so it may be half done"),
+        Ok(s) if !s.success() => bail!("sudo did not finish it ({s}){leaves}"),
         Ok(_) => Ok(()),
     }
 }
