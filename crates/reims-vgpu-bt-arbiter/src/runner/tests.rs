@@ -518,10 +518,11 @@ fn when_rs_end_closes_a_dies() {
 }
 
 /// Which of `t`'s ends A closes first as `ends` has it end: its death, and whether H's was first.
+/// The rest of `t` stays as it is until A has ended.
 /// An epoll set gives the ends that hung up in the order they did (fs/eventpoll.c: each goes to
 /// its ready list's end as it does).
 #[cfg(target_os = "linux")]
-fn first_closed(t: Running, ends: impl FnOnce(Running) -> JoinHandle<Ran>) -> (Death, bool) {
+fn first_closed(mut t: Running, ends: impl FnOnce(&mut Running)) -> (Death, bool) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let sides = [t.host.stream.try_clone(), t.r.try_clone()].map(Result::unwrap);
     // SAFETY: epoll_create1 takes flags alone, and gives a descriptor nothing else owns.
@@ -536,7 +537,8 @@ fn first_closed(t: Running, ends: impl FnOnce(Running) -> JoinHandle<Ran>) -> (D
         let added = unsafe { libc::epoll_ctl(set, libc::EPOLL_CTL_ADD, side, &raw mut hung_up) };
         assert_eq!(added, 0);
     }
-    let (death, _) = ends(t).join().unwrap();
+    ends(&mut t);
+    let (death, _) = t.runner.join().unwrap();
     let mut first = libc::epoll_event { events: 0, u64: 9 };
     // SAFETY: `set` is open, and `first` has room for the one event asked for.
     let got = unsafe { libc::epoll_wait(set.as_raw_fd(), &raw mut first, 1, 0) };
@@ -549,31 +551,21 @@ fn first_closed(t: Running, ends: impl FnOnce(Running) -> JoinHandle<Ran>) -> (D
 #[cfg(target_os = "linux")]
 #[test]
 fn hs_end_closes_before_rs_whatever_ends_a() {
-    let stop = |t: Running| {
-        drop(t.stop);
-        t.runner
-    };
+    let stop = |t: &mut Running| t.stop.shutdown(Shutdown::Both).unwrap();
     assert_eq!(first_closed(start(r()), stop), (Death::Stopped, true));
-    let with_a_guest = |t: Running| {
+    let with_a_guest = |t: &mut Running| {
         let _guest = t.attached();
-        drop(t.stop);
-        t.runner
+        stop(t);
     };
     let t = start(r());
     assert_eq!(first_closed(t, with_a_guest), (Death::Stopped, true));
-    let alone = |t: Running| t.runner;
-    assert_eq!(first_closed(start_idle(), alone), (Death::Idle, true));
+    let by_itself = |_: &mut Running| {};
+    assert_eq!(first_closed(start_idle(), by_itself), (Death::Idle, true));
     let (t, mut switches) = start_switched();
-    let off = |t: Running| {
-        switch::set(&mut switches, 7, true).unwrap();
-        t.runner
-    };
+    let off = |_: &mut Running| switch::set(&mut switches, 7, true).unwrap();
     assert_eq!(first_closed(t, off), (Death::SwitchedOff, true));
     // R's side still open, so that A's close of it is seen.
-    let gone = |t: Running| {
-        t.r.shutdown(Shutdown::Write).unwrap();
-        t.runner
-    };
+    let gone = |t: &mut Running| t.r.shutdown(Shutdown::Write).unwrap();
     assert_eq!(first_closed(start(r()), gone), (Death::RealGone, true));
     let mut features = Caps::default().features;
     features[4] &= !0x40;
@@ -581,7 +573,7 @@ fn hs_end_closes_before_rs_whatever_ends_a() {
         features,
         ..Caps::default()
     });
-    let (death, host_first) = first_closed(start(without_le), alone);
+    let (death, host_first) = first_closed(start(without_le), by_itself);
     assert_eq!(death, Death::Refused("R has no LE"));
     assert!(host_first);
 }
