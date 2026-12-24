@@ -302,8 +302,11 @@
 //! `composite_cost`, measured). A walk that macOS runs on an efficiency core walks less in that
 //! time, and more parts would make its frame later still: so no chunk is shorter than a third of
 //! what the first leaves, or, in a longer buffer, whose GPU work a longer chunk would hold up,
-//! than [`DEAL_LATER_BYTES`](super::cmdbuf::DEAL_LATER_BYTES). On other hosts every chunk is as
-//! short as the first. The lane's thread commits a chunk of the helper's only after its own
+//! than [`DEAL_LATER_BYTES`](super::cmdbuf::DEAL_LATER_BYTES). On other hosts every chunk starts as
+//! short as the first, and where a queue's large dealt buffers repeatedly spend more of their GPU
+//! span in the gaps between parts than in GPU work or in their walk, later chunks widen to
+//! [`DEAL_COARSE_BYTES`](super::cmdbuf::DEAL_COARSE_BYTES) while the full span improves
+//! ([`DealHistory`]). The lane's thread commits a chunk of the helper's only after its own
 //! beside it, so the GPU gets the work after the first chunk later, the longer they are: an
 //! RX 7900 XTX, which ran a composite of 60 passes in 1.5 to 1.8 times what it took to walk, was
 //! idle by then, and ended it 0.1 to 0.2 ms later with the longer chunks; a Radeon 780M ended it
@@ -498,14 +501,15 @@ impl Progress {
 }
 
 /// A queue's last rate of GPU time to walk time, as a walk in parts of one of its buffers
-/// measured it ([`Estimate::Rate`]), and the walk time of the ops of its last buffer dealt to two
-/// threads ("Two threads at once").
+/// measured it ([`Estimate::Rate`]), the walk time of the ops of its last buffer dealt to two
+/// threads ("Two threads at once"), and its dealt buffers' part-gap history.
 #[derive(Default)]
 pub(crate) struct QueueRate {
     /// GPU time to walk time, its `f64`'s bits; 0 before the first.
     gpu: AtomicU64,
     /// The nanoseconds a thread walked a MiB of ops in; 0 before the first.
     walk: AtomicU64,
+    deals: Mutex<DealHistory>,
 }
 
 impl QueueRate {
@@ -537,6 +541,111 @@ impl QueueRate {
         let ns = u128::from(self.walk.load(Ordering::Relaxed));
         let bytes = (span.as_nanos() << 20).checked_div(ns)?;
         Some(usize::try_from(bytes).unwrap_or(usize::MAX))
+    }
+
+    /// Compare spans only for large deals with room for at least 24 ordinary chunks.
+    /// Shorter deals on the same queue use the same spacing and can veto it on a slow walk
+    /// or missing GPU times, but their short spans cannot count as improvements.
+    pub(super) fn deal_plan(&self, bytes: usize, room: usize) -> Option<DealPlan> {
+        let large = room >= 24 && bytes >= 24 * super::cmdbuf::DEAL_CHUNK_BYTES;
+        let coarse = self.deals.lock().baseline.is_some();
+        (large || coarse).then_some(DealPlan {
+            coarse,
+            large,
+            walk: Duration::ZERO,
+        })
+    }
+}
+
+/// The choice at the start of a deal (another buffer may finish meanwhile) and how long
+/// the walk took, filled in only where both threads walked their chunks.
+pub(super) struct DealPlan {
+    pub coarse: bool,
+    large: bool,
+    pub walk: Duration,
+}
+
+/// The walk of a dealt buffer at or above which wider spacing is dropped at once.
+const DEAL_WALK_RESET: Duration = Duration::from_millis(4);
+
+/// Consecutive dealt walks over [`PART_WALK_MOST`] that restore the original chunk spacing.
+const DEAL_SLOW_WALKS: u8 = 3;
+
+/// Gaps can be the GPU waiting for a slow walk. Try fewer submissions only after three
+/// large deals whose walks stay within [`PART_WALK_MOST`] and whose gaps exceed both the GPU work
+/// and the walk. Keep the wider spacing while the full GPU span improves, even though the gaps
+/// that prompted it have gone away; drop it at once on missing GPU times or [`DEAL_WALK_RESET`],
+/// or after [`DEAL_SLOW_WALKS`] consecutive slower walks.
+#[derive(Default)]
+struct DealHistory {
+    baseline: Option<Duration>,
+    sum: Duration,
+    consecutive: u8,
+    slow_walks: u8,
+    cooldown: u8,
+}
+
+impl DealHistory {
+    fn reset(&mut self) {
+        *self = Self {
+            cooldown: self.cooldown.saturating_sub(1),
+            ..Self::default()
+        };
+    }
+
+    fn observe(&mut self, plan: DealPlan, times: Option<(Duration, Duration)>) {
+        if plan.coarse != self.baseline.is_some() {
+            return;
+        }
+        let Some((busy, gaps)) = times.filter(|_| plan.walk < DEAL_WALK_RESET) else {
+            self.reset();
+            return;
+        };
+        let slow_walk = plan.walk > PART_WALK_MOST;
+        if slow_walk {
+            self.slow_walks += 1;
+            if self.slow_walks >= DEAL_SLOW_WALKS {
+                self.reset();
+                return;
+            }
+        }
+        if !plan.large {
+            return;
+        }
+        if !slow_walk {
+            self.slow_walks = 0;
+        }
+        let span = busy + gaps;
+        if let Some(baseline) = self.baseline {
+            if span < baseline {
+                self.consecutive = 0;
+            } else {
+                self.consecutive += 1;
+                if self.consecutive == 2 {
+                    *self = Self {
+                        cooldown: 8,
+                        ..Self::default()
+                    };
+                }
+            }
+        } else if self.cooldown > 0 {
+            self.cooldown -= 1;
+        } else if slow_walk {
+            if gaps < Duration::from_millis(1) || gaps <= busy {
+                *self = Self::default();
+            }
+        } else if gaps >= Duration::from_millis(1) && gaps > busy && gaps > plan.walk {
+            self.sum += span;
+            self.consecutive += 1;
+            if self.consecutive == 3 {
+                *self = Self {
+                    baseline: Some(self.sum / 3),
+                    ..Self::default()
+                };
+            }
+        } else {
+            *self = Self::default();
+        }
     }
 }
 
@@ -754,6 +863,8 @@ struct Seen {
     gpu_start: Option<u64>,
     /// The GPU time of the parts seen that have GPU times, summed: each one's end less its start.
     gpu_busy: u64,
+    /// A partial GPU sum cannot distinguish missing work from a gap.
+    untimed: bool,
     /// The error of the first part that failed.
     error: Option<NsErrorText>,
 }
@@ -826,7 +937,11 @@ impl Parts {
             if let Some((start, end)) = info.gpu_times_ns {
                 seen.gpu_start.get_or_insert(start);
                 seen.gpu_busy = seen.gpu_busy.saturating_add(end.saturating_sub(start));
+                seen.untimed |= end < start || start == 0;
+            } else {
+                seen.untimed = true;
             }
+            seen.untimed |= info.status != CommandBufferStatus::COMPLETED;
             if let Some(walk) = walk {
                 let mut ahead = parts.ahead.lock();
                 ahead.out = ahead.out.saturating_sub(1);
@@ -900,7 +1015,11 @@ impl Parts {
     /// a queue's completion handlers in its commit order, so every part before the last has been
     /// seen. While `handler` runs, this thread reads the last part's own GPU end
     /// ([`last_part_end`]).
-    pub(crate) fn merged(self: Arc<Self>, handler: CompletedHandler) -> CompletedHandler {
+    pub(super) fn merged(
+        self: Arc<Self>,
+        handler: CompletedHandler,
+        deal: Option<DealPlan>,
+    ) -> CompletedHandler {
         Box::new(move |mut info: CompletedInfo| {
             let seen = std::mem::take(&mut *self.seen.lock());
             if let Some(error) = seen.error {
@@ -908,10 +1027,24 @@ impl Parts {
                 info.status = CommandBufferStatus::ERROR;
             }
             let last_end = info.gpu_times_ns.map_or(0, |(_, end)| end);
+            let mut times = None;
             if let (Some(first), Some((start, end))) = (seen.gpu_start, info.gpu_times_ns) {
                 let busy = seen.gpu_busy.saturating_add(end.saturating_sub(start));
+                if deal.is_some()
+                    && !seen.untimed
+                    && start >= first
+                    && end >= start
+                    && info.status == CommandBufferStatus::COMPLETED
+                    && info.error.is_none()
+                    && let Some(gaps) = (end - first).checked_sub(busy)
+                {
+                    times = Some((Duration::from_nanos(busy), Duration::from_nanos(gaps)));
+                }
                 let first = first.min(end);
                 info.gpu_times_ns = Some((first, first.saturating_add(busy).min(end)));
+            }
+            if let Some(plan) = deal {
+                self.rate.deals.lock().observe(plan, times);
             }
             let before = LAST_PART_END.replace(Some(last_end));
             handler(info);
@@ -943,6 +1076,152 @@ mod tests {
 
     /// When the tests' parts are committed, and when they wait, unless they say otherwise.
     const AT: MonoTime = MonoTime::from_nanos(1_000_000_000);
+
+    fn large_deal(rate: &QueueRate) -> DealPlan {
+        rate.deal_plan(160 * 1024, 48).unwrap()
+    }
+
+    /// Three half-millisecond parts, with a gap before the last. Times in microseconds.
+    fn finish_deal(rate: &Arc<QueueRate>, walk: u64, gap: u64, missing: Option<usize>) {
+        let mut plan = large_deal(rate);
+        plan.walk = Duration::from_micros(walk);
+        let part = |i, start| CompletedInfo {
+            status: CommandBufferStatus::COMPLETED,
+            error: None,
+            gpu_times_ns: (missing != Some(i)).then_some((start * 1000, (start + 500) * 1000)),
+        };
+        let parts = Arc::new(Parts::on(Arc::clone(rate)));
+        parts.part_handler((), None)(part(0, 1000));
+        parts.part_handler((), None)(part(1, 1500));
+        parts.merged(Box::new(|_| {}), Some(plan))(part(2, 2000 + gap));
+    }
+
+    #[test]
+    fn repeated_gaps_on_large_deals_widen_the_spacing_for_the_queue() {
+        let rate = Arc::new(QueueRate::default());
+        assert!(rate.deal_plan(56 * 1024, 48).is_none());
+        assert!(rate.deal_plan(160 * 1024, 2).is_none());
+        for _ in 0..3 {
+            assert!(!large_deal(&rate).coarse);
+            finish_deal(&rate, 1100, 3000, None);
+        }
+        assert!(large_deal(&rate).coarse);
+        assert!(rate.deal_plan(56 * 1024, 48).unwrap().coarse);
+        for _ in 0..4 {
+            finish_deal(&rate, 1100, 200, None);
+            assert!(large_deal(&rate).coarse);
+        }
+        assert_eq!(rate.get(), None, "paced walks have their own estimate");
+    }
+
+    #[test]
+    fn a_slow_walk_or_an_untimed_part_restores_the_original_chunks() {
+        for (walk, missing) in [
+            (4000, None),
+            (1000, Some(0)),
+            (1000, Some(1)),
+            (1000, Some(2)),
+        ] {
+            let rate = Arc::new(QueueRate::default());
+            for _ in 0..4 {
+                finish_deal(&rate, walk, 5000, missing);
+            }
+            assert!(!large_deal(&rate).coarse);
+            for _ in 0..3 {
+                finish_deal(&rate, 1000, 3000, None);
+            }
+            assert!(large_deal(&rate).coarse);
+            finish_deal(&rate, walk, 200, missing);
+            assert!(!large_deal(&rate).coarse);
+        }
+    }
+
+    #[test]
+    fn borderline_walks_keep_the_wider_spacing_until_they_repeat() {
+        let rate = Arc::new(QueueRate::default());
+        for _ in 0..4 {
+            finish_deal(&rate, 2050, 3000, None);
+            assert!(!large_deal(&rate).coarse);
+        }
+        // A single borderline walk during recovery holds progress rather than restarting it.
+        finish_deal(&rate, 1100, 1900, None);
+        finish_deal(&rate, 1100, 1900, None);
+        finish_deal(&rate, 2050, 1900, None);
+        assert!(!large_deal(&rate).coarse);
+        finish_deal(&rate, 1100, 1900, None);
+        assert!(large_deal(&rate).coarse);
+
+        // One or two borderline walks do not drop active adaptation when a fast walk follows.
+        finish_deal(&rate, 2050, 200, None);
+        assert!(large_deal(&rate).coarse);
+        finish_deal(&rate, 1100, 200, None);
+        finish_deal(&rate, 2050, 200, None);
+        finish_deal(&rate, 2050, 200, None);
+        assert!(large_deal(&rate).coarse);
+        finish_deal(&rate, 1100, 200, None);
+        assert!(large_deal(&rate).coarse);
+
+        // Shorter deals on the same queue cannot mask repeated slow walks on large ones.
+        let us = Duration::from_micros;
+        for i in 0..3 {
+            assert!(large_deal(&rate).coarse);
+            finish_deal(&rate, 2050, 200, None);
+            if i < 2 {
+                let mut short = rate.deal_plan(56 * 1024, 48).unwrap();
+                short.walk = us(400);
+                rate.deals.lock().observe(short, Some((us(400), us(200))));
+            }
+        }
+        assert!(!large_deal(&rate).coarse);
+
+        // Recovery after a slow-walk fallback needs three fast deals again, and a streak of
+        // borderline walks during recovery clears the partial count.
+        finish_deal(&rate, 1100, 3000, None);
+        finish_deal(&rate, 1100, 3000, None);
+        for _ in 0..3 {
+            finish_deal(&rate, 2050, 3000, None);
+        }
+        finish_deal(&rate, 1100, 3000, None);
+        assert!(!large_deal(&rate).coarse);
+        finish_deal(&rate, 1100, 3000, None);
+        finish_deal(&rate, 1100, 3000, None);
+        assert!(large_deal(&rate).coarse);
+    }
+
+    #[test]
+    fn a_short_deal_cannot_mask_a_regression_on_large_ones() {
+        let rate = Arc::new(QueueRate::default());
+        for _ in 0..3 {
+            finish_deal(&rate, 1000, 3000, None);
+        }
+        finish_deal(&rate, 1000, 4000, None);
+        let mut short = rate.deal_plan(56 * 1024, 48).unwrap();
+        let us = Duration::from_micros;
+        short.walk = us(400);
+        rate.deals.lock().observe(short, Some((us(400), us(200))));
+        assert!(large_deal(&rate).coarse);
+        finish_deal(&rate, 1000, 4000, None);
+        assert!(!large_deal(&rate).coarse);
+    }
+
+    #[test]
+    fn one_gap_or_one_regression_does_not_change_the_spacing() {
+        let rate = Arc::new(QueueRate::default());
+        for gap in [3000, 100, 3000, 3000] {
+            finish_deal(&rate, 1000, gap, None);
+        }
+        assert!(!large_deal(&rate).coarse);
+        for gap in [3000, 4000, 200, 4000] {
+            finish_deal(&rate, 1000, gap, None);
+            assert!(large_deal(&rate).coarse);
+        }
+        finish_deal(&rate, 1000, 4000, None);
+        for _ in 0..8 {
+            assert!(!large_deal(&rate).coarse);
+            finish_deal(&rate, 1000, 3000, None);
+        }
+        assert!(!large_deal(&rate).coarse);
+    }
 
     /// While a buffer of a context has parts out, a commit of the context waiting at the gate, or
     /// a buffer dealt to two threads waiting to take it, holds the context back
@@ -1093,7 +1372,7 @@ mod tests {
             p.part_handler((), None)(second);
             let got = Arc::new(Mutex::new(None));
             let into = Arc::clone(&got);
-            Arc::clone(&p).merged(Box::new(move |info| *into.lock() = Some(info)))(last);
+            Arc::clone(&p).merged(Box::new(move |info| *into.lock() = Some(info)), None)(last);
             got.lock().take().unwrap()
         };
         let ok = |start, end| CompletedInfo {
@@ -1151,7 +1430,10 @@ mod tests {
             p.part_handler((), None)(first);
             let got = Arc::new(Mutex::new(None));
             let into = Arc::clone(&got);
-            Arc::clone(&p).merged(Box::new(move |_| *into.lock() = Some(last_part_end())))(last);
+            Arc::clone(&p).merged(
+                Box::new(move |_| *into.lock() = Some(last_part_end())),
+                None,
+            )(last);
             got.lock().take().unwrap()
         };
         let last = |gpu_times_ns| CompletedInfo {
