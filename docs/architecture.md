@@ -766,13 +766,14 @@ pointers.
 `firmware/ambrosia/` is the device's driver module for Ambrosia, the boot firmware of arm64 macOS
 guests on QEMU's `vmapple` machine: what the option ROM is to an x86-64 guest's firmware. Ambrosia
 loads the module from its configuration bundle, whose `config.plist` names it (`Graphics` >
-`Driver`), and calls its entry point once, before it reads the guest's disks. It draws its log on
-the framebuffer the module returns, as an early console, and hands the framebuffer to the kernel in
-the boot arguments, whose console draws there in turn. The interface is revision 2 of Ambrosia's
-graphics driver interface, which `AmbrosiaGraphics.h` declares; Ambrosia's own repository
-documents it. Revision 2 adds only the framebuffer's `Displays`, how many displays the device
-drives, which revision 1 kept zero; the module runs on Ambrosia's revision 1 too, as before, and
-sets the word only where Ambrosia gives revision 2 or later.
+`Driver`), and calls its entry point once, before it reads the guest's disks. On the framebuffer the
+module returns it draws the Apple logo, read from the guest's disk, or its log where the boot stops
+or the disk keeps no logo, and it hands the framebuffer to the kernel in the boot arguments, whose
+console draws there in turn. The interface is revision 2 of Ambrosia's graphics driver interface,
+which `AmbrosiaGraphics.h` declares; Ambrosia's own repository documents it. Revision 2 adds only
+the framebuffer's `Displays`, how many displays the device drives, which revision 1 kept zero; the
+module runs on Ambrosia's revision 1 too, as before, and sets the word only where Ambrosia gives
+revision 2 or later.
 
 ```
 Makefile                 clang and lld: the module, build/ReimsGraphics.elf, and a bundle that starts it,
