@@ -129,7 +129,7 @@ public:
 	virtual IOReturn signalMulticastPackets(uint32_t a1, uint32_t a2); // 487
 	virtual IOReturn sendPendingPacketsToStack(IO80211NetworkPacket **a1, uint32_t a2); // 488
 	virtual IOReturn freePendingPackets(IO80211NetworkPacket **a1, uint32_t a2); // 489
-	virtual IOReturn setMacAddress(ether_addr *a1) = 0; // 490
+	virtual IOReturn setMacAddress(ether_addr &a1) = 0; // 490
 	virtual void _RESERVEDIO80211VirtualInterface0();
 	virtual void _RESERVEDIO80211VirtualInterface1();
 	virtual void _RESERVEDIO80211VirtualInterface2();

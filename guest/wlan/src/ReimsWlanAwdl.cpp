@@ -236,18 +236,18 @@ IO80211Controller *ReimsWlanAwdl::getController() { return controller; }
 uint32_t ReimsWlanAwdl::getHardwareAssists() { return 0; }
 
 // AWDL starts anew under an address macOS changes.
-IOReturn ReimsWlanAwdl::setMacAddress(ether_addr *address)
+IOReturn ReimsWlanAwdl::setMacAddress(ether_addr &address)
 {
-	if (!address || (address->octet[0] & 1))
+	if (address.octet[0] & 1)
 		return kIOReturnBadArgument;
-	return gated([this, address] {
-		if (memcmp(self, address->octet, 6) == 0)
+	return gated([this, &address] {
+		if (memcmp(self, address.octet, 6) == 0)
 			return kIOReturnSuccess;
 		if (role.role == RWL_AWDL_MASTER)
-			memcpy(role.master, address->octet, 6);
+			memcpy(role.master, address.octet, 6);
 		if (memcmp(role.top, self, 6) == 0)
-			memcpy(role.top, address->octet, 6);
-		memcpy(self, address->octet, 6);
+			memcpy(role.top, address.octet, 6);
+		memcpy(self, address.octet, 6);
 		if (wanted) {
 			turn(false);
 			turn(true);

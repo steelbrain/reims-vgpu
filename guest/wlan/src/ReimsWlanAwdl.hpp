@@ -52,7 +52,7 @@ public:
 	CCLogStream *getLogger() const override;
 	IO80211Controller *getController() override;
 	uint32_t getHardwareAssists() override;
-	IOReturn setMacAddress(ether_addr *address) override;
+	IOReturn setMacAddress(ether_addr &address) override;
 
 #define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
 	RWLN_AWDL_REQUESTS(RWLN_OVERRIDE)
