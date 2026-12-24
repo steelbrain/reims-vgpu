@@ -35,8 +35,6 @@ fn main() -> Result<()> {
         mode,
         uid: 0,
         gid: 0,
-        bsd_flags: 0,
-        xattrs: Vec::new(),
     };
     let mut items = vec![item("files".into(), Kind::Dir, 0o755)];
     let mut bytes = vec![Vec::new()];
