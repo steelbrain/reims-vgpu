@@ -10,7 +10,8 @@ The x86-64 set (stage, guest/prebuilt) includes the vendored Graft build, dorman
 ReimsGraphics, RgfxGate and the dormant builds of ReimsWlan, one a macOS release
 and for macOS 26, 15 and 14 one more with AWDL. The arm64e set (stage-arm64e,
 guest/prebuilt-arm64e) is the vendored arm64e Graft build, dormant ReimsGraphics,
-RgfxGate and three dormant builds of ReimsWlan for the arm64 guests Ambrosia boots.
+RgfxGate and four dormant builds of ReimsWlan, one of them with AWDL, for the arm64
+guests Ambrosia boots.
 No kernel-range gate, KDK, loader, shim or downloaded build input is used.
 check also verifies guest/graft against the record Graft's tools/vendor.py
 wrote beside it. stage and check both fail a set where a kext leaves one of our
@@ -71,7 +72,8 @@ SET = (
 # kernel bounds. So the releases of a kext here are those Graft is to take it on, and its imports must
 # resolve on all (kc-imports.py checks both). ReimsWlan is for macOS 26.6 (Darwin 25.6.0),
 # ReimsWlan15 for 15.6 (Darwin 24.6.0) and ReimsWlan14 for 14.6 (Darwin 23.6.0): others, 26.0 among
-# them, have other Wi-Fi classes than they declare.
+# them, have other Wi-Fi classes than they declare. 26.6 has a second with AWDL, right before the
+# plain one, as on x86-64.
 MIN_KERNEL_ARM64E = "23.0.0"
 EVERY_ARM64E = (MIN_KERNEL_ARM64E, MAX_KERNEL)
 WLAN_26_ARM64E, WLAN_15_ARM64E = ("25.6.0", "25.6.99"), ("24.6.0", "24.6.99")
@@ -80,6 +82,7 @@ SET_ARM64E = (
     ("Graft-arm64e.kext", "Binds and routes the owned guest kexts", EVERY_ARM64E),
     ("kext/ReimsGraphics.kext", "The reims-graphics display and accelerator", EVERY_ARM64E),
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY_ARM64E),
+    ("wlan/awdl/ReimsWlanAwdl.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL", WLAN_26_ARM64E),
     ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26_ARM64E),
     ("wlan/15/ReimsWlan15.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15", WLAN_15_ARM64E),
     ("wlan/14/ReimsWlan14.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14", WLAN_14_ARM64E),
