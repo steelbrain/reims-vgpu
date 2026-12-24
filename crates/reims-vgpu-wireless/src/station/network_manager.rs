@@ -307,7 +307,11 @@ fn run(
         };
         match heard {
             Ok(Told::Asked) => {}
-            Ok(Told::Message(message)) => follower.message(&message, now()),
+            Ok(Told::Message(message)) => {
+                // A join that is over is so before NetworkManager says that it came about.
+                serve(waiting, &mut follower, &mut stuck, now());
+                follower.message(&message, now());
+            }
             Ok(Told::Lost) => {
                 log::warn!(target: "reims_vgpu::station",
                     "station: the host's system bus was lost: no Wi-Fi until it is back");

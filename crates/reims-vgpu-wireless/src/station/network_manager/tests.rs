@@ -1423,15 +1423,17 @@ fn a_connection_is_not_given_up_for_what_cannot_be_joined() {
     assert_eq!(played.named().0, ["AddAndActivateConnection2"]);
 }
 
+/// NetworkManager may never say how a join ends, nor answer the call at all: the guest has its
+/// answer before macOS gives up, what is tried is ended, and scans and joins go on.
 #[test]
 fn a_join_without_an_end_is_over_in_time() {
-    for (on, within) in [(false, 28), (true, 15)] {
+    for on in [false, true] {
         let mut played = Played::on(on);
         played.join_loft(&saved("Attic"));
         let old = on.then_some(HOME);
         played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, old);
         played.reports();
-        played.after(Duration::from_secs(within - 1));
+        played.after(Duration::from_secs(7));
         assert_eq!(played.reports(), [""; 0]);
         played.after(Duration::from_secs(1));
         assert_eq!(played.reports(), ["join failed: timeout"]);
@@ -1442,6 +1444,80 @@ fn a_join_without_an_end_is_over_in_time() {
         };
         assert_eq!(played.named().0, [back]);
     }
+
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Attic"));
+    let unanswered = played.calls();
+    played.after(Duration::from_secs(8));
+    assert_eq!(played.reports(), ["join failed: timeout"]);
+    let now = played.now;
+    played.follower.scan(None, now);
+    assert_eq!(played.named().0, ["RequestScan"]);
+    played.join_loft(&saved("Attic"));
+    let args = [Arg::Path(NEXT_PROFILE), Arg::Path(LATER), Arg::Map(&[])];
+    played.answer(&unanswered, "AddAndActivateConnection2", &args);
+    let calls = played.calls();
+    let ended = find(&calls, "DeactivateConnection").args().unwrap();
+    assert_eq!(
+        ended[0].text(),
+        Some(LATER),
+        "what comes of the first after all"
+    );
+    played.reply(
+        find(&calls, "AddAndActivateConnection2").serial,
+        &[Arg::Path(NEW_PROFILE), Arg::Path(JOINED), Arg::Map(&[])],
+    );
+}
+
+/// The host waits for an address: the guest is not kept, and the connection comes up all the same.
+#[test]
+fn a_join_past_the_networks_door_goes_on() {
+    let waits = || {
+        let mut played = Played::on(false);
+        let member = "AddAndActivateConnection2";
+        // Told only once it stands, as it ended without an address before.
+        played.join_loft(&saved("Attic"));
+        played.starts(member, LATER, NEXT_PROFILE, None);
+        played.associates(LOFT);
+        played.state(120, 5);
+        played.calls();
+        played.join_loft(&saved("Attic"));
+        played.starts(member, JOINED, NEW_PROFILE, Some(LATER));
+        played.associates(LOFT);
+        assert_eq!(played.reports(), ["up Loft", "down"]);
+        played.after(Duration::from_secs(8));
+        assert_eq!(played.reports(), ["join late"]);
+        assert!(played.calls().is_empty());
+        played
+    };
+    let mut played = waits();
+    played.after(Duration::from_secs(4));
+    played.state(100, 0);
+    assert_eq!(played.reports(), ["up Loft"]);
+
+    // macOS asks again by itself: that is the same join, and it has as long again.
+    let mut played = waits();
+    let key = || Key::Pmk(Secret::new(&[0xab; 32]));
+    played.join("Loft", Security::Wpa2, key());
+    assert!(played.calls().is_empty());
+    played.after(Duration::from_secs(8));
+    assert_eq!(played.reports(), ["join late"]);
+    played.after(Duration::from_secs(12));
+    assert_eq!(
+        played.reports(),
+        ["join failed: timeout"],
+        "28 s from its start"
+    );
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
+
+    // Another key or network is another join, at once.
+    let mut played = waits();
+    played.join("Loft", Security::Wpa2, Key::Pmk(Secret::new(&[1; 32])));
+    assert_eq!(played.named().0[0], "DeactivateConnection");
+    // And one that is given up connects the host no more.
+    let mut played = waits();
+    played.follower.give_up_join();
+    assert_eq!(played.named().0, ["DeactivateConnection"]);
 }
 
 #[test]
@@ -1486,7 +1562,9 @@ fn a_network_without_addresses_is_told_as_up_once() {
     played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
     played.associates(LOFT);
     assert_eq!(played.reports(), [""; 0]);
-    played.after(Duration::from_secs(15));
+    played.after(Duration::from_secs(8));
+    assert_eq!(played.reports(), ["join late"]);
+    played.after(Duration::from_secs(7));
     assert_eq!(played.reports(), ["join failed: timeout"]);
     let calls = played.calls();
     let args = find(&calls, "ActivateConnection").args().unwrap();

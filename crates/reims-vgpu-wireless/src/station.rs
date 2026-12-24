@@ -240,6 +240,21 @@ pub struct Join {
     pub key: Key,
 }
 
+impl Join {
+    /// Whether both ask for the same network with the same key.
+    #[cfg(any(target_os = "linux", windows, test))]
+    fn is(&self, other: &Join) -> bool {
+        let key = match (&self.key, &other.key) {
+            (Key::None, Key::None) => true,
+            (Key::Pmk(key), Key::Pmk(other)) | (Key::Password(key), Key::Password(other)) => {
+                key.bytes() == other.bytes()
+            }
+            _ => false,
+        };
+        key && self.name == other.name && self.security == other.security
+    }
+}
+
 /// Why a join failed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JoinFailure {

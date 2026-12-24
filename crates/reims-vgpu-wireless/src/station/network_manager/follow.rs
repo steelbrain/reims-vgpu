@@ -39,12 +39,14 @@ const IWD_SETTLES: Duration = Duration::from_millis(200);
 /// And after this long where nothing it hears has changed, which is longer than a scan of every
 /// band takes.
 const IWD_SCANS: Duration = Duration::from_secs(12);
-/// A join has failed after this long: NetworkManager's own bound on reaching a network is 25 s,
-/// after which it says why, and the guest's kext waits for 30 s.
+/// The guest has its answer to a join after this long: macOS gives one up 10.2 s after it asked
+/// (**measured**, on 26.7.2 alone). A host that needs another scan of every band joined in 4.9 s.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(8);
+/// A join that the network has let the host in for by then goes on for this long, as the host may
+/// wait for its addresses still.
 const JOIN_WITHIN: Duration = Duration::from_secs(28);
-/// And after this long where the join costs the host a connection, which NetworkManager ends as
-/// the new one starts: longer than a network that is heard takes to let a station in, which is a
-/// matter of seconds, and no longer than the host has to be without.
+/// And for this long where the join costs the host a connection, which NetworkManager ends as
+/// the new one starts: no longer than the host has to be without.
 const REPLACE_WITHIN: Duration = Duration::from_secs(15);
 const QUALITY_EVERY: Duration = Duration::from_secs(5);
 /// The log is told of the link's signal where it has changed by this many dB, and not so soon after
@@ -152,6 +154,8 @@ enum Step {
 struct Joining {
     id: u64,
     join: Join,
+    /// When the guest is to have its answer; None once it has heard that the join is late.
+    answer: Option<Instant>,
     due: Instant,
     /// The highest priority of the user's profiles for a network of this name and security.
     level: Option<i64>,
@@ -815,14 +819,21 @@ impl Follower {
             .is_some_and(|(early, _)| early == active)
     }
 
+    /// Whether the network has let the host in for the join that runs. NetworkManager tells that from
+    /// its next step alone: a link whose key is being checked looks as one that does not come up.
+    fn has_let_in(&self) -> bool {
+        let active = self.join.as_ref().and_then(|join| join.active.as_deref());
+        active.is_some()
+            && self.active() == active
+            && (ADDRESSING..CONNECTED).contains(&self.device("State"))
+    }
+
     /// Takes the join's connection as one from its Wi-Fi link on: macOS gives a join up after
     /// 10 s, and a host can wait longer for its addresses, which the guest needs none of.
     fn associated(&mut self) {
-        let state = self.device("State");
-        if let Some(joining) = &self.join
+        if self.has_let_in()
+            && let Some(joining) = &self.join
             && let Some(active) = &joining.active
-            && self.active() == Some(active.as_str())
-            && (ADDRESSING..CONNECTED).contains(&state)
             && !self.addressless.contains(&joining.join.name)
         {
             self.early = Some((active.clone(), joining.join.name.clone()));
@@ -1130,6 +1141,14 @@ impl Follower {
             (self.reports)(Report::JoinFailed(JoinFailure::Other));
             return;
         }
+        // macOS asks again by itself after a failure.
+        if self.has_let_in()
+            && let Some(late) = self.join.as_mut().filter(|late| late.answer.is_none())
+            && late.join.is(&join)
+        {
+            late.answer = Some(now + ANSWERS_WITHIN);
+            return;
+        }
         self.earlier = self.before();
         if let Some(Joining {
             active: Some(active),
@@ -1154,6 +1173,7 @@ impl Follower {
         let joining = self.join.insert(Joining {
             id,
             join,
+            answer: Some(now + ANSWERS_WITHIN),
             due: now + within,
             level: None,
             other: None,
@@ -1627,8 +1647,10 @@ impl Follower {
     /// When [`Follower::due`] has something to do.
     pub(super) fn next(&self) -> Option<Instant> {
         let scan = self.scan.as_ref().map(|scan| scan.due);
+        let answer = self.join.as_ref().and_then(|join| join.answer);
         let join = self.join.as_ref().map(|join| join.due);
-        [scan, join, self.quality].into_iter().flatten().min()
+        let all = [scan, answer, join, self.quality];
+        all.into_iter().flatten().min()
     }
 
     pub(super) fn due(&mut self, now: Instant) {
@@ -1642,8 +1664,15 @@ impl Follower {
                 (self.reports)(Report::ScanFailed);
             }
         }
+        let answers = |join: &mut Joining| join.answer.take_if(|due| *due <= now);
         if self.join.as_ref().is_some_and(|join| join.due <= now) {
             self.fail(JoinFailure::Timeout);
+        } else if self.join.as_mut().and_then(answers).is_some() {
+            if self.has_let_in() {
+                (self.reports)(Report::JoinLate);
+            } else {
+                self.fail(JoinFailure::Timeout);
+            }
         }
         if self.quality.is_some_and(|due| due <= now) {
             self.quality = Some(now + QUALITY_EVERY);
