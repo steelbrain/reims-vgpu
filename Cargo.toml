@@ -12,6 +12,7 @@ members = [
     "crates/reims-vgpu-wireless",
     "crates/reims-vgpu-bt-arbiter",
     "crates/reims-vgpu-awdl",
+    "crates/reims-vgpu-awdl-radio",
     "xtask",
 ]
 
@@ -33,6 +34,8 @@ reims-vgpu-graphics = { path = "crates/reims-vgpu-graphics" }
 reims-vgpu-wireless = { path = "crates/reims-vgpu-wireless" }
 # The radio's end of AWDL, Apple's direct Wi-Fi link, for the reims-wlan device.
 reims-vgpu-awdl = { path = "crates/reims-vgpu-awdl" }
+# The Bluetooth sharing arbiter, of which AWDL's service takes what systemd passes one.
+reims-vgpu-bt-arbiter = { path = "crates/reims-vgpu-bt-arbiter" }
 # The reims-graphics device's video on the host: its runtime and memory (`crate::video` of
 # `reims-vgpu`), and, on Linux, VA-API through libva and NVDEC through CUDA, their libraries
 # loaded at run time (`graphics::vaapi` and `graphics::nvidia` of `reims-vgpu`).

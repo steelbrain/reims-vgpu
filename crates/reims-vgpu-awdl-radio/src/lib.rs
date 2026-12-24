@@ -1,0 +1,44 @@
+//! The service that puts a guest's AWDL on a Linux host's own Wi-Fi card. A guest's process asks
+//! it for the radio over a socket ([`reims_vgpu_awdl::service`]); everything about the link is
+//! that process's, and the card's part alone is here:
+//! - a hidden Wi-Fi Direct group owner at the guest's address, beside the host's connection, so
+//!   that the card acknowledges what comes for the guest. No one can join it;
+//! - a listener, which sends the guest's frames and hears the link's;
+//! - each node the guest writes to, made known to the card first, as some cards' drivers send
+//!   nothing to a node they don't know without a complaint in the kernel's log.
+//!
+//! **Giving it back.** Both interfaces belong to the service's own netlink socket, and the kernel
+//! deletes them as that socket closes, whatever ended the process (net/wireless/nl80211.c,
+//! `nl80211_netlink_notify`). They hold every change the service makes, so nothing outlives it.
+//!
+//! **The host's connection goes first.** The service asks nothing of the host's network manager.
+//! It takes a channel the connection leaves free ([`card::place`]), and on a card with one
+//! channel it gives the radio up as soon as the connection goes to another.
+//!
+//! **A card is tried first**, once, and what came out is kept ([`memory`]): no
+//! driver says whether its card stands this. A card that stops working, then or with a guest, is
+//! never used again.
+//!
+//! **What a guest can send** is the link's own frames from its own address ([`gate`]), for half of
+//! the air's time at most. What it hears is the link's own frames: the kernel's filter passes
+//! nothing else up.
+//!
+//! The service runs with CAP_NET_ADMIN and CAP_NET_RAW, and needs no other right. What there is on
+//! every system but Linux is plain state over bytes, tested without a card.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::unreachable
+    )
+)]
+
+pub mod attributes;
+pub mod card;
+pub mod flights;
+pub mod gate;
+pub mod memory;
+pub mod radiotap;
+pub mod stamp;

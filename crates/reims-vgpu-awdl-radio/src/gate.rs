@@ -1,0 +1,130 @@
+//! What a guest may put on the air. The service has rights its guests have not, so a guest that
+//! was taken over must get nothing out of it but the link's own frames.
+
+use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::frame::{self, Is};
+
+/// An action frame's type, and a data frame's without a priority: the two kinds that ends send.
+const KINDS: [u8; 2] = [0xd0, 0x08];
+/// The most a guest's frames may be ahead of their share of the air, in microseconds.
+const AHEAD: u64 = 250_000;
+
+/// Whether an address is one a guest can be on the air with: one node's, made by software, and
+/// none of `hosts`, the host's own. A maker's address would be some other device's.
+pub fn is_guests(address: Address, hosts: &[Address]) -> bool {
+    let [first, ..] = address.0;
+    address.is_one_node() && first & 2 != 0 && !hosts.contains(&address)
+}
+
+/// Whom `bytes` is for, where the guest at `own` may send it: a whole frame of the link's, from
+/// that address, with none of the bits that would have the card or a node treat it as more.
+pub fn passes(bytes: &[u8], own: Address) -> Option<Address> {
+    let [kind, flags, ..] = bytes else {
+        return None;
+    };
+    if !KINDS.contains(kind) || *flags != 0 {
+        return None;
+    }
+    let (to, from) = match frame::read(bytes).ok()?.is {
+        Is::Action(a) => (a.to, a.from),
+        Is::Data(d) => (d.packets.first()?.0, d.from),
+    };
+    (from == own && to != own && to != Address([0; 6])).then_some(to)
+}
+
+/// About how long a frame of `len` bytes keeps the air, with its acknowledgement, in microseconds:
+/// at 12 Mbit/s, the rate frames for a group go out at.
+pub fn airtime(len: usize) -> u64 {
+    let bits = u64::try_from(len).unwrap_or(u64::MAX).saturating_mul(8);
+    (bits / 12).saturating_add(150)
+}
+
+/// A guest's share of the air: half of the time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Share {
+    /// When the frames sent so far are paid for.
+    paid: u64,
+}
+
+impl Share {
+    /// Whether a frame that lasts `lasts` may go at `now`, both in microseconds. It is paid for
+    /// with twice its time.
+    pub fn take(&mut self, lasts: u64, now: u64) -> bool {
+        let paid = self.paid.max(now).saturating_add(lasts.saturating_mul(2));
+        let fits = paid <= now.saturating_add(AHEAD);
+        if fits {
+            self.paid = paid;
+        }
+        fits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reims_vgpu_awdl::frame::{NETWORK, begin_body, write_action, write_data};
+
+    const ME: Address = Address([2, 0, 0, 0, 0, 1]);
+    const PEER: Address = Address([2, 0, 0, 0, 0, 2]);
+
+    fn action(to: Address, from: Address) -> Vec<u8> {
+        write_action(to, from, &begin_body(0))
+    }
+
+    #[test]
+    fn the_link_s_own_frames_pass() {
+        assert_eq!(passes(&action(Address::ALL, ME), ME), Some(Address::ALL));
+        let data = write_data(PEER, ME, 7, &[0x60; 60]);
+        assert_eq!(passes(&data, ME), Some(PEER));
+    }
+
+    #[test]
+    fn nothing_else_passes() {
+        let good = action(PEER, ME);
+        assert_eq!(passes(&good, PEER), None, "from another address");
+        assert_eq!(passes(&action(ME, ME), ME), None, "for itself");
+        assert_eq!(passes(&action(Address([0; 6]), ME), ME), None);
+        for len in 0..good.len() {
+            assert_eq!(passes(&good[..len], ME), None);
+        }
+        let changed = |at: usize, value: u8| {
+            let mut b = good.clone();
+            b[at] = value;
+            passes(&b, ME)
+        };
+        // A deauthentication, a beacon, a control frame, one with a priority, and each flag.
+        for kind in [0xc0, 0x80, 0xb4, 0x88, 0x00] {
+            assert_eq!(changed(0, kind), None);
+        }
+        for bit in 0..8 {
+            assert_eq!(changed(1, 1 << bit), None);
+        }
+        assert_eq!(changed(16, NETWORK.0[0] ^ 1), None, "another network");
+        assert_eq!(changed(24, 4), None, "another vendor's or a public action");
+        assert_eq!(changed(28, 9), None, "Apple's, but not the link's");
+    }
+
+    #[test]
+    fn a_guest_s_address_is_made_by_software_and_is_not_the_host_s() {
+        assert!(is_guests(ME, &[PEER]));
+        assert!(!is_guests(ME, &[PEER, ME]));
+        assert!(!is_guests(Address([0, 0x25, 0, 1, 2, 3]), &[]));
+        assert!(!is_guests(Address::ALL, &[]));
+        assert!(!is_guests(Address([0; 6]), &[]));
+    }
+
+    #[test]
+    fn a_guest_that_sends_all_the_time_has_half_of_it() {
+        let mut share = Share::default();
+        let mut sent = 0;
+        for now in (0..10_000_000).step_by(100) {
+            while share.take(1_000, now) {
+                sent += 1_000;
+            }
+        }
+        assert!((5_000_000..5_200_000).contains(&sent), "{sent}");
+        // It saves nothing up in a quiet time but one burst.
+        let burst = (0..1_000).filter(|_| share.take(1_000, 60_000_000)).count();
+        assert_eq!(burst, 125);
+    }
+}

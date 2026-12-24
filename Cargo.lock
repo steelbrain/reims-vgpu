@@ -394,6 +394,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "reims-vgpu-awdl-radio"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "reims-vgpu-awdl",
+ "reims-vgpu-bt-arbiter",
+]
+
+[[package]]
 name = "reims-vgpu-bt-arbiter"
 version = "0.1.0"
 dependencies = [
