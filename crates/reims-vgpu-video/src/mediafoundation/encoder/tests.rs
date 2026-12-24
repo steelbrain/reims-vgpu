@@ -329,8 +329,9 @@ fn measure_the_stages() {
     let runtime = runtime();
     let ms = |from| runtime.elapsed_since(from).as_secs_f64() * 1e3;
     let api = Api::get().unwrap();
-    let encoders = api.h264_encoders(first_adapter()).unwrap();
     let make = |size, speed: Option<u32>| {
+        // Listed anew, as an activation object answers the encoder it made before, shut down.
+        let encoders = api.h264_encoders(first_adapter()).unwrap();
         let settings = settings(Profile::H264High, size);
         let encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
         let before = speed.map(|v| set_codec(&encoder.codec, &QUALITY_VS_SPEED, Value::U32(v)));
