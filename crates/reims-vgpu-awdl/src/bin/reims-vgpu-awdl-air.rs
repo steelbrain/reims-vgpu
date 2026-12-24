@@ -1,8 +1,11 @@
-//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more] [copies]]]`: a made-up air for the guests of one
+//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL [more] [copies] [mac] [moves] [slow]]]`: a made-up air for the guests of one
 //! computer ([`reims_vgpu_awdl::hub`]). Each QEMU whose reims-wlan device has AWDL over SOCKET is a
 //! radio on it, on CHANNEL, which is 6, 44 or 149, and 6 where none is given. One frame in LOSE is lost, or
 //! none. With `more` the guests are told that the radios hear 802.11n and 802.11ac, which changes
 //! nothing on the air. With `copies`, data for a group goes to each guest by its own address alone.
+//! With `mac`, whoever connects to SOCKET.mac has a Mac's place, which is on several channels in
+//! turn. With `moves`, the other radios go where that one is most while data flows. With `slow`
+//! each frame keeps the air as long as one did with a real card, about 2.5 ms.
 //! The proof boots' alone: it touches no radio.
 //!
 //! It makes SOCKET, readable and writable by its own user alone, and goes on until it is ended.
@@ -36,11 +39,13 @@ mod unix {
         let lose = args.next().map_or(Ok(0), |n| n.parse());
         let channel = args.next().map_or(Ok(6), |n| n.parse());
         let words: Vec<_> = args.collect();
-        let known = words.iter().all(|w| w == "more" || w == "copies");
+        let known = words
+            .iter()
+            .all(|w| ["more", "copies", "mac", "moves", "slow"].contains(&w.as_str()));
         let (Some(socket), Ok(lose), Ok(channel @ (6 | 44 | 149)), true) =
             (socket, lose, channel, known)
         else {
-            eprintln!("usage: reims-vgpu-awdl-air SOCKET [LOSE [6 | 44 | 149 [more] [copies]]]");
+            eprintln!("usage: reims-vgpu-awdl-air SOCKET [LOSE [6 | 44 | 149 [WORD...]]]");
             return ExitCode::from(2);
         };
         match run(&socket, channel, lose, &words) {
@@ -55,7 +60,6 @@ mod unix {
     fn run(socket: &str, channel: u8, lose: u32, words: &[String]) -> std::io::Result<()> {
         let listener = UnixListener::bind(socket)?;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-        println!("reims-vgpu-awdl-air: ready");
         let hub = Hub::new(channel, lose);
         if words.iter().any(|w| w == "more") {
             hub.hears_more();
@@ -63,6 +67,30 @@ mod unix {
         if words.iter().any(|w| w == "copies") {
             hub.copies();
         }
+        if words.iter().any(|w| w == "moves") {
+            hub.moves();
+        }
+        if words.iter().any(|w| w == "slow") {
+            hub.slows(Duration::from_micros(2_200));
+        }
+        if words.iter().any(|w| w == "mac") {
+            let its = format!("{socket}.mac");
+            let listener = UnixListener::bind(&its)?;
+            std::fs::set_permissions(&its, std::fs::Permissions::from_mode(0o600))?;
+            let hub = hub.clone();
+            #[allow(
+                clippy::disallowed_types,
+                reason = "a thread of the made-up air's, which calls no driver"
+            )]
+            std::thread::Builder::new()
+                .name("reims-vgpu.awdl-mac".into())
+                .spawn(move || {
+                    if let Err(error) = hub.listen_for(&listener, true) {
+                        eprintln!("reims-vgpu-awdl-air: {error}");
+                    }
+                })?;
+        }
+        println!("reims-vgpu-awdl-air: ready");
         let told = hub.clone();
         #[allow(
             clippy::disallowed_types,
