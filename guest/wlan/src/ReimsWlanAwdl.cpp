@@ -346,11 +346,8 @@ void ReimsWlanAwdl::completeSent()
 	while (done < sentCount && sentQueue->enqueuePackets(&sent[done], 1, 0) == kIOReturnSuccess)
 		done++;
 	sentCount -= done;
-	if (sentCount) {
-		if (done)
-			memmove(sent, sent + done, sentCount * sizeof(sent[0]));
-		passTimer->setTimeoutMS(1);
-	}
+	if (sentCount && done)
+		memmove(sent, sent + done, sentCount * sizeof(sent[0]));
 }
 
 void ReimsWlanAwdl::restartTransmit()
@@ -407,9 +404,12 @@ void ReimsWlanAwdl::service()
 {
 	if (!published)
 		return;
+	// First, as macOS may wait to send until these are back.
+	completeSent();
 	if (!side->running()) {
-		completeSent();
 		restartTransmit();
+		if (sentCount)
+			passTimer->setTimeoutMS(1);
 		return;
 	}
 	const bool events = takeEvents();
@@ -418,13 +418,14 @@ void ReimsWlanAwdl::service()
 	restartTransmit();
 	if (side->transmit.broken || side->request.broken || side->receive.broken || side->event.broken) {
 		failed("the device wrote an index no ring can hold");
-		completeSent();
+		serviceSoon();
 		return;
 	}
 	if (events || frames || side->event.waitForMore() || side->receive.waitForMore() ||
 	    (due && side->request.waitForRoom()))
 		serviceSoon();
-	completeSent(); // it may put the next pass off, where macOS has no room for a packet given back
+	else if (sentCount)
+		passTimer->setTimeoutMS(1); // macOS had no room for a packet given back
 }
 
 void ReimsWlanAwdl::failed(const char *what)
