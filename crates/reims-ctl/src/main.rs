@@ -20,6 +20,7 @@ mod copy;
 mod create;
 mod disks;
 mod downloads;
+mod firmware_vars;
 mod first_boot;
 mod form;
 mod gpu;

@@ -3177,6 +3177,7 @@ fn run_qemu(
 /// `reims-ctl command` too ([`prepare_start`]): it refuses where this reims-ctl was updated since
 /// it started, where the VM runs, where a restore of it was cut off part way, where another VM
 /// runs or is suspended on its files ([`refuse_shared_files`]), and where [`preflight`] refuses;
+/// it puts right firmware variables that a kill cut off ([`crate::firmware_vars::put_right`]);
 /// it gives back the space its disk's image no longer uses ([`crate::compact::at_start`]); it
 /// finds its GPU's driver where the host has it now ([`refind_gpu`]), and adds `extras` for this
 /// start alone; and it trims an arm64 VM's auxiliary storage and finishes a first boot left,
@@ -3207,6 +3208,8 @@ fn ready_to_run(
              unsaved in its open apps is lost",
         );
     }
+    // Before the firmware reads them: its variables, where a kill cut off their rewriting.
+    crate::firmware_vars::put_right(vm, progress)?;
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer
     // uses, where that frees at least what the copy writes.
     let left_copy = crate::compact::at_start(vm, progress)?;
