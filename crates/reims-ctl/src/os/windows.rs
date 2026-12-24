@@ -1581,8 +1581,12 @@ mod tests {
     /// host has: an error of the service is one of Windows' numbers.
     #[test]
     fn the_wifi_questions_are_answered() {
-        assert!(wifi_adapters().map_or_else(|error| error != 0, |count| count < 100));
-        wifi_location();
+        let adapters = wifi_adapters();
+        assert!(adapters.map_or_else(|error| error != 0, |count| count < 100));
+        println!(
+            "Wi-Fi adapters {adapters:?}, location {:?}",
+            wifi_location()
+        );
     }
 
     /// The null device, as a detached process's log.
