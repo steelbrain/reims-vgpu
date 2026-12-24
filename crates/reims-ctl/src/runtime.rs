@@ -7713,7 +7713,8 @@ mod tests {
     }
 
     /// While a suspend is under way, whose QEMU answers it alone, the VM's state says so at once,
-    /// asking QEMU nothing, and so do the commands that work its screen; the VM is neither paused nor cut off, though its guest stands still.
+    /// asking QEMU nothing, and so do the commands that work its screen; the VM is neither paused
+    /// nor cut off, though its guest stands still.
     #[test]
     fn a_vm_being_suspended_says_so() {
         let f = FakeQemu::new("suspending", "paused", false);
