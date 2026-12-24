@@ -123,6 +123,12 @@ impl Service {
         }
     }
 
+    /// The shell's line that removes the folder systemd made for its socket, where that is empty.
+    fn leave_run(&self) -> String {
+        let folder = self.socket.parent().unwrap_or(Path::new("/"));
+        format!("rmdir {} 2>/dev/null || :\n", quoted(folder))
+    }
+
     /// Whether any of it is installed.
     fn is_there(&self) -> bool {
         [&self.program, &self.socket_unit, &self.service_unit]
@@ -401,11 +407,13 @@ impl Files {
              systemctl stop {} || :\n\
              rm -f -- {}\n\
              rm -rf -- {}\n\
+             {}\
              systemctl daemon-reload\n",
             units(&services, &["socket"]),
             units(&services, &["service"]),
             files.join(" "),
-            kept.join(" ")
+            kept.join(" "),
+            services.iter().map(|s| s.leave_run()).collect::<String>()
         )
     }
 
@@ -480,9 +488,14 @@ fn install_script(parts: &[Part]) -> String {
         "systemctl daemon-reload\n".into(),
         own(&|s, unit, both| {
             format!(
-                "[ ! -e {unit} ] || {{ systemctl reset-failed {both}; \
-                 systemctl enable --now {}.socket; }}\n",
-                s.name
+                "if [ -e {unit} ]; then\n\
+                 systemctl reset-failed {both} 2>/dev/null\n\
+                 systemctl enable --now {}.socket\n\
+                 else\n\
+                 {}\
+                 fi\n",
+                s.name,
+                s.leave_run()
             )
         }),
     ]
@@ -540,7 +553,7 @@ fn install_script(parts: &[Part]) -> String {
     script.push_str(&format!(
         "! command -v restorecon >/dev/null || restorecon {}\n\
          systemctl daemon-reload\n\
-         systemctl reset-failed {both} || :\n\
+         systemctl reset-failed {both} 2>/dev/null || :\n\
          systemctl enable --now {sockets}\n",
         files.join(" "),
     ));
