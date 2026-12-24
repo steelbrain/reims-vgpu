@@ -132,11 +132,11 @@ private:
 	void failed(const char *what);
 	bool takeEvents();
 	bool takeFrames();
-	bool deliver(const uint8_t *frame, uint32_t length);
 #if RWLN_SKYWALK
 	uint32_t submit(IOSkywalkPacket *const *packets, uint32_t count);
 #else
 	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
+	bool deliver(const uint8_t *frame, uint32_t length);
 	mbuf_t packetOf(const uint8_t *bytes, uint32_t length);
 	bool sendTaken(); // false: the device has no room for all of them
 	void giveBackTaken();

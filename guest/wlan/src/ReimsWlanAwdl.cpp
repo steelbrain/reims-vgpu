@@ -422,11 +422,6 @@ void ReimsWlanAwdl::restartTransmit()
 	stalled = false;
 	submission->requestDequeue(nullptr, 1);
 }
-
-inline bool ReimsWlanAwdl::deliver(const uint8_t *frame, uint32_t length)
-{
-	return rwlnGiveFrame(pool, receivedQueue, frame, length);
-}
 #endif // RWLN_SKYWALK; the other kind is in ReimsWlanAwdlEthernet.cpp
 
 // True: it left frames for the next pass.
@@ -443,7 +438,11 @@ bool ReimsWlanAwdl::takeFrames()
 		const uint8_t *const frame = side->receiveBuffer(ring.slot());
 		if (!enabled || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX)
 			counters.refusedFrames++;
+#if RWLN_SKYWALK
+		else if (!rwlnGiveFrame(pool, receivedQueue, frame, length))
+#else
 		else if (!deliver(frame, length))
+#endif
 			counters.dry++; // lost, as on the air
 		else {
 			counters.received++;
