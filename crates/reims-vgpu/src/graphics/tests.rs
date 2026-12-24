@@ -7271,7 +7271,8 @@ fn a_guest_told_of_little_memory_learns_whether_a_texture_was_made() {
         .push("newTextureWithDescriptor:", Step::OutOfMemory);
     guest.send(&device, texture_create(obj(1, 2), 2));
     assert_eq!(ask(&mut guest, obj(1, 2)), (RGFX_STATUS_REFUSED, 0));
-    let at = RGFX_CONTROL_SUBMIT_OFFSET as usize + std::mem::offset_of!(RgfxRingHeader, memory_room);
+    let at =
+        RGFX_CONTROL_SUBMIT_OFFSET as usize + std::mem::offset_of!(RgfxRingHeader, memory_room);
     // SAFETY: the region is the device's, mapped while it lives, and `memory_room` a word of the
     // control submission ring's header, which the host writes atomically.
     let word = unsafe { AtomicU32::from_ptr(device.region_base().add(at).cast()) };
@@ -14818,10 +14819,11 @@ fn a_pages_block_s_answer_carries_its_view_s_address_where_the_guest_took_import
 /// call waits for none of it. A `BUFFER_OVER_PAGES` at 0 over the block, a texture over that
 /// buffer and the guest's `PAGES_BUFFER_ADDRESS` wait for the block to settle, on the host's
 /// side: then the buffer lies at the import's address plus its offset, where the guest would have
-/// placed it from an answer that carried the address, and the address' answer gives it. An id
-/// that names no buffer over a pages block of the sender's is answered not found. A device on a
-/// platform that knows no imports does not offer the bit. The bit is one of the guest RAM's
-/// features, which a guest on a host of 16 KiB pages reads once it takes `PAGES_16K`
+/// placed it from an answer that carried the address, and the address' answer gives it. The
+/// texture is answered as made, with no address, and an id that names no object of the sender's
+/// as not found. A device on a platform that knows no imports does not offer the bit. The bit is
+/// one of the guest RAM's features, which a guest on a host of 16 KiB pages reads once it takes
+/// `PAGES_16K`
 #[test]
 fn a_pages_block_is_answered_before_its_view_s_import_where_the_guest_took_import_addresses_later()
 {
@@ -14900,13 +14902,17 @@ fn a_pages_block_is_answered_before_its_view_s_import_where_the_guest_took_impor
     assert!(objects_become(&device, 2));
     #[cfg(not(windows))]
     assert_eq!(device.decoder_gpu_address(obj(1, 11)), Some(IMPORTS + page));
-    // The texture, another context's id, and an id of nothing.
-    for obj_id in [obj(1, 12), obj(2, 11), obj(1, 13)] {
+    // The texture, which was made; another context's id, and an id of nothing.
+    for (obj_id, status) in [
+        (obj(1, 12), RGFX_STATUS_OK),
+        (obj(2, 11), RGFX_STATUS_NOT_FOUND),
+        (obj(1, 13), RGFX_STATUS_NOT_FOUND),
+    ] {
         guest.send(&device, address_of(obj_id));
         let answer = RgfxPagesAnswer::read_from_bytes(&guest.event().unwrap()).unwrap();
         assert_eq!(
             (answer.status, answer.gpu_address),
-            (RGFX_STATUS_NOT_FOUND, 0),
+            (status, 0),
             "{obj_id:#x}"
         );
     }
