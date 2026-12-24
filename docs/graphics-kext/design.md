@@ -386,9 +386,10 @@ It was built in stages, which the sections are named after:
     ReimsWlan11.kext. The image build has ReimsWlanAwdl.kext and
     ReimsWlan15Awdl.kext too, each before its macOS's plain one, for a VM
     whose host offers AWDL. An arm64 VM's Ambrosia
-    bundle has the arm64e set's in the same order, with ReimsWlan.kext,
-    ReimsWlan15.kext and ReimsWlan14.kext all for the Wi-Fi device: each starts on its own macOS
-    alone.
+    bundle has the arm64e set's in the same order, with ReimsWlan.kext and
+    ReimsWlan14.kext for the Wi-Fi device: each starts on its own macOS
+    alone. The set's ReimsWlan15.kext, which has not run in an arm64 guest
+    yet, is left out.
     OpenCore injects it from Darwin 20 (macOS 11), the releases whose
     x86-64 matrix row passes in full (`MIN_KERNEL` in
     guest/tools/prebuilt.py); a release joins once its row passes.
