@@ -24,11 +24,13 @@
 #      the installer sets up the installed system;
 #   3a. checks that the repositories below have every package the installer's packages step
 #      installs from them (airootfs/etc/calamares/modules/reimsos-packages-online.conf);
-#   3b. where the repositories' cachyos-calamares, the installer, needs an older kpmcore than
-#      theirs (Arch Linux moves to a new one before CachyOS builds the installer against it), puts
-#      that one, which os/kpmcore-pins names, in a repository of the build's own, ahead of them;
-#      then checks that the repositories have every package of the installer's first step,
-#      CachyOS's pacstrap, as cachyos-calamares names them;
+#   3b. where the repositories' cachyos-calamares, the installer, needs a library that they no
+#      longer have (Arch Linux moves to a new version before CachyOS builds the installer against
+#      it), takes the version it was built with from Arch Linux's archive, for the installer alone:
+#      kpmcore as a package, from a repository of the build's own ahead of them, and of any other
+#      package the missing library, beside the new version's; then checks that the repositories
+#      have every package of the installer's first step, CachyOS's pacstrap, as cachyos-calamares
+#      names them;
 #   3c. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
 #      the live system at /usr/share/reimsos/repo, with the closure of their dependencies from
 #      the repositories below, in a repository the live system's pacman.conf names as
@@ -48,7 +50,7 @@
 #
 # What it reaches: Arch Linux's mirrors (the container's mirrorlist), CachyOS's mirror (the
 # profile's pacman.conf), keyserver.ubuntu.com, for CachyOS's key, and archive.archlinux.org,
-# where step 3b takes an older kpmcore.
+# where step 3b takes an older library.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -133,36 +135,99 @@ pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Sp --print-format 
     die "the repositories lack a package of $online_conf (pacman's error above)"
 echo "build-iso: the repositories have the ${#online[@]} packages the installer's packages step names"
 
-# The installer's partitioning library, kpmcore: cachyos-calamares is linked to one version of it,
-# libkpmcore.so.N, and names only `kpmcore` as its dependency, so pacman installs the two together
-# whether or not they fit, and an installer whose library is missing never starts. From Arch
-# Linux's kpmcore 26.12.0 (libkpmcore.so.14, 2026-12-04) on, the installer needed .so.13.
-fit=$work/kpmcore-fit
-mkdir -p "$fit/packages" "$fit/calamares"
+# The libraries the installer needs: cachyos-calamares is linked to one version of each, such as
+# libkpmcore.so.13 or libboost_python314.so.1.92.0, and names only the packages as its
+# dependencies, so pacman installs it with whatever versions the repositories have, and an
+# installer whose library is missing never starts. Arch Linux moved to the next kpmcore on
+# 2026-12-04 and to the next boost-libs on 2026-12-24, each before CachyOS built the installer
+# against it. So each library that the repositories lack comes from the packages Arch Linux had on
+# the day the installer was built.
+fit=$work/fit
+mkdir -p "$fit/packages" "$fit/calamares" "$fit/taken"
 pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Swdd --noconfirm \
-    --cachedir "$fit/packages" cachyos-calamares kpmcore > /dev/null
+    --cachedir "$fit/packages" cachyos-calamares > /dev/null
 bsdtar -xf "$fit"/packages/cachyos-calamares-*.pkg.tar.zst -C "$fit/calamares" \
-    usr/bin usr/lib etc/calamares/modules/pacstrap.conf
-needed=$({ find "$fit/calamares" -type f -exec readelf -d {} + 2> /dev/null || true; } |
-    sed -n 's/.*(NEEDED).*\[\(libkpmcore\.so\.[0-9]*\)\].*/\1/p' | sort -u)
-[[ $needed =~ ^libkpmcore\.so\.[0-9]+$ ]] ||
-    die "cachyos-calamares needs one libkpmcore.so.N, and this one needs: ${needed:-none}"
-if bsdtar -tf "$fit"/packages/kpmcore-*.pkg.tar.zst | grep -xF "usr/lib/$needed" > /dev/null; then
-    echo "build-iso: the repositories' kpmcore has the installer's $needed"
-else
-    read -r _ package sum < <(grep "^$needed " "$here/kpmcore-pins") ||
-        die "the installer needs $needed, which the repositories' kpmcore lacks and $here/kpmcore-pins does not name"
-    echo "build-iso: the repositories' kpmcore lacks the installer's $needed: taking $package"
-    older=$work/kpmcore-repo
-    mkdir -p "$older"
-    curl -fsSL --retry 3 -o "$older/$package" "https://archive.archlinux.org/packages/k/kpmcore/$package"
-    echo "$sum  $older/$package" | sha256sum -c - > /dev/null || die "$package is not the file $here/kpmcore-pins names"
-    (cd "$older" && repo-add -q kpmcore-fit.db.tar.zst "./$package")
-    # Ahead of [cachyos]: pacman takes a package from the first repository that has it. SigLevel =
-    # Never: the checksum above has checked the package.
-    sed -i "0,/^\[cachyos\]/s||[kpmcore-fit]\nSigLevel = Never\nServer = file://$older\n\n[cachyos]|" \
-        "$work/profile/pacman.conf"
-fi
+    .PKGINFO usr/bin usr/lib etc/calamares/modules/pacstrap.conf
+built=$(sed -n 's/^builddate = \([0-9]*\)$/\1/p' "$fit/calamares/.PKGINFO")
+[[ -n $built ]] || die "cachyos-calamares names no day it was built on"
+
+# from_archive LIBRARY: the package that had LIBRARY in Arch Linux's repositories on the day the
+# installer was built, or on the last of the 14 days before it that had one: CachyOS builds on
+# mirrors that can be behind. Sets `package`, its name, and `file`, the package's file, which
+# pacman takes only with a good signature of Arch Linux's keyring, as any other of its packages.
+from_archive() {
+    local back day db
+    for back in {0..14}; do
+        day=$(date -u -d "@$((built - back * 86400))" +%Y/%m/%d)
+        db=$fit/archive/${day//\//-}
+        if [[ ! -d $db ]]; then
+            mkdir -p "$db"
+            printf '%s\n' '[options]' 'Architecture = x86_64' 'SigLevel = Required DatabaseOptional' \
+                '[core]' "Server = https://archive.archlinux.org/repos/$day/\$repo/os/\$arch" \
+                '[extra]' "Server = https://archive.archlinux.org/repos/$day/\$repo/os/\$arch" \
+                > "$db/pacman.conf"
+            pacman --config "$db/pacman.conf" --dbpath "$db" -Sy > /dev/null
+            pacman --config "$db/pacman.conf" --dbpath "$db" -Fy > /dev/null
+        fi
+        package=$(pacman --config "$db/pacman.conf" --dbpath "$db" -Fq "usr/lib/$1" | head -n 1) || true
+        [[ -n $package ]] || continue
+        file=$(pacman --config "$db/pacman.conf" --dbpath "$db" -Spdd --print-format '%f' "$package")
+        pacman --config "$db/pacman.conf" --dbpath "$db" -Swdd --noconfirm \
+            --cachedir "$fit/packages" "$package" > /dev/null
+        package=${package##*/} file=$fit/packages/$file
+        [[ -f $file ]] || die "pacman downloaded no $file"
+        echo "build-iso: the repositories lack the installer's $1: taking it from ${file##*/} of $day"
+        return
+    done
+    die "the installer needs $1, which neither the repositories nor Arch Linux's of its build day have"
+}
+
+# The libraries the repositories have, by name, then those the installer brings itself. That each is
+# where the installer finds it, the check of the live system's tree below says.
+pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Fy > /dev/null
+for db in "$online_db"/sync/*.files; do bsdtar -xOf "$db" '*/files'; done |
+    sed -n 's|^usr/lib/\(.*/\)\{0,1\}\([^/]*\.so[^/]*\)$|\2|p' > "$fit/have"
+grep -xF libc.so.6 "$fit/have" > /dev/null || die "found no library in the repositories' lists of files"
+find "$fit/calamares/usr/lib" -name '*.so*' -printf '%f\n' >> "$fit/have"
+# Each library the installer's files name, and those that what is taken for it names in turn.
+taken=()
+while true; do
+    { find "$fit/calamares" "$fit/taken" -type f -exec readelf -d {} + 2> /dev/null || true; } |
+        sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p' | sort -u > "$fit/needs"
+    grep -xF libc.so.6 "$fit/needs" > /dev/null || die "found no library that cachyos-calamares names"
+    lacks=$(grep -m 1 -vxFf "$fit/have" "$fit/needs") || break
+    from_archive "$lacks"
+    mkdir -p "$fit/of/$package"
+    bsdtar -xf "$file" -C "$fit/of/$package" usr/lib
+    case $package in
+        kpmcore)
+            # The whole package: the library, its plugin and its helper are one version's. Ahead
+            # of [cachyos]: pacman takes a package from the first repository that has it. SigLevel =
+            # Never: pacman has checked the package's signature above.
+            mkdir -p "$fit/repo"
+            cp "$file" "$fit/repo/"
+            (cd "$fit/repo" && repo-add -q fit.db.tar.zst "./${file##*/}")
+            sed -i "0,/^\[cachyos\]/s||[fit]\nSigLevel = Never\nServer = file://$fit/repo\n\n[cachyos]|" \
+                "$work/profile/pacman.conf"
+            mv "$fit/of/kpmcore" "$fit/taken/kpmcore"
+            find "$fit/taken/kpmcore/usr/lib" -name '*.so*' -printf '%f\n' >> "$fit/have"
+            ;;
+        python)
+            # Its library is nothing without its modules, which are at its version's own path.
+            die "the installer needs $lacks, a Python the repositories no longer have: CachyOS has to build it anew"
+            ;;
+        *)
+            # The library alone, under the name the installer asks for. That name is of its version,
+            # so nothing else in the live system loads it, and the repositories' package stays as it
+            # is. No package owns the file, and the installed system never has it.
+            cp -L "$fit/of/$package/usr/lib/$lacks" "$fit/taken/$lacks"
+            install -Dm644 "$fit/taken/$lacks" "$work/profile/airootfs/usr/lib/$lacks"
+            echo "$lacks" >> "$fit/have"
+            ;;
+    esac
+    taken+=("${file##*/}: $lacks")
+done
+((${#taken[@]} > 0)) || echo "build-iso: the repositories have every library the installer needs"
 
 # Every package of the installer's first step, CachyOS's pacstrap, is in the repositories too: that
 # step comes after the disk is erased. The names are its configuration's basePackages, and those
@@ -243,6 +308,9 @@ mv -f "$iso" "$out/$name.iso"
 # The live system's packages, then the repository's, each `name version`.
 {
     cat "$work/mkarchiso/iso/arch/pkglist.x86_64.txt"
+    if ((${#taken[@]} > 0)); then
+        printf '%s\n' "# from Arch Linux's archive, for the installer alone:" "${taken[@]/#/#   }"
+    fi
     if [[ -n $repo ]]; then
         echo "# the repository /usr/share/reimsos/repo, for the installer"
         pacman -Qp "$carried"/*.pkg.tar.zst

@@ -229,22 +229,25 @@ nightly:
   list, `reimsos-<version>-x86_64.pkgs.txt`, which `SHA256SUMS` covers too. The Reims OS job builds
   them from the same commit, in Arch Linux's container: Reims OS's packages (`os/build-pkgs.sh`),
   whose reims-vgpu is a build of the commit of its own against Arch Linux's libraries (the Linux
-  archive links Debian's), and the ISO that carries them (`os/build-iso.sh`), which must stay
-  under 2 GiB, the most a release takes in one file. The packages are in the release too, with
-  their pacman database (`reimsos.db` and `reimsos.files`), all in `SHA256SUMS`, so a release is
-  itself a pacman repository ("How an install follows the releases", below). The installer, CachyOS's cachyos-calamares,
-  is linked to one version of kpmcore's library, which Arch Linux can replace before CachyOS
-  builds the installer against the new one: the build then takes the last kpmcore that fits from
-  Arch Linux's archive (`os/kpmcore-pins`), and it fails where a library that the installer or one
-  of its modules names is missing from the live system. The job then boots each of the ISO's UEFI
-  entries and its BIOS entry in a VM with KVM (`os/check-boot.sh`, below), and a failed check
-  fails it; where the runner gives no KVM, the job fails without booting. It also checks what the
-  installer's driver step gives an NVIDIA card (`os/check-chwd.sh`, below), and a failed check
-  fails it too. A check job installs the packages in new containers (`os/check-pkgs.sh` fresh and
-  corrupt), and updates an install through a server of its own that answers as the releases do
-  (`releases`, below). Where either job fails, the release is made with the archives alone, its notes say
-  that Reims OS's jobs failed, and the run ends failed. The run's artifacts keep the ISO and the
-  boot check's serial logs, reads and screendumps for 7 days.
+  archive links Debian's), and the ISO that carries them (`os/build-iso.sh`), which must stay under
+  2 GiB, the most a release takes in one file. The packages are in the release too, with their
+  pacman database (`reimsos.db` and `reimsos.files`), all in `SHA256SUMS`, so a release is itself a
+  pacman repository ("How an install follows the releases", below). The installer, CachyOS's
+  cachyos-calamares, is linked to one version of each library it uses, which Arch Linux can replace
+  before CachyOS builds the installer against the new one: the build then takes the version the
+  installer was built with from Arch Linux's archive of that day, signed as every package of Arch
+  Linux's, for the installer alone: kpmcore as a package of the live system, and of any other
+  package the missing library, beside the new version. The installed system has neither. The build
+  fails where a library that the installer or one of its modules names is missing from the live
+  system. The job then boots each of the ISO's UEFI entries and its BIOS entry in a VM with KVM
+  (`os/check-boot.sh`, below), and a failed check fails it; where the runner gives no KVM, the job
+  fails without booting. It also checks what the installer's driver step gives an NVIDIA card
+  (`os/check-chwd.sh`, below), and a failed check fails it too. A check job installs the packages in
+  new containers (`os/check-pkgs.sh` fresh and corrupt), and updates an install through a server of
+  its own that answers as the releases do (`releases`, below). Where either job fails, the release
+  is made with the archives alone, its notes say that Reims OS's jobs failed, and the run ends
+  failed. The run's artifacts keep the ISO and the boot check's serial logs, reads and screendumps
+  for 7 days.
 - Don't push a change of a file in `.github/workflows` to master while a scheduled run is under
   way, about 45 minutes from 08:00 UTC. GitHub refuses a release of a commit whose workflow files
   differ from the default branch's, with "HTTP 403: Resource not accessible by integration" or a
