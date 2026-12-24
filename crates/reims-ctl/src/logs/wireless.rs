@@ -262,6 +262,13 @@ fn the_vm(vm: &Vm, os: Os, running: Option<i32>) -> String {
             true => "a start now gives it none of the three".into(),
             false => format!("a start now gives it {}", gets.join(", ")),
         });
+        if host.os == crate::host::Os::Linux && crate::runtime::UserManager::current().takes_in() {
+            says.push(
+                "a start now runs its QEMU outside this login, under the user's systemd manager, so \
+                 NetworkManager judges it by the user's main login"
+                    .into(),
+            );
+        }
         says.extend(crate::wireless::left_out(vm, host));
         says.extend(crate::wireless::airdrop_says(vm, host).map(|says| {
             // The card's sentence comes first in what is said of a VM that has AirDrop.

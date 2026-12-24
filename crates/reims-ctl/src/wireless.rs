@@ -24,8 +24,12 @@
 //! NetworkManager is asked through `nmcli` in its terse form (`-t`), whose values are its own
 //! names, in the C locale ([`nmcli`]), and by what QEMU's card needs of it
 //! (`reims_vgpu_wireless::station::network_manager`): a radio it manages, and polkit's plain yes
-//! for this session ([`NETWORK_CONTROL`], [`SCAN`]), which an active session at the host's seat
-//! has and one over SSH does not.
+//! for QEMU ([`NETWORK_CONTROL`], [`SCAN`]). polkit judges a program by the login session it is in,
+//! and by NetworkManager's defaults says yes to one at the host's seat and asks one over SSH for a
+//! password. A program in no session, as one under the user's systemd manager is, it judges by the
+//! user's main session: the desktop's where there is one. QEMU may run there while reims-ctl runs
+//! in an SSH session ([`crate::runtime::launch`]), so polkit is asked of the place QEMU will run in
+//! ([`as_qemu`]).
 //!
 //! Windows is asked whether its Wi-Fi service runs and lists an adapter
 //! ([`crate::os::wifi_adapters`]). From Windows 11 24H2 on it shows a program the networks near the
@@ -40,6 +44,8 @@ use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
 use crate::macos::Macos;
 use crate::prebuilt::WifiDrivers;
+use crate::qemu::Invocation;
+use crate::runtime::UserManager;
 use crate::vm::{Graphics, UsbDevice, Vm};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -72,8 +78,12 @@ pub enum NoWifi {
     NoAnswer,
     /// NetworkManager manages no Wi-Fi radio.
     NoRadio,
-    /// polkit does not give this session [`NETWORK_CONTROL`] and [`SCAN`] without a password.
+    /// polkit does not give this session, in which QEMU would run, [`NETWORK_CONTROL`] and
+    /// [`SCAN`] without a password.
     NotPermitted,
+    /// It does not give them to the user's systemd manager, under which QEMU would run: the user
+    /// is not logged in at the host.
+    NobodyAtTheComputer,
     /// Windows has no Wi-Fi service, as a Windows Server without its feature.
     NoService,
     /// Windows' Wi-Fi service does not run, or does not answer.
@@ -98,6 +108,10 @@ impl std::fmt::Display for NoWifi {
             NoWifi::NotPermitted => {
                 "NetworkManager doesn't let this session change the host's networks without a \
                  password, as over SSH: start the VM from the host's own desktop"
+            }
+            NoWifi::NobodyAtTheComputer => {
+                "NetworkManager lets a VM change the host's networks only while you are logged in \
+                 at the computer itself: log in there, then start the VM again"
             }
             NoWifi::NoService => {
                 "this Windows has no Wi-Fi service: a Windows Server has it once its Wireless LAN \
@@ -259,6 +273,9 @@ enum Answer {
     Said(String),
 }
 
+/// What `nmcli` is asked for polkit's answers. It lists them, and never has polkit ask the user.
+const PERMISSIONS: [&str; 5] = ["-t", "-f", "PERMISSION,VALUE", "general", "permissions"];
+
 /// How long NetworkManager may take to answer: it does in some milliseconds, and one that hangs
 /// would hold a VM's start.
 const NMCLI_WAIT: Duration = Duration::from_secs(2);
@@ -267,6 +284,52 @@ const NMCLI_WAIT: Duration = Duration::from_secs(2);
 fn nmcli(args: &[&str]) -> Answer {
     let mut nmcli = Command::new("nmcli");
     answer(nmcli.args(args).env("LC_ALL", "C"), NMCLI_WAIT)
+}
+
+/// [`nmcli`], asked for [`PERMISSIONS`] from where a start now would run QEMU ([`as_qemu`]), or
+/// from here where that can't be. An answer from a scope is kept for some seconds: the interface
+/// asks again and again, and each scope is a line in the user's journal.
+fn nmcli_as_qemu(args: &[&str]) -> Answer {
+    const KEPT_FOR: Duration = Duration::from_secs(30);
+    static KEPT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    if args != PERMISSIONS {
+        return nmcli(args);
+    }
+    let manager = UserManager::current();
+    if !manager.takes_in() {
+        return nmcli(args);
+    }
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, said)) = &*kept
+        && at.elapsed() < KEPT_FOR
+    {
+        return Answer::Said(said.clone());
+    }
+    match answer(&mut as_qemu(args, manager), NMCLI_WAIT) {
+        Answer::Said(said) => {
+            *kept = Some((Instant::now(), said.clone()));
+            Answer::Said(said)
+        }
+        _ => nmcli(args),
+    }
+}
+
+/// `nmcli` with `args`, run where a start would run QEMU on a host whose user manager is `manager`:
+/// in a systemd user scope where reims-ctl is outside that manager and QEMU would not be, and as
+/// reims-ctl's own child elsewhere, where polkit judges the two alike.
+fn as_qemu(args: &[&str], manager: UserManager) -> Command {
+    let nmcli = Invocation {
+        program: "nmcli".into(),
+        args: args.iter().map(|&a| a.to_owned()).collect(),
+        env: vec![("LC_ALL".into(), "C".into())],
+        unset: Vec::new(),
+        dirs: Vec::new(),
+    };
+    match manager.takes_in() {
+        true => crate::runtime::in_scope(nmcli, Vec::new(), manager.systemd_run),
+        false => nmcli,
+    }
+    .command()
 }
 
 /// Runs `command`, which says less than a pipe holds, for as long as `wait`, and what it answered.
@@ -299,6 +362,8 @@ fn answer(command: &mut Command, wait: Duration) -> Answer {
 /// How the host answers what [`halves_with`] asks of it.
 struct Asks<'a> {
     nmcli: &'a dyn Fn(&[&str]) -> Answer,
+    /// Whether QEMU would run under the user's systemd manager ([`UserManager::has_qemu`]).
+    under_manager: &'a dyn Fn() -> bool,
     /// How many Wi-Fi adapters Windows lists, or its error ([`crate::os::wifi_adapters`]).
     adapters: &'a dyn Fn() -> Result<u32, u32>,
     /// Whether it has a Bluetooth adapter.
@@ -322,7 +387,8 @@ fn halves(
     let files = bluetooth_sharing::Files::host();
     let qemu = crate::install::qemu_binary(profile).ok();
     let asks = Asks {
-        nmcli: &nmcli,
+        nmcli: &nmcli_as_qemu,
+        under_manager: &|| UserManager::current().has_qemu(),
         adapters: &crate::os::wifi_adapters,
         adapter: &|| files.has_adapter(),
         sharing: &|| files.state(),
@@ -372,7 +438,7 @@ fn halves_with(
         if !(asks.qemu_has)(WIFI_DEVICE, "wired") {
             return Err(NoWifi::OldQemu);
         }
-        radio(asks.nmcli)
+        radio(asks.nmcli, asks.under_manager)
     };
     let bluetooth = || {
         if profile == Profile::VmappleArm64 {
@@ -439,9 +505,12 @@ fn windows_radio(adapters: Result<u32, u32>) -> Result<(), NoWifi> {
     }
 }
 
-/// Whether the host's NetworkManager gives this session a radio: whether it runs, then whether it
-/// manages one, then whether polkit lets the session use it.
-fn radio(nmcli: &dyn Fn(&[&str]) -> Answer) -> Result<(), NoWifi> {
+/// Whether the host's NetworkManager gives a VM a radio: whether it runs, then whether it manages
+/// one, then whether polkit lets QEMU use it, which would run `under_manager` or in this session.
+fn radio(
+    nmcli: &dyn Fn(&[&str]) -> Answer,
+    under_manager: &dyn Fn() -> bool,
+) -> Result<(), NoWifi> {
     match nmcli(&["-t", "-f", "RUNNING", "general"]) {
         Answer::NotInstalled => return Err(NoWifi::NoNetworkManager),
         Answer::Late => return Err(NoWifi::NoAnswer),
@@ -453,9 +522,12 @@ fn radio(nmcli: &dyn Fn(&[&str]) -> Answer) -> Result<(), NoWifi> {
         Answer::Late => return Err(NoWifi::NoAnswer),
         _ => return Err(NoWifi::NoRadio),
     }
-    let asked = ["-t", "-f", "PERMISSION,VALUE", "general", "permissions"];
-    let Answer::Said(permissions) = nmcli(&asked) else {
-        return Err(NoWifi::NotPermitted);
+    let refused = || match under_manager() {
+        true => NoWifi::NobodyAtTheComputer,
+        false => NoWifi::NotPermitted,
+    };
+    let Answer::Said(permissions) = nmcli(&PERMISSIONS) else {
+        return Err(refused());
     };
     let control = permission(&permissions, NETWORK_CONTROL) == Some("yes");
     let scan = matches!(
@@ -465,7 +537,7 @@ fn radio(nmcli: &dyn Fn(&[&str]) -> Answer) -> Result<(), NoWifi> {
     if control && scan {
         Ok(())
     } else {
-        Err(NoWifi::NotPermitted)
+        Err(refused())
     }
 }
 
@@ -663,7 +735,7 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
                 let held = crate::macos::lately_on(vm);
                 said.extend(no_driver(vm.config.profile, held.as_deref()));
                 if host.os == Os::Linux && crate::logs::on_iwd() {
-                    said.extend(no_new_networks(held.as_deref(), &nmcli));
+                    said.extend(no_new_networks(held.as_deref(), &nmcli_as_qemu));
                 }
             }
             let given =
@@ -774,8 +846,7 @@ fn no_new_networks(held: Option<&[Macos]>, nmcli: &dyn Fn(&[&str]) -> Answer) ->
     if held.is_some_and(|held| !held.is_empty() && held.iter().all(new)) {
         return None;
     }
-    let asked = ["-t", "-f", "PERMISSION,VALUE", "general", "permissions"];
-    let Answer::Said(permissions) = nmcli(&asked) else {
+    let Answer::Said(permissions) = nmcli(&PERMISSIONS) else {
         return None;
     };
     let which = match permission(&permissions, SAVE_FOR_ALL) {

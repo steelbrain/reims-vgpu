@@ -2549,6 +2549,16 @@ pub struct UserManager {
 }
 
 impl UserManager {
+    /// Whether a start would run QEMU under it ([`launch`]).
+    pub fn has_qemu(self) -> bool {
+        self.caller_inside || matches!(launch("", self), Launch::Scope(_))
+    }
+
+    /// Whether a start would, and the caller itself runs outside it, in a login session.
+    pub fn takes_in(self) -> bool {
+        self.has_qemu() && !self.caller_inside
+    }
+
     /// This host's, read now: on Linux by `systemctl --user` and `loginctl`, and none
     /// elsewhere.
     #[cfg(not(target_os = "linux"))]

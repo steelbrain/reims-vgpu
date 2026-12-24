@@ -522,7 +522,7 @@ fn linux(host: &Host) -> Vec<String> {
         let of = |action| match crate::wireless::permission(&lets, action) {
             Some("yes") => "yes",
             Some("no") => "no",
-            Some("auth") => "only with a password, so not a VM",
+            Some("auth") => "only with a password",
             _ => "not known",
         };
         says.push(format!("  its Wi-Fi backend: {}", backend(host)));

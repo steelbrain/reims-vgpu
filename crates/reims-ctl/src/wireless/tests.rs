@@ -39,6 +39,7 @@ fn wifi(general: Answer, device: Answer, permissions: Answer) -> (Result<(), NoW
     };
     let asks = Asks {
         nmcli: &nmcli,
+        under_manager: &|| false,
         adapters: &|| panic!("Windows' adapters"),
         adapter: &|| false,
         sharing: &|| State::NotInstalled,
@@ -110,6 +111,94 @@ fn a_session_without_the_permissions_has_no_wifi() {
     }
 }
 
+/// polkit is asked of the place QEMU will run in: through a scope of the user's manager where the
+/// start takes one and reims-ctl runs outside that manager, as from an SSH login of a user who
+/// lingers, and by reims-ctl's own nmcli everywhere else.
+#[test]
+fn the_permissions_are_asked_where_qemu_will_run() {
+    let asked = |answers, caller_inside, lingers| {
+        let manager = UserManager {
+            answers,
+            caller_inside,
+            lingers,
+            systemd_run: 262,
+        };
+        let command = as_qemu(&PERMISSIONS, manager);
+        let args = command.get_args().map(|a| a.to_str().unwrap());
+        let line: Vec<_> = std::iter::once(command.get_program().to_str().unwrap())
+            .chain(args)
+            .collect();
+        line.join(" ")
+    };
+    let nmcli = "nmcli -t -f PERMISSION,VALUE general permissions";
+    for (answers, caller_inside, lingers) in [
+        // A desktop's terminal, whose scope polkit judges as it does the terminal.
+        (true, true, false),
+        (true, true, true),
+        // An SSH login that QEMU stays in.
+        (true, false, false),
+        (false, false, true),
+    ] {
+        assert_eq!(asked(answers, caller_inside, lingers), nmcli);
+    }
+    let lingering = asked(true, false, true);
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            lingering,
+            format!(
+                "systemd-run --user --scope --quiet --collect --expand-environment=no -- {nmcli}"
+            )
+        );
+    } else {
+        assert_eq!(lingering, nmcli);
+    }
+}
+
+/// What this host gives a VM started from here, printed: for a run by hand in each kind of login
+/// session.
+#[test]
+#[ignore = "reads this host's NetworkManager"]
+fn this_hosts_radio_is_read() {
+    let manager = UserManager::current();
+    let here = nmcli(&PERMISSIONS);
+    let read = |answer: &Answer| match answer {
+        Answer::Said(s) => permission(s, NETWORK_CONTROL).map(str::to_owned),
+        _ => None,
+    };
+    println!(
+        "asked in a scope: {}; here {:?}, where QEMU will run {:?}; a VM: {:?}",
+        manager.takes_in(),
+        read(&here),
+        read(&nmcli_as_qemu(&PERMISSIONS)),
+        radio(&nmcli_as_qemu, &|| manager.has_qemu()).map_err(|no| no.to_string())
+    );
+}
+
+/// Who is refused is told by where QEMU would run: in the SSH session itself, for which the
+/// desktop is the way out, or under the user's manager, for which somebody has to be logged in at
+/// the computer.
+#[test]
+fn a_refusal_says_what_to_do_about_it() {
+    let refused = |under_manager| {
+        let nmcli = |args: &[&str]| match args.last() {
+            Some(&"general") => said(RUNNING),
+            Some(&"device") => said(DEVICES),
+            _ => said(&PERMITTED.replace(":yes", ":auth")),
+        };
+        radio(&nmcli, &|| under_manager).unwrap_err()
+    };
+    assert_eq!(refused(false), NoWifi::NotPermitted);
+    assert_eq!(refused(true), NoWifi::NobodyAtTheComputer);
+    let line = NoWifi::NotPermitted.to_string();
+    assert!(
+        line.contains("over SSH") && line.contains("own desktop"),
+        "{line}"
+    );
+    let line = NoWifi::NobodyAtTheComputer.to_string();
+    assert!(line.contains("logged in at the computer itself"), "{line}");
+    assert!(!line.contains("SSH"), "{line}");
+}
+
 /// A VM with its network off gets no Wi-Fi, and one on a QEMU without the card none either; its
 /// Bluetooth is a matter of its own: the adapter first, then QEMU's, then the service.
 #[test]
@@ -118,6 +207,7 @@ fn each_half_is_told_apart_from_the_other() {
     let halves = |network, adapter, sharing, qemu: bool| {
         let asks = Asks {
             nmcli: &nmcli,
+            under_manager: &|| false,
             adapters: &|| panic!("Windows' adapters"),
             adapter: &|| adapter,
             sharing: &|| sharing,
@@ -151,6 +241,7 @@ fn vms_that_cannot_have_it_are_refused() {
     let nmcli = |args: &[&str]| -> Answer { panic!("{args:?}") };
     let asks = Asks {
         nmcli: &nmcli,
+        under_manager: &|| false,
         adapters: &|| panic!("Windows' adapters"),
         adapter: &|| panic!("the adapter"),
         sharing: &|| panic!("the service"),
@@ -191,6 +282,7 @@ fn an_arm64_vm_has_the_wifi_alone() {
         };
         let asks = Asks {
             nmcli: &nmcli,
+            under_manager: &|| false,
             adapters: &|| panic!("Windows' adapters"),
             adapter: &|| panic!("the adapter"),
             sharing: &|| panic!("the service"),
@@ -320,6 +412,7 @@ fn a_missing_half_is_one_sentence() {
 fn on_windows(adapters: Result<u32, u32>, network: bool, takes: bool) -> Halves {
     let asks = Asks {
         nmcli: &|args| panic!("{args:?}"),
+        under_manager: &|| false,
         adapters: &|| adapters,
         adapter: &|| panic!("the adapter"),
         sharing: &|| panic!("the service"),

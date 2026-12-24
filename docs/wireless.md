@@ -49,7 +49,9 @@ measured one: neither NetworkManager nor Windows tells it. For a signal weaker t
 noise is assumed to be 3 dB below it. The signal is the one your computer hears.
 
 On Linux, start the VM from your computer's own desktop: over SSH, the system doesn't let it change
-networks. If NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it
+networks, and `reims-ctl start` says so. If your user lingers (`loginctl enable-linger`), a VM you
+start over SSH has Wi-Fi too, as long as you are also logged in at the computer itself. If
+NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it
 again.
 
 On some Linux computers NetworkManager runs its Wi-Fi on iwd instead of wpa_supplicant, by a setting
