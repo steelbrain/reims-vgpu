@@ -3720,6 +3720,11 @@ pixels of its mode, and the buttons held):
   carried out once its `POINTER_OVER` is posted (`Pointer::crossed_hidden`). A
   game's hide, and a guest that reports no hidden places (the arm64e kext), keep
   the hold until the cursor shows, or the second.
+- **With no window's pointer.** A host's program that moves the tablet itself, as
+  `reims-ctl click` does over QMP, has the cursor brought to a display first
+  (`Device::bring_cursor`, QEMU's `cursor-display` property): the guest is sent
+  a `POINTER_OVER` of the display's middle at each ask, and the program sends
+  the tablet's position once `Device::cursor_display` names that display.
 - **The x86-64 kext.** On the event, display 0's framebuffer takes the
   display's mode and its rectangle in WindowServer's global space (the
   second of the two rectangles its framebuffer's `getBoundingRect` points

@@ -1219,6 +1219,27 @@ void rvg_graphics_device_reset(RvgGraphicsDevice *device);
 // `device` is a live graphics device handle.
 uint32_t rvg_graphics_device_request_stop(RvgGraphicsDevice *device);
 
+// The display the guest's cursor is on, as the guest's last moves of it told: the one the guest
+// scales its pointing device's positions over. 0 from a reset, and for a guest that sees one display.
+// QEMU calls it for its device's `cursor-display` property. On any thread, the host's lock held or
+// not: waits for nothing. Calls back: never.
+//
+// # Safety
+// `device` is a live graphics device handle.
+uint32_t rvg_graphics_device_cursor_display(const RvgGraphicsDevice *device);
+
+// Has the guest move its cursor to the middle of display `display`, so that the guest's pointing
+// device's next positions land there: for a host that moves that device with no window's pointer,
+// which moves the cursor by itself. 1 where the guest is told, or its cursor is there; the guest has
+// moved it once rvg_graphics_device_cursor_display names the display. 0, with nothing told, where the
+// guest can't: its driver did not take the wire's POINTER_OVER or has not started, or it does not see
+// the display or shows nothing on it. QEMU calls it for its device's `cursor-display` property. On any
+// thread, the host's lock held or not: waits for nothing. Calls back: never.
+//
+// # Safety
+// `device` is a live graphics device handle.
+uint32_t rvg_graphics_device_bring_cursor(RvgGraphicsDevice *device, uint32_t display);
+
 // Tells the guest that time passed which its clock may not have counted: the host slept, or the
 // VM was stopped and runs again. Where the guest's driver took the wire's RESUMED since the
 // device's last reset and has started, which the x86-64 kext does, the device posts it, and the

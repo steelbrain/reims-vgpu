@@ -1567,6 +1567,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         self.device.request_stop()
     }
 
+    /// The display the guest's cursor is on, which its pointing device's positions are scaled
+    /// over (`reims-vgpu-graphics`' `Device::cursor_display`). Waits for nothing.
+    pub fn cursor_display(&self) -> u32 {
+        self.device.cursor_display()
+    }
+
+    /// Has the guest move its cursor to the middle of display `display`, for a host that moves the
+    /// guest's pointing device itself: true where the guest is told or its cursor is there, false
+    /// where it can't be (`reims-vgpu-graphics`' `Device::bring_cursor`). Waits for nothing and
+    /// calls back never.
+    pub fn bring_cursor(&self, display: u32) -> bool {
+        self.device.bring_cursor(display)
+    }
+
     /// Tells the guest to set its clock forward to the machine's (the wire's `RESUMED`), where its
     /// driver took the bit and has started, as a load of the VM tells it: the host slept, or the
     /// VM was stopped and runs again. Waits for nothing.

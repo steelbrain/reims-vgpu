@@ -770,6 +770,50 @@ fn a_missed_crossing_is_over_once_the_pointer_is_back_over_the_cursor() {
     assert!(rig.quiet_for(200), "the owed crossing was over: not sent");
 }
 
+/// A host that moves the guest's pointing device itself brings the guest's cursor onto a display:
+/// the guest is told a `POINTER_OVER` of the display's middle each time it is asked, as it may not
+/// have carried out the last, until its cursor shows there; then nothing is told. A display that
+/// shows nothing, or that the device lacks, is refused, and so is any before the driver starts
+#[test]
+fn the_host_brings_the_cursor_onto_a_display() {
+    let mut rig = Rig::of_displays(2);
+    take_pointer_over(&rig);
+    assert!(!rig.device.bring_cursor(0), "no driver yet");
+    rig.start();
+    assert!(!rig.device.bring_cursor(1), "display 1 shows nothing yet");
+    moved(&mut rig, move_on(0, 10, 20));
+    for display in 0..2 {
+        let at = RGFX_ALLOCATIONS_OFFSET + u64::from(display) * ROOM_OF_TWO;
+        let s = rig.send(scanout_on(display, 32, 16, 128, at));
+        assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    }
+    assert!(rig.device.bring_cursor(0), "the cursor is there");
+    assert!(rig.quiet_for(200), "nothing told");
+    for _ in 0..2 {
+        assert!(rig.device.bring_cursor(1));
+        assert_eq!(pointer_over(&mut rig), (1, 16, 8, 0));
+        assert_eq!(rig.device.cursor_display(), 0, "until the guest moves it");
+    }
+    moved(&mut rig, move_on(1, 16, 8));
+    assert_eq!(rig.device.cursor_display(), 1);
+    assert!(rig.device.bring_cursor(1), "it is there");
+    assert!(!rig.device.bring_cursor(2), "no such display");
+    assert!(rig.quiet_for(200), "nothing told");
+}
+
+/// A guest whose driver knows no `POINTER_OVER` can't be told to move its cursor
+#[test]
+fn no_cursor_is_brought_where_the_guest_takes_no_pointer_over() {
+    let mut rig = Rig::of_displays(2);
+    take_multi_display(&rig);
+    rig.start();
+    let at = RGFX_ALLOCATIONS_OFFSET + ROOM_OF_TWO;
+    let s = rig.send(scanout_on(1, 32, 16, 128, at));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    assert!(!rig.device.bring_cursor(1));
+    assert!(rig.quiet_for(200), "nothing told");
+}
+
 /// A cursor near the edge between two displays shows on both on an arm64 guest, each display
 /// given the part of its image on it, the one not holding the hot spot a part whose hot spot is
 /// held to the image's column at the display's edge (measured on arm64 macOS 27.0.1, potluck job

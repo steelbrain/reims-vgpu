@@ -3102,6 +3102,22 @@ impl Device {
         }
     }
 
+    /// The display the guest's cursor is on, as its last moves told: the one its pointing
+    /// device's positions are scaled over; 0 from a reset.
+    pub fn cursor_display(&self) -> u32 {
+        self.shared.cursor_display()
+    }
+
+    /// Has the guest move its cursor to the middle of display `display`, for a host that moves the
+    /// guest's pointing device itself, with no window's pointer: true once the guest is told, with
+    /// a `POINTER_OVER` each time, or where the cursor is there. The guest has carried it out once
+    /// [`Self::cursor_display`] names the display. False, and nothing told, where the guest can't:
+    /// it did not take [`RGFX_FEATURE_POINTER_OVER`], has not started, or does not see or show the
+    /// display. Waits for nothing; any thread.
+    pub fn bring_cursor(&self, display: u32) -> bool {
+        self.shared.bring_cursor(display)
+    }
+
     /// The host's reset of the device, as `STATUS` 0 (the module doc).
     pub fn reset(&self) {
         let _call = HostCall::enter();
@@ -4950,6 +4966,47 @@ impl Shared {
         self.post_pointer(epoch, false);
         self.wake_for_pointer();
         goes_on
+    }
+
+    /// [`Device::cursor_display`].
+    pub(crate) fn cursor_display(&self) -> u32 {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        self.pointer.lock().at(epoch).cursor
+    }
+
+    /// [`Device::bring_cursor`].
+    pub(crate) fn bring_cursor(&self, id: u32) -> bool {
+        let size = self.scanout_sizes().get(id as usize).copied().flatten();
+        let Some((width, height)) = size.filter(|_| self.started()) else {
+            return false;
+        };
+        let epoch = self.epoch.load(Ordering::Acquire);
+        {
+            let mut pointer = self.pointer.lock();
+            let pointer = pointer.at(epoch);
+            if pointer.cursor == id {
+                // As in `pointer_at`: a crossing told of another display is over.
+                pointer.told = None;
+                pointer.owed = None;
+                return true;
+            }
+            if !self.driver_took(RGFX_FEATURE_POINTER_OVER) {
+                return false;
+            }
+            // Told anew each time, as the guest may not have carried out the last one.
+            pointer.told = Some((id, pointer.cursor));
+            pointer.told_at = now_ns();
+            pointer.owed = Some(RgfxPointerOver {
+                header: event_header(RGFX_EVT_POINTER_OVER),
+                display: id,
+                x: i32::try_from(width / 2).unwrap_or(0),
+                y: i32::try_from(height / 2).unwrap_or(0),
+                buttons: pointer.buttons,
+            });
+        }
+        self.post_pointer(epoch, false);
+        self.wake_for_pointer();
+        true
     }
 
     /// Whether a pointer's event of the current reset count is owed: a `POINTER_OVER`,

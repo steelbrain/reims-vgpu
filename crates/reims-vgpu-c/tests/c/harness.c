@@ -209,6 +209,9 @@ static void check_graphics(void) {
     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 1);
     /* A guest that took no STOP_REQUEST (FEATURES_EXT bit 5) is not asked to shut down. */
     CHECK(rvg_graphics_device_request_stop(d) == 0);
+    /* Its cursor is on display 0, and can't be brought onto a display it does not have. */
+    CHECK(rvg_graphics_device_cursor_display(d) == 0);
+    CHECK(rvg_graphics_device_bring_cursor(d, 1) == 0);
     /* Nor is one that took no RESUMED (FEATURES_EXT) told that the host slept. */
     rvg_graphics_device_resumed(d);
     /* A VM stopped for a full disk is told to the windows, which this device has none of. */

@@ -323,6 +323,12 @@ is its transport:
   device has **BAR 5**, 256 MiB, 32-bit and prefetchable, where they scan out
   (docs/graphics-kext/design.md, "The scanouts' BAR"). `reims-ctl` gives every
   x86-64 VM `displays=4` with the VM's own count plugged in.
+- **The cursor's display:** the `cursor-display` property reads the display the
+  guest's cursor is on, over which the guest scales the `usb-tablet`'s position.
+  A set has the guest move its cursor to that display's middle, and the property
+  reads that display once it has. The set fails where the guest can't. A program
+  that moves the tablet over QMP, as `reims-ctl click` does, sets it first on a
+  VM with several displays plugged in; a window's own pointer needs no such set.
 - Under `-display none` the library opens a window for each display plugged in,
   unless `REIMS_VGPU_WINDOW` is `0`. Each opens at its size of the `resolution`
   property, `<width>x<height>` for every display or a comma-separated list of
