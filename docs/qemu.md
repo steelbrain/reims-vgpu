@@ -3056,9 +3056,22 @@ under KVM on an M1 Pro, with a macOS 27.2.1 (26B131) guest:
   Virtual Sound Device"s: 2 output channels at 48 kHz as the default output,
   and 2 input channels as the default input. `afplay` in the guest plays
   through a `qemu-system-aarch64` PipeWire stream on the host's speakers.
-- Recording, and arm64 guests under HVF or TCG, are **unknown**. Until a
-  guest boots with the devices under HVF and under TCG, reims-ctl gives an
-  arm64 VM sound under KVM alone (`crates/reims-ctl/src/qemu.rs`, `vmapple`).
+- Recording, and sound under TCG, are **unknown**. reims-ctl gives an arm64 VM
+  sound under KVM alone (`crates/reims-ctl/src/qemu.rs`, `vmapple`).
+
+**Measured** under HVF on an M3 Max, 2026-12-23 and 24, with QEMU's queues of
+64 entries: 10 of 83 boots of macOS 27.3 with both devices stopped for minutes
+before the login. In each, QEMU answered one device's first control request,
+and the guest took the interrupt and sent no other request. The guest's
+memory in two such boots showed why: `AppleVirtIOSound` read the answers
+4 KiB above the address its transport had given QEMU. It works the used ring's
+place out twice, and the two part where the queue's memory starts near the end
+of a 4 KiB page: 3 of 24 queues, in three boots, started 0xbf0 bytes into one.
+macOS gives a queue pages of its own, on which the two agree, where twice its
+memory is over a page. With 16 KiB pages that takes 256 entries, which
+`virtio-sound-pci` has (`VIRTIO_SND_QUEUE_SIZE`). virtio-net's control queue,
+which `vmapple` does not offer, has 64. The guest's driver and its memory are
+the same under KVM, where the stall was not looked for.
 
 ### arm64 guests: USB passthrough
 
