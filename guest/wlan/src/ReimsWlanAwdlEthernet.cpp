@@ -314,12 +314,12 @@ void ReimsWlanAwdl::refuse(int number, bool set)
 
 void ReimsWlanAwdl::reportRefused()
 {
-	char queue[128];
-	snprintf(queue, sizeof(queue),
+	char told[128];
+	snprintf(told, sizeof(told),
 	         "called %u asked %u nothing %u stalled %u full %u, peers asked %u added %u removed %u",
 	         called, asked, nothing, stalled, isOutputFlowControlled(), peers.asked, peers.added,
 	         peers.removed);
-	setProperty("Queue", queue);
+	setProperty("Queue", told);
 	if (!__atomic_exchange_n(&refusedChanged, false, __ATOMIC_RELAXED))
 		return;
 	constexpr size_t kSize = 2048;
