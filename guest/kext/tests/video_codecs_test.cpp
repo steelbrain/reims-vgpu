@@ -110,6 +110,11 @@ static void x86Rules()
 	RgfxVideoCaps noRate = alone;
 	noRate.encode[0].rate_controls = 0;
 	CHECK(!rgfxH264Encode(noRate));
+	// An encoder of low-latency sessions alone lists no rate control and is published.
+	RgfxVideoCaps lowLatency = noRate;
+	lowLatency.encode[0].flags =
+	    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE | RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE;
+	CHECK(rgfxH264Encode(lowLatency));
 	RgfxVideoCaps noEncodeProfile = alone;
 	noEncodeProfile.codecs[0].profiles = 0;
 	CHECK(!rgfxH264Encode(noEncodeProfile));
@@ -134,6 +139,8 @@ static void x86Rules()
 	RgfxVideoCaps besideNoRate = encoder;
 	besideNoRate.encode[2].rate_controls = 0;
 	CHECK(rgfxHidesH264Encoder(besideNoRate));
+	besideNoRate.encode[2].flags = lowLatency.encode[0].flags;
+	CHECK(!rgfxHidesH264Encoder(besideNoRate));
 	// Not where the host encodes H.264, nor where no video driver is named, whose encoder is not
 	// listed.
 	CHECK(!rgfxHidesH264Encoder(encoder));

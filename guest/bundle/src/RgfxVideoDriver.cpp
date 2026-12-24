@@ -220,7 +220,8 @@ bool interactiveRelease(int darwinMajor) { return darwinMajor >= kInteractiveFir
 
 // The host's H.264 encoder where the low-latency pair is offered: on an x86-64 guest of a release
 // interactiveRelease takes, where the host lists H.264 of Baseline, Main or High from NV12, with
-// constant QP and guest-chosen references (RGFX_VIDEO_ENCODE_CAP_INTERACTIVE: NVENC's); else null.
+// constant QP and guest-chosen references (RGFX_VIDEO_ENCODE_CAP_INTERACTIVE), or low-latency
+// sessions alone (RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE), whose QP is constant; else null.
 const RgfxVideoCodecCaps *interactiveEncoder()
 {
 #if defined(__x86_64__)
@@ -229,11 +230,12 @@ const RgfxVideoCodecCaps *interactiveEncoder()
 		const auto encode = rgfx::video::encodeCaps(RGFX_VIDEO_CODEC_H264);
 		if (!(encode.flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE))
 			return nullptr;
-		const auto rates = encode.rate_controls;
+		const bool cqp = (encode.rate_controls & (1u << RGFX_VIDEO_RATE_CQP)) != 0 ||
+		                 (encode.flags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE) != 0;
 		constexpr uint32_t profiles = RGFX_VIDEO_H264_BASELINE | RGFX_VIDEO_H264_MAIN |
 		                              RGFX_VIDEO_H264_HIGH;
 		if (caps && (caps->profiles & profiles) &&
-		    (caps->formats & RGFX_VIDEO_FORMAT_NV12) && (rates & (1u << RGFX_VIDEO_RATE_CQP)))
+		    (caps->formats & RGFX_VIDEO_FORMAT_NV12) && cqp)
 			return caps;
 	}
 #endif
@@ -271,7 +273,8 @@ void fillCapabilities(CapabilityBlock &b)
 	}
 	// H.264 encode, where the host's hardware takes it (an encoder with a rate control,
 	// RgfxVideoEncodeCaps), from NV12 frames: one function, as AMD's driver lists it, with no
-	// pipeline.
+	// pipeline. Without it and with the pair below, macOS codes low-latency sessions here and
+	// every other in its own software.
 	if (rgfx::video::hostCodec(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE) &&
 	    rgfx::video::encodeCaps(RGFX_VIDEO_CODEC_H264).rate_controls != 0)
 		addFunction(b, kFunctionEncode, kEncodeH264, 'NV12', {'rawb'});

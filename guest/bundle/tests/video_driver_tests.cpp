@@ -1776,11 +1776,12 @@ int listedChild(char **argv)
 	    listed(kFunctionProcess, kProcessFrameStatistics) != wantHevc)
 		return 3;
 	// The low-latency pair: on an x86-64 guest of macOS 12 or later (Darwin 21), where the host
-	// encodes H.264 at a constant QP with guest-chosen references.
+	// encodes H.264 at a constant QP with guest-chosen references, or such sessions alone.
 	bool split = false;
 #if defined(__x86_64__)
-	split = g_darwin >= 21 && g_hostEncodes && (g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) &&
-	        (g_encodeFlags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
+	split = g_darwin >= 21 && g_hostEncodes && (g_encodeFlags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE) &&
+	        ((g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) ||
+	         (g_encodeFlags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE));
 #endif
 	if (listed(kFunctionEncode, 0x40) != split || listed(kFunctionEncode, 0x80) != split ||
 	    listed(kFunctionProcess, 0x800) != split)
@@ -1820,6 +1821,10 @@ void checkEncodeListedApart()
 	              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_VBR, 1, 0, "interactive H.264 without CQP",
 	              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
+	// Of a host that encodes low-latency sessions alone, the pair and no H.264 encode.
+	checkListedOn(true, 0, 0, 0, "H.264 encode listed of low-latency sessions alone",
+	              RGFX_VIDEO_HEVC_MAIN,
+	              RGFX_VIDEO_ENCODE_CAP_INTERACTIVE | RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE);
 	// The low-latency pair is keyed by the guest's release, Darwin 21 (macOS 12) on, never by a
 	// build: listed on 21 to 25 (x86-64), not on 20.
 	for (int darwin : {20, 21, 22, 23, 24, 25})

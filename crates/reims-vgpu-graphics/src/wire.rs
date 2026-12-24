@@ -5599,13 +5599,15 @@ pub struct RgfxVideoOutputLayout {
 pub struct RgfxVideoEncodeCaps {
     /// The rate controls taken, a bit `1 << RGFX_VIDEO_RATE_*` each
     /// ([`RGFX_VIDEO_RATE_CQP`](crate::ops::video::RGFX_VIDEO_RATE_CQP)), as the host's API lists
-    /// them for the codec's profiles.
+    /// them for the codec's profiles. 0 where the entry takes interactive sessions alone
+    /// ([`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`]).
     pub rate_controls: u32,
     /// The most consecutive B pictures an encode takes
     /// ([`RgfxVideoEncodeSettings::b_frames`](crate::ops::video::RgfxVideoEncodeSettings)).
     pub max_b_frames: u32,
     /// `RGFX_VIDEO_ENCODE_CAP_*`: [`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`],
-    /// [`RGFX_VIDEO_ENCODE_CAP_REORDERED`], [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`].
+    /// [`RGFX_VIDEO_ENCODE_CAP_REORDERED`], [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`],
+    /// [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`].
     /// Zero from a host older than these.
     pub flags: u32,
     /// Zero.
@@ -5624,6 +5626,11 @@ pub const RGFX_VIDEO_ENCODE_CAP_REORDERED: u32 = 1 << 1;
 /// H.264 in display order where the guest selects which pictures may be references
 /// ([`RGFX_VIDEO_ENCODE_INTERACTIVE`](crate::ops::video::RGFX_VIDEO_ENCODE_INTERACTIVE)).
 pub const RGFX_VIDEO_ENCODE_CAP_INTERACTIVE: u32 = 1 << 2;
+
+/// Beside [`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`]: such sessions are the only ones the entry takes,
+/// at a constant QP. The guest's own software encodes any other better than the host does. The
+/// entry's `rate_controls` is 0, which a guest that does not know this flag reads as no encoder.
+pub const RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE: u32 = 1 << 3;
 
 /// What the host's hardware takes of one decode codec beside its [`RgfxVideoCodecCaps`], by the
 /// same index ([`RgfxVideoCaps::decode`]): the bounds of a picture the host refuses, which the
