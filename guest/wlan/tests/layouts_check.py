@@ -266,8 +266,6 @@ def main(argv):
             methods = [m.replace(f"{len(name)}{name}", f"{len(direct)}{direct}") for m in methods]
             name = direct
         for method in methods:
-            if argv[4:]:  # its classes have names of their own
-                name, method = "ReimsWlanDirect", method.replace("9ReimsWlan", "15ReimsWlanDirect")
             check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
     if AWDL in expected:
         requests = built.get(AWDL, {"slots": []})["slots"][here(AWDL_REQUESTS[release]):]
