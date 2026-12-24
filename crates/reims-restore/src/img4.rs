@@ -150,15 +150,15 @@ pub fn split_img4(der: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
 
 /// A sealed volume's root hashes, as an IPSW's root hash IM4P (`isys` for the system volume,
 /// `csys` for a BaseSystem) carries them: a 16-byte header, then three 32-byte hashes, each
-/// followed by 32 zero bytes, 208 bytes in all, on every release from 14.6.1 to 27.2.1 **[ipsw]**.
-/// The first is the volume's root hash; a BaseSystem's other two are zero, and what a system
-/// volume's other two are is not known yet.
+/// followed by 32 zero bytes, 208 bytes in all, on every release from 14.6.1 to 27.2.1
+/// **\[ipsw\]**. The first is the volume's root hash; a BaseSystem's other two are zero, and what
+/// a system volume's other two are is not known yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RootHash {
     pub hashes: [[u8; 32]; 3],
 }
 
-/// The header every root hash payload starts with **[ipsw]**.
+/// The header every root hash payload starts with **\[ipsw\]**.
 const ROOT_HASH_HEADER: [u8; 16] = [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x20, 0, 0, 0];
 
 impl RootHash {
@@ -201,13 +201,13 @@ impl RootHash {
     }
 
     /// The system volume's root hash IM4P: tag `isys`, version `0`, as the IPSW's are
-    /// **[ipsw]**.
+    /// **\[ipsw\]**.
     pub fn system_im4p(&self) -> Vec<u8> {
         encode_im4p(b"isys", "0", &self.payload())
     }
 
     /// The name of the sealed volume's snapshot: `com.apple.os.update-` and the root hash in
-    /// upper-case hex **[vz]**.
+    /// upper-case hex **\[vz\]**.
     pub fn snapshot_name(&self) -> String {
         format!("com.apple.os.update-{}", upper_hex(&self.hashes[0]))
     }

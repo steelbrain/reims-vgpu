@@ -48,7 +48,7 @@ const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
 const OID_SKI: &[u8] = &[0x55, 0x1d, 0x0e];
 const OID_AKI: &[u8] = &[0x55, 0x1d, 0x23];
 /// A private extension that takes up the length the project's certificates differ by: a
-/// UUID-derived OID (2.25.<uuid>, ITU-T X.667) of the project's, never critical, so a verifier
+/// UUID-derived OID (`2.25.<uuid>`, ITU-T X.667) of the project's, never critical, so a verifier
 /// passes over it.
 const OID_FILLER: &[u8] = &[
     0x69, 0x83, 0xc8, 0x84, 0xbc, 0x94, 0xe5, 0x8c, 0xda, 0x92, 0xed, 0xab, 0xe7, 0x92, 0xaf, 0xd5,
@@ -612,7 +612,7 @@ fn newc_entry(out: &mut Vec<u8>, ino: u32, mode: u32, name: &str, data: &[u8]) {
 }
 
 /// The configuration of a VM: the `Kernel > Patch` entries that swap its anchors
-/// ([`patches`]), then the one that refuses its local policy nonce updates.
+/// (`patches`), then the one that refuses its local policy nonce updates.
 #[must_use]
 pub fn config(guest: &Guest, chain: &Chain, refusal: &Refusal) -> plist::Dictionary {
     let mut list = patches(guest, chain);

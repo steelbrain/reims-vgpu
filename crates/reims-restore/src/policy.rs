@@ -5,7 +5,7 @@
 //! the VM, its boot manifest, its Cryptex1 ticket and the policy nonces in NVRAM.
 //!
 //! The properties are those of a fresh restore by Virtualization.framework of the same build,
-//! whose policies the restore OS signs with Apple's built-in "Hacktivation" key **[vz]**. Ours
+//! whose policies the restore OS signs with Apple's built-in "Hacktivation" key **\[vz\]**. Ours
 //! are signed by the project's own chain, which Ambrosia swaps in for the kernel's anchors at
 //! boot ([`crate::anchors`]), so the kernel checks the signature and every binding as it would
 //! Apple's.
@@ -71,7 +71,7 @@ impl Binding {
         file_name(&self.local_nonce, kind)
     }
 
-    /// The manifest's own properties (MANP) **[vz]**.
+    /// The manifest's own properties (MANP) **\[vz\]**.
     pub fn props(&self, kind: Kind) -> BTreeMap<String, Prop> {
         let mut p = BTreeMap::new();
         let mut put = |k: &str, v: Prop| {

@@ -119,7 +119,7 @@ impl Client {
     }
 
     /// GETs `url`, with a `Range` header where `range` is given (`bytes=0-99`), following up to
-    /// [`REDIRECTS`] redirects, each only to a URL this client allows. Answers with any status
+    /// `REDIRECTS` redirects, each only to a URL this client allows. Answers with any status
     /// but a redirect; the URL that answered, and the answer.
     pub fn get(
         &self,

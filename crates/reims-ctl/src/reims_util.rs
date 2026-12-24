@@ -663,7 +663,7 @@ impl Offline {
     }
 
     /// Whether `note` is the failure to stop at. reims-util notes each one it tries again after
-    /// as "<why>: trying again in 2 s".
+    /// as `<why>: trying again in 2 s`.
     fn gives_up(&mut self, note: &str, no_network: &dyn Fn() -> bool) -> bool {
         self.failures += u32::from(note.contains(": trying again in "));
         self.failures >= 2 && !self.arrived && no_network()

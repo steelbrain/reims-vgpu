@@ -11,42 +11,42 @@ use crate::gpt;
 /// The auxiliary storage's size as QEMU attaches it.
 pub const SIZE: usize = 32 << 20;
 /// Virtualization.framework's header before it in `aux.img`: its magic, version 2 at 0x8, a 1
-/// at 0x10, then zeroes to 16 KiB **[vz]**.
+/// at 0x10, then zeroes to 16 KiB **\[vz\]**.
 pub const HEADER_LEN: usize = 16 << 10;
 const MAGIC: [u8; 8] = [0xa5, 0xd5, 0xb3, 0xfe, 0x97, 0xad, 0x1d, 0x27];
 
 /// NVRAM's region (region 2 of the device tree's `/product/util` `regions`): 1 MiB at 0xA00000,
-/// two banks of 512 KiB **[ipsw]**.
+/// two banks of 512 KiB **\[ipsw\]**.
 pub const NVRAM_AT: usize = 0xa0_0000;
 const BANK: usize = 0x8_0000;
 /// The banks' partitions: `common` from 0x20, `system` from 0x60000, to the bank's end
-/// **[vz]**.
+/// **\[vz\]**.
 const COMMON_AT: usize = 0x20;
 const SYSTEM_AT: usize = 0x6_0000;
 
-/// The ean storage (region 6 of `regions`): 6 MiB at 0x1A00000 **[ipsw]**, where the kernel's
+/// The ean storage (region 6 of `regions`): 6 MiB at 0x1A00000 **\[ipsw\]**, where the kernel's
 /// keystore keeps its xART entries (`/defaults` holds `ean-storage-present` and `has-xart`
-/// **[ipsw]**). A fresh VZ restore leaves the SFR manifest in it as `aptk`, and the guest's own
-/// `xrtP` and `xrtC` **[vz]**. Left empty, every write the guest makes to it fails ("failed to
+/// **\[ipsw\]**). A fresh VZ restore leaves the SFR manifest in it as `aptk`, and the guest's own
+/// `xrtP` and `xrtC` **\[vz\]**. Left empty, every write the guest makes to it fails ("failed to
 /// eanWrite proposed (e00002bc)"), so the keystore never makes its D-key ("D-key is not set
-/// yet") **[measured]**; with `aptk` alone, it makes the D-key and the M-key and saves them there
-/// as two more entries **[measured]** (docs/design.md, "The ean storage").
+/// yet") **\[measured\]**; with `aptk` alone, it makes the D-key and the M-key and saves them there
+/// as two more entries **\[measured\]** (docs/design.md, "The ean storage").
 pub const EAN_AT: usize = 0x1a0_0000;
 const EAN_LEN: usize = 0x60_0000;
 /// Its header: u32 1 at 0, 0xEAEAEAEA at 4, the number of entries at 8, the region's size at
-/// 0xC, the end of the last entry's slot at 0x10 **[vz]**: the guest raises the last two as it
-/// adds entries **[measured]**.
+/// 0xC, the end of the last entry's slot at 0x10 **\[vz\]**: the guest raises the last two as it
+/// adds entries **\[measured\]**.
 const EAN_MAGIC: u32 = 0xeaea_eaea;
 /// Its entries, of 0x18 bytes from 0x1EC: the tag, its letters reversed (a little-endian
 /// fourcc), the slot's offset and length, `field_0c`, the CRC-32 of the whole slot, and a zero
-/// **[vz]**. `field_0c` is 1 for `aptk`, 5 for `xrtP` and 6 for `xrtC` in VZ's restores, 8 for
-/// both of those a guest adds itself **[measured]**; what it means is not known.
+/// **\[vz\]**. `field_0c` is 1 for `aptk`, 5 for `xrtP` and 6 for `xrtC` in VZ's restores, 8 for
+/// both of those a guest adds itself **\[measured\]**; what it means is not known.
 const EAN_ENTRIES_AT: usize = 0x1ec;
-/// The CRC-32 of the first 0xFFC bytes, at 0xFFC **[vz]**.
+/// The CRC-32 of the first 0xFFC bytes, at 0xFFC **\[vz\]**.
 const EAN_HEADER_CRC_AT: usize = 0xffc;
-/// Slots start at 0x1000 and take whole 4 KiB pages **[vz]**.
+/// Slots start at 0x1000 and take whole 4 KiB pages **\[vz\]**.
 const EAN_PAGE: usize = 0x1000;
-/// `aptk`'s `field_0c` **[vz]**.
+/// `aptk`'s `field_0c` **\[vz\]**.
 const APTK_FIELD_0C: u32 = 1;
 
 /// What a restore leaves in NVRAM: the values a fresh restore by Virtualization.framework
@@ -55,7 +55,7 @@ const APTK_FIELD_0C: u32 = 1;
 pub struct Nvram {
     /// The policy nonces, `boop-storage-nonces`: seven of 16 bytes. The macOS LocalPolicy's
     /// `rpnh` and `lpnh` are the SHA-384 of the first and the second, the recoveryOS
-    /// LocalPolicy's `ronh` of the fifth **[vz]**.
+    /// LocalPolicy's `ronh` of the fifth **\[vz\]**.
     pub policy_nonces: [[u8; 16]; 7],
     /// The main container's partition GUID.
     pub container: Uuid,
@@ -63,7 +63,7 @@ pub struct Nvram {
     pub group: Uuid,
 }
 
-/// `boop-storage-misc` as a fresh restore leaves it: 24 bytes, 1 at 0, 1 and 12 **[vz]**. What
+/// `boop-storage-misc` as a fresh restore leaves it: 24 bytes, 1 at 0, 1 and 12 **\[vz\]**. What
 /// they mean is not known.
 const BOOP_STORAGE_MISC: [u8; 24] = {
     let mut m = [0u8; 24];
@@ -91,7 +91,7 @@ impl Nvram {
 
     /// `boot-volume`: the main container's partition type and GUID, each in GPT's byte order
     /// read as one big-endian number, and the volume group, as a fresh restore writes it
-    /// **[vz]**.
+    /// **\[vz\]**.
     pub fn boot_volume(&self) -> String {
         let as_stored = |u: Uuid| {
             Uuid::from_bytes(gpt::guid_bytes(u))
@@ -196,7 +196,7 @@ pub fn ean_entries(region: &[u8]) -> Option<u32> {
 }
 
 /// The NVRAM entries a guest's EACS boot deletes that the restore's LocalPolicies are bound to:
-/// it leaves `system` without them **[measured]**.
+/// it leaves `system` without them **\[measured\]**.
 pub const POLICY_ENTRIES: [&str; 2] = ["boop-storage-nonces", "boop-storage-misc"];
 
 /// Puts [`POLICY_ENTRIES`] from the newest valid bank of `restored` (the auxiliary storage as
@@ -488,7 +488,7 @@ mod tests {
         u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
     }
 
-    /// The layout a fresh VZ restore leaves **[vz]**, with a manifest of the tests' own: the
+    /// The layout a fresh VZ restore leaves **\[vz\]**, with a manifest of the tests' own: the
     /// header, `aptk`'s entry and its slot, each CRC-32 over what the guest checks.
     #[test]
     fn the_ean_storage_holds_the_sfr_manifest_as_aptk() {
@@ -622,7 +622,7 @@ mod tests {
         assert!(put_back_policy_entries(&mut blank2, &restored).is_err());
     }
 
-    /// The form a fresh restore writes **[vz]**, with UUIDs of the tests' own.
+    /// The form a fresh restore writes **\[vz\]**, with UUIDs of the tests' own.
     #[test]
     fn boot_volume_names_the_container_as_gpt_stores_it() {
         assert_eq!(

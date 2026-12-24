@@ -3607,7 +3607,7 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 ///
 /// A VM whose control socket is gone, as after a cleaner of temporary files took it, can be asked
 /// nothing: a stop of it, with a `timeout` or none, ends within [`SOCKET_WAIT`] with an error
-/// ([`unreachable`]) and leaves it running, as waiting the `timeout` out would power off a guest
+/// ([`unreachable()`]) and leaves it running, as waiting the `timeout` out would power off a guest
 /// that nothing asked to shut down. The first boot's stop, which asks the guest nothing, is as ever.
 ///
 /// A VM the host's hypervisor failed on ([`Paused::Failed`]) can't shut down, nor run on: a stop

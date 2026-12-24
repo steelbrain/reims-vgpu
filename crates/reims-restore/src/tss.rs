@@ -52,7 +52,7 @@ const VERSION_INFO: &str = "libauthinstall-1104.0.9";
 /// The SEP nonce of Virtualization.framework's tickets (their `snon`): 20 bytes of 0xAA.
 const VZ_SEP_NONCE: [u8; 20] = [0xaa; 20];
 
-/// What a ticket is bound to beside [`VZ_SEP_NONCE`].
+/// What a ticket is bound to beside `VZ_SEP_NONCE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApNonces {
     /// The AP nonce: the manifest's `BNCH`, and the Cryptex1 ticket's `cnch` where the same

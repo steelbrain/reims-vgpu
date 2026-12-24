@@ -1,7 +1,7 @@
 //! Whether Apple still signs a release for virtual Macs, asked before its IPSW is downloaded:
 //! a release Apple no longer signs can't be restored, and its IPSW is 15 GB or more.
 //!
-//! The question is the one a restore asks ([`tss`](crate::tss)), for a VM that is never made:
+//! The question is the one a restore asks ([`crate::tss`]), for a VM that is never made:
 //! the IPSW's BuildManifest is read from Apple's CDN by ranged requests, and TSS is asked for
 //! the boot, SFR and Cryptex1 tickets of a random ECID. The restore's fourth request, for the
 //! LocalPolicy's manifest, names no build, and TSS signs it for one Apple never issued

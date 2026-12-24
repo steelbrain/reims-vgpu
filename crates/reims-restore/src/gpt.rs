@@ -69,7 +69,7 @@ pub struct Table {
 
 impl Table {
     /// The table of a disk of `size` bytes, with random GUIDs. The layout is that of a 64 GiB
-    /// disk Virtualization.framework restored (14.6.1 to 27.2.1, all alike) **[vz]**; on other
+    /// disk Virtualization.framework restored (14.6.1 to 27.2.1, all alike) **\[vz\]**; on other
     /// sizes the first and last partitions keep their places from each end.
     pub fn layout(size: u64) -> Result<Self> {
         let g = || Uuid::new_v4();
@@ -218,7 +218,7 @@ pub fn guid_bytes(u: Uuid) -> [u8; 16] {
 mod tests {
     use super::*;
 
-    /// The 64 GiB layout every reference guest has **[vz]**, with GUIDs of the tests' own.
+    /// The 64 GiB layout every reference guest has **\[vz\]**, with GUIDs of the tests' own.
     #[test]
     fn a_64_gib_disk_is_laid_out_as_vzs() {
         let t = Table::layout(64 << 30).unwrap();

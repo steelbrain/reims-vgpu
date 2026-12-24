@@ -3,7 +3,7 @@
 //! physical file-extent tree that says where each data stream is, the integrity metadata that
 //! records the root hash, and the one snapshot the volume boots from, named for that hash.
 //!
-//! Laid out as a sealed system volume of a fresh VZ restore is **[vz]**:
+//! Laid out as a sealed system volume of a fresh VZ restore is **\[vz\]**:
 //! - the live superblock: incompatible features case-insensitive and sealed (`0x21`), flags
 //!   `0x201`, one snapshot, an empty extent-reference tree, the integrity metadata, the
 //!   snapshot's extended metadata and a file-extent tree of its own (physical, fixed 16-byte
@@ -34,7 +34,7 @@ use super::volume::{Block, Counts, Stream, Super, Volume, blocks_of, phys_extent
 /// A sealed volume's incompatible features: case-insensitive, sealed.
 const INCOMPAT: u64 = 0x21;
 /// A sealed volume's flags: unencrypted, and `0x200`, which every sealed system volume of a VZ
-/// restore carries **[vz]** and the reference does not name.
+/// restore carries **\[vz\]** and the reference does not name.
 const FS_FLAGS: u64 = 0x201;
 /// The integrity metadata's version, and its hash type (SHA-256).
 const INTEGRITY_VERSION: u32 = 2;

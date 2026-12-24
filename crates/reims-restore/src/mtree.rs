@@ -5,8 +5,8 @@
 //!
 //! The payload is `pbze`: a big-endian block size, then blocks, each its decoded and stored sizes
 //! (big-endian) and its bytes, an LZFSE stream where it is stored smaller than it decodes and the
-//! bytes themselves where not **[measured]**. Decoded, it is an Apple Archive (`AA01`) of three
-//! entries on 27.2.1, a directory, `digest.db` (135 MB) and `mtree.txt` (90 MB) **[ipsw]**; the
+//! bytes themselves where not **\[measured\]**. Decoded, it is an Apple Archive (`AA01`) of three
+//! entries on 27.2.1, a directory, `digest.db` (135 MB) and `mtree.txt` (90 MB) **\[ipsw\]**; the
 //! mtree's text has its root directory's entry first: `. type=dir time=<seconds>.<nanoseconds>`.
 //! An archive entry is `AA01`, its header's size (16-bit little-endian, the magic included), and
 //! fields each a three-letter key, a type letter and a value, its blobs following the header in

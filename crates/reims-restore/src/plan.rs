@@ -2,7 +2,7 @@
 //! entries with where every file's bytes come from (docs/design.md, "The disk"). The pipeline
 //! builds the plan from the IPSW's manifest and the VM's tickets and policies; reims-apfs writes
 //! it. Paths, modes and owners are those of a fresh restore by Virtualization.framework of
-//! 27.2.1 **[vz]**.
+//! 27.2.1 **\[vz\]**.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::img4::hash_name;
 use crate::manifest::{BuildManifest, Identity};
 use crate::xml_plist;
 
-/// The recoveryOS container's volume group, the same on every Apple silicon Mac and VM **[vz]**.
+/// The recoveryOS container's volume group, the same on every Apple silicon Mac and VM **\[vz\]**.
 pub const RECOVERY_GROUP: Uuid = Uuid::from_u128(0x3d3287de_280d_4619_aaab_d97469ca9c71);
 
 /// A volume's role, as APFS records it: the superblock's `apfs_role`.
@@ -141,7 +141,7 @@ pub struct Inputs<'a> {
 }
 
 /// Where a restore that leaves the Data volume out puts EACS's cookie, under the volume group's
-/// directory in the main container's Preboot **[measured]**.
+/// directory in the main container's Preboot **\[measured\]**.
 pub const EACS_COOKIE: &str = "var/db/.com.apple.eacs";
 
 /// The cookie that has the guest's first boot erase and make the Data volume (EACS, erase all
@@ -149,7 +149,7 @@ pub const EACS_COOKIE: &str = "var/db/.com.apple.eacs";
 /// finds it, BaseSystem's `migrationModeSwitcher` reads `MigrationMode` (2 starts EACS) and
 /// `obliterationKickStarter` hands `MobileObliterationOptions` to `mobile_obliterator`, which,
 /// for `ObliterateDataPartition`, makes the Data volume of `PreservedVolumeGroupUUID`, encrypted,
-/// and the keystore's keys for it, then resets the VM **[measured]** (docs/design.md, "The Data
+/// and the keystore's keys for it, then resets the VM **\[measured\]** (docs/design.md, "The Data
 /// volume, by EACS").
 pub fn eacs_cookie(group: Uuid, store: Uuid) -> Arc<[u8]> {
     let mut o = Dictionary::new();
@@ -244,7 +244,7 @@ impl Directory<'_> {
 
 const ROOT: (u32, u32) = (0, 0);
 /// The owner the BootabilityBundle's files carry, as Virtualization.framework's host packs them
-/// **[vz]**.
+/// **\[vz\]**.
 const BOOTABILITY_OWNER: (u32, u32) = (501, 20);
 
 /// The boot objects a boot directory holds, by the install identity's component, and where.
@@ -598,8 +598,8 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
 }
 
 /// The BootabilityBundle, unpacked under `at` as Virtualization.framework's restore leaves it
-/// **[vz]**: `BootabilityBundle/Restore/Bootability/*` at its root, the bundle's other files under
-/// `Restore/`, and its trust cache again as `Bootability.trustcache`.
+/// **\[vz\]**: `BootabilityBundle/Restore/Bootability/*` at its root, the bundle's other files
+/// under `Restore/`, and its trust cache again as `Bootability.trustcache`.
 fn bootability(t: &mut Tree, at: &str, names: &[String]) {
     const PREFIX: &str = "BootabilityBundle/Restore/";
     t.add(at, Node::Dir, 0o755, BOOTABILITY_OWNER);
@@ -751,7 +751,7 @@ mod tests {
     }
 
     /// No Data volume, and the cookie that has the first boot make it by EACS, naming the group
-    /// and the main container's partition as the obliterator read them **[measured]**.
+    /// and the main container's partition as the obliterator read them **\[measured\]**.
     #[test]
     fn the_data_volume_is_left_to_eacs_by_the_cookie() {
         let bm = BuildManifest::parse(&manifest()).unwrap();

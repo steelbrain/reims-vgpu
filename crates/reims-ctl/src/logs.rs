@@ -7,7 +7,7 @@
 //! so only where those lines are in the log after the asks. A running VM whose QEMU reims-ctl start
 //! did not start, as a script an older reims-ctl command wrote or a QEMU run by hand starts one,
 //! has the log of an earlier start, and its library writes its lines to that QEMU's output:
-//! state.txt and system.txt say so ([`run`]). A stopped VM's state.txt says why it stopped, and
+//! state.txt and system.txt say so ([`mod@run`]). A stopped VM's state.txt says why it stopped, and
 //! whether the counts its log holds are as of the run's end ([`stopped_state`]): a QEMU killed or
 //! crashed wrote none at its end. system.txt's head names reims-ctl's build, the VM's library's (as
 //! its QEMU log names it, or the running QEMU's program where reims-ctl start did not start it),
@@ -581,7 +581,7 @@ fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-/// What the shell's `script` prints ([`run`]).
+/// What the shell's `script` prints ([`run()`]).
 fn sh(script: &str) -> String {
     run("sh", &["-c", script])
 }

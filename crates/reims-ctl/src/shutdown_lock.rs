@@ -1,7 +1,7 @@
 //! On Linux, what keeps a log-out or the computer's shutdown from cutting a running macOS's power:
 //! a process beside each VM's QEMU. While the guest runs it holds a lock that has the person asked,
 //! or the shutdown refused ([`lock`]); and where the session ends all the same, it shuts macOS down
-//! first ([`linux::leave`]). A session's end ends QEMU by a signal, which the guest sees as its power
+//! first (`leave`). A session's end ends QEMU by a signal, which the guest sees as its power
 //! being cut.
 //!
 //! A start runs the process, reims-ctl's own `__shutdown-lock` ([`beside`]), once QEMU answers. It
@@ -14,7 +14,7 @@
 //! at the computer's shutdown. The process runs in a scope of its own, ordered after QEMU's
 //! (`After=`), and systemd stops units in the reverse of their order (systemd.unit(5)): SIGTERM
 //! comes to this process first, and to QEMU only once it has ended. In between it does what
-//! `reims-ctl stop --timeout` does, for [`linux::LEAVE_IN`], and waits for no guest that can't answer
+//! `reims-ctl stop --timeout` does, for `LEAVE_IN`, and waits for no guest that can't answer
 //! ([`crate::runtime::end_with_session`]). systemd gives a scope 90 s, and Fedora 45, before it
 //! kills it (`DefaultTimeoutStopSec=`), and goes on to QEMU then. logind's delay locks
 //! would not do: they hold a shutdown for 5 s (`InhibitDelayMaxSec=`), and a log-out not at all. A

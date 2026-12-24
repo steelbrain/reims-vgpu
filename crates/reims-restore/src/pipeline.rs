@@ -97,7 +97,7 @@ pub const EACS_TRIES: &str = "eacs-tries";
 /// clone.
 pub const EACS_MAX_TRIES: u32 = 20;
 /// Until [`finish_eacs`]: how many first boots made the Data volume but left EACS's request on
-/// Preboot ([`Main::request`]), each readied for one more first boot.
+/// Preboot (`Main::request`), each readied for one more first boot.
 pub const EACS_AGAIN: &str = "eacs-again";
 /// The first boots that may leave EACS's request on Preboot before [`finish_eacs`] gives up.
 pub const EACS_MAX_AGAIN: u32 = 3;
@@ -106,7 +106,7 @@ pub const EACS_MAX_AGAIN: u32 = 3;
 const AUX_SIZE: u64 = aux::SIZE as u64;
 
 /// The smallest disk a restore makes. A restored system takes 25.1 GiB of 27.2.1's 64 GiB disk
-/// (Virtualization.framework) **[measured]**; below 32 GiB the system has little room to run in.
+/// (Virtualization.framework) **\[measured\]**; below 32 GiB the system has little room to run in.
 pub const MIN_DISK: u64 = 32 << 30;
 
 /// The largest disk a restore makes, in whole GiB. A larger one's main container needs a second
@@ -426,10 +426,10 @@ const SLACK: u64 = 2 << 30;
 
 /// The space a restore writes: the system volume as the OS image allocates it (`system` bytes),
 /// the images it copies whole (`images` bytes, as the IPSW stores them, which an encrypted
-/// archive's plaintext is within), the rest within [`SLACK`], and the auxiliary storage twice
+/// archive's plaintext is within), the rest within `SLACK`, and the auxiliary storage twice
 /// over (`aux.img.trimmed` and `aux.img`). The disk's own copy for a failed first boot takes
 /// nothing: it is a clone where the file system makes one, and not kept where it makes none
-/// ([`Files::keep_disk_for_eacs`]). Every file is written uncompressed.
+/// (`Files::keep_disk_for_eacs`). Every file is written uncompressed.
 pub fn space_needed(system: u64, images: u64) -> u64 {
     system + images + SLACK + 2 * AUX_SIZE
 }
@@ -669,7 +669,7 @@ pub enum Finish {
     Ready,
     /// The VM's first boot is still to run: no boot has made the keystore's keys, and EACS's
     /// request and the restore's macOS LocalPolicy are where the restore left them
-    /// ([`first_boot_left`]). Nothing was changed.
+    /// (`first_boot_left`). Nothing was changed.
     FirstBootLeft,
     /// A first boot ended without readying the VM, which is readied for one more first boot: what
     /// that boot did and what was put back, as a sentence.
@@ -702,8 +702,8 @@ impl std::error::Error for GiveUp {}
 /// - After a first boot whose EACS failed ([`aux::recovery_boot_mode`]), or one that was cut
 ///   short, which left the request or the policy gone without the keys, or the keys and no
 ///   request without the Data volume, it starts the VM again from the restore's copies
-///   ([`start_again`]), where the restore kept its disk's clone; where it kept none, it gives up.
-/// - After one that made the Data volume but left EACS's request on Preboot ([`Main::request`]),
+///   (`start_again`), where the restore kept its disk's clone; where it kept none, it gives up.
+/// - After one that made the Data volume but left EACS's request on Preboot (`Main::request`),
 ///   which would have the next boot run EACS again and delete what this puts back, it puts the
 ///   same back but keeps the copies and counts the boot in [`EACS_AGAIN`].
 ///
@@ -831,7 +831,7 @@ struct Main {
     /// permitted"), left `var`, `Library` and `System`, and still made the Data volume and reset.
     /// The next boot ran EACS again from the request, deleting the macOS LocalPolicy
     /// [`finish_eacs`] had put back; that boot's deletion of `PreLoginData` succeeded
-    /// **[measured]**.
+    /// **\[measured\]**.
     request: Option<String>,
     /// Whether the container holds a Data volume of the volume group: EACS makes "Macintosh HD -
     /// Data" in it before it resets the VM.
@@ -938,7 +938,7 @@ fn isc_preboot(c: &reims_apfs::Container) -> Result<reims_apfs::Volume<'_>> {
 }
 
 /// The builds whose first boot's EACS fails every time, its template migration asking for
-/// recoveryOS: 27.0.1 (26A434), in 5 of 5 first boots **[measured]** (docs/design.md, "The Data
+/// recoveryOS: 27.0.1 (26A434), in 5 of 5 first boots **\[measured\]** (docs/design.md, "The Data
 /// volume, by EACS"). [`start_again`]'s give-up asks for another release for them.
 pub(crate) const ALWAYS_FAILS: &[&str] = &["26A434"];
 
@@ -1178,7 +1178,7 @@ pub mod testkit {
     /// An iBoot system container of the tests' own at `t`'s first partition of `disk`: its
     /// iSCPreboot holds the volume group's macOS LocalPolicy for NVRAM `n`, as the restore writes
     /// it, where `policy`; where not, no directory of the group, as a 27.2.1 first boot's EACS
-    /// leaves it **[measured]**.
+    /// leaves it **\[measured\]**.
     pub fn write_isc(disk: &Path, t: &Table, n: &Nvram, policy: bool) {
         use reims_apfs::ondisk::apfs::ROLE_PREBOOT;
         let g = n.group.to_string().to_uppercase();
@@ -1614,7 +1614,7 @@ mod tests {
     }
 
     /// A first boot that made the Data volume but left EACS's request on Preboot, as a 27.2.1
-    /// first boot under TCG did when it failed to delete `PreLoginData` **[measured]**: finishing
+    /// first boot under TCG did when it failed to delete `PreLoginData` **\[measured\]**: finishing
     /// puts the restore's iSC and nonces back for one more first boot, keeps the copies, and
     /// finishes after a boot that removes the request.
     #[test]
