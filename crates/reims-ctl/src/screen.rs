@@ -217,8 +217,8 @@ pub fn grab(t: &Target, name: &str, ppm: &Path) -> Result<Frame> {
     encode::parse_ppm(Arc::new(data))
 }
 
-/// How long macOS may take to move its cursor to another display: well past the longest measured, an
-/// arm64 guest's 491 ms without hardware acceleration, and past the four moves 250 ms apart its
+/// How long macOS may take to move its cursor to another display: well past the longest measured,
+/// an arm64 guest's 491 ms without hardware acceleration, and past the four moves 250 ms apart its
 /// driver tries.
 const CROSSING: Duration = Duration::from_secs(2);
 
