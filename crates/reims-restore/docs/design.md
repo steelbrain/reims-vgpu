@@ -425,11 +425,11 @@ Data out and has the first boot make it, by EACS:
   volumes of the iBoot system container by name, and a volume has no name in DiskArbitration until
   `diskarbitrationd` has probed it. Where one has none yet, `mobile_obliterator` crashes, before it
   erased anything, and nothing runs it again or resets the VM: the screen keeps the logo over an
-  empty bar **[measured, from the memory of one such VM]**. Where QEMU emulates the CPU, 2 of 3
-  first boots of one restored disk ended so, one of them 100 s after QEMU's start; the third made
-  the Data volume in 5 minutes, and so did, in 7, one of the crashed VMs started again as it was
-  **[measured, TCG on an x86-64 Linux host, 4 vCPUs]**. It was not seen under HVF. So at an emulated
-  first boot reims-ctl reads the kernel's console, which says that the program crashed, from a
+  empty bar **[measured, from the memory of one such VM]**. Where QEMU emulates the CPU, 2 of 9
+  first boots of one restored disk ended so, one of them 100 s after QEMU's start; the others made
+  the Data volume, in 4 to 8 minutes, and so did, in 7, one of the crashed VMs started again as it
+  was **[measured, TCG on an x86-64 Linux host, 4 vCPUs]**. It was not seen under HVF. So at an
+  emulated first boot reims-ctl reads the kernel's console, which says that the program crashed, from a
   buffer in QEMU's memory (`first_boot.rs`), ends QEMU and starts the boot again. The disk needs
   nothing put back, and the boot counts in `eacs-tries` as a failed one does
   (`pipeline::eraser_crashed`).
