@@ -1602,7 +1602,10 @@ picture: the first sample carries the record it belongs with, and
   key-frame interval change mid-stream from the next picture; the mode
   does not.
 - **The quality level**, 1 the best of the range `VAConfigAttribEncQualityRange`
-  lists, is rendered alone, first, where a picture sends its misc
+  lists where that is VA's scale of up to 7, as iHD's is (**measured**, Iris Xe,
+  iHD 26.3.5, 2026-12-24), and one of radeonsi's 32, which are in no order
+  (`quality_level` in `crates/reims-vgpu/src/graphics/vaapi/encode.rs`), is
+  rendered alone, first, where a picture sends its misc
   buffers (IDR pictures and a rate control change). Where the driver
   refuses it, the nearest level it takes is rendered in its place, the
   better quality first at a tie, before the picture's other buffers, and

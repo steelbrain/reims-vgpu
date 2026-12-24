@@ -112,7 +112,9 @@ fn a_sample_becomes_annex_b_its_keyframe_s_parameter_sets_first() {
 }
 
 /// `quality` 0 is the driver's fastest level, its range's last, and 100 its best, 1, linearly
-/// between; no range, no level.
+/// between; no range, no level. A range wider than VA's scale is none, and `quality` picks one of
+/// three of its levels: the last, 2 from the middle, which an x86-64 guest asks, and 4 near the
+/// best.
 #[test]
 fn quality_maps_onto_the_driver_s_levels() {
     assert_eq!(quality_level(0, Some(7)), Some(7));
@@ -122,6 +124,9 @@ fn quality_maps_onto_the_driver_s_levels() {
     assert_eq!(quality_level(30, Some(1)), Some(1));
     assert_eq!(quality_level(30, None), None);
     assert_eq!(quality_level(30, Some(0)), None);
+    for (quality, level) in [(0, 32), (49, 32), (50, 2), (74, 2), (75, 4), (100, 4)] {
+        assert_eq!(quality_level(quality, Some(32)), Some(level), "{quality}");
+    }
 }
 
 /// The VA crate's settings of the wire's: the profile of each bit, the frame rate's numerator

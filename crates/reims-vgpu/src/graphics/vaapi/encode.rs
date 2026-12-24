@@ -23,7 +23,8 @@
 //!   the stream again: the next frame is an IDR picture.
 //! - **The settings** ([`settings_of`]) map onto the VA crate's: the profile, size and colour; a
 //!   VBR with no peak peaks at 1.05 times its average; `quality` 0 to 100 onto
-//!   `VAConfigAttribEncQualityRange`'s levels, the fastest to 1, the best. A change of what makes a
+//!   `VAConfigAttribEncQualityRange`'s levels, the fastest to 1, the best, and onto three of them
+//!   where the driver's levels are no such scale ([`quality_level`]). A change of what makes a
 //!   new sequence makes a new encoder, whose first access unit is a keyframe with its parameter
 //!   sets; a change of the bitrates, QPs, frame rate or whether a P picture is a reference goes to
 //!   the encoder from the next frame.
@@ -211,10 +212,31 @@ fn profile_takes_rate(
     Ok(())
 }
 
+/// The most levels a driver lists whose levels are VA's scale, from 1, the best, to the fastest.
+const SCALE: u32 = 7;
+/// Of a wider range, the level of a `quality` from the middle up, and of one near the best
+/// ([`quality_level`]).
+const WIDE: [u32; 2] = [2, 4];
+
 /// VA's quality level of `quality`, 0 the fastest to 100 the best, onto `range` levels, 1 the
 /// best (module doc); `None` where the driver lists no range.
+///
+/// A range wider than [`SCALE`] is no scale from the best to the fastest: radeonsi's 32 levels are
+/// presets and tools of its encoder in no order. On an RX 7900 XTX, in H.264 at equal bitrates, 2
+/// gave film 0.6 to 1.2 dB more and a desktop 1.6 to 3.8 dB more than 16 and 17, the middle of the
+/// range, at the same pace; 4 gave up to 0.4 dB more than 2 at half its pace at 3840x2160; 1 was
+/// worse than either, and 32 is what the driver does with no level (measured with ffmpeg, Mesa
+/// 26.3.2, 2026-12-24). So there `quality` picks one of three: the last level below the middle,
+/// and [`WIDE`]'s from the middle and from three quarters up.
 fn quality_level(quality: u32, range: Option<u32>) -> Option<u32> {
     let levels = range.filter(|&r| r > 0)?;
+    if levels > SCALE {
+        return Some(match quality {
+            0..50 => levels,
+            50..75 => WIDE[0],
+            _ => WIDE[1],
+        });
+    }
     let quality = u64::from(quality.min(100));
     let steps = u64::from(levels - 1);
     let below_fastest = (quality * steps + 50) / 100;
