@@ -73,6 +73,11 @@ const DRIVEN: &[u32] = &[
     0x1880, 0x1888, 0x18a0, 0x1958, 0x1980, 0x19c0, 0x1a78, 0x1aa8, 0x1af8, 0x1dd8, 0x1de0, 0x23a0,
 ];
 
+/// The sizes the driver has a row for whose macOS showed no picture all the same: 14.2.1 drew its
+/// boot's progress bar and then nothing for four minutes, no process of it having opened the GPU
+/// (the one boot tried, on an M3 Max; the cause is not known).
+const DARK: &[u32] = &[0x1880];
+
 /// The newest macOS, its version's first two numbers, whose display class was looked at: the last
 /// of [`DISPLAY_CLASSES`]. A new release goes in there once its class is read, with a row of the
 /// driver's where it changed.
@@ -89,13 +94,22 @@ fn numbers(version: &str) -> [u32; 3] {
 
 /// Refuses macOS `version` where the guest's display driver shows nothing on it, naming one to take
 /// instead: before a download, which would be for nothing, and before a restore. That is one newer
-/// than any the driver was held against, or one whose display class it has no row for. One nobody
-/// looked at goes on, with what to tell the user first.
+/// than any the driver was held against, or one of a display class it has no row for or that stayed
+/// black with one. One nobody looked at goes on, with what to tell the user first.
 pub fn check_display(version: &str) -> Result<Option<String>> {
-    check_display_of(version, DRIVEN)
+    check_display_of(version, &shown())
 }
 
-/// [`check_display`] for a driver with rows for `driven`.
+/// The sizes whose macOS shows a picture: the driver's, but [`DARK`]'s.
+fn shown() -> Vec<u32> {
+    DRIVEN
+        .iter()
+        .copied()
+        .filter(|s| !DARK.contains(s))
+        .collect()
+}
+
+/// [`check_display`] for a driver that shows the sizes in `driven`.
 fn check_display_of(version: &str, driven: &[u32]) -> Result<Option<String>> {
     let asked = numbers(version);
     let [major, minor] = newest_display();
@@ -110,8 +124,8 @@ fn check_display_of(version: &str, driven: &[u32]) -> Result<Option<String>> {
     match class {
         Some((_, size)) if driven.contains(size) => Ok(None),
         Some(_) => bail!(
-            "macOS {version} isn't supported yet: reims-vgpu's display driver doesn't know its \
-             display, and the VM's window would stay black. {}",
+            "macOS {version} isn't supported yet: with reims-vgpu's display driver, the VM's \
+             window would stay black. {}",
             instead(asked[0])
         ),
         None => Ok(Some(format!(
@@ -257,13 +271,13 @@ mod tests {
         }
     }
 
-    /// The driver has a row for every release looked at. One whose display class it had none for
-    /// would be refused by name, with the one to take instead; one nobody looked at goes on, and
-    /// the user is told.
+    /// The driver shows every release looked at but those of [`DARK`]'s sizes, macOS 14.0 to
+    /// 14.2.1. One it does not show is refused by name, with the one to take instead; one nobody
+    /// looked at goes on, and the user is told.
     #[test]
-    fn a_release_whose_display_the_driver_does_not_know_is_refused_by_name() {
+    fn a_release_the_driver_shows_nothing_on_is_refused_by_name() {
         for (version, size) in DISPLAY_CLASSES {
-            assert_eq!(check_display(version).unwrap(), None, "{version}");
+            assert_eq!(works(version), numbers(version) >= [14, 3, 0], "{version}");
             let others: Vec<u32> = DRIVEN.iter().copied().filter(|s| s != size).collect();
             let e = check_display_of(version, &others).unwrap_err().to_string();
             assert!(
@@ -292,6 +306,7 @@ mod tests {
             .map(|size| u32::from_str_radix(size, 16).unwrap())
             .collect();
         assert_eq!(rows, DRIVEN);
+        assert!(DARK.iter().all(|s| DRIVEN.contains(s)));
         for size in DRIVEN {
             assert!(DISPLAY_CLASSES.iter().any(|(_, s)| s == size), "{size:#x}");
         }

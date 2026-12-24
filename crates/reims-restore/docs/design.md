@@ -576,8 +576,9 @@ of its IPSW before anything is written, with one to install instead (`releases::
 macOS's display class changes between releases, and the driver takes only the sizes
 `guest/kext/src/RgfxLegacySwapLayout.hpp` lists. `releases::DISPLAY_CLASSES` holds the class's size
 in each arm64 macOS whose IPSW Apple serves, read from its kernelcache **[measured]**, and
-`releases::DRIVEN` the driver's sizes, which a test holds to that header. A release newer than the
-last one read is refused too. One in neither goes on, and the user is told first that nobody tried
+`releases::DRIVEN` the driver's sizes, which a test holds to that header. macOS 14.0 to 14.2.1 are
+refused though the driver has their row: 14.2.1 showed no picture after its boot's progress bar
+**[measured, one boot]** (`releases::DARK`). A release newer than the last one read is refused too. One in neither goes on, and the user is told first that nobody tried
 it.
 
 `catalog::offered` puts the catalog's releases and the table's together, one in both once, and
