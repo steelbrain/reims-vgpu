@@ -12,8 +12,8 @@ use decode::record::Holds;
 use decode::refused::Cause;
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::testkit::GuestRam;
 use reims_vgpu_vulkan::core::testkit::impls::resource::{CONTENTS_PIECE, KEPT_ADDRESSES};
+use reims_vgpu_vulkan::core::testkit::{GuestRam, Step};
 
 /// Blocks at addresses that go up from [`BASE`], with bytes, each taken again at its address:
 /// what metal2vulkan-runtime's device gives.
@@ -1785,12 +1785,12 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
 /// addresses a function may keep. It let go of its pipelines since where `gone`.
 fn given_to_shaders(kept: u32, gone: bool) -> Machine {
     use reims_vgpu_graphics::ops::compute::{
-        RGFX_OP_COMPUTE_SET_BUFFER, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
+        RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
     };
     use reims_vgpu_graphics::ops::render::{
         RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-        RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpDrawPrimitives, RgfxOpSetBuffer,
-        RgfxOpSetPipelineState,
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxBufferBinding, RgfxOpBindRange, RgfxOpDrawPrimitives,
+        RgfxOpSetBuffer, RgfxOpSetPipelineState,
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -1834,7 +1834,16 @@ fn given_to_shaders(kept: u32, gone: bool) -> Machine {
         dispatched.as_bytes(),
     );
     let vertices = (RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes());
-    let kernel_buffer = (RGFX_OP_COMPUTE_SET_BUFFER, bind.as_bytes());
+    let range = RgfxOpBindRange {
+        location: 2,
+        length: 1,
+    };
+    let binding = RgfxBufferBinding {
+        buffer_obj_id: buffer,
+        offset: 0,
+    };
+    let bindings = [range.as_bytes(), binding.as_bytes()].concat();
+    let kernel_buffer = (RGFX_OP_COMPUTE_SET_BUFFERS, bindings.as_slice());
     let draw = (RGFX_OP_RENDER_DRAW_PRIMITIVES, draw.as_bytes());
     let end = (RGFX_OP_ENCODER_END, [].as_slice());
     let begin = (RGFX_OP_ENCODER_BEGIN_RENDER, pass.as_bytes());

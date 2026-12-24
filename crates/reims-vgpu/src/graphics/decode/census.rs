@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 
 use super::ObjHandle;
 use super::escape::{HandedTo, KeptAt};
