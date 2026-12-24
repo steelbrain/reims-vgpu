@@ -102,6 +102,22 @@ fn point<'a>(name: &'a str, address: &'a str, rsn: u32) -> Groups<'a> {
     )]
 }
 
+/// A network as NetworkManager has it from iwd: with an address, a channel and a rate it makes up,
+/// and of its security that it takes a key, but not in `Flags`.
+fn iwds_point<'a>(name: &'a str, address: &'a str, rsn: u32) -> Groups<'a> {
+    let mut point = point(name, address, rsn);
+    for (name, value) in &mut point[0].1 {
+        match *name {
+            "Flags" => *value = Arg::Word(0),
+            "Frequency" => *value = Arg::Word(2417),
+            "MaxBitrate" => *value = Arg::Word(65_000),
+            "Bandwidth" => *value = Arg::Word(20),
+            _ => {}
+        }
+    }
+    point
+}
+
 /// WPA2 with a shared key and CCMP, WPA3's password, and both.
 const WPA2: u32 = 0x188;
 const WPA3: u32 = 0x488;
@@ -829,6 +845,77 @@ fn a_scan_the_host_refused_is_asked_for_again() {
         played.refuse(serial, "org.freedesktop.NetworkManager.Device.NotAllowed");
         assert_eq!(played.reports(), ["scan failed"]);
     }
+}
+
+/// NetworkManager takes no name to look for where its Wi-Fi runs on iwd.
+#[test]
+fn a_scan_for_a_name_that_the_host_takes_none_of_is_one_for_all() {
+    let not_allowed = "org.freedesktop.NetworkManager.Device.NotAllowed";
+    let mut played = Played::on(false);
+    let loft = Name::new(b"Loft");
+    played.follower.scan(loft.as_ref(), played.now);
+    let calls = played.calls();
+    let named = find(&calls, "RequestScan");
+    assert!(named.args().unwrap()[0].at("ssids").is_some());
+    played.refuse(named.serial, not_allowed);
+    assert_eq!(played.reports(), [""; 0]);
+    let calls = played.calls();
+    let open = find(&calls, "RequestScan");
+    assert!(open.args().unwrap()[0].at("ssids").is_none());
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    assert_eq!(played.reports(), ["heard Attic Loft"]);
+
+    // One it refuses for another reason is refused without a name too, and then over.
+    played.follower.scan(loft.as_ref(), played.now);
+    for reports in [&[][..], &["scan failed"]] {
+        let calls = played.calls();
+        played.refuse(find(&calls, "RequestScan").serial, not_allowed);
+        assert_eq!(played.reports(), reports);
+    }
+    assert!(played.calls().is_empty());
+}
+
+/// iwd takes WPA2's master key from its own file for the network alone, which NetworkManager
+/// writes for a profile that is everybody's, and iwd has no other kind.
+#[test]
+fn a_master_key_reaches_iwd_by_a_profile_for_everybody() {
+    let joined = |system, point: Groups<'static>, security, key| {
+        let mut objects = host(false);
+        objects[2].1 = point;
+        objects.truncate(3);
+        let mut played = Played::with(["yes", "yes", "yes", system], &objects);
+        played.join("Loft", security, key);
+        let calls = played.calls();
+        let made = calls.first().map(|call| {
+            let args = call.args().unwrap();
+            let of = |name| setting(&args, "802-11-wireless-security", name);
+            let way = of("key-mgmt").and_then(Value::text).map(str::to_owned);
+            assert!(of("pmf").is_none());
+            let owned = setting(&args, "connection", "permissions").is_some();
+            (owned, way.unwrap())
+        });
+        (made, played.reports())
+    };
+    let master = || Key::Pmk(Secret::new(&[0xab; 32]));
+    let iwds = || iwds_point("Loft", "00:01:02:00:00:05", WPA2);
+    let made = |owned| (Some((owned, "wpa-psk".to_owned())), vec![]);
+    assert_eq!(joined("yes", iwds(), Security::Wpa2, master()), made(false));
+    // Without the right to that, the join has no way.
+    let refused = vec!["join failed: security".to_owned()];
+    assert_eq!(
+        joined("auth", iwds(), Security::Wpa2, master()),
+        (None, refused)
+    );
+    // A password goes through NetworkManager itself, and the profile stays this user's. A guest
+    // that has WPA3 gives one, as iwd's network is told as one of WPA2 and WPA3.
+    let password = Key::Password(Secret::new(b"correct horse"));
+    assert_eq!(joined("auth", iwds(), Security::Wpa3, password), made(true));
+    let supplicants = point("Loft", "02:00:00:00:0A:02", WPA2);
+    assert_eq!(
+        joined("yes", supplicants, Security::Wpa2, master()),
+        made(true)
+    );
 }
 
 #[test]

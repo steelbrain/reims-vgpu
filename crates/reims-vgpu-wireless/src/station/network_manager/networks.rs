@@ -13,6 +13,11 @@
 //!   which asks for no key either. WEP and enterprise networks have none, since macOS could ask
 //!   for no key that opens them: a scan leaves them out, but for the one the host is on, which is
 //!   told as WPA2 so that it has its lock.
+//!
+//! Where NetworkManager's Wi-Fi runs on iwd, it knows less: each network is one access point, whose
+//! address, channel and rate it makes up but for the one the host is on, and of a network with a
+//! key it doesn't say which of WPA2 and WPA3 it takes. Such a one is told as both: a guest that has
+//! WPA3 then gives the password itself, which iwd takes for either ([`Heard::of_iwd`]).
 
 use super::super::host::{block, channel, coding};
 use super::super::{Band, Generation, Name, Network, Quality, Security};
@@ -22,14 +27,25 @@ use super::strength;
 /// NM80211Mode: a network with access points, which a station joins.
 pub(super) const MODE_STATION: i64 = 2;
 
+/// NM80211ApFlags' word that a network encrypts, and NM80211ApSecurityFlags' for a shared key.
+const PRIVACY: i64 = 0x1;
+const SHARED_KEY: i64 = 0x100;
+
+/// Whether NetworkManager has a network with these flags from iwd: a beacon that names a shared key
+/// says that it encrypts too, and what NetworkManager makes of iwd's networks does not.
+fn of_iwd(flags: i64, wpa: i64, rsn: i64) -> bool {
+    flags & PRIVACY == 0 && wpa == 0 && rsn & SHARED_KEY != 0
+}
+
 /// How a network admits a station, by its NM80211ApFlags and NM80211ApSecurityFlags; None for
 /// one that macOS cannot ask the key of.
 fn security(flags: i64, wpa: i64, rsn: i64) -> Option<Security> {
-    const PRIVACY: i64 = 0x1;
-    const SHARED_KEY: i64 = 0x100;
     const SAE: i64 = 0x400;
     // Enhanced Open, alone or beside an open network of the same name.
     const ENHANCED_OPEN: i64 = 0x800 | 0x1000;
+    if of_iwd(flags, wpa, rsn) {
+        return Some(Security::Wpa2Wpa3);
+    }
     match ((wpa | rsn) & SHARED_KEY != 0, rsn & SAE != 0) {
         (true, true) => Some(Security::Wpa2Wpa3),
         (true, false) => Some(Security::Wpa2),
@@ -66,6 +82,8 @@ pub(super) struct Heard {
     pub(super) network: Network,
     /// Whether macOS can ask for what opens it.
     pub(super) offered: bool,
+    /// Whether NetworkManager has it from iwd ([`of_iwd`]).
+    pub(super) of_iwd: bool,
     /// The highest rate it says it has, in kbit/s.
     kbps: u32,
 }
@@ -80,7 +98,8 @@ pub(super) fn heard(objects: &Objects, path: &str) -> Option<Heard> {
     let name = objects.get(path, ACCESS_POINT, "Ssid")?.bytes()?;
     let (band, channel) = channel(number("Frequency"))?;
     let (width, center) = block(band, channel, number("Bandwidth"));
-    let security = security(number("Flags"), number("WpaFlags"), number("RsnFlags"));
+    let (flags, wpa, rsn) = (number("Flags"), number("WpaFlags"), number("RsnFlags"));
+    let security = security(flags, wpa, rsn);
     let kbps = number("MaxBitrate");
     Some(Heard {
         network: Network {
@@ -97,6 +116,7 @@ pub(super) fn heard(objects: &Objects, path: &str) -> Option<Heard> {
             generation: generation(band, number("Bandwidth"), kbps),
         },
         offered: security.is_some(),
+        of_iwd: of_iwd(flags, wpa, rsn),
         kbps: u32::try_from(kbps).unwrap_or(0),
     })
 }
@@ -140,6 +160,8 @@ mod tests {
         assert!(of(0, 0, 0x1000) == Some(Security::Open), "its open twin");
         assert!(of(1, 0, 0).is_none(), "WEP");
         assert!(of(1, 0, 0x288).is_none(), "enterprise");
+        assert!(of(0, 0, 0x188) == Some(Security::Wpa2Wpa3), "iwd's");
+        assert!(of(0, 0, 0x288).is_none(), "iwd's enterprise");
     }
 
     #[test]

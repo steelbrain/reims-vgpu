@@ -119,6 +119,8 @@ struct Rights {
 
 struct Scan {
     serial: u32,
+    /// It names a network to look for.
+    named: bool,
     /// NetworkManager has taken the request.
     asked: bool,
     due: Instant,
@@ -507,6 +509,20 @@ impl Follower {
             },
             Call::Scan => {
                 let failed = answer.is_err();
+                // Where its Wi-Fi runs on iwd, NetworkManager takes no name to look for.
+                let takes_no_name = answer
+                    .as_ref()
+                    .is_err_and(|error| error.ends_with(".NotAllowed"));
+                if takes_no_name
+                    && let Some(scan) = &self.scan
+                    && scan.serial == serial
+                    && scan.named
+                    && let Some(radio) = self.radio.clone()
+                {
+                    let due = scan.due;
+                    self.ask_scan(&radio, None, due);
+                    return;
+                }
                 if let Some(scan) = self.scan.as_mut().filter(|scan| scan.serial == serial) {
                     scan.asked = true;
                     if failed {
@@ -993,15 +1009,21 @@ impl Follower {
             self.networks();
             return;
         }
+        self.ask_scan(&radio, name, now + SCAN_WITHIN);
+    }
+
+    /// Has `radio` scan, for the network named `name` too, to be answered by `due`.
+    fn ask_scan(&mut self, radio: &str, name: Option<&Name>, due: Instant) {
         let names: Vec<&[u8]> = name.into_iter().map(Name::bytes).collect();
         let named = [("ssids", Arg::Blobs(&names))];
         let options: &[(&str, Arg<'_>)] = if names.is_empty() { &[] } else { &named };
         let args = [Arg::Map(options)];
-        let serial = self.call(Call::Scan, &radio, WIRELESS, "RequestScan", &args);
+        let serial = self.call(Call::Scan, radio, WIRELESS, "RequestScan", &args);
         self.scan = Some(Scan {
             serial,
+            named: name.is_some(),
             asked: false,
-            due: now + SCAN_WITHIN,
+            due,
         });
     }
 
@@ -1230,7 +1252,19 @@ impl Follower {
             return Err(JoinFailure::Security);
         }
         let rights = self.rights.unwrap_or_default();
+        let on_iwd = self.points().any(|(_, heard)| heard.of_iwd);
+        // iwd asks NetworkManager for a password and refuses a master key. That one it takes from
+        // its own file for the network alone, which NetworkManager writes for a profile that is
+        // everybody's, as every network iwd knows is.
+        let by_file = on_iwd && matches!(join.key, Key::Pmk(_));
+        if by_file && !rights.system {
+            log::warn!(target: "reims_vgpu::station",
+                "station: the host's Wi-Fi runs on iwd, which takes the key macOS gives only where \
+                 this user may add networks for everybody: join the network on the host first");
+            return Err(JoinFailure::Security);
+        }
         let owner = match &self.user {
+            _ if by_file => None,
             // One of this user alone, as the desktops make: that takes no administrator.
             Some(user) if rights.own => Some(format!("user:{user}:")),
             _ if rights.system => None,
@@ -1289,7 +1323,7 @@ impl Follower {
             };
             let way = way(security).ok_or(JoinFailure::Security)?;
             let mut security = vec![("key-mgmt", Arg::Text(way)), ("psk", Arg::Text(key))];
-            if mixed && matches!(join.key, Key::Pmk(_)) {
+            if mixed && !on_iwd && matches!(join.key, Key::Pmk(_)) {
                 // Without protected management frames NetworkManager offers no WPA3, which would
                 // be chosen here, and which takes the password that WPA2's key was made of.
                 const DISABLE: i32 = 1;
