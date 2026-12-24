@@ -447,6 +447,8 @@ VM](wireless.md)):
   connect or pair it there.
 - The VM's Bluetooth adapter has your computer's Bluetooth address. When your computer gets another
   Bluetooth adapter, macOS forgets the devices you paired in the VM, and you pair them again.
+- If your computer has two Bluetooth adapters, don't unplug the one in use while a VM runs: the VM
+  goes over to the other one, and macOS forgets the devices you paired in the VM.
 - AirDrop doesn't work, as in a VM without wireless.
 
 ## Some disk files don't get smaller when you delete files in macOS
