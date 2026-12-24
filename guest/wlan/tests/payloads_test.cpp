@@ -105,6 +105,41 @@ void networks()
 	      "the longest beacon ends with the buffer");
 }
 
+// The joined network's beacon as a frame, which macOS tells a hidden network by.
+void frame()
+{
+	std::vector<uint8_t> d(kRwlnFrameSize + 1, 0xee);
+	RwlNetwork n = network(RWL_BAND_5, 44, 42, 80);
+	const size_t name = n.ssid_length;
+	// The name as the device has it in its elements gives way to the network's own; the last is cut.
+	const std::vector<uint8_t> e = {0, 0, 1, 2, 0x8c, 0x12, 61, 1, 44, 48, 20, 1};
+	n.elements_length = static_cast<uint32_t>(e.size());
+	rwlnPutFrame(d.data(), n, e.data());
+	const uint8_t *f = d.data() + 4;
+	check(rwlnGet<uint32_t>(d.data(), 0) == 36 + 2 + name + 4 + 3, "the frame's length");
+	check(f[0] == 0x80 && f[1] == 0 && f[4] == 0xff && f[9] == 0xff, "a beacon, to every station");
+	check(std::memcmp(f + 10, n.bssid, 6) == 0 && std::memcmp(f + 16, n.bssid, 6) == 0,
+	      "from the network's access point");
+	check(rwlnGet<uint16_t>(f, 32) == n.beacon_interval && rwlnGet<uint16_t>(f, 34) == n.capability,
+	      "its fixed fields");
+	check(name > 0 && f[36] == 0 && f[37] == name && std::memcmp(f + 38, n.ssid, name) == 0,
+	      "the network's name comes first");
+	check(std::memcmp(f + 38 + name, e.data() + 2, 7) == 0 && f[38 + name + 7] == 0,
+	      "the other elements, whole, and nothing past them");
+	check(d[0x804] == 0 && d[kRwlnFrameSize] == 0xee, "the block ends where macOS's does");
+
+	std::vector<uint8_t> most(RWL_ELEMENTS_MAX, 0x5a);
+	for (size_t at = 0; at + 2 <= most.size(); at += 256) {
+		most[at] = 221;
+		most[at + 1] = 254;
+	}
+	n.elements_length = RWL_ELEMENTS_MAX;
+	rwlnPutFrame(d.data(), n, most.data());
+	check(rwlnGet<uint32_t>(d.data(), 0) == 38 + name + 7 * 256 && d[0x804] == 0 &&
+	          d[kRwlnFrameSize] == 0xee,
+	      "of more than there is room for, those that fit whole");
+}
+
 void extended()
 {
 	std::vector<uint8_t> d(kIs.extended + 1, 0xee);
@@ -312,6 +347,7 @@ int main()
 {
 	channels();
 	networks();
+	frame();
 	extended();
 	joins();
 	order();

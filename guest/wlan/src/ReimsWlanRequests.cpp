@@ -183,6 +183,17 @@ IOReturn ReimsWlanInterface::getWCL_BSS_INFO(apple80211_beacon_msg *data)
 	return kIOReturnSuccess;
 }
 
+IOReturn ReimsWlanInterface::getBEACON_INFO(apple80211_beacon_info_t *data)
+{
+	RWLN_TAKE(getBEACON_INFO);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	rwlnPutFrame(data, network, elements);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
+}
+
 IOReturn ReimsWlanInterface::getWCL_EXTENDED_BSS_INFO(apple80211_extended_bss_info *data)
 {
 	RWLN_TAKE(getWCL_EXTENDED_BSS_INFO);

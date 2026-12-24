@@ -189,6 +189,43 @@ inline void rwlnElements(const uint8_t *elements, uint32_t length, Each each)
 		each(elements[at], elements + at + 2, elements[at + 1]);
 }
 
+// The last beacon of the network joined, whole (BEACON_INFO): its length, then the frame from its
+// 802.11 header on. After a join macOS asks for it until it has one, 50 times in 5.7 s, to tell a
+// network that says its name from a hidden one, and saves it as hidden where it gets none. The
+// frame is made of what the device told: the header and the fixed fields a beacon has, the
+// network's name and every other element that fits whole.
+static constexpr size_t kRwlnFrameSize = 0x808;
+static constexpr size_t kRwlnFrameMax = 0x800;
+inline void rwlnPutFrame(void *data, const RwlNetwork &network, const uint8_t *elements)
+{
+	static constexpr size_t kFrame = 0x04, kTo = 4, kFrom = 10, kNetwork = 16, kInterval = 32,
+	                        kCapability = 34, kElements = 36;
+	auto *frame = static_cast<uint8_t *>(data) + kFrame;
+	memset(data, 0, kRwlnFrameSize);
+	frame[0] = 0x80; // a beacon
+	memset(frame + kTo, 0xff, 6);
+	memcpy(frame + kFrom, network.bssid, 6);
+	memcpy(frame + kNetwork, network.bssid, 6);
+	rwlnPut<uint16_t>(frame, kInterval, network.beacon_interval);
+	rwlnPut<uint16_t>(frame, kCapability, network.capability);
+	size_t at = kElements;
+	auto put = [&](uint8_t id, const uint8_t *body, uint8_t length) {
+		if (at + 2 + length > kRwlnFrameMax)
+			return;
+		frame[at] = id;
+		frame[at + 1] = length;
+		memcpy(frame + at + 2, body, length);
+		at += 2u + length;
+	};
+	put(0, network.ssid, network.ssid_length);
+	rwlnElements(elements, network.elements_length,
+	             [&](uint8_t id, const uint8_t *body, uint8_t length) {
+		             if (id != 0)
+			             put(id, body, length);
+	             });
+	rwlnPut<uint32_t>(data, 0x00, static_cast<uint32_t>(at));
+}
+
 // What the family asks about the network joined once the link is up (WCL_EXTENDED_BSS_INFO): its
 // rates, its HT and VHT coding sets and its security element, whole. The four versions the caller
 // wrote stay.

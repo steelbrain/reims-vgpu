@@ -66,7 +66,7 @@ using RwlnAbortJoin = void;
 	X(REFUSE, getRANGING_CAPS, apple80211_ranging_capabilities_t *) /* 505 */ \
 	X(REFUSE, getLQM_CONFIG, apple80211_lqm_config_t *) /* 506 */ \
 	X(REFUSE, getTRAP_CRASHTRACER_MINI_DUMP, apple80211_trap_mini_dump_data *) /* 507 */ \
-	X(REFUSE, getBEACON_INFO, apple80211_beacon_info_t *) /* 508 */ \
+	X(ANSWER, getBEACON_INFO, apple80211_beacon_info_t *) /* 508 */ \
 	X(REFUSE, getCHIP_POWER_RANGE, apple80211_chip_power_limit *) /* 509 */ \
 	X(REFUSE, getNSS, apple80211_nss_data *) /* 510 */ \
 	X(ANSWER, getHW_ADDR, apple80211_hw_mac_address *) /* 511 */ \

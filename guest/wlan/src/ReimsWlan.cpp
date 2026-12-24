@@ -60,6 +60,7 @@ bool taken(int command)
 	case 0x39: // MCS
 	case 0xc3: // MCS_VHT
 	case 0xfe: // HW_SUPPORTED_CHANNELS
+	case 0x15a: // BEACON_INFO
 	case 0x167: // HW_ADDR
 	case 0x16b: // USB_HOST_NOTIFICATION
 	case 0x170: // the station's address
