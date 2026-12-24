@@ -139,6 +139,7 @@ private:
 	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
 	bool deliver(const uint8_t *frame, uint32_t length);
 	void followLink();
+	void tellPeers();
 	mbuf_t packetOf(const uint8_t *bytes, uint32_t length);
 	bool sendTaken(); // false: the device has no room for all of them
 	void giveBackTaken();
@@ -189,6 +190,9 @@ private:
 	mbuf_t takenFrames[kTaken];
 	uint32_t takenAt, takenCount;
 	bool linkUp; // as the family was told
+	RwlnAwdlPeers peers;
+	// How often the family said that frames wait, was asked for some, and had none then.
+	uint32_t called, asked, nothing;
 #endif
 	bool stalled; // the submission queue waits for room
 

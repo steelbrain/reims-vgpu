@@ -64,7 +64,7 @@ struct awdl_peer_advert_add;
 	E(X, ANSWER, setAWDL_SYNC_STATE, apple80211_awdl_sync_state *, 0x86, 0x18) \
 	E(X, ACCEPT, setAWDL_ELECTION_RSSI_THRESHOLDS, apple80211_awdl_election_rssi_thresholds *, 0x87, 0) \
 	E(X, ACCEPT, setAWDL_PRESENCE_MODE, apple80211_awdl_presence_mode *, 0x88, 0) \
-	E(X, ACCEPT, setPEER_CACHE_CONTROL, apple80211_peer_cache_control *, 0x8f, 0) \
+	E(X, ANSWER, setPEER_CACHE_CONTROL, apple80211_peer_cache_control *, 0x8f, 0x10) \
 	E(X, ANSWER, setAWDL_OOB_REQUEST, apple80211_awdl_oob_request *, 0x95, 0x38) \
 	E(X, ANSWER, setAWDL_SYNC_FRAME_TEMPLATE, apple80211_awdl_sync_frame_template *, 0x97, 0x10) \
 	E(X, ANSWER, setAWDL_ELECTION_PARAMS, apple80211_awdl_election_params *, 0x9b, 0x24) \

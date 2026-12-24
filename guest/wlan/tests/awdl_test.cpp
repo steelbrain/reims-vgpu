@@ -155,6 +155,46 @@ void messages()
 	check(rwlnGet<int32_t>(d.data(), 0x2c) == -70, "no signal told is one that reaches");
 }
 
+#if !RWLN_SKYWALK
+void peers()
+{
+	uint8_t d[0x10] = {1};
+	rwlnPut<uint32_t>(d, 4, 6);
+	std::memcpy(d + 8, kOther, 6);
+	std::vector<uint8_t> said(kRwlnAwdlPeerDoneSize + 1, 0xee);
+	rwlnPutAwdlPeerDone(said.data(), rwlnReadAwdlPeer(d));
+	check(said[0] == 1 && rwlnGet<uint32_t>(said.data(), 4) == 1 &&
+	          std::memcmp(said.data() + 8, kOther, 6) == 0 && said[0x0e] == 0 && said[0x1cf] == 0 &&
+	          said[0x1d0] == 0xee,
+	      "a peer is there");
+	rwlnPut<uint32_t>(d, 4, 2);
+	rwlnPutAwdlPeerDone(said.data(), rwlnReadAwdlPeer(d));
+	check(rwlnGet<uint32_t>(said.data(), 4) == 3 && std::memcmp(said.data() + 8, kOther, 6) == 0,
+	      "a peer is gone");
+	rwlnPut<uint32_t>(d, 4, 1);
+	check(rwlnReadAwdlPeer(d).done == 0, "what else a request may ask for");
+
+	// A request asks, and what macOS hears later has the order of the requests.
+	RwlnAwdlPeers peers = {};
+	RwlnAwdlPeer told = {};
+	check(!peers.next(told), "nobody asked for");
+	check(peers.ask({kRwlnAwdlPeerAdded, {2, 0, 0, 0, 0, 7}}) &&
+	          peers.ask({kRwlnAwdlPeerRemoved, {2, 0, 0, 0, 0, 7}}) && peers.waiting() == 2 &&
+	          peers.added == 0,
+	      "two requests, and no word yet");
+	check(peers.next(told) && told.done == kRwlnAwdlPeerAdded && told.address[5] == 7 &&
+	          peers.next(told) && told.done == kRwlnAwdlPeerRemoved && !peers.next(told),
+	      "each told of once, the first one first");
+	for (uint32_t i = 0; i < RwlnAwdlPeers::kMost; i++)
+		check(peers.ask({kRwlnAwdlPeerAdded, {2, 0, 0, 0, 0, static_cast<uint8_t>(i)}}), "a whole list");
+	check(!peers.ask({kRwlnAwdlPeerAdded, {}}), "and no more than that");
+	for (uint32_t i = 0; i < RwlnAwdlPeers::kMost; i++)
+		check(peers.next(told) && told.address[5] == i, "all of it told, round the end");
+	check(peers.waiting() == 0 && peers.asked == 34 && peers.added == 33 && peers.removed == 1,
+	      "as the counts say");
+}
+#endif
+
 void clocks()
 {
 	RwlAwdlClock said = {};
@@ -212,6 +252,9 @@ int main()
 	roles();
 	records();
 	messages();
+#if !RWLN_SKYWALK
+	peers();
+#endif
 	clocks();
 	refusals();
 	std::printf("awdl_test: OK (%d checks)\n", checks);

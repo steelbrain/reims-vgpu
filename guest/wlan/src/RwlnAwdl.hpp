@@ -190,6 +190,65 @@ inline void rwlnPutAwdlSent(void *data, const uint8_t peer[6], bool heard)
 	rwlnPut<uint8_t>(data, 6, !heard);
 }
 
+#if !RWLN_SKYWALK
+// A peer that macOS 13, 12 and 11 want in the adapter's list of them, or out of it: a request names
+// one. macOS sends the peer nothing until a message says that it is there, and does not ask for it
+// again until one says that it is gone.
+struct RwlnAwdlPeer {
+	uint32_t done; // what the message says: added or removed, 0 for neither
+	uint8_t address[6];
+};
+static constexpr uint32_t kRwlnAwdlPeerDone = 0x33;
+static constexpr size_t kRwlnAwdlPeerDoneSize = 0x1d0;
+static constexpr uint32_t kRwlnAwdlPeerAdd = 6, kRwlnAwdlPeerRemove = 2; // as the request has them
+static constexpr uint32_t kRwlnAwdlPeerAdded = 1, kRwlnAwdlPeerRemoved = 3;
+inline RwlnAwdlPeer rwlnReadAwdlPeer(const void *data)
+{
+	const uint32_t what = rwlnGet<uint32_t>(data, 0x04);
+	RwlnAwdlPeer peer = {};
+	peer.done = what == kRwlnAwdlPeerAdd      ? kRwlnAwdlPeerAdded
+	            : what == kRwlnAwdlPeerRemove ? kRwlnAwdlPeerRemoved
+	                                          : 0;
+	memcpy(peer.address, static_cast<const uint8_t *>(data) + 0x08, 6);
+	return peer;
+}
+// It reads no more of the message than these.
+inline void rwlnPutAwdlPeerDone(void *data, const RwlnAwdlPeer &peer)
+{
+	memset(data, 0, kRwlnAwdlPeerDoneSize);
+	rwlnPut<uint32_t>(data, 0x00, 1);
+	rwlnPut<uint32_t>(data, 0x04, peer.done);
+	memcpy(static_cast<uint8_t *>(data) + 0x08, peer.address, 6);
+}
+
+// Those asked for and not told of yet, in their order. macOS notes only once its request has
+// returned that it waits for the message, so none is told of inside one.
+struct RwlnAwdlPeers {
+	static constexpr uint32_t kMost = 32;
+	uint32_t asked, added, removed; // in all; the last two are of those told of
+
+	uint32_t waiting() const { return asked - added - removed; }
+	bool ask(const RwlnAwdlPeer &peer) // false: no room for it
+	{
+		if (waiting() == kMost)
+			return false;
+		waits[asked++ % kMost] = peer;
+		return true;
+	}
+	bool next(RwlnAwdlPeer &peer)
+	{
+		if (waiting() == 0)
+			return false;
+		peer = waits[(added + removed) % kMost];
+		(peer.done == kRwlnAwdlPeerAdded ? added : removed)++;
+		return true;
+	}
+
+private:
+	RwlnAwdlPeer waits[kMost];
+};
+#endif
+
 // Where and when an action frame was heard, which goes with its body. macOS makes a peer of its
 // sender from about -70 dBm on, and takes 0 for one that cannot be reached: a radio that does not
 // say how strong a signal was did receive the frame.

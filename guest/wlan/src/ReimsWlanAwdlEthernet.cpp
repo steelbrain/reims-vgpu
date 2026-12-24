@@ -274,6 +274,33 @@ IOReturn ReimsWlanAwdl::getVHT_CAPABILITY(apple80211_vht_capability *data)
 	return kIOReturnSuccess;
 }
 
+// The adapter needs no list of its own: a frame says whom it is for. macOS hears so once this has
+// returned, as it notes only then that it waits for the answer.
+IOReturn ReimsWlanAwdl::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *data)
+{
+	const RwlnAwdlPeer peer = rwlnReadAwdlPeer(data);
+	return gated([this, &peer]() -> IOReturn {
+		reportSoon();
+		if (peer.done == 0)
+			return kIOReturnBadArgument;
+		if (!peers.ask(peer))
+			return kIOReturnNoResources;
+		serviceSoon();
+		return kIOReturnSuccess;
+	});
+}
+
+void ReimsWlanAwdl::tellPeers()
+{
+	// One that macOS asks for as it hears of another waits for the next pass.
+	RwlnAwdlPeer peer;
+	for (uint32_t left = peers.waiting(); left && peers.next(peer); left--) {
+		uint8_t message[kRwlnAwdlPeerDoneSize];
+		rwlnPutAwdlPeerDone(message, peer);
+		tell(kRwlnAwdlPeerDone, message, sizeof(message));
+	}
+}
+
 void ReimsWlanAwdl::refuse(int number, bool set)
 {
 	if (number < 0 || number >= static_cast<int>(kNumbers))
@@ -287,6 +314,12 @@ void ReimsWlanAwdl::refuse(int number, bool set)
 
 void ReimsWlanAwdl::reportRefused()
 {
+	char queue[128];
+	snprintf(queue, sizeof(queue),
+	         "called %u asked %u nothing %u stalled %u full %u, peers asked %u added %u removed %u",
+	         called, asked, nothing, stalled, isOutputFlowControlled(), peers.asked, peers.added,
+	         peers.removed);
+	setProperty("Queue", queue);
 	if (!__atomic_exchange_n(&refusedChanged, false, __ATOMIC_RELAXED))
 		return;
 	constexpr size_t kSize = 2048;
@@ -384,6 +417,8 @@ bool ReimsWlanAwdl::sendTaken()
 // Takes what waits in the family's queues, in runs, until there is nothing more or no room for it.
 void ReimsWlanAwdl::send()
 {
+	called++;
+	reportSoon();
 	if (!enabled || stalled)
 		return;
 	for (;;) {
@@ -401,6 +436,7 @@ void ReimsWlanAwdl::send()
 		for (uint32_t i = 0; i < 4; i++)
 			request.classes[i] = kOfOneClass;
 		dequeueTxPackets(&request);
+		asked++;
 		takenAt = takenCount = 0;
 		for (__mbuf *list : request.lists) {
 			while (list) {
@@ -413,8 +449,10 @@ void ReimsWlanAwdl::send()
 					reportTransmitStatus(frame, ENXIO, nullptr);
 			}
 		}
-		if (takenCount == 0)
+		if (takenCount == 0) {
+			nothing++;
 			return;
+		}
 	}
 }
 
