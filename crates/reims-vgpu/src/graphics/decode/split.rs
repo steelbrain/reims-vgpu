@@ -434,8 +434,9 @@ pub(crate) const PACE_UNKNOWN_WALK: Duration = Duration::from_millis(1);
 /// needs. On a UHD Graphics 630 under Windows, a part of the image analysis that macOS runs
 /// after a start took 523 and 526 ms: with a bound of 500 ms the walk went on unpaced, filled its
 /// queue ([`TAKE_IN_FLIGHT_MAX`](super::cmdbuf::TAKE_IN_FLIGHT_MAX)) and committed all the rest as
-/// one part, of 1.1 and 1.4 s, for which WindowServer's buffers waited (measured). 2 s is as long
-/// as Windows lets one piece of GPU work run by default before it resets the GPU. Chosen, not
+/// one part, for which WindowServer's buffers waited: of 1.1 s, and of 1.4 s in a boot of a build
+/// whose walk also waited for a part that outlasted its estimate (measured, a boot each). 2 s is as
+/// long as Windows lets one piece of GPU work run by default before it resets the GPU. Chosen, not
 /// measured.
 pub(crate) const PACE_WAIT_MOST: Duration = Duration::from_secs(2);
 
