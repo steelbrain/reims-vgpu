@@ -511,7 +511,10 @@ answers for the device (`rt_platform::HostGpu`). The arm
      picture whose rows are not whole 64 bytes (1080 wide) out to the next
      64, over padding that is no texel of the planes' images, and
      declines a cache's buffer, whose luma plane lies off its dma-buf's
-     first byte (U26);
+     first byte (U26). **Measured** (an Iris Xe, a macOS 26.7.2 guest,
+     48 pictures of H.264 a session, 2026-12-24): from a decode's take to
+     its signal, a 1080x1920 picture took 1.9 ms written so, and 3.8 ms
+     while it was copied by the CPU; a 720x1280 one 1.0 ms and 2.2 ms;
   2. by the device's GPU, into the buffer each plane lies in, at the
      plane's offset and rows, the crop alone as the CPU's copy writes it,
      where the open made a copier (reims-vgpu's `src/graphics/vaapi.rs`,
