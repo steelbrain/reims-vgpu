@@ -473,11 +473,10 @@ VM](wireless.md)):
   no Wi-Fi card.
 - On a Windows host whose location setting is off, the guest finds no Wi-Fi networks and can't join
   one ([what to turn on](wireless.md#on-a-windows-host)).
-- Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5
-  on Intel Mac guests, and in macOS 14.6.1, 15.6.1 and 26.6.2 on Apple silicon guests. In any other
-  macOS, macOS 27 among them, the guest shows no Wi-Fi, and stays online over its wired network. If
-  you update macOS to a release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you
-  update reims-vgpu.
+- Wi-Fi works in [certain macOS releases](wireless.md#which-macos-has-wi-fi) only. In any other,
+  macOS 27 among them, the guest shows no Wi-Fi, and stays online over its wired network. If you
+  update macOS to a release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you
+  update reims-vgpu and restart the VM.
 - If you give an Intel Mac VM to someone else, the Wi-Fi networks it knows go with it. macOS keeps
   them on the VM's disk and also in its firmware's variables, the file `OVMF_VARS.fd` in the VM's
   folder. So a VM that gets a new disk can still know them, and join them by itself.
@@ -527,10 +526,10 @@ VM](wireless.md)):
   your computer's 6 GHz connection. The same goes for some things in the later releases: in macOS 26
   joining a WPA3-only network and one on 6 GHz, in macOS 15 using your computer's 6 GHz connection,
   and in both staying connected while your computer moves between access points of one network.
-- Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2 and 26.7.2, the
-  releases we tried it in. We've paired devices only in macOS 13.7.8, 15.8.2 and 26.7.2, and haven't
-  tried a mouse or headset from a shop yet. In macOS 26.7.2, a second Linux computer played a mouse
-  over real Bluetooth: it moved the guest's pointer, and connected again by itself after the
+- Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2, 15.8.5 and 26.7.2,
+  the releases we tried it in. We've paired devices only in macOS 13.7.8, 15.8.2 and 26.7.2, and
+  haven't tried a mouse or headset from a shop yet. In macOS 26.7.2, a second Linux computer played a
+  mouse over real Bluetooth: it moved the guest's pointer, and connected again by itself after the
   Bluetooth sharing service had stopped and come back. In macOS 15.8.2 and 26.7.2 we've also paired
   a simulated mouse and a simulated headset, without a radio, and in macOS 13.7.8 a simulated mouse.
   In macOS 26.7.2 both connected again after the guest restarted, without pairing them again. We

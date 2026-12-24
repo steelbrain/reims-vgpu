@@ -621,7 +621,8 @@ messages an adapter's firmware causes.
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
   wake; macOS 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 through the same, and 15.7.9 through a
-  login, a join, and Wi-Fi off and on, all of these on made-up networks and with no real radio; and
+  login, a join, and Wi-Fi off and on; and 15.8.5 through a login, a join, a person's disconnect and
+  an AirDrop transfer each way, all of these on made-up networks and with no real radio; and
   arm64 macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, and 14.6.1 through a
   login, joins, and Wi-Fi off and on, on made-up networks too. On another one, Graft refuses it by
   name where a class has another size or slot count, or its unanswered requests are in another order

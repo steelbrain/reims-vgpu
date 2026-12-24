@@ -8,10 +8,8 @@ Wi-Fi too, which we've tried less ([below](#on-a-windows-host)):
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on
-an Intel Mac VM, and in macOS 14.6.1, 15.6.1 and 26.6.2 on an Apple silicon VM. In any other macOS,
-the VM shows no Wi-Fi, and stays online over its wired network. That's also so after you update
-macOS to a release this reims-vgpu doesn't know yet, until you update reims-vgpu.
+Wi-Fi works in certain macOS releases only, the newest of 26 and 15 among them ([the
+list](#which-macos-has-wi-fi)). macOS 27 has none.
 
 If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, [send us a report](#send-us-a-report).
 
@@ -68,6 +66,25 @@ this applies. We've tried iwd with simulated networks only.
 The first start after you turn wireless on makes an Intel Mac VM a new OpenCore image, which adds the
 Wi-Fi driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own,
 what you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
+
+## Which macOS has Wi-Fi
+
+| macOS | Intel Mac VM | Apple silicon VM |
+|---|---|---|
+| 26 | 26.6.1, 26.7.2, 26.7.5 | 26.6.2 |
+| 15 | 15.7.9, 15.8.2, 15.8.5 | 15.6.1 |
+| 14 | 14.8.9 | 14.6.1 |
+| 13 | 13.7.8 | none |
+| 12 | 12.7.6 | none |
+| 11 | 11.7.11 | none |
+
+In any other macOS, the VM shows no Wi-Fi and stays online over its wired network, and an Intel Mac
+VM on a Linux host still has Bluetooth. macOS 14.8.10, which Apple released on December 21, 2026, is
+one of these for now. So if a VM has Bluetooth but no Wi-Fi, look up its macOS in the Apple menu,
+under About This Mac, and compare it with the list.
+
+An older reims-vgpu knows fewer releases. One from before December 25, 2026 has no Wi-Fi in macOS
+15.8.5. Update reims-vgpu, shut the VM down and start it again: it then has Wi-Fi.
 
 ## On a Windows host
 
@@ -133,7 +150,7 @@ release with a macOS 26.7.2 VM:
 | macOS | receives files | sends files |
 |---|---|---|
 | 26.7.2 | yes | yes |
-| 15.8.2 | yes | yes |
+| 15.8.2, 15.8.5 | yes | yes |
 | 14.8.9 | yes | no: the other VM appeared in the share sheet only right after it had sent a file, and sending to it failed |
 | 13.7.8, 12.7.6 | yes | no: the other VM didn't appear in the share sheet |
 | 11.7.11 | yes | yes |
