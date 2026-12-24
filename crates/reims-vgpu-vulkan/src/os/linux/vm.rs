@@ -229,7 +229,7 @@ fn fold_within(within: std::ops::Range<u64>) -> u64 {
     if freed > 0 {
         // A fallback a guest's load reaches: at info once per process (`kind`), later at debug.
         log::info!(
-            target: "reims_vgpu_vulkan::os", kind = "fold";
+            kind = "fold";
             "at the views' budget (vm.max_map_count): {freed} of the views' {before} mappings \
              freed by mapping the pages no import holds through dma-bufs"
         );
@@ -410,7 +410,7 @@ fn no_space(what: &str) -> KernReturn {
     let at_limit = at_the_limit(&mappings, &limit);
     if at_limit && AT_LIMIT.with(|a| a.replace(a.get().map(|_| true)).is_some()) {
         log::warn!(
-            target: "reims_vgpu_vulkan::os", kind:% = what;
+            kind:% = what;
             "{what}: the kernel refused the map at the process's limit of mappings, {mappings} of \
              vm.max_map_count {limit} held, {} of them the library's views of memory: folding the \
              views no import holds, to try again",
@@ -431,7 +431,7 @@ fn no_space(what: &str) -> KernReturn {
         return NO_SPACE;
     }
     log::error!(
-        target: "reims_vgpu_vulkan::os", kind:% = what;
+        kind:% = what;
         "{what}: the kernel refused the map (ENOMEM): the process has {mappings} mappings, \
          vm.max_map_count is {limit}"
     );
@@ -724,7 +724,6 @@ fn put_back(at: u64, length: u64) {
         };
         if !restored {
             log::error!(
-                target: "reims_vgpu_vulkan::os",
                 "a failed remap's put-back of {:#x} bytes at {from:#x} was refused: {}; the \
                  range is forgotten",
                 to - from,
@@ -864,7 +863,6 @@ fn no_dma_bufs(refusal: &super::dma_buf::Refusal) {
     };
     if !once.swap(true, Ordering::Relaxed) {
         log::warn!(
-            target: "reims_vgpu_vulkan::os",
             "views of scattered guest pages take a kernel mapping a run of pages, counted against \
              vm.max_map_count, as {refusal}"
         );
@@ -1031,7 +1029,6 @@ fn unfold_once(first: u64, end: u64) -> Result<(), u64> {
         .is_err()
         {
             log::error!(
-                target: "reims_vgpu_vulkan::os",
                 "an import's view of {:#x} bytes at {:#x} stays mapped through a dma-buf: the \
                  kernel refused its file's map: {}",
                 piece.length,
@@ -1156,10 +1153,7 @@ impl HostVm for LinuxVm {
         let (source, _) = length_pages(src, len).ok_or(INVALID_ADDRESS)?;
         reclaiming(|| {
             let Some(pieces) = files::pieces(source, length) else {
-                log::debug!(
-                    target: "reims_vgpu_vulkan::os",
-                    "remap of {length:#x} bytes at {source:#x}: no file behind them"
-                );
+                log::debug!("remap of {length:#x} bytes at {source:#x}: no file behind them");
                 return Err(INVALID_ADDRESS);
             };
             map_view(target, pieces)?;
@@ -1195,10 +1189,7 @@ impl HostVm for LinuxVm {
                 Ok(all) => map_view(target, all).map_err(|kr| (0, kr)),
                 Err((i, before)) => {
                     let (source, len) = sources[i];
-                    log::debug!(
-                        target: "reims_vgpu_vulkan::os",
-                        "remap of {len:#x} bytes at {source:#x}: no file behind them"
-                    );
+                    log::debug!("remap of {len:#x} bytes at {source:#x}: no file behind them");
                     if !before.is_empty() {
                         map_view(target, before).map_err(|kr| (0, kr))?;
                     }
@@ -1245,7 +1236,6 @@ impl HostVm for LinuxVm {
         };
         if files::meets_registration(first, length) {
             log::error!(
-                target: "reims_vgpu_vulkan::os",
                 "deallocate of {length:#x} bytes at {first:#x}: registered memory, not unmapped"
             );
             return INVALID_ARGUMENT;

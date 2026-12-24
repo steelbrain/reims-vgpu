@@ -854,7 +854,6 @@ impl CompilePool {
         state.per_context = drivers.saturating_sub(1).max(1);
         if started == 0 {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "no compile thread could be started: pipelines compile where they are prepared"
             );
             state.closed = true;

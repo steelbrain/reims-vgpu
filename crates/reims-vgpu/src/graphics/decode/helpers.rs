@@ -113,7 +113,6 @@ impl Helpers {
         if spawned.is_err() {
             self.state.lock().threads -= 1;
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "no helper thread could be started: a command buffer's chunks are walked on one \
                  thread"
             );

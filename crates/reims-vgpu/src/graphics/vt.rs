@@ -273,7 +273,7 @@ fn kept_or_made<'a, V, T: Default>(
 /// (docs/conventions.md).
 fn decode_failed(status: OsStatus, why: &str) -> OsStatus {
     reims_vgpu_vulkan::counted_warn!(
-        VT_DECODE_FAILED, target: "reims_vgpu::graphics::vt", kind: why,
+        VT_DECODE_FAILED, kind: why,
         "hardware video: a VideoToolbox decode failed ({status}): {why}"
     );
     status
@@ -288,7 +288,7 @@ fn decode_failed(status: OsStatus, why: &str) -> OsStatus {
 fn reference_missing(why: &str) -> Decoded {
     reims_vgpu_vulkan::answer::count_kind(VT_DECODE_REFERENCE_MISSING);
     log::info!(
-        target: "reims_vgpu::graphics::vt", kind:% = VT_DECODE_REFERENCE_MISSING;
+        kind:% = VT_DECODE_REFERENCE_MISSING;
         "hardware video: a VideoToolbox picture predicts from a reference its decoder does not \
          hold ({why}): answered {} with the frame dropped ({VT_DECODE_REFERENCE_MISSING}; the \
          rest are counted)",
@@ -378,7 +378,7 @@ impl<P: Platform> VtDecoder<P> {
                 Ok(buffer) => Some(buffer),
                 Err(why) => {
                     log::info!(
-                        target: "reims_vgpu::graphics::vt", kind:% = why;
+                        kind:% = why;
                         "hardware video: a VideoToolbox picture lands with no buffer over its \
                          surface: {why}"
                     );
@@ -452,7 +452,7 @@ impl<P: Platform> EncoderBackend for VtEncoderBackend<P> {
     fn open(&self, config: &EncoderConfig) -> Result<Box<dyn BackendEncoder>, OsStatus> {
         let encoder = self.video.guest_encoder(config).map_err(|error| {
             reims_vgpu_vulkan::counted_warn!(
-                VT_ENCODER_OPEN_FAILED, target: "reims_vgpu::graphics::vt", kind: error,
+                VT_ENCODER_OPEN_FAILED, kind: error,
                 "hardware video: no VideoToolbox encoder of {:?} at {}x{}: {error}",
                 config.settings.profile, config.settings.width, config.settings.height
             );
@@ -481,7 +481,7 @@ struct VtEncoder<P: Platform> {
 /// (docs/conventions.md).
 fn encode_failed(error: &VideoError) -> OsStatus {
     reims_vgpu_vulkan::counted_warn!(
-        VT_ENCODE_FAILED, target: "reims_vgpu::graphics::vt", kind: error,
+        VT_ENCODE_FAILED, kind: error,
         "hardware video: a VideoToolbox encode failed: {error}"
     );
     encoder_status(error)
@@ -527,7 +527,7 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
                     Ok(buffer) => Some(&*buffer),
                     Err(why) => {
                         log::info!(
-                            target: "reims_vgpu::graphics::vt", kind:% = why;
+                            kind:% = why;
                             "hardware video: a VideoToolbox source frame read by the CPU: {why}"
                         );
                         None

@@ -269,7 +269,6 @@ impl Guest {
             }
             if self.stays_away {
                 log::debug!(
-                    target: "reims_vgpu_window",
                     "the drag ended past the image's edge: the pointer stays on the guest's desktop until it comes back over this display"
                 );
                 return;

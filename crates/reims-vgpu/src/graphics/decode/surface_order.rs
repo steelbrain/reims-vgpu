@@ -411,7 +411,7 @@ impl<P: Platform> Release<P> {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(raise) => log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "a command buffer made to signal a queue's surface timeline for a buffer that \
                      did not run was refused, and the timeline is set on the CPU: {raise}"
                 ),
@@ -1074,7 +1074,6 @@ impl<P: Platform> SurfaceOrder<P> {
             self.logged_at = Some(now);
             let c = self.counts;
             log::info!(
-                target: "reims_vgpu::graphics",
                 "surface order: {} command buffers named {} buffers of other queues: {} GPU \
                  waits ({} for buffers not yet taken), {} naming no buffer; {} begins waited for \
                  a buffer named that the host had not walked to be prepared (the longest {} \
@@ -1287,7 +1286,7 @@ impl<P: Platform> SurfaceOrder<P> {
                 && let Err(refusal) = refusals::refusing(move || drop(q.event))
             {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = refusal;
+                    kind:% = refusal;
                     "queue {id:#x}'s surface timeline was let go of, and its release was \
                      refused: {refusal}"
                 );
@@ -1337,7 +1336,7 @@ impl<P: Platform> SurfaceOrder<P> {
         let queues = std::mem::take(&mut self.queues);
         if let Err(refusal) = refusals::refusing(move || drop(queues)) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the surface timelines were let go of at the device's reset, and a release was \
                  refused: {refusal}"
             );
@@ -1386,7 +1385,6 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             while !w.wait(CPU_WAIT_SLICE_MS) {
                 if cancel.cut_since(begun) {
                     log::debug!(
-                        target: "reims_vgpu::graphics",
                         "surface order: a reset of the device ended the CPU wait of work started \
                          off a command buffer for a buffer of another queue at {}",
                         w.value

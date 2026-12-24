@@ -125,7 +125,6 @@ impl RtScanoutSink {
         }
         let Some(node) = target.compositor_device() else {
             log::info!(
-                target: "reims_vgpu::graphics",
                 "the window system names no GPU the window is composited on: the window presents \
                  from the runtime's GPU"
             );
@@ -134,19 +133,16 @@ impl RtScanoutSink {
         let (major, minor) = node;
         match self.draw.device.composited_here(node) {
             Some(true) => log::info!(
-                target: "reims_vgpu::graphics",
                 "the window is composited on DRM node {major}:{minor}, the runtime's GPU: the \
                  window presents from it"
             ),
             Some(false) => log::info!(
-                target: "reims_vgpu::graphics",
                 "the window is composited on DRM node {major}:{minor}, another GPU than the \
                  runtime's: the window presents from the runtime's GPU, each present crossing to \
                  the compositor's through the window system (the rt platform makes no window \
                  device there)"
             ),
             None => log::info!(
-                target: "reims_vgpu::graphics",
                 "the window is composited on DRM node {major}:{minor}, and the runtime's GPU names \
                  no DRM node: the window presents from the runtime's GPU"
             ),
@@ -161,7 +157,6 @@ impl FrameSink for RtScanoutSink {
     fn presenter(&self, target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>> {
         if self.draw.device.is_lost() {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "no swapchain for the graphics display's window: rt's device is lost, which \
                  nothing makes again"
             );
@@ -182,7 +177,7 @@ impl FrameSink for RtScanoutSink {
             })),
             Err(refused) => {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = refused;
+                    kind:% = refused;
                     "no swapchain for the graphics display's window ({refused})"
                 );
                 None

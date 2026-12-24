@@ -2854,7 +2854,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.order_release(device, queue_obj_id, marks, seqno, names, Some(queue))
             {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "queue {queue_obj_id:#x}'s surface timeline was to be signalled for its \
                      buffer at seqno {seqno}, whose stand-in was refused, and the signal \
                      faulted: {raise}"
@@ -3201,7 +3201,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             // work is carried out, as that process's later buffers run (docs/lessons.md).
             if info.is_refused() {
                 log::debug!(
-                    target: "reims_vgpu::graphics",
                     "command buffer {cb_obj_id:#x} (seqno {seqno}) failed off its op's thread: \
                      it fails, and its context goes on"
                 );
@@ -4167,7 +4166,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         self.fail(Failure::Internal);
         reims_vgpu_vulkan::counted_warn!(
-            FENCE_REFUSED, target: "reims_vgpu::graphics",
+            FENCE_REFUSED,
             "the platform refused the writers' fence update at a guest encoder's end, which the \
              host's copies of its writes wait for: the command buffer fails"
         );
@@ -5452,7 +5451,7 @@ fn unmade<P: Platform>(group: u16) -> OpenEncoder<P> {
     };
     if !logged.swap(true, Ordering::Relaxed) {
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = what;
+            kind:% = what;
             "the platform made no {what} encoder for a command buffer's pass: the pass is skipped \
              whole and the command buffer goes on (the rest are not logged)"
         );

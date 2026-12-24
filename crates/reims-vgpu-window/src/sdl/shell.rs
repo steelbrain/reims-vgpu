@@ -235,7 +235,6 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
         shell.stood();
     });
     log::info!(
-        target: "reims_vgpu_window",
         "window {:?} open: {}, {}x{} points",
         window.title(),
         if borderless { "borderless" } else { "windowed" },
@@ -292,7 +291,7 @@ fn destroy(id: u64) {
         os::destroy(shell);
         // SAFETY: the window is SDL's, on this thread; its OS and render thread have let go.
         unsafe { SDL_DestroyWindow(sdl) };
-        log::info!(target: "reims_vgpu_window", "window {title:?} closed");
+        log::info!("window {title:?} closed");
     }
 }
 
@@ -501,7 +500,6 @@ impl Shell {
         let change = KeyboardChange::Focus { gained, grabbed };
         let (id, title) = (self.window.id(), self.window.title());
         log::info!(
-            target: "reims_vgpu_window",
             "{}",
             grab::keyboard_line(id, title, crate::native::now(), change)
         );
@@ -554,11 +552,7 @@ impl Shell {
     /// Off tells the host, which ends the VM ([`answered`]). The window stays until the display's
     /// release closes it.
     pub(crate) fn close_requested(&mut self) {
-        log::info!(
-            target: "reims_vgpu_window",
-            "window {:?}: closed by the person",
-            self.window.title()
-        );
+        log::info!("window {:?}: closed by the person", self.window.title());
         close_asked(self, close::request);
     }
 
@@ -656,10 +650,7 @@ impl Shell {
             os::screen_scale(self, density)
         });
         if layout != self.layout || density.to_bits() != self.density.to_bits() {
-            log::debug!(
-                target: "reims_vgpu_window",
-                "layout: {bounds:?} points at {density} pixels a point: {layout:?}"
-            );
+            log::debug!("layout: {bounds:?} points at {density} pixels a point: {layout:?}");
             self.layout = layout;
             self.density = density;
             self.refresh_cursor();
@@ -744,7 +735,7 @@ fn cursor_step(has_pointer: bool, over_image: bool, hidden: bool) -> CursorStep 
 /// Logs that SDL refused `what` for the window titled `title`.
 pub(crate) fn refused(what: &str, title: &str) {
     log::warn!(
-        target: "reims_vgpu_window", kind:% = what;
+        kind:% = what;
         "window {title:?}: {what}: {}",
         sdl_error()
     );

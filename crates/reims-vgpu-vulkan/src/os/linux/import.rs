@@ -135,7 +135,6 @@ pub(crate) fn views_need_files(why: &str) {
         return;
     }
     log::info!(
-        target: "reims_vgpu_vulkan::os",
         "rt refused a dma-buf of the pages of a view mapped through dma-bufs ({why}): views are \
          mapped from their files from now on"
     );
@@ -164,7 +163,6 @@ pub(crate) fn learn_dma_buf_granule(granule: Option<u64>) {
         return;
     }
     log::info!(
-        target: "reims_vgpu_vulkan::os",
         "the device imports no several dma-bufs behind one buffer: views of guest pages more than \
          one dma-buf holds are mapped from their files"
     );

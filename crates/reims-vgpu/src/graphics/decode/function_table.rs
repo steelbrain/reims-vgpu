@@ -114,7 +114,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Ok(mut made) => made.functions.pop(),
                 Err(reason) => {
                     reims_vgpu_vulkan::counted_warn!(
-                        FUNCTION_HANDLE_UNMADE, target: "reims_vgpu::graphics", kind: reason,
+                        FUNCTION_HANDLE_UNMADE, kind: reason,
                         "function handle {obj_id:#x} of pipeline state {pipeline_obj_id:#x} not \
                          made: {reason}"
                     );

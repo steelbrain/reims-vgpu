@@ -317,7 +317,6 @@ impl Shared {
         if !self.vt_full.swap(true, Ordering::Relaxed) {
             drop(ring);
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "the VideoToolbox ring {refused}: the host's messages to the guest's VideoToolbox \
                  go onto the control completion ring until it has room"
             );

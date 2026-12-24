@@ -449,7 +449,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             })
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "shared event named {:#x} was not set past every value at its last hold's going: \
                  {raise}",
                 m.name

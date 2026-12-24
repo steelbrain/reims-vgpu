@@ -295,7 +295,7 @@ pub(super) unsafe fn input_method_off(window: *mut SDL_Window, title: &str) {
     };
     if let Some(why) = refused {
         log::warn!(
-            target: "reims_vgpu_window", kind:% = why;
+            kind:% = why;
             "window {title:?}: the host's input method stays on ({why}), so it can compose the \
              keys typed in it"
         );
@@ -325,10 +325,7 @@ pub(super) unsafe fn hold_session(hwnd: *mut c_void) {
     let before =
         unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, session_proc as *const () as isize) };
     if before == 0 {
-        log::warn!(
-            target: "reims_vgpu_window",
-            "a window can't hold a restart of Windows, which then turns the VM off at once"
-        );
+        log::warn!("a window can't hold a restart of Windows, which then turns the VM off at once");
         return;
     }
     // SAFETY: the window's own procedure, as Windows gave it: a function, not 0.
@@ -354,7 +351,7 @@ unsafe extern "system" fn session_proc(
     // SAFETY: a window of this thread's, and a NUL-terminated string, copied.
     let shown = unsafe { ShutdownBlockReasonCreate(hwnd, wide(reason).as_ptr()) } != 0;
     log::info!(
-        target: "reims_vgpu_window", shown;
+        shown;
         "Windows asks to end the session: the VM runs, so the window says no"
     );
     FALSE as LRESULT
@@ -709,7 +706,6 @@ impl FullScreenMark {
         match unsafe { Self::mark(hwnd) } {
             Ok(mark) => {
                 log::info!(
-                    target: "reims_vgpu_window",
                     "window {title:?}: marked full screen to the shell, so a taskbar set to hide \
                      itself stays down over it"
                 );
@@ -789,7 +785,6 @@ impl Drop for FullScreenMark {
         };
         if unmarked < 0 {
             log::debug!(
-                target: "reims_vgpu_window",
                 "the shell's full-screen mark was not taken away: {}",
                 hresult(unmarked)
             );
@@ -821,7 +816,7 @@ unsafe fn let_go(list: Option<NonNull<TaskbarList2>>, uninitialize: bool) {
 fn unmarked(title: &str, step: &str, refused: Option<HRESULT>) {
     let refused = refused.map_or_else(String::new, |r| format!(": {}", hresult(r)));
     log::warn!(
-        target: "reims_vgpu_window", kind:% = "no full-screen mark";
+        kind:% = "no full-screen mark";
         "window {title:?}: not marked full screen to the shell ({step}{refused}), so a taskbar \
          set to hide itself can come up over it"
     );

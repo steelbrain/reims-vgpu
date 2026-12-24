@@ -112,9 +112,10 @@ fn posted(record: RgfxCbComplete) -> RgfxCbComplete {
     if record.status != RGFX_CB_OK {
         let code = failed_code(record.status, record.error_code);
         reims_vgpu_vulkan::counted_warn!(
-            code, target: "reims_vgpu::graphics::completion",
+            code,
             "a command buffer's completion tells the guest it failed, status {} and code {}",
-            record.status, record.error_code
+            record.status,
+            record.error_code
         );
     }
     record
@@ -148,7 +149,6 @@ fn cb_status(error: Option<&NsErrorText>) -> (u32, u32) {
         Some(status) => (status, e.code as u32),
         None => {
             log::debug!(
-                target: "reims_vgpu::graphics",
                 "a command buffer failed with {} code {}, which Metal never gives one: it fails \
                  as Metal's internal error",
                 e.domain,

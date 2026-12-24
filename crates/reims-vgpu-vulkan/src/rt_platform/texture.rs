@@ -1889,7 +1889,6 @@ fn counted_copy(bytes: usize) {
     crate::answer::count_measure_by(COPY_BYTES_CODE, u64::try_from(bytes).unwrap_or(u64::MAX));
     if first_time!() {
         log::warn!(
-            target: "reims_vgpu_vulkan::rt_platform",
             "{REPLACE}: the guest's bytes are copied before metal2vulkan-runtime takes them, a \
              copy Metal does not make ({COPY_CODE}), counted from here"
         );

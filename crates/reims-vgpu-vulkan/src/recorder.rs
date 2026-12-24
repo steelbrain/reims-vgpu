@@ -369,11 +369,7 @@ pub fn start_from_env() {
         && state.open()
     {
         ON.store(true, Ordering::Release);
-        log::info!(
-            target: "reims_vgpu_vulkan::recorder",
-            "recording the platform's calls to {}",
-            state.base.display()
-        );
+        log::info!("recording the platform's calls to {}", state.base.display());
     }
 }
 
@@ -2054,7 +2050,7 @@ impl Segments {
             self.next += 1;
             self.file = std::fs::File::create(&path)
                 .inspect_err(|e| {
-                    log::warn!(target: "reims_vgpu_vulkan::recorder", "{}: {e}", path.display());
+                    log::warn!("{}: {e}", path.display());
                 })
                 .ok();
             self.written = 0;
@@ -2130,13 +2126,13 @@ impl State {
             .transpose()
             .and_then(|_| std::fs::create_dir_all(&self.blobs_dir));
         if let Err(e) = made {
-            log::warn!(target: "reims_vgpu_vulkan::recorder", "{ENV_VAR}: {e}");
+            log::warn!("{ENV_VAR}: {e}");
             return false;
         }
         std::thread::Builder::new()
             .name("reims-vgpu.recorder".to_owned())
             .spawn(move || self.write_loop())
-            .inspect_err(|e| log::warn!(target: "reims_vgpu_vulkan::recorder", "{ENV_VAR}: {e}"))
+            .inspect_err(|e| log::warn!("{ENV_VAR}: {e}"))
             .is_ok()
     }
 

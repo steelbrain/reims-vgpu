@@ -209,7 +209,6 @@ impl ColorStaging {
     pub(crate) fn take(&mut self) -> Option<ColorChange> {
         if self.building.iter().any(Option::is_some) {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "a present came before every part of a display colour stage: the stage keeps its \
                  table"
             );

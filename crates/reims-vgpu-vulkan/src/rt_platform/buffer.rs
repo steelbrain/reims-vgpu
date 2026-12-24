@@ -3264,7 +3264,8 @@ fn tiled_levels_gap(sel: &'static str, d: &rt::TextureDescriptor, error: &rt::Er
         return false;
     }
     counted!(
-        warn, TILED_LEVELS_GAP_CODE, target: "reims_vgpu_vulkan::rt_platform",
+        warn,
+        TILED_LEVELS_GAP_CODE,
         "{sel}: a tiled texture of {} levels of {:?}, a {} format, {}x{}: level 0 alone, by \
          the platform's own take, as the runtime makes no such levels (Gap::{gap}), where \
          the x86 Macs make them ({TILED_LEVELS_GAP_CODE}), counted from here",

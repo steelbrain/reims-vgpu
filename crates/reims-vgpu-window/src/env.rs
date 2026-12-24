@@ -143,7 +143,6 @@ pub fn settings() -> &'static Settings {
         // Read once, here: an unusable endpoint is logged once, and neither value is logged.
         if drop_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drop_url.is_none() {
             log::warn!(
-                target: "reims_vgpu_window",
                 "{HOST_DROP_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drop stays off"
             );
         }

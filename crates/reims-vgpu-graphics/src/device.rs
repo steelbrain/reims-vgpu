@@ -2752,10 +2752,7 @@ impl Device {
         if let Some(display) = shared.displays.first() {
             display.wake_refresh();
         }
-        log::info!(
-            target: "reims_vgpu_graphics",
-            "the host asked the guest to shut down (STOP_REQUEST)"
-        );
+        log::info!("the host asked the guest to shut down (STOP_REQUEST)");
         true
     }
 
@@ -2835,7 +2832,6 @@ impl Device {
         // A plug wakes its refresh thread from its wait ([`Shared::wait_unplugged`]).
         display.woken.notify_all();
         log::info!(
-            target: "reims_vgpu_graphics",
             "display {id} {}",
             if connected { "plugged in" } else { "unplugged" }
         );
@@ -3835,7 +3831,6 @@ impl Shared {
     fn other_access(&self) {
         if let Some(gap) = self.version_watch.other_access(now_ns) {
             log::info!(
-                target: "reims_vgpu_graphics",
                 "the guest's driver went on {} us after its read of VERSION",
                 gap / 1000
             );
@@ -3848,7 +3843,6 @@ impl Shared {
         let epoch = self.epoch.load(Ordering::Acquire);
         if self.version_watch.left(self.started(), epoch, now) {
             log::info!(
-                target: "reims_vgpu_graphics",
                 "the guest's driver read VERSION and touched no other register for {} s: it left \
                  the device",
                 guest_drivers::LEFT_AFTER.as_secs()
@@ -4435,7 +4429,6 @@ impl Shared {
         if told_here {
             // The guest moved its cursor where it was told: a later move elsewhere is told anew.
             log::debug!(
-                target: "reims_vgpu_graphics",
                 "the guest's cursor showed on display {id} {} us after the POINTER_OVER",
                 now_ns().saturating_sub(pointer.told_at) / 1000
             );
@@ -4999,7 +4992,6 @@ impl Shared {
                 pointer.owed = None;
                 if post == Post::Done && pointer.crossed_hidden(event.display) {
                     log::debug!(
-                        target: "reims_vgpu_graphics",
                         "the guest's cursor, hidden on every display in a hide that is no \
                          game's, is taken to be on display {} once its POINTER_OVER is posted",
                         event.display
@@ -5208,7 +5200,7 @@ impl Shared {
             }
             self.host.device_reset();
             // At debug: reims-vgpu's own line of the reset, at info, carries its counts.
-            log::debug!(target: "reims_vgpu_graphics", "the device was reset");
+            log::debug!("the device was reset");
         }
         true
     }
@@ -5384,7 +5376,7 @@ impl Shared {
                 }
                 Err(broken) => {
                     log::error!(
-                        target: "reims_vgpu_graphics", kind:% = broken;
+                        kind:% = broken;
                         "the control submission ring is broken ({broken}): it takes nothing \
                          more until the device is reset"
                     );
@@ -5451,7 +5443,6 @@ impl Shared {
         });
         if let Err(e) = started {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "{} could not be started ({e}): the messages of {key:?}'s lane are carried out on \
                  the control thread",
                 lanes::thread_name(index)
@@ -5509,7 +5500,6 @@ impl Shared {
     /// ([`now_ns`]) went on.
     fn post_waited(&self, since_ns: u64) {
         log::warn!(
-            target: "reims_vgpu_graphics",
             "a post onto the full control completion ring waited {:.1} ms for room",
             now_ns().saturating_sub(since_ns) as f64 / 1e6
         );
@@ -5521,7 +5511,6 @@ impl Shared {
     fn control_ring_filled(&self, message: &[u8]) {
         let ty = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(header, _)| header.r#type);
         log::warn!(
-            target: "reims_vgpu_graphics",
             "the control completion ring is full: a message of type {ty:#x} found no room, and \
              ring 0's answers and events wait for the guest to take more"
         );
@@ -5534,7 +5523,6 @@ impl Shared {
     /// first ([`Self::control_ring_filled`]).
     fn control_ring_goes_on(full_ns: u64, dropped: u64) {
         log::warn!(
-            target: "reims_vgpu_graphics",
             "the control completion ring has room again: it was full for {:.1} ms, with {dropped} \
              VBLANKs dropped",
             full_ns as f64 / 1e6
@@ -5617,7 +5605,7 @@ impl Shared {
             }
             Posted::Broken(broken) => {
                 log::warn!(
-                    target: "reims_vgpu_graphics", kind:% = broken;
+                    kind:% = broken;
                     "the control completion ring is broken ({broken}): an event is dropped"
                 );
                 return Post::Dropped;
@@ -5692,7 +5680,7 @@ impl Shared {
         }
         self.host.context_closed(context, answer);
         // At debug: reims-vgpu's own line of the close, at info, says what it let go of.
-        log::debug!(target: "reims_vgpu_graphics", "context {context} closed");
+        log::debug!("context {context} closed");
     }
 
     /// `BLOCK_GRANT`: the region keeps the block as its context's, where it lies in the
@@ -5708,10 +5696,10 @@ impl Shared {
             && !within(RGFX_ALLOCATIONS_OFFSET, RGFX_CONTEXT_ALLOCATIONS_OFFSET)
         {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "a BLOCK_GRANT of {:#x} bytes at {:#x} lies outside the processes' blocks and the \
                  scanout: ignored",
-                grant.size, grant.offset
+                grant.size,
+                grant.offset
             );
             return;
         }
@@ -5727,10 +5715,14 @@ impl Shared {
             || share.offset.checked_add(share.size).is_none_or(|e| e > end)
         {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "a {} of {:#x} bytes at {:#x} lies outside the processes' blocks: ignored",
-                if holds { "BLOCK_SHARE" } else { "BLOCK_UNSHARE" },
-                share.size, share.offset
+                if holds {
+                    "BLOCK_SHARE"
+                } else {
+                    "BLOCK_UNSHARE"
+                },
+                share.size,
+                share.offset
             );
             return;
         }
@@ -5760,10 +5752,12 @@ impl Shared {
     ) -> Option<u32> {
         let Some(runs) = page_runs(&self.region, pages) else {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "a SURFACE_PAGES of {} runs at {:#x} for the block of {:#x} bytes at {:#x} lies \
                  outside it: the block gets no view of its surface's pages",
-                pages.run_count, pages.runs_offset, pages.block_size, pages.block_offset
+                pages.run_count,
+                pages.runs_offset,
+                pages.block_size,
+                pages.block_offset
             );
             return Some(RGFX_STATUS_INVALID_ARGUMENT);
         };
@@ -5873,7 +5867,6 @@ impl Shared {
         }
         if context != 0 && !self.pages_bound.swap(true, Ordering::Relaxed) {
             log::info!(
-                target: "reims_vgpu_graphics",
                 "the guest binds its first doorbell page, {page}, to context {context}: its \
                  processes ring their queues at their pages"
             );
@@ -5922,7 +5915,7 @@ impl Shared {
         if context == 0 || !offset.is_multiple_of(page_size) {
             self.pages_dropped.fetch_add(1, Ordering::Relaxed);
             log::warn!(
-                target: "reims_vgpu_graphics", kind = "unbound";
+                kind = "unbound";
                 "a doorbell page write at {offset:#x} names no bound page's doorbell: dropped"
             );
             return;
@@ -5939,7 +5932,7 @@ impl Shared {
         if foreign {
             self.pages_dropped.fetch_add(1, Ordering::Relaxed);
             log::warn!(
-                target: "reims_vgpu_graphics", kind = "foreign";
+                kind = "foreign";
                 "doorbell page {page}, context {context}'s: a write of ring {ring_id:#x}, not one \
                  of the context's, is dropped"
             );
@@ -6203,9 +6196,9 @@ impl Shared {
         let refused_flags = flags & !self.queue_flags_allowed();
         if refused_flags != 0 {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "queue {:#x}: it asks for flags {refused_flags:#x}, which the host does not \
-                 carry out or whose feature the driver did not take, so it is refused", q.obj_id
+                 carry out or whose feature the driver did not take, so it is refused",
+                q.obj_id
             );
             return RGFX_STATUS_INVALID_ARGUMENT;
         }
@@ -6215,9 +6208,9 @@ impl Shared {
         let max_command_buffer_count = if flags & RGFX_QUEUE_COUNT != 0 {
             if tail.max_command_buffer_count == 0 {
                 log::warn!(
-                    target: "reims_vgpu_graphics",
                     "queue {:#x}: its create carries a maxCommandBufferCount of 0, so it is \
-                     refused", q.obj_id
+                     refused",
+                    q.obj_id
                 );
                 return RGFX_STATUS_INVALID_ARGUMENT;
             }
@@ -6227,10 +6220,12 @@ impl Shared {
         };
         let Some((submit_at, complete_at)) = self.validate_rings(q) else {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "queue {:#x}: its ring parameters are refused (submit {:#x}/{}, complete \
                  {:#x}/{}; a ring must lie whole in one block of its process's)",
-                q.obj_id, q.submit_offset, q.submit_data_size, q.complete_offset,
+                q.obj_id,
+                q.submit_offset,
+                q.submit_data_size,
+                q.complete_offset,
                 q.complete_data_size
             );
             return RGFX_STATUS_INVALID_ARGUMENT;
@@ -6239,10 +6234,7 @@ impl Shared {
             return RGFX_STATUS_INVALID_ARGUMENT;
         };
         let Some(wake) = Wake::new() else {
-            log::error!(
-                target: "reims_vgpu_graphics",
-                "queue {:#x}: no wake pipe; it is refused", q.obj_id
-            );
+            log::error!("queue {:#x}: no wake pipe; it is refused", q.obj_id);
             return RGFX_STATUS_INVALID_ARGUMENT;
         };
         // A guest that rings an asking buffer's doorbell apart from the rest lets the host take
@@ -6341,10 +6333,7 @@ impl Shared {
                 queues.serving.retain(|q| !Arc::ptr_eq(q, &queue));
             }
             self.unroute(&queue);
-            log::error!(
-                target: "reims_vgpu_graphics",
-                "queue {:#x}: no service thread; it is refused", q.obj_id
-            );
+            log::error!("queue {:#x}: no service thread; it is refused", q.obj_id);
             return RGFX_STATUS_INVALID_ARGUMENT;
         }
         // Before the answer: a buffer of another queue may name this one's from then on. Its
@@ -6386,7 +6375,7 @@ impl Shared {
             .is_err()
         {
             log::warn!(
-                target: "reims_vgpu_graphics", kind = "full";
+                kind = "full";
                 "queue {:#x}: the device routes {MAX_DOORBELL_ROUTES} queues' doorbells to the \
                  host already, so this one's runs on the guest's vCPU", queue.obj_id
             );
@@ -6399,7 +6388,7 @@ impl Shared {
         {
             self.routes.fetch_sub(1, Ordering::AcqRel);
             log::warn!(
-                target: "reims_vgpu_graphics", kind = "refused";
+                kind = "refused";
                 "queue {:#x}: the host refused its doorbell's route, so its doorbell runs on the \
                  guest's vCPU", queue.obj_id
             );
@@ -6719,7 +6708,7 @@ impl Shared {
                 }
                 if let Err(broken) = &next {
                     log::error!(
-                        target: "reims_vgpu_graphics", kind:% = broken;
+                        kind:% = broken;
                         "queue {:#x}'s submission ring is broken ({broken}): it takes nothing \
                          more until the device is reset", queue.obj_id
                     );
@@ -6750,10 +6739,11 @@ impl Shared {
                     // through the kext, which checks that its sender owns the object it names.
                     // Refused here, and the ring goes on.
                     log::warn!(
-                        target: "reims_vgpu_graphics",
                         "queue {:#x}'s submission ring carried a message of type {:#x} \
                          (seqno {}), which it may not carry: refused",
-                        queue.obj_id, message.header.r#type, message.header.seqno
+                        queue.obj_id,
+                        message.header.r#type,
+                        message.header.seqno
                     );
                     continue;
                 }
@@ -6876,11 +6866,11 @@ impl Shared {
                     Some(message) => message,
                     None => {
                         log::warn!(
-                            target: "reims_vgpu_graphics",
                             "queue {:#x}'s submission ring carried a COMMAND_BUFFER_IN_REGION \
                              (seqno {}) that names no whole COMMAND_BUFFER in a block of its \
                              process's: refused",
-                            queue.obj_id, message.header.seqno
+                            queue.obj_id,
+                            message.header.seqno
                         );
                         queue.forget(message.header.seqno);
                         continue;
@@ -7128,7 +7118,6 @@ impl Shared {
         let ty = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(header, _)| header.r#type);
         let thread = std::thread::current();
         log::warn!(
-            target: "reims_vgpu_graphics",
             "queue {:#x}'s completion ring is full: a message of type {ty:#x} found no room, and \
              its posts that wait for room wait for the guest to take more, on {}",
             queue.obj_id,
@@ -7142,7 +7131,6 @@ impl Shared {
     fn queue_post_waited(&self, queue: &QueueShared, since_ns: u64) {
         let thread = std::thread::current();
         log::warn!(
-            target: "reims_vgpu_graphics",
             "a post onto queue {:#x}'s full completion ring waited {:.1} ms for room, on {}",
             queue.obj_id,
             now_ns().saturating_sub(since_ns) as f64 / 1e6,
@@ -7185,7 +7173,7 @@ impl Shared {
                 Posted::NoRoom => return Post::NoRoom,
                 Posted::Broken(broken) => {
                     log::warn!(
-                        target: "reims_vgpu_graphics", kind:% = broken;
+                        kind:% = broken;
                         "queue {:#x}'s completion ring is broken ({broken}): an event is dropped",
                         queue.obj_id
                     );
@@ -7505,7 +7493,6 @@ impl Shared {
             self.host.scanout_written(id, None);
         }
         log::info!(
-            target: "reims_vgpu_graphics",
             "display {id}: the watch of the scanout's pages ended after {:.3} s ({why}): {} \
              refreshes asked the host's dirty log, {} found the scanout written, {} showed it (at \
              most {SCANOUT_REDRAWS_A_SECOND} a second)",
@@ -7587,7 +7574,6 @@ impl Shared {
             if posted == Post::NoRoom {
                 self.control_full_dropped.fetch_add(1, Ordering::Relaxed);
                 log::warn!(
-                    target: "reims_vgpu_graphics",
                     "the VBLANK of refresh {count} found the control completion ring full and \
                      was dropped: the next carries the count"
                 );
@@ -8093,7 +8079,6 @@ impl Shared {
         let untold = std::mem::take(&mut *queue.untold.lock());
         if untold.spells > 0 {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "queue {:#x}'s completion ring is full: posts that wait for nothing hand their \
                  records to its service thread, which posts them as the guest takes more",
                 queue.obj_id
@@ -8104,7 +8089,6 @@ impl Shared {
         }
         if untold.waits > 0 {
             log::warn!(
-                target: "reims_vgpu_graphics",
                 "{} records handed over onto queue {:#x}'s full completion ring waited for room, \
                  the longest {:.1} ms",
                 untold.waits,

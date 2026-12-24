@@ -89,9 +89,6 @@ pub(crate) const FIRST_USE_WAITS_CODE: &str = "slow-answer-first-use-waits";
 
 static OVER_MAKE_LONGEST: Most = Most::new(OVER_MAKE_MAX_NS_CODE);
 
-/// The log target of the lines.
-const TARGET: &str = "reims_vgpu::graphics";
-
 thread_local! {
     /// The split of the answer this thread is giving ([`answering`]).
     static ANSWERING: Cell<Option<Split>> = const { Cell::new(None) };
@@ -538,7 +535,7 @@ pub(crate) fn slow(kind: u32, took_ns: u64) {
         name(kind).to_owned()
     };
     if let Some(line) = counted(kind, took_ns, end, &makes, waits, split, thread) {
-        log::info!(target: TARGET, kind:% = of; "{line}");
+        log::info!(kind:% = of; "{line}");
     }
 }
 

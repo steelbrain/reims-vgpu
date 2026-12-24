@@ -481,7 +481,7 @@ pub(crate) fn answered(answer: Answer) -> Step {
         (Answer::Cancel, _) => "the close is cancelled, or its window ended: the host is not told",
         (Answer::Unshown, _) => "no question showed: the host is not told, and the VM runs on",
     };
-    log::info!(target: "reims_vgpu_window", "{said}");
+    log::info!("{said}");
     next
 }
 

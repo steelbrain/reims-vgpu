@@ -833,10 +833,7 @@ fn start_counts_thread() {
             .name("reims-vgpu.counts".into())
             .spawn(rewrite_counts);
         if let Err(e) = made {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "no thread to write the counts again as they change: {e}"
-            );
+            log::warn!("no thread to write the counts again as they change: {e}");
         }
     });
 }
@@ -977,7 +974,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 decoder.set_guest_memory(memory, lease);
                 if !decoder.surface_pages_available() {
                     log::warn!(
-                        target: "reims_vgpu::graphics",
                         "the host's memory pages are {} KiB: the guest's surfaces and buffers are \
                          copied, not used in place, which is slower (a kernel of 4 or 16 KiB \
                          pages uses them in place)",
@@ -1173,7 +1169,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             });
             if deferred_budget != 0 {
                 log::info!(
-                    target: "reims_vgpu::graphics",
                     "IOSurface device caches: {} MiB at most, of the {} MiB of memory the GPU {}",
                     cache_budget >> 20,
                     own_memory >> 20,
@@ -1427,10 +1422,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                             &shown,
                             false,
                         );
-                        log::info!(
-                            target: "reims_vgpu::graphics",
-                            "display {display}'s window opens at the device's start"
-                        );
+                        log::info!("display {display}'s window opens at the device's start");
                         by_display.push(Some(link.weak()));
                         windows.push(Some(link));
                         Arc::new(screen)
@@ -1591,7 +1583,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         } else {
             "the VM paused for want of room on the host's disk runs again"
         };
-        log::info!(target: "reims_vgpu::graphics", "{said}");
+        log::info!("{said}");
         reims_vgpu_window::vm_disk_full(full);
         self.tell_windows();
     }
@@ -1605,7 +1597,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         } else {
             "the VM the hypervisor could not go on with runs again"
         };
-        log::info!(target: "reims_vgpu::graphics", "{said}");
+        log::info!("{said}");
         reims_vgpu_window::vm_failed(failed);
         self.tell_windows();
     }
@@ -1771,7 +1763,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // A plug opens the window before the guest is told, so the mode it then asks for is
             // the window's; an unplug tells the guest before the window closes.
             if connected {
-                log::info!(target: "reims_vgpu::graphics", "display {at}'s window opens at a plug");
+                log::info!("display {at}'s window opens at a plug");
                 self.open_window(at, None);
             }
             (self.device.set_connected(display, connected)).map_err(|_| Error::InvalidArgument)?;
@@ -1905,10 +1897,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let plugged = self.device.connected(id) == Some(true);
             let open = self.windows.lock().get(at).is_some_and(Option::is_some);
             if plugged && !open {
-                log::info!(
-                    target: "reims_vgpu::graphics",
-                    "display {at}'s window opens at {when}"
-                );
+                log::info!("display {at}'s window opens at {when}");
                 self.open_window(at, displays.get(at).and_then(told_first));
             }
         }
@@ -2288,9 +2277,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let texture_bytes = to.written - ahead;
             to.raw(&snapshot::SNAPSHOT_END)?;
             log::info!(
-                target: "reims_vgpu::graphics",
                 "snapshot_save done in {:.2}s (export={:.2}s): total={} B, header={header} B, records={n_records}, libraries={n_libraries}, scanouts={scanout_bytes} B, pool={pool_bytes} B, private={private_bytes} B, textures={} ({texture_bytes} B), unattached_caches={} ({:.1} MiB), objects: {}",
-                control.pool.now().saturating_duration_since(started).as_secs_f64(),
+                control
+                    .pool
+                    .now()
+                    .saturating_duration_since(started)
+                    .as_secs_f64(),
                 export_time.as_secs_f64(),
                 to.written,
                 snap.texture_contents.len(),
@@ -2434,7 +2426,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`snapshot::VgpuSnapshot::read_back`]), with its error line.
     fn not_whole(why: &str) -> Refused {
         log::error!(
-            target: "reims_vgpu::graphics", kind:% = why;
+            kind:% = why;
             "a load would refuse the finished snapshot: {why}"
         );
         // The tests have no log.
@@ -2646,9 +2638,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     let watermark = qs.taken_seqno.max(qs.taken_buffer_seqno);
                     if watermark > 0 {
                         log::info!(
-                            target: "reims_vgpu::graphics",
                             "restoring queue {:#x} watermark={watermark} (taken={} buf={})",
-                            q.obj_id, qs.taken_seqno, qs.taken_buffer_seqno
+                            q.obj_id,
+                            qs.taken_seqno,
+                            qs.taken_buffer_seqno
                         );
                         decoder.restore_queue_watermark(q.obj_id, watermark);
                         control.presents.restore_finished(q.obj_id, watermark);
@@ -2671,7 +2664,6 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
 
             log::info!(
-                target: "reims_vgpu::graphics",
                 "snapshot_load summary: dev_queues={} surface_pages={} records={} presented={:?} events={} shared_events={} bufs={} caches={}",
                 dev_snap.queues.len(),
                 n_surface_pages,
@@ -3450,7 +3442,7 @@ impl<P: Platform> Presented<P> {
             reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(earlier))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the display's earlier copy was let go of at a release, and its release was \
                  refused: {refusal}"
             );
@@ -3467,7 +3459,7 @@ impl<P: Platform> Presented<P> {
         let made = refusing(|| Ok(device.new_texture(&descriptor)));
         let texture = made.unwrap_or_else(|raise| {
             log::debug!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "the display's copy's texture, {width}x{height} of pixel format {format}, was \
                  refused: {raise}"
             );
@@ -3625,7 +3617,6 @@ impl<P: Platform> Presented<P> {
             let id = self.surface_id.swap(0, Ordering::AcqRel);
             self.changed();
             log::info!(
-                target: "reims_vgpu::graphics",
                 "the display shows IOSurface 0 (was {id}; 0 is the scanout): its block was \
                  released and no copy of it was made"
             );
@@ -3682,7 +3673,6 @@ impl<P: Platform> Presented<P> {
             next.apply(change);
             if next.is_identity() != shown.1.is_identity() {
                 log::info!(
-                    target: "reims_vgpu::graphics",
                     "the display's colour is {}",
                     if next.is_identity() {
                         "the identity again"
@@ -3742,10 +3732,7 @@ impl<P: Platform> Presented<P> {
         // a run that counts the display's flips names (`reims_vgpu::graphics::shown=debug`); only
         // a change between the scanout and a surface is an info line too.
         if previous != id && (previous == 0 || id == 0) {
-            log::info!(
-                target: "reims_vgpu::graphics",
-                "the display shows IOSurface {id} (was {previous}; 0 is the scanout)"
-            );
+            log::info!("the display shows IOSurface {id} (was {previous}; 0 is the scanout)");
         } else if previous != id {
             log::debug!(
                 target: "reims_vgpu::graphics::shown",
@@ -3781,7 +3768,7 @@ impl<P: Platform> Presented<P> {
                 reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop((texture, view)))
             {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = refusal;
+                    kind:% = refusal;
                     "the texture of IOSurface {id} was let go of at {at}, and its release was \
                      refused: {refusal}"
                 );
@@ -3830,7 +3817,7 @@ impl<P: Platform> Presented<P> {
             reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(shown))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the texture of IOSurface {previous} was let go of at the device's reset, and its \
                  release was refused: {refusal}"
             );
@@ -3923,7 +3910,6 @@ impl<P: Platform> Presented<P> {
         if *formats != Some((surface, drawable)) {
             *formats = Some((surface, drawable));
             log::info!(
-                target: "reims_vgpu::graphics",
                 "the presented IOSurface's texture has pixel format {surface}, the window's \
                  drawable {drawable}"
             );
@@ -3935,7 +3921,6 @@ impl<P: Platform> Presented<P> {
     pub(crate) fn refuse_draw(&self, surface: u64, drawable: u64) {
         if !self.refused.swap(true, Ordering::AcqRel) {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the platform refused the draw of the presented IOSurface's texture (pixel \
                  format {surface}) into the window's drawable (pixel format {drawable}): the \
                  scanout shows instead until a later draw goes through"
@@ -4177,10 +4162,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             decoder.let_go_later(closed, drain, move |closed| {
                 m.letting_go(closed.objects(), || closed.let_go());
             });
-            log::info!(
-                target: "reims_vgpu::graphics",
-                "context {context} closed: {dropped} objects dropped"
-            );
+            log::info!("context {context} closed: {dropped} objects dropped");
         });
     }
 
@@ -4275,7 +4257,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 });
                 if !landed {
                     log::warn!(
-                        target: "reims_vgpu::graphics",
                         "the device's reset waited {RESET_SETTLE_BOUND:?} for the surfaces' \
                          copies into the guest's memory begun before it, and went on without them"
                     );
@@ -4297,7 +4278,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         ));
                     }
                     log::info!(
-                        target: "reims_vgpu::graphics",
                         "the device's reset waited {ms:.1} ms for the {walks} queue walks begun \
                          before it ({:.1} ms) and the {} command buffers committed to the GPU \
                          before it, {:.1} ms at most with none of them completing",
@@ -4425,7 +4405,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 trail::write();
             }
             log::info!(
-                target: "reims_vgpu::graphics",
                 "the device was reset: {dropped} objects of {} contexts dropped",
                 contexts.len()
             );
@@ -4473,10 +4452,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if decoder.span_in_use(release.offset, release.size) {
             drop(decoder);
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "context {} freed its block of {:#x} bytes at {:#x} while an object lies in it: \
                  the block is kept",
-                release.context, release.size, release.offset
+                release.context,
+                release.size,
+                release.offset
             );
             let refused = trail::Kind::ReleaseAnswered {
                 refused: true,
@@ -4568,7 +4548,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }),
                 Box::new(move |raise| {
                     log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = raise;
+                        kind:% = raise;
                         "the block at {offset:#x}: the platform raised at its device cache's \
                          write back ({raise:?})"
                     );
@@ -4606,7 +4586,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 ),
                 None => {
                     log::warn!(
-                        target: "reims_vgpu::graphics",
                         "context {context} asked for {length:#x} bytes of the Shared pool, which \
                          has no room for them: refused"
                     );
@@ -4644,10 +4623,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Give::NotFound => answer.answer(RGFX_STATUS_NOT_FOUND),
             Give::InUse => {
                 log::warn!(
-                    target: "reims_vgpu::graphics",
                     "context {} gave back its block of the Shared pool of {:#x} bytes at {:#x} \
                      while an object lies in it: the block is kept",
-                    give.context, give.length, give.pool_offset
+                    give.context,
+                    give.length,
+                    give.pool_offset
                 );
                 answer.answer(RGFX_STATUS_REFUSED);
             }
@@ -4701,7 +4681,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Ok((gpu_address, length)) => {
                 if first_time!() {
                     log::info!(
-                        target: "reims_vgpu::graphics",
                         "the first Private block: context {context}'s, {length:#x} bytes at \
                          {gpu_address:#x}"
                     );
@@ -4711,7 +4690,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Err(PrivateTakeError::Invalid) => answer.answer(RGFX_STATUS_INVALID_ARGUMENT, 0, 0),
             Err(PrivateTakeError::Refused) => {
                 log::warn!(
-                    target: "reims_vgpu::graphics",
                     "context {context} asked for a Private block of {asked:#x} bytes, for which \
                      no block or address is left: refused"
                 );
@@ -4738,10 +4716,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             PrivateGive::NotFound => answer.answer(RGFX_STATUS_NOT_FOUND),
             PrivateGive::InUse => {
                 log::warn!(
-                    target: "reims_vgpu::graphics",
                     "context {} gave back its Private block of {:#x} bytes at {:#x} while an \
                      object lies in it: the block is kept",
-                    give.context, give.length, give.gpu_address
+                    give.context,
+                    give.length,
+                    give.gpu_address
                 );
                 answer.answer(RGFX_STATUS_REFUSED);
             }
@@ -4981,7 +4960,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// The refusal of a load that did not make `what` again, with its error line.
     fn not_made_again(what: &str) -> Refused {
         log::error!(
-            target: "reims_vgpu::graphics", kind:% = what;
+            kind:% = what;
             "a load could not make one of the guest's GPU objects again: {what}"
         );
         // The tests have no log.
@@ -5553,7 +5532,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Ok(Err(DecodeError::ContextClosed)) => {
                 let (ty, seqno, obj_id) = message_identity(message);
                 log::debug!(
-                    target: "reims_vgpu::graphics",
                     "a message (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) of a context \
                      closed before it came was dropped"
                 );
@@ -5561,7 +5539,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Ok(Err(e)) => {
                 let (ty, seqno, obj_id) = message_identity(message);
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:? = e;
+                    kind:? = e;
                     "a message (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was not \
                      carried out: {e:?}"
                 );
@@ -5575,7 +5553,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Err(raise) if self.sender(poster, message).closed_since() => {
                 let (ty, seqno, obj_id) = message_identity(message);
                 log::debug!(
-                    target: "reims_vgpu::graphics",
                     "a message (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted as its \
                      context closed: {raise}"
                 );
@@ -5583,7 +5560,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             Err(raise) => {
                 let (ty, seqno, obj_id) = message_identity(message);
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "a message (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: \
                      {raise}"
                 );
@@ -6025,7 +6002,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 let made = pipeline_create_kind(ty);
                 let class = format!("{e:?} of a {made} create");
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = class;
+                    kind:% = class;
                     "a {made} pipeline create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) \
                      was not carried out: {e:?}"
                 );
@@ -6075,7 +6052,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             match (fill, again) {
                 (Some(fill), Some(again)) if compiled.is_refused() => {
                     log::info!(
-                        target: "reims_vgpu::graphics",
                         "a pipeline create (seqno {}, object {:#x}) waits for its stage's fill",
                         creating.seqno,
                         creating.obj_id
@@ -6114,7 +6090,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 self.pending.finish(creating.ticket);
                 if !poster.try_post(&first.reply().bytes()) {
                     log::debug!(
-                        target: "reims_vgpu::graphics",
                         "a pipeline create (seqno {}, object {:#x}) let go of at its fill's \
                          cancel: its reply found no room",
                         creating.seqno,
@@ -6191,7 +6166,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let Creating { obj_id, seqno, .. } = creating;
         if let Some(reason) = compiled.refusal() {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = reason;
+                kind:% = reason;
                 "a pipeline create (seqno {seqno}, object {obj_id:#x}) was refused: {reason}"
             );
         }
@@ -6340,10 +6315,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let decoder = self.sender(poster, message);
         if ty == RGFX_CMD_SHARED_EVENT_NAME {
             let (seqno, status) = entry::run(|| decoder.name_shared_event(message, listen));
-            log::debug!(
-                target: "reims_vgpu::graphics",
-                "shared event {obj_id:#x} named for other processes: status {status}"
-            );
+            log::debug!("shared event {obj_id:#x} named for other processes: status {status}");
             if let Some(seqno) = seqno {
                 poster.post(complete(seqno, status).as_bytes());
             }
@@ -6351,7 +6323,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let answer = entry::run(|| decoder.import_shared_event(message, listen));
             if let Some(answer) = answer {
                 log::debug!(
-                    target: "reims_vgpu::graphics",
                     "shared event {obj_id:#x} made from another process's: status {}, value {}",
                     answer.status,
                     answer.value
@@ -6376,10 +6347,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if ty == RGFX_CMD_SHARED_TEXTURE_NAME {
             let (seqno, status) =
                 entry::run(|| self.sender(poster, message).name_shared_texture(message));
-            log::debug!(
-                target: "reims_vgpu::graphics",
-                "shared texture {obj_id:#x} named for other processes: status {status}"
-            );
+            log::debug!("shared texture {obj_id:#x} named for other processes: status {status}");
             if let Some(seqno) = seqno {
                 poster.post(complete(seqno, status).as_bytes());
             }
@@ -6390,7 +6358,6 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let answer = self.answer_of(poster, message, what, RGFX_STATUS_NOT_FOUND, ask);
         if let Some(answer) = answer {
             log::debug!(
-                target: "reims_vgpu::graphics",
                 "shared texture {obj_id:#x} opened from another process's: status {}",
                 answer.status
             );
@@ -6414,7 +6381,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         answer.unwrap_or_else(|raise| {
             let (ty, seqno, obj_id) = message_identity(message);
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = format_args!("{what}: {raise}");
+                kind:% = format_args!("{what}: {raise}");
                 "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
             );
             let (header, _) = RgfxMsgHeader::read_from_prefix(message).ok()?;
@@ -6676,7 +6643,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         let (seqno, status) = answer.unwrap_or((Some(seqno), RGFX_STATUS_REFUSED));
         if status != RGFX_STATUS_OK {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = status;
+                kind:% = status;
                 "an argument layout (type {ty:#x}, object {obj_id:#x}) was answered status \
                  {status}"
             );
@@ -6698,7 +6665,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             LibraryStart::Refused { error, answer } => {
                 let (ty, seqno, obj_id) = message_identity(message);
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:? = error;
+                    kind:? = error;
                     "a library create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was not \
                      carried out: {error:?}"
                 );
@@ -6738,7 +6705,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             if status != RGFX_STATUS_OK {
                 let reason = reason.as_deref().unwrap_or("it was cancelled");
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = reason;
+                    kind:% = reason;
                     "a library create (seqno {seqno}, object {obj_id:#x}) was refused: {reason}"
                 );
             }
@@ -6803,7 +6770,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     });
                     filled.unwrap_or_else(|raise| {
                         log::warn!(
-                            target: "reims_vgpu::graphics", kind:% = raise;
+                            kind:% = raise;
                             "IOSurface {iosurface_id}: the platform raised at its device cache's \
                              fill for a present ({raise:?})"
                         );
@@ -6850,7 +6817,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         };
         if let Err(dropped) = staging.lock().part(color, entries) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:? = dropped;
+                kind:? = dropped;
                 "a display colour part of transaction {} (stage {}, entries {} on of {}, {} \
                  carried) was dropped ({dropped:?}): the stage keeps its table",
                 color.transaction_id,
@@ -6935,7 +6902,7 @@ fn release_shown_code(cached: Option<bool>) -> &'static str {
 /// ([`RELEASE_SHOWN_SCANOUT`]), and logs it once a boot (docs/conventions.md).
 fn copy_not_shown(why: &str) {
     reims_vgpu_vulkan::counted_warn!(
-        RELEASE_SHOWN_SCANOUT, target: "reims_vgpu::graphics",
+        RELEASE_SHOWN_SCANOUT,
         "the display's copy of a surface whose block was released was not made ({why}): the \
          display shows the scanout until the guest's next present"
     );
@@ -6953,7 +6920,7 @@ const COPY_USAGE: u64 = 0x11;
 /// over it ([`PRESENT_SURFACE_NO_TEXTURE`]), and logs it once a boot (docs/conventions.md).
 fn present_without_texture(display: usize, iosurface_id: u32) {
     reims_vgpu_vulkan::counted_warn!(
-        PRESENT_SURFACE_NO_TEXTURE, target: "reims_vgpu::graphics",
+        PRESENT_SURFACE_NO_TEXTURE,
         "a present of IOSurface {iosurface_id} on display {display} found no live texture over it, \
          so it was answered INVALID_ARGUMENT with nothing shown"
     );
@@ -6997,7 +6964,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 
     fn guest_bundle(&self, bundle: reims_vgpu_graphics::GuestBundle) {
-        log::info!(target: "reims_vgpu::graphics", "the guest's accelerator found {bundle:?}");
+        log::info!("the guest's accelerator found {bundle:?}");
         if let Some(line) = self.bundle_told.line(bundle) {
             guest_drivers::write(&line);
         }
@@ -7272,7 +7239,6 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
             vt_first(&self.vt_seen, true, reply, None);
             if !link.send(reply) {
                 log::warn!(
-                    target: "reims_vgpu::graphics",
                     "a {}-byte VideoToolbox message to the guest was not sent",
                     reply.len()
                 );
@@ -7331,7 +7297,6 @@ fn with_table_runs(
         // Diagnostics: the first surface of a boot whose runs came in a run table.
         if first_time!() {
             log::info!(
-                target: "reims_vgpu::graphics",
                 "VideoToolbox: a lent surface of {} bytes came with a run table of {} runs \
                  (told once)",
                 surface.surface.length,
@@ -7392,7 +7357,7 @@ impl Drop for GuestSurface {
     fn drop(&mut self) {
         if !self.1.load(Ordering::Relaxed) {
             reims_vgpu_vulkan::counted_warn!(
-                VT_LENDS_DROPPED_HELD, target: "reims_vgpu::graphics",
+                VT_LENDS_DROPPED_HELD,
                 "VideoToolbox: the host dropped lend {} of the guest's surfaces with no rels: the \
                  kext holds it to its stop",
                 self.0.surface.lend
@@ -7456,7 +7421,7 @@ const VT_MESSAGE_REFUSED: &str = "vt-message-refused";
 /// (docs/conventions.md).
 fn vt_message_refused(length: u64, why: &str) {
     reims_vgpu_vulkan::counted_warn!(
-        VT_MESSAGE_REFUSED, target: "reims_vgpu::graphics", kind: why,
+        VT_MESSAGE_REFUSED, kind: why,
         "a VT_MESSAGE of {length} bytes: {why}"
     );
 }
@@ -7514,13 +7479,11 @@ fn vt_first(seen: &VtSeen, to_guest: bool, bytes: &[u8], answered: Option<(i32, 
     let kind = String::from_utf8_lossy(&kind);
     match answered {
         Some((status, replies)) => log::info!(
-            target: "reims_vgpu::graphics",
             "VideoToolbox: the guest's first '{kind}' ({} bytes): status {status}, {replies} \
              replies",
             bytes.len()
         ),
         None => log::info!(
-            target: "reims_vgpu::graphics",
             "VideoToolbox: the host's first '{kind}' to the guest ({} bytes)",
             bytes.len()
         ),
@@ -8595,7 +8558,6 @@ fn download_answers(
     });
     let failed: Box<dyn FnOnce(Raise) + Send> = Box::new(move |raise| {
         log::warn!(
-            target: "reims_vgpu::graphics",
             "the block at {block:#x}: the platform raised at its device cache's download \
              ({raise:?})"
         );
@@ -8667,7 +8629,7 @@ fn not_ok_said(what: &str, message: &[u8], status: u32) {
     }
     let (ty, seqno, obj_id) = message_identity(message);
     log::warn!(
-        target: "reims_vgpu::graphics", kind:% = what;
+        kind:% = what;
         "{what} (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was answered status {status}"
     );
 }
@@ -8678,7 +8640,7 @@ fn not_ok_said(what: &str, message: &[u8], status: u32) {
 fn dynamic_library_failed(ty: u32, seqno: u64, obj_id: u64, status: u32) {
     let name = status_name(status);
     reims_vgpu_vulkan::counted_warn!(
-        DYNAMIC_LIBRARY_CREATE_FAILED, target: "reims_vgpu::graphics", kind: name,
+        DYNAMIC_LIBRARY_CREATE_FAILED, kind: name,
         "a dynamic library create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was answered \
          {name} ({status})"
     );

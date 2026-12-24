@@ -397,7 +397,6 @@ impl Presenting {
         if !self.renewals.after(drawn) {
             if !self.shown() {
                 log::warn!(
-                    target: "reims_vgpu_window",
                     "the window's presenter ended {RENEWALS} times in a row: the window stays empty"
                 );
                 self.end("its swapchain ended again and again");
@@ -405,16 +404,12 @@ impl Presenting {
             }
             // Written once, however long it lasts (`reims_vgpu_vulkan::core::logging`).
             log::warn!(
-                target: "reims_vgpu_window",
                 "the window's surface is gone and the window system gives no other that shows: the \
                  window keeps its last frame, and asks again each second"
             );
             self.later = Some(now().saturating_add(LATER));
         } else if drawn == Drawn::Presented && failed > RENEWALS {
-            log::info!(
-                target: "reims_vgpu_window",
-                "the window shows again, after {failed} presenters that ended"
-            );
+            log::info!("the window shows again, after {failed} presenters that ended");
         }
         self.again(drawn)
     }

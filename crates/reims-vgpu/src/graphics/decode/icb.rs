@@ -101,7 +101,7 @@ fn slots_taken<R: FromBytes>(
     });
     if let Some((icb, index, why)) = &tally.first {
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = why;
+            kind:% = why;
             "{name} of {} runs (the first on buffer {:#x}): {} of {} runs and fields not carried \
              out; the first, buffer {icb:#x} at command {index}: {why}",
             m.run_count,
@@ -344,7 +344,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         });
         let Some(icb) = made else {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "indirect command buffer {:#x} not made: the platform answered nil for {} \
                  commands of types {:#x}, options {:#x}",
                 m.obj_id,
@@ -465,7 +464,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         if let Some((op, index, why)) = first {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = why;
+                kind:% = why;
                 "indirect command buffer {:#x}: {refused} of {records} records not carried out; \
                  the first, op {op:#04x} at command {index}: {why}",
                 m.obj_id

@@ -365,7 +365,7 @@ impl DirectRoute {
                     window_times::direct_late();
                     if self.first(LATE_CODE) {
                         log::warn!(
-                            target: "reims_vgpu::graphics", kind:% = LATE_CODE;
+                            kind:% = LATE_CODE;
                             "the compositor has not released a surface the window's plane showed \
                              {:.1} ms after a later one replaced it, past half a refresh: the \
                              plane is detached, and the window draws its own frames until the \
@@ -480,7 +480,7 @@ impl DirectRoute {
         reims_vgpu_vulkan::answer::count_kind(UNMAPPED_CODE);
         if self.first(UNMAPPED_CODE) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = UNMAPPED_CODE;
+                kind:% = UNMAPPED_CODE;
                 "no frame of the window's own applied the detach of the window's plane two \
                  refreshes after it: the plane is unmapped, and made again at a later frame \
                  ({UNMAPPED_CODE})"
@@ -505,7 +505,7 @@ impl DirectRoute {
             reims_vgpu_vulkan::answer::count_kind(FORCED_CODE);
             if self.first(FORCED_CODE) {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = FORCED_CODE;
+                    kind:% = FORCED_CODE;
                     "the compositor never released a surface the window's plane showed, two \
                      refreshes after the plane's detach took effect: the host signalled its \
                      release point itself, and the window draws its own frames for the rest of \
@@ -568,7 +568,7 @@ impl DirectRoute {
                 window_times::direct_today();
                 if self.first(reason.code()) {
                     log::info!(
-                        target: "reims_vgpu::graphics", kind:% = reason.code();
+                        kind:% = reason.code();
                         "a frame the window's plane could show is drawn by the window itself ({})",
                         reason.code()
                     );
@@ -610,7 +610,7 @@ impl DirectRoute {
             };
             if let Err(why) = &ready {
                 log::info!(
-                    target: "reims_vgpu::graphics", kind:% = "window-direct-unready";
+                    kind:% = "window-direct-unready";
                     "the window's plane is not made: {why}"
                 );
             }
@@ -686,7 +686,7 @@ impl DirectRoute {
     fn import_refused(&mut self, why: &str) {
         if self.first("window-direct-import") {
             log::info!(
-                target: "reims_vgpu::graphics", kind:% = "window-direct-import";
+                kind:% = "window-direct-import";
                 "the compositor did not import a surface for the window's plane: {why}"
             );
         }

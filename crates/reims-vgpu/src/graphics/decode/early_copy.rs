@@ -174,7 +174,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(false) => None,
             Err(raise) => {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "the copy of a command buffer's upload chunks ahead of its walk was not \
                      carried out, and goes with its own commit: the platform raised ({raise:?})"
                 );

@@ -41,7 +41,6 @@ pub(crate) fn window_system(sink: Option<&dyn FrameSink>) -> Choice {
     };
     let choice = choose(Some(asked.answers()));
     log::info!(
-        target: "reims_vgpu_window",
         "the windows' GPU presents to a window of the Wayland compositor: {}; of the X server: \
          {}; the windows open through {}",
         said(asked.wayland.as_ref(), "no compositor"),

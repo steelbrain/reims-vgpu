@@ -373,7 +373,6 @@ fn transit(first: u64, end: u64) -> Transit {
         let handler = unsafe { AddVectoredExceptionHandler(1, Some(held_fault)) };
         if handler.is_null() {
             log::error!(
-                target: "reims_vgpu_vulkan::os",
                 "the VM's exception handler was refused ({}): a thread that touches a view while \
                  a call makes room beside it faults",
                 last_error()
@@ -491,7 +490,6 @@ fn make_room(
         }
         if covered < end {
             log::debug!(
-                target: "reims_vgpu_vulkan::os",
                 "{:#x} bytes at {first:#x}: a byte at {covered:#x} lies in no view of the VM's",
                 end - first
             );
@@ -602,7 +600,6 @@ fn unplace(views: &mut BTreeMap<u64, View>, room: &mut Placeholders, placed: Pla
     for (at, end) in placed {
         if let Err(kr) = unmap(at) {
             log::error!(
-                target: "reims_vgpu_vulkan::os",
                 "a refused call's view of {:#x} bytes at {at:#x} could not be unmapped ({kr:?})",
                 end - at
             );
@@ -624,7 +621,6 @@ fn put_back(
 ) {
     if let Err((_, kr)) = place(views, room, target, pieces) {
         log::error!(
-            target: "reims_vgpu_vulkan::os",
             "a refused call's put-back at {target:#x} was refused too ({kr:?}): {} placeholders \
              are released and forgotten",
             room.len()
@@ -791,10 +787,7 @@ impl HostVm for WindowsVm {
         let (source, _) = length_pages(src, len).ok_or(INVALID_ADDRESS)?;
         let mut views = VIEWS.lock();
         let Some(pieces) = files::pieces(source, length) else {
-            log::debug!(
-                target: "reims_vgpu_vulkan::os",
-                "remap of {length:#x} bytes at {source:#x}: no section behind them"
-            );
+            log::debug!("remap of {length:#x} bytes at {source:#x}: no section behind them");
             return Err(INVALID_ADDRESS);
         };
         map_view(&mut views, target, length, pieces)?;
@@ -830,10 +823,7 @@ impl HostVm for WindowsVm {
             }
             Err((i, before)) => {
                 let (source, len) = sources[i];
-                log::debug!(
-                    target: "reims_vgpu_vulkan::os",
-                    "remap of {len:#x} bytes at {source:#x}: no section behind them"
-                );
+                log::debug!("remap of {len:#x} bytes at {source:#x}: no section behind them");
                 if !before.is_empty() {
                     let length = sources[..i].iter().map(|&(_, len)| len).sum();
                     map_view(&mut views, target, length, before).map_err(|kr| (0, kr))?;
@@ -890,7 +880,6 @@ impl HostVm for WindowsVm {
         };
         if files::meets_registration(first, length) {
             log::error!(
-                target: "reims_vgpu_vulkan::os",
                 "deallocate of {length:#x} bytes at {first:#x}: registered memory, not unmapped"
             );
             return INVALID_ARGUMENT;

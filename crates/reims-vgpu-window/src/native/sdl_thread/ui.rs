@@ -358,10 +358,7 @@ fn start_video_through(choice: Choice) -> bool {
         Choice::Sdls | Choice::X11 => None,
     };
     if let Some(why) = none {
-        log::warn!(
-            target: "reims_vgpu_window",
-            "SDL's video does not start: {why}, so no window opens"
-        );
+        log::warn!("SDL's video does not start: {why}, so no window opens");
         told::none(why);
         return false;
     }
@@ -373,10 +370,7 @@ fn start_video_through(choice: Choice) -> bool {
     // which SDL takes on any thread before it starts, came first.
     if !unsafe { SDL_Init(SDL_INIT_VIDEO) } {
         let error = sdl_error();
-        log::warn!(
-            target: "reims_vgpu_window",
-            "SDL's video does not start ({error}): no window opens"
-        );
+        log::warn!("SDL's video does not start ({error}): no window opens");
         told::none(&format!("{NO_VIDEO}{error}"));
         return false;
     }
@@ -396,7 +390,6 @@ fn start_video_through(choice: Choice) -> bool {
     WAKE.store(kind, Ordering::Release);
     let driver = super::sdl::video_driver();
     log::info!(
-        target: "reims_vgpu_window",
         "windows open through SDL's {driver} driver{}",
         driver_note(&driver, super::sdl::wayland_session(), choice)
     );
@@ -583,7 +576,6 @@ unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEv
     let focus = unsafe { &*event.cast::<FocusChange>() };
     if focus.kind == FOCUS_OUT && focus.mode == NOTIFY_GRAB {
         log::debug!(
-            target: "reims_vgpu_window",
             "X window {:#x}: the keyboard grabbed by another client (detail {})",
             focus.window,
             focus.detail
@@ -636,7 +628,7 @@ fn desktop_ended() {
     if DESKTOP_ENDED.replace(true) {
         return;
     }
-    log::warn!(target: "reims_vgpu_window", "{DESKTOP_GONE}");
+    log::warn!("{DESKTOP_GONE}");
     crate::sdl::shell::keyboard_taken();
     told::none(DESKTOP_GONE);
 }
@@ -644,7 +636,7 @@ fn desktop_ended() {
 /// Takes a snapshot of the host's screens (the module doc).
 fn snapshot_screens() {
     let screens = list_screens();
-    log::debug!(target: "reims_vgpu_window", "host screens: {screens:?}");
+    log::debug!("host screens: {screens:?}");
     *SCREENS.lock() = Some(screens);
     SCREENS_TAKEN.notify_all();
 }

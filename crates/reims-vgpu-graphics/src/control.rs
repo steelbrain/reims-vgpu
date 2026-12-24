@@ -589,22 +589,15 @@ pub(crate) fn converted(image: &CursorImage, color: Option<&CursorColor>) -> Cur
 /// chain (logged once a kind).
 fn cursor_color(shared: &Shared, message: &Message) {
     let Some(command) = read::<RgfxCursorColor>(message) else {
-        log::warn!(
-            target: "reims_vgpu_graphics",
-            "a CURSOR_COLOR shorter than its fields was dropped"
-        );
+        log::warn!("a CURSOR_COLOR shorter than its fields was dropped");
         return;
     };
     if !shared.driver_took(RGFX_FEATURE_CURSOR_COLOR) {
-        log::warn!(
-            target: "reims_vgpu_graphics",
-            "a CURSOR_COLOR from a guest that did not take CURSOR_COLOR was dropped"
-        );
+        log::warn!("a CURSOR_COLOR from a guest that did not take CURSOR_COLOR was dropped");
         return;
     }
     let Some(display) = shared.seen_display(command.display) else {
         log::warn!(
-            target: "reims_vgpu_graphics",
             "a CURSOR_COLOR of display {} was dropped: there is no such display",
             command.display
         );
@@ -614,7 +607,7 @@ fn cursor_color(shared: &Shared, message: &Message) {
         Ok(color) => color,
         Err(dropped) => {
             log::warn!(
-                target: "reims_vgpu_graphics", kind:? = dropped;
+                kind:? = dropped;
                 "a CURSOR_COLOR of display {} was dropped ({dropped:?}): the cursor keeps its \
                  colour",
                 command.display
@@ -639,13 +632,11 @@ fn cursor_color(shared: &Shared, message: &Message) {
     // profile: what the chain does to sRGB's primaries and to white, the boots' read-back.
     match probe {
         Some([red, green, blue, white]) => log::info!(
-            target: "reims_vgpu_graphics",
             "display {}'s cursor converts its colours through the guest's chain: red (255, 0, 0) \
              shows as {red:?}, green as {green:?}, blue as {blue:?}, white as {white:?}",
             command.display
         ),
         None => log::info!(
-            target: "reims_vgpu_graphics",
             "display {}'s cursor shows its colours as they are",
             command.display
         ),
@@ -670,7 +661,6 @@ fn present(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> {
         Some(command) if shared.seen_display(command.display).is_some() => {
             if command.flags & RGFX_PRESENT_KEEP != 0 {
                 log::trace!(
-                    target: "reims_vgpu_graphics",
                     "PRESENT_SURFACE of transaction {}: display {} keeps what it shows",
                     command.transaction_id,
                     command.display
@@ -697,10 +687,7 @@ fn present(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> {
 /// and dropped.
 fn display_color(shared: &Shared, message: &Message) {
     let Some(color) = read::<RgfxDisplayColor>(message) else {
-        log::warn!(
-            target: "reims_vgpu_graphics",
-            "a DISPLAY_COLOR shorter than its fields was dropped"
-        );
+        log::warn!("a DISPLAY_COLOR shorter than its fields was dropped");
         return;
     };
     let fields = size_of::<RgfxDisplayColor>();
@@ -721,13 +708,11 @@ fn display_color(shared: &Shared, message: &Message) {
             shared.host.display_color(&color, &entries);
         }
         Some(_) => log::warn!(
-            target: "reims_vgpu_graphics",
             "a DISPLAY_COLOR of display {} (transaction {}) was dropped: there is no such display",
             color.display,
             color.transaction_id
         ),
         None => log::warn!(
-            target: "reims_vgpu_graphics",
             "a DISPLAY_COLOR of transaction {} naming {} entries was dropped: the message does \
              not carry them, or they are past {RGFX_COLOR_PART_ENTRIES}",
             color.transaction_id,
@@ -746,7 +731,6 @@ fn present_surface(
     epoch: u64,
 ) {
     log::trace!(
-        target: "reims_vgpu_graphics",
         "PRESENT_SURFACE of transaction {}: IOSurface {} on display {}",
         command.transaction_id,
         command.iosurface_id,
@@ -796,14 +780,12 @@ fn set_display_power(shared: &Shared, command: &RgfxSetDisplayPower) -> u32 {
     if changed {
         if command.display == 0 {
             log::info!(
-                target: "reims_vgpu_graphics",
                 "the display's panel is {}: the guest's display {}",
                 if asleep { "off" } else { "on" },
                 if asleep { "sleeps" } else { "woke" }
             );
         } else {
             log::info!(
-                target: "reims_vgpu_graphics",
                 "display {}'s panel is {}: the guest's display {}",
                 command.display,
                 if asleep { "off" } else { "on" },

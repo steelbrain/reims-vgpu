@@ -59,7 +59,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(None) => return answer(RGFX_STATUS_REFUSED),
             Err(e) => {
                 log::info!(
-                    target: "reims_vgpu::graphics",
                     "a dynamic library create (seqno {}, object {:#x}) of library {:#x} was \
                      refused: {}",
                     header.seqno,

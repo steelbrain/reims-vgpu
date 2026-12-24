@@ -291,12 +291,7 @@ pub(super) fn open_for(
     let full_screen = unsafe { super::super::windows::FullScreenMark::of(sdl, window.title()) };
     window.surface().set_target(Target(sdl));
     window.surface().set_visible(true);
-    log::debug!(
-        target: "reims_vgpu_window",
-        "window {:?} on screen {}",
-        window.title(),
-        display.0
-    );
+    log::debug!("window {:?} on screen {}", window.title(), display.0);
     let callbacks = window.callbacks();
     Some(Opened {
         sdl,
@@ -418,15 +413,10 @@ fn keep_shape(sdl: *mut SDL_Window, shape: Shape, x11: bool) {
     let ratio = a as f32 / b as f32;
     // SAFETY: the window is SDL's, on this thread.
     if !unsafe { SDL_SetWindowAspectRatio(sdl, ratio, ratio) } {
-        log::debug!(
-            target: "reims_vgpu_window",
-            "the window takes no aspect ratio ({})",
-            sdl_error()
-        );
+        log::debug!("the window takes no aspect ratio ({})", sdl_error());
     }
     if x11 && !super::super::ask_x11_steps(sdl, shape.step()) {
         log::debug!(
-            target: "reims_vgpu_window",
             "the window manager is asked for no resize increments (no Xlib, or no X11 window)"
         );
     }
@@ -441,17 +431,13 @@ fn keep_shape(sdl: *mut SDL_Window, shape: Shape, x11: bool) {
 /// window opens without it.
 fn set_icon(sdl: *mut SDL_Window) {
     let Some(icon) = crate::icon::surface() else {
-        log::warn!(
-            target: "reims_vgpu_window",
-            "the window's icon could not be decoded ({})",
-            sdl_error()
-        );
+        log::warn!("the window's icon could not be decoded ({})", sdl_error());
         return;
     };
     // SAFETY: `sdl` is the window just made, on this thread; SDL copies the surface.
     let set = unsafe { SDL_SetWindowIcon(sdl, icon.as_ptr()) };
     if !set {
-        log::debug!(target: "reims_vgpu_window", "the window takes no icon ({})", sdl_error());
+        log::debug!("the window takes no icon ({})", sdl_error());
     }
     // SAFETY: the surface `surface` made, which nothing else holds.
     unsafe { SDL_DestroySurface(icon.as_ptr()) };
@@ -584,7 +570,6 @@ fn take_steps(shell: &mut Shell, size: (i32, i32), shape: Shape) -> bool {
     }
     shell.os.stepped = Some((size, to));
     log::debug!(
-        target: "reims_vgpu_window",
         "window {:?}: {size:?} to whole steps of {:?}, {to:?}",
         shell.window.title(),
         shape.ratio()
@@ -838,10 +823,13 @@ fn toggle_full_screen(shell: &Shell) {
     let flags = unsafe { SDL_GetWindowFlags(shell.sdl) };
     let to = (flags & SDL_WINDOW_FULLSCREEN).0 == 0;
     log::debug!(
-        target: "reims_vgpu_window",
         "window {:?}: the full-screen chord, {}",
         shell.window.title(),
-        if to { "into full screen" } else { "out of full screen" }
+        if to {
+            "into full screen"
+        } else {
+            "out of full screen"
+        }
     );
     // SAFETY: as above.
     if !unsafe { SDL_SetWindowFullscreen(shell.sdl, to) } {
@@ -986,7 +974,6 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
                 SDL_SetWindowRelativeMouseMode(shell.sdl, true)
             };
             log::debug!(
-                target: "reims_vgpu_window",
                 "window {:?}: the pointer {} (locked: {locked})",
                 shell.window.title(),
                 if raw {
@@ -1016,7 +1003,6 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
                 SDL_SetWindowRelativeMouseMode(shell.sdl, false);
             }
             log::debug!(
-                target: "reims_vgpu_window",
                 "window {:?}: the pointer is back at {point:?}",
                 shell.window.title()
             );
@@ -1029,7 +1015,6 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
                 SDL_SetWindowRelativeMouseMode(shell.sdl, false);
             }
             log::debug!(
-                target: "reims_vgpu_window",
                 "window {:?}: the drag past the image's edge ended, the pointer let go where it is",
                 shell.window.title()
             );
@@ -1054,7 +1039,6 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
 pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
     if !shell.os.warps {
         log::debug!(
-            target: "reims_vgpu_window",
             "window {:?}: a drag past another image's edge ended here, where no warp moves the host's pointer: it is moved nowhere",
             shell.window.title()
         );
@@ -1064,7 +1048,6 @@ pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
     // SAFETY: the window is SDL's, on this thread.
     unsafe { SDL_WarpMouseInWindow(shell.sdl, x, y) };
     log::debug!(
-        target: "reims_vgpu_window",
         "window {:?}: the drag past another image's edge ended here: the pointer goes to {point:?}",
         shell.window.title()
     );
@@ -1158,7 +1141,6 @@ pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
     };
     let (id, title) = (shell.window.id(), shell.window.title());
     log::info!(
-        target: "reims_vgpu_window",
         "{}",
         grab::keyboard_line(id, title, crate::native::now(), change)
     );
@@ -1293,7 +1275,6 @@ fn ask_in_the_window(shell: &mut Shell, ids: Vec<u64>) -> Result<(), Vec<u64>> {
     }
     shell.refresh_cursor();
     log::info!(
-        target: "reims_vgpu_window",
         "window {:?}: {:?} shows in the window",
         shell.window.title(),
         close::topic().title()
@@ -1366,7 +1347,6 @@ pub(super) fn overlay_unshown(id: u64) {
     .flatten();
     if let Some(ids) = ids {
         log::warn!(
-            target: "reims_vgpu_window",
             "the window draws nothing: the question before turning the VM off shows in a dialog"
         );
         ask_in_a_dialog(id, ids, ask_in_sdls_box);
@@ -1430,7 +1410,6 @@ pub(super) fn ask_in_sdls_box(id: u64, ids: Vec<u64>) {
             let (shown, answer) = question(parent);
             if !shown {
                 log::warn!(
-                    target: "reims_vgpu_window",
                     "the question before turning the VM off does not show ({}): the VM runs on",
                     sdl_error()
                 );

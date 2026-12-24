@@ -229,7 +229,7 @@ impl DrawnPlanes {
             Ok(how) => waited(how),
             Err(DrawError::Failed(why)) => {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = why;
+                    kind:% = why;
                     "a video cache's Direct3D 11 textures were not cleared to the zeros they \
                      owe: {why}"
                 );
@@ -239,7 +239,7 @@ impl DrawnPlanes {
         }
         if let Err(why) = memory.external_writes_done() {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = why;
+                kind:% = why;
                 "a video cache's Direct3D 11 textures, cleared to the zeros they owe, were not \
                  said written to the platform: {why}"
             );

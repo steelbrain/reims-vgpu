@@ -600,7 +600,6 @@ impl<P: Platform> PresentQueue<P> {
             let named = published.is_none_or(|published| w.seqno <= published);
             if !named {
                 log::warn!(
-                    target: "reims_vgpu::graphics",
                     "a present's writer names seqno {} of queue {:#x}, past the {} its ring \
                      has published: it holds nothing",
                     w.seqno,
@@ -676,7 +675,7 @@ impl<P: Platform> PresentQueue<P> {
             reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(waiting))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the presents waiting were dropped at the device's reset, and a texture's release \
                  was refused: {refusal}"
             );

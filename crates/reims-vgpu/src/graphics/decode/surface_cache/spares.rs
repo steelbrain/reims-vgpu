@@ -321,7 +321,7 @@ impl<K: PartialEq + Clone, T> Kept<K, T> {
 fn let_go_of<G>(gone: G) {
     if let Err(refusal) = refusals::refusing(move || drop(gone)) {
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = refusal;
+            kind:% = refusal;
             "a spare made ahead and not taken was let go of, and a release was refused: {refusal}"
         );
     }
@@ -332,7 +332,7 @@ fn let_go_of<G>(gone: G) {
 fn make_refused(refusal: &refusals::Refusal) {
     if first_time!() {
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = refusal;
+            kind:% = refusal;
             "a spare made ahead was refused: {refusal}; an ask that finds no spare makes its own"
         );
     }

@@ -111,11 +111,12 @@ impl Refused {
     /// logged once a boot, the rest at debug (docs/conventions.md).
     pub(crate) fn used(&self, obj_id: u64) {
         reims_vgpu_vulkan::counted_warn!(
-            REFUSED_OBJECT_NAMED, target: "reims_vgpu::graphics",
+            REFUSED_OBJECT_NAMED,
             "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what names \
              it is dropped, and its command buffers run the rest and fail with the error of its \
              cause, {:?}",
-            self.kind, self.cause
+            self.kind,
+            self.cause
         );
     }
 

@@ -484,7 +484,6 @@ impl Lane {
             }
             state.own = false;
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "queue {:#x}: no lane thread could be started: its command buffers' work is \
                  carried out where it is taken",
                 self.queue

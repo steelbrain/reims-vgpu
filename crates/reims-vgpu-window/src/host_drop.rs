@@ -410,7 +410,7 @@ pub(crate) fn post(url: HostDropUrl, token: Option<HostDropToken>, payload: Drop
                     let token = post.token.as_ref().map(HostDropToken::as_str);
                     if let Err(error) = send(&post.url, token, &post.payload) {
                         log::warn!(
-                            target: "reims_vgpu_window", kind:% = "host-drop";
+                            kind:% = "host-drop";
                             "host-drop to 127.0.0.1:{} failed: {error}",
                             post.url.port
                         );
@@ -426,7 +426,7 @@ pub(crate) fn post(url: HostDropUrl, token: Option<HostDropToken>, payload: Drop
         payload,
     }) {
         log::warn!(
-            target: "reims_vgpu_window", kind:% = "host-drop queue full";
+            kind:% = "host-drop queue full";
             "host-drop: {QUEUE} posts already wait, so a drop was not posted ({dropped} so far)"
         );
     }

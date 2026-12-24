@@ -121,7 +121,6 @@ pub(crate) fn follow(shown: impl FnOnce() -> bool, keep: impl FnOnce(bool)) {
     if hold != held {
         HELD.set(hold);
         log::info!(
-            target: "reims_vgpu_window",
             "{}",
             if hold {
                 "the guest plays a video: the host's screen is kept on"

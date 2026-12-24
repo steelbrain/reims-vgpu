@@ -355,7 +355,7 @@ impl Device {
             (&mut c.other, "bluetooth dropped"),
         ] {
             if let Some(line) = requests.summary(label) {
-                log::info!(target: "reims_vgpu_wireless", "{line}");
+                log::info!("{line}");
             }
         }
     }
@@ -692,7 +692,7 @@ impl Inner {
             }
             Effect::Unknown => {
                 if self.asked.insert(opcode) {
-                    log::info!(target: "reims_vgpu_wireless", "{}", unknown_line(opcode, params));
+                    log::info!("{}", unknown_line(opcode, params));
                 }
             }
             Effect::Reset => self.counts.resets.note("HCI Reset", 0),

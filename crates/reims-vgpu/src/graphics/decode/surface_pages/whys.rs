@@ -76,7 +76,6 @@ pub(crate) fn note_texture(desc: &RgfxTextureDescriptor, range: &TextureRange) {
     };
     if first {
         log::info!(
-            target: "reims_vgpu::graphics",
             "a {}x{} texture of pixel format {} over a read-only pages block not unchanging (why \
              {}, {}): {} KiB of its pages in {} page runs, of the block's {} KiB in {} runs; \
              counted as {TEXTURES_CODE}",

@@ -67,7 +67,6 @@ pub(crate) fn keep_screen_on(keep: bool) {
     };
     if keep && !taken {
         log::warn!(
-            target: "reims_vgpu_window",
             "the host's screen may turn off while the guest plays a video: {}",
             sdl_error()
         );

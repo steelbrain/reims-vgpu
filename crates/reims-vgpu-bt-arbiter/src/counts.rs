@@ -21,10 +21,7 @@ impl Counts {
         let n = self.by_kind.entry(kind).or_insert(0);
         let first = *n == 0;
         if first {
-            log::warn!(
-                target: "reims_vgpu_bt_arbiter",
-                "bt arbiter: {kind} (first; later ones counted)"
-            );
+            log::warn!("bt arbiter: {kind} (first; later ones counted)");
         }
         *n = n.saturating_add(1);
         first

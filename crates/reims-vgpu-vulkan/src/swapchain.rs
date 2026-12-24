@@ -265,7 +265,7 @@ impl Fences {
             Ok(fence) => Some(fence),
             Err(e) => {
                 log::warn!(
-                    target: "reims_vgpu_vulkan::swapchain", kind:? = e;
+                    kind:? = e;
                     "vkCreateFence: {e}"
                 );
                 None

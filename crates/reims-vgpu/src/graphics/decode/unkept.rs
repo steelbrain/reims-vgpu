@@ -269,7 +269,6 @@ fn unkept_said(kind: Kind, pin: u64, made: u64) {
     if UNKEPT_SAID.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         let code = kind.codes().unpinned;
         log::warn!(
-            target: "reims_vgpu::graphics",
             "an object the guest pinned at {pin:#x} lies at {made:#x}, the platform's address: \
              the first pin of its kind not kept ({code}), counted from here"
         );

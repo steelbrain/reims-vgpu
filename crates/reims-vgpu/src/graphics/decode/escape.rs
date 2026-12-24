@@ -232,7 +232,6 @@ impl Escape {
         }
         if !LOGGED[act].swap(true, Ordering::Relaxed) {
             log::info!(
-                target: "reims_vgpu::graphics",
                 "the identity of no-copy buffer {obj_id:#x}, over {:?}, left the guest's Metal \
                  with no message naming the buffer ({}): the host takes it as reachable through \
                  memory for its life (logged once per act, counted as {})",
@@ -326,7 +325,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         ESCAPED_COPY_COMMITS_COUNTER.count();
         if first_time!() {
             log::info!(
-                target: "reims_vgpu::graphics",
                 "a command buffer of context {context}, which holds {held} escaped no-copy \
                  buffers over a copy of their pages, begun: its commits bring the copies up to \
                  date (logged once, counted as {})",

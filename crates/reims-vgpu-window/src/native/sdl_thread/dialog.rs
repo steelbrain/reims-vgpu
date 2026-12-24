@@ -194,7 +194,6 @@ pub(crate) fn end_of(id: u64) {
     let end = DIALOGS.lock().ended(id);
     if let Some(end) = end {
         log::info!(
-            target: "reims_vgpu_window",
             "the display ended with the question before turning the VM off up: its dialog ends"
         );
         end.end();

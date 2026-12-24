@@ -190,7 +190,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches
             .count_shapes(|c| c.uncached_refused += 1);
         counted!(
-            warn, UNCACHED_COPIED, target: "reims_vgpu::graphics",
+            warn,
+            UNCACHED_COPIED,
             "the IOSurface block at {block:#x}: named with no device cache, which every \
              surface takes; refused, the surface takes a copy block \
              ({UNCACHED_COPIED}; the rest are counted)"
@@ -327,11 +328,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         caches.count_shapes(|c| c.format_storage += 1);
         counted!(
-            info, FORMAT_STORAGE, target: "reims_vgpu::graphics",
+            info,
+            FORMAT_STORAGE,
             "the texture {:#x} over plane {} of the IOSurface {}: in format {pixel_format}, \
              neither its plain shape's format {shape_format} nor its sRGB sibling, it takes \
              the storage shape of its extent ({FORMAT_STORAGE}; the rest are counted)",
-            m.obj_id, m.plane, m.iosurface_id
+            m.obj_id,
+            m.plane,
+            m.iosurface_id
         );
         false
     }
@@ -352,7 +356,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         reims_vgpu_vulkan::answer::count_kind(code);
         if first {
             log::info!(
-                target: "reims_vgpu::graphics", kind:% = code;
+                kind:% = code;
                 "the texture {:#x} over plane {} of the IOSurface {}: in format {pixel_format}, \
                  neither its drawn video plane's format {shape_format} nor its sRGB sibling, the \
                  views rt imports the plane's Direct3D 11 texture with, it takes the storage \

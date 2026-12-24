@@ -1923,7 +1923,7 @@ fn copy_refused(block: Option<u64>, copy: std::fmt::Arguments<'_>) {
     let of = block.map(|block| format!("the IOSurface block at {block:#x}: "));
     let of = of.as_deref().unwrap_or_default();
     reims_vgpu_vulkan::counted_warn!(
-        COPY_REFUSED, target: "reims_vgpu::graphics", kind: copy,
+        COPY_REFUSED, kind: copy,
         "{of}{copy}: the platform refused it, and what it was to move is left as not copied, for \
          the guest's next use, download or release to copy again"
     );
@@ -2197,7 +2197,7 @@ impl<P: Platform> ReleasePace<P> {
             return;
         };
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = "release-pace";
+            kind:% = "release-pace";
             "the releases' pace has no thread ({error}): a release's copy waits for no other's"
         );
         let waiting = {
@@ -4239,7 +4239,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Err(raise) = refusing(|| self.fill_whole(device, block, generation)) {
                 refused += 1;
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "the device recovered: the IOSurface block at {block:#x}'s device cache was \
                      not filled again from its pages, the platform raised ({raise:?})"
                 );
@@ -4248,7 +4248,6 @@ impl<P: Platform> SurfaceCaches<P> {
         self.signal_with = signal_with;
         if !self.by_block.is_empty() {
             log::info!(
-                target: "reims_vgpu::graphics",
                 "the device recovered: {} IOSurface device caches are filled again from their \
                  pages, {refused} of them refused; {video} made for the host's video keep their \
                  bytes; {} more keep their owed first fill or hold nothing",
@@ -4621,7 +4620,6 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let Some(device) = device else {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: a decode into its new device cache answered \
                  no picture, and its command buffer named no device to fill the cache on: it \
                  holds zeros"
@@ -5646,7 +5644,8 @@ impl<P: Platform> SurfaceCaches<P> {
             if keys[..at].iter().any(|(_, k)| k.same_plane(&key)) {
                 self.counts.shapes.unordered += 1;
                 counted!(
-                    warn, shapes::UNORDERED_WRITES, target: "reims_vgpu::graphics",
+                    warn,
+                    shapes::UNORDERED_WRITES,
                     "the IOSurface block at {block:#x}: an encoder may have written two \
                      textures of different shapes over its plane {}, whose writes the \
                      images cannot order; the one bound last is taken as the \
@@ -5864,7 +5863,8 @@ impl<P: Platform> SurfaceCaches<P> {
         if order_case {
             self.counts.shapes.order_case += 1;
             counted!(
-                info, shapes::ORDER_CASE, target: "reims_vgpu::graphics",
+                info,
+                shapes::ORDER_CASE,
                 "the IOSurface block at {block:#x}: a {} shape made over its plane {}, which \
                  holds a {} one; rule 1 keeps the two current ({}; the rest are counted)",
                 if key.storage { "storage" } else { "plain" },
@@ -6028,12 +6028,17 @@ impl<P: Platform> SurfaceCaches<P> {
         if !copied || from.retarget_views(&onto).is_none() {
             self.counts.shapes.promotions_refused += 1;
             counted!(
-                info, shapes::PROMOTIONS_REFUSED, target: "reims_vgpu::graphics",
+                info,
+                shapes::PROMOTIONS_REFUSED,
                 "the IOSurface block at {block:#x}: the platform refused a plain shape's \
                  promotion over plane {} ({}, format {} into format {}); rule 1 keeps both \
                  shapes current ({}; the rest are counted)",
                 key.plane,
-                if copied { "the views' retarget" } else { "the copy of its image" },
+                if copied {
+                    "the views' retarget"
+                } else {
+                    "the copy of its image"
+                },
                 formats.0,
                 formats.1,
                 shapes::PROMOTIONS_REFUSED
@@ -7107,7 +7112,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     Ok(made) => made,
                     Err(raise) => {
                         log::warn!(
-                            target: "reims_vgpu::graphics", kind:% = raise;
+                            kind:% = raise;
                             "the IOSurface block at {block:#x}: the platform raised at a fill of \
                              its device cache made behind the command buffers it waited for \
                              ({raise:?}); it is not made"
@@ -7198,7 +7203,6 @@ impl<P: Platform> SurfaceCaches<P> {
         let signalled = signalled.map(|cb| cb.map(|cb| self.owed_commits.push(cb)).is_some());
         if !matches!(signalled, Ok(true)) {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: no command buffer signalled its device cache's \
                  deferred copy {number} ({signalled:?}); its event is set on the CPU"
             );
@@ -7878,7 +7882,6 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         if self.unattached(block).is_some() {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: a SURFACE_DOWNLOAD of a deferred block whose \
                  pages are not named; nothing is copied"
             );
@@ -8245,7 +8248,7 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         self.counts.behind += 1;
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = message;
+            kind:% = message;
             "the IOSurface block at {block:#x}: a {message} of its device cache, of CPU \
              generation {held}, copies nothing: the CPU's generation moved to {cpu} under a lock \
              that did not wait for the copy"
@@ -8786,7 +8789,7 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         if let Err(refusal) = refusals::refusing(move || drop((caches, ends, deferred))) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the IOSurface device caches were let go of at the device's reset, and a release \
                  was refused: {refusal}"
             );
@@ -9048,7 +9051,6 @@ fn note_refused_move(
     }
     let (format, width, height, usage) = kind;
     log::info!(
-        target: "reims_vgpu::graphics",
         "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
          {height}, of usage {usage:#x} in all its textures, made before it could lie in place \
          over its pages, was not moved there ({why}); it keeps the platform's own image ({code}; \
@@ -9073,7 +9075,6 @@ fn note_refused_in_place(
     }
     let (format, width, height, usage) = kind;
     log::info!(
-        target: "reims_vgpu::graphics",
         "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
          {height}, of usage {usage:#x}, was not made in place over its pages ({why}); it takes \
          the platform's own image ({code}; each of the first {REFUSED_KINDS_LOGGED} such kinds \
@@ -9113,7 +9114,7 @@ fn let_go_of_shapes<T: Send + 'static>(block: u64, gone: Vec<T>) {
     }
     if let Err(refusal) = refusals::refusing(move || drop(gone)) {
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = refusal;
+            kind:% = refusal;
             "the IOSurface block at {block:#x}'s shapes past their bound were let go of, and a \
              release was refused: {refusal}"
         );
@@ -9926,7 +9927,7 @@ impl<P: Platform> Commits<P> {
             drop(owed);
             if let Some(raise) = cb.commit_or_end() {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "a copy of the IOSurface device caches on the transfer queue ends in error: \
                      the platform raised at its commit ({raise:?})"
                 );
@@ -10254,7 +10255,7 @@ impl<P: Platform> Caches<P> {
         });
         if let Err(error) = started {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = "shape-age";
+                kind:% = "shape-age";
                 "the shapes' age rule has no timer ({error}): it runs at the surfaces' uses alone"
             );
             return;
@@ -10625,7 +10626,6 @@ impl<P: Platform> Caches<P> {
             Ok(import) => Ok(import),
             Err(why) => {
                 log::debug!(
-                    target: "reims_vgpu::graphics",
                     "the IOSurface block at {block:#x}: no import of its pages for a shape in \
                      place ({why:?})"
                 );
@@ -10865,7 +10865,7 @@ impl<P: Platform> Caches<P> {
         };
         if let Err(raise) = st.fill_shapes(device, block) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "the IOSurface block at {block:#x}: the platform raised at a placed shape's first \
                  fill ({raise:?}); the shape takes the platform's own image"
             );
@@ -10952,7 +10952,7 @@ impl<P: Platform> Caches<P> {
             && let Err(refusal) = refusals::refusing(move || drop((end, made, swept)))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "queue {queue:#x}'s spare end event or transfer queue, or a gone queue's end \
                  event, was let go of, and its release was refused: {refusal}"
             );
@@ -10970,7 +10970,7 @@ impl<P: Platform> Caches<P> {
         }
         if let Err(refusal) = refusals::refusing(move || drop(ends)) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "queue {queue:#x}'s end event, or another gone queue's, was let go of, and its \
                  release was refused: {refusal}"
             );
@@ -11200,7 +11200,7 @@ impl<P: Platform> Caches<P> {
             && let Err(refusal) = refusals::refusing(move || drop(gone))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "IOSurface shapes another shape's write left behind were let go of, and a \
                  release was refused: {refusal}"
             );
@@ -11439,7 +11439,8 @@ impl<P: Platform> Caches<P> {
         if gave_up {
             counts.hold_begin_gave_up += 1;
             counted!(
-                warn, shapes::HOLD_BEGIN_WAITS_GAVE_UP, target: "reims_vgpu::graphics",
+                warn,
+                shapes::HOLD_BEGIN_WAITS_GAVE_UP,
                 "a begin or naming of pages waited {bound:?} for a make in place over a \
                  surface's pages, and went on; it may meet the make's copy of the pages ({}; \
                  the rest are counted)",
@@ -11745,7 +11746,7 @@ impl<P: Platform> Caches<P> {
             && let Err(refusal) = refusals::refusing(move || drop(spare))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "a device cache's spare event was let go of, and its release was refused: \
                  {refusal}"
             );
@@ -12200,14 +12201,12 @@ impl<P: Platform> Caches<P> {
         for ((block, buf), (_, bytes)) in targets.iter().zip(entries.iter()) {
             if !buf.memory_made() {
                 log::error!(
-                    target: "reims_vgpu::graphics",
                     "snapshot_load: failed to allocate memory for unattached surface cache {block:#x}"
                 );
                 return Err("surface cache memory allocation failed");
             }
             if !device.write_standalone_buffer(buf, bytes) {
                 log::error!(
-                    target: "reims_vgpu::graphics",
                     "snapshot_load: failed to upload unattached surface cache {block:#x} ({} bytes)",
                     bytes.len()
                 );
@@ -12463,7 +12462,8 @@ impl<P: Platform> Caches<P> {
             && self.lock().named_lacking(block, buffer.memory_made())
         {
             counted!(
-                warn, shapes::LACKING_NAMED, target: "reims_vgpu::graphics",
+                warn,
+                shapes::LACKING_NAMED,
                 "a command names the buffer of the IOSurface block at {block:#x}'s device \
                  cache, which lacks the pages' bytes its shapes took: the command is dropped, \
                  and its command buffer fails with the internal error ({}; the rest are \
@@ -12514,7 +12514,7 @@ impl<P: Platform> Caches<P> {
         }
         if let Err(refusal) = refusals::refusing(move || drop(buffers)) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "a reference to a device cache's buffer was let go of, and its release was \
                  refused: {refusal}"
             );
@@ -13545,7 +13545,8 @@ impl<P: Platform> Staging<P> {
         let past = (self.resets.as_ref()).is_some_and(|(resets, at)| resets.cut_since(*at));
         if past {
             reims_vgpu_vulkan::counted!(
-                info, PAST_RESET, target: "reims_vgpu::graphics",
+                info,
+                PAST_RESET,
                 "a surface's copy out of its device cache was not moved into its pages, as the \
                  device was reset since the copy was made ({PAST_RESET})"
             );

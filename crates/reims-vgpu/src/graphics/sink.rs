@@ -418,10 +418,7 @@ impl<E> Drop for Open<E> {
         if let Some(encoder) = self.encoder.take() {
             let end = self.end;
             if let Err(refusal) = refusals::refusing(|| end(&encoder)) {
-                log::debug!(
-                    target: "reims_vgpu::graphics",
-                    "the end of a refused draw's encoder was refused too: {refusal}"
-                );
+                log::debug!("the end of a refused draw's encoder was refused too: {refusal}");
             }
         }
     }
@@ -445,7 +442,7 @@ fn fold(recorded: &mut Encoded, encoded: Encoded) {
 /// "A refused encode"); `None`, as a draw that shows nothing answers.
 fn frame_refused<T>() -> Option<T> {
     reims_vgpu_vulkan::counted_warn!(
-        FRAME_REFUSED_CODE, target: "reims_vgpu::graphics",
+        FRAME_REFUSED_CODE,
         "the platform refused a pass or a command of a frame of the window: the window holds its \
          last complete frame, and draws the next afresh"
     );
@@ -953,7 +950,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return;
         }
         log::info!(
-            target: "reims_vgpu::graphics",
             "the device recovered: the display's draws make their pipelines, buffers, tables, \
              ramps, cursor and overlay again"
         );
@@ -979,7 +975,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             Err(refusal) => {
                 // Once per kind of refusal; later ones at debug, counted (`core::logging`).
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = refusal;
+                    kind:% = refusal;
                     "a draw of the display was refused, and the window keeps the frame it shows: \
                      {refusal}"
                 );
@@ -1044,10 +1040,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let made = buffer.new_texture(&descriptor, offset, u64::from(scanout.stride));
         let Some(texture) = made else {
             reims_vgpu_vulkan::counted_warn!(
-                VIEW_REFUSED_CODE, target: "reims_vgpu::graphics",
+                VIEW_REFUSED_CODE,
                 "the platform refused a texture over the scanout's pixels ({}x{}, {} bytes a row, \
                  at 0x{:x} in the region): the window keeps the frame it shows",
-                scanout.width, scanout.height, scanout.stride, scanout.offset
+                scanout.width,
+                scanout.height,
+                scanout.stride,
+                scanout.offset
             );
             return None;
         };
@@ -1092,7 +1091,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             Some(buffer) => name_role::<P>(Role::ScanoutImport, HostObject::Buffer(buffer)),
             // Once; later ones at debug (`core::logging`).
             None => log::warn!(
-                target: "reims_vgpu::graphics", kind:% = "the scanout's pages refused";
+                kind:% = "the scanout's pages refused";
                 "the platform refused the scanout's pages (0x{length:x} bytes at 0x{start:x} in \
                  the region): the window shows nothing of this scanout until a later draw is \
                  given them"
@@ -1500,7 +1499,6 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         if *last != now {
             *last = now;
             log::debug!(
-                target: "reims_vgpu::graphics",
                 "the display draws a {}x{} frame into a {}x{} place: {route}",
                 frame.0,
                 frame.1,
@@ -1549,7 +1547,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             self.note_route("a presented surface, sampled", frame, image);
             let Some(read) = view.of(&surface) else {
                 reims_vgpu_vulkan::counted_warn!(
-                    VIEW_REFUSED_CODE, target: "reims_vgpu::graphics",
+                    VIEW_REFUSED_CODE,
                     "the platform refused the display's view of the presented IOSurface's texture \
                      (pixel format {from}): the window keeps the frame it shows"
                 );
@@ -1793,7 +1791,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         });
         drop(kept);
         reims_vgpu_vulkan::counted_warn!(
-            TABLE_REFUSED_CODE, target: "reims_vgpu::graphics",
+            TABLE_REFUSED_CODE,
             "the platform refused the draw of the display colour's table: the display is drawn \
              through the colour's pass until its colour, what it shows or the window's format \
              changes"

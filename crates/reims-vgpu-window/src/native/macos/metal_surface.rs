@@ -34,7 +34,6 @@ impl VulkanTarget for LayerTarget<'_> {
             unsafe { get_instance_proc_addr(instance, c"vkCreateMetalSurfaceEXT".as_ptr()) };
         let Some(found) = found else {
             log::warn!(
-                target: "reims_vgpu_window",
                 "the instance has no vkCreateMetalSurfaceEXT: the window has no Vulkan surface"
             );
             return None;
@@ -51,10 +50,7 @@ impl VulkanTarget for LayerTarget<'_> {
         if made == vk::Result::SUCCESS {
             Some(surface)
         } else {
-            log::warn!(
-                target: "reims_vgpu_window",
-                "vkCreateMetalSurfaceEXT: {made}: the window has no Vulkan surface"
-            );
+            log::warn!("vkCreateMetalSurfaceEXT: {made}: the window has no Vulkan surface");
             None
         }
     }

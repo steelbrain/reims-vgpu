@@ -705,7 +705,7 @@ impl<P: Platform> SurfaceCaches<P> {
 fn let_go<T>(block: u64, gone: T) {
     if let Err(refusal) = refusals::refusing(move || drop(gone)) {
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = refusal;
+            kind:% = refusal;
             "the IOSurface block at {block:#x}'s video planes or shapes past their \
              bound were let go of, and a release was refused: {refusal}"
         );
@@ -968,7 +968,6 @@ impl DrawnAsk {
                 if first {
                     let bits = if self.ten_bit { 10 } else { 8 };
                     log::warn!(
-                        target: "reims_vgpu::graphics",
                         "the IOSurface block at {block:#x}: no Direct3D 11 textures for its \
                          {width}x{height} {bits}-bit video planes ({why}); they stay in images of \
                          their own, where each picture lands by the CPU's copy, counted as \

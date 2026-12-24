@@ -79,7 +79,6 @@ pub fn install_process_services() {
         };
         if !raised {
             log::warn!(
-                target: "reims_vgpu_vulkan::os",
                 "the open-file limit stays where it is ({}): {}",
                 limit.rlim_cur,
                 std::io::Error::last_os_error()

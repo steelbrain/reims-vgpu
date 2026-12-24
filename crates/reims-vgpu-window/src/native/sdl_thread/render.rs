@@ -80,11 +80,7 @@ impl VulkanTarget for Target {
         if made {
             Some(surface)
         } else {
-            log::warn!(
-                target: "reims_vgpu_window",
-                "SDL made no Vulkan surface: {}",
-                crate::sdl::sdl_error()
-            );
+            log::warn!("SDL made no Vulkan surface: {}", crate::sdl::sdl_error());
             None
         }
     }
@@ -139,7 +135,6 @@ fn run(window: &Window) {
     // (the module doc, "An opening that does not return").
     if !surface.opened_within(told::OPEN_WAIT) && told::not_opened(window.port()) {
         log::warn!(
-            target: "reims_vgpu_window",
             "window {:?} has not opened in {} s: the window system has not shown it (on X11 under \
              KWin, not while every screen is off), and SDL's opening still waits for it",
             window.title(),

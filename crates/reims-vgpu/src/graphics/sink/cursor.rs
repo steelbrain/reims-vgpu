@@ -155,7 +155,7 @@ fn refused<T>(draws: &str, what: &str) -> Option<T> {
     let kind = format!("{draws}: {what}");
     // Once per kind; later ones at debug, counted (`core::logging`).
     log::warn!(
-        target: "reims_vgpu::graphics", kind:% = kind;
+        kind:% = kind;
         "the window draws no {draws}: the platform refused {what}"
     );
     None

@@ -208,7 +208,6 @@ impl Region {
             *committed = unsafe { pages::commit(tail, length as usize) };
             if !*committed {
                 log::warn!(
-                    target: "reims_vgpu_graphics",
                     "the host refused to commit the region's {} MiB of scanouts for displays 1 \
                      and up: the guest drives display 0 alone",
                     length >> 20

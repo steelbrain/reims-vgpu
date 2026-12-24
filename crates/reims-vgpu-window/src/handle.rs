@@ -515,7 +515,6 @@ impl Window {
             let mut guest = self.guest.lock();
             if guest.cursor_visible != show {
                 log::debug!(
-                    target: "reims_vgpu_window",
                     "the guest {} its cursor",
                     if show { "shows" } else { "hides" }
                 );
@@ -543,10 +542,7 @@ impl Window {
             (changed, guest.lead.guest_leads())
         };
         if changed {
-            log::debug!(
-                target: "reims_vgpu_window",
-                "the guest moves its cursor on its own: the window draws it"
-            );
+            log::debug!("the guest moves its cursor on its own: the window draws it");
             self.post_cursor_refresh();
         }
         if drawn {
@@ -566,10 +562,7 @@ impl Window {
             return;
         };
         if self.guest.lock().lead.pointer_beyond() {
-            log::debug!(
-                target: "reims_vgpu_window",
-                "a pointer from beyond moves the guest's cursor: the window draws it"
-            );
+            log::debug!("a pointer from beyond moves the guest's cursor: the window draws it");
             self.post_cursor_refresh();
             self.surface.request_draw();
         }
@@ -760,10 +753,7 @@ impl Window {
     /// UI thread, as the event's callback.
     pub(crate) fn pointer_sent(&self) {
         if self.guest.lock().lead.pointer_sent(native::now()) {
-            log::debug!(
-                target: "reims_vgpu_window",
-                "the window moves the guest's cursor: the host's cursor shows it again"
-            );
+            log::debug!("the window moves the guest's cursor: the host's cursor shows it again");
             self.post_cursor_refresh();
             self.surface.request_draw();
         }

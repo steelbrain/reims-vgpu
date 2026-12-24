@@ -1052,7 +1052,7 @@ pub(super) fn decode_op<P: Platform>(
             for block in objs.decode_blocks(m.luma_texture_obj_id, m.chroma_texture_obj_id) {
                 if let Err(raise) = (objs.surface_caches).decode_failed(device.as_ref(), block) {
                     log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = raise;
+                        kind:% = raise;
                         "video op {tag:#06x}: the fill of the IOSurface block at {block:#x}'s new \
                          device cache after its decode failed: {raise}"
                     );
@@ -1325,7 +1325,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             if !done {
                 log::warn!(
-                    target: "reims_vgpu::graphics",
                     "a command buffer whose walk failed after its video work was taken: the \
                      failure goes before the session's event was seen at {} (the work may still \
                      touch its surfaces)",
@@ -1494,7 +1493,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             && self.surface_caches.made_for_video(block)
         {
             reims_vgpu_vulkan::counted_warn!(
-                LANDING_BUFFER_CODE, target: "reims_vgpu::graphics",
+                LANDING_BUFFER_CODE,
                 "video op {tag:#06x}: its picture lands in the buffer of the IOSurface block at \
                  {block:#x}'s device cache, not in its surface's planes (textures over both planes \
                  whole: {whole})"

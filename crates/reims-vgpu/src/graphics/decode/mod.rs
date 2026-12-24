@@ -845,7 +845,7 @@ const IMPORT_OVER_WORK: &str = "rt-pages-import-over-work";
 /// ([`IMPORT_OVER_WORK`]).
 pub(crate) fn import_over_work(work: &str) {
     reims_vgpu_vulkan::counted_warn!(
-        IMPORT_OVER_WORK, target: "reims_vgpu::graphics",
+        IMPORT_OVER_WORK,
         "a no-copy buffer's pages are imported after {IMPORT_WAIT:?} though {work} may still write \
          them; a GPU write to the first byte of a page meanwhile is lost"
     );
@@ -967,7 +967,6 @@ fn carried_layout(
     let planes = surface_pages::layout_planes(layout, length);
     if planes.is_none() {
         log::warn!(
-            target: "reims_vgpu::graphics",
             "the IOSurface block at {block:#x}: named cached with a layout of {} planes that \
              does not lie in its {length:#x} bytes: its device cache is made as with none",
             layout.plane_count
@@ -2326,10 +2325,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         lease: Arc<dyn std::any::Any + Send + Sync>,
     ) {
         if self.shared.guest_memory.set(Arc::clone(&memory)).is_err() {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "the guest's memory map was given again: the first is kept"
-            );
+            log::warn!("the guest's memory map was given again: the first is kept");
             return;
         }
         self.shared.surface_views.lock().set_memory(memory, lease);
@@ -2359,7 +2355,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         });
         if let Err(error) = started {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = "views-age";
+                kind:% = "views-age";
                 "the IOSurface views' cache has no timer for its age ({error}): it keeps its \
                  other bounds alone"
             );
@@ -2502,7 +2498,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let past = most != 0 && length > most;
         if past {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "{name} of {length:#x} bytes: refused, longer than the device's maxBufferLength \
                  {most:#x}"
             );
@@ -2625,7 +2620,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let host = self.ring_host_runs(runs);
         if !self.surface_caches.wait_copies_into(&host, PAGES_COPY_WAIT) {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: a copy of a device cache into its pages is \
                  still in flight after {} ms; its SURFACE_PAGES goes on, and the copy may land \
                  over what its buffers write",
@@ -2816,7 +2810,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let private = flags & RGFX_SURFACE_PAGES_PRIVATE != 0;
         let status = if flags & !SURFACE_PAGES_FLAGS != 0 {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the block at {:#x}: a SURFACE_PAGES with flags {flags:#x}, some of which mean \
                  nothing: refused",
                 pages.block_offset
@@ -2875,7 +2868,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             let d = self.surface_caches.lock().counts();
             if d.made != 0 {
                 log::info!(
-                    target: "reims_vgpu::graphics",
                     "IOSurface device caches: {} made; {} fills of {} MiB ({} first fills or as \
                      named again), {} first fills a decode wrote over instead, {} downloads of \
                      {} MiB, {} asked of a cache nothing wrote; {} fills again at the same \
@@ -2904,23 +2896,53 @@ impl<P: Platform> GraphicsDecoder<P> {
                      referenced shapes and 4 unreferenced a cache, the host's video's left out); \
                      {} releases' copies \
                      waited for their turns, {} ms in all, {} ms at most",
-                    d.made, d.fills, d.filled_bytes >> 20, d.made_fills, d.decode_firsts,
+                    d.made,
+                    d.fills,
+                    d.filled_bytes >> 20,
+                    d.made_fills,
+                    d.decode_firsts,
                     d.downloads,
-                    d.downloaded_bytes >> 20, d.clean, d.refills, d.refills_kept,
+                    d.downloaded_bytes >> 20,
+                    d.clean,
+                    d.refills,
+                    d.refills_kept,
                     d.unread,
-                    d.unheld_released, d.unheld, d.unheld_bytes >> 20, d.retaken, d.behind,
-                    d.deferred, d.carried, d.deferred_refused, d.attached,
+                    d.unheld_released,
+                    d.unheld,
+                    d.unheld_bytes >> 20,
+                    d.retaken,
+                    d.behind,
+                    d.deferred,
+                    d.carried,
+                    d.deferred_refused,
+                    d.attached,
                     d.unattached,
-                    self.shared.slow_answers.load(Ordering::Relaxed), SLOW_ANSWER.as_millis(),
-                    d.fills_deferred, d.cpu_waits, d.user_waits,
-                    d.user_wait_longest_us, d.user_waits_other_queues, d.doorbell_free,
+                    self.shared.slow_answers.load(Ordering::Relaxed),
+                    SLOW_ANSWER.as_millis(),
+                    d.fills_deferred,
+                    d.cpu_waits,
+                    d.user_waits,
+                    d.user_wait_longest_us,
+                    d.user_waits_other_queues,
+                    d.doorbell_free,
                     d.doorbell_waits,
-                    d.exportable, d.unexportable, d.dma_buf, d.no_dma_buf, d.aligned,
-                    d.coded_rows, d.synchronized, d.fill_gpu_ns / 1_000_000,
+                    d.exportable,
+                    d.unexportable,
+                    d.dma_buf,
+                    d.no_dma_buf,
+                    d.aligned,
+                    d.coded_rows,
+                    d.synchronized,
+                    d.fill_gpu_ns / 1_000_000,
                     d.out_gpu_ns / 1_000_000,
-                    d.held_most >> 20, d.held_referenced >> 20, d.held_kept >> 20,
-                    d.held_video >> 20, d.shape_bound_most >> 20, d.paced,
-                    d.paced_us / 1000, d.paced_most_us / 1000
+                    d.held_most >> 20,
+                    d.held_referenced >> 20,
+                    d.held_kept >> 20,
+                    d.held_video >> 20,
+                    d.shape_bound_most >> 20,
+                    d.paced,
+                    d.paced_us / 1000,
+                    d.paced_most_us / 1000
                 );
             }
         }
@@ -2944,7 +2966,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let read_only = flags & RGFX_SURFACE_PAGES_READ_ONLY != 0;
         if read_only && !private {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {:#x}: marked read-only with flags {flags:#x}, which are \
                  no pages block's: refused",
                 pages.block_offset
@@ -2957,7 +2978,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         let copy_on_write = flags & RGFX_SURFACE_PAGES_COPY_ON_WRITE != 0;
         if (unchanging && !read_only) || (copy_on_write && !unchanging) {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {:#x}: marked unchanging or copy-on-write with flags \
                  {flags:#x}, which are no read-only or unchanging pages': refused",
                 pages.block_offset
@@ -3018,7 +3038,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Err(why) => {
                 self.uncache_surface(device, block);
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:? = why;
+                    kind:? = why;
                     "the IOSurface block of {:#x} bytes at {block:#x}: its {:#x} bytes not named \
                      by its {} runs ({why:?}); the surface takes a copy block",
                     pages.block_size, pages.length, runs.len()
@@ -3071,7 +3091,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !cached || private || (deferred && attach) || (deferred && !runs.is_empty() && !carries)
         {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: a SURFACE_PAGES of {} runs with flags \
                  {flags:#x}, not a deferred block's nor its pages': refused",
                 runs.len()
@@ -3088,7 +3107,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     reims_vgpu_vulkan::answer::count_kind(CARRY_REFUSED);
                     reims_vgpu_vulkan::answer::count_measure_by(CARRY_REFUSED_BYTES, pages.length);
                     log::warn!(
-                        target: "reims_vgpu::graphics",
                         "the IOSurface block at {block:#x}: deferred carrying {} runs that are \
                          not whole guest pages summing to its {:#x} bytes in the guest's RAM, or \
                          carry none: refused ({CARRY_REFUSED})",
@@ -3117,7 +3135,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Ok(false) => RGFX_STATUS_REFUSED,
                 Err(raise) => {
                     log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = raise;
+                        kind:% = raise;
                         "the IOSurface block at {block:#x}: the platform raised at its \
                          deferred device cache ({raise:?}); its pages are named instead"
                     );
@@ -3127,7 +3145,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         if self.surface_caches.lock().unattached(block).is_none() {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: its pages named as a deferred block's, and it \
                  has no deferred device cache without pages: refused"
             );
@@ -3154,7 +3171,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Err(why) => format!("{why:?}"),
         };
         log::warn!(
-            target: "reims_vgpu::graphics", kind:% = why;
+            kind:% = why;
             "the IOSurface block at {block:#x}: its deferred device cache took none of its {} \
              runs: {why}; the cache keeps its bytes, its pages not named",
             runs.len()
@@ -3241,12 +3258,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         match (self.surface_caches).make(device, block, named, pages, generation, layout) {
             Ok(true) => {}
             Ok(false) => log::warn!(
-                target: "reims_vgpu::graphics",
                 "the IOSurface block at {block:#x}: the platform made no device cache of its \
                  {length:#x} bytes"
             ),
             Err(raise) => log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "the IOSurface block at {block:#x}: the platform raised at its device cache \
                  ({raise:?})"
             ),
@@ -3264,7 +3280,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(Some(cache)) => self.shared.let_go_worker.drop_later(block, block, cache),
             Ok(None) => {}
             Err(raise) => log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "the IOSurface block at {block:#x}: the platform raised at the copy of its device \
                  cache into its pages ({raise:?})"
             ),
@@ -3356,7 +3372,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let copy = answered.saturating_duration_since(ran);
                 let split = traced.split(copy);
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = what;
+                    kind:% = what;
                     "the IOSurface block at {block:#x}{}: a {what} answered {} ms after it was \
                      asked: {} ms for its SURFACE_PAGES, {} ms behind the command buffers that \
                      may write its device cache, then {} ms for its copy into the pages{}",
@@ -3643,7 +3659,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             && let Err(raise) = refusing(|| release.signal(queue, &self.shared.commit_cancel))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "queue {queue_obj_id:#x}'s surface timeline was ended, and its last signal \
                  faulted: {raise}"
             );
@@ -3960,7 +3976,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(RGFX_STATUS_OK) => Ok(()),
             other => {
                 log::error!(
-                    target: "reims_vgpu::graphics",
                     "snapshot replay: SURFACE_PAGES block {:#x} failed with status={other:?}",
                     pages.block_offset
                 );
@@ -4030,10 +4045,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             Ok(Some(bytes)) => values.buffers.push((id, bytes)),
                             Ok(None) => {}
                             Err(e) => {
-                                log::error!(
-                                    target: "reims_vgpu::graphics",
-                                    "snapshot_save: buffer {id:#x} readback failed: {e}"
-                                );
+                                log::error!("snapshot_save: buffer {id:#x} readback failed: {e}");
                                 first_err = Some(e);
                             }
                         }
@@ -4070,10 +4082,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 })
                 .unwrap_or(false);
             if !ok {
-                log::error!(
-                    target: "reims_vgpu::graphics",
-                    "snapshot_load: failed to restore event {id:#x} value={val}"
-                );
+                log::error!("snapshot_load: failed to restore event {id:#x} value={val}");
                 return Err("event value restore failed");
             }
         }
@@ -4091,10 +4100,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 })
                 .unwrap_or(false);
             if !ok {
-                log::error!(
-                    target: "reims_vgpu::graphics",
-                    "snapshot_load: failed to restore shared event {id:#x} value={val}"
-                );
+                log::error!("snapshot_load: failed to restore shared event {id:#x} value={val}");
                 return Err("shared event value restore failed");
             }
         }
@@ -4110,7 +4116,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .unwrap_or(false);
             if !ok {
                 log::error!(
-                    target: "reims_vgpu::graphics",
                     "snapshot_load: failed to restore buffer {id:#x} ({} bytes)",
                     bytes.len()
                 );
@@ -4131,7 +4136,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .unwrap_or(false);
             if !ok {
                 log::error!(
-                    target: "reims_vgpu::graphics",
                     "snapshot_load: failed to restore video session {id:#x} ({} bytes)",
                     bytes.len()
                 );
@@ -4741,7 +4745,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Ok(())
                 }) {
                     log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = raise;
+                        kind:% = raise;
                         "context {context}'s shared event {id:#x} was not set past every value at \
                          its close: {raise}"
                     );
@@ -4776,7 +4780,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             // Its signals are made where the platform refuses it too.
             if let Some(raise) = cb.commit_or_end() {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "the platform refused the commit that signals context {context}'s events past \
                      every value at its close, and signals them without it: {raise}"
                 );
@@ -4786,12 +4790,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         match signalled {
             Ok(true) => {}
             Ok(false) => log::warn!(
-                target: "reims_vgpu::graphics",
                 "context {context}'s {plain} events were not signalled past every value at its \
                  close: the platform made no command buffer"
             ),
             Err(raise) => log::warn!(
-                target: "reims_vgpu::graphics", kind:% = raise;
+                kind:% = raise;
                 "context {context}'s {plain} events were not signalled past every value at its \
                  close: {raise}"
             ),
@@ -4867,7 +4870,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         for timeline in timelines {
             if let Err(raise) = refusing(|| timeline.signal(None, &self.shared.commit_cancel)) {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "a queue's surface timeline was not set at the device's reset: {raise}"
                 );
             }
@@ -4915,7 +4918,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let states = std::mem::take(&mut *shared.contexts.lock());
         if let Err(refusal) = refusals::refusing(move || drop(states)) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the contexts' tables were let go of at the device's reset, and a release was \
                  refused: {refusal}"
             );
@@ -4924,7 +4927,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let cache = shared.libraries.lock().take_cache();
         if let Err(refusal) = refusals::refusing(move || drop(cache)) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the library cache was let go of at the device's reset, and a release was \
                  refused: {refusal}"
             );
@@ -5036,7 +5039,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(sa) => answer(RGFX_STATUS_OK, sa.size, sa.align),
             Err(raise) => {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "heap texture size of format {}, type {}, {}x{}x{} not answered: {raise}",
                     m.desc.pixel_format,
                     m.desc.texture_type,
@@ -5080,7 +5083,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             return;
         }
         log::debug!(
-            target: "reims_vgpu::graphics",
             "object {obj_id:#x} stands refused (create type {kind:#x}): what names it is dropped"
         );
         // As a create made again names only its new texture's surface.
@@ -5148,7 +5150,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     })
                 {
                     log::warn!(
-                        target: "reims_vgpu::graphics", kind:% = raise;
+                        kind:% = raise;
                         "shared event {:#x}, the last holder of a closed context's, was not set \
                          past every value at its destroy: {raise}",
                         m.obj_id
@@ -5235,7 +5237,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                         let timeline = device.new_shared_event();
                         if let Err(raise) = self.surface_caches.queue_made(device, m.obj_id) {
                             log::debug!(
-                                target: "reims_vgpu::graphics",
                                 "queue {:#x}: its end event was not made with it: {raise}",
                                 m.obj_id
                             );
@@ -5735,9 +5736,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                     (self.shared.video.get()).and_then(|video| video.session(m.codec, m.direction))
                 else {
                     log::warn!(
-                        target: "reims_vgpu::graphics",
                         "video session {:#x} not made: the host has no codec {} in direction {}",
-                        m.obj_id, m.codec, m.direction
+                        m.obj_id,
+                        m.codec,
+                        m.direction
                     );
                     return Err(DecodeError::Refused.into());
                 };
@@ -5802,7 +5804,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Ok(())
             }) {
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "{what} of object {obj_id:#x} was not carried out: the platform raised \
                      ({raise:?})"
                 );
@@ -5941,7 +5943,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> Handled {
         let Some(heap) = made.heap else {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "heap {obj_id:#x} not made: the platform answered nil for {desc:x?}, its numbers \
                  in hex"
             );
@@ -7144,7 +7145,7 @@ impl<P: Platform> CompiledPipeline<P> {
             return;
         };
         reims_vgpu_vulkan::counted_warn!(
-            FINISH_FAILED, target: "reims_vgpu::graphics",
+            FINISH_FAILED,
             "a pipeline create (seqno {seqno}, object {:#x}) was answered made, and its make's \
              finish failed: {error}; its draws and dispatches make what it left again at their \
              encode",
@@ -7795,7 +7796,7 @@ impl<P: Platform> Closed<P> {
             && let Err(refusal) = refusals::refusing(move || drop(views))
         {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "context {context}'s pages blocks' views were let go of at its close, and a \
                  release was refused: {refusal}"
             );
@@ -7837,7 +7838,7 @@ impl LetGoAfter {
 /// Logs the refused release of object `id` ([`drop_refused`]).
 fn refused_release(id: u64, refusal: &refusals::Refusal) {
     log::warn!(
-        target: "reims_vgpu::graphics", kind:% = refusal;
+        kind:% = refusal;
         "object {id:#x} was let go of, and its release was refused: {refusal}"
     );
 }
@@ -8351,7 +8352,6 @@ fn heap_desc(size: u64, heap_type: i32, options: u32, pin: Option<u64>) -> HeapD
 #[inline(never)]
 fn shared_heap_refused(obj_id: u64, size: u64, heap_type: i32, options: u32) {
     log::warn!(
-        target: "reims_vgpu::graphics",
         "heap {obj_id:#x} not made: a Shared heap ({size:#x} bytes of type {heap_type}, options \
          {options:#x}), which an x86-64 guest's Mac makes none of: its Metal ends the process at \
          the heap's descriptor (\"Shared storage mode disallowed\"), and the platform is not asked"
@@ -8531,7 +8531,6 @@ fn log_refused_texture(t: &TextureOverBuffer<'_>) {
         format!(", IOSurface {id:#x} plane {plane}{facts}")
     });
     log::warn!(
-        target: "reims_vgpu::graphics",
         "a texture (object {:#x}) over buffer {:#x} of {} bytes was refused: pixel format {}, \
          type {}, {} x {} x {}, {} levels, array length {}, {} samples, usage {:#x}, resource \
          options {:#x}, swizzle {:#010x}, at offset {}, {} bytes a row{image}{surface}",
@@ -10737,7 +10736,7 @@ mod tests {
         let warned = |object: u64, rest: &str| {
             (
                 log::Level::Warn,
-                "reims_vgpu::graphics".to_owned(),
+                "reims_vgpu::graphics::decode".to_owned(),
                 format!(
                     "a texture (object {:#x}) over buffer {:#x} of 65536 bytes was refused: \
                      {shape}, {rest}",

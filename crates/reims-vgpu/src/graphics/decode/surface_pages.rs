@@ -2755,7 +2755,7 @@ impl<P: Platform> SurfaceViews<P> {
         let all = (private, cache);
         if let Err(refusal) = refusals::refusing(move || drop(all)) {
             log::warn!(
-                target: "reims_vgpu::graphics", kind:% = refusal;
+                kind:% = refusal;
                 "the IOSurface views were let go of at the device's reset, and a release was \
                  refused: {refusal}"
             );
@@ -3065,7 +3065,6 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         let admitted = options.is_some_and(|o| o & READ_ONLY_OPTION != 0);
         if !admitted {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "{name} over the read-only pages block at {block:#x}{}: refused, as it could \
                  write pages its process maps read-only",
                 options.map_or_else(String::new, |o| format!(" with options {o:#x}"))

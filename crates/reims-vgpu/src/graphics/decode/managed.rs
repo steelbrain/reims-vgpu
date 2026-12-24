@@ -302,7 +302,7 @@ fn picked_two_copies(create: &RgfxManagedTextureCreate) -> bool {
 /// once a boot for each kind of `what` it does wrong (docs/conventions.md).
 fn log_upload_dropped(w: &RgfxUploadWritten, what: &str) {
     reims_vgpu_vulkan::counted_warn!(
-        UPLOADS_WRITTEN_DROPPED, target: "reims_vgpu::graphics", kind: what,
+        UPLOADS_WRITTEN_DROPPED, kind: what,
         "an UPLOADS_WRITTEN record of object {:#x}, {} bytes, {what}: dropped, and its command \
          buffer runs",
         w.buffer_obj_id, w.length
@@ -316,10 +316,13 @@ fn log_upload_dropped(w: &RgfxUploadWritten, what: &str) {
 fn log_two_copies_on_unified_memory(create: &RgfxManagedTextureCreate) {
     let d = &create.desc;
     reims_vgpu_vulkan::counted_warn!(
-        MANAGED_TEXTURE_TWO_COPIES, target: "reims_vgpu::graphics",
+        MANAGED_TEXTURE_TWO_COPIES,
         "Managed texture {:#x} ({}x{}, format {}): the platform made no texture over its CPU copy \
          on unified memory, so it is two copies",
-        create.obj_id, d.width, d.height, d.pixel_format
+        create.obj_id,
+        d.width,
+        d.height,
+        d.pixel_format
     );
 }
 
@@ -526,11 +529,14 @@ impl<P: Platform> GraphicsDecoder<P> {
         // bit makes it, since Metal makes the buffer (the module doc, "At the copy's address").
         if (self.shared.managed_at_copy).load(Ordering::Acquire) && pin != Some(made) {
             counted!(
-                warn, MANAGED_AT_COPY_UNKEPT, target: "reims_vgpu::graphics",
+                warn,
+                MANAGED_AT_COPY_UNKEPT,
                 "the Managed buffer {:#x} at its CPU copy {:#x}'s address {:#x}: the \
                  platform made it at {made:#x}, where it is kept, as without \
                  MANAGED_AT_COPY ({MANAGED_AT_COPY_UNKEPT}; the rest are counted)",
-                m.obj_id, m.cpu_buffer_obj_id, m.gpu_address
+                m.obj_id,
+                m.cpu_buffer_obj_id,
+                m.gpu_address
             );
         }
         let live = self.made_as(kind, pin, made);
@@ -683,7 +689,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     bytes += w.length;
                 }
                 Err(raise) => log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "UPLOADS_WRITTEN of object {obj_id:#x} was not carried out: the platform \
                      raised ({raise:?})"
                 ),
@@ -981,7 +987,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }) {
                 refused += 1;
                 log::warn!(
-                    target: "reims_vgpu::graphics", kind:% = raise;
+                    kind:% = raise;
                     "the device recovered: the GPU copy of Managed texture {:#x} was not filled \
                      again from its CPU copy, the platform raised ({raise:?})",
                     refill.obj_id
@@ -989,7 +995,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
         }
         log::info!(
-            target: "reims_vgpu::graphics",
             "the device recovered: context {context}'s {} Managed textures of two copies had \
              their GPU copies filled again from their CPU copies ({bytes} bytes), {refused} of \
              them refused",

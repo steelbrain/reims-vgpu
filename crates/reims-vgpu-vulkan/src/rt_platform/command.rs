@@ -608,7 +608,7 @@ fn signal_unrun(why: &str, signals: Vec<(rt::Event, u64)>) {
     }
     // Once per boot; later ones at debug, counted (`core::logging`).
     log::warn!(
-        target: "reims_vgpu_vulkan::rt_platform", kind:% = SIGNALS_UNRUN;
+        kind:% = SIGNALS_UNRUN;
         "{why}: its {count} event signals are made here, so what waits for them goes on \
          ({SIGNALS_UNRUN})"
     );

@@ -349,7 +349,6 @@ impl Worker {
             drop(state);
             let hits = shared.cap_hits.fetch_add(1, Ordering::Relaxed) + 1;
             log::debug!(
-                target: "reims_vgpu::graphics",
                 "{}: a job of key {key:#x} waits for one of the {POOL_THREADS} threads, all busy \
                  ({hits} such waits)",
                 shared.name
@@ -367,7 +366,6 @@ impl Worker {
         };
         if !shared.refused.swap(true, Ordering::Relaxed) {
             log::warn!(
-                target: "reims_vgpu::graphics",
                 "{}-{index} could not be started ({e}): a job waits for the threads running, \
                  and runs where it is handed over where none runs",
                 shared.name
@@ -438,7 +436,6 @@ impl Worker {
         }
         let waits = shared.room_waits.fetch_add(1, Ordering::Relaxed) + 1;
         log::debug!(
-            target: "reims_vgpu::graphics",
             "{}: a job of key {key:#x} waits for room, {most} jobs waiting ({waits} such waits)",
             shared.name
         );

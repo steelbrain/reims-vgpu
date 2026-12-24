@@ -489,7 +489,6 @@ fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
     if first_time!() {
         let d = texture.rt().descriptor();
         log::warn!(
-            target: "reims_vgpu_vulkan::rt_platform",
             "{sel}: a copy into a buffer from level {level} of a tiled texture of {:?}, {}x{}: the \
              guest's getBytes of a later level or an app's own copy, which the x86 Macs answer \
              apart ({TILED_LEVEL_READS_CODE}), counted from here",

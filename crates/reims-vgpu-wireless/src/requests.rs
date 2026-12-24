@@ -44,7 +44,7 @@ impl Requests {
         }
         let entry = self.counts.entry(name.clone()).or_default();
         if entry.count == 0 {
-            log::info!(target: "reims_vgpu_wireless", "wireless: first request: {name}");
+            log::info!("wireless: first request: {name}");
         }
         entry.count = entry.count.saturating_add(1);
         entry.bytes = entry

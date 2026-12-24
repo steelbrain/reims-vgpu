@@ -315,7 +315,6 @@ fn short(what: &str, kept: u64, level: log::Level) {
     WARNED.call_once(|| {
         let mib = line.saturating_mul(GUEST_PIECE) >> 20;
         log::log!(
-            target: "reims_vgpu_vulkan::os",
             level,
             "{SETTING} is {limit}: {what} past {line} mappings, about {mib} MiB of the guest's {} \
              MiB mapped from their files in 4 KiB pieces; `sysctl -w {SETTING}={}` or more lets \
