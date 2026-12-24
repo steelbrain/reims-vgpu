@@ -78,6 +78,10 @@ public:
 	// the interfaces macOS makes and ends, and kept: the family gives them back late.
 	IO80211DynamicBufferPool *awdlHeard();
 	void interrupted(); // the device interrupted, for either of its sides
+#if RWLN_MACOS < 15
+	// macOS gives awdl0 another address.
+	IOReturn setVirtualHardwareAddress(IO80211VirtualInterface *of, ether_addr *address) override;
+#endif
 #endif
 
 private:

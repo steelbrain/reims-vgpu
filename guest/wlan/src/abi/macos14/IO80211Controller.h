@@ -169,6 +169,8 @@ public:
 	virtual void postMessage(uint32_t a1, void *a2, unsigned long a3, uint32_t a4, void *a5); // 471
 	virtual void setMulticastList(ether_addr const *a1, uint32_t a2); // 472
 
+	void setAwdlInterface(IO80211VirtualInterface *interface);
+
 protected:
 	uint8_t opaqueIO80211Controller[0x128 - sizeof(IOEthernetController)];
 };

@@ -119,15 +119,15 @@ struct p2pStatusForScan;
 	X(ANSWER, getCURRENT_NETWORK, apple80211_scan_result *) /* 485 */ \
 	X(REFUSE, getRSSI_BOUNDS, apple80211_rssi_bounds_data *) /* 486 */ \
 	X(REFUSE, getPOWER_DEBUG_INFO, apple80211_power_debug_info *) /* 487 */ \
-	X(REFUSE, getHT_CAPABILITY, apple80211_ht_capability *) /* 488 */ \
+	X(DIRECT, getHT_CAPABILITY, apple80211_ht_capability *) /* 488 */ \
 	X(ANSWER, getLINK_CHANGED_EVENT_DATA, apple80211_link_changed_event_data *) /* 489 */ \
 	X(REFUSE, getEXTENDED_STATS, apple80211_extended_stats *) /* 490 */ \
 	X(REFUSE, getBEACON_PERIOD, apple80211_beacon_period_data *) /* 491 */ \
 	X(REFUSE, getVHT_MCS_INDEX_SET, apple80211_vht_mcs_index_set_data *) /* 492 */ \
 	X(ANSWER, getMCS_VHT, apple80211_mcs_vht_data *) /* 493 */ \
 	X(REFUSE, getGAS_RESULTS, apple80211_gas_result_t *) /* 494 */ \
-	X(REFUSE, getCHANNELS_INFO, apple80211_channels_info *) /* 495 */ \
-	X(REFUSE, getVHT_CAPABILITY, apple80211_vht_capability *) /* 496 */ \
+	X(DIRECT, getCHANNELS_INFO, apple80211_channels_info *) /* 495 */ \
+	X(DIRECT, getVHT_CAPABILITY, apple80211_vht_capability *) /* 496 */ \
 	X(REFUSE, getBGSCAN_CACHE_RESULTS, apple80211_bgscan_cached_network_data_list *) /* 497 */ \
 	X(REFUSE, getROAM_PROFILE, apple80211_roam_profile_band_data *) /* 498 */ \
 	X(REFUSE, getCHIP_COUNTER_STATS, apple80211_chip_stats *) /* 499 */ \
@@ -226,7 +226,7 @@ struct p2pStatusForScan;
 	X(REFUSE, setIE, apple80211_ie_data *) /* 592 */ \
 	X(REFUSE, setWOW_TEST, apple80211_wow_test_data *) /* 593 */ \
 	X(ANSWER, setSCANCACHE_CLEAR, void *) /* 594 */ \
-	X(REFUSE, setVIRTUAL_IF_CREATE, apple80211_virt_if_create_data *) /* 595 */ \
+	X(DIRECT, setVIRTUAL_IF_CREATE, apple80211_virt_if_create_data *) /* 595 */ \
 	X(REFUSE, setBT_COEX_FLAGS, apple80211_state_data *) /* 596 */ \
 	X(REFUSE, setROAM, apple80211_sta_roam_data *) /* 597 */ \
 	X(REFUSE, setHT_CAPABILITY, apple80211_ht_capability *) /* 598 */ \

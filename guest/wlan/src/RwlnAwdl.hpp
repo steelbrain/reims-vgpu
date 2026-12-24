@@ -157,6 +157,7 @@ inline const uint8_t *rwlnAwdlPeer(const void *data, const uint8_t self[6])
 // --- The messages -------------------------------------------------------------------------------
 
 static constexpr uint32_t kRwlnAwdlWindowStart = 0x29, kRwlnAwdlWindowEnd = 0x2b,
+                          kRwlnAwdlAddress = 0x3b, // the interface's new one, 6 bytes
                           kRwlnAwdlSent = 0x45;
 static constexpr size_t kRwlnAwdlWindowStartSize = 0x24, kRwlnAwdlWindowEndSize = 0x28,
                         kRwlnAwdlSentSize = 0x40;

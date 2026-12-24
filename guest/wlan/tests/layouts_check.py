@@ -138,6 +138,25 @@ EXPECTED = {
             448: INFRA + "15setCurrentBssidEP10ether_addr",
             450: INFRA + "20getWCL_TX_RX_LATENCYEP28apple80211_wcl_tx_rx_latency",
         }),
+        "IO80211AWDLProtocol": (0x120, 547, {
+            206: VIRTUAL + "6attachEP9IOService",
+            334: VIRTUAL + "18setHardwareAddressEP10ether_addr",
+            353: VIRTUAL + "17createPeerManagerEv",
+            354: VIRTUAL + "11postMessageEjPvmb",
+            368: SKYWALK + "12setLinkStateE16IO80211LinkStatejbj",
+            389: VIRTUAL + "16getWmeTxCountersEPy",
+            391: VIRTUAL + "15enabledBySystemEv",
+            408: VIRTUAL + "20getP2PSkywalkPeerMgrEv",
+            415: SKYWALK + "14setSelfMacAddrEP10ether_addr",
+            445: SKYWALK + "9getRingMDEP20IO80211APIUserClienty",
+            446: VIRTUAL + "4initEP17IO80211ControllerP10ether_addrjPKc",
+            447: VIRTUAL + "12setLinkStateE16IO80211LinkStatej",
+            456: VIRTUAL + "18configureAQMOutputEv",
+            463: VIRTUAL + "14p2pMulticastTxEPP20IO80211NetworkPacketj",
+            468: VIRTUAL + "20reportTransmitStatusEP6__mbufiP14packet_info_tx",
+            469: VIRTUAL + "33_RESERVEDIO80211VirtualInterface0Ev",
+            484: VIRTUAL + "34_RESERVEDIO80211VirtualInterface15Ev",
+        }),
     },
 }
 # The older kind, whose requests come by number, with nothing pure.
@@ -170,7 +189,7 @@ ANSWERED = {
 }
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
-AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", {"26": 505, "15": 500}
+AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", {"26": 505, "15": 500, "14": 485}
 
 
 def on_arm64(slot):

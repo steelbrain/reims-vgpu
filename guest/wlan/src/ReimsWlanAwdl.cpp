@@ -252,7 +252,9 @@ void ReimsWlanAwdl::free()
 
 const char *ReimsWlanAwdl::getBSDNamePrefix() { return "awdl"; }
 CCLogStream *ReimsWlanAwdl::getLogger() const { return controller->getLogger(); }
+#if RWLN_MACOS >= 15
 IO80211Controller *ReimsWlanAwdl::getController() { return controller; }
+#endif
 uint32_t ReimsWlanAwdl::getHardwareAssists() { return 0; }
 
 // AWDL starts anew under an address macOS changes.
@@ -275,6 +277,19 @@ IOReturn ReimsWlanAwdl::setMacAddress(ether_addr &address)
 		return kIOReturnSuccess;
 	});
 }
+
+#if RWLN_MACOS < 15
+// macOS 14 leaves it to the driver to have the family know the address, and AWDL's side of it told.
+IOReturn ReimsWlanAwdl::setAddress(ether_addr &address)
+{
+	const IOReturn result = setMacAddress(address);
+	if (result != kIOReturnSuccess)
+		return result;
+	setSelfMacAddr(&address);
+	tell(kRwlnAwdlAddress, &address, sizeof(address));
+	return kIOReturnSuccess;
+}
+#endif
 
 // --- The data path ------------------------------------------------------------------------------
 
@@ -509,7 +524,11 @@ bool ReimsWlanAwdl::takeEvents()
 
 void ReimsWlanAwdl::tell(uint32_t code, void *data, size_t length)
 {
+#if RWLN_MACOS >= 15
 	controller->postMessage(this, code, data, length, true);
+#else
+	postMessage(code, data, length, false); // the interface's own, as the station's
+#endif
 }
 
 void ReimsWlanAwdl::onState(uint32_t state)
@@ -610,7 +629,11 @@ void ReimsWlanAwdl::onSent(uint32_t id, uint32_t result)
 		return;
 	uint8_t message[kRwlnAwdlSentSize];
 	rwlnPutAwdlSent(message, send.to, result == RWL_AWDL_SENT_OK);
+#if RWLN_MACOS >= 15
 	reportDataPathEvents(kRwlnAwdlSent, message, sizeof(message), true);
+#else
+	tell(kRwlnAwdlSent, message, 0); // macOS 14 is told of the block alone, not of its length
+#endif
 }
 
 // --- The requests' way to the device ------------------------------------------------------------

@@ -1,6 +1,6 @@
 /*
  * ReimsWlanAwdl: the interface macOS calls awdl0, for AWDL, the link between nearby Apple devices
- * that AirDrop uses (macOS 26 and 15 on x86-64). macOS makes it by a request to the station's
+ * that AirDrop uses (macOS 26, 15 and 14 on x86-64). macOS makes it by a request to the station's
  * interface once the adapter says it can do AWDL, which it does where the host's radio can.
  *
  * macOS's Wi-Fi family runs the protocol. What it sets here goes to the device (reims_wlan_wire.h) as
@@ -55,9 +55,17 @@ public:
 	IOReturn disable(uint32_t options) override;
 	const char *getBSDNamePrefix() override;
 	CCLogStream *getLogger() const override;
+#if RWLN_MACOS >= 15
 	IO80211Controller *getController() override;
+#endif
 	uint32_t getHardwareAssists() override;
+#if RWLN_MACOS >= 15
 	IOReturn setMacAddress(ether_addr &address) override;
+#else
+	// macOS 14 asks the controller for another address (ReimsWlan::setVirtualHardwareAddress).
+	IOReturn setMacAddress(ether_addr &address);
+	IOReturn setAddress(ether_addr &address);
+#endif
 
 #define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
 	RWLN_AWDL_REQUESTS(RWLN_OVERRIDE)

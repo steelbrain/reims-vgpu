@@ -1,0 +1,88 @@
+{
+  "libraries": [
+    {
+      "id": "com.apple.iokit.IO80211Family",
+      "classes": [
+        "IO80211InfraInterface",
+        "IO80211VirtualInterface",
+        "IO80211SkywalkInterface",
+        "IO80211WorkQueue",
+        "IO80211Buffer",
+        "IO80211DynamicBufferPool",
+        "IO80211PeerManager"
+      ]
+    },
+    {
+      "id": "com.apple.iokit.IOSkywalkFamily",
+      "anchor": "IOSkywalkEthernetInterface",
+      "classes": [
+        "IOSkywalkEthernetInterface",
+        "IOSkywalkNetworkInterface",
+        "IOSkywalkInterface",
+        "IOSkywalkPacket",
+        "IOSkywalkNetworkPacket",
+        "IOSkywalkPacketBufferPool",
+        "IOSkywalkPacketQueue",
+        "IOSkywalkTxSubmissionQueue",
+        "IOSkywalkRxSubmissionQueue",
+        "IOSkywalkTxCompletionQueue",
+        "IOSkywalkRxCompletionQueue"
+      ]
+    },
+    {
+      "id": "com.apple.driver.corecapture",
+      "anchor": "CCPipe",
+      "classes": [
+        "CCPipe",
+        "CCStream",
+        "CCFaultReporter"
+      ]
+    },
+    {
+      "id": "com.apple.iokit.IONetworkingFamily",
+      "anchor": "IONetworkController",
+      "classes": [
+        "IONetworkController",
+        "IOEthernetController",
+        "IONetworkMedium"
+      ]
+    }
+  ],
+  "classes": [
+    {
+      "name": "IO80211Controller",
+      "header": "abi/IO80211Controller.h",
+      "library": 0,
+      "sibling": "AppleBCMWLANCore"
+    },
+    {
+      "name": "IO80211InfraProtocol",
+      "header": "abi/IO80211InfraProtocol.h",
+      "library": 0,
+      "sibling": "AppleBCMWLANSkywalkInterface"
+    },
+    {
+      "name": "IO80211AWDLProtocol",
+      "header": "abi/IO80211AWDLProtocol.h",
+      "library": 0,
+      "sibling": "AppleBCMWLANProximityInterface"
+    }
+  ],
+  "consumers": [
+    {
+      "name": "ReimsWlanDirect",
+      "header": "ReimsWlan.hpp",
+      "parent": 0
+    },
+    {
+      "name": "ReimsWlanDirectInterface",
+      "header": "ReimsWlanInterface.hpp",
+      "parent": 1
+    },
+    {
+      "name": "ReimsWlanAwdl",
+      "header": "ReimsWlanAwdl.hpp",
+      "parent": 2
+    }
+  ]
+}

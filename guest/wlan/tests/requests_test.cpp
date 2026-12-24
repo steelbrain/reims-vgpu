@@ -153,9 +153,12 @@ int main()
 			      "no number stands for two requests");
 	}
 #endif
-	check(kRwlnAwdlRequests == 63, "how many requests AWDL has");
-	for (const auto &place : kAwdlPlaces)
-		check(std::strcmp(kAwdlNames[place.slot - kAwdlFirst], place.method) == 0, place.method);
+	check(kRwlnAwdlRequests == (RWLN_MACOS >= 15 ? 63 : 62), "how many requests AWDL has");
+	for (const auto &place : kAwdlPlaces) {
+		// The last on macOS 26 and 15 follows one that 14 lacks.
+		const uint32_t at = place.slot - kAwdlFirst - (RWLN_MACOS < 15 && place.slot == 567);
+		check(std::strcmp(kAwdlNames[at], place.method) == 0, place.method);
+	}
 	std::printf("requests_test: OK (%d checks)\n", checks);
 	return 0;
 }

@@ -4,7 +4,8 @@
 //
 // The requests macOS makes of an adapter's AWDL interface (IO80211AWDLProtocol.h): 63 on macOS 26.7
 // and 15.8, in the order of their slots, 507 to 569 on 26 and 502 to 564 on 15, counted from the
-// vtable's first word. AWDL is the link between nearby Apple devices that AirDrop uses.
+// vtable's first word. macOS 14.8 has all of them but setAWDL_CONFIG, 487 to 548. AWDL is the link
+// between nearby Apple devices that AirDrop uses.
 //
 // RWLN_AWDL_REQUESTS lists them once, as RWLN_REQUESTS (Requests.h) does the station's. What
 // ReimsWlanAwdl does with each is its first word: ANSWER, a method of its own; ACCEPT, taken with
@@ -15,7 +16,14 @@
 
 #pragma once
 
+#include "Release.h"
+
 // clang-format off
+#if RWLN_MACOS >= 15
+#define RWLN_AWDL_CONFIG(X) X(ACCEPT, setAWDL_CONFIG, apple80211_awdl_config_request *)
+#else
+#define RWLN_AWDL_CONFIG(X)
+#endif
 #define RWLN_AWDL_REQUESTS(X) \
 	X(REFUSE, getSSID, apple80211_ssid_data *) /* 507 */ \
 	X(REFUSE, getCHANNEL, apple80211_channel_data *) /* 508 */ \
@@ -78,7 +86,7 @@
 	X(ACCEPT, setTX_RATE, apple80211_tx_rate *) /* 565 */ \
 	X(ACCEPT, setP2P_COEX_PROTECTION, apple80211_p2p_coex_protection *) /* 566 */ \
 	X(ACCEPT, setPSF_DWELL, apple80211_awdl_psf_dwell_params *) /* 567 */ \
-	X(ACCEPT, setAWDL_CONFIG, apple80211_awdl_config_request *) /* 568 */ \
+	RWLN_AWDL_CONFIG(X) /* 568 */ \
 	X(ACCEPT, setAWDL_RTG_PEER_STATS_CONFIG, apple80211_rtg_peer_stats_cfg *) /* 569 */
 // clang-format on
 

@@ -395,6 +395,17 @@ IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 	return kIOReturnSuccess;
 }
 
+#if RWLN_MACOS < 15
+IOReturn ReimsWlan::setVirtualHardwareAddress(IO80211VirtualInterface *of, ether_addr *address)
+{
+	ReimsWlanAwdl *held = heldAwdl();
+	const IOReturn result =
+	        held && held == of && address ? held->setAddress(*address) : kIOReturnUnsupported;
+	OSSafeReleaseNULL(held);
+	return result;
+}
+#endif
+
 // The interface, retained, or none.
 ReimsWlanAwdl *ReimsWlan::heldAwdl()
 {
