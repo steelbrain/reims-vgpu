@@ -34,7 +34,7 @@ prints (`where.exe reims-ctl` on Windows).
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
 | `wait` | waits until the screen changes, or stands still for a second |
 | `find` | finds a button, an icon or a word from an earlier picture again, wherever it is now, or waits for it |
-| `send_files` | gives the VM copies of files the client names, on a read-only disc that shows up in Finder, but [not on macOS 13](known-issues.md#on-macos-13-files-you-send-dont-show-up) |
+| `send_files` | gives the VM copies of files the client names, on a read-only disc that shows up in Finder |
 | `do` | several of the steps above in one call, with one picture at the end |
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
