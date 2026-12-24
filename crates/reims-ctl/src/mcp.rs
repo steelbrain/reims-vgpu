@@ -761,8 +761,8 @@ impl Server {
                 let a: Scroll = read(name, args)?;
                 let mods = held(a.modifiers.as_deref())?;
                 let steps = -100..=100;
-                if (a.down, a.right) == (0, 0) || !steps.contains(&a.down) || !steps.contains(&a.right)
-                {
+                let none = (a.down, a.right) == (0, 0);
+                if none || !steps.contains(&a.down) || !steps.contains(&a.right) {
                     bail!("give down or right, each -100 to 100 steps");
                 }
                 let (view, vm) = self.view(a.view, &a.vm)?;
@@ -817,8 +817,17 @@ impl Server {
 
     /// The VMs' names and states, one a line, or `one`'s alone.
     fn list(&self, one: Option<&str>) -> Result<String> {
-        let (_, said) = self.ctl(&["list", "--json"], Duration::from_secs(60), &|| false)?;
-        let vms: Vec<Value> = serde_json::from_str(&said).context("read the list of VMs")?;
+        // Read apart from its stderr, whose warnings are no part of the list.
+        let listed = std::process::Command::new(&self.ctl)
+            .args(["list", "--json"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("run reims-ctl")?;
+        if !listed.status.success() {
+            bail!("{}", String::from_utf8_lossy(&listed.stderr).trim());
+        }
+        let vms: Vec<Value> =
+            serde_json::from_slice(&listed.stdout).context("read the list of VMs")?;
         let seen = |v: &&Value| {
             let name = v["name"].as_str().unwrap_or_default();
             one.map_or(self.only.is_empty() || self.only.iter().any(|o| o == name), |o| o == name)
@@ -1337,7 +1346,7 @@ mod tests {
         let env = Env::new("mcp-state");
         let ctl = env.root.join("ctl");
         let script = "#!/bin/sh\necho \"$@\" >> \"$0.asked\"\ncase $1 in\n  \
-                      list) echo '[{\"name\":\"mac\",\"state\":\"running\",\"why\":null},\
+                      list) echo 'warning: moved' >&2; echo '[{\"name\":\"mac\",\"state\":\"running\",\"why\":null},\
                       {\"name\":\"other\",\"state\":\"stopped\"}]' ;;\n  \
                       start) echo started; exit 0 ;;\n  suspend) echo no room >&2; exit 1 ;;\n  \
                       stop) echo asked; exec sleep 20 ;;\nesac\n";
