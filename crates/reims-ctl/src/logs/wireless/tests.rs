@@ -477,9 +477,9 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
     }
     let refused = std::io::Error::from_raw_os_error(13);
     assert!(says.contains(&format!("hci0 could not be switched off: {refused}")));
-    // The serial log says the same of the same address.
+    // The serial log has the address qemu.log has, and another IP address.
     let serial = file("/logs/serial.log");
-    let router = "infra peer: <address 1> (<IP 1>)FSM";
+    let router = "infra peer: <address 1> (<IP 2>)FSM";
     assert!(serial.contains(router) && serial.contains("bssid <address 1> router"));
     let qemu = file("/logs/qemu.log");
     for part in [

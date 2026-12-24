@@ -152,7 +152,9 @@ fn ip(text: &[u8], line: &[u8]) -> Option<(usize, String)> {
             Some(rest) if !rest.ends_with(':') => rest,
             _ => said,
         };
+        // A name in C++ can have the form too, `add::dead`.
         let ip: Ipv6Addr = said.parse().ok()?;
+        said.bytes().any(|b| b.is_ascii_digit()).then_some(())?;
         let nobodys =
             ip.is_loopback() || ip.is_unspecified() || ip.segments()[..4] == [0xfec0, 0, 0, 0];
         (!nobodys).then(|| (said.len(), ip.to_string()))
