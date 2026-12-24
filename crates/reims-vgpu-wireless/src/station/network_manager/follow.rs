@@ -8,7 +8,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use super::super::host::{admits, hex};
+use super::super::host::{Scans, admits, hex};
 use super::super::{
     Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Secret, Security,
 };
@@ -32,11 +32,6 @@ const AGENT: &str = "org.freedesktop.NetworkManager.SecretAgent";
 /// A scan is answered after this long with what is known: NetworkManager starts one up to 8 s
 /// after it is asked while connected, and the guest's kext waits for 25 s.
 const SCAN_WITHIN: Duration = Duration::from_secs(20);
-/// While the host is on a network, its radio leaves the channel for each scan, and some lose the
-/// link by it: an MT7921 did again and again, and had it back 7 s later each time. macOS asks for
-/// scans at short intervals and in parts, so for this long after one it is answered with what is
-/// known.
-const SCANS_APART: Duration = Duration::from_secs(60);
 /// A join has failed after this long: NetworkManager's own bound on reaching a network is 25 s,
 /// after which it says why, and the guest's kext waits for 30 s.
 const JOIN_WITHIN: Duration = Duration::from_secs(28);
@@ -217,12 +212,7 @@ pub(super) struct Follower {
     addressless: Vec<Name>,
     quality: Option<Instant>,
     scan: Option<Scan>,
-    /// When the radio was last asked for a scan or ended one, whoever wanted it.
-    scanned: Option<Instant>,
-    /// The names the radio was asked to look for in the last [`SCANS_APART`], and when.
-    sought: Vec<(Name, Instant)>,
-    /// A scan has been answered with what is known, which the log says once.
-    spared: bool,
+    scans: Scans,
     join: Option<Joining>,
     joins: u64,
     /// The join given up before NetworkManager answered what was last asked for it.
@@ -258,9 +248,7 @@ impl Follower {
             addressless: Vec::new(),
             quality: None,
             scan: None,
-            scanned: None,
-            sought: Vec::new(),
-            spared: false,
+            scans: Scans::default(),
             join: None,
             joins: 0,
             given_up: None,
@@ -503,8 +491,7 @@ impl Follower {
                     scan.asked = true;
                     if failed {
                         self.scan = None;
-                        self.scanned = None;
-                        self.sought.clear();
+                        self.scans.forget();
                         (self.reports)(Report::ScanFailed);
                     }
                 }
@@ -626,7 +613,7 @@ impl Follower {
                 let first = self.objects.number(path, WIRELESS, "LastScan") == Some(-1);
                 self.objects.changed(path, &of, values);
                 if scanned {
-                    self.scanned = Some(now);
+                    self.scans.ended(now);
                 }
                 if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {
                     self.scan = None;
@@ -888,10 +875,8 @@ impl Follower {
 
     // Scans.
 
-    /// Looks for networks, for the one named `name` too where it hides its name. While the host is
-    /// on a network, the answer is what is known for [`SCANS_APART`] after the last scan, unless
-    /// the name is one that was neither heard nor looked for in that time: a person who joins a
-    /// network that hides its name does not wait.
+    /// Looks for networks, for the one named `name` too where it hides its name, or answers with
+    /// what is known ([`Scans::due`]).
     pub(super) fn scan(&mut self, name: Option<&Name>, now: Instant) {
         self.scan = None;
         let allowed = self.rights.is_some_and(|rights| rights.scan);
@@ -900,26 +885,15 @@ impl Follower {
             (self.reports)(Report::ScanFailed);
             return;
         };
-        let recent = self
-            .scanned
-            .is_some_and(|scanned| now.duration_since(scanned) < SCANS_APART);
-        self.sought
-            .retain(|(_, sought)| now.duration_since(*sought) < SCANS_APART);
-        let new = name.is_some_and(|name| {
+        let on = !matches!(self.standing(), Standing::Down);
+        let heard = name.is_some_and(|name| {
             let mut heard = self.points().filter(|(_, heard)| heard.offered);
-            let sought = self.sought.iter().any(|(sought, _)| sought == name);
-            !sought && !heard.any(|(_, heard)| heard.network.name == *name)
+            heard.any(|(_, heard)| heard.network.name == *name)
         });
-        if recent && !new && !matches!(self.standing(), Standing::Down) {
-            if !std::mem::replace(&mut self.spared, true) {
-                log::info!(target: "reims_vgpu::station",
-                    "station: the host is on a network: it scans for the guest once a minute at most");
-            }
+        if !self.scans.due(on, name, heard, now) {
             self.networks();
             return;
         }
-        self.scanned = Some(now);
-        self.sought.extend(name.map(|name| (name.clone(), now)));
         let names: Vec<&[u8]> = name.into_iter().map(Name::bytes).collect();
         let named = [("ssids", Arg::Blobs(&names))];
         let options: &[(&str, Arg<'_>)] = if names.is_empty() { &[] } else { &named };

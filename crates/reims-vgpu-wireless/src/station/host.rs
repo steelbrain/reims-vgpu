@@ -5,9 +5,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-#[cfg(any(windows, test))]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -141,11 +139,9 @@ impl<T: Word> Drop for Asker<T> {
 /// link by it: an MT7921 did again and again, and had it back 7 s later each time. macOS asks for
 /// scans at short intervals and in parts, so for this long after one it is answered with what is
 /// known.
-#[cfg(any(windows, test))]
 const SCANS_APART: Duration = Duration::from_secs(60);
 
 /// When the radio scans for the guest.
-#[cfg(any(windows, test))]
 #[derive(Default)]
 pub(super) struct Scans {
     /// When the radio was last asked for a scan or ended one, whoever wanted it.
@@ -156,7 +152,6 @@ pub(super) struct Scans {
     spared: bool,
 }
 
-#[cfg(any(windows, test))]
 impl Scans {
     /// The radio has ended a scan, whoever wanted it.
     pub(super) fn ended(&mut self, now: Instant) {
