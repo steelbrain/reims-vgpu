@@ -270,13 +270,9 @@ pub enum Cmd {
         /// Pixels down
         y: u32,
         /// Wheel steps towards the end of the page; less than 0 towards its start
-        #[arg(long, value_name = "STEPS", default_value_t = 0, allow_negative_numbers = true,
+        #[arg(long, value_name = "STEPS", allow_negative_numbers = true,
               value_parser = clap::value_parser!(i32).range(-100..=100))]
         down: i32,
-        /// Wheel steps to the right; less than 0 to the left
-        #[arg(long, value_name = "STEPS", default_value_t = 0, allow_negative_numbers = true,
-              value_parser = clap::value_parser!(i32).range(-100..=100))]
-        right: i32,
         #[command(flatten)]
         held: Held,
         #[command(flatten)]
@@ -1619,15 +1615,11 @@ pub fn main(cli: Cli) -> Result<i32> {
             x,
             y,
             down,
-            right,
             held,
             of,
         } => {
-            if (down, right) == (0, 0) {
-                bail!("say how far: --down STEPS or --right STEPS");
-            }
             let (mut hands, at) = pointer_at(&name, &[(x, y)], &of)?;
-            hands.scroll(at[0], down, right, held.hold.unwrap_or_default())?;
+            hands.scroll(at[0], down, held.hold.unwrap_or_default())?;
         }
         Cmd::Type { name, text } => {
             let text = match text {
@@ -4848,12 +4840,10 @@ mod tests {
         };
         assert_eq!(path, [(1, 2), (3, 4), (5, 6)]);
         assert_eq!(seconds, Duration::from_millis(1500));
-        let Cmd::Scroll { down, right, .. } =
-            parse("reims-ctl scroll t 1 2 --down -3 --right 4").unwrap()
-        else {
+        let Cmd::Scroll { down, .. } = parse("reims-ctl scroll t 1 2 --down -3").unwrap() else {
             unreachable!()
         };
-        assert_eq!((down, right), (-3, 4));
+        assert_eq!(down, -3);
         let Cmd::Click {
             held, of, count, ..
         } = parse("reims-ctl click t 1 2 --hold cmd+shift --size 640x400 --count 2").unwrap()
@@ -4880,6 +4870,7 @@ mod tests {
             "reims-ctl click t 1 2 --size 0x4",
             "reims-ctl drag t 1,2",
             "reims-ctl drag t 1,2 3,4 --seconds 11",
+            "reims-ctl scroll t 1 2",
             "reims-ctl key t",
             "reims-ctl wait t",
             "reims-ctl record t --fps 11",

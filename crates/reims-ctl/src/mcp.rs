@@ -517,11 +517,9 @@ fn tools() -> Vec<Value> {
                 "vm": vm, "view": view, "x": x, "y": y,
                 "down": { "type": "integer", "minimum": -100, "maximum": 100, "description":
                     "Wheel steps towards the end of the page; less than 0 towards its start" },
-                "right": { "type": "integer", "minimum": -100, "maximum": 100, "description":
-                    "Wheel steps to the right; less than 0 to the left" },
                 "modifiers": modifiers, "picture": after, "max_width": width
             }),
-            &["vm", "view", "x", "y"],
+            &["vm", "view", "x", "y", "down"],
         ),
         tool(
             "type_text",
@@ -741,10 +739,7 @@ struct Scroll {
     view: u64,
     x: f64,
     y: f64,
-    #[serde(default)]
     down: i32,
-    #[serde(default)]
-    right: i32,
     modifiers: Option<String>,
     picture: Option<bool>,
     max_width: Option<u32>,
@@ -992,15 +987,12 @@ impl Server {
             "scroll" => {
                 let a: Scroll = read(name, args)?;
                 let mods = held(a.modifiers.as_deref())?;
-                let steps = -100..=100;
-                let none = (a.down, a.right) == (0, 0);
-                if none || !steps.contains(&a.down) || !steps.contains(&a.right) {
-                    bail!("give down or right, each -100 to 100 steps");
+                if !(-100..=100).contains(&a.down) {
+                    bail!("down is -100 to 100 steps, not {}", a.down);
                 }
                 let (view, vm) = self.view(a.view, &a.vm)?;
                 let at = view.spot(a.x, a.y)?;
-                self.hands(&vm, &view, stop)?
-                    .scroll(at, a.down, a.right, mods)?;
+                self.hands(&vm, &view, stop)?.scroll(at, a.down, mods)?;
                 self.after(&vm, view.display, a.picture, a.max_width, "scrolled", stop)
             }
             "type_text" => {

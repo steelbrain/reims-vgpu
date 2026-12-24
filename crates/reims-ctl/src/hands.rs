@@ -321,22 +321,18 @@ impl<'a> Hands<'a> {
     }
 
     /// Scrolls at `at`: `down` wheel steps towards the end of what is there, or towards its start
-    /// where it is less than 0, and `right`. macOS's natural scrolling, which is on unless its user
-    /// turned it off, moves a page with the wheel as with a finger: a wheel turned up shows more of
-    /// its end.
-    pub fn scroll(&mut self, at: Spot, down: i32, right: i32, mods: Mods) -> Result<()> {
+    /// where it is less than 0. macOS's natural scrolling, which is on unless its user turned it
+    /// off, moves a page with the wheel as with a finger: a wheel turned up shows more of its end.
+    /// There is no scroll sideways: QEMU's tablet has the one wheel, and drops the events of
+    /// another.
+    pub fn scroll(&mut self, at: Spot, down: i32, mods: Mods) -> Result<()> {
         self.hover(at)?;
         self.rest(STEP)?;
         self.hold(mods, true)?;
-        for (steps, more, less) in [
-            (down, "wheel-up", "wheel-down"),
-            (right, "wheel-left", "wheel-right"),
-        ] {
-            let wheel = if steps > 0 { more } else { less };
-            for _ in 0..steps.unsigned_abs() {
-                self.send(vec![Ev::Btn(wheel, true), Ev::Btn(wheel, false)])?;
-                self.rest(FRAME)?;
-            }
+        let wheel = if down > 0 { "wheel-up" } else { "wheel-down" };
+        for _ in 0..down.unsigned_abs() {
+            self.send(vec![Ev::Btn(wheel, true), Ev::Btn(wheel, false)])?;
+            self.rest(FRAME)?;
         }
         self.hold(mods, false)
     }
@@ -538,16 +534,17 @@ mod tests {
     #[test]
     fn a_scroll_turns_the_wheel_as_natural_scrolling_has_it() {
         let (_dir, t, seen) = noted("hands-scroll");
-        Hands::on(t, NEVER)
-            .scroll(Spot(0.0, 0.0), 2, -1, Mods::NONE)
-            .unwrap();
+        let mut hands = Hands::on(t, NEVER);
+        hands.scroll(Spot(0.0, 0.0), 2, Mods::NONE).unwrap();
+        hands.scroll(Spot(0.0, 0.0), -1, Mods::NONE).unwrap();
         assert_eq!(
             *seen.lock().unwrap(),
             [
                 "x0 y0",
                 "wheel-up+ wheel-up-",
                 "wheel-up+ wheel-up-",
-                "wheel-right+ wheel-right-"
+                "x0 y0",
+                "wheel-down+ wheel-down-"
             ]
         );
     }
