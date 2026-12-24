@@ -5297,10 +5297,16 @@ mod tests {
                 let unlike = pixels
                     .map(|(x, y)| (x, y, at(x, y)))
                     .find(|&(x, y, px)| px != block(x, y, place));
-                assert_eq!(unlike, None, "{source}, format {format}: a pixel unlike its block");
+                assert_eq!(
+                    unlike, None,
+                    "{source}, format {format}: a pixel unlike its block"
+                );
             } else {
                 let black = pixels.find(|&(x, y)| at(x, y) == [0, 0, 0, 255]);
-                assert_eq!(black, None, "{source}, format {format}: a black pixel in its place");
+                assert_eq!(
+                    black, None,
+                    "{source}, format {format}: a black pixel in its place"
+                );
             }
         }
     }

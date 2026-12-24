@@ -480,7 +480,8 @@ impl RtSwapchain {
             reason
         };
         // SAFETY: `surface` and `physical` are live, of one instance.
-        let format = unsafe { presents(&surface_api, physical, family, surface) }.map_err(destroy)?;
+        let format =
+            unsafe { presents(&surface_api, physical, family, surface) }.map_err(destroy)?;
         // SAFETY: as above.
         let modes =
             unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
@@ -1886,7 +1887,10 @@ mod tests {
                 .filter(|o| o.format == format)
                 .collect();
             let Some(format) = format_of(&narrowed) else {
-                eprintln!("skipped: the headless surface offers no VkFormat {}", format.as_raw());
+                eprintln!(
+                    "skipped: the headless surface offers no VkFormat {}",
+                    format.as_raw()
+                );
                 continue;
             };
             let surface = headless_surface(&device).expect("a second headless surface");
