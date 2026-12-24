@@ -123,7 +123,6 @@ fn system_volume<'a>(
         &|| cancel.load(Ordering::SeqCst),
         &|done, total| told.borrow_mut().at(done, total),
     );
-    drop(told);
     cancelled(cancel)?;
     let set = set.with_context(|| format!("read {image_name}'s system volume"))?;
     let tree = reims_apfs::seal::build(&set.records, 0);
