@@ -192,11 +192,7 @@ pub unsafe extern "C" fn rvg_awdl_channels(awdl: *const RvgAwdl) -> u32 {
 /// # Safety
 /// `awdl` is a live AWDL handle; `ht` is NULL or has room for 26 bytes, and `vht` for 12.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rvg_awdl_capabilities(
-    awdl: *const RvgAwdl,
-    ht: *mut u8,
-    vht: *mut u8,
-) {
+pub unsafe extern "C" fn rvg_awdl_capabilities(awdl: *const RvgAwdl, ht: *mut u8, vht: *mut u8) {
     ffi::export(|| {
         // SAFETY: the caller's contract.
         let plan = unsafe { live(awdl, "rvg_awdl_capabilities") }.plan();
