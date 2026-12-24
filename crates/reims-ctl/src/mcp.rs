@@ -684,7 +684,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "record",
-            true,
+            false,
             "Record a display to a file on this computer: an animated PNG, which browsers play, \
              without sound or mouse pointer. Nothing else is done meanwhile: to record what you \
              do, give do a record. You get no picture of it",
