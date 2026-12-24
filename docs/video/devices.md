@@ -39,20 +39,35 @@ Direct3D 12 texture, which an encoder's input would be written through.
 
 On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
 an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
-decoders and encoders (`graphics/vt.rs`). Its video caps hold a decode entry of H.264 and
-of HEVC where the host answers a profile the caps name, with no sizes, as VideoToolbox answers
+decoders and encoders (`graphics/vt.rs`). Its video caps hold a decode entry of H.264, of HEVC
+and of VP9 where the host answers a profile the caps name, with no sizes, as VideoToolbox answers
 none: the arm64 kext serves its paravirtual decoders only where the caps list one of H.264 or
 HEVC (`rgfxVtServesDecoders`), and no x86-64 video driver reads the rest. VideoToolbox
 lists no profiles of its decoders, so the arm asks the host: for each stream it would list
-(H.264 Baseline, Main and High at 8 bits and High 10; HEVC Main, Main 10 and Main 4:2:2 10), it
-makes a session that requires the hardware decoder from parameter sets of its own
+(H.264 Baseline, Main and High at 8 bits and High 10; HEVC Main, Main 10 and Main 4:2:2 10; VP9
+Profile 0 at 8 bits and Profile 2 at 10; AV1 Main at 8 and 10 bits), it makes a session that
+requires the hardware decoder from parameter sets of its own
 (`reims_vgpu_video::videotoolbox::hardware_offers`), and lists each one the host makes, by
 profile, at its codec's top level, as the arms list VP9's. A stream of any other profile,
 chroma format or depth is declined at its session's start. The M3 Max's hardware decoder makes
-all seven (**measured**, macOS 27.0.1, potluck job 79934), and decodes each to ffmpeg's
-frames: `crates/reims-vgpu-video/tools/vt-check.sh`'s 24 streams, written with
+all of H.264's and HEVC's (**measured**, macOS 27.0.1, potluck job 79934), and decodes each to
+ffmpeg's frames: `crates/reims-vgpu-video/tools/vt-check.sh`'s 24 streams, written with
 h264-check.sh's and hevc-check.sh's encoder options, matched ffmpeg's MD5s, or x265's
 reconstruction for the two CTB-16 streams ffmpeg's decode differs on (job 80028).
+It makes VP9 Profile 0 at 8 bits and Profile 2 at 10, and AV1 Main at 8 and 10 bits. It refuses
+VP9 Profile 2 at 12 bits (−12911) and Profiles 1 and 3 (−12910). VP9 streams of 64x64 to
+3840x2160 decode on it to ffmpeg's frames, and AV1 streams with several tiles, film grain,
+super-resolution and screen content to dav1d's (**measured**, macOS 27.0.1, potluck jobs 116525,
+116617 and 116664).
+A VP9 session needs VideoToolbox's supplemental decoder registered in the process and a `vpcC`
+record in its format description, or its create fails, −12906 or −8971 (job 116525): the arm
+registers the decoder, and writes the record from the format the guest's pictures land in.
+An AV1 session's record is written from the stream's sequence header.
+Its hardware makes no session of a VP9 or AV1 stream with a side under 64, our 98x62 AV1 one
+among them, nor of an 8192x8192 VP9 one, where it makes one of 8192x4352 (−12911, the M3 Max, job
+116664). So the arm asks it for a VP9 or AV1 stream's own size as the guest's session starts,
+and refuses the session there where it is refused (`hardware_takes` in the video crate's
+`videotoolbox::probe`), as an app on the Mac is.
 VideoToolbox decodes into IOSurfaces of its own pool and takes no memory of the caller's for its
 pictures (`VTDecompressionSession.h` and `VTDecompressionProperties.h` of the macOS 27.0 SDK
 name no such call, and the session's pixel buffer pool is read-only; **read**), so each picture
@@ -110,7 +125,8 @@ decodes AV1 ("AV1 on arm64 guests", below), and an encoder for each codec its ar
 profile of (`guest_encoders` in `graphics/vaapi.rs`, `graphics/nvidia.rs` and
 `graphics/videotoolbox.rs`). So on a Linux host an arm64 guest decodes H.264, HEVC and VP9 and
 encodes H.264 and HEVC Main and Main 10 in hardware, as it does through the NVIDIA arm on a
-Windows host, where the VA-API arm decodes alone; on a Mac host it decodes and encodes H.264 and HEVC, as above. Its decoders
+Windows host, where the VA-API arm decodes alone; on a Mac host it decodes H.264, HEVC, VP9 and,
+where the Mac's hardware does, AV1, and encodes H.264 and HEVC, as above. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
 outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The
@@ -159,8 +175,9 @@ decoder.
 
 VP9 reaches the host by this route alone. Its caps entry (codec 3, `RGFX_VIDEO_CODEC_VP9`) lists
 profile 0, into NV12, where the arm decodes VP9 at 8 bits, and profile 2, into P010, where it
-decodes VP9 at 10 (`vp9_caps` in `graphics/vaapi.rs` and `graphics/nvidia.rs`), at the arm's sizes
-up to 16384 a side, and VP9's top level as `vpcC` numbers it (62, level 6.2). An x86-64 guest's
+decodes VP9 at 10 (`vp9_caps` in `graphics/vaapi.rs` and `graphics/nvidia.rs`, `caps_of` in
+`graphics/videotoolbox.rs`), at the arm's sizes up to 16384 a side, or on a Mac host with no
+sizes, and VP9's top level as `vpcC` numbers it (62, level 6.2). An x86-64 guest's
 kexts read no entry past HEVC's, and the device takes no session of codec 3 ("A decode"). The
 guest's VideoToolbox lists the VP9 decoder only once a process calls
 `VTRegisterSupplementalVideoDecoderIfAvailable` for `vp09`, as on a Mac, and as browsers do: before
@@ -263,8 +280,9 @@ it (reims-util#4). The same source saw the guest's `ParavirtualizedVideoDecoder`
 
 An arm64 guest's VideoToolbox gets an AV1 decoder where the arm's own capability query lists
 AV1's Main profile: VA-API's `VAProfileAV1Profile0` decoder (`av1_limits` in the video crate's
-`vaapi::va::av1`), or NVDEC's `cudaVideoCodec_AV1` at 4:2:0 (`graphics/nvidia.rs`). Each arm
-logs it at info (`hardware video: ...: AV1 for VideoToolbox's decoders, Main at 8 and 10 bits
+`vaapi::va::av1`), NVDEC's `cudaVideoCodec_AV1` at 4:2:0 (`graphics/nvidia.rs`), or on a Mac
+host VideoToolbox's hardware decoder ("Which hardware", above). VA-API's and NVDEC's arms
+log it at info (`hardware video: ...: AV1 for VideoToolbox's decoders, Main at 8 and 10 bits
 up to 8192x4352`, radeonsi's on the RX 7900 XTX). The
 decoder list names `av01` with profile 0 at level 19, AV1's 6.3, the top level Apple's own AV1
 decoder lists (`VTCopyAV1DecoderCapabilitiesDictionary` on an M3 Max, macOS 27.0.1, measured
@@ -733,7 +751,7 @@ one that did not decode, before the next IRAP picture. The video crate's codec m
 such a picture before any of it reaches the hardware (`Error::MissingReference`, and HEVC's
 `Error::Unrecovered`), and the arms answer it as one (`BackendError::MissingReference`: on
 VA-API and NVDEC for every codec; on a Mac host, where the host's VideoToolbox answers −17694
-itself).
+itself, which it does not of VP9).
 
 An HEVC RASL picture that misses a reference holds back no picture after it on VA-API and NVDEC:
 a player that seeks within one session onto a CRA picture of an open-GOP stream leaves the RASL
@@ -742,7 +760,8 @@ pictures behind it without the pictures before it, and they are skipped
 picture but another RASL one may predict from one (H.265 7.4.2.2). The pictures shown after the
 CRA picture decode.
 
-On an arm64 guest, every arm answers it the same way for every codec
+On an arm64 guest, every arm answers it the same way for every codec, but for VP9 on a Mac host,
+whose −12909 the guest gets as the host's VideoToolbox answers it, a failed decode
 (`reims_vgpu_video::paravirt`'s `decoder`, `graphics/vt.rs`; **read**):
 - the session emits the frame (`Demt`) with `kVTVideoDecoderReferenceMissingErr` (−17694),
   `kVTDecodeInfo_FrameDropped` set and no image, names the guest's buffer unused (`Dfub`), and
@@ -762,8 +781,10 @@ A Mac's hardware decoders answer such a picture each their own way:
   above);
 - HEVC: −12909 or −17694, and no image (**measured**, "A picture the stream's random access
   skips", in "A decode" above);
-- VP9 and AV1: not measured. Apple's VP9 decoder is supplemental, and the Mac of 2019 the
-  answers above were measured on has no AV1 decoder.
+- VP9: −12909 for each frame before the next key frame, and no image (**measured** on an M3 Max,
+  macOS 27.0.1, potluck job 116617). It answers the same from the first frame of another size,
+  key frame or not, and for each frame of our stream of three spatial layers;
+- AV1: not measured. The Mac of 2019 the answers above were measured on has no AV1 decoder.
 
 So ours differs from a Mac's for H.264, which a Mac decodes against zeros, and for HEVC where a
 Mac answers −12909: an accepted difference ([bugs.md](bugs.md), D37). The x86-64 guests' route
@@ -901,6 +922,7 @@ host.
 | Iris Xe, iHD 26.3.5 | profile 1 at 4:4:4; profile 2 at 12 bits; profile 3 at 4:4:4, 10 and 12 bits | 4:2:2 at every depth: the decoders of profiles 1 and 3 make 4:2:2 render targets but list no 4:2:2 surfaces, as `VA-API's VP9Profile1 decoder writes [AYUV, XYUV], not YUY2`, and fail a 4:2:2 frame's decode into any surface (vaapi.md) |
 | RX 7900 XTX and Radeon 780M, radeonsi | none | profiles 1 and 3: `VA-API: the driver has no VP9Profile1 decoder`; profile 2 at 12 bits: no YUV420_12 render targets |
 | RTX 3090, NVDEC | profile 2 at 12 bits, which its caps of VP9 at 12 bits list (job 77186), into P016, every frame libvpx's in its card test (job 78301; no guest run) | profiles 1 and 3: `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
+| M3 Max, a Mac host's VideoToolbox | none | all of them, which its hardware makes no session of (job 116525) |
 
 The guest's pictures of our libvpx streams of the formats past profile 0 and profile 2 at 10 bits
 (`src/codec/vp9/tests` of the video crate: 352x288, 20 frames, two superframes each) equal

@@ -13,7 +13,7 @@ What each card lists comes from the drivers' own answers:
   77188.
 - The UHD 630 on Windows: its list in devices.md, "Which hardware".
 - The M3 Max on a Mac host: the sessions that require the hardware decoder VideoToolbox makes,
-  of the streams the arm would list (`hardware_offers`, potluck job 79934), and the
+  of the streams the arm would list (`hardware_offers`, potluck jobs 79934 and 116617), and the
   sessions that require the hardware encoder it makes, of the profiles its encoders list
   (`encoder_offers`, job 85262).
 
@@ -89,17 +89,17 @@ in software.
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
 | HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | offered (no run on file) |
 | HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | none listed |
-| VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
-| VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
-| VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | none listed | N2 |
-| VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered (77567, 77606) | none listed | none listed | N2 |
-| VP9 profiles 1 and 3, 4:2:2 | decode | none listed | F8 | none listed | none listed | N2 |
-| VP9 | encode | none listed | F5 | none listed | none listed | N2 |
-| AV1 Main (4:2:0, 8 and 10 bits) | decode | offered (780M: 77412; XTX: 77361) | offered (77386) | offered (77410, 77531; F9) | none listed | N2 |
-| AV1 Professional, 4:2:0 at 12 bits (the XTX) | decode | F7 | none listed | none listed | none listed | N2 |
-| AV1 | encode | F5 | none listed | none listed | none listed | N2 |
+| VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
+| VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
+| VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | none listed | none listed |
+| VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered (77567, 77606) | none listed | none listed | none listed |
+| VP9 profiles 1 and 3, 4:2:2 | decode | none listed | F8 | none listed | none listed | none listed |
+| VP9 | encode | none listed | F5 | none listed | none listed | F5 |
+| AV1 Main (4:2:0, 8 and 10 bits) | decode | offered (780M: 77412; XTX: 77361) | offered (77386) | offered (77410, 77531; F9) | none listed | offered (card test 116664) |
+| AV1 Professional, 4:2:0 at 12 bits (the XTX) | decode | F7 | none listed | none listed | none listed | not listed by the arm |
+| AV1 | encode | F5 | none listed | none listed | none listed | F5 |
 | JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) |
-| MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | none listed | N2 |
+| MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | none listed | F5 |
 | ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
 
 HEVC Main 4:2:2 10 encode on the Iris Xe is offered to arm64 guests. It costs one GPU copy a
@@ -185,9 +185,9 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   through. On the lab's Windows GPU there is also nothing to encode with: the UHD 630's `vaon12`
   lists no encoder entrypoint ([devices.md](devices.md), "Which hardware"; potluck job
   78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
-- **N2. Mac hosts, beyond H.264 and HEVC.** A Mac host's arm, VideoToolbox's, decodes and
-  encodes H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which hardware"); VP9 and
-  AV1 decode, which the M3's VideoToolbox also has, are not built yet. An encode cell's runs are
+- **N2. Mac hosts: x86-64 guests, and ProRes.** A Mac host's arm, VideoToolbox's, decodes H.264,
+  HEVC, VP9 and AV1 and encodes H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which
+  hardware"). The M3's ProRes hardware has no route. An encode cell's runs are
   an arm64 guest's encodes that required the hardware encoder, at 1080p, each decoded back in the
   guest and on the host. No x86-64 guest runs on a Mac host, so the x86-64 table's
   column has no route at all. A stream "not listed by the arm" is one the arm does not probe the

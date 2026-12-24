@@ -16,7 +16,7 @@ and another reads it is in [hand-overs.md](hand-overs.md).
 | `codec` (`src/codec.rs`) | The codecs above the hardware, in plain Rust: H.264's and HEVC's syntax, order counts and DPB over an `Accelerator` that decodes the slice data, AV1's OBUs, headers, tile groups and reference slots over one that decodes the tile data, VP9's superframes, frame headers and reference slots over one that decodes a frame's compressed header and tiles, and the encoders' portable half: settings, GOP, parameter sets, slice headers and configuration records |
 | `vaapi` (`src/vaapi.rs`, Linux and Windows) | VA-API through libva, loaded at run time: the decoders and encoders on the codec module, the import check and zero copy ([vaapi.md](vaapi.md)) |
 | `nvidia` (`src/nvidia.rs`, Linux and Windows) | NVDEC and NVENC over the CUDA driver API, loaded at run time: the decoder of whole access units and the encoder ([nvidia.md](nvidia.md)) |
-| `videotoolbox` (`src/videotoolbox.rs`, macOS) | VideoToolbox's hardware decoders and encoders on a Mac host, through hand-written bindings of VideoToolbox's, CoreMedia's, CoreVideo's, IOSurface's and CoreFoundation's C API: a session of an H.264 or HEVC stream that lands its pictures in IOSurfaces of VideoToolbox's pool laid out as the guest's buffer attributes ask, and the probe of what the host's hardware decodes (`hardware_offers`); a compression session of an H.264 or HEVC stream made with the properties the guest set, fed pixel buffers of its own pool, and the probe of what the host's hardware encodes (`encoder_offers`) |
+| `videotoolbox` (`src/videotoolbox.rs`, macOS) | VideoToolbox's hardware decoders and encoders on a Mac host, through hand-written bindings of VideoToolbox's, CoreMedia's, CoreVideo's, IOSurface's and CoreFoundation's C API: a session of an H.264, HEVC, VP9 or AV1 stream that lands its pictures in IOSurfaces of VideoToolbox's pool laid out as the guest's buffer attributes ask, and the probe of what the host's hardware decodes (`hardware_offers`); a compression session of an H.264 or HEVC stream made with the properties the guest set, fed pixel buffers of its own pool, and the probe of what the host's hardware encodes (`encoder_offers`) |
 | `paravirt` (`src/paravirt.rs`) | VideoToolbox's paravirtual protocol, the host's side: the `vtpv` messages an arm64 guest's VideoToolbox sends through the device's `VT_MESSAGE` (the host lists an x86-64 guest no decoder or encoder: [devices.md](devices.md), "VideoToolbox's paravirtual path on x86-64 guests"), the decoder list and capabilities answered from the arm's decoders, the decoder sessions, each on a thread of its own over a backend that lands its pictures in the buffers the guest lends, and the encoder sessions, over a backend that encodes the source frames the guest lends (on VA-API, written by the GPU from a buffer over their pages into an input of the encoder's, memory of the runtime device's that the encoder's display imports, on NVENC into memory CUDA imported, which NVENC registers as input, on a Mac host into a pixel buffer of VideoToolbox's pool, else read through the host's view of the pages and uploaded or copied), whose samples the session emits ([design.md](../graphics-kext/design.md), "Decided", 17) |
 
 Its subcrate `crates/reims-vgpu-video/conformance` (`reims-vgpu-video-conformance`) is the test
@@ -118,12 +118,12 @@ ignored hardware tests ([nvidia.md](nvidia.md)).
 
 `crates/reims-vgpu-video/tools/vt-check.sh [--make] [stream name]...`, on a Mac: the streams of
 h264-check.sh and hevc-check.sh of each profile, chroma format and depth the VideoToolbox arm
-offers, written with their encoder options, each decoded by a session that requires the hardware
-decoder (`videotoolbox::decoder`'s ignored test) into the format the guest's decoder asks for
-it, against ffmpeg's MD5s, or x265's reconstruction where ffmpeg's decode differs, as a set of
+offers, written with their encoder options, and VP9 streams of ffmpeg's libvpx, each decoded by a
+session that requires the hardware decoder (`videotoolbox::decoder`'s ignored test) into the
+format the guest's decoder asks for it, against ffmpeg's MD5s, or x265's reconstruction where ffmpeg's decode differs, as a set of
 frames, the session landing them in decode order. `--make` writes the streams and their
 references alone, in a job that holds no GPU; the decodes run in a job holding it. On the M3
-Max all 24 streams matched (potluck jobs 80026 and 80028). reims-vgpu's
+Max all 28 streams matched (potluck job 116622). reims-vgpu's
 `graphics::videotoolbox` ignored test then lands a stream's pictures through the arm into a lent
 surface's pages, against VideoToolbox's own read back of each picture
 (job 80012).
