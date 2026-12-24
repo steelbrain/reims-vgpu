@@ -962,7 +962,9 @@ uint32_t rvg_awdl_channels(const RvgAwdl *awdl);
 //
 // # Safety
 // `awdl` is a live AWDL handle; `ht` is NULL or has room for 26 bytes, and `vht` for 12.
-void rvg_awdl_capabilities(const RvgAwdl *awdl, uint8_t *ht, uint8_t *vht);
+void rvg_awdl_capabilities(const RvgAwdl *awdl,
+                           uint8_t *ht,
+                           uint8_t *vht);
 
 // Takes one record of the guest's AWDL request ring, `len` bytes at `record` as the guest wrote
 // them: the library checks every field, and drops a malformed one. The host passes on a copy the
