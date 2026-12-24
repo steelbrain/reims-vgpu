@@ -8176,7 +8176,7 @@ mod tests {
         assert!(
             said[0].starts_with(
                 "macOS's first boot was cut short before it made its Data volume: the VM is back \
-                 as the restore left it for one more first boot (try 1 of 3), losing only what \
+                 as the restore left it for one more first boot (try 2 of 20), losing only what \
                  that boot wrote"
             ),
             "{}",

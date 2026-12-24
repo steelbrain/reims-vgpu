@@ -408,8 +408,14 @@ Data out and has the first boot make it, by EACS:
   only runs were 27.0.1's retries below, which failed again, and no first boot cut short is
   recorded. `finish_eacs` after such a boot puts the disk and the auxiliary storage back as the
   restore left them, from the disk's clone, counts the failed boot in `eacs-tries` and asks for
-  one more first boot; after 3 failed boots, or at once where the restore kept no clone, it leaves
-  the VM as it is and asks for a new restore. Finishing removes both files.
+  one more first boot; after 20 failed boots (`EACS_MAX_TRIES`), or at once where the restore kept
+  no clone, it leaves the VM as it is and asks for a new restore. Finishing removes both files.
+- The template migration also fails by chance. Of 33 first boots of one restored 14.6.1 disk,
+  each from a clone of it, 24 failed, in 15 to 17 s, and 9 made the Data volume, in 20 to 22 s;
+  neither reims-ctl's version, QEMU's, the guest set's, the serial number nor the disk's
+  `discard` decided which **[measured, M3 Max under HVF]**. Its cause is not known. At that rate
+  the 3 tries of an earlier reims-ctl left 4 VMs in 10 to be restored again, and 20 leave about 1
+  in 500.
 - From QEMU's start to the reset, the first boot took 95 s on 14.6.1, 105 s on 15.6.1 and 96 s
   on 26.6.2 and 27.2.1, on the M3 Max under HVF with Ambrosia 0.1.3; each VM then went through
   Setup Assistant, its first account and two restarts, and with FileVault turned on, restarted
@@ -417,7 +423,7 @@ Data out and has the first boot make it, by EACS:
   27.0.1 (26A434) never completes it: its template migration failed in 5 of 5 first boots, 3 of
   them `finish_eacs`'s retries, with network access and without, from volumes laid out as
   27.2.1's are but for their release's names **[measured]**. Its cause is not known. So
-  `finish_eacs`'s give-up after the third failed boot of such a build (`ALWAYS_FAILS`, read from
+  `finish_eacs`'s give-up after the last failed boot of such a build (`ALWAYS_FAILS`, read from
   `SFR/current/SystemVersion.plist` in `isc.pre-eacs`) asks for the current release, not for the
   same one restored again.
 

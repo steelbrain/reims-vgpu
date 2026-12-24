@@ -89,10 +89,18 @@ pub const EACS_DISK: &str = "disk.pre-eacs";
 /// Until [`finish_eacs`]: how many first boots failed EACS and had the VM started again.
 pub const EACS_TRIES: &str = "eacs-tries";
 /// The first boots a VM gets to make its Data volume by EACS before [`finish_eacs`] gives up.
-pub const EACS_MAX_TRIES: u32 = 3;
+///
+/// EACS's template migration fails by chance: 24 of 33 first boots of one restored disk failed,
+/// each started from a clone of it **[measured, 14.6.1, M3 Max under HVF]** (docs/design.md, "The
+/// Data volume, by EACS"). At that rate 3 tries leave 4 restores in 10 without a macOS, and 20
+/// about 1 in 500. A try costs its boot, some 17 s there, as the restored disk comes back from a
+/// clone.
+pub const EACS_MAX_TRIES: u32 = 20;
 /// Until [`finish_eacs`]: how many first boots made the Data volume but left EACS's request on
 /// Preboot ([`Main::request`]), each readied for one more first boot.
 pub const EACS_AGAIN: &str = "eacs-again";
+/// The first boots that may leave EACS's request on Preboot before [`finish_eacs`] gives up.
+pub const EACS_MAX_AGAIN: u32 = 3;
 
 /// The auxiliary storage's size as QEMU attaches it.
 const AUX_SIZE: u64 = aux::SIZE as u64;
@@ -721,8 +729,8 @@ impl std::error::Error for GiveUp {}
 ///   same back but keeps the copies and counts the boot in [`EACS_AGAIN`].
 ///
 /// Each readies one more first boot ([`Finish::BootAgain`]), up to [`EACS_MAX_TRIES`] first boots
-/// of each kind, after which it leaves the VM as it is and gives up ([`GiveUp`]). A run cut short
-/// can run again.
+/// of the first kind and [`EACS_MAX_AGAIN`] of the second, after which it leaves the VM as it is
+/// and gives up ([`GiveUp`]). A run cut short can run again.
 pub fn finish_eacs(dir: &Path) -> Result<Finish> {
     use reims_apfs::file_at::FileAt as _;
     let (isc, pre_aux) = (dir.join(EACS_ISC), dir.join(EACS_AUX));
@@ -759,10 +767,10 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
     let boots_left_it = match &main.request {
         Some(path) => {
             let n = count_at(&again) + 1;
-            if n >= EACS_MAX_TRIES {
+            if n >= EACS_MAX_AGAIN {
                 return Err(GiveUp(format!(
                     "macOS's first boot made its Data volume but left the request for it on \
-                     Preboot ({path}) in all {EACS_MAX_TRIES} tries, so every boot makes it again: \
+                     Preboot ({path}) in all {EACS_MAX_AGAIN} tries, so every boot makes it again: \
                      restore the VM again"
                 ))
                 .into());
@@ -806,7 +814,8 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
         return Ok(Finish::BootAgain(format!(
             "macOS's first boot made its Data volume but left the request for it on Preboot \
              ({path}), so the next boot makes it again: the restore's LocalPolicy and policy \
-             nonces are back for that boot (try {boots_left_it} of {EACS_MAX_TRIES})"
+             nonces are back for that boot (try {} of {EACS_MAX_AGAIN})",
+            boots_left_it + 1
         )));
     }
     for f in [&isc, &pre_aux] {
@@ -1056,14 +1065,15 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     }
     std::fs::write(&tries, format!("{failed}\n"))
         .with_context(|| format!("write {}", tries.display()))?;
+    let next = failed + 1;
     Ok(Finish::BootAgain(match why {
         Again::Failed => format!(
-            "macOS's first boot {what}: the VM is back as the restore left it for one more first \
-             boot (try {failed} of {EACS_MAX_TRIES})"
+            "macOS did not finish setting up its disk, as happens by chance: starting it again \
+             from the restored disk (try {next} of {EACS_MAX_TRIES})"
         ),
         Again::CutShort => format!(
             "macOS's first boot {what}: the VM is back as the restore left it for one more first \
-             boot (try {failed} of {EACS_MAX_TRIES}), losing only what that boot wrote (its \
+             boot (try {next} of {EACS_MAX_TRIES}), losing only what that boot wrote (its \
              unfinished Data volume and its logs; nothing of yours, since it had not reached \
              Setup Assistant)"
         ),
@@ -1580,14 +1590,18 @@ mod tests {
         let (d, t, n, _) = restored_for_eacs();
         let restored_isc = isc_crc(&d, &t);
         std::fs::write(d.join(EACS_DISK), b"the restored disk").unwrap();
-        for k in 1..EACS_MAX_TRIES {
+        for k in 1..EACS_MAX_AGAIN {
             boot_by_eacs(&d, &t, &n);
             write_main(&d.join(DISK), &t, n.group, true, true);
             let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
                 panic!("not readied for another first boot");
             };
             assert!(e.contains("left the request for it on Preboot"), "{e}");
-            assert!(e.contains(&format!("try {k} of {EACS_MAX_TRIES}")), "{e}");
+            let next = k + 1;
+            assert!(
+                e.contains(&format!("try {next} of {EACS_MAX_AGAIN}")),
+                "{e}"
+            );
             assert_eq!(isc_crc(&d, &t), restored_isc);
             let a = std::fs::read(d.join(AUX_TRIMMED)).unwrap();
             assert_eq!(aux::ean_entries(&a[aux::EAN_AT..]), Some(3));
@@ -1621,7 +1635,7 @@ mod tests {
         boot_by_eacs(&d, &t, &n);
         write_main(&d.join(DISK), &t, n.group, true, true);
         let guests_isc = isc_crc(&d, &t);
-        let k = EACS_MAX_TRIES - 1;
+        let k = EACS_MAX_AGAIN - 1;
         std::fs::write(d.join(EACS_AGAIN), format!("{k}\n")).unwrap();
         let a = std::fs::read(d.join(AUX_TRIMMED)).unwrap();
         let e = finish_eacs(&d).unwrap_err();
@@ -1661,7 +1675,7 @@ mod tests {
                 "{e}"
             );
             assert!(e.contains("losing only what that boot wrote"), "{e}");
-            assert!(e.contains(&format!("try 1 of {EACS_MAX_TRIES}")), "{e}");
+            assert!(e.contains(&format!("try 2 of {EACS_MAX_TRIES}")), "{e}");
             assert_eq!(
                 std::fs::read(d.join(DISK)).unwrap(),
                 b"the restored disk",
@@ -1795,8 +1809,14 @@ mod tests {
             let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
                 panic!("not readied for another first boot");
             };
-            assert!(e.contains("failed to make its Data volume"), "{e}");
-            assert!(e.contains(&format!("try {t} of {EACS_MAX_TRIES}")), "{e}");
+            assert_eq!(
+                e,
+                format!(
+                    "macOS did not finish setting up its disk, as happens by chance: starting it \
+                     again from the restored disk (try {} of {EACS_MAX_TRIES})",
+                    t + 1
+                )
+            );
             assert_eq!(std::fs::read(d.join(DISK)).unwrap(), b"the restored disk");
             assert_eq!(std::fs::read(d.join(AUX_TRIMMED)).unwrap(), restored);
             let vz = std::fs::read(d.join(AUX)).unwrap();
@@ -1822,7 +1842,7 @@ mod tests {
     }
 
     /// A release whose first boot fails every time, as 27.0.1 (26A434)'s template migration did
-    /// in 5 of 5 first boots, gives up after its third failed boot saying so, and asks for the
+    /// in 5 of 5 first boots, gives up after its last failed boot saying so, and asks for the
     /// current release rather than for a restore of the same one, which would fail the same way;
     /// another release's give-up asks for a restore again, as before. The release is the one the
     /// restore's copy of the iBoot system container records.
@@ -1836,7 +1856,7 @@ mod tests {
         let e = e.to_string();
         assert!(
             e.starts_with(
-                "macOS 27.0.1 (26A434)'s first boot did not make its Data volume in 3 tries"
+                "macOS 27.0.1 (26A434)'s first boot did not make its Data volume in 20 tries"
             ),
             "{e}"
         );

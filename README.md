@@ -228,7 +228,8 @@ To uninstall, see [docs/uninstall.md](docs/uninstall.md); your VMs are in one of
    for your next VM.
 
    The VM's first start makes macOS's Data volume (about two minutes on an Apple silicon Mac, far
-   longer on an x86-64 host), then restarts the VM on its own to finish it. Keep
+   longer on an x86-64 host), then restarts the VM on its own to finish it. macOS sometimes fails
+   at this, and reims-ctl then starts it again by itself, up to 20 times. Keep
    `reims-ctl start` (or the interface) open until then; if it's closed first, `reims-ctl start`
    finishes the VM the next time.
 

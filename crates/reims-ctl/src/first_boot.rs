@@ -119,10 +119,13 @@ pub trait Boots {
 
 /// Waits on `vm`'s first boot, which a start just started with `headless` and `extras`, and
 /// starts the VM again each time such a boot ends with the guest's reset, until a start runs it
-/// finished: that start, or `None` where a boot ended otherwise. Each wait says, in one line,
-/// what the boot does and that `reims-ctl start` finishes the VM where the wait ends first; a
+/// finished: that start, or `None` where a boot ended otherwise. The first wait says, in one
+/// line, what the boot does and that `reims-ctl start` finishes the VM where the wait ends
+/// first; a later one, of which there can be many ([`EACS_MAX_TRIES`]), says the second alone. A
 /// boot that the guest's reset or panic ended says so, with the reason QEMU gave, before the
 /// finish.
+///
+/// [`EACS_MAX_TRIES`]: reims_restore::pipeline::EACS_MAX_TRIES
 pub fn wait(
     vm: &Vm,
     host: Host,
@@ -146,8 +149,8 @@ pub fn wait_on(
 ) -> Result<Option<Started>> {
     let name = vm.name();
     let mut early = 0;
+    progress(&waiting(name));
     loop {
-        progress(&waiting(name));
         let end = match boots.end(vm) {
             Ok(end) => end,
             Err(e) => bail!(
@@ -201,7 +204,7 @@ pub fn wait_on(
         if !started.first_boot {
             return Ok(Some(started));
         }
-        progress(&format!("started again (pid {})", started.pid));
+        progress(&started_again(name, started.pid));
     }
 }
 
@@ -213,6 +216,15 @@ fn waiting(name: &str) -> String {
          after which this command finishes the VM and starts it again; emulated, as on an x86-64 \
          host, that boot takes far longer. If this command ends first, reims-ctl start {name} \
          finishes the VM"
+    )
+}
+
+/// The one line said once a first boot of the VM `name` was started again, as process `pid`, and
+/// is waited on.
+fn started_again(name: &str, pid: i32) -> String {
+    format!(
+        "started again (pid {pid}). If this command ends first, reims-ctl start {name} finishes \
+         the VM"
     )
 }
 
@@ -354,12 +366,12 @@ mod tests {
     }
 
     /// A first boot that resets the VM is started again, its finish first; once a finish readies
-    /// the VM, the wait ends with that start. Each wait says the one line that names
-    /// `reims-ctl start`, which the last thing said before the wait always is, and each boot's end
+    /// the VM, the wait ends with that start. The last thing said before each wait names
+    /// `reims-ctl start`, what the boot does is said once, and each boot's end
     /// by the guest is said with QEMU's reason before the finish.
     #[test]
     fn a_first_boot_that_resets_is_started_again_until_it_is_finished() {
-        let again = "macOS's first boot was cut short: one more first boot (try 1 of 3)";
+        let again = "macOS's first boot was cut short: one more first boot (try 2 of 20)";
         let mut fake = Fake {
             ends: vec![Some("guest-reset"), Some("guest-panic")],
             finishes: vec![Finish::BootAgain(again.into()), Finish::Ready],
@@ -376,12 +388,16 @@ mod tests {
                 waiting("t"),
                 ended_with("guest-reset"),
                 again.into(),
-                "started again (pid 100)".into(),
-                waiting("t"),
+                started_again("t", 100),
                 ended_with("guest-panic")
             ]
         );
-        assert!(waiting("t").ends_with("reims-ctl start t finishes the VM"));
+        for said in [waiting("t"), started_again("t", 100)] {
+            assert!(
+                said.ends_with("reims-ctl start t finishes the VM"),
+                "{said}"
+            );
+        }
         assert_eq!(
             ended_with("guest-reset"),
             "its first boot ended with the guest's reset (guest-reset): finishing the VM"
