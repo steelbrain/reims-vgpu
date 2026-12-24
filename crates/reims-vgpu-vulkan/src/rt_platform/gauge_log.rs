@@ -43,8 +43,10 @@
 //!   the bytes the texture blocks and the takes of Private blocks hold, beside the bytes used of
 //!   them and the sparse bytes among them, the exports', the shadows', the staging regions' and
 //!   the plane stand-ins' bytes, and the frees handed to the block maker and not yet done, so
-//!   that what the runtime keeps can be told from what a live object uses. A look at which none
-//!   changed writes no line ([`Lines`]).
+//!   that what the runtime keeps can be told from what a live object uses; last, the
+//!   `VkCommandBuffer`s rt's recorders hold, and those of its idle recorders among them, behind
+//!   each of which a driver may keep memory of its own. A look at which none changed writes no
+//!   line ([`Lines`]).
 //! - **The completed handlers' line.** Each look that writes lines also writes the line of the
 //!   completed handlers that held rt's completion thread (`super::handler_times`), where it
 //!   changed since the line before, whether or not a device is made.
@@ -57,8 +59,9 @@
 //!   (`private_remade_after_frees`), and the same frees by why each was freed
 //!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
 //!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory`,
-//!   `idle_frees_spilled` and `idle_frees_over_bound`). A VM's process makes one device, so a
-//!   run's frees are the last line of the run less the last line before it
+//!   `idle_frees_spilled` and `idle_frees_over_bound`), and last the idle recorders whose command
+//!   pools rt reset to give their memory back (`recorder_releases`). A VM's process makes one
+//!   device, so a run's frees are the last line of the run less the last line before it
 //!   (`super::device::IDLE_FREES_BY_AGE_CODES`).
 //! - **The Private peak's line.** Each look that writes lines also writes `rt private peak: NAME
 //!   VALUE, ...` ([`peak_line`]) where it rose since the line before: the read of rt's
@@ -147,6 +150,8 @@ pub(crate) fn line(gauges: &rt::Gauges) -> String {
         staging_bytes,
         plane_stand_in_bytes,
         frees_in_flight,
+        recorder_command_buffers,
+        idle_recorder_command_buffers,
     );
     let pairs: Vec<String> = (named.iter())
         .map(|(name, value)| format!("{name} {value}"))
@@ -176,6 +181,7 @@ fn idle_line(m: &rt::Metrics) -> String {
     ];
     let codes = super::device::IDLE_FREES_BY_CAUSE_CODES;
     pairs.extend(codes.into_iter().zip(causes).map(named));
+    pairs.push(format!("recorder_releases {}", m.recorder_releases));
     format!("rt idle frees: {}", pairs.join(", "))
 }
 
@@ -386,6 +392,8 @@ mod tests {
         gauges.private_take_held_bytes = 16_777_216;
         gauges.staging_bytes = 262_144;
         gauges.frees_in_flight = 1;
+        gauges.recorder_command_buffers = 40;
+        gauges.idle_recorder_command_buffers = 32;
         let expected = "rt gauges: private_allocation_bytes 33554432, private_idle_bytes 16777216, \
                         private_reserve_bytes 16777216, private_placed_bytes 8388608, \
                         private_buffer_bytes 1048576, texture_block_bytes 4194304, \
@@ -403,7 +411,8 @@ mod tests {
                         texture_block_sparse_bytes 0, private_take_bytes 131072, \
                         private_take_held_bytes 16777216, private_take_sparse_bytes 0, \
                         export_bytes 0, shadow_bytes 0, staging_bytes 262144, \
-                        plane_stand_in_bytes 0, frees_in_flight 1";
+                        plane_stand_in_bytes 0, frees_in_flight 1, \
+                        recorder_command_buffers 40, idle_recorder_command_buffers 32";
         assert_eq!(line(&gauges), expected);
 
         let mut lines = Lines::default();
@@ -431,7 +440,8 @@ mod tests {
 
     /// The idle frees' line names each bucket of rt's idle frees by its counts line code, in
     /// rt's order, then the Private allocations made again, then the same frees by each cause,
-    /// named for its counts line code, in the order of rt's fields (the module docs).
+    /// named for its counts line code, in the order of rt's fields, then the recorders released
+    /// (the module docs).
     #[test]
     fn an_idle_frees_line_names_each_bucket_the_private_remakes_and_each_cause() {
         let mut metrics = rt::Metrics::default();
@@ -442,13 +452,14 @@ mod tests {
         metrics.idle_frees_by_cause.short_of_memory = 3;
         metrics.idle_frees_by_cause.spilled = 1;
         metrics.idle_frees_by_cause.over_bound = 2;
+        metrics.recorder_releases = 5;
         assert_eq!(
             idle_line(&metrics),
             "rt idle frees: idle_frees_under_250ms 3, idle_frees_250_275ms 1612, \
              idle_frees_275_350ms 40, idle_frees_350_500ms 7, idle_frees_500ms_1s 2, \
              idle_frees_1s_up 1, private_remade_after_frees 1590, idle_frees_passed_over 1655, \
              idle_frees_quiet 6, idle_frees_short_of_memory 3, idle_frees_spilled 1, \
-             idle_frees_over_bound 2"
+             idle_frees_over_bound 2, recorder_releases 5"
         );
     }
 
