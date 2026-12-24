@@ -198,7 +198,7 @@ pub struct Ctx {
     /// host then ([`crate::install::default_audio_backend`]); `none`, never read, for a VM that
     /// names one or has audio off.
     pub audio_backend: String,
-    /// The host's sound devices ([`sound_routing`]).
+    /// The host's sound devices ([`input_apart`], [`sound_note`]).
     pub sound: crate::os::SoundDevices,
     /// Whether the host's KVM offers VMX to guests ([`crate::host::kvm_nested_vmx`]).
     pub nested_vmx: bool,
@@ -989,19 +989,15 @@ fn audio_backend<'a>(vm: &'a Vm, ctx: &'a Ctx) -> &'a str {
         .unwrap_or(&ctx.audio_backend)
 }
 
-/// QEMU's DirectSound (`dsound`) opens Windows' output and recording devices as its voices start,
-/// and a voice whose device is missing tries again once a second: an output voice meanwhile drops
-/// the guest's audio, and an input voice gives the guest nothing (docs/qemu.md, "Windows hosts:
-/// sound"). Where Windows has no output device, the VM's sound goes to `none`; where it has no
-/// recording device, the input device alone gets an audiodev of its own, `none`, so the guest
-/// records silence. What it returns: the backend of `snd0`, and whether the input device is
-/// apart. Every other backend is as the VM names it.
-pub fn sound_routing(backend: &str, devices: crate::os::SoundDevices) -> (&str, bool) {
-    match backend {
-        "dsound" if !devices.output => ("none", false),
-        "dsound" => (backend, !devices.input),
-        _ => (backend, false),
-    }
+/// Whether the VM's input device gets an audiodev of its own, `none`, so that the guest records
+/// silence: on QEMU's DirectSound (`dsound`), where Windows has no recording device. DirectSound
+/// opens Windows' output and recording devices as its voices start, and a voice whose device is
+/// missing tries again once a second. An input voice meanwhile gives the guest nothing, not even
+/// silence; an output voice drops the guest's audio at its own rate, and plays once Windows has an
+/// output device, so the output stays on `dsound` where there is none (docs/qemu.md, "Windows
+/// hosts: sound").
+pub fn input_apart(backend: &str, devices: crate::os::SoundDevices) -> bool {
+    backend == "dsound" && !devices.input
 }
 
 /// The `-audiodev` of `snd0` on `backend`. The backends that take float samples open each voice at
@@ -1027,10 +1023,11 @@ const CHIME_CODEC: &str = "hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000";
 
 /// The VM's audio backend and its two virtio sound devices (the module doc): one with an output
 /// stream alone and one with an input stream alone, which records from an audiodev of its own,
-/// `none`, where [`sound_routing`] keeps the input apart. At `slots`, the output's and the
+/// `none`, where [`input_apart`] says so. At `slots`, the output's and the
 /// input's, where given (q35's); where QEMU puts them otherwise (vmapple's).
 fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> {
-    let (backend, input_apart) = sound_routing(audio_backend(vm, ctx), ctx.sound);
+    let backend = audio_backend(vm, ctx);
+    let input_apart = input_apart(backend, ctx.sound);
     let mut a = vec!["-audiodev".to_string(), audiodev(backend)];
     if input_apart {
         a.extend(["-audiodev".to_string(), "none,id=sndin".to_string()]);
@@ -1092,20 +1089,21 @@ pub fn unheard_note(log: &str) -> Option<String> {
     })
 }
 
-/// What a start says of the VM's sound where [`sound_routing`] changes it.
+/// What a start on QEMU's DirectSound (`dsound`) says of the VM's sound where Windows has no
+/// output device, or no recording device ([`input_apart`]), or neither.
 pub fn sound_note(backend: &str, devices: crate::os::SoundDevices) -> Option<String> {
-    match sound_routing(backend, devices) {
-        ("none", _) if backend != "none" => Some(
-            "this PC has no sound output device, so the VM runs without sound: connect speakers \
-             or headphones and start it again for sound"
-                .into(),
-        ),
-        (_, true) => Some(
-            "this PC has no recording device (a microphone), so the VM's microphone records \
-             silence"
-                .into(),
-        ),
-        _ => None,
+    if backend != "dsound" {
+        return None;
+    }
+    let output = "this PC has no sound output device: the VM is silent until you connect speakers \
+                  or headphones";
+    let input = "this PC has no recording device (a microphone), so the VM's microphone records \
+                 silence";
+    match (devices.output, devices.input) {
+        (true, true) => None,
+        (false, true) => Some(output.into()),
+        (true, false) => Some(input.into()),
+        (false, false) => Some(format!("{output}; {input}")),
     }
 }
 
@@ -3130,12 +3128,13 @@ pub(crate) mod tests {
         assert_eq!(voices, playing);
     }
 
-    /// On DirectSound, which opens Windows' devices as its voices start: with no recording device
-    /// the input device records from an audiodev of its own, `none`, and with no output device the
-    /// VM's sound is all `none`, each said at the start; the other backends, and `none` itself,
-    /// are as the VM names them whatever the host has.
+    /// On DirectSound, which opens Windows' devices as its voices start and tries again while one
+    /// is missing: with no output device the VM's sound stays on it, to play once there is one, and
+    /// with no recording device the input device records from an audiodev of its own, `none`, each
+    /// said at the start; the other backends, and `none` itself, are as the VM names them whatever
+    /// the host has.
     #[test]
-    fn dsound_goes_to_none_where_windows_has_no_sound_device() {
+    fn dsound_waits_for_an_output_device_and_records_silence_without_an_input() {
         let devices = |output, input| crate::os::SoundDevices { output, input };
         let mut vm = q35_vm();
         vm.config.audio.backend = Some("dsound".into());
@@ -3173,22 +3172,31 @@ pub(crate) mod tests {
                 "virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1"
             ]
         ));
-        let a = args(devices(false, false));
-        assert!(has(&a, &["-audiodev", &snd0("none")]), "{a:?}");
+        let a = args(devices(false, true));
+        assert!(has(&a, &["-audiodev", &snd0("dsound")]), "{a:?}");
         assert!(!a.iter().any(|x| x.contains("sndin")), "{a:?}");
+        let a = args(devices(false, false));
+        assert!(has(&a, &["-audiodev", &snd0("dsound")]), "{a:?}");
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
         assert!(sound_note("dsound", devices(true, true)).is_none());
         assert!(
             sound_note("dsound", devices(true, false))
                 .unwrap()
                 .contains("records silence")
         );
+        let silent = "silent until you connect speakers";
+        let note = sound_note("dsound", devices(false, true)).unwrap();
         assert!(
-            sound_note("dsound", devices(false, true))
-                .unwrap()
-                .contains("without sound")
+            note.contains(silent) && !note.contains("microphone"),
+            "{note}"
+        );
+        let note = sound_note("dsound", devices(false, false)).unwrap();
+        assert!(
+            note.contains(silent) && note.contains("records silence"),
+            "{note}"
         );
         for other in ["pipewire", "wav", "none"] {
-            assert_eq!(sound_routing(other, devices(false, false)), (other, false));
+            assert!(!input_apart(other, devices(false, false)));
             assert!(sound_note(other, devices(false, false)).is_none());
         }
     }

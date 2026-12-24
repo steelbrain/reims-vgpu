@@ -1530,10 +1530,11 @@ it.
 
 An input that gives nothing is no use to a guest, so reims-ctl counts
 Windows' devices at each start (`os::sound_devices`) and routes by them
-(`qemu::sound_routing`): with no recording device the VM's input device gets
-an audiodev of its own, `none`, and records silence; with no output device
-all of the VM's sound is `none`. The start says so, and `doctor` says which
-devices there are.
+(`qemu::input_apart`): with no recording device the VM's input device gets
+an audiodev of its own, `none`, and records silence for as long as the VM
+runs. With no output device the VM starts on `dsound` all the same, silent
+until Windows has one. The start says so, and `doctor` says which devices
+there are.
 
 **Measured** on a Windows host (2026-12-08, job `93518`, a 26.7.2
 x86-64 guest playing a tone): with the default output moved to another and

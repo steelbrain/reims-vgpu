@@ -727,8 +727,8 @@ pub fn install_script(_shell: &Path, script: &Path) -> Result<Command> {
     Ok(c)
 }
 
-/// Both: the backend [`crate::qemu::sound_routing`] routes by the host's devices, DirectSound, is
-/// Windows's.
+/// Both: the one backend a VM's sound differs on by the host's devices, DirectSound, is Windows'
+/// ([`crate::qemu::input_apart`]).
 pub fn sound_devices() -> super::SoundDevices {
     super::SoundDevices {
         output: true,

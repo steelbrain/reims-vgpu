@@ -478,9 +478,9 @@ pub const HOST_SOUND: [&str; 3] = ["pipewire", "pa", "alsa"];
 /// The audio backend to use where the VM names none, decided at each start from what answers on
 /// `host` then ([`sound_answers`]), among `available`, the backends this QEMU was built with
 /// ([`audio_backends`]): PipeWire, then PulseAudio, then ALSA ([`HOST_SOUND`]), then DirectSound
-/// (Windows', which `crate::qemu::sound_routing` routes by Windows' devices), then SDL; else
-/// `none`, on which the guest's sound devices play and record silence. Where QEMU could not be
-/// asked (not installed yet), among the backends the installer's QEMU has on this host's OS.
+/// (Windows', which waits for a device where Windows has none: `crate::qemu::input_apart`), then
+/// SDL; else `none`, on which the guest's sound devices play and record silence. Where QEMU could
+/// not be asked (not installed yet), among the backends the installer's QEMU has on this host's OS.
 ///
 /// A choice by what QEMU was built with alone killed the start of a QEMU with PulseAudio's on a
 /// host where no sound server runs: its `pa` exits at its start ("could not stat pidfile").

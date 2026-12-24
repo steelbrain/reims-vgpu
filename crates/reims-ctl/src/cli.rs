@@ -3551,7 +3551,10 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
         match (sound.output, sound.input) {
             (true, true) => "an output device and a recording device".into(),
             (true, false) => "no recording device (a microphone): VMs record silence".into(),
-            (false, _) => "no output device: VMs run without sound".into(),
+            (false, true) => "no output device: VMs are silent until you connect one".into(),
+            (false, false) => "no output device: VMs are silent until you connect one; no \
+                               recording device (a microphone): VMs record silence"
+                .into(),
         },
     );
     let (ok, detail) = usb_check(Profile::Q35X86_64);
