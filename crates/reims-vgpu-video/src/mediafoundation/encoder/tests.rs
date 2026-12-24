@@ -247,47 +247,66 @@ fn no_key_frame_comes_unasked_and_encoders_come_and_go() {
     }
 }
 
-/// What a 1080p picture takes, from its planes in memory to its access unit, and of the process's
-/// CPU time: printed, for the arm's docs.
+/// What a picture takes at sizes a guest codes, from its planes in memory to its access unit, and
+/// of the process's CPU time: printed, for the arm's docs.
 #[test]
 #[ignore = "a measurement on the Windows host's GPU"]
-fn measure_1080p() {
-    const PICTURES: usize = 300;
+fn measure_the_sizes() {
+    const PICTURES: usize = 60;
     let runtime = runtime();
-    let settings = settings(Profile::H264High, [1920, 1080]);
-    let sources: Vec<TrialPicture> = (0..8)
-        .map(|i| {
-            let mut source = TrialPicture::new(1920, 1080);
-            source.draw(i);
-            source
-        })
-        .collect();
-    let mut encoder = Encoder::new(first_adapter(), &settings, &runtime).expect("an encoder");
-    let mut out = Vec::new();
-    let mut took = Vec::new();
-    let mut used = Duration::ZERO;
-    for i in 0..PICTURES + 20 {
-        if i == 20 {
-            took.clear();
-            used = Accounting::Process.cpu_time();
+    for [width, height] in [
+        [1920, 1080],
+        [1920, 1088],
+        [1088, 1920],
+        [1080, 1920],
+        [1152, 1920],
+        [1280, 720],
+        [1296, 720],
+        [1288, 720],
+        [720, 1280],
+        [768, 1280],
+        [854, 480],
+        [864, 480],
+        [896, 480],
+        [1366, 768],
+        [2560, 1440],
+        [1440, 2560],
+    ] {
+        let settings = settings(Profile::H264High, [width, height]);
+        let sources: Vec<TrialPicture> = (0..8)
+            .map(|i| {
+                let mut source = TrialPicture::new(width, height);
+                source.draw(i);
+                source
+            })
+            .collect();
+        let mut encoder = Encoder::new(first_adapter(), &settings, &runtime).expect("an encoder");
+        let mut out = Vec::new();
+        let mut took = Vec::new();
+        let mut used = Duration::ZERO;
+        for i in 0..PICTURES + 20 {
+            if i == 20 {
+                took.clear();
+                used = Accounting::Process.cpu_time();
+            }
+            out.clear();
+            let start = runtime.now();
+            let qp = 24 + (i % 8) as u8;
+            encoder
+                .encode(sources[i % 8].planes(), qp, false, &mut out)
+                .unwrap_or_else(|why| panic!("{width}x{height} picture {i}: {why}"));
+            took.push(runtime.elapsed_since(start).as_secs_f64() * 1e3);
         }
-        out.clear();
-        let start = runtime.now();
-        let qp = 24 + (i % 8) as u8;
-        encoder
-            .encode(sources[i % 8].planes(), qp, false, &mut out)
-            .unwrap_or_else(|why| panic!("picture {i}: {why}"));
-        took.push(runtime.elapsed_since(start).as_secs_f64() * 1e3);
+        let used = (Accounting::Process.cpu_time() - used).as_secs_f64() * 1e3;
+        let mean = took.iter().sum::<f64>() / PICTURES as f64;
+        took.sort_by(f64::total_cmp);
+        eprintln!(
+            "mediafoundation: {width}x{height}: {mean:.2} ms a picture, the quickest {:.2}, the \
+             median {:.2}, the longest {:.2}; {:.2} ms each of the CPU's time",
+            took[0],
+            took[PICTURES / 2],
+            took[PICTURES - 1],
+            used / PICTURES as f64
+        );
     }
-    let used = (Accounting::Process.cpu_time() - used).as_secs_f64() * 1e3;
-    let mean = took.iter().sum::<f64>() / PICTURES as f64;
-    took.sort_by(f64::total_cmp);
-    eprintln!(
-        "mediafoundation: 1920x1080: {mean:.2} ms a picture, the quickest {:.2}, the median {:.2}, \
-         the longest {:.2}; {:.2} ms each of the CPU's time",
-        took[0],
-        took[PICTURES / 2],
-        took[PICTURES - 1],
-        used / PICTURES as f64
-    );
 }
