@@ -563,7 +563,7 @@ mod tests {
             dir: dir.0.clone(),
             ..vm()
         };
-        let mut run = |ends: Vec<Option<&'static str>>, finishes| {
+        let run = |ends: Vec<Option<&'static str>>, finishes| {
             let mut fake = Fake {
                 ends,
                 finishes,
