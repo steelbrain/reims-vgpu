@@ -525,7 +525,7 @@ impl Follower {
 
     /// Joins, by the user's own profile for the network where there is one that fits. Another
     /// connection may still be `running` that Windows makes for the guest.
-    fn start(&mut self, join: Join, running: bool, now: Instant) -> Result<(), JoinFailure> {
+    fn start(&mut self, mut join: Join, running: bool, now: Instant) -> Result<(), JoinFailure> {
         if let Some(told) = &self.told {
             self.earlier = Some(told.profile.clone());
             if told.connection.network.name == join.name && !running {
@@ -534,12 +534,25 @@ impl Follower {
                 self.tell();
                 return Ok(());
             }
+        }
+        let points = self.points(now);
+        if self.told.is_some() {
             // A connection is not given up for a network the radio does not hear. One that hides
             // its name is heard once the guest has looked for it by its name.
-            let points = self.points(now).map_err(|_| JoinFailure::Other)?;
+            let points = points.as_ref().map_err(|_| JoinFailure::Other)?;
             if !points.iter().any(|heard| heard.network.name == join.name) {
                 return Err(JoinFailure::NotFound);
             }
+        }
+        // A password opens a network of WPA2 and WPA3 by either, and the guest, which asks for
+        // WPA3, cannot tell that this radio has none.
+        let either = |heard: &Heard| {
+            heard.network.name == join.name && heard.network.security == Security::Wpa2Wpa3
+        };
+        if matches!(join.key, Key::Password(_))
+            && points.is_ok_and(|points| points.iter().any(either))
+        {
+            join.security = Security::Wpa2Wpa3;
         }
         let within = match self.earlier {
             Some(_) => REPLACE_WITHIN,

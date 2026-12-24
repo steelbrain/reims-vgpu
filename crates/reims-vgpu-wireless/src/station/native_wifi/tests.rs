@@ -463,6 +463,33 @@ fn a_join_by_a_new_profile() {
     assert_eq!(played.reports(), told);
 }
 
+/// A guest that does WPA3 asks for it where the network has WPA2 too, which this radio may be
+/// without
+#[test]
+fn a_password_opens_a_network_of_both_by_wpa2() {
+    let joined = |ways: &[u8], saved: &[&str]| {
+        let mut with = world(false);
+        with.points = vec![heard("Loft", ways)];
+        let own = saved.iter().map(|login| profile("Loft", "Loft", login));
+        with.profiles = own.collect();
+        let mut played = Played::with(with);
+        let password = Key::Password(Secret::new(b"correct horse"));
+        played.join("Loft", Security::Wpa3, password);
+        let given = played.world.lock().given.clone();
+        let mut logins = ["WPA2PSK", "WPA3SAE"].into_iter();
+        let login = logins.find(|login| given.contains(&format!(">{login}<")));
+        (played.asked().join(", "), login.unwrap_or_default())
+    };
+    let new = |login| ("connect new".to_owned(), login);
+    let own = || ("connect Loft".to_owned(), "");
+    assert_eq!(joined(&[2, 8], &[]), new("WPA2PSK"));
+    assert_eq!(joined(&[8], &[]), new("WPA3SAE"));
+    // The user's own profile for it fits either way.
+    assert_eq!(joined(&[2, 8], &["WPA2PSK"]), own());
+    assert_eq!(joined(&[2, 8], &["WPA3SAE"]), own());
+    assert_eq!(joined(&[8], &["WPA2PSK"]), new("WPA3SAE"));
+}
+
 /// An open network that has the name of the user's own is not one the host joins by itself
 #[test]
 fn a_network_named_as_the_users_own() {
