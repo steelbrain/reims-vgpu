@@ -2286,7 +2286,8 @@ pub(crate) mod tests {
                 .map(|x| x.split(",vendorid").next().unwrap().to_string())
                 .collect()
         };
-        assert_eq!(hosts(&invocation(&vm, &ctx(linux())).unwrap().args).len(), 1);
+        let without = hosts(&invocation(&vm, &ctx(linux())).unwrap().args);
+        assert_eq!(without.len(), 1, "{without:?}");
         vm.config.usb = vec![key.clone()];
         let with = Ctx {
             webcam: Some(camera.clone()),

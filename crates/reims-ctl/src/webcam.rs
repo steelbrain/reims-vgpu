@@ -99,13 +99,17 @@ impl<'de> Deserialize<'de> for Webcam {
     }
 }
 
+/// What a VM on a Mac is told ([`available`]).
+const MAC: &str = "a VM on a Mac can't be given a webcam yet: reims-ctl gives a VM a USB webcam on \
+                   Linux hosts and, for x86-64 VMs, on Windows hosts";
+
 /// Whether a VM of `profile` on `host` can be given one of the host's cameras: where it can be
 /// given its USB devices ([`usb::available`]). Else why not.
 pub fn available(profile: Profile, host: Host) -> Result<(), &'static str> {
     match (host.os, profile) {
         (Os::Linux, _) | (Os::Windows, Profile::Q35X86_64) => Ok(()),
-        (Os::Mac, _) => Err("a VM on a Mac can't be given a webcam yet: reims-ctl gives a VM a \
-                             USB camera, on Linux hosts and, for x86-64 VMs, on Windows hosts"),
+        (Os::Mac, _) => Err(MAC),
+        (Os::Other, _) => Err(crate::host::UNSUPPORTED),
         (Os::Windows, Profile::VmappleArm64) => {
             Err("on a Windows host, only an x86-64 VM can be given a webcam")
         }
@@ -154,18 +158,14 @@ fn first<'a>(
 
 /// The camera a VM of the settings `c` on `host` is given now, among `devices`, where its QEMU,
 /// if it runs, has the host's devices of the ids `mine`.
-fn chosen(
-    c: &VmConfig,
-    host: Host,
-    devices: &[HostDevice],
-    mine: &[String],
-) -> Option<UsbDevice> {
+fn chosen(c: &VmConfig, host: Host, devices: &[HostDevice], mine: &[String]) -> Option<UsbDevice> {
     available(c.profile, host).ok()?;
     match &c.webcam {
         Webcam::Off => None,
         Webcam::Device(u) => Some(u.clone()),
-        Webcam::Default => first(devices, &c.usb, mine, HostDevice::usable)
-            .map(|d| usb::choice_of(d, devices)),
+        Webcam::Default => {
+            first(devices, &c.usb, mine, HostDevice::usable).map(|d| usb::choice_of(d, devices))
+        }
     }
 }
 
@@ -189,19 +189,16 @@ pub fn choose(arg: &str, devices: &[HostDevice]) -> Result<Webcam> {
     if let Ok(w @ (Webcam::Off | Webcam::Default)) = written {
         return Ok(w);
     }
-    if let Some(d) = arg.parse::<usize>().ok().and_then(|n| cams.get(n.checked_sub(1)?)) {
+    if let Ok(n) = arg.parse::<usize>()
+        && let Some(d) = n.checked_sub(1).and_then(|i| cams.get(i))
+    {
         return choice(d);
     }
     let low = arg.to_lowercase();
-    let found = crate::disks::pick(
-        &cams,
-        &[
-            &|d: &HostDevice| d.port == arg,
-            &|d| d.id() == low,
-            &|d| !low.is_empty() && d.name.to_lowercase().contains(&low),
-        ],
-    )
-    .with_context(|| {
+    let at_port = |d: &HostDevice| d.port == arg;
+    let of_id = |d: &HostDevice| d.id() == low;
+    let of_name = |d: &HostDevice| !low.is_empty() && d.name.to_lowercase().contains(&low);
+    let found = crate::disks::pick(&cams, &[&at_port, &of_id, &of_name]).with_context(|| {
         format!("{arg:?} names several webcams: give its number or its port (reims-ctl webcams)")
     })?;
     if let Some(i) = found {
@@ -302,8 +299,9 @@ pub fn follow(vm: &Vm, host: Host) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let name = vm.name();
-    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(5))
-        .with_context(|| format!("{name}: saved for its next start, but its QEMU did not answer"))?;
+    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(5)).with_context(|| {
+        format!("{name}: saved for its next start, but its QEMU did not answer")
+    })?;
     let named: Vec<String> = vm.config.usb.iter().map(usb::qemu_id).collect();
     let mut had = usb::given(&mut q)?;
     had.retain(|id| !named.contains(id));
@@ -344,8 +342,8 @@ pub fn follow(vm: &Vm, host: Host) -> Result<Vec<String>> {
 /// The rows of `reims-ctl webcams` among the host's `devices`, and which of them is `default` now.
 pub fn listed(devices: &[HostDevice]) -> (Vec<Row>, Option<usize>) {
     let rows = usb::rows(&[], &cameras(devices));
-    let first = first(devices, &[], &[], HostDevice::usable);
-    let at = rows.iter().position(|r| r.device.as_ref() == first && first.is_some());
+    let at = first(devices, &[], &[], HostDevice::usable)
+        .and_then(|d| rows.iter().position(|r| r.device.as_ref() == Some(d)));
     (rows, at)
 }
 

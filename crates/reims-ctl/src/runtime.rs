@@ -1833,8 +1833,8 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     }
     // QEMU's configure leaves usb-host out where it finds no libusb, as an install before
     // scripts/install-ctl.sh named it did.
-    let webcam = !vm.config.webcam.is_off()
-        && crate::webcam::available(vm.config.profile, host).is_ok();
+    let webcam =
+        !vm.config.webcam.is_off() && crate::webcam::available(vm.config.profile, host).is_ok();
     if (!vm.config.usb.is_empty() || webcam)
         && crate::install::has_device(&qemu, "usb-host") == Some(false)
     {
