@@ -17,11 +17,13 @@ to boot ("it imports X, which neither the kernel collection nor the other kexts 
 and OpenCore leaves the name unbound. A kext whose MinKernel and MaxKernel leave the
 collection's release out is not given to it, and is passed over. An x86-64 kext imports
 each external undefined name in its symbol table; an arm64e kext each name its chained
-fixups bind, so an import that Graft binds at run time (a consumer's, which staging turns
-into a rebase) is not one.
+fixups bind. An import that Graft binds at run time (a consumer's) is in neither: those are
+read from the manifest the kext carries for Graft (graft/sdk's ManifestFormat.h), which
+names the kext of the collection that is to define each. Graft refuses the whole kext for
+one it does not find there.
 
-Prints the collection's kernel version and, for each kext, how many names it imports, or
-the names the collection lacks; exits 1 when any is missing. Nothing it reads is written.
+Prints the collection's kernel version and, for each kext, how many names it imports, and
+how many Graft binds, or the names the collection lacks; exits 1 when any is missing. Nothing it reads is written.
 """
 
 import os
@@ -36,6 +38,7 @@ import tempfile
 MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
 MH_FILESET = 12
+LC_SEGMENT_64 = 0x19
 LC_SYMTAB = 0x2
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_FILESET_ENTRY = 0x80000035
@@ -102,19 +105,21 @@ def cstr(data, at):
 
 
 def collection(path):
-    """The kernel version string and every name the collection's fileset entries define
-    (no debugging entry, a nonzero address: what Ambrosia binds against)."""
+    """The kernel version string and, by the ID of each of the collection's fileset entries,
+    every name it defines (no debugging entry, a nonzero address: what Ambrosia binds
+    against)."""
     data = Path(path).read_bytes()
     if data[:1] == b"\x30":
         data = im4p_payload(data, path)
     magic, cputype, _, filetype = struct.unpack_from("<IiiI", data, 0)
     if magic != MH_MAGIC_64 or filetype != MH_FILESET:
         fail(f"{path} is not a kernel collection (MH_FILESET)")
-    names = set()
+    entries = {}
     for cmd, at in load_commands(data):
         if cmd != LC_FILESET_ENTRY:
             continue
-        fileoff = struct.unpack_from("<Q", data, at + 16)[0]
+        fileoff, entry = struct.unpack_from("<QI", data, at + 16)
+        names = entries.setdefault(cstr(data, at + entry), set())
         for sub, sat in load_commands(data, fileoff):
             if sub != LC_SYMTAB:
                 continue
@@ -124,7 +129,7 @@ def collection(path):
                 if not n_type & 0xE0 and value:
                     names.add(cstr(data, stroff + strx))
     version = re.search(rb"Darwin Kernel Version [^:\0]*", data)
-    return CPU.get(cputype & 0xFFFFFFFF, hex(cputype)), (version[0].decode() if version else "?"), names
+    return CPU.get(cputype & 0xFFFFFFFF, hex(cputype)), (version[0].decode() if version else "?"), entries
 
 
 def thin(data, arch, path):
@@ -198,6 +203,43 @@ def kext_symbols(path, arch):
     return (binds if arch == "arm64e" else undefined), defined
 
 
+def graft_imports(path, arch):
+    """The names Graft binds in the kext as it starts, or None where it carries no manifest:
+    of each, the kext that is to define it and the names tried, in order. One with a stand-in
+    of the kext's own, or a weak one, may be missing and is not listed."""
+    data = Path(path).read_bytes()
+    base = thin(data, arch, path)
+    for cmd, at in load_commands(data, base):
+        if cmd != LC_SEGMENT_64:
+            continue
+        for i in range(struct.unpack_from("<I", data, at + 64)[0]):
+            section = at + 72 + 80 * i
+            if data[section:section + 16].rstrip(b"\0") != b"__graft":
+                continue
+            start = base + struct.unpack_from("<I", data, section + 48)[0]
+            magic, version, _, size = struct.unpack_from("<4sIII", data, start)
+            if magic != b"GRFT" or version not in (4, 5) or size != 136:
+                fail(f"{path}: a manifest for Graft of version {version}, which this does not read")
+            (strings, _, libraries, _, imports, _, candidates, _, sites, count) = struct.unpack_from(
+                "<10I", data, start + 16)
+
+            def name(offset):
+                return cstr(data, start + strings + offset)
+
+            needed = []
+            # One that no site refers to is not looked up.
+            for n in sorted({struct.unpack_from("<I", data, start + sites + 32 * i + 24)[0] for i in range(count)}):
+                library, first, tried, flags, stand_in = struct.unpack_from(
+                    "<IIIIQ", data, start + imports + 24 * n)
+                if flags & 1 or stand_in != 2 ** 64 - 1:
+                    continue
+                names = struct.unpack_from(f"<{tried}I", data, start + candidates + 4 * first)
+                needed.append((name(struct.unpack_from("<I", data, start + libraries + 8 * library)[0]),
+                               [name(each) for each in names]))
+            return needed
+    return None
+
+
 def kexts(top):
     """(bundle, executable, MinKernel, MaxKernel) for each [[kext]] of SET's set.toml, in order."""
     manifest = top / "set.toml"
@@ -232,7 +274,8 @@ def demangle(names):
 def main(argv):
     if len(argv) != 3:
         raise SystemExit(__doc__)
-    arch, version, defined = collection(argv[1])
+    arch, version, entries = collection(argv[1])
+    defined = set().union(*entries.values())
     print(f"kc-imports: {Path(argv[1]).name}: {arch}, {version}, {len(defined)} names")
     status = 0
     release = numbers(re.search(r"Version (\d+\.\d+\.\d+)", version)[1])
@@ -251,6 +294,22 @@ def main(argv):
                 print(f"  {line}", file=sys.stderr)
         else:
             print(f"kc-imports: {bundle}: all {len(imports)} imports resolve")
+        bound = graft_imports(exe, arch) or []
+        elsewhere = {library for library, _ in bound} - set(entries)
+        if elsewhere:  # an x86-64 guest's IOGraphics, for one, is in its System collection
+            print(f"kc-imports: {bundle}: not looked up, as this collection lacks them: Graft's names in "
+                  + ", ".join(sorted(elsewhere)))
+            bound = [each for each in bound if each[0] not in elsewhere]
+        lacking = {tried[0]: library for library, tried in bound
+                   if not any(each in entries.get(library, ()) for each in tried)}
+        if lacking:
+            status = 1
+            print(f"kc-imports: {bundle}: Graft will refuse it: {len(lacking)} of the {len(bound)} names it binds are "
+                  "not where they are to be:", file=sys.stderr)
+            for each, line in zip(sorted(lacking), demangle(sorted(lacking))):
+                print(f"  {lacking[each]}: {line}", file=sys.stderr)
+        elif bound:
+            print(f"kc-imports: {bundle}: all {len(bound)} names Graft binds are there")
         defined |= exports
     return status
 
