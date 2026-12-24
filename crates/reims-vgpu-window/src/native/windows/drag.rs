@@ -21,6 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sdl3_sys::everything::{
     SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_TEXT, SDL_EventEnabled, SDL_GetTicks,
@@ -329,7 +330,7 @@ impl IDataObject_Impl for DragFiles_Impl {
             return Err(E_NOTIMPL.into());
         }
         Ok(FormatEtcEnumerator {
-            index: std::sync::atomic::AtomicUsize::new(0),
+            index: AtomicUsize::new(0),
         }
         .into())
     }
@@ -373,7 +374,7 @@ impl IDropSource_Impl for DragSource_Impl {
 #[implement(IEnumFORMATETC)]
 struct FormatEtcEnumerator {
     /// How many the caller has taken.
-    index: std::sync::atomic::AtomicUsize,
+    index: AtomicUsize,
 }
 
 impl FormatEtcEnumerator {
@@ -425,7 +426,7 @@ impl IEnumFORMATETC_Impl for FormatEtcEnumerator_Impl {
 
     fn Clone(&self) -> Result<IEnumFORMATETC> {
         Ok(FormatEtcEnumerator {
-            index: std::sync::atomic::AtomicUsize::new(self.index.load(Ordering::Relaxed)),
+            index: AtomicUsize::new(self.index.load(Ordering::Relaxed)),
         }
         .into())
     }
@@ -434,7 +435,6 @@ impl IEnumFORMATETC_Impl for FormatEtcEnumerator_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     /// A file is marked as from the internet, its own bytes as they were
     #[test]
@@ -451,6 +451,7 @@ mod tests {
         assert_eq!(text, "text");
     }
 
+    /// The files go out as `DROPFILES`: its header, each path in UTF-16 with its NUL, and one more
     #[test]
     fn the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul() {
         let paths = [Path::new("C:\\a b\\c.txt").to_path_buf()];
