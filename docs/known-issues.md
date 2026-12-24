@@ -185,15 +185,15 @@ or has no player for them at all:
   encode a frame over again in its place. On a Linux host, GPUs that encode through VA-API can.
   On a Linux or a Windows host, NVIDIA GPUs can where their driver allows it. With any other GPU,
   the guest encodes HEVC in software.
-- **Any encoding on a Windows host with an Intel or AMD GPU.** Only NVIDIA GPUs encode the
-  guest's video on Windows so far. With an Intel or AMD GPU there, the guest encodes H.264 and
-  HEVC in software, and your GPU still decodes them.
-- **Low-latency H.264 encoding on Intel Mac guests, on Windows with an Intel or AMD GPU.** Some
-  apps that share your screen or make video calls ask macOS for H.264 at low latency. On a Windows
-  host with an Intel or AMD GPU, macOS 12 to 26 gives them an error instead, and doesn't turn to
-  its own software. macOS 11 gives them one on every host. An app that doesn't then ask again
-  without low latency can't send its video. H.264 without low latency works, and so does HEVC. So
-  does low-latency H.264 on Linux, and on Windows with an NVIDIA GPU
+- **Most encoding on a Windows host with an Intel or AMD GPU.** There the guest encodes H.264 and
+  HEVC in software, and your GPU still decodes them. On the Intel GPU we tried, macOS's software
+  made a better picture than the GPU did, in fewer bytes and mostly faster. The exception is
+  low-latency H.264, which apps that share your screen or make video calls may ask for and macOS
+  never encodes in software: your GPU encodes that, where its driver does what macOS asks of it. We
+  haven't tried it on an AMD GPU.
+- **Low-latency H.264 encoding on macOS 11.** An app that asks macOS 11 for H.264 at low latency
+  gets an error on every host, and one that doesn't then ask again without low latency can't send
+  its video. macOS 12 to 26 do encode it, where your GPU encodes H.264
   ([video/bugs.md](video/bugs.md), B106).
 - **H.264 encoding of `2vuy` pictures on Intel Mac guests.** Some webcams and capture cards give
   their pictures as `2vuy`, a 4:2:2 format. An app that hands them to macOS's H.264 encoder as they

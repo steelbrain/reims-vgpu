@@ -48,7 +48,7 @@ Each offered cell says how it was shown:
 | format | dir | 780M, XTX (radeonsi) | Iris Xe (iHD) | RTX 3090 (NVDEC, NVENC) | UHD 630, Windows (vaon12) | M3 Max, Mac host (VideoToolbox) |
 |---|---|---|---|---|---|---|
 | H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered (780M: 78268) | offered (78259) | offered (78258) | offered (no run on file) | N2 |
-| H.264 Constrained Baseline, Main, High | encode | offered (XTX: 77530) | offered (77627) | offered (77609) | listed, not run | N2 |
+| H.264 Constrained Baseline, Main, High | encode | offered (XTX: 77530) | offered (77627) | offered (77609) | low-latency alone (N3) | N2 |
 | H.264 High 10, 4:2:2, 4:4:4 | decode | none listed | none listed | none listed | none listed | N2 |
 | H.264 High 4:4:4, Stereo | encode | none listed | none listed | F5 | none listed | N2 |
 | HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 78304, Main alone) | offered (no run on file) | offered (78305, Main alone) | offered (no run on file) | N2 |
@@ -181,8 +181,8 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
 ## Not built
 
 - **N1. HEVC encode on Windows hosts whose GPU is not NVIDIA's.** On an NVIDIA GPU NVENC encodes
-  there too, and H.264 is encoded through Media Foundation ([devices.md](devices.md), "H.264
-  through Media Foundation"). The way that takes H.264 cannot take HEVC. macOS's HEVC encoder codes
+  there too, and low-latency H.264 is encoded through Media Foundation (N3). The way that takes
+  H.264 cannot take HEVC. macOS's HEVC encoder codes
   a picture again where it came out over its data rate limit, at a higher QP, in place of the last
   and from the references that one was coded from, so the guest is offered HEVC only where the
   host's encoder takes a picture back (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`). Media Foundation has no
@@ -190,6 +190,10 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   could, but the arm opens with none on Windows (`open_on_rt`, `encodes: false`), because the
   runtime imports no shared Direct3D 12 texture to write an encoder's input through, and the UHD
   630's `vaon12` lists no encoder entrypoint (devices.md, "Which hardware"; potluck job 78560).
+- **N3. Ordinary H.264 encode on Windows hosts whose GPU is not NVIDIA's.** Low-latency sessions
+  alone are encoded on the GPU, through Media Foundation ([devices.md](devices.md), "H.264 through
+  Media Foundation"). macOS's software does better at the others on the GPU measured, an Intel UHD
+  630. No AMD GPU was tried.
 - **N2. Mac hosts: x86-64 guests, and ProRes.** A Mac host's arm, VideoToolbox's, decodes H.264,
   HEVC, VP9 and AV1 and encodes H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which
   hardware"). The M3's ProRes hardware has no route. An encode cell's runs are

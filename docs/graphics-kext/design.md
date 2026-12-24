@@ -1062,8 +1062,9 @@ It was built in stages, which the sections are named after:
       NVENC, or VideoToolbox. The driver decodes
       H.264 and HEVC, each where the host's caps list it; HEVC in the profiles
       they list (Main into NV12, Main 10 into P010). It encodes H.264 where
-      the caps list an H.264 encoder with a rate control, and the
-      accelerator then publishes `IOGVAH264EncodeCapabilities`, the ratings
+      the caps list an H.264 encoder with a rate control, or one of
+      low-latency sessions alone ("Low-latency H.264 as a pair", below), and
+      the accelerator then publishes `IOGVAH264EncodeCapabilities`, the ratings
       VideoToolbox ranks the encoder by, as an AMD Mac's (`VTRating` 350,
       `VTQualityRating` 50 on a Radeon Pro 5300M's, macOS 26.7.1): AppleGVA's
       `h264.gva` is listed as hardware, and a session requiring hardware is
@@ -1216,7 +1217,11 @@ It was built in stages, which the sections are named after:
       later, as macOS 11 makes no such session whatever is listed, keyed by
       the release's major as the kexts key a release, never by a build
       (`interactiveRelease`), where the host's H.264 entry lists NV12,
-      constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. The analysis pass
+      constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. Where the entry has
+      `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE` in place of a rate control, the
+      driver lists the three and no ordinary H.264 encode (0x800 of function
+      0x20), and macOS codes every other session in its own software. The
+      analysis pass
       sends nothing. The final pass's block is checked at each schedule before
       any of it is taken, its own bitstream buffer first, as
       [video/devices.md](../video/devices.md) ("An encode") lists; a block

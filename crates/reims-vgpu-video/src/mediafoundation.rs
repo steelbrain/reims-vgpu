@@ -6,7 +6,7 @@
 //!   of a driver or a card is read but for the log.
 //! - **What a guest needs of it** is a QP it picks for each picture, as the guest's own rate
 //!   control does, a key frame where it asks one and nowhere else, and each picture's access unit
-//!   before it gives the next. No document promises the three of every driver, so
+//!   before it gives the next, in one temporal layer or two. No document promises these, so
 //!   [`support`] codes a few pictures of our own and reads their slices, and an encoder that does
 //!   not do them is not offered. Its profiles and sizes are the driver's own answer. The QP goes through `ICodecAPI`
 //!   (`CODECAPI_AVEncVideoEncodeQP`), set before each picture's `ProcessInput`: the one way that
@@ -17,12 +17,19 @@
 //!   (`CODECAPI_AVEncCommonQualityVsSpeed` at 0): at 1920x1080 a picture was coded in 9.6 ms for
 //!   12.4 at the encoder's own setting. What it gives up is bytes at the guest's QPs: 0.5% more on
 //!   the tests' own pictures, and in a guest 6.4 Mbit/s for 5.3 (measured, the same GPU and day).
-//! - **Against the guest's software encoder** it loses on that GPU, so this is not merged. In a
-//!   macOS 26.7.2 guest, asked for 8 Mbit/s at 1920x1080, it gave 45.9 dB in 6.4 Mbit/s and
-//!   macOS's software 47.9 dB in 5.2; 64 and 39 pictures a second in two runs alike, for 73 and
-//!   72; an export's 47 for 77. The driver's own coding took 6 to 14 ms a picture from run to run,
-//!   and the copy out of the surface's cache 3.5 to 5.8. At the encoder's own setting the two runs
-//!   gave 57 and 46. It spared the guest's CPU: 4 ms a picture for 51 (measured, 2026-12-24).
+//! - **Two temporal layers** ([`Layers::Two`]) are how it leaves a picture out of its references:
+//!   it takes a number of layers (`CODECAPI_AVEncVideoTemporalLayerCount`), no choice for each
+//!   picture, and of two it makes every other picture from a key frame on one no other predicts
+//!   from. A key frame asked at such a picture came one later (measured, the same GPU and day), so
+//!   its caller makes a new encoder for one there. An encoder of two layers goes on from the first
+//!   picture of a stream of one ([`Encoder::go_on_from`]), where it codes it to the same bytes.
+//! - **Against the guest's software encoder** it loses on that GPU, so a guest is offered it for
+//!   low-latency sessions alone, which macOS never codes in software. In a macOS 26.7.2 guest,
+//!   asked for 8 Mbit/s at 1920x1080, it gave 45.9 dB in 6.4 Mbit/s and macOS's software 47.9 dB in
+//!   5.2; 64 and 39 pictures a second in two runs alike, for 73 and 72; an export's 47 for 77. The
+//!   driver's own coding took 6 to 14 ms a picture from run to run, and the copy out of the
+//!   surface's cache 3.5 to 5.8. At the encoder's own setting the two runs gave 57 and 46. It
+//!   spared the guest's CPU: 4 ms a picture for 51 (measured, 2026-12-24).
 //! - **The stream** is the encoder's own, its headers included, read and put in the guest's form
 //!   by [`crate::codec::encode::h264_written`].
 //! - **The source** is copied by the CPU into a sample of system memory, one the encoder was given

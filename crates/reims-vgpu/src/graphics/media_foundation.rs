@@ -10,11 +10,18 @@
 //!   a guest's kext reads them, once, as its kernel starts; where it does not, the host encodes
 //!   nothing, as before, and the log says why. A guest restored from a snapshot may ask for a
 //!   session as the trial runs: the session waits for it.
-//! - **What it answers**: H.264 of the profiles the trial passed, from NV12, up to the largest
-//!   picture it coded, at a constant QP alone. AppleGVA's own rate control picks each picture's
-//!   QP, a bitrate's included, so a guest's app has its bitrates all the same. Frames come in
-//!   display order, no picture is coded in place of the last, and none but the encoder picks the
-//!   references, so no low-latency session is offered.
+//! - **What it answers**: low-latency sessions of H.264 alone
+//!   (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`), of the profiles the trial passed, from NV12, up to
+//!   the largest picture it coded, at a constant QP: AppleGVA's own rate control picks each
+//!   picture's. macOS codes every other session in its own software, which does better than the
+//!   encoder tried (`reims_vgpu_video::mediafoundation`), and fails a low-latency one that no
+//!   driver takes.
+//! - **Which pictures are references** the guest says of each, and the encoder has one temporal
+//!   layer or two. A session starts with the layers of the last; where its second picture shows
+//!   others, an encoder of those takes over from the first ([`Encoder::go_on_from`]). Past that, a
+//!   picture that is to be left out of the references and cannot be is refused, and the layers
+//!   change at the next key frame. A key frame asked where the encoder would make it one picture
+//!   late is a new encoder's first.
 //! - **A frame** is read as host bytes ([`FrameSource::host`]), the guest's pages or the session's
 //!   staging, and copied into the encoder's own by the CPU, on the session's encode thread.
 //! - **A frame that fails** lets the encoder go, and the next frame makes one of the same settings,

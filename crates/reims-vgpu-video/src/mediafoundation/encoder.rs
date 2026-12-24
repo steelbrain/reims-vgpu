@@ -516,8 +516,8 @@ const TRIED_QPS: [u8; 8] = [20, 32, 44, 26, 38, 23, 47, 30];
 const TRIED_KEY: usize = 4;
 
 /// The largest pictures asked about, the widest first. The first the encoder takes, and codes in
-/// [`FRAME`] at most at the rate of the trial's pictures, is what it is offered up to, as an app
-/// that records in real time does better with macOS's own software encoder than with a slower one;
+/// [`FRAME`] at most at the rate of the trial's pictures, is what it is offered up to: an app that
+/// is refused a larger live session can ask for an ordinary one, which macOS codes in software;
 /// and as tall as it is wide, where the encoder takes that, for videos held upright. H.264's level
 /// 5.1 holds 4096x2304.
 const WIDEST: [[u32; 2]; 5] = [
