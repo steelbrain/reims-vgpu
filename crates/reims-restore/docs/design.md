@@ -421,10 +421,23 @@ Data out and has the first boot make it, by EACS:
   contents. Failed to get contents of target disk."; in one that passed, it came before that point
   **[measured, one boot of each]**. The check refuses a volume whose root lists no entry, and the
   first entry there is the directory `fseventsd` makes **[inferred]**.
+- The first boot can also stand still for good. macOS 15.6.1's `mobile_obliterator` lists the
+  volumes of the iBoot system container by name, and a volume has no name in DiskArbitration until
+  `diskarbitrationd` has probed it. Where one has none yet, `mobile_obliterator` crashes, before it
+  erased anything, and nothing runs it again or resets the VM: the screen keeps the logo over an
+  empty bar **[measured, from the memory of one such VM]**. Where QEMU emulates the CPU, 2 of 3
+  first boots of one restored disk ended so, one of them 100 s after QEMU's start; the third made
+  the Data volume in 5 minutes, and so did, in 7, one of the crashed VMs started again as it was
+  **[measured, TCG on an x86-64 Linux host, 4 vCPUs]**. It was not seen under HVF. So at an emulated
+  first boot reims-ctl reads the kernel's console, which says that the program crashed, from a
+  buffer in QEMU's memory (`first_boot.rs`), ends QEMU and starts the boot again. The disk needs
+  nothing put back, and the boot counts in `eacs-tries` as a failed one does
+  (`pipeline::eraser_crashed`).
 - What makes a VM's first start succeed is those tries. reims-ctl also gives that boot, and no
   later one, the kernel argument `serial=3`, in the `BootArgs` of Ambrosia's configuration bundle
   (`FIRST_BOOT_ARGS`, crates/reims-ctl/src/prebuilt.rs), and sends its serial port nowhere
-  (`-serial none`). That lowers the failures and does not end them. The same disk's first boots
+  (`-serial none`; where QEMU emulates the CPU, to the buffer above). That lowers the failures and
+  does not end them. The same disk's first boots
   that made the Data volume, each from a clone of it **[all measured, M3 Max under HVF]**:
 
   | test | argument | serial port | made it |
@@ -504,7 +517,13 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
   Virtualization.framework takes, which compresses some (a 27.2.1 restore took 25.1 GiB from a
   23.8 GiB IPSW **[measured]**). The disk is at least 32 GiB, and at most
   2840 GiB: a larger main container has more chunk-info blocks than a space manager of one block
-  lists, and the writer forms one.
+  lists, and the writer forms one. macOS takes the writer's containers up to that size: disks of
+  128, 2048 and 2840 GiB, each with 2000 files and attached to a macOS 26.6.2 guest, passed
+  `fsck_apfs` as written, and again after macOS wrote 1 GiB and 3000 files to each and deleted
+  half of the 3000, and the 2000 files read back as written **[measured, TCG on an x86-64 Linux
+  host]**. At 128 and 2048 GiB what macOS wrote read back the same after a remount; at 2840 GiB
+  that was not run, nor was an `fsck_apfs` after the remount at any size, nor a boot from a disk
+  of 2048 or 2840 GiB.
 - SIGINT or SIGTERM cancels a restore from the CLI, and the temporary files are removed. The
   restore stops between steps, and inside the containers' write, whose seal reads the whole
   system volume and whose copies write every file: the seal's read asks before each file and
