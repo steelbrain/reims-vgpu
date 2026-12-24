@@ -446,8 +446,9 @@ scp -P 2222 you@127.0.0.1:notes.txt .      # out of it
 A VM is behind your host, the way your computers are behind your router. It reaches the internet
 and the machines on your network, but they can't reach it, except at a port you forward to it. It
 also can't find them by itself, so printers and file servers don't show up in its lists, and names
-that end in `.local` don't work. Use their IP addresses instead. AirDrop, AirPlay, Handoff, Sidecar
-and Continuity Camera don't work either, because they find your other devices the same way.
+that end in `.local` don't work. Use their IP addresses instead. AirPlay, Handoff, Sidecar and
+Continuity Camera don't work either, because they find your other devices the same way. AirDrop
+works only in some VMs with wireless on ([AirDrop](wireless.md#airdrop)).
 
 ## An Intel Mac VM's disk can still pause for a moment while macOS writes a lot of new data
 
@@ -547,7 +548,9 @@ VM](wireless.md)):
   VM's Bluetooth finds no devices until that adapter is back, which can take 6 minutes to show. To
   use the other adapter, shut the VM down and start it again: macOS then forgets the devices you
   paired in the VM.
-- AirDrop doesn't work, as in a VM without wireless.
+- AirDrop works only in macOS 26.7.2 on Intel Mac guests, on Linux hosts whose Wi-Fi card can do it,
+  and for one VM at a time ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
+  it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
 
 ## Some disk files don't get smaller when you delete files in macOS
 

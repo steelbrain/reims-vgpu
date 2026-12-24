@@ -22,7 +22,7 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | the folder you unpacked | a prebuilt archive's programs, with the QEMU they run. It has nothing in `~/.cargo/bin` |
 
 On Linux, if you let VMs share this computer's Bluetooth, run `reims-ctl bluetooth-sharing remove`
-before you delete `reims-ctl`: it takes out the system service that did it.
+before you delete `reims-ctl`: it takes out the system service that did it, and AirDrop's with it.
 
 On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
 computer's USB devices; run it before you delete the clone. With a prebuilt archive, if you wrote

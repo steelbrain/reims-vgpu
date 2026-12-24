@@ -97,10 +97,33 @@ The [known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits)
 expect.
 
 ```sh
-reims-ctl bluetooth-sharing           # whether the service is installed
-reims-ctl bluetooth-sharing install   # install it, renew it after an update, or start it again
-reims-ctl bluetooth-sharing remove    # take it out again
+reims-ctl bluetooth-sharing           # whether the service is installed, and AirDrop's
+reims-ctl bluetooth-sharing install   # install them, renew them after an update, or start them again
+reims-ctl bluetooth-sharing remove    # take them out again
 ```
 
-If your computer has only one of the two, the VM gets that one, and `reims-ctl show mac` says why it
+## AirDrop
+
+On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your computer's Wi-Fi card
+can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
+the VM has it, and if not, why.
+
+It works in macOS 26.7.2 for now. In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder
+choose AirDrop, and Everyone under "Allow me to be discovered by". Contacts Only needs an Apple
+Account in the guest.
+
+AirDrop sends files straight from one device to another, over a second link that your Wi-Fi card
+keeps beside its own connection. A second small system service sets that link up, and `reims-ctl`
+installs it together with the Bluetooth one, with one question and one password. If you have the
+Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's.
+
+- Right after the install, the service tries your card for some seconds. If the card can't keep the
+  second link beside its connection, the VM has Wi-Fi and Bluetooth without AirDrop.
+- If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
+  that card for good. To try the card again, remove the services and install them again.
+- One VM can use AirDrop at a time.
+- The service may change your computer's network settings, which it needs to share the card. It
+  touches only the Wi-Fi card, and it can read AirDrop's own radio frames and no other traffic.
+
+If your computer has only one of Wi-Fi and Bluetooth, the VM gets that one, and `reims-ctl show mac` says why it
 has no other. `reims-ctl set mac --wireless false` turns it off.
