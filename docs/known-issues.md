@@ -425,8 +425,8 @@ VM](wireless.md)):
 - When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment
   and comes back.
 - Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
-  tried it in. In macOS 26.7.2 we've paired a simulated mouse and a simulated headset, and macOS
-  connected to both. We haven't tried a real device, or played sound, yet.
+  tried it in. In macOS 26.7.2 we've paired a simulated mouse and a simulated headset, and both
+  connected again after the guest restarted. We haven't tried a real device yet.
 - While Bluetooth is switched off on your computer, the guest finds no Bluetooth devices. Switch it
   on there.
 - The guest can connect to Bluetooth devices you paired with your computer, such as headphones,
