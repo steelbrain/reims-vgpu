@@ -73,12 +73,17 @@ KEPT=/var/lib/private/awdl$N0/cards
 rh "case 0: a card nobody tried"; is "case 0: the card can" asks; is "case 0: and that is kept" grep -q '	can	' "$KEPT"; sed 's/^/RH   /' "$KEPT"; same "case 0"
 is "case 0: a second question tries nothing" [ "$(asks > /dev/null; journalctl -u "awdl$N0" -o cat | grep -c 'is tried once')" = 1 ]
 
+t=$(date +%s%N); try ask "/run/awdl/$N1" > ask.txt; t=$((($(date +%s%N) - t) / 1000000)); sed 's/^/RH   /' ask.txt
+is "case 0: a guest on a card nobody tried is told at once that it is busy ($t ms)" eval "grep -q 'Some(Busy)' ask.txt && [ $t -lt 1000 ]"
+for k in 1 2 3 4 5 6 7 8; do sleep 1; try ask "/run/awdl/$N1" | grep -q 'Some(Joined' && break; done; is "case 0: and has it once it asks again, after $k s" [ "$k" -lt 8 ]; same "case 0, the second card"
 rh "case 1: two guests on two cards"
 try talk "/run/awdl/$N0" "/run/awdl/$N1" > talk.txt 2>&1 & T=$!
 sleep 3; p=$(pid "$N0"); c=$(sed -n 's/^CapEff:[[:space:]]*//p' "/proc/$p/status"); u=$(awk '/^Uid/{print $2}' "/proc/$p/status")
 is "the service has the one right left (rights $c, user $u)" [ "$c" = 0000000000001000 -a "$u" != 0 ]
 nmcli -t -f DEVICE,TYPE,STATE device | sed 's/^/RH   /'; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'
 wait $T; r=$?; sed 's/^/RH   /' talk.txt; is "case 1: every frame went as it should" [ $r = 0 ]; same "case 1"
+try node "/run/awdl/$N0" one 40 > one.txt 2>&1 & T=$!; sleep 2; try node "/run/awdl/$N1" two 38 > two.txt 2>&1; r=$?; wait $T; r=$((r + $?)); sed 's/^/RH   /' one.txt two.txt
+is "case 1: two whole nodes, each its own program" [ $r = 0 ]; same "case 1, the nodes"
 if [ -e wireless-tests ]; then
   chmod 755 wireless-tests; RVG_AWDL_SERVICES="/run/awdl/$N0 /run/awdl/$N1" nobody ./wireless-tests --ignored --exact awdl::tests::two_guests_meet_over_two_cards > tests.txt 2>&1
   grep -q '^test result: ok. 1 passed' tests.txt && ok "case 1: two devices of reims-wlan's meet" || { bad "case 1: two devices of reims-wlan's do not meet"; tail -20 tests.txt; }; same "case 1, the devices"
@@ -111,7 +116,7 @@ systemctl stop "awdl$N0.socket" "awdl$N1.socket" "awdl$N0.service" "awdl$N1.serv
 rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"
 service "$N0"; is "case 10: no place with no connection" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0")
 network "$W1" theirs 6 bg; is "case 10: the card has a connection" join "$W0"
-hold "$N0"; is "case 10: the link shares channel 6" grep -q 'channel: 6' hold.txt
+is "case 10: the card can" asks; hold "$N0"; is "case 10: the link shares channel 6" grep -q 'channel: 6' hold.txt
 nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" other 11 bg; told "case 10, the network moves to channel 11"
 is "case 10: the connection comes back there" join "$W0"; is "case 10: with no interface of ours" [ -z "$(ip -o link | grep rvg-awdl)" ]
 is "case 10: and no place beside it" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0")

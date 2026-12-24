@@ -4,7 +4,10 @@
 //! `talk SOCKET SOCKET` has a guest on each, which send each other every kind of frame, and then
 //! two whole nodes that elect a master and exchange packets. `hold SOCKET [6|44]` joins, says `held`, and
 //! says how it ended once it does; with a channel as a guest that was told of it when it started. `ask SOCKET`
-//! says which channels the radio may be on, joins and says the answer. Each line begins with
+//! says which channels the radio may be on, joins and says the answer. `node SOCKET one|two SECONDS` is
+//! one of two whole nodes on two computers, started within 20 s of each other: they meet, `one` sends
+//! `two` 2 MB, then `two` sends as much back, and each sends a packet to a group twice a second. It
+//! ends after SECONDS, and says counts and times, and no address. Each line begins with
 //! `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
 
 #![allow(
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
 
 #[cfg(unix)]
 mod unix {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::io::{ErrorKind, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::process::ExitCode;
@@ -431,17 +435,206 @@ mod unix {
         );
     }
 
+    /// The packets of one way's 2 MB, and the bytes of each.
+    const BULK: u16 = 1429;
+    const LONG: usize = 1400;
+    /// The kinds of packets, in their second byte.
+    const TO_ONE: u8 = 1;
+    const TO_ALL: u8 = 2;
+
+    /// One kind of the other node's packets.
+    #[derive(Default)]
+    struct Came {
+        numbers: BTreeSet<u16>,
+        twice: u32,
+        first: u64,
+        last: u64,
+    }
+
+    impl Came {
+        fn one(&mut self, number: u16, now: u64) {
+            if self.numbers.is_empty() {
+                self.first = now;
+            }
+            self.last = now;
+            self.twice += u32::from(!self.numbers.insert(number));
+        }
+
+        /// Of how many it is, by the numbers of the first and the last.
+        fn of(&self) -> usize {
+            let ends = self.numbers.first().zip(self.numbers.last());
+            ends.map_or(0, |(a, b)| usize::from(b - a) + 1)
+        }
+    }
+
+    fn numbered(kind: u8, number: u16, len: usize) -> Vec<u8> {
+        let mut p = vec![0x60; len];
+        p[1] = kind;
+        p[2..4].copy_from_slice(&number.to_le_bytes());
+        p
+    }
+
+    /// One whole node, whose other is on another computer. Nodes of strangers may be near.
+    fn node(socket: &str, is_one: bool, seconds: u64) -> u32 {
+        let mut said = Said { red: 0 };
+        let start = Instant::now();
+        let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
+        let (me, other) = if is_one { (ONE, TWO) } else { (TWO, ONE) };
+        let mut guest = Guest::at(socket);
+        let joined = guest.join(me);
+        println!("TRY joined: {joined:?}");
+        let Some(Report::Joined(served)) = joined else {
+            said.is(false, "a radio");
+            return said.red;
+        };
+        let mut node = Station::new(me, "node", if is_one { 500 } else { 600 }, served, now());
+        let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
+        let (mut bulk, mut groups) = (Came::default(), Came::default());
+        let (mut met, mut began, mut done) = (None, None, None);
+        let (mut given, mut handed, mut to_group, mut next) = (0_u16, 0_u64, 0_u16, 0);
+        let mut way = BTreeMap::new();
+        let (mut waits, mut unheard, mut strangers) = (Vec::new(), 0, 0);
+        let mut over = None;
+        while now() < seconds * 1_000_000 {
+            match guest.hear(Duration::from_micros(300)) {
+                Ok(Some(Report::Heard {
+                    ago,
+                    exact,
+                    signal,
+                    bytes,
+                })) => {
+                    if bytes[10..16] == other.0 {
+                        met.get_or_insert(now());
+                    } else {
+                        strangers += 1;
+                    }
+                    let at = now().saturating_sub(ago.into());
+                    node.end.heard(&bytes, at, exact, signal);
+                }
+                Ok(Some(Report::Sent { number, heard })) => {
+                    if let Some(at) = way.remove(&number) {
+                        waits.push(now() - at);
+                        unheard += u32::from(!heard);
+                    }
+                    node.end.sent(number, heard);
+                }
+                Ok(None) => {}
+                ended => {
+                    over = Some(format!("{ended:?}"));
+                    break;
+                }
+            }
+            for (from, packet) in node.turn(now()) {
+                if from != other || packet.len() < 4 {
+                    continue;
+                }
+                let number = u16::from_le_bytes([packet[2], packet[3]]);
+                match packet[1] {
+                    TO_ONE => bulk.one(number, now()),
+                    TO_ALL => groups.one(number, now()),
+                    _ => {}
+                }
+            }
+            while let Some(send) = node.end.next_frame(now()) {
+                if send.one == Some(other) {
+                    way.insert(send.number, now());
+                    handed += 1;
+                }
+                guest.say(&Order::Send {
+                    number: send.number,
+                    one: send.one.is_some(),
+                    bytes: send.bytes,
+                });
+            }
+            let Some(met) = met else { continue };
+            // The second begins once the first's came, or didn't for long.
+            let quiet = bulk.first > 0 && now() - bulk.last > 3_000_000;
+            if now() > met + Station::AGREED && (is_one || quiet || now() > met + 40_000_000) {
+                began.get_or_insert(now());
+            }
+            // What still waits for the radio, but for what waited too long.
+            let waiting = u64::from(given) - handed.min(given.into());
+            let waiting = waiting.saturating_sub(node.end.counts().late);
+            if began.is_some() && given < BULK && waiting < 64 {
+                node.end.packet(other, &numbered(TO_ONE, given, LONG), now());
+                given += 1;
+            }
+            if given == BULK && waiting == 0 && way.is_empty() {
+                done.get_or_insert(now());
+            }
+            if now() >= next {
+                next = now() + 500_000;
+                node.end.packet(group, &numbered(TO_ALL, to_group, 300), now());
+                to_group += 1;
+            }
+        }
+        #[allow(clippy::cast_precision_loss, reason = "for a line of text")]
+        let s = |us: u64| us as f64 / 1e6;
+        said.is(over.is_none(), &format!("the radio stayed: {over:?}"));
+        said.is(met.is_some(), &format!("the other node was heard, after {:?} s", met.map(s)));
+        let master = node.end.time(now()).master;
+        println!(
+            "TRY master: {}; frames of others' nodes: {strangers}",
+            [(me, "this node"), (other, "the other")]
+                .iter()
+                .find(|(a, _)| *a == master)
+                .map_or("a stranger's", |(_, n)| n)
+        );
+        let took = s(bulk.last - bulk.first);
+        said.is(
+            bulk.numbers.len() * 100 >= usize::from(BULK) * 98,
+            &format!(
+                "packets for this node alone: {} of {BULK}, {} twice, in {took:.1} s: {:.1} Mbit/s",
+                bulk.numbers.len(),
+                bulk.twice,
+                s(bulk.numbers.len() as u64 * LONG as u64 * 8) / took.max(0.001)
+            ),
+        );
+        said.is(
+            !groups.numbers.is_empty() && groups.numbers.len() * 10 >= groups.of() * 9,
+            &format!(
+                "packets for the group: {} of {}, {} twice",
+                groups.numbers.len(),
+                groups.of(),
+                groups.twice
+            ),
+        );
+        waits.sort_unstable();
+        let at = |part: usize| waits.get(waits.len() * part / 100).map(|w| s(*w) * 1e3);
+        println!(
+            "TRY frames to the other: {} with an outcome, {unheard} not acknowledged, {} with none; \
+             the outcome after {:?} ms, 95 in 100 within {:?} ms; sent all in {:?} s; left out: {:?}",
+            waits.len(),
+            way.len(),
+            at(50),
+            at(95),
+            done.zip(began).map(|(d, b)| s(d - b)),
+            node.end.counts()
+        );
+        said.red
+    }
+
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let red = match args.first().map(String::as_str) {
             Some("talk") => talk(&args[1..]),
+            Some("node") if args.len() == 4 => {
+                node(&args[1], args[2] == "one", args[3].parse().expect("seconds"))
+            }
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
-                let answer = match args.get(2).map(String::as_str) {
+                let mut ask = || match args.get(2).map(String::as_str) {
                     None => guest.join(ONE),
                     Some("6") => guest.join_on(ONE, Channels::default()),
                     Some(_) => guest.join_on(ONE, Channels::C44),
                 };
+                // The card may just be asked whether it still works.
+                let start = Instant::now();
+                let mut answer = ask();
+                while answer == Some(Report::Busy) && start.elapsed() < Duration::from_secs(8) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    answer = ask();
+                }
                 println!("TRY held: {answer:?}");
                 let held = matches!(answer, Some(Report::Joined(_)));
                 if held {
@@ -459,13 +652,15 @@ mod unix {
                 let mut guest = Guest::at(&args[1]);
                 guest.say(&Order::Which);
                 println!("TRY may: {:?}", guest.hear(Duration::from_secs(5)));
-                println!("TRY answer: {:?}", guest.join(ONE));
+                let start = Instant::now();
+                let answer = guest.join(ONE);
+                println!("TRY answer: {answer:?}, after {} ms", start.elapsed().as_millis());
                 0
             }
             _ => {
                 eprintln!(
                     "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44] | \
-                     ask SOCKET"
+                     ask SOCKET | node SOCKET one|two SECONDS"
                 );
                 2
             }
