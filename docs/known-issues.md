@@ -122,7 +122,9 @@ Intel UHD 630.
 
 - **Wrong pictures.** In 2 of 78 runs of our playback check, the guest got wrong pictures. Once
   it was a single bad picture in an otherwise good run. The other time a whole run was wrong,
-  right after a run that had failed to decode.
+  right after a run that had failed to decode. We've since fixed one cause: the guest could read
+  a picture before it was drawn, and see an earlier one. In 16 runs of a newer check after that
+  fix, every picture was right. We don't know yet whether both bad runs came from it.
 - **"Cannot Decode".** A video can stop at about frame 85 with "Cannot Decode". Before a recent
   fix that happened in 2 of 28 runs, and since then in 1 of 63.
 - **A slow first frame.** When a video starts, its first frame can take 0.1 to 0.5 s to show up.
