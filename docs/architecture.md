@@ -588,8 +588,8 @@ messages an adapter's firmware causes.
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
   wake; macOS 15.8.2 through the same, and 15.7.9 through a login, a join, and Wi-Fi off and on,
-  both on made-up networks and with no real radio; and arm64 macOS 26.6.2 through a login and joins,
-  on made-up networks too. On another one, Graft refuses it by name where a
+  both on made-up networks and with no real radio; and arm64 macOS 26.6.2 through a login, joins, Wi-Fi off
+  and on, and a restart, on made-up networks too. On another one, Graft refuses it by name where a
   class has another size or slot count, or its unanswered requests are in another order than in
   Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of that is
   the same the kext refuses by itself, as neither can tell that a request's data is laid out the
