@@ -11259,7 +11259,7 @@ mod tests {
 
         // The guest rewrote the one ahead: neither place is kept for another buffer.
         assert_eq!(answer(&dec, &[&plain(124), &asking(125, 125)]), Ok(2));
-        assert_eq!(dec.decode(&device, &plain(126)).unwrap(), Ok(()));
+        assert!(!carry_out(&mut dec, &plain(126)));
         assert!(!let_go_of_answer(&dec), "let go of together");
     }
 
