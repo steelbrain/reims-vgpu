@@ -621,11 +621,13 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 // Without the first two, macOS finds no way into a network of WPA3 alone and says so to its user
 // before it asks the driver; the host's adapter does what they promise. The third says that there
 // may be networks on 6 GHz. The block is 0x18 bytes on macOS 15, four fewer on 14 and four more on
-// 26, which stay as the caller has them.
+// 26, which stay as the caller has them. `awdl` says that the host's radio can do AWDL, which macOS
+// asks for an interface of its own only then.
 static constexpr uint32_t kRwlnProtectedFrames = 52; // protected management frames
 static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
 static constexpr uint32_t kRwlnSixGhzBand = 94;      // the 6 GHz band
-inline void rwlnPutCapabilities(void *data)
+static constexpr uint32_t kRwlnAwdl = 32;
+inline void rwlnPutCapabilities(void *data, bool awdl = false)
 {
 	static constexpr uint8_t kBits[RWLN_MACOS >= 15 ? 0x14 : RWLN_MACOS >= 14 ? 0x10 : 0x0a] = {0x6f, 0xe6, 0x73, 0x04, 0,
 	                                                                  0x41, 0x04, 0,    0x01, 0x02};
@@ -636,6 +638,8 @@ inline void rwlnPutCapabilities(void *data)
 		bits[kRwlnProtectedFrames / 8] |= 1u << kRwlnProtectedFrames % 8;
 		bits[kRwlnPasswordKey / 8] |= 1u << kRwlnPasswordKey % 8;
 		bits[kRwlnSixGhzBand / 8] |= 1u << kRwlnSixGhzBand % 8;
+		if (awdl)
+			bits[kRwlnAwdl / 8] |= 1u << kRwlnAwdl % 8;
 	}
 }
 

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "abi/Requests.h"
+#include "abi/RequestsAwdl.h"
 #include "check.hpp"
 
 namespace {
@@ -39,6 +40,7 @@ const Place kPlaces[] = {
     {"setWCL_JOIN_ABORT", 599, 590},
     {"setWCL_SCAN_REQ", 601, 592},
     {"setWCL_ASSOCIATE", 602, 593},
+    {"setVIRTUAL_IF_CREATE", 556, 546},
     {"setVOICE_IND_STATE", 606, 597},
     {"setWCL_LINK_STATE_UPDATE", 0, 598},
     {"setRSN_XE", 607, 599},
@@ -77,6 +79,36 @@ const Place14 kPlaces[] = {
     {"setBLOCKED_BANDS", 681},
 };
 #endif
+
+// The AWDL interface's, from slot 505 on in macOS 26.
+const char *const kAwdlNames[] = {
+#define RWLN_NAME(kind, method, argument) #method,
+    RWLN_AWDL_REQUESTS(RWLN_NAME)
+#undef RWLN_NAME
+};
+constexpr uint32_t kAwdlFirst = 505;
+struct AwdlPlace {
+	const char *method;
+	uint32_t slot;
+};
+const AwdlPlace kAwdlPlaces[] = {
+    {"getSSID", 505},
+    {"getAWDL_SYNC_PARAMS", 509},
+    {"getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE", 514},
+    {"getAWDL_SYNC_STATE", 517},
+    {"getAWDL_ELECTION_PARAMS", 520},
+    {"getLLW_PARAMS", 531},
+    {"setSSID", 532},
+    {"setAWDL_SYNC_ENABLED", 535},
+    {"setAWDL_BSSID", 538},
+    {"setAWDL_SYNC_STATE", 542},
+    {"setAWDL_OOB_REQUEST", 546},
+    {"setAWDL_SYNC_FRAME_TEMPLATE", 547},
+    {"setAWDL_ELECTION_PARAMS", 548},
+    {"setAWDL_OOB_AUTO_REQUEST", 555},
+    {"setCOMPANION_SKYWALK_IF_CREATE", 560},
+    {"setAWDL_RTG_PEER_STATS_CONFIG", 567},
+};
 
 #if RWLN_SKYWALK
 uint32_t slotOf(const char *method)
@@ -121,6 +153,9 @@ int main()
 			      "no number stands for two requests");
 	}
 #endif
+	check(kRwlnAwdlRequests == 63, "how many requests AWDL has");
+	for (const auto &place : kAwdlPlaces)
+		check(std::strcmp(kAwdlNames[place.slot - kAwdlFirst], place.method) == 0, place.method);
 	std::printf("requests_test: OK (%d checks)\n", checks);
 	return 0;
 }

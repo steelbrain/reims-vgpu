@@ -15,6 +15,10 @@
 #include <sys/sockio.h>
 
 #if RWLN_SKYWALK
+#include "RwlnPackets.hpp"
+#endif
+
+#if RWLN_SKYWALK
 #define super IO80211InfraProtocol
 OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
 #else
@@ -210,6 +214,9 @@ bool ReimsWlanInterface::makeSources()
 		    auto *self = static_cast<ReimsWlanInterface *>(owner);
 		    self->counters.interrupts++;
 		    self->serviceSoon();
+#if RWLN_AWDL
+		    self->controller->interrupted();
+#endif
 	    },
 	    device->pci(), device->interrupt());
 	passTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
@@ -541,15 +548,7 @@ uint32_t ReimsWlanInterface::submit(IOSkywalkPacket *const *packets, uint32_t co
 		if (carries) {
 			if (ring.room() == 0)
 				break;
-			const uint32_t length = packet->getDataLength();
-			const uint32_t size = packet->getBufferSize();
-			const uint32_t offset = packet->getDataOffset();
-			const auto *base = packet->getPacketBufferCount() == 1
-			                       ? static_cast<const uint8_t *>(packet->getDataVirtualAddress())
-			                       : nullptr;
-			if (base && length >= RWL_FRAME_MIN && length <= RWL_FRAME_MAX && offset <= size &&
-			    length <= size - offset) {
-				memcpy(device->transmitBuffer(ring.slot()), base + offset, length);
+			if (const uint32_t length = rwlnTakeFrame(packet, device->transmitBuffer(ring.slot()))) {
 				ring.filled(length);
 				counters.sent++;
 			} else {
@@ -628,48 +627,10 @@ ReimsWlanInterface::Frames ReimsWlanInterface::takeFrames()
 }
 
 #if RWLN_SKYWALK
-// Gives macOS one frame; false where it has no packet or no room for it now.
 bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
 {
-	IOSkywalkPacket *packet = nullptr;
-	if (pool->allocatePacket(1, &packet, 1) != kIOReturnSuccess || !packet)
+	if (!rwlnGiveFrame(pool, receivedQueue, frame, length))
 		return false;
-	auto *made = static_cast<IOSkywalkNetworkPacket *>(packet);
-	IOReturn r = packet->prepareWithQueue(nullptr, 0, 0);
-	void *bytes = r == kIOReturnSuccess && packet->getPacketBufferCount() == 1
-	                  ? packet->getDataVirtualAddress()
-	                  : nullptr;
-	if (r == kIOReturnSuccess && (!bytes || packet->getBufferSize() < length))
-		r = kIOReturnNoSpace;
-	if (r == kIOReturnSuccess) {
-		memcpy(bytes, frame, length);
-		const auto *head = static_cast<const uint8_t *>(bytes);
-		uint8_t link = 14;
-		for (int tags = 0; tags < 2; tags++) {
-			const uint8_t *type = head + link - 2;
-			const bool tag = (type[0] == 0x81 && type[1] == 0x00) || (type[0] == 0x88 && type[1] == 0xa8);
-			if (!tag || length < link + 4u)
-				break;
-			link += 4;
-		}
-		r = packet->setDataOffsetAndLength(0, length);
-		if (r == kIOReturnSuccess)
-			r = made->setHeadroom(0);
-		if (r == kIOReturnSuccess)
-			r = made->setLinkHeaderLength(link);
-		static const uint8_t kEveryone[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-		if (r == kIOReturnSuccess && (head[0] & 1))
-			r = memcmp(head, kEveryone, 6) == 0 ? made->setIsLinkBroadcast(true)
-			                                    : made->setIsLinkMulticast(true);
-		if (r == kIOReturnSuccess)
-			r = made->setRxChecksumInfo(0, 0); // macOS checks the sums itself
-	}
-	if (r == kIOReturnSuccess)
-		r = receivedQueue->enqueuePackets(&packet, 1, 0);
-	if (r != kIOReturnSuccess) {
-		pool->deallocatePacket(packet);
-		return false;
-	}
 	counters.received++;
 	return true;
 }

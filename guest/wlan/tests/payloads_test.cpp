@@ -393,6 +393,9 @@ void link()
 	      "WPA3's protected management frames and its password, on macOS 26");
 	// The block is shorter on macOS 13, 12 and 11, and ends before that bit.
 	check((kIs.capabilities > 4 + 94 / 8 && does(94)) == kIs.sixGhz, "the 6 GHz band, on macOS 26");
+	check(!does(32), "AWDL only where the host has it");
+	rwlnPutCapabilities(can.data(), true);
+	check(does(32) == (RWLN_MACOS >= 26) && can[end] == 0xee, "where the host has it, on macOS 26");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }

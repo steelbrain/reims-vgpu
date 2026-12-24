@@ -1,0 +1,897 @@
+// Parts follow mt7925-macos-wifi. Copyright (c) 2026 thanhnndev and contributors. abi/NOTICE says
+// which parts, and has the licence text.
+#include "ReimsWlanAwdl.hpp"
+
+#if RWLN_AWDL
+
+#include "ReimsWlan.hpp"
+#include "RwlnPackets.hpp"
+
+#include <IOKit/IOLib.h>
+#include <net/ethernet.h>
+#include <string.h>
+
+#define super IO80211AWDLProtocol
+OSDefineMetaClassAndStructors(ReimsWlanAwdl, IO80211AWDLProtocol)
+
+namespace {
+
+template <typename T> void drop(T *&object)
+{
+	if (object)
+		object->release();
+	object = nullptr;
+}
+
+constexpr uint32_t kRole = 6; // of an AWDL interface, as macOS numbers them
+const uint8_t kEveryone[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+enum Request : uint32_t {
+#define RWLN_NUMBER(kind, method, argument) kRequest_##method,
+	RWLN_AWDL_REQUESTS(RWLN_NUMBER)
+#undef RWLN_NUMBER
+};
+
+const char *const kRequestNames[] = {
+#define RWLN_NAME(kind, method, argument) #method,
+    RWLN_AWDL_REQUESTS(RWLN_NAME)
+#undef RWLN_NAME
+};
+
+} // namespace
+
+uint64_t ReimsWlanAwdl::uptimeUs()
+{
+	uint64_t now = 0, ns = 0;
+	clock_get_uptime(&now);
+	absolutetime_to_nanoseconds(now, &ns);
+	return ns / 1000;
+}
+
+// --- Making it ----------------------------------------------------------------------------------
+
+ReimsWlanAwdl *ReimsWlanAwdl::withController(ReimsWlan *controller, RwlnSide *side,
+                                             const uint8_t address[6])
+{
+	auto *made = OSTypeAlloc(ReimsWlanAwdl);
+	if (!made)
+		return nullptr;
+	ether_addr own;
+	memcpy(&own, address, 6);
+	made->controller = controller;
+	made->side = side;
+	memcpy(made->self, address, 6);
+	made->role.role = RWL_AWDL_MASTER;
+	memcpy(made->role.master, address, 6);
+	memcpy(made->role.top, address, 6);
+	if (!made->init(controller, &own, kRole, "awdl") || !made->attach(controller)) {
+		made->release();
+		return nullptr;
+	}
+	return made;
+}
+
+bool ReimsWlanAwdl::makeQueues()
+{
+	IOSkywalkPacketBufferPool::PoolOptions options = {};
+	options.packets = options.field_04 = kPoolPackets;
+	options.bufferSize = kPoolBuffer;
+	options.field_0c = options.field_14 = 1;
+	pool = IOSkywalkPacketBufferPool::withName("ReimsWlanAwdlPool", this, 1, &options);
+	if (!pool)
+		return false;
+	submission = IOSkywalkTxSubmissionQueue::withPool(
+	    pool, kDepth, 0, this,
+	    [](OSObject *owner, IOSkywalkTxSubmissionQueue *, IOSkywalkPacket *const *packets,
+	       uint32_t count, void *) -> uint32_t {
+		    return static_cast<ReimsWlanAwdl *>(owner)->submit(packets, count);
+	    },
+	    this, 0);
+	sentQueue = IOSkywalkTxCompletionQueue::withPool(
+	    pool, kDepth, 1, this,
+	    [](OSObject *, IOSkywalkTxCompletionQueue *, IOSkywalkPacket **, uint32_t, void *)
+	        -> uint32_t { return 0; },
+	    this, 0);
+	receivedQueue = IOSkywalkRxCompletionQueue::withPool(
+	    pool, kDepth, 2, this,
+	    [](OSObject *, IOSkywalkRxCompletionQueue *, IOSkywalkPacket **, uint32_t, void *)
+	        -> uint32_t { return 0; },
+	    this, 0);
+	return submission && sentQueue && receivedQueue;
+}
+
+bool ReimsWlanAwdl::makeTimers()
+{
+	passTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		static_cast<ReimsWlanAwdl *>(owner)->service();
+	});
+	windowTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		static_cast<ReimsWlanAwdl *>(owner)->onWindow();
+	});
+	retryTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		auto *self = static_cast<ReimsWlanAwdl *>(owner);
+		if (self->wanted && !self->on)
+			self->turn(true);
+		self->serviceSoon();
+	});
+	reportTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
+		static_cast<ReimsWlanAwdl *>(owner)->report();
+	});
+	IOTimerEventSource *all[] = {passTimer, windowTimer, retryTimer, reportTimer};
+	for (IOTimerEventSource *timer : all)
+		if (!timer || queue->addEventSource(timer) != kIOReturnSuccess)
+			return false;
+	return true;
+}
+
+// The family needs the controller, which its start() takes, before the network stack attaches the
+// interface: deferBSDAttach(false), the controller's, comes last.
+bool ReimsWlanAwdl::publish()
+{
+	uint8_t block[0x130] = {};
+	auto *info = reinterpret_cast<RegistrationInfo *>(block);
+	deferBSDAttach(true);
+	if (!super::start(controller)) {
+		IOLog("ReimsWlan: no AWDL: macOS's Wi-Fi family refused its interface\n");
+		return false;
+	}
+	const char *what = nullptr;
+	queue = IO80211SkywalkInterface::getWorkQueue();
+	if (queue)
+		queue->retain();
+	if (!queue || !makeQueues() || !makeTimers()) {
+		what = "there is no pool, queue or timer for it";
+	} else {
+		initRegistrationInfo(info, 1, sizeof(block));
+		rwlnPut<uint32_t>(block, 0x0c, 3);
+		rwlnPut<uint32_t>(block, 0x14, 2);
+		rwlnPut<uint32_t>(block, 0x24, 0x80);
+		rwlnPut<uint32_t>(block, 0x28, 0x80);
+		rwlnPut<const char *>(block, 0x30, "awdl");
+		rwlnPut<uint32_t>(block, 0x38, 0); // awdl0
+		rwlnPut<uint16_t>(block, 0x3c, kHeadroom);
+		rwlnPut<uint32_t>(block, 0x40, 6);
+		memcpy(block + 0x108, self, 6);
+		IOSkywalkPacketQueue *queues[] = {submission, sentQueue, receivedQueue};
+		if (registerEthernetInterface(info, queues, 3, pool, pool, 0) != kIOReturnSuccess)
+			what = "the network stack refused it";
+		for (IOSkywalkPacketQueue *each : queues)
+			if (!what && queue->addEventSource(each) != kIOReturnSuccess)
+				what = "a packet queue was not added";
+	}
+	if (!what) {
+		registerService(kIOServiceAsynchronous);
+		setRunningState(false);
+		gated([this, &what] {
+			what = side->start();
+			published = what == nullptr;
+			return kIOReturnSuccess;
+		});
+	}
+	if (what) {
+		IOLog("ReimsWlan: no AWDL: %s\n", what);
+		unpublish();
+		return false;
+	}
+	serviceSoon();
+	return true;
+}
+
+void ReimsWlanAwdl::unpublish()
+{
+	if (!queue)
+		return;
+	gated([this] {
+		published = enabled = wanted = on = false;
+		side->stop();
+		while (sentCount && sentQueue &&
+		       sentQueue->enqueuePackets(&sent[sentCount - 1], 1, 0) == kIOReturnSuccess)
+			sentCount--;
+		sentCount = 0;
+		return kIOReturnSuccess;
+	});
+	IOTimerEventSource *timers[] = {passTimer, windowTimer, retryTimer, reportTimer};
+	for (IOTimerEventSource *timer : timers) {
+		if (!timer)
+			continue;
+		timer->cancelTimeout();
+		if (timer->getWorkLoop())
+			queue->removeEventSource(timer);
+	}
+	IOSkywalkPacketQueue *queues[] = {submission, sentQueue, receivedQueue};
+	for (IOSkywalkPacketQueue *each : queues) {
+		if (!each)
+			continue;
+		each->disable();
+		if (each->getWorkLoop())
+			queue->removeEventSource(each);
+	}
+	drop(passTimer);
+	drop(windowTimer);
+	drop(retryTimer);
+	drop(reportTimer);
+	drop(submission);
+	drop(sentQueue);
+	drop(receivedQueue);
+	drop(pool);
+	drop(queue);
+}
+
+void ReimsWlanAwdl::stop(IOService *provider)
+{
+	unpublish();
+	super::stop(provider);
+}
+
+void ReimsWlanAwdl::free()
+{
+	unpublish();
+	super::free();
+}
+
+const char *ReimsWlanAwdl::getBSDNamePrefix() { return "awdl"; }
+CCLogStream *ReimsWlanAwdl::getLogger() const { return controller->getLogger(); }
+IO80211Controller *ReimsWlanAwdl::getController() { return controller; }
+uint32_t ReimsWlanAwdl::getHardwareAssists() { return 0; }
+
+// AWDL starts anew under an address macOS changes.
+IOReturn ReimsWlanAwdl::setMacAddress(ether_addr *address)
+{
+	if (!address || (address->octet[0] & 1))
+		return kIOReturnBadArgument;
+	return gated([this, address] {
+		if (memcmp(self, address->octet, 6) == 0)
+			return kIOReturnSuccess;
+		if (role.role == RWL_AWDL_MASTER)
+			memcpy(role.master, address->octet, 6);
+		if (memcmp(role.top, self, 6) == 0)
+			memcpy(role.top, address->octet, 6);
+		memcpy(self, address->octet, 6);
+		if (wanted) {
+			turn(false);
+			turn(true);
+		}
+		return kIOReturnSuccess;
+	});
+}
+
+// --- The data path ------------------------------------------------------------------------------
+
+IOReturn ReimsWlanAwdl::enable(uint32_t options)
+{
+	const IOReturn result = super::enable(options);
+	if (result != kIOReturnSuccess)
+		return result;
+	return gated([this] {
+		if (!published)
+			return kIOReturnNotReady;
+		if (!enabled) {
+			sentQueue->enable();
+			receivedQueue->enable();
+			submission->enable();
+			enabled = true;
+			serviceSoon();
+		}
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::disable(uint32_t options)
+{
+	gated([this] {
+		if (enabled)
+			submission->disable(); // the completion queues stay, for the packets still to give back
+		enabled = false;
+		return kIOReturnSuccess;
+	});
+	return super::disable(options);
+}
+
+// As the station's (ReimsWlanInterface::submit): a frame is copied, and its packet given back once
+// this action has returned.
+uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
+{
+	if (!enabled || !packets)
+		return 0;
+	RwlnProducer &ring = side->transmit;
+	const bool carries = on && side->running();
+	uint32_t n = 0;
+	for (; n < count && sentCount < kDepth; n++) {
+		IOSkywalkPacket *packet = packets[n];
+		if (!packet)
+			continue;
+		if (carries && ring.room() == 0)
+			break;
+		const uint32_t length =
+		    carries ? rwlnTakeFrame(packet, side->transmitBuffer(ring.slot())) : 0;
+		if (length) {
+			ring.filled(length);
+			counters.sent++;
+		} else {
+			counters.dropped++;
+		}
+		sent[sentCount++] = packet;
+	}
+	if (ring.publish())
+		side->ring(1u << RWL_RING_TRANSMIT);
+	bool again = sentCount != 0;
+	if (n < count) {
+		stalled = true;
+		if (carries && ring.waitForRoom())
+			again = true;
+	}
+	if (again)
+		serviceSoon();
+	return n;
+}
+
+void ReimsWlanAwdl::completeSent()
+{
+	uint32_t done = 0;
+	while (done < sentCount && sentQueue->enqueuePackets(&sent[done], 1, 0) == kIOReturnSuccess)
+		done++;
+	sentCount -= done;
+	if (sentCount) {
+		if (done)
+			memmove(sent, sent + done, sentCount * sizeof(sent[0]));
+		passTimer->setTimeoutMS(1);
+	}
+}
+
+void ReimsWlanAwdl::restartTransmit()
+{
+	if (!stalled || !enabled || sentCount == kDepth)
+		return;
+	if (on && side->running() && side->transmit.room() == 0 && !side->transmit.waitForRoom())
+		return;
+	stalled = false;
+	submission->requestDequeue(nullptr, 1);
+}
+
+// True: it left frames for the next pass.
+bool ReimsWlanAwdl::takeFrames()
+{
+	RwlnConsumer &ring = side->receive;
+	bool more = false;
+	for (uint32_t n = 0; ring.ready() != 0; n++) {
+		if (n == kReceiveBudget) {
+			more = true;
+			break;
+		}
+		const uint32_t length = ring.length();
+		if (!enabled || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX)
+			counters.refusedFrames++;
+		else if (rwlnGiveFrame(pool, receivedQueue, side->receiveBuffer(ring.slot()), length))
+			counters.received++;
+		else
+			counters.dry++; // lost, as on the air
+		ring.taken();
+	}
+	if (ring.giveBack())
+		side->ring(1u << RWL_RING_RECEIVE);
+	return more;
+}
+
+// --- The device's side --------------------------------------------------------------------------
+
+void ReimsWlanAwdl::serviceSoon()
+{
+	if (passTimer)
+		passTimer->setTimeoutUS(0);
+}
+
+void ReimsWlanAwdl::service()
+{
+	if (!published)
+		return;
+	if (!side->running()) {
+		completeSent();
+		restartTransmit();
+		return;
+	}
+	const bool events = takeEvents();
+	postDue();
+	const bool frames = takeFrames();
+	restartTransmit();
+	if (side->transmit.broken || side->request.broken || side->receive.broken || side->event.broken) {
+		failed("the device wrote an index no ring can hold");
+		completeSent();
+		return;
+	}
+	if (events || frames || side->event.waitForMore() || side->receive.waitForMore() ||
+	    (due && side->request.waitForRoom()))
+		serviceSoon();
+	completeSent(); // it may put the next pass off, where macOS has no room for a packet given back
+}
+
+void ReimsWlanAwdl::failed(const char *what)
+{
+	IOLog("ReimsWlan: AWDL stops: %s\n", what);
+	side->stop();
+	on = false;
+	clock.forget();
+}
+
+// True: it left events for the next pass.
+bool ReimsWlanAwdl::takeEvents()
+{
+	RwlnConsumer &ring = side->event;
+	uint32_t n = 0;
+	for (; n < 64 && ring.ready() != 0; n++) {
+		uint32_t length = ring.length();
+		if (length > sizeof(record))
+			length = sizeof(record);
+		memcpy(record, side->eventBuffer(ring.slot()), length);
+		ring.taken();
+		RwlHeader header = {};
+		if (length >= sizeof(header))
+			memcpy(&header, record, sizeof(header));
+		if (header.length < sizeof(header) || header.length > length)
+			counters.bad++;
+		else if (header.kind == RWL_AWDL_EVENT_STATE && header.length >= sizeof(RwlAwdlState))
+			onState(rwlnGet<uint32_t>(record, offsetof(RwlAwdlState, state)));
+		else if (header.kind == RWL_AWDL_EVENT_FRAME && header.length >= sizeof(RwlAwdlFrame))
+			onFrame(header);
+		else if (header.kind == RWL_AWDL_EVENT_CLOCK && header.length >= sizeof(RwlAwdlClock))
+			onClock(rwlnGet<RwlAwdlClock>(record, 0));
+		else if (header.kind == RWL_AWDL_EVENT_SENT && header.length >= sizeof(RwlAwdlSent))
+			onSent(header.id, rwlnGet<uint32_t>(record, offsetof(RwlAwdlSent, result)));
+		else
+			counters.bad++;
+	}
+	if (ring.giveBack())
+		side->ring(1u << RWL_RING_EVENT);
+	if (n)
+		reportSoon();
+	return n == 64;
+}
+
+void ReimsWlanAwdl::tell(uint32_t code, void *data, size_t length)
+{
+	controller->postMessage(this, code, data, length, true);
+}
+
+void ReimsWlanAwdl::onState(uint32_t state)
+{
+	counters.state = state;
+	on = wanted && state == RWL_AWDL_ON;
+	if (on)
+		return;
+	clock.forget();
+	windowTimer->cancelTimeout();
+	if (wanted && state != RWL_AWDL_OFF)
+		retryTimer->setTimeoutMS(kAgainMs);
+}
+
+// A frame's body goes to the family in a buffer of its own, which the family gives back.
+void ReimsWlanAwdl::onFrame(const RwlHeader &header)
+{
+	const auto frame = rwlnGet<RwlAwdlFrame>(record, 0);
+	const uint8_t *const body = record + sizeof(frame);
+	const auto length = static_cast<uint32_t>(header.length - sizeof(frame));
+	if (!on || !rwlnAwdlBody(body, length)) {
+		counters.bad++;
+		return;
+	}
+	if (!heardPool) {
+		IO80211BufferPoolOptions options = {};
+		options.buffers = 32;
+		options.size = RWL_AWDL_BODY_MAX;
+		options.name = "ReimsWlanAwdl";
+		heardPool = IO80211DynamicBufferPool::withOptions(&options);
+	}
+	// Without a peer manager nobody would take the buffer.
+	IO80211Buffer *const buffer = heardPool && getP2PSkywalkPeerMgr() ? heardPool->getBuffer() : nullptr;
+	if (!buffer) {
+		counters.unheld++;
+		return;
+	}
+	buffer->writeBytes(0, body, length);
+	buffer->setLength(length);
+	uint8_t about[kRwlnAwdlHeardSize];
+	rwlnPutAwdlHeard(about, frame);
+	counters.heard++;
+	bpfTapInput(buffer, kRwlnActionFrame, about, sizeof(about));
+}
+
+void ReimsWlanAwdl::onClock(const RwlAwdlClock &said)
+{
+	if (!on)
+		return;
+	const bool first = !clock.known;
+	clock.take(said, uptimeUs());
+	counters.clocks++;
+	if (first) {
+		windowOpen = false;
+		lastWindow = clock.windowAt(clock.at(uptimeUs())) - 1;
+	}
+	windowTimer->setTimeoutUS(0);
+}
+
+// A window's start and end, which macOS hears of in the windows the host is somewhere. It holds its
+// election at an end.
+void ReimsWlanAwdl::onWindow()
+{
+	if (!published || !on || !clock.known)
+		return;
+	const uint64_t now = clock.at(uptimeUs());
+	const uint32_t which = clock.windowAt(now);
+	const uint64_t start = clock.startAt(now);
+	const auto into = static_cast<uint32_t>(now - start);
+	if (which != lastWindow) {
+		lastWindow = which;
+		if (windowOpen) {
+			uint8_t message[kRwlnAwdlWindowEndSize];
+			rwlnPutAwdlWindowEnd(message, static_cast<uint32_t>(start));
+			tell(kRwlnAwdlWindowEnd, message, sizeof(message));
+			counters.ends++;
+			windowOpen = false;
+		}
+		const RwlAwdlChannel &at = clock.channel(which);
+		if (into > kLate) {
+			counters.late++;
+		} else if (at.channel) {
+			uint8_t message[kRwlnAwdlWindowStartSize];
+			rwlnPutAwdlWindowStart(message, which, static_cast<uint32_t>(start), role, at);
+			tell(kRwlnAwdlWindowStart, message, sizeof(message));
+			counters.starts++;
+			windowOpen = true;
+		}
+	}
+	windowTimer->setTimeoutUS(RwlnAwdlClock::kWindow - into + 100);
+}
+
+void ReimsWlanAwdl::onSent(uint32_t id, uint32_t result)
+{
+	auto &send = sends[id % kSends];
+	if (id == 0 || send.id != id)
+		return; // of a template the host could not read, or of long ago
+	send.id = 0;
+	(result == RWL_AWDL_SENT_OK ? counters.heardOf : counters.unheardOf)++;
+	if (send.to[0] & 1)
+		return;
+	uint8_t message[kRwlnAwdlSentSize];
+	rwlnPutAwdlSent(message, send.to, result == RWL_AWDL_SENT_OK);
+	reportDataPathEvents(kRwlnAwdlSent, message, sizeof(message), true);
+}
+
+// --- The requests' way to the device ------------------------------------------------------------
+
+uint32_t ReimsWlanAwdl::nextId()
+{
+	if (++lastId == 0)
+		++lastId;
+	return lastId;
+}
+
+bool ReimsWlanAwdl::post(void *made, uint32_t kind, uint32_t length, uint32_t id,
+                         const uint8_t *records, uint32_t count)
+{
+	RwlnProducer &ring = side->request;
+	if (!side->running() || length + count > RWL_AWDL_REQUEST_MAX || ring.room() == 0)
+		return false;
+	RwlHeader header = {};
+	header.kind = kind;
+	header.length = length + count;
+	header.id = id;
+	memcpy(made, &header, sizeof(header));
+	uint8_t *const to = side->requestBuffer(ring.slot());
+	memcpy(to, made, length);
+	if (count)
+		memcpy(to + length, records, count);
+	ring.filled(length + count);
+	if (ring.publish())
+		side->ring(1u << RWL_RING_REQUEST);
+	return true;
+}
+
+// macOS has set something: the host hears of it now where AWDL is on, and of all of it once it is.
+void ReimsWlanAwdl::set(uint32_t which)
+{
+	given |= which;
+	if (wanted)
+		due |= which;
+	postDue();
+}
+
+void ReimsWlanAwdl::turn(bool now)
+{
+	wanted = now;
+	on = false;
+	clock.forget();
+	windowTimer->cancelTimeout();
+	if (now) {
+		due = kPower | given;
+		postDue();
+		return;
+	}
+	due = 0;
+	RwlAwdlPower power = {};
+	if (!post(&power, RWL_AWDL_REQUEST_POWER, sizeof(power), 0))
+		failed("the device takes no requests"); // so it does not send on
+}
+
+void ReimsWlanAwdl::postDue()
+{
+	if (!published || !side->running())
+		return;
+	if (due & kPower) {
+		RwlAwdlPower power = {};
+		power.on = 1;
+		memcpy(power.address, self, 6);
+		if (!post(&power, RWL_AWDL_REQUEST_POWER, sizeof(power), 0))
+			return;
+		due &= ~kPower;
+	}
+	if (due & kSequence) {
+		if (!post(&sequence, RWL_AWDL_REQUEST_SEQUENCE, sizeof(sequence), 0))
+			return;
+		due &= ~kSequence;
+	}
+	if (due & kRole) {
+		if (!post(&role, RWL_AWDL_REQUEST_ROLE, sizeof(role), 0))
+			return;
+		due &= ~kRole;
+	}
+	if (due & kTemplate) {
+		RwlAwdlTemplate made = {};
+		made.period = kRwlnAwdlPeriod;
+		if (!post(&made, RWL_AWDL_REQUEST_TEMPLATE, sizeof(made), nextId(), frameTemplate, templateLength))
+			return;
+		due &= ~kTemplate;
+	}
+	if (due & kRepeat) {
+		RwlAwdlRepeat made = {};
+		made.offset = offset;
+		made.windows = windows;
+		if (!post(&made, RWL_AWDL_REQUEST_REPEAT, sizeof(made), nextId(), frameRepeat, repeatLength))
+			return;
+		due &= ~kRepeat;
+	}
+}
+
+// --- macOS's requests ---------------------------------------------------------------------------
+
+#define RWLN_BODY_ANSWER(method, argument)
+#define RWLN_BODY_ACCEPT(method, argument)                                                         \
+	IOReturn ReimsWlanAwdl::method(argument)                                                       \
+	{                                                                                              \
+		counted(kRequest_##method);                                                                \
+		return kIOReturnSuccess;                                                                   \
+	}
+#define RWLN_BODY_REFUSE(method, argument)                                                         \
+	IOReturn ReimsWlanAwdl::method(argument)                                                       \
+	{                                                                                              \
+		counted(kRequest_##method);                                                                \
+		return kIOReturnUnsupported;                                                               \
+	}
+#define RWLN_BODY(kind, method, argument) RWLN_BODY_##kind(method, argument)
+RWLN_AWDL_REQUESTS(RWLN_BODY)
+#undef RWLN_BODY
+#undef RWLN_BODY_ANSWER
+#undef RWLN_BODY_ACCEPT
+#undef RWLN_BODY_REFUSE
+
+// The start of each method of its own: it is counted, and refused without its argument.
+#define RWLN_TAKE(method)                                                                          \
+	counted(kRequest_##method);                                                                    \
+	if (!data)                                                                                     \
+	return kIOReturnBadArgument
+
+IOReturn ReimsWlanAwdl::getAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data)
+{
+	RWLN_TAKE(getAWDL_SYNC_ENABLED);
+	rwlnPutAwdlEnabled(data, wanted);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data)
+{
+	RWLN_TAKE(setAWDL_SYNC_ENABLED);
+	return gated([this, data] {
+		const bool now = rwlnAwdlEnabled(data);
+		if (now != wanted)
+			turn(now);
+		return kIOReturnSuccess;
+	});
+}
+
+// macOS reads back what it set, and goes on only where it finds it.
+IOReturn ReimsWlanAwdl::getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(
+    apple80211_awdl_sync_channel_sequence *data)
+{
+	RWLN_TAKE(getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE);
+	if (!(given & kSequence))
+		return kIOReturnNotReady;
+	memcpy(static_cast<void *>(data), keptSequence, sizeof(keptSequence));
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(
+    apple80211_awdl_sync_channel_sequence *data)
+{
+	RWLN_TAKE(setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE);
+	return gated([this, data]() -> IOReturn {
+		RwlAwdlSequence read = {};
+		if (!rwlnReadAwdlSequence(data, read))
+			return kIOReturnBadArgument;
+		memcpy(keptSequence, static_cast<const void *>(data), sizeof(keptSequence));
+		if (!read.master.channel)
+			read.master = sequence.master;
+		sequence = read;
+		set(kSequence);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::getAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *data)
+{
+	RWLN_TAKE(getAWDL_MASTER_CHANNEL);
+	if (rwlnGet<uint32_t>(keptMaster, 0) == 0)
+		return kIOReturnNotReady;
+	memcpy(static_cast<void *>(data), keptMaster, sizeof(keptMaster));
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *data)
+{
+	RWLN_TAKE(setAWDL_MASTER_CHANNEL);
+	return gated([this, data] {
+		memcpy(keptMaster, static_cast<const void *>(data), sizeof(keptMaster));
+		sequence.master = rwlnAwdlChannel(rwlnGet<uint32_t>(data, 4), 0);
+		if (given & kSequence)
+			set(kSequence);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::getAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
+{
+	RWLN_TAKE(getAWDL_SYNC_STATE);
+	if (rwlnGet<uint32_t>(keptState, 4) == 0) { // its own master, before any election
+		rwlnPut<uint32_t>(keptState, 0, 1);
+		rwlnPut<uint32_t>(keptState, 4, RWL_AWDL_MASTER);
+		memcpy(keptState + 8, self, 6);
+	}
+	memcpy(static_cast<void *>(data), keptState, sizeof(keptState));
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
+{
+	RWLN_TAKE(setAWDL_SYNC_STATE);
+	return gated([this, data]() -> IOReturn {
+		if (!rwlnReadAwdlState(data, self, role))
+			return kIOReturnBadArgument;
+		memcpy(keptState, static_cast<const void *>(data), sizeof(keptState));
+		set(kRole);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::getAWDL_ELECTION_PARAMS(apple80211_awdl_election_params *data)
+{
+	RWLN_TAKE(getAWDL_ELECTION_PARAMS);
+	if (rwlnGet<uint32_t>(keptElection, 0) == 0) {
+		rwlnPut<uint32_t>(keptElection, 0, 1);
+		memcpy(keptElection + 0x16, self, 6);
+	}
+	memcpy(static_cast<void *>(data), keptElection, sizeof(keptElection));
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_ELECTION_PARAMS(apple80211_awdl_election_params *data)
+{
+	RWLN_TAKE(setAWDL_ELECTION_PARAMS);
+	return gated([this, data] {
+		memcpy(keptElection, static_cast<const void *>(data), sizeof(keptElection));
+		memcpy(role.top, rwlnAwdlTop(data), 6);
+		set(kRole);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *data)
+{
+	RWLN_TAKE(setAWDL_SYNC_FRAME_TEMPLATE);
+	return gated([this, data]() -> IOReturn {
+		const RwlnAwdlRecords records = rwlnAwdlTemplate(data);
+		if (!records.good)
+			return kIOReturnBadArgument;
+		if (records.length)
+			memcpy(frameTemplate, records.bytes, records.length);
+		templateLength = records.length;
+		counters.templates++;
+		set(kTemplate);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_OOB_AUTO_REQUEST(apple80211_awdl_oob_request *data)
+{
+	RWLN_TAKE(setAWDL_OOB_AUTO_REQUEST);
+	return gated([this, data]() -> IOReturn {
+		const RwlnAwdlRecords records = rwlnAwdlIndication(data);
+		if (!records.good)
+			return kIOReturnBadArgument;
+		if (records.length)
+			memcpy(frameRepeat, records.bytes, records.length);
+		repeatLength = records.length;
+		offset = rwlnAwdlOffset(data);
+		windows = rwlnAwdlWindows(data);
+		counters.repeats++;
+		set(kRepeat);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanAwdl::setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *data)
+{
+	RWLN_TAKE(setAWDL_OOB_REQUEST);
+	return gated([this, data]() -> IOReturn {
+		static const uint8_t kNone[6] = {};
+		const RwlnAwdlRecords records = rwlnAwdlIndication(data);
+		if (!records.good)
+			return kIOReturnBadArgument;
+		if (!records.length)
+			return kIOReturnSuccess;
+		if (!on)
+			return kIOReturnNotReady;
+		const uint8_t *const peer = rwlnAwdlPeer(data);
+		const bool one = memcmp(peer, kNone, 6) != 0 && memcmp(peer, self, 6) != 0 && !(peer[0] & 1);
+		RwlAwdlSend send = {};
+		memcpy(send.to, one ? peer : kEveryone, 6);
+		send.subtype = kRwlnAwdlIndication;
+		send.when = one ? RWL_AWDL_SEND_PEER : RWL_AWDL_SEND_NOW;
+		const uint32_t id = nextId();
+		if (!post(&send, RWL_AWDL_REQUEST_SEND, sizeof(send), id, records.bytes, records.length))
+			return kIOReturnNoResources;
+		sends[id % kSends].id = id;
+		memcpy(sends[id % kSends].to, send.to, 6);
+		counters.sends++;
+		return kIOReturnSuccess;
+	});
+}
+
+// --- The registry -------------------------------------------------------------------------------
+
+void ReimsWlanAwdl::counted(uint32_t request)
+{
+	__atomic_fetch_add(&requestCounts[request], 1, __ATOMIC_RELAXED);
+	reportSoon();
+}
+
+void ReimsWlanAwdl::reportSoon()
+{
+	if (reportTimer && !__atomic_exchange_n(&reporting, true, __ATOMIC_RELAXED))
+		reportTimer->setTimeoutMS(1000);
+}
+
+void ReimsWlanAwdl::report()
+{
+	__atomic_store_n(&reporting, false, __ATOMIC_RELAXED);
+	constexpr size_t kSize = 3072;
+	auto *text = static_cast<char *>(IOMallocZero(kSize));
+	if (!text)
+		return;
+	snprintf(text, kSize,
+	         "wanted %u on %u state %u role %u clocks %u starts %u ends %u late %u heard %u unheld %u "
+	         "bad %u templates %u (%u bytes) repeats %u (%u bytes) sends %u ok %u not %u sent %u dropped "
+	         "%u received %u refused %u dry %u",
+	         wanted, on, counters.state, role.role, counters.clocks, counters.starts, counters.ends,
+	         counters.late, counters.heard, counters.unheld, counters.bad, counters.templates,
+	         templateLength, counters.repeats, repeatLength, counters.sends, counters.heardOf,
+	         counters.unheardOf, counters.sent, counters.dropped, counters.received,
+	         counters.refusedFrames, counters.dry);
+	setProperty("Awdl", text);
+	size_t at = 0;
+	text[0] = 0;
+	for (uint32_t i = 0; i < kRwlnAwdlRequests && at + 80 < kSize; i++)
+		if (requestCounts[i])
+			at += static_cast<size_t>(
+			    snprintf(text + at, kSize - at, "%s:%u ", kRequestNames[i], requestCounts[i]));
+	setProperty("Requests", text);
+	IOFree(text, kSize);
+}
+
+#endif

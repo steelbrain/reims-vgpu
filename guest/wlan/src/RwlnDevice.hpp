@@ -1,7 +1,8 @@
 /*
- * The reims-wlan device as the kext drives it: its registers, and the memory it reads and writes,
- * which is a run of its own for the description and the four rings, and the slots' buffers behind
- * them. The rings' ends (RwlnRing.hpp) and the buffers are used under the work queue's gate alone.
+ * The reims-wlan device as the kext drives it: its registers, and the memory it reads and writes.
+ * The device has two sides, the Wi-Fi's and AWDL's, which start and stop apart. Each has a
+ * description and four rings in a run of memory of their own, and the slots' buffers behind them.
+ * The rings' ends (RwlnRing.hpp) and the buffers are used under the work queue's gate alone.
  */
 
 #pragma once
@@ -11,6 +12,7 @@
 #include <IOKit/pci/IOPCIDevice.h>
 
 #include "RwlnRing.hpp"
+#include "abi/Release.h"
 
 // Memory the device reads and writes, and its addresses as the device sees them.
 class RwlnMemory {
@@ -29,7 +31,67 @@ private:
 	bool prepared = false;
 };
 
-class RwlnDevice {
+// One side of the device: its description, its four rings with their buffers, and its registers.
+class RwlnSide {
+public:
+	// A ring's slots and the size of each one's buffer, by RWL_RING_*.
+	struct Shape {
+		uint32_t slots;
+		uint32_t size;
+	};
+	// Where the side's registers are.
+	struct Registers {
+		uint32_t configLo, configHi, control, status, doorbell;
+	};
+
+	// The description, the rings and their buffers, for the device whose registers these are; false
+	// where there is no memory for them. `shapes` stays the caller's.
+	bool make(IOPCIDevice *pci, uint8_t *registers, const Registers &at, const Shape *shapes);
+	void drop();
+	// What went wrong, or null.
+	const char *start();
+	void stop();
+
+	bool running() const { return started; }
+	uint32_t status() const { return started ? read(at.status) : RWL_STATUS_STOPPED; }
+
+	// Wakes the device for the rings of the mask (`1 << RWL_RING_*`).
+	void ring(uint32_t rings)
+	{
+		if (rings && started)
+			write(at.doorbell, rings);
+	}
+
+	RwlnProducer transmit, request;
+	RwlnConsumer receive, event;
+	uint8_t *transmitBuffer(uint32_t slot) const { return buffers(RWL_RING_TRANSMIT, slot); }
+	uint8_t *requestBuffer(uint32_t slot) const { return buffers(RWL_RING_REQUEST, slot); }
+	const uint8_t *receiveBuffer(uint32_t slot) const { return buffers(RWL_RING_RECEIVE, slot); }
+	const uint8_t *eventBuffer(uint32_t slot) const { return buffers(RWL_RING_EVENT, slot); }
+
+protected:
+	uint32_t read(uint32_t offset) const
+	{
+		return *reinterpret_cast<volatile uint32_t *>(registers + offset);
+	}
+	void write(uint32_t offset, uint32_t value)
+	{
+		*reinterpret_cast<volatile uint32_t *>(registers + offset) = value;
+	}
+
+	uint8_t *registers = nullptr;
+	bool started = false;
+
+private:
+	uint8_t *buffers(uint32_t ring, uint32_t slot) const;
+
+	Registers at = {};
+	const Shape *shapes = nullptr;
+	RwlnMemory control, data;
+};
+
+// The device, which is its Wi-Fi's side.
+class RwlnDevice : public RwlnSide {
 public:
 	// Each answers what went wrong, or null.
 	const char *open(IOPCIDevice *provider);
@@ -37,19 +99,10 @@ public:
 	void stop();
 	void close();
 
-	bool running() const { return started; }
-	uint32_t status() const { return started ? read(RWL_REG_STATUS) : RWL_STATUS_STOPPED; }
 	const uint8_t *address() const { return station; }
 	IOPCIDevice *pci() const { return device; }
-	// The device's interrupt's index at its provider.
+	// The device's interrupt's index at its provider, of both sides.
 	int interrupt() const { return vector; }
-
-	// Wakes the device for the rings of the mask (`1 << RWL_RING_*`).
-	void ring(uint32_t rings)
-	{
-		if (rings && started)
-			write(RWL_REG_DOORBELL, rings);
-	}
 
 	// Says whether macOS has the link, by its own account: where it has not, the guest needs its
 	// wired card.
@@ -60,30 +113,18 @@ public:
 		linked = started && up;
 	}
 
-	RwlnProducer transmit, request;
-	RwlnConsumer receive, event;
-	uint8_t *transmitBuffer(uint32_t slot) const { return buffers(RWL_RING_TRANSMIT, slot); }
-	uint8_t *requestBuffer(uint32_t slot) const { return buffers(RWL_RING_REQUEST, slot); }
-	const uint8_t *receiveBuffer(uint32_t slot) const { return buffers(RWL_RING_RECEIVE, slot); }
-	const uint8_t *eventBuffer(uint32_t slot) const { return buffers(RWL_RING_EVENT, slot); }
+#if RWLN_AWDL
+	// Whether the host's radio can do AWDL.
+	bool awdlOffered() const { return registers && (read(RWL_REG_FEATURES) & RWL_FEATURE_AWDL); }
+	// Its side, with its memory once there is an interface for it.
+	bool makeAwdl();
+	RwlnSide awdl;
+#endif
 
 private:
-	uint32_t read(uint32_t at) const
-	{
-		return *reinterpret_cast<volatile uint32_t *>(registers + at);
-	}
-	void write(uint32_t at, uint32_t value)
-	{
-		*reinterpret_cast<volatile uint32_t *>(registers + at) = value;
-	}
-	uint8_t *buffers(uint32_t ring, uint32_t slot) const;
-
 	IOPCIDevice *device = nullptr;
 	IOMemoryMap *map = nullptr;
-	uint8_t *registers = nullptr;
 	int vector = -1;
 	uint8_t station[6] = {};
-	RwlnMemory control, data;
-	bool started = false;
 	bool linked = false; // as the device was last told
 };

@@ -6,35 +6,39 @@
 
 namespace {
 
-// Each ring's slots and their size, by RWL_RING_*. A frame's buffer is half a page and an event's
-// a whole one, so that each lies in one run of memory.
-struct Shape {
-	uint32_t slots;
-	uint32_t size;
-};
-constexpr Shape kShapes[RWL_RINGS] = {{1024, 2048}, {1024, 2048}, {32, 128}, {64, 4096}};
+// The Wi-Fi's rings. A frame's buffer is half a page and an event's a whole one, so that each lies in
+// one run of memory.
+constexpr RwlnSide::Shape kShapes[RWL_RINGS] = {{1024, 2048}, {1024, 2048}, {32, 128}, {64, 4096}};
+constexpr RwlnSide::Registers kRegisters = {RWL_REG_CONFIG_LO, RWL_REG_CONFIG_HI, RWL_REG_CONTROL,
+                                            RWL_REG_STATUS, RWL_REG_DOORBELL};
+#if RWLN_AWDL
+// AWDL's, whose requests carry a frame's records.
+constexpr RwlnSide::Shape kAwdlShapes[RWL_RINGS] = {{256, 2048}, {256, 2048}, {16, 2048}, {64, 4096}};
+constexpr RwlnSide::Registers kAwdlRegisters = {RWL_REG_AWDL_CONFIG_LO, RWL_REG_AWDL_CONFIG_HI,
+                                                RWL_REG_AWDL_CONTROL, RWL_REG_AWDL_STATUS,
+                                                RWL_REG_AWDL_DOORBELL};
+#endif
 
 constexpr uint64_t ringBytes(uint32_t slots)
 {
 	return sizeof(RwlRingState) + static_cast<uint64_t>(slots) * sizeof(RwlSlot);
 }
-// Where a ring lies in the control memory, behind the description, and its buffers in the data.
-constexpr uint64_t ringAt(uint32_t ring)
+// Where a ring lies in the control memory, behind the description, and its buffers in the data; for
+// RWL_RINGS, how much there is of each.
+constexpr uint64_t ringAt(const RwlnSide::Shape *shapes, uint32_t ring)
 {
 	uint64_t at = (sizeof(RwlConfig) + RWL_RING_ALIGN - 1) / RWL_RING_ALIGN * RWL_RING_ALIGN;
 	for (uint32_t r = 0; r < ring; r++)
-		at += (ringBytes(kShapes[r].slots) + RWL_RING_ALIGN - 1) / RWL_RING_ALIGN * RWL_RING_ALIGN;
+		at += (ringBytes(shapes[r].slots) + RWL_RING_ALIGN - 1) / RWL_RING_ALIGN * RWL_RING_ALIGN;
 	return at;
 }
-constexpr uint64_t buffersAt(uint32_t ring)
+constexpr uint64_t buffersAt(const RwlnSide::Shape *shapes, uint32_t ring)
 {
 	uint64_t at = 0;
 	for (uint32_t r = 0; r < ring; r++)
-		at += static_cast<uint64_t>(kShapes[r].slots) * kShapes[r].size;
+		at += static_cast<uint64_t>(shapes[r].slots) * shapes[r].size;
 	return at;
 }
-constexpr uint64_t kControlSize = ringAt(RWL_RINGS);
-constexpr uint64_t kDataSize = buffersAt(RWL_RINGS);
 
 // The smaller of the guests' pages: an arm64 guest's have 16 KiB, which its headers give no
 // constant for.
@@ -51,14 +55,22 @@ void masterBus(IOPCIDevice *device, bool on)
 #endif
 }
 
-constexpr bool fits(uint32_t ring, uint32_t most)
+constexpr bool fits(const RwlnSide::Shape *shapes, uint32_t ring, uint32_t most)
 {
-	return kShapes[ring].size >= most && kShapes[ring].size <= kPage &&
-	       buffersAt(ring) % kShapes[ring].size == 0;
+	return shapes[ring].size >= most && shapes[ring].size <= kPage &&
+	       buffersAt(shapes, ring) % shapes[ring].size == 0;
 }
-static_assert(fits(RWL_RING_TRANSMIT, RWL_FRAME_MAX) && fits(RWL_RING_RECEIVE, RWL_FRAME_MAX) &&
-                  fits(RWL_RING_REQUEST, RWL_REQUEST_MAX) && fits(RWL_RING_EVENT, RWL_EVENT_MAX),
-              "a slot is too small, or crosses a page");
+constexpr bool fit(const RwlnSide::Shape *shapes, uint32_t request, uint32_t event)
+{
+	return fits(shapes, RWL_RING_TRANSMIT, RWL_FRAME_MAX) &&
+	       fits(shapes, RWL_RING_RECEIVE, RWL_FRAME_MAX) && fits(shapes, RWL_RING_REQUEST, request) &&
+	       fits(shapes, RWL_RING_EVENT, event);
+}
+static_assert(fit(kShapes, RWL_REQUEST_MAX, RWL_EVENT_MAX), "a slot is too small, or crosses a page");
+#if RWLN_AWDL
+static_assert(fit(kAwdlShapes, RWL_AWDL_REQUEST_MAX, RWL_AWDL_EVENT_MAX),
+              "a slot of AWDL's is too small, or crosses a page");
+#endif
 
 } // namespace
 
@@ -103,9 +115,90 @@ uint64_t RwlnMemory::address(uint64_t offset, uint64_t &run) const
 	return segment.fIOVMAddr;
 }
 
-uint8_t *RwlnDevice::buffers(uint32_t ring, uint32_t slot) const
+uint8_t *RwlnSide::buffers(uint32_t ring, uint32_t slot) const
 {
-	return data.bytes() + buffersAt(ring) + static_cast<uint64_t>(slot) * kShapes[ring].size;
+	return data.bytes() + buffersAt(shapes, ring) + static_cast<uint64_t>(slot) * shapes[ring].size;
+}
+
+bool RwlnSide::make(IOPCIDevice *pci, uint8_t *deviceRegisters, const Registers &side,
+                    const Shape *ringShapes)
+{
+	registers = deviceRegisters;
+	at = side;
+	shapes = ringShapes;
+	return control.make(pci, ringAt(shapes, RWL_RINGS), true) &&
+	       data.make(pci, buffersAt(shapes, RWL_RINGS), false);
+}
+
+void RwlnSide::drop()
+{
+	stop();
+	registers = nullptr;
+	shapes = nullptr;
+	control.drop();
+	data.drop();
+}
+
+const char *RwlnSide::start()
+{
+	stop();
+	if (!shapes)
+		return "it has no rings";
+	const uint64_t size = ringAt(shapes, RWL_RINGS);
+	uint64_t run = 0;
+	const uint64_t base = control.address(0, run);
+	if (run < size)
+		return "its rings do not lie in one run of memory";
+	bzero(control.bytes(), size);
+	auto *config = reinterpret_cast<RwlConfig *>(control.bytes());
+	config->version = RWL_VERSION;
+	config->rings = RWL_RINGS;
+	uint64_t from = 0, address = 0;
+	run = 0;
+	for (uint32_t r = 0; r < RWL_RINGS; r++) {
+		const Shape shape = shapes[r];
+		config->ring[r].address = base + ringAt(shapes, r);
+		config->ring[r].slots = shape.slots;
+		config->ring[r].slot_size = shape.size;
+		auto *state = reinterpret_cast<RwlRingState *>(control.bytes() + ringAt(shapes, r));
+		auto *slots = reinterpret_cast<RwlSlot *>(state + 1);
+		for (uint32_t i = 0; i < shape.slots; i++) {
+			const uint64_t offset = buffersAt(shapes, r) + static_cast<uint64_t>(i) * shape.size;
+			if (offset >= from + run) {
+				from = offset;
+				address = data.address(offset, run);
+			}
+			if (offset + shape.size > from + run)
+				return "a slot's buffer does not lie in one run of memory";
+			slots[i].address = address + (offset - from);
+		}
+		// Neither side waits yet: both indices a ring's end waits past are behind it.
+		state->space_at = state->wake_at = ~0u;
+		if (r == RWL_RING_TRANSMIT)
+			transmit.begin(state, slots, shape.slots);
+		else if (r == RWL_RING_REQUEST)
+			request.begin(state, slots, shape.slots);
+		else if (r == RWL_RING_RECEIVE)
+			receive.begin(state, slots, shape.slots, shape.size);
+		else
+			event.begin(state, slots, shape.slots, shape.size);
+	}
+	write(at.configLo, static_cast<uint32_t>(base));
+	write(at.configHi, static_cast<uint32_t>(base >> 32));
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	write(at.control, RWL_CONTROL_START);
+	started = read(at.status) == RWL_STATUS_RUNNING;
+	return started ? nullptr : "it refused its rings";
+}
+
+void RwlnSide::stop()
+{
+	if (!registers || !shapes)
+		return;
+	// Also a device a boot before this one left running.
+	write(at.control, RWL_CONTROL_STOP);
+	(void)read(at.status); // the stop is done before the memory is anything else's
+	started = false;
 }
 
 const char *RwlnDevice::open(IOPCIDevice *provider)
@@ -135,77 +228,45 @@ const char *RwlnDevice::open(IOPCIDevice *provider)
 		if (type & (kIOInterruptTypePCIMessaged | kIOInterruptTypePCIMessagedX))
 			vector = i;
 	}
-	if (!control.make(device, kControlSize, true) || !data.make(device, kDataSize, false))
+#if RWLN_AWDL
+	if (awdlOffered())
+		write(RWL_REG_AWDL_CONTROL, RWL_CONTROL_STOP); // also one a boot before this one left running
+#endif
+	if (!make(device, registers, kRegisters, kShapes))
 		return "there is no memory for its rings";
 	return nullptr;
 }
 
+#if RWLN_AWDL
+bool RwlnDevice::makeAwdl()
+{
+	if (awdlOffered() && awdl.make(device, registers, kAwdlRegisters, kAwdlShapes))
+		return true;
+	awdl.drop();
+	return false;
+}
+#endif
+
 const char *RwlnDevice::start()
 {
-	stop();
-	uint64_t run = 0;
-	const uint64_t at = control.address(0, run);
-	if (run < kControlSize)
-		return "its rings do not lie in one run of memory";
-	bzero(control.bytes(), kControlSize);
-	auto *config = reinterpret_cast<RwlConfig *>(control.bytes());
-	config->version = RWL_VERSION;
-	config->rings = RWL_RINGS;
-	uint64_t from = 0, address = 0;
-	run = 0;
-	for (uint32_t r = 0; r < RWL_RINGS; r++) {
-		config->ring[r].address = at + ringAt(r);
-		config->ring[r].slots = kShapes[r].slots;
-		config->ring[r].slot_size = kShapes[r].size;
-		auto *state = reinterpret_cast<RwlRingState *>(control.bytes() + ringAt(r));
-		auto *slots = reinterpret_cast<RwlSlot *>(state + 1);
-		for (uint32_t i = 0; i < kShapes[r].slots; i++) {
-			const uint64_t offset = buffersAt(r) + static_cast<uint64_t>(i) * kShapes[r].size;
-			if (offset >= from + run) {
-				from = offset;
-				address = data.address(offset, run);
-			}
-			if (offset + kShapes[r].size > from + run)
-				return "a slot's buffer does not lie in one run of memory";
-			slots[i].address = address + (offset - from);
-		}
-		// Neither side waits yet: both indices a ring's end waits past are behind it.
-		state->space_at = state->wake_at = ~0u;
-		if (r == RWL_RING_TRANSMIT)
-			transmit.begin(state, slots, kShapes[r].slots);
-		else if (r == RWL_RING_REQUEST)
-			request.begin(state, slots, kShapes[r].slots);
-		else if (r == RWL_RING_RECEIVE)
-			receive.begin(state, slots, kShapes[r].slots, kShapes[r].size);
-		else
-			event.begin(state, slots, kShapes[r].slots, kShapes[r].size);
-	}
-	write(RWL_REG_CONFIG_LO, static_cast<uint32_t>(at));
-	write(RWL_REG_CONFIG_HI, static_cast<uint32_t>(at >> 32));
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);
-	write(RWL_REG_CONTROL, RWL_CONTROL_START);
-	started = read(RWL_REG_STATUS) == RWL_STATUS_RUNNING;
-	return started ? nullptr : "it refused its rings";
+	linked = false;
+	return RwlnSide::start();
 }
 
 void RwlnDevice::stop()
 {
-	if (!registers)
-		return;
-	// Also a device a boot before this one left running.
-	write(RWL_REG_CONTROL, RWL_CONTROL_STOP);
-	(void)read(RWL_REG_STATUS); // the stop is done before the memory is anything else's
-	started = linked = false;
+	RwlnSide::stop();
+	linked = false;
 }
 
 void RwlnDevice::close()
 {
-	if (registers)
-		stop();
-	registers = nullptr;
+#if RWLN_AWDL
+	awdl.drop();
+#endif
+	drop();
+	linked = false;
 	OSSafeReleaseNULL(map);
-	control.drop();
-	data.drop();
 	if (device)
 		masterBus(device, false);
 	OSSafeReleaseNULL(device);

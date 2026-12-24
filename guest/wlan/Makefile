@@ -58,13 +58,16 @@ CFLAGS   = $(FLAGS) -std=c11
 
 HEADERS = $(wildcard src/*.hpp src/abi/*.h src/abi/*/*.h) $(WIRE)/reims_wlan_wire.h
 OBJECTS = $(BUILD)/obj/$(if $(filter $(ETHERNET),$(RWLN_MACOS)),ReimsWlanEthernet,ReimsWlan).o $(BUILD)/obj/ReimsWlanInterface.o \
-	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o
+	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o \
+	$(if $(AWDL),$(BUILD)/obj/ReimsWlanAwdl.o)
 
 all: $(BINARY) $(NOTICE)
 
 # macOS 14 lacks a class of the family that the kext makes on the later releases, and 13 and older
 # have another kind of adapter, on 13 and 12 in a family with an ID of its own.
-GRAFT_DECL = src/graft$(if $(filter 12 13,$(RWLN_MACOS)),13,$(filter 11 14,$(RWLN_MACOS))).json
+# On macOS 26 for x86-64 it makes one more, for AWDL (RWLN_AWDL in src/abi/Release.h).
+AWDL = $(filter 26-x86_64,$(RWLN_MACOS)-$(ARCH_NAME))
+GRAFT_DECL = src/graft$(if $(AWDL),-awdl,$(if $(filter 12 13,$(RWLN_MACOS)),13,$(filter 11 14,$(RWLN_MACOS)))).json
 
 # The kext for these is linked against that family, and against neither Skywalk nor the capture of
 # Wi-Fi faults.

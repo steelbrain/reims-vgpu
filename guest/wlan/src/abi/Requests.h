@@ -113,7 +113,7 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setIE, apple80211_ie_data *) /* 555 */ \
 	X(REFUSE, setWOW_TEST, apple80211_wow_test_data *) /* 556 */ \
 	X(REFUSE, setCLEAR_PMKSA_CACHE, void *) /* 557 */ \
-	X(REFUSE, setVIRTUAL_IF_CREATE, apple80211_virt_if_create_data *) /* 558 */ \
+	X(ANSWER, setVIRTUAL_IF_CREATE, apple80211_virt_if_create_data *) /* 558 */ \
 	X(REFUSE, setHT_CAPABILITY, apple80211_ht_capability *) /* 559 */ \
 	X(REFUSE, setOFFLOAD_ARP, apple80211_offload_arp_data *) /* 560 */ \
 	X(REFUSE, setOFFLOAD_NDP, apple80211_offload_ndp_data *) /* 561 */ \

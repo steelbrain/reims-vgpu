@@ -1,0 +1,248 @@
+// Parts follow mt7925-macos-wifi. Copyright (c) 2026 thanhnndev and contributors. abi/NOTICE says
+// which parts, and has the licence text.
+/*
+ * AWDL, the link between nearby Apple devices that AirDrop uses, as macOS and the device's wire
+ * (reims_wlan_wire.h) have it. macOS runs the protocol: it takes in what is heard of others, holds
+ * the election and makes the contents of its own frames. An adapter keeps the clock of the windows,
+ * sends the frames in them and hears.
+ *
+ * Here are the blocks of macOS's requests and messages, and the clock as the guest follows it.
+ * Offsets are of macOS 26.7 on x86-64. A window is 65536 microseconds long and 16 are a round;
+ * macOS numbers quarters of one, in 16 bits.
+ *
+ * Nothing here needs the kernel, so the native tests run it (tests/awdl_test.cpp).
+ */
+
+#pragma once
+
+#include "RwlnPayloads.hpp"
+
+// --- The requests -------------------------------------------------------------------------------
+
+// How much of each block is read and written.
+static constexpr size_t kRwlnAwdlEnabledSize = 0x0c, kRwlnAwdlMasterChannelSize = 0x08,
+                        kRwlnAwdlSyncStateSize = 0x0e, kRwlnAwdlElectionSize = 0x24;
+static constexpr size_t kRwlnAwdlSequenceEntries = 0x0c, kRwlnAwdlEntrySize = 0x0c;
+static constexpr size_t kRwlnAwdlSequenceSize =
+    kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize;
+
+inline bool rwlnAwdlEnabled(const void *data) { return rwlnGet<uint32_t>(data, 8) != 0; }
+inline void rwlnPutAwdlEnabled(void *data, bool on)
+{
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, 0);
+	rwlnPut<uint32_t>(data, 8, on);
+}
+
+// A channel by macOS's number and flags (rwlnChannelFlags).
+inline RwlAwdlChannel rwlnAwdlChannel(uint32_t channel, uint32_t flags)
+{
+	RwlAwdlChannel made = {};
+	if (channel == 0 || channel > 0xff)
+		return made;
+	made.channel = static_cast<uint8_t>(channel);
+	made.band = flags & 0x2000 ? RWL_BAND_6 : flags & 0x10 ? RWL_BAND_5 : RWL_BAND_2;
+	if (!(flags & 0x2018) && channel > 14)
+		made.band = RWL_BAND_5;
+	made.width = flags & 0x400 ? 80 : flags & 0x4 ? 40 : 20;
+	return made;
+}
+
+// Those flags of a channel whose width counts for nothing: a frame is heard on 20 MHz.
+inline uint32_t rwlnAwdlFlags(const RwlAwdlChannel &at)
+{
+	return at.channel == 0       ? 0
+	       : at.band == RWL_BAND_6 ? 0x2002
+	       : at.band == RWL_BAND_5 ? 0x12
+	                               : 0x0a;
+}
+
+// The channel sequence, one entry a window; one with fewer entries comes round sooner.
+inline bool rwlnReadAwdlSequence(const void *data, RwlAwdlSequence &sequence)
+{
+	const uint32_t entries = rwlnGet<uint8_t>(data, 5);
+	if (entries == 0 || entries > RWL_AWDL_WINDOWS)
+		return false;
+	const uint8_t master = rwlnGet<uint8_t>(data, 9); // 0xff: none
+	for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++) {
+		const size_t at = kRwlnAwdlSequenceEntries + i % entries * kRwlnAwdlEntrySize;
+		sequence.windows[i] =
+		    rwlnAwdlChannel(rwlnGet<uint32_t>(data, at + 4), rwlnGet<uint32_t>(data, at + 8));
+	}
+	sequence.master = master == 0xff ? RwlAwdlChannel{} : rwlnAwdlChannel(master, 0);
+	return true;
+}
+
+// Whose clock the guest follows. macOS gives the state of a master for one it has elected too, so
+// that a master of another address makes the guest its slave.
+inline bool rwlnReadAwdlState(const void *data, const uint8_t self[6], RwlAwdlRole &role)
+{
+	static const uint8_t kNone[6] = {};
+	const auto *master = static_cast<const uint8_t *>(data) + 8;
+	const uint32_t state = rwlnGet<uint32_t>(data, 4);
+	if (state < 1 || state > 3)
+		return false;
+	const bool other = memcmp(master, kNone, 6) != 0 && memcmp(master, self, 6) != 0;
+	role.role = other ? RWL_AWDL_SLAVE : RWL_AWDL_MASTER;
+	memcpy(role.master, other ? master : self, 6);
+	return true;
+}
+// The master at the top of the tree, of the election's block.
+inline const uint8_t *rwlnAwdlTop(const void *data) { return static_cast<const uint8_t *>(data) + 0x16; }
+
+// The records of a frame a request points to. An action header ahead of them, which the host writes,
+// is left out.
+struct RwlnAwdlRecords {
+	const uint8_t *bytes;
+	uint32_t length; // 0: none
+	bool good;
+};
+inline RwlnAwdlRecords rwlnAwdlRecords(const uint8_t *bytes, uint32_t length, uint32_t most)
+{
+	static constexpr uint32_t kHeader = 16;
+	static const uint8_t kAction[] = {0x7f, 0x00, 0x17, 0xf2, 0x08};
+	if (!bytes || length == 0)
+		return {nullptr, 0, true};
+#ifdef KERNEL
+	// The family's own memory, never a program's.
+	if (!(reinterpret_cast<uint64_t>(bytes) >> 63))
+		return {nullptr, 0, false};
+#endif
+	if (length > kHeader && length <= most + kHeader && memcmp(bytes, kAction, sizeof(kAction)) == 0) {
+		bytes += kHeader;
+		length -= kHeader;
+	}
+	if (length > most)
+		return {nullptr, 0, false};
+	return {bytes, length, true};
+}
+inline RwlnAwdlRecords rwlnAwdlTemplate(const void *data)
+{
+	return rwlnAwdlRecords(rwlnGet<const uint8_t *>(data, 8), rwlnGet<uint32_t>(data, 4),
+	                       RWL_AWDL_TEMPLATE_MAX);
+}
+// Those of a master indication frame, which it asks for once or repeated.
+inline RwlnAwdlRecords rwlnAwdlIndication(const void *data)
+{
+	return rwlnAwdlRecords(rwlnGet<const uint8_t *>(data, 0x30), rwlnGet<uint16_t>(data, 0x28),
+	                       RWL_AWDL_RECORDS_MAX);
+}
+static constexpr uint8_t kRwlnAwdlIndication = 3; // that frame's subtype
+static constexpr uint32_t kRwlnAwdlPeriod = 448;  // the synchronisation frame's, in TU: 7 windows
+inline uint32_t rwlnAwdlOffset(const void *data) { return rwlnGet<uint32_t>(data, 0x0c); }
+inline uint32_t rwlnAwdlWindows(const void *data) { return rwlnGet<uint32_t>(data, 0x10); }
+inline const uint8_t *rwlnAwdlPeer(const void *data)
+{
+	return static_cast<const uint8_t *>(data) + 0x16;
+}
+
+// --- The messages -------------------------------------------------------------------------------
+
+static constexpr uint32_t kRwlnAwdlWindowStart = 0x29, kRwlnAwdlWindowEnd = 0x2b,
+                          kRwlnAwdlSent = 0x45;
+static constexpr size_t kRwlnAwdlWindowStartSize = 0x24, kRwlnAwdlWindowEndSize = 0x28,
+                        kRwlnAwdlSentSize = 0x40;
+
+inline uint32_t rwlnBigEndian(uint32_t value) { return __builtin_bswap32(value); }
+
+inline void rwlnPutAwdlWindowStart(void *data, uint32_t window, uint32_t start,
+                                   const RwlAwdlRole &role, const RwlAwdlChannel &at)
+{
+	memset(data, 0, kRwlnAwdlWindowStartSize);
+	auto *bytes = static_cast<uint8_t *>(data);
+	rwlnPut<uint32_t>(data, 0x00, window * 4 & 0xffff);
+	rwlnPut<uint32_t>(data, 0x04, role.role);
+	memcpy(bytes + 0x08, role.master, 6);
+	memcpy(bytes + 0x0e, role.top, 6);
+	rwlnPut<uint32_t>(data, 0x14, rwlnBigEndian(start));
+	rwlnPut<uint32_t>(data, 0x18, 1);
+	rwlnPut<uint32_t>(data, 0x1c, at.channel);
+	rwlnPut<uint32_t>(data, 0x20, rwlnAwdlFlags(at));
+}
+inline void rwlnPutAwdlWindowEnd(void *data, uint32_t end)
+{
+	memset(data, 0, kRwlnAwdlWindowEndSize);
+	rwlnPut<uint32_t>(data, 0x04, rwlnBigEndian(end));
+}
+inline void rwlnPutAwdlSent(void *data, const uint8_t peer[6], bool heard)
+{
+	memset(data, 0, kRwlnAwdlSentSize);
+	memcpy(data, peer, 6);
+	rwlnPut<uint8_t>(data, 6, !heard);
+}
+
+// Where and when an action frame was heard, which goes with its body. macOS makes a peer of its
+// sender from about -70 dBm on, and takes 0 for one that cannot be reached: a radio that does not
+// say how strong a signal was did receive the frame.
+static constexpr size_t kRwlnAwdlHeardSize = 0x48;
+static constexpr uint32_t kRwlnActionFrame = 12; // its kind
+static constexpr int16_t kRwlnAwdlSignal = -70;
+inline void rwlnPutAwdlHeard(void *data, const RwlAwdlFrame &frame)
+{
+	memset(data, 0, kRwlnAwdlHeardSize);
+	memcpy(data, frame.from, 6);
+	rwlnPut<uint32_t>(data, 0x0c, 1);
+	rwlnPut<uint32_t>(data, 0x10, frame.channel.channel);
+	rwlnPut<uint32_t>(data, 0x14, rwlnAwdlFlags(frame.channel));
+	rwlnPut<int32_t>(data, 0x2c, frame.signal < 0 ? frame.signal : kRwlnAwdlSignal);
+	rwlnPut<uint32_t>(data, 0x30, static_cast<uint32_t>(frame.time));
+}
+
+// Whether a body is an AWDL frame's, whose header macOS's reader needs there.
+inline bool rwlnAwdlBody(const uint8_t *body, uint32_t length)
+{
+	static const uint8_t kAction[] = {0x7f, 0x00, 0x17, 0xf2, 0x08};
+	return length >= 16 && length <= RWL_AWDL_BODY_MAX && memcmp(body, kAction, sizeof(kAction)) == 0;
+}
+
+// --- The windows' clock -------------------------------------------------------------------------
+
+// What the host last said of its windows (RwlAwdlClock), on the guest's clock. Times are in
+// microseconds.
+struct RwlnAwdlClock {
+	static constexpr uint32_t kWindow = 65536;
+	bool known = false;
+	uint64_t start = 0; // of window `window`, on the host's clock
+	uint32_t window = 0;
+	RwlAwdlChannel windows[RWL_AWDL_WINDOWS] = {};
+
+	// The host's word, read at `now`. How late it was read is not known, so the least late of the last
+	// few says how the two clocks lie.
+	void take(const RwlAwdlClock &said, uint64_t now)
+	{
+		if (!known)
+			heard = 0;
+		lags[heard++ % kLags] = static_cast<int64_t>(now - said.now);
+		start = said.start;
+		window = said.window;
+		memcpy(windows, said.windows, sizeof(windows));
+		known = true;
+	}
+	void forget() { known = false; }
+
+	// The host's clock at the guest's `now`.
+	uint64_t at(uint64_t now) const
+	{
+		int64_t least = lags[0];
+		for (uint32_t i = 1; i < kLags && i < heard; i++)
+			least = lags[i] < least ? lags[i] : least;
+		return now - static_cast<uint64_t>(least);
+	}
+	// The window that `time` on the host's clock is in, and when that one starts.
+	uint32_t windowAt(uint64_t time) const { return window + static_cast<uint32_t>(since(time)); }
+	uint64_t startAt(uint64_t time) const
+	{
+		return start + static_cast<uint64_t>(since(time) * static_cast<int64_t>(kWindow));
+	}
+	const RwlAwdlChannel &channel(uint32_t of) const { return windows[of % RWL_AWDL_WINDOWS]; }
+
+private:
+	int64_t since(uint64_t time) const
+	{
+		const auto away = static_cast<int64_t>(time - start);
+		return away >= 0 ? away / kWindow : -((-away + kWindow - 1) / kWindow);
+	}
+	static constexpr uint32_t kLags = 8;
+	int64_t lags[kLags] = {};
+	uint32_t heard = 0;
+};

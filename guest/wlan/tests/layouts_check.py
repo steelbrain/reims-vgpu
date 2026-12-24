@@ -17,6 +17,7 @@ import sys
 PURE = "___cxa_pure_virtual"
 INFRA = "__ZN21IO80211InfraInterface"
 SKYWALK = "__ZN23IO80211SkywalkInterface"
+VIRTUAL = "__ZN23IO80211VirtualInterface"
 NETWORK = "__ZN25IOSkywalkNetworkInterface"
 CONTROLLER = "__ZN17IO80211Controller"
 # Of each class its size, its slot count and the slots where the releases part.
@@ -42,6 +43,21 @@ EXPECTED = {
             466: INFRA + "24setWCL_LINK_STATE_UPDATEEP32apple80211_wcl_update_link_state",
             467: INFRA + "13createLQMDataEv",
             468: PURE,
+        }),
+        # x86-64's alone: the arm64e kext has no AWDL.
+        "IO80211AWDLProtocol": (0x130, 568, {
+            206: VIRTUAL + "6attachEP9IOService",
+            353: VIRTUAL + "17createPeerManagerEv",
+            390: SKYWALK + "19setRxDataStallStatsEP22apple80211_stat_reportP31apple80211_rx_data_stall_report",
+            408: VIRTUAL + "20getP2PSkywalkPeerMgrEv",
+            460: SKYWALK + "12syncDPSStatsEP26apple82011_postMessage_dps",
+            461: VIRTUAL + "4initEP17IO80211ControllerP10ether_addrjPKc",
+            462: VIRTUAL + "12setLinkStateE16IO80211LinkStatej",
+            471: VIRTUAL + "34setAwdlCurrentChannelSequenceIndexEj",
+            487: VIRTUAL + "18freePendingPacketsEPP20IO80211NetworkPacketj",
+            488: PURE,
+            489: VIRTUAL + "33_RESERVEDIO80211VirtualInterface0Ev",
+            504: VIRTUAL + "34_RESERVEDIO80211VirtualInterface15Ev",
         }),
     },
     "15": {
@@ -137,6 +153,7 @@ ANSWERED = {
 }
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
+AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", 505
 
 
 def on_arm64(slot):
@@ -148,6 +165,7 @@ def main(argv):
     if len(argv) != 4 or argv[1] not in EXPECTED or argv[2] not in ("x86_64", "arm64e"):
         raise SystemExit(__doc__)
     release = argv[1]
+    expected = {n: e for n, e in EXPECTED[release].items() if n != AWDL or argv[2] == "x86_64"}
     here = on_arm64 if argv[2] == "arm64e" else lambda slot: slot
     with open(argv[3], encoding="utf-8") as file:
         recorded = json.load(file)
@@ -160,8 +178,8 @@ def main(argv):
         if not ok:
             errors.append(what)
 
-    check(sorted(built) == sorted(EXPECTED[release]), f"the classes are {sorted(built)}")
-    for name, (size, count, slots) in EXPECTED[release].items():
+    check(sorted(built) == sorted(expected), f"the classes are {sorted(built)}")
+    for name, (size, count, slots) in expected.items():
         count, slots = here(count), {here(slot): want for slot, want in slots.items()}
         layout = built.get(name, {"size": 0, "slots": []})
         check(layout["size"] == size, f"{name} has {layout['size']:#x} bytes, not {size:#x}")
@@ -176,6 +194,9 @@ def main(argv):
     for name, methods in ANSWERED.get(release, {}).items():
         for method in methods:
             check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
+    if AWDL in expected:
+        requests = built.get(AWDL, {"slots": []})["slots"][AWDL_REQUESTS:]
+        check(requests and set(requests) == {PURE}, "a request of AWDL's is not pure")
     for error in errors:
         print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)
     if errors:

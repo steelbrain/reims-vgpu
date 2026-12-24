@@ -16,3 +16,11 @@
 #endif
 
 #define RWLN_SKYWALK (RWLN_MACOS >= 14)
+
+// Whether the kext has AWDL, the link between nearby Apple devices that AirDrop uses: its interface's
+// class is declared for macOS 26 on x86-64 alone.
+#if RWLN_MACOS >= 26 && !defined(__arm64e__) && !defined(RWLN_TEST_ARM64E)
+#define RWLN_AWDL 1
+#else
+#define RWLN_AWDL 0
+#endif

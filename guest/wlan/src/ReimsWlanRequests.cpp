@@ -106,6 +106,22 @@ IOReturn ReimsWlanInterface::getOP_MODE(apple80211_opmode_data *data)
 	return kIOReturnSuccess;
 }
 
+#if RWLN_MACOS >= 15
+// An interface beside the station's: the one of AWDL alone, where the kext and the host have it. The
+// block holds the address it is to have and its kind, and takes the name it got.
+IOReturn ReimsWlanInterface::setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *data)
+{
+	RWLN_TAKE(setVIRTUAL_IF_CREATE);
+#if RWLN_AWDL
+	constexpr uint32_t kAwdlRole = 6;
+	auto *const bytes = reinterpret_cast<uint8_t *>(data);
+	if (rwlnGet<uint32_t>(data, 0x0c) == kAwdlRole)
+		return controller->makeAwdl(bytes + 4, reinterpret_cast<char *>(bytes) + 0x10, 15);
+#endif
+	return kIOReturnUnsupported;
+}
+#endif
+
 // --- The link -----------------------------------------------------------------------------------
 
 IOReturn ReimsWlanInterface::getCHANNEL(apple80211_channel_data *data)

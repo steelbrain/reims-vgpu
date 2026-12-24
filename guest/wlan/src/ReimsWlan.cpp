@@ -2,6 +2,7 @@
 // thanhnndev and contributors. abi/NOTICE says which parts, and has the licence texts.
 #include "ReimsWlan.hpp"
 
+#include "ReimsWlanAwdl.hpp"
 #include "ReimsWlanInterface.hpp"
 #include "RwlnBuild.hpp"
 #include "RwlnPayloads.hpp"
@@ -111,6 +112,54 @@ bool taken(int command)
 		return false;
 	}
 }
+
+#if RWLN_AWDL
+// Those of an AWDL interface, and the request for one.
+bool takenForAwdl(int command)
+{
+	switch (command) {
+	case 0x5e: // VIRTUAL_IF_CREATE
+	case 0x74: // SYNC_PARAMS
+	case 0x75: // SYNC_ENABLED
+	case 0x76: // EXTENSION_STATE_MACHINE_PARAMETERS
+	case 0x7a: // ELECTION_ID
+	case 0x7d: // BSSID
+	case 0x7e: // ELECTION_METRIC
+	case 0x81: // SYNCHRONIZATION_CHANNEL_SEQUENCE
+	case 0x82: // PEER_CACHE_MAXIMUM_SIZE
+	case 0x84: // MASTER_CHANNEL
+	case 0x86: // SYNC_STATE
+	case 0x87: // ELECTION_RSSI_THRESHOLDS
+	case 0x88: // PRESENCE_MODE
+	case 0x8f: // PEER_CACHE_CONTROL
+	case 0x95: // OOB_REQUEST
+	case 0x97: // SYNC_FRAME_TEMPLATE
+	case 0x9b: // ELECTION_PARAMS
+	case 0x9e: // DEVICE_CAPABILITIES
+	case 0xa4: // PEER_TRAFFIC_REGISTRATION
+	case 0xcd: // SECONDARY_MASTER_CHANNEL
+	case 0xd0: // AF_TX_MODE
+	case 0xd5: // MIN_RATE
+	case 0xdb: // ENCRYPTION_KEYS
+	case 0xdc: // ENCRYPTION_TYPE
+	case 0xe1: // OOB_AUTO_REQUEST
+	case 0xe2: // TXCAL_PERIOD
+	case 0xe5: // AWDL_ADVERTISERS
+	case 0xf7: // DEV_STATS
+	case 0x107: // DFSP_UCSA_CONFIG
+	case 0x125: // COMPANION_SKYWALK_IF_CREATE
+	case 0x152: // CCA
+	case 0x155: // AF_SECONDARY_PAYLOAD_CAPABILITIES
+	case 0x156: // OOB_SEC_PAYLOAD_REQUEST
+	case 0x158: // LLW_PARAMS
+	case 0x1b0: // CONFIG
+	case 0x1d3: // RTG_PEER_STATS_CONFIG
+		return true;
+	default:
+		return false;
+	}
+}
+#endif
 
 IOReturn putVersion(apple80211_version_data *data, const char *text)
 {
@@ -295,8 +344,59 @@ void ReimsWlan::dropInterface()
 	gone->release();
 }
 
+#if RWLN_AWDL
+IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
+{
+	if (!awdl) {
+		static const uint8_t kNone[6] = {};
+		if (!device.awdlOffered())
+			return kIOReturnUnsupported;
+		if ((address[0] & 1) || memcmp(address, kNone, 6) == 0)
+			return kIOReturnBadArgument;
+		if (!device.makeAwdl())
+			return kIOReturnNoMemory;
+		ReimsWlanAwdl *made = ReimsWlanAwdl::withController(this, &device.awdl, address);
+		if (!made || !made->publish()) {
+			if (made)
+				made->detach(this);
+			OSSafeReleaseNULL(made);
+			device.awdl.drop();
+			return kIOReturnError;
+		}
+		awdl = made;
+		setAwdlInterface(made);
+		// The network stack now attaches the interface and names it.
+		made->deferBSDAttach(false);
+	}
+	// It may have no name yet: awdl0 is what it will get.
+	const char *const now = awdl->getBSDName();
+	strlcpy(name, now && *now ? now : "awdl0", size);
+	return kIOReturnSuccess;
+}
+
+void ReimsWlan::dropAwdl()
+{
+	ReimsWlanAwdl *gone = awdl;
+	awdl = nullptr;
+	if (!gone)
+		return;
+	gone->unpublish();
+	setAwdlInterface(nullptr);
+	gone->release();
+}
+
+void ReimsWlan::interrupted()
+{
+	if (awdl)
+		awdl->serviceSoon();
+}
+#endif
+
 void ReimsWlan::stop(IOService *provider)
 {
+#if RWLN_AWDL
+	dropAwdl();
+#endif
 	device.stop();
 	dropInterface();
 	super::stop(provider);
@@ -304,6 +404,9 @@ void ReimsWlan::stop(IOService *provider)
 
 void ReimsWlan::free()
 {
+#if RWLN_AWDL
+	dropAwdl();
+#endif
 	dropInterface();
 #if RWLN_MACOS >= 15
 	drop(faultReporter);
@@ -367,6 +470,10 @@ int ReimsWlan::isCommandProhibited(int command)
 {
 	if (taken(command))
 		return 0;
+#if RWLN_AWDL
+	if (takenForAwdl(command) && device.awdlOffered())
+		return 0;
+#endif
 	if (command >= 0 && command < static_cast<int>(kCommands)) {
 		if (refused[command] != UINT16_MAX)
 			refused[command]++;
@@ -412,7 +519,11 @@ IOReturn ReimsWlan::getCARD_CAPABILITIES(IO80211SkywalkInterface *, apple80211_c
 {
 	if (!data)
 		return kIOReturnBadArgument;
+#if RWLN_AWDL
+	rwlnPutCapabilities(data, device.awdlOffered());
+#else
 	rwlnPutCapabilities(data);
+#endif
 	return kIOReturnSuccess;
 }
 

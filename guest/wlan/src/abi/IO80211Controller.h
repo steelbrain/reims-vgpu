@@ -186,6 +186,7 @@ public:
 
 	IOReturn postMessage(IO80211SkywalkInterface *iface, uint32_t code, void *data,
 	        unsigned long length, bool flag);
+	void setAwdlInterface(IO80211VirtualInterface *interface);
 
 protected:
 	uint8_t opaqueIO80211Controller[0x128 - sizeof(IOEthernetController)];

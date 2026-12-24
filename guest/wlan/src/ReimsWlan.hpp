@@ -25,6 +25,7 @@
 #include "abi/macos13/IO80211Controller.h"
 #endif
 
+class ReimsWlanAwdl;
 class ReimsWlanInterface;
 
 #if RWLN_SKYWALK
@@ -68,6 +69,12 @@ public:
 	// ("RefusedCommands"), where that changed.
 	void reportRefused();
 
+#if RWLN_AWDL
+	// macOS asks for its AWDL interface, under an address of its own: the interface's name.
+	IOReturn makeAwdl(const uint8_t address[6], char *name, size_t size);
+	void interrupted(); // the device interrupted, for either of its sides
+#endif
+
 private:
 	bool makeLogger();
 	bool makeFaultReporter();
@@ -87,6 +94,10 @@ private:
 	IO80211FaultReporter *faultReporter;
 #endif
 	ReimsWlanInterface *interface;
+#if RWLN_AWDL
+	void dropAwdl();
+	ReimsWlanAwdl *awdl;
+#endif
 
 	uint32_t power;     // as macOS last set it
 	uint8_t country[3]; // as macOS last set it
