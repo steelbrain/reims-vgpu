@@ -104,6 +104,8 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
         rig,
         headset: Headset::new(peers::SINK, kept.0.clone()),
     };
+    // The guest's name, by which the arbiter knows whose key a device's is.
+    c.rig.put(Stack::Guest, &guest::hello(peers::IDENTITY));
     let events = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f];
     c.command(0x0c01, &events);
     c.command(0x0c56, &[1]);

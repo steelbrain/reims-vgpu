@@ -2,11 +2,10 @@
 //! no controller of the kernel's, no /dev/vhci and no root, so that a virtual machine on the host
 //! can turn its Bluetooth on, scan and find devices with no real one near. R is the radio with
 //! [`peers::named`] on its air, H a host's stack that turns on what a host's does in its adapter
-//! and says nothing more, and G whoever connects at
-//! PATH, as the arbiter's own binary serves it. The mouse and the headset among them keep their
-//! pairings in PATH.mouse and PATH.headset, and A whose keys they are in PATH.records, for the next
-//! run. It runs until SIGTERM, which ends it as the binary's does, and then prints what the radio
-//! saw.
+//! and says nothing more, and G whoever connects at PATH, as the arbiter's own binary serves it.
+//! The mouse and the headset among them keep their pairings in PATH.mouse and PATH.headset, and A
+//! whose keys they are in PATH.records, for the next run. It runs until SIGTERM, which ends it as
+//! the binary's does, and then prints what the radio saw.
 
 use std::fs;
 use std::io::{self, Write};
