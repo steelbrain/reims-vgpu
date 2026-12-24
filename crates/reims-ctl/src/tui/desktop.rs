@@ -1359,7 +1359,7 @@ pub fn plain(s: &str) -> String {
             s = s.replace(keyed, said);
         }
     }
-    s = (s.replace("vCPUs; this host has", "This computer has"))
+    s = s
         .replace("This host", "This computer")
         .replace("this host", "this computer");
     let mut out = String::with_capacity(s.len());

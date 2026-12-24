@@ -23,7 +23,10 @@ fn a_window_names_no_key_of_the_terminal() {
             "Online (about 1 GB) or (a) one",
             "Online (about 1 GB) or one",
         ),
-        ("vCPUs; this host has 16.", "This computer has 16."),
+        (
+            "this host has 8 cores (16 threads).",
+            "this computer has 8 cores (16 threads).",
+        ),
         ("(x) at the start", "(x) at the start"),
         ("ends in (", "ends in ("),
     ] {
