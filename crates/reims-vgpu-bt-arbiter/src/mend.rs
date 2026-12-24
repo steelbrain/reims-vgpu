@@ -2,10 +2,10 @@
 //! service gave it back.
 //!
 //! BlueZ refuses an adapter that comes while it has another of the same address, as H is R's, and
-//! does not try it again; the runner closes H first for that ([`crate::runner`]). Services from
-//! before it did gave R back first, and could so leave the host with no adapter, though the kernel
-//! had it. BlueZ asks anew for each adapter the kernel hands it, and the kernel does so whenever a
-//! user channel closes. So R is taken and let go once more, with no H beside it, and BlueZ has it.
+//! does not try it again; the runner (`runner.rs`) closes H first for that. Services from before it
+//! did gave R back first, and could so leave the host with no adapter, though the kernel had it.
+//! BlueZ asks anew for each adapter the kernel hands it, and the kernel does so whenever a user
+//! channel closes. So R is taken and let go once more, with no H beside it, and BlueZ has it.
 //!
 //! The service's binary mends as `--mend`: systemd runs that after each end of the service, a
 //! kill's and a crash's among them, and the installer runs it once as it renews the service.
