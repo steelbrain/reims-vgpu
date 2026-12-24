@@ -274,7 +274,7 @@ fn vm_off(a: &mut Arbiter) {
 /// it hears nothing but its own command's answer.
 fn vm_on(a: &mut Arbiter) {
     a.attach_guest();
-    a.input(End::Guest, &sharing::hello(GUEST));
+    a.input(End::Guest, &sharing::hello(GUEST, false));
     a.input(End::Guest, &command(0x0c1a, &[0x02]));
     answer_r(a);
     assert_eq!(drain(a, End::Guest), vec![r_answered(0x0c1a)]);

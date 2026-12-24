@@ -7,9 +7,9 @@ use reims_vgpu_wireless::bluetooth::sharing;
 
 use crate::hci::{self, Command, Event};
 
-/// Its first packet: the hello naming `identity`.
+/// Its first packet: the hello naming `identity`, of a guest that uses no advertising sets.
 pub fn hello(identity: [u8; 6]) -> Vec<u8> {
-    sharing::hello(identity)
+    sharing::hello(identity, false)
 }
 
 /// The H4 bytes of command `opcode` with `params`.

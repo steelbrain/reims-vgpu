@@ -491,7 +491,7 @@ fn a_guests_identity_is_the_one_its_model_names_until_it_goes() {
     rig.settle();
     rig.r.air.peers.push(Peer::connectable(0, PHONE));
     rig.a.attach_guest();
-    rig.put(Stack::Guest, &sharing::hello(GUEST));
+    rig.put(Stack::Guest, &sharing::hello(GUEST, false));
     let heard = rig.take_all(Stack::Guest);
     assert!(heard.is_empty(), "never answered: {heard:02x?}");
     assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);

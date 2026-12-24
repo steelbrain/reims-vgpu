@@ -509,7 +509,7 @@ fn link(device: &Arc<Mutex<Inner>>, inner: &mut MutexGuard<'_, Inner>, look: boo
     shared.inquiring = false;
     shared.look.at = None;
     shared.pace.linked(now());
-    let mut first = sharing::hello(shared.sharing.identity);
+    let mut first = sharing::hello(shared.sharing.identity, shared.sharing.sets);
     let (standing, name) = match (look, shared.adapter) {
         (true, _) => (Standing::Looked, "linked by a look"),
         (false, Some(_)) => (Standing::Checked, "linked"),

@@ -91,13 +91,25 @@ use super::h4;
 pub const SOCKET: &str = "/run/reims-vgpu-bt-arbiter/guests";
 
 /// The opcode of the model's first packet on a link, before any of the guest's: a command in the
-/// vendor group that names the guest's LE identity, which the arbiter takes for itself and never
-/// answers. The model never sends the arbiter a vendor command of the guest's, so the two never
-/// meet.
+/// vendor group that names the guest's LE identity, and says whether it uses advertising sets
+/// ([`Sharing::sets`]). The arbiter takes it for itself and never answers. The model never sends the
+/// arbiter a vendor command of the guest's, so the two never meet.
 pub const HELLO: u16 = 0xfffe;
 
 /// The form of [`HELLO`]'s parameters: this byte, then the identity.
 pub const HELLO_FORM: u8 = 1;
+/// The form of the [`HELLO`] of a guest that uses advertising sets: this byte, then the identity.
+pub const HELLO_SETS_FORM: u8 = 2;
+
+/// The environment variable that says the guest uses advertising sets ([`uses_sets`]).
+pub const SETS_VAR: &str = "REIMS_VGPU_BLUETOOTH_SETS";
+
+/// Whether `value`, [`SETS_VAR`]'s, says that the guest uses advertising sets: `1`, and nothing
+/// else. reims-ctl sets it where it has given the guest's macOS the boot argument that has it use
+/// them.
+pub fn uses_sets(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
 
 /// The longest the model waits for the arbiter to take a packet before it lets the link go: a
 /// write past it means the arbiter stopped reading. It is the link's one timed wait: the model
@@ -230,6 +242,10 @@ pub struct Sharing {
     /// The guest's LE identity, in HCI's byte order (least significant first): a static random
     /// address, the top two bits of its last byte set; all zeros where the guest has none.
     pub identity: [u8; 6],
+    /// Whether the guest uses LE Extended Advertising's advertising sets. The arbiter tells no
+    /// other guest of them: macOS uses them only with a boot argument, and scans no more with that
+    /// where it is told of none.
+    pub sets: bool,
     /// The arbiter's socket for guests.
     pub socket: PathBuf,
     /// The host, told when bytes come.
@@ -264,20 +280,25 @@ pub(super) fn an_adapters(address: [u8; 6]) -> bool {
     top & 0x02 == 0
 }
 
-/// The H4 bytes of [`HELLO`] naming `identity`.
-pub fn hello(identity: [u8; 6]) -> Vec<u8> {
+/// The H4 bytes of [`HELLO`] naming `identity`, of a guest that uses advertising sets where `sets`.
+pub fn hello(identity: [u8; 6], sets: bool) -> Vec<u8> {
     let mut out = vec![h4::COMMAND];
     out.extend_from_slice(&HELLO.to_le_bytes());
     out.push(7);
-    out.push(HELLO_FORM);
+    out.push(if sets { HELLO_SETS_FORM } else { HELLO_FORM });
     out.extend_from_slice(&identity);
     out
 }
 
-/// The identity a [`HELLO`]'s parameters name, where they are of its form: None for none.
+/// Whether a [`HELLO`]'s parameters are of the form of a guest that uses advertising sets.
+pub fn named_with_sets(params: &[u8]) -> bool {
+    matches!(params, [HELLO_SETS_FORM, _, _, _, _, _, _])
+}
+
+/// The identity a [`HELLO`]'s parameters name, where they are of one of its forms: None for none.
 pub fn named(params: &[u8]) -> Option<[u8; 6]> {
     match params {
-        [HELLO_FORM, a, b, c, d, e, f] => {
+        [HELLO_FORM | HELLO_SETS_FORM, a, b, c, d, e, f] => {
             let identity = [*a, *b, *c, *d, *e, *f];
             (identity != [0; 6] && valid_identity(identity)).then_some(identity)
         }

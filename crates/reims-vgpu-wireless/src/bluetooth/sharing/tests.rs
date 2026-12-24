@@ -135,9 +135,15 @@ impl Arbiter {
 
     /// See [`Arbiter::silent_device`]: one made with `address`.
     fn device_at(&self, address: [u8; 6], told: &Arc<Told>) -> Device {
+        self.device_with(address, told, false)
+    }
+
+    /// See [`Arbiter::device_at`]: one of a guest that uses advertising sets where `sets`.
+    fn device_with(&self, address: [u8; 6], told: &Arc<Told>, sets: bool) -> Device {
         let host: Arc<dyn Host> = told.clone();
         let sharing = Sharing {
             identity: IDENTITY,
+            sets,
             socket: self.socket.0.clone(),
             host,
         };
@@ -1153,8 +1159,31 @@ fn an_identity_is_a_static_random_address_or_none() {
     assert!(!valid_identity([0, 0, 0, 0, 0, 0xc0]));
     assert!(!valid_identity([0xff; 6]));
     assert_eq!(named(&[1, 0, 0, 0, 0, 0, 0]), None, "none named");
-    let other_form = [2, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
+    let other_form = [3, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
     assert_eq!(named(&other_form), None, "another form");
+    assert!(!named_with_sets(&other_form));
+}
+
+/// The hello of a guest that uses advertising sets says so, and every other guest's is what it was
+/// before there were any. Only the variable's `1` makes a guest one.
+#[test]
+fn a_guest_that_uses_advertising_sets_is_named_so() {
+    let a = Arbiter::new();
+    let told = Arc::new(Told::default());
+    for sets in [false, true] {
+        let d = a.device_with(ADDRESS, &told, sets);
+        d.write(&h4::event(0, &[]));
+        let (opcode, params) = a.take().command();
+        assert_eq!(opcode, HELLO);
+        assert_eq!(params[0], if sets { 2 } else { 1 });
+        assert_eq!(named(&params), Some(IDENTITY));
+        assert_eq!(named_with_sets(&params), sets);
+    }
+    assert!(uses_sets(Some("1".as_ref())));
+    for other in ["0", "", "2", "yes", "1 "] {
+        assert!(!uses_sets(Some(other.as_ref())), "{other:?}");
+    }
+    assert!(!uses_sets(None));
 }
 
 /// The merge keeps the model's answer where the arbiter failed the read, and the arbiter's

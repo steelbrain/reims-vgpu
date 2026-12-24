@@ -612,7 +612,10 @@ fn the_next_guest_attaches_once_the_last_ones_view_reset() {
 fn a_guests_model_names_its_identity_first_unanswered() {
     let t = start(r());
     let mut guest = t.guest();
-    guest.stream.write_all(&sharing::hello(GUEST)).unwrap();
+    guest
+        .stream
+        .write_all(&sharing::hello(GUEST, false))
+        .unwrap();
     guest.send(0x1001, &[]);
     let heard = guest.next("the guest's first event");
     assert_eq!(heard.code, hci::COMMAND_COMPLETE, "{heard:02x?}");

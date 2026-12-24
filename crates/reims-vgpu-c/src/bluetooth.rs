@@ -8,7 +8,8 @@
 //! A host that gives `bytes_waiting` lets the device share the host's own adapter where the
 //! Bluetooth sharing arbiter runs: the device links to it, and its bytes then also come on their
 //! own, from the link's thread, which tells the host, as the inquiries' thread does of the end of
-//! an inquiry the device ran itself.
+//! an inquiry the device ran itself. The link's first packet says whether the guest uses advertising
+//! sets, as `REIMS_VGPU_BLUETOOTH_SETS` does when the device is made ([`sharing::uses_sets`]).
 
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -155,6 +156,7 @@ pub unsafe extern "C" fn rvg_bluetooth_device_create(
                 };
                 let sharing = Sharing {
                     identity: c.identity,
+                    sets: sharing::uses_sets(std::env::var_os(sharing::SETS_VAR).as_deref()),
                     socket: sharing::SOCKET.into(),
                     host: Arc::new(host),
                 };
