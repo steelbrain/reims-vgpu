@@ -105,10 +105,9 @@ the VM has it, and if not, why.
 In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
 
-A macOS 26.7.2 VM has sent a file to another one on a second computer over the computers' own Wi-Fi
-cards and Bluetooth adapters. A 5 MB file in the other direction didn't arrive
-([known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits)). Everything else in
-this table we've tried over simulated Wi-Fi only, each release with a macOS 26.7.2 VM:
+Two macOS 26.7.2 VMs on two computers have sent each other files over the computers' own Wi-Fi cards
+and Bluetooth adapters. Everything else in this table we've tried over simulated Wi-Fi only, each
+release with a macOS 26.7.2 VM:
 
 | macOS | receives files | sends files |
 |---|---|---|
@@ -121,7 +120,9 @@ this table we've tried over simulated Wi-Fi only, each release with a macOS 26.7
 AirDrop sends files straight from one device to another, over a second link that your Wi-Fi card
 keeps beside its own connection. A second small system service sets that link up, and `reims-ctl`
 installs it together with the Bluetooth one, with one question and one password. If you have the
-Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's.
+Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's. Run it again after an
+update of reims-vgpu when `reims-ctl` tells you to: with an older AirDrop service, large files may not
+arrive.
 
 - Right after the install, the service tries your card for some seconds. If the card can't keep the
   second link beside its connection, the VM has Wi-Fi and Bluetooth without AirDrop.
