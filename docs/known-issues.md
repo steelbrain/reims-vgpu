@@ -856,6 +856,18 @@ macOS had already shut down.
 
 If it happens again, send us QEMU's log and tell us what the VM was doing.
 
+If it happens at every start, you can still reach macOS and your files without your GPU. Stop the VM
+and move it to QEMU's own VMware SVGA display:
+
+```sh
+reims-ctl set NAME --graphics vmware-svga
+```
+
+macOS then draws on the processor, so it's slow, and it has one display. It also isn't offered its
+own updates, from macOS 13 on (see "An Intel Mac VM on vmware-svga isn't offered macOS updates").
+`--graphics reims-vgpu` moves the VM back. This is for Intel Mac VMs only. We've started macOS 26.7.2
+on this display on Linux and Windows hosts.
+
 ## A stuck GPU closes the VM when it restarts
 
 When a VM restarts, reims-vgpu first waits for the host's GPU to finish the work the guest gave it

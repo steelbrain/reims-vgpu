@@ -2730,6 +2730,15 @@ RTX 5080 Laptop GPU host:
   the display and reach the guest's USB tablet, as `reims-ctl view` uses
   them.
 
+**Measured** on a Windows 11 host (WHPX, QEMU 11.2.0, the release archive's
+reims-ctl, QEMU and firmware), an installed macOS 26.7.2, 4 vCPUs and 4 GiB,
+one start of each. OpenCore handed over to macOS 5 to 10 s after the start:
+with its image and the disk on NVMe, headless and in GTK's window; with its
+image on `ich9-ahci`, as in every VM with an installer attached, and the disk
+on virtio-blk, headless and in the window; and with both on `ich9-ahci`,
+headless. The headless start on NVMe was left to run, and its desktop was up
+52 s after the handover.
+
 **Unknown**: what sets the 1280 × 720 mode (OVMF's platform configuration
 or OpenCore's `UEFI > Output > Resolution`), whether a larger one fits the
 device's default 16 MiB of VRAM, and the window on GNOME or under X11.
