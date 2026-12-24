@@ -1105,6 +1105,21 @@ It was built in stages, which the sections are named after:
       process's sessions reached the driver (measured on the guest, macOS
       26.6.1, a 4K60 H.264 clip on the RTX 5080: NVDEC decoded all 980 of its
       pictures). Safari's HEVC decodes in VTDecoderXPCService either way.
+    - **The GPU sits in a slot.** An x86-64 guest's `MTLDevice.location` is
+      `MTLDeviceLocationSlot` (`lane_location` in
+      `crates/reims-vgpu/src/graphics/device_info.rs`), as the device is a PCI
+      card there. AppleGVA's H.264 encoder refuses 2vuy pictures, before it
+      asks the driver, and yet lists 2vuy among what it takes, but where the
+      Mac's board has no GPU beside AMD's (the iMac Pro's and the 2019 Mac
+      Pro's) or the session names its GPU. VideoToolbox names it for a GPU in
+      a slot or an external one alone (**read** in macOS 26.7.2's AppleGVA and
+      VideoToolbox, 2026-12-24). With the device "built in", as it answered
+      before, an app's 2vuy pictures reached AppleGVA and each failed with
+      −12912; in a slot VideoToolbox converts them first. 2vuy is what
+      AVFoundation gives an app that takes a webcam's frames and names no
+      format (**measured**, macOS 26.7.2 guest, a USB webcam of MJPEG and
+      YUY2, 2026-12-24, potluck job 120980). An arm64 guest's device keeps
+      "built in", as Metal gives a location to Intel Macs' GPUs alone.
     - **The GPU is named GFX0.** AppleGVA's video routing finds the GPU by
       the name real AMD Macs give its PCI device, `GFX0`. HEVC needs it: the
       accelerator names its IOPCIDevice provider `GFX0` in `start`, before

@@ -348,6 +348,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// | `supportsFeatureSet:` of `macOS_ReadWriteTextureTier2` (10002) | for an x86-64 guest yes where `readWriteTextureSupport` answers tier 2 and no where it answers less, the pair each x86 Mac answers; for an arm64 guest the platform's no, as the M3 Max answers ([`lane_feature_sets`]) | nothing: the pairs real Macs answer |
 /// | `supportsTextureWriteRoundingMode:` | no, for modes 1 and 2, as the AMD Radeon Pro 5300M and the Intel UHD 630 answer (macOS 26.7.1, `oracle_caps`), where the M3 Max answers yes for both: no pipeline create carries a rounding mode, so the host's pipelines round as the runtime's default, toward zero, whatever the descriptor asks, and a pipeline asked for mode 2, to nearest even, would round toward zero | a render, mesh and compute pipeline create's rounding mode on the wire, which the runtime takes |
 /// | `maximumConcurrentCompilationTaskCount` | the guest's own logical processor count, its `hw.logicalcpu`, at either state of `shouldMaximizeConcurrentCompilation`, which the guest's device reads in the guest (the bundle's `rgfxConcurrentCompilationTaskCount`) | nothing: a choice, the one count both Macs measured answer at YES, and the M3 Max's at NO, where the 2019 MacBook Pro's GPUs answer 2 |
+/// | `location`, `locationNumber`, `maxTransferRate` | for an x86-64 guest a card in the first slot, and its link's rate where it has memory of its own; for an arm64 guest the platform's, none ([`lane_location`]) | nothing: where the guest finds the device |
 /// | `recommendedMaxWorkingSetSize` | on a GPU that shares the CPU's memory, three quarters of the guest's RAM rounded down to 16 KiB, or the platform's where that is less or the host maps no RAM; on a GPU of its own memory the platform's ([`lane_working_set`]) | nothing: a choice |
 /// | `maxBufferLength` | the platform's, but at most three quarters of `recommendedMaxWorkingSetSize`, rounded down to 16 KiB, and at most 2 GiB ([`lane_max_buffer_length`], [`BUFFER_LENGTH_CAP`]) | nothing: a choice, under the most the platform's shaders address in a buffer |
 /// | `isFramebufferReadSupported` (SPI) | no for an x86-64 guest; the platform's for an arm64 guest ([`lane_flags`]) | nothing: a choice |
@@ -625,17 +626,45 @@ fn lane_feature_sets(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCa
     identity
 }
 
+/// `MTLDeviceLocationSlot`.
+const LOCATION_SLOT: u64 = 1;
+/// The bytes a second of a PCI Express 3.0 link of 16 lanes, a Mac Pro's slot, by its clock alone.
+const SLOT_RATE: u64 = 16_000_000_000;
+
+/// `identity` with `location`, `locationNumber` and `maxTransferRate` for a guest of `guest`'s
+/// architecture. An x86-64 guest finds the device as a PCI card, so Metal's answer is a slot
+/// (`MTLDeviceLocationSlot`), the first, as the guest has no other GPU, and the most a Mac Pro's
+/// slot brings to a card's own memory, or 0 where the GPU has none.
+///
+/// VideoToolbox goes by the slot. On a GPU in one it gives an encoder's session the GPU's registry
+/// ID, and AppleGVA's H.264 encoder then lists 420v and 420f alone as what it takes, so
+/// VideoToolbox converts an app's 2vuy pictures. For a built-in GPU AppleGVA lists 2vuy too on
+/// every Mac but the two that have no GPU beside AMD's, the iMac Pro and the 2019 Mac Pro, and
+/// then refuses each such picture (read in macOS 26.7.2's AppleGVA and VideoToolbox).
+///
+/// Metal gives these answers of Intel Macs' GPUs alone: an arm64 guest keeps the platform's.
+fn lane_location(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCaps {
+    if guest == GuestArch::X86_64 {
+        let unified = identity.flags.has_unified_memory == Some(true);
+        let z = &mut identity.sizes;
+        z.location = Some(LOCATION_SLOT);
+        z.location_number = Some(1);
+        z.max_transfer_rate = Some(if unified { 0 } else { SLOT_RATE });
+    }
+    identity
+}
+
 /// The device-info caps blob for `caps` and `identity`, for a guest of `guest`'s architecture with
 /// `guest_ram` bytes of RAM where the host maps it: every value the guest bundle reads once at
 /// init, the host device's answers but where the lane's own differ ([`lane`],
-/// [`lane_feature_sets`], [`lane_flags`]).
+/// [`lane_feature_sets`], [`lane_location`], [`lane_flags`]).
 pub fn device_info(
     caps: &DeviceCaps,
     identity: IdentityCaps,
     guest: GuestArch,
     guest_ram: Option<u64>,
 ) -> RgfxDeviceInfo {
-    let identity = lane_feature_sets(lane(identity, guest_ram), guest);
+    let identity = lane_location(lane_feature_sets(lane(identity, guest_ram), guest), guest);
     let mut info = RgfxDeviceInfo {
         version: RGFX_DEVICE_INFO_VERSION,
         registry_id: caps.registry_id,
@@ -984,6 +1013,34 @@ mod tests {
             (2, Some(0)),
             "the M3 Max's"
         );
+    }
+
+    /// An x86-64 guest's device is a card in the first slot, neither removable nor headless, with
+    /// a rate where it has memory of its own; an arm64 guest's location is the platform's
+    /// ([`lane_location`])
+    #[test]
+    fn an_x86_64_guests_device_is_a_card_in_a_slot() {
+        let p = Arc::new(FakePlatform::new());
+        let caps = p.device().caps();
+        let answers = |unified: bool, guest: GuestArch| {
+            let mut identity = p.device().identity_caps();
+            identity.flags.has_unified_memory = Some(unified);
+            let info = device_info(&caps, identity, guest, None);
+            // The second to the fourth of the sizes; isHeadless and isRemovable.
+            let (sizes, flags) = (info.sizes, info.identity_flags);
+            ([sizes[1], sizes[2], sizes[3]], [flags[1], flags[2]])
+        };
+        assert_eq!(
+            answers(false, GuestArch::X86_64),
+            ([1, 1, 16_000_000_000], [0, 0])
+        );
+        assert_eq!(answers(true, GuestArch::X86_64), ([1, 1, 0], [0, 0]));
+        let z = p.device().identity_caps().sizes;
+        let platforms = [z.location, z.location_number, z.max_transfer_rate];
+        for unified in [false, true] {
+            let (sizes, _) = answers(unified, GuestArch::Arm64);
+            assert_eq!(sizes, platforms.map(Option::unwrap_or_default));
+        }
     }
 
     /// An Apple family keeps the platform's yes only while the lane carries every piece of its
@@ -1398,9 +1455,9 @@ mod tests {
 
     /// `isFramebufferReadSupported` follows the guest: an x86-64 guest's device answers no, an
     /// arm64 guest's the platform's (the fake's yes, a platform's no as no), and the arm64 guest's
-    /// blob differs from the x86-64 guest's in that answer's byte and in the answer of
-    /// `macOS_ReadWriteTextureTier2` (10002, [`lane_feature_sets`]) alone; a config that names
-    /// none serves an x86-64 guest
+    /// blob differs from the x86-64 guest's in that answer's byte, in the answer of
+    /// `macOS_ReadWriteTextureTier2` (10002, [`lane_feature_sets`]) and in where the device is
+    /// ([`lane_location`]) alone; a config that names none serves an x86-64 guest
     #[test]
     fn framebuffer_read_follows_the_guest() {
         // is_framebuffer_read_supported, third of the flags.
@@ -1416,7 +1473,9 @@ mod tests {
         let at = std::mem::offset_of!(RgfxDeviceInfo, flags) + FRAMEBUFFER_READ;
         let tier2 = FEATURE_SETS.iter().position(|&s| s == 10002).unwrap();
         let tier2 = std::mem::offset_of!(RgfxDeviceInfo, feature_set_answers) + tier2;
-        let differ: Vec<usize> = (x86.as_bytes().iter().zip(arm64.as_bytes()))
+        let mut elsewhere = arm64;
+        elsewhere.sizes[1..=3].copy_from_slice(&x86.sizes[1..=3]);
+        let differ: Vec<usize> = (x86.as_bytes().iter().zip(elsewhere.as_bytes()))
             .enumerate()
             .filter(|(_, (a, b))| a != b)
             .map(|(k, _)| k)
@@ -1503,13 +1562,13 @@ mod tests {
         identity.families[8] = None;
         identity.feature_sets[0] = None;
         identity.flags.is_low_power = None;
-        identity.sizes.location = None;
+        identity.sizes.peer_group_id = None;
         let info = device_info(&caps, identity.clone(), GuestArch::X86_64, None);
         assert_eq!(family(&info, -1009), Some(0));
         assert_eq!(family(&info, 1009), Some(0));
         assert_eq!(feature_set(&info, 0), Some(0));
         assert_eq!(info.identity_flags[0], 0);
-        assert_eq!(info.sizes[1], 0);
+        assert_eq!(info.sizes[4], 0);
         // A present yes still reads 1.
         caps.families[6] = Ok(true);
         assert_eq!(
