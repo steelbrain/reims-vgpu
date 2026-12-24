@@ -180,40 +180,6 @@ mod tests {
         SerialQueue::new(&StdThreads, label)
     }
 
-    /// What a block autoreleases outside any unit goes once its queue ran dry, the worker still
-    /// there
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn what_a_block_autoreleases_goes_once_the_queue_ran_dry() {
-        use objc2::rc::Retained;
-        use objc2::runtime::NSObject;
-
-        fn retain_count(o: &NSObject) -> usize {
-            // SAFETY: `-retainCount` of a live object.
-            unsafe { objc2::msg_send![o, retainCount] }
-        }
-
-        let object = NSObject::new();
-        let alone = retain_count(&object);
-        let lent = Retained::into_raw(object.clone()).expose_provenance();
-        let queue = q("test.autorelease");
-        let (tx, rx) = mpsc::channel();
-        queue.exec_async(move || {
-            let lent = std::ptr::with_exposed_provenance_mut::<NSObject>(lent);
-            // SAFETY: the reference `into_raw` gave up, taken back once.
-            let lent = unsafe { Retained::from_raw(lent) }.unwrap();
-            let pooled = Retained::autorelease_ptr(lent);
-            // SAFETY: the pool's reference holds the object until the block has returned.
-            tx.send(retain_count(unsafe { &*pooled })).unwrap();
-        });
-        assert_eq!(rx.recv_timeout(WAIT).unwrap(), alone + 1);
-        let popped = (0..10_000).any(|_| {
-            std::thread::sleep(Duration::from_millis(1));
-            retain_count(&object) == alone
-        });
-        assert!(popped);
-    }
-
     /// Blocks run in submission order
     #[test]
     fn async_fifo_order() {

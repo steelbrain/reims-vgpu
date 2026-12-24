@@ -163,6 +163,40 @@ mod tests {
         go_tx.send(()).unwrap();
     }
 
+    /// What a queue's block autoreleases outside any unit goes once the queue ran dry, its worker
+    /// still there
+    #[test]
+    fn what_a_block_autoreleases_goes_once_its_queue_ran_dry() {
+        use crate::core::rt::SerialQueue;
+        use objc2::rc::Retained;
+        use objc2::runtime::NSObject;
+
+        fn retain_count(o: &NSObject) -> usize {
+            // SAFETY: `-retainCount` of a live object.
+            unsafe { objc2::msg_send![o, retainCount] }
+        }
+
+        let object = NSObject::new();
+        let alone = retain_count(&object);
+        let lent = Retained::into_raw(object.clone()).expose_provenance();
+        let queue = SerialQueue::new(&MacThreads::new(), "test.autorelease");
+        let (tx, rx) = mpsc::channel();
+        queue.exec_async(move || {
+            let lent = std::ptr::with_exposed_provenance_mut::<NSObject>(lent);
+            // SAFETY: the reference `into_raw` gave up, taken back once.
+            let lent = unsafe { Retained::from_raw(lent) }.unwrap();
+            let pooled = Retained::autorelease_ptr(lent);
+            // SAFETY: the pool's reference holds the object until the block has returned.
+            tx.send(retain_count(unsafe { &*pooled })).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), alone + 1);
+        let popped = (0..10_000).any(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            retain_count(&object) == alone
+        });
+        assert!(popped);
+    }
+
     /// An exception out of a block of core's, which has no frame that catches: the search phase
     /// finds no handler, so nothing unwinds (a capture's drop never
     /// runs) and the process dies through the host's uncaught-exception handler. On a named

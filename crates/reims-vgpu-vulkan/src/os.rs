@@ -50,7 +50,6 @@ use macos as host_os;
 #[cfg(windows)]
 use windows as host_os;
 
-use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -143,12 +142,12 @@ pub(crate) use host_os::{learn_dma_buf_granule, views_need_files};
 pub(crate) use macos::{pool_pop, pool_push};
 /// An autorelease pool's push: nothing where no Objective-C runs, its token null.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn pool_push() -> *mut c_void {
+pub(crate) fn pool_push() -> *mut std::ffi::c_void {
     std::ptr::null_mut()
 }
 /// An autorelease pool's pop: nothing where no Objective-C runs.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn pool_pop(_token: *mut c_void) {}
+pub(crate) fn pool_pop(_token: *mut std::ffi::c_void) {}
 /// The Objective-C message layer the window's AppKit side sends through, on macOS
 /// (`os/macos/msg.rs`).
 #[cfg(target_os = "macos")]
