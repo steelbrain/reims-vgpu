@@ -295,7 +295,8 @@ void link()
 	check(a[0] == 3 && a[8] == 1 && rwlnGet<uint32_t>(a, 0x10) == 0xe0821803, "the adapter is there");
 	std::vector<uint8_t> can(kIs.capabilities + 1, 0xee);
 	rwlnPutCapabilities(can.data());
-	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == 0x02 && can[0x17] == 0, "what the adapter can do");
+	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == (RWLN_MACOS >= 26 ? 0x0a : 0x02) && can[0x17] == 0,
+	      "what the adapter can do");
 	check(can[0x18] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past macOS 15's block");
 	const auto does = [&](uint32_t bit) { return (can[4 + bit / 8] >> bit % 8 & 1) != 0; };
 	check(does(14) && !does(7) && !does(33), "WPA2, but no hotspot and none of WPA3's fast roaming");
