@@ -66,6 +66,15 @@ constexpr RgfxDisplayChromaticity kRgfxDisplayGreen = {3000, 6000};
 constexpr RgfxDisplayChromaticity kRgfxDisplayBlue = {1500, 600};
 constexpr RgfxDisplayChromaticity kRgfxDisplayWhite = {3127, 3290};
 
+// The display's gamma in hundredths: the EDID an x86-64 guest reads carries it less 1.00, and an
+// arm64 guest's DisplayAttributes in 16.16.
+constexpr uint32_t kRgfxDisplayGamma = 220;
+
+constexpr uint32_t rgfxDisplayGammaFixed()
+{
+	return ((kRgfxDisplayGamma << 16) + 50) / 100;
+}
+
 // The x86-64 framebuffer's connection flags (IOFramebuffer's kConnectionFlags): built in
 // (IOGraphicsTypes.h's kIOConnectionBuiltIn), as a Mac's own panel is; the VM's window is the
 // machine's one screen. x86-64 macOS picks the default scale of a built-in display by its
@@ -137,7 +146,7 @@ inline void rgfxDisplayEdid(uint8_t *b, uint32_t displayId, uint32_t scale120ths
 	                                                        scale120ths));
 	b[22] = static_cast<uint8_t>(rgfxDisplayEdidCentimetres(kRgfxDisplayEdidReferenceHeight,
 	                                                        scale120ths));
-	b[23] = 120;  // gamma 2.2
+	b[23] = static_cast<uint8_t>(kRgfxDisplayGamma - 100);
 	b[24] = 0x04; // RGB 4:4:4, sRGB the default colour space
 
 	// sRGB's primaries and D65 white, 10 bits each.

@@ -649,9 +649,8 @@ void putDictionary(OSDictionary *dict, const char *key, OSDictionary *value)
 	}
 }
 
-// A colour's point as DisplayAttributes gives it: X and Y in 16.16 fixed point, and a Gamma of 1.0
-// in 16.16, as Apple's paravirtual display gives its own (AppleParavirtGPU, macOS
-// 27.0.1).
+// A colour's point as DisplayAttributes gives it: X, Y and the display's gamma, each in 16.16.
+// ColorSync makes the display's profile from them.
 OSDictionary *colorPoint(RgfxDisplayChromaticity c)
 {
 	OSDictionary *dict = OSDictionary::withCapacity(3);
@@ -659,7 +658,7 @@ OSDictionary *colorPoint(RgfxDisplayChromaticity c)
 		return nullptr;
 	putNumber(dict, "X", (c.x * 65536 + 5000) / 10000);
 	putNumber(dict, "Y", (c.y * 65536 + 5000) / 10000);
-	putNumber(dict, "Gamma", 0x10000);
+	putNumber(dict, "Gamma", rgfxDisplayGammaFixed());
 	return dict;
 }
 

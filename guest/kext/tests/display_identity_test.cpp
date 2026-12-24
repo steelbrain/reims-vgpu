@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 namespace {
 
@@ -50,6 +53,7 @@ void edidBlock()
 			check(serial == ((0x5247u << 16) | (id + 1)), "the serial names the display", "edid");
 			check(b[17] == 36 && b[18] == 1 && b[19] == 4, "made in 2026, EDID 1.4", "edid");
 			check(b[20] == 0xa5 && b[24] == 0x04, "digital, 8 bits, sRGB the default", "edid");
+			check(b[23] == 120, "a gamma of 2.2", "edid");
 			// Red's and green's low bits, blue's and white's, then the high eight bits of red x,
 			// red y, green x, green y, blue x, blue y, white x and white y. An EDID that says
 			// sRGB is its default colour space gives sRGB's points: these ten bytes.
@@ -139,10 +143,23 @@ void edidIdentity()
 	check(std::memcmp(one, two, sizeof(one)) != 0, "another display: another EDID", "identity");
 }
 
+// An arm64 guest's display says the same gamma as an x86-64 guest's, in 16.16. With another one
+// ColorSync's profile of the display carries a curve of its own, and an app that sets, dims or
+// tints the screen's curve starts from that one, not from the straight line it finds on a Mac.
+void gamma()
+{
+	check(rgfxDisplayGammaFixed() == 0x23333, "2.2 in 16.16", "gamma");
+	std::ifstream in(std::string(RGFX_KEXT_SRC) + "/ReimsGraphicsMobile.cpp");
+	const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	check(src.find("putNumber(dict, \"Gamma\", rgfxDisplayGammaFixed());") != std::string::npos,
+	      "DisplayAttributes carries it", "gamma");
+}
+
 } // namespace
 
 int main()
 {
+	gamma();
 	connectionFlags();
 	edidBlock();
 	edidSize();
