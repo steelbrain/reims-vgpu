@@ -126,6 +126,9 @@ EXPECTED["13"] = EXPECTED["12"] = {
 }
 # macOS 11's controller has 16 bytes more, and no other slots.
 EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
+# Methods of the family's own that answer nothing where it needs something: a kext that leaves one
+# to it panics the kernel.
+ANSWERED = {"14": {"ReimsWlan": ["__ZN9ReimsWlan16getDriverTextLogEv"]}}
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
 
@@ -141,7 +144,8 @@ def main(argv):
     release = argv[1]
     here = on_arm64 if argv[2] == "arm64e" else lambda slot: slot
     with open(argv[3], encoding="utf-8") as file:
-        built = {c["name"]: c for c in json.load(file)["classes"]}
+        recorded = json.load(file)
+    built = {c["name"]: c for c in recorded["classes"]}
     errors, checks = [], 0
 
     def check(ok, what):
@@ -162,6 +166,10 @@ def main(argv):
     if release in REQUESTS:
         requests = built.get("IO80211InfraProtocol", {"slots": []})["slots"][here(REQUESTS[release]):]
         check(requests and set(requests) == {PURE}, "a request is not pure")
+    consumers = {c["name"]: c["slots"] for c in recorded["consumers"]}
+    for name, methods in ANSWERED.get(release, {}).items():
+        for method in methods:
+            check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
     for error in errors:
         print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)
     if errors:
