@@ -207,7 +207,8 @@ pub unsafe extern "C" fn rvg_station_reset(station: *mut RvgStation) {
 
 /// Takes the word the guest's driver wrote to `RWL_REG_DRIVER`, for the log alone: whether it
 /// knows the guest's macOS and has started. Nothing else goes by it, and any value is taken. The
-/// host passes on one for each boot of the guest. On any thread. Calls back: never.
+/// host passes on one for each boot of the guest, and 0 as the machine is reset after one. On any
+/// thread. Calls back: never.
 ///
 /// # Safety
 /// `station` is a live station handle.

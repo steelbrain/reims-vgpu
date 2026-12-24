@@ -358,7 +358,8 @@ out of its sight: macOS leaves a network by itself where it heard nothing of the
 
 The guest's driver says once a boot whether it knows the guest's macOS and has started
 (`RWL_REG_DRIVER`), and QEMU passes that on with `rvg_station_driver`. It is a line in the log, by
-which reims-ctl says why a VM has no Wi-Fi, and changes nothing else.
+which reims-ctl says why a VM has no Wi-Fi, and changes nothing else. A reset of the machine takes the
+word back: QEMU passes on 0.
 
 ### The guest's Shared pool
 

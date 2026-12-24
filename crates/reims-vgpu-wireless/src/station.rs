@@ -580,9 +580,10 @@ impl Station {
 
     /// Takes the word of the guest's driver on how it stands with its macOS (`RWL_DRIVER_*`), for
     /// the log alone: a report has it from there. None of these lines says that the driver used the
-    /// card.
+    /// card. 0 takes the word back, as the machine is reset.
     pub fn driver(&self, word: u32) {
         let said = match word {
+            0 => "nothing yet, as the VM starts again",
             RWL_DRIVER_STARTS => "it knows this macOS, and has started",
             RWL_DRIVER_SAME_TYPES => {
                 "it does not know this macOS, whose Wi-Fi types it knows, and does not start"

@@ -1924,6 +1924,7 @@ fn the_drivers_word_is_told_in_a_line() {
         RWL_DRIVER_SAME_TYPES,
         RWL_DRIVER_OTHER_TYPES,
         RWL_DRIVER_NO_TYPES,
+        0,
         5,
         u32::MAX,
     ];
@@ -1942,6 +1943,7 @@ fn the_drivers_word_is_told_in_a_line() {
             "it does not know this macOS, whose Wi-Fi types it knows, and does not start",
             "it does not know this macOS, which has other Wi-Fi types, and does not start",
             "it does not know this macOS, could not compare its Wi-Fi types, and does not start",
+            "nothing yet, as the VM starts again",
             "a word this reims-vgpu does not know",
             "a word this reims-vgpu does not know",
         ]
