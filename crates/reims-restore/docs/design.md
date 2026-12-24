@@ -522,8 +522,10 @@ Each image is read where it lies, as the disk is written: nothing is unpacked to
   `fsck_apfs` as written, and again after macOS wrote 1 GiB and 3000 files to each and deleted
   half of the 3000, and the 2000 files read back as written **[measured, TCG on an x86-64 Linux
   host]**. At 128 and 2048 GiB what macOS wrote read back the same after a remount; at 2840 GiB
-  that was not run, nor was an `fsck_apfs` after the remount at any size, nor a boot from a disk
-  of 2048 or 2840 GiB.
+  that was not run, nor was an `fsck_apfs` after the remount at any size. macOS 15.6.1 restored onto
+  a disk of 2840 GiB made its Data volume in its first boot and reached Setup Assistant, and did
+  again when it was started after a forced stop, with 19 GiB of the sparse disk in use **[measured
+  once, HVF on an M3 Max]**.
 - SIGINT or SIGTERM cancels a restore from the CLI, and the temporary files are removed. The
   restore stops between steps, and inside the containers' write, whose seal reads the whole
   system volume and whose copies write every file: the seal's read asks before each file and
