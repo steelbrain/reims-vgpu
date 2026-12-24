@@ -136,7 +136,8 @@ pub struct Inputs<'a> {
     pub recovery_os_policy: Arc<[u8]>,
     pub ronh: String,
     /// The main container's partition GUID, which EACS's cookie names, where the guest's first
-    /// boot is to make the Data volume itself ([`eacs_cookie`]); `None` where the VM keeps one.
+    /// boot is to make the Data volume itself ([`eacs_cookie`]); `None` where the VM keeps one,
+    /// which that boot brings to the new macOS ([`migration_cookie`]).
     pub eacs_store: Option<Uuid>,
     /// What an upgraded VM keeps of its old Preboot ([`crate::upgrade`]), each after its parent:
     /// one of a path the restore writes itself stays out.
@@ -172,6 +173,23 @@ pub fn eacs_cookie(group: Uuid, store: Uuid) -> Arc<[u8]> {
     let mut d = Dictionary::new();
     d.insert("MigrationMode".into(), Value::Integer(2.into()));
     d.insert("MobileObliterationOptions".into(), Value::Dictionary(o));
+    xml_plist::to_xml(&Value::Dictionary(d)).into()
+}
+
+/// Where an upgrade puts the cookie of macOS's own migration, under the volume group's directory in
+/// the main container's Preboot.
+pub const MIGRATION_COOKIE: &str = "var/db/.com.apple.templatemigration";
+
+/// The cookie that has the guest's first boot bring the Data volume it finds to the macOS it now
+/// has, as after an update of macOS's own. `launchd` starts that boot in the mode "migration", and
+/// BaseSystem's `migrationModeSwitcher` reads `MigrationMode`: 0 starts `templateMigrator`, which
+/// sets the volume's content aside, copies the new macOS's `/System/Library/Templates/Data` in its
+/// place, moves what is the user's back and deletes the rest and the cookie. Without it the volume
+/// keeps the old macOS's part of `/Library` and `/private`, and 27.3.1 calls 26.6.2's XProtect
+/// damaged at the login **\[measured\]** (docs/design.md, "Upgrading a VM").
+pub fn migration_cookie() -> Arc<[u8]> {
+    let mut d = Dictionary::new();
+    d.insert("MigrationMode".into(), Value::Integer(0.into()));
     xml_plist::to_xml(&Value::Dictionary(d)).into()
 }
 
@@ -518,12 +536,13 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     }
     let staging = format!("staging/{boot}");
     pb.dirs(&staging, 0o755);
-    if let Some(store) = i.eacs_store {
-        let cookie = Data::Bytes(eacs_cookie(i.group, store));
-        pb.at(&g)
-            .dirs("var/db", 0o755)
-            .file(EACS_COOKIE, cookie, 0o644);
-    }
+    let (path, cookie) = match i.eacs_store {
+        Some(store) => (EACS_COOKIE, eacs_cookie(i.group, store)),
+        None => (MIGRATION_COOKIE, migration_cookie()),
+    };
+    pb.at(&g)
+        .dirs("var/db", 0o755)
+        .file(path, Data::Bytes(cookie), 0o644);
     for e in &i.records {
         pb.add(&e.path, e.node.clone(), e.mode, (e.uid, e.gid));
     }
@@ -757,6 +776,37 @@ mod tests {
             Content::Entries(e) => e.iter().map(|e| (e.path.clone(), e.clone())).collect(),
             _ => Default::default(),
         }
+    }
+
+    /// Where the VM keeps its Data volume: the cookie of macOS's migration and not EACS's, which
+    /// would erase the volume, and the restore's own cookie over one the old Preboot held.
+    #[test]
+    fn a_kept_data_volume_is_migrated_and_not_erased() {
+        let bm = BuildManifest::parse(&manifest()).unwrap();
+        let names = names();
+        let has = |_: &str| true;
+        let mut i = inputs(&bm, &names, &has);
+        i.eacs_store = None;
+        let g = i.group.to_string().to_uppercase();
+        let old = |path: &str| Entry {
+            path: format!("{g}/{path}"),
+            node: Node::File(Data::Bytes(b"old".as_slice().into())),
+            mode: 0o600,
+            uid: 0,
+            gid: 0,
+        };
+        i.records = vec![old(MIGRATION_COOKIE), old("var/db/AllUsersInfo.plist")];
+        let pb = by_path(&plan(&i).unwrap().main[1]);
+        assert!(!pb.contains_key(&format!("{g}/{EACS_COOKIE}")));
+        assert!(pb.contains_key(&format!("{g}/var/db/AllUsersInfo.plist")));
+        let e = &pb[&format!("{g}/{MIGRATION_COOKIE}")];
+        assert_eq!((e.mode, e.uid, e.gid), (0o644, 0, 0));
+        let Node::File(Data::Bytes(b)) = &e.node else {
+            panic!("{:?}", e.node)
+        };
+        let v = Value::from_reader_xml(&b[..]).unwrap();
+        let mode = v.as_dictionary().unwrap().get("MigrationMode");
+        assert_eq!(mode, Some(&Value::Integer(0.into())));
     }
 
     /// No Data volume, and the cookie that has the first boot make it by EACS, naming the group

@@ -503,8 +503,16 @@ holds of its own. The VM is only read.
   SFR manifest. The new LocalPolicies are signed for the policy nonces NVRAM has, so the first start
   needs no change of them.
 
-There is no EACS: the Data volume is there, and macOS runs its own migration at the first start, as
-after an update of its own. Refused are an encrypted Data volume, one with snapshots, a disk whose
+There is no EACS: the Data volume is there. In its place Preboot gets `/<G>/var/db/
+.com.apple.templatemigration`, an XML plist with `MigrationMode` 0 (`plan::migration_cookie`), which
+asks for macOS's own migration: the first start is in the boot mode `migration`, and BaseSystem's
+`migrationModeSwitcher` runs `templateMigrator`, which sets the Data volume's content aside, copies
+the new macOS's `/System/Library/Templates/Data` in its place and moves back what is the user's
+**[read from 27.3.1's code]**. Without it `/Library/Apple`, `/private/etc` and the rest of the old
+macOS's template stay, and 27.3.1 says at the login that XProtect is damaged, as 26.6.2's is
+**[measured]**. SIP lets nothing in macOS write the file, so only an upgrade from outside can.
+
+Refused are an encrypted Data volume, one with snapshots, a disk whose
 guest was not shut down (its block 0 is not the newest checkpoint), and any volume role, feature,
 flag or keybag entry not known here.
 

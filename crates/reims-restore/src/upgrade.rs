@@ -13,7 +13,8 @@
 //!   LocalPolicies are bound to.
 //!
 //! The System volume, the boot objects, Recovery, the iBoot system container and the recoveryOS
-//! container are the new macOS's, as a restore writes them. There is no EACS.
+//! container are the new macOS's, as a restore writes them. There is no EACS: Preboot asks the first
+//! boot for macOS's own migration of the Data volume instead ([`crate::plan::migration_cookie`]).
 
 use std::collections::BTreeMap;
 use std::fs::File;
