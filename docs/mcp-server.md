@@ -27,7 +27,7 @@ prints (`where.exe reims-ctl` on Windows).
 | Tools | What they do |
 |---|---|
 | `list_vms`, `vm_status` | say which VMs there are and how they are |
-| `start_vm`, `stop_vm`, `suspend_vm`, `resume_vm` | the same as the commands of those names |
+| `start_vm`, `stop_vm`, `suspend_vm`, `resume_vm` | the same as the commands of those names. In an Intel Mac guest `start_vm` answers with a picture once macOS shows its login window or desktop, or after 45 seconds unless told otherwise |
 | `checkpoint`, `go_back` | keep a running VM as it is, with its open apps, and put it back to that later. What it was before going back is kept too |
 | `screenshot` | a picture of a display, at the size the client asks for, or of one part of it. It can also save one to a new PNG file |
 | `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |

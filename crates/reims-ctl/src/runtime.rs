@@ -3845,23 +3845,25 @@ pub fn end_with_session(vm: &Vm, within: Duration, progress: impl FnMut(&str)) -
     stop(vm, !answers, Some(within), progress)
 }
 
-/// Whether the running `vm` has no macOS up that could shut down: it is at its firmware or
-/// OpenCore's picker, or macOS's kernel has not started the graphics driver yet, which takes the
-/// display changes (reims-graphics-pci's `display-changes`) as it starts, and lets them go at a
-/// reset. Drivers from before that look the same. False where the device can't tell: an arm64
-/// VM's, whose displays have no connected state, VMware SVGA's, an older QEMU's, and a QEMU that
-/// does not answer.
+/// Whether the running `vm` has no macOS up that could shut down: its graphics driver has not
+/// started ([`driver_started`]).
 #[cfg(any(target_os = "linux", all(unix, test)))]
 fn no_macos_yet(vm: &Vm) -> bool {
-    let Ok(mut q) = qmp::Qmp::connect(&vm.qmp_socket(), PAUSE_WAIT) else {
-        return false;
-    };
-    let mut get = |property: &str| {
-        let at = json!({ "path": qmp::DISPLAY_PATH, "property": property });
-        q.execute("qom-get", Some(at)).unwrap_or_default()
-    };
-    get("connected").as_u64().is_some_and(|c| c != 0)
-        && get("display-changes").as_bool() == Some(false)
+    driver_started(vm) == Some(false)
+}
+
+/// Whether macOS's kernel has started the graphics driver in the running `vm`, which takes the
+/// display changes (reims-graphics-pci's `display-changes`) as it starts, and lets them go at a
+/// reset: before that the VM is at its firmware, OpenCore's picker or the kernel's start. Drivers
+/// from before that look as if they had not started. `None` where the device can't tell: an arm64
+/// VM's, whose displays have no connected state, VMware SVGA's, an older QEMU's, and a QEMU that
+/// does not answer.
+pub fn driver_started(vm: &Vm) -> Option<bool> {
+    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), PAUSE_WAIT).ok()?;
+    if q.display("connected").ok()?.as_u64()? == 0 {
+        return None;
+    }
+    q.display("display-changes").ok()?.as_bool()
 }
 
 /// How long a stop looks for the VM's control socket: QEMU makes it a moment after its pid file as

@@ -184,11 +184,19 @@ const PLAYS: Duration = Duration::from_secs(4);
 pub struct Watch {
     /// The whole display where `None`.
     pub area: Option<Area>,
+    /// What part of the display has to show something else, as 1 over this.
+    pub part: usize,
     /// How long something has to begin to change.
     pub quiet: Duration,
     /// The longest it all takes.
     pub limit: Duration,
 }
+
+/// The part of a display ([`Watch`]'s `part`) that is more than a caret or a clock.
+pub const SOMETHING: usize = 5000;
+/// The part of a display that is more than macOS's boot screen, a logo and a bar on black, which
+/// changes at most a hundred and fiftieth of one 1920x1080 as it comes, goes and fills.
+pub const ANOTHER_SCREEN: usize = 25;
 
 /// How a display was when [`done`] ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,11 +222,10 @@ pub fn done(
     mut look: impl FnMut() -> Result<Picture>,
 ) -> Result<(Shown, Picture)> {
     let began = Instant::now();
-    // More than a caret or a clock, which `was` may be older than by minutes.
     let differs = |now: &Picture| {
         was.is_none_or(|was| {
             let parts = squares(was, now, watch.area);
-            parts.is_none_or(|n| 5000 * n.iter().sum::<usize>() > pixels(now, watch.area))
+            parts.is_none_or(|n| watch.part * n.iter().sum::<usize>() > pixels(now, watch.area))
         })
     };
     let mut last = look()?;
@@ -923,7 +930,13 @@ mod tests {
                         Ok(looks(n))
                     };
                     let began = Instant::now();
-                    let watch = Watch { area, quiet, limit };
+                    let part = SOMETHING;
+                    let watch = Watch {
+                        area,
+                        part,
+                        quiet,
+                        limit,
+                    };
                     let (came, _) = done(Some(was), watch, &|| false, look).unwrap();
                     assert_eq!(came, shown, "{i}");
                     assert!(began.elapsed() >= least, "{i}");
@@ -932,6 +945,7 @@ mod tests {
         });
         let watch = Watch {
             area: None,
+            part: SOMETHING,
             quiet: s(2),
             limit: s(2),
         };

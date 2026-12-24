@@ -108,6 +108,10 @@ const STATE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// not get the answer that names what holds the shutdown up.
 const STOP_WAIT: u64 = 45;
 
+/// How many seconds a start waits for macOS to be up where the call does not say, under the same
+/// 60 s. macOS 11.7.11 and 26.7.2 took 17 to 28 s to their login window or desktop.
+const START_WAIT: u64 = 45;
+
 /// What the server tells a client of itself.
 const INSTRUCTIONS: &str = "\
 Works macOS virtual machines made with reims-ctl: their screens, mouse and keyboard, and starting \
@@ -450,13 +454,16 @@ fn tools() -> Vec<Value> {
         tool(
             "start_vm",
             false,
-            "Start a VM, or bring a suspended one back where it was. It answers once the VM runs; \
-             macOS takes up to a minute more to show its login window or desktop",
+            "Start a VM, or bring a suspended one back where it was. It answers with a picture \
+             once macOS shows its login window or desktop. Where it can't tell, as in an arm64 VM, \
+             it says so and answers once the VM runs",
             json!({
                 "vm": vm,
                 "headless": { "type": "boolean", "description":
                     "Open no window on this computer (default false). Pictures and input work \
-                     either way" }
+                     either way" },
+                "wait": { "type": "integer", "minimum": 0, "maximum": 300, "description":
+                    "How many seconds to wait for macOS to be up (default 45)" }
             }),
             &["vm"],
         ),
@@ -507,7 +514,7 @@ fn tools() -> Vec<Value> {
             "go_back",
             false,
             "Put a VM back to a checkpoint, with what was open then. What it is now is kept as a \
-             checkpoint of its own first, which the answer names. Take a screenshot after it",
+             checkpoint of its own first, which the answer names. It answers with a picture",
             json!({
                 "vm": vm,
                 "name": { "type": "string", "description": "The checkpoint's name" }
@@ -765,6 +772,7 @@ struct Start {
     vm: String,
     #[serde(default)]
     headless: bool,
+    wait: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1170,30 +1178,29 @@ impl Server {
                 let a: OfVm = read(name, args)?;
                 self.status(&a.vm)
             }
-            "start_vm" => {
-                let a: Start = read(name, args)?;
-                let mut ctl = vec!["start", &a.vm];
-                ctl.extend(a.headless.then_some("--headless"));
-                self.state(&a.vm, &ctl)
-            }
+            "start_vm" => self.start(&read(name, args)?, stop),
             "stop_vm" => {
                 let a: Stop = read(name, args)?;
                 self.stop(&a, stop)
             }
             "suspend_vm" | "resume_vm" => {
                 let a: OfVm = read(name, args)?;
-                self.state(&a.vm, &[name.trim_end_matches("_vm"), &a.vm])
+                let said = self.state(&a.vm, &[name.trim_end_matches("_vm"), &a.vm])?;
+                Ok(vec![text(said)])
             }
             "checkpoint" => {
                 let a: Checkpoint = read(name, args)?;
                 self.running(&a.vm)?;
                 let mut ctl = vec!["snapshot", "take", "--", &a.vm];
                 ctl.extend(a.name.as_deref());
-                self.state(&a.vm, &ctl)
+                Ok(vec![text(self.state(&a.vm, &ctl)?)])
             }
             "go_back" => {
                 let a: GoBack = read(name, args)?;
-                self.state(&a.vm, &["snapshot", "go-back", "--", &a.vm, &a.name])
+                let ctl = ["snapshot", "go-back", "--", &a.vm, &a.name];
+                let said = self.state(&a.vm, &ctl)?;
+                let vm = self.running(&a.vm)?;
+                self.after(&vm, 0, None, None, &said, stop)
             }
             "screenshot" => self.screenshot(read(name, args)?),
             "click" => {
@@ -1403,13 +1410,94 @@ impl Server {
 
     /// Runs the reims-ctl command `args`, which changes `vm`'s state, and gives what it said and
     /// the state after. It is not cut short: a start left half done is no use to anyone.
-    fn state(&self, vm: &str, args: &[&str]) -> Result<Vec<Value>> {
+    fn state(&self, vm: &str, args: &[&str]) -> Result<String> {
         self.open(vm)?;
         let (ended, said) = self.ctl(args, STATE_LIMIT, &|| false)?;
         match ended {
-            Some(true) => Ok(vec![text(format!("{said}\n{}", self.list(Some(vm))?))]),
+            Some(true) => Ok(format!("{said}\n{}", self.list(Some(vm))?)),
             Some(false) => bail!("{said}"),
             None => bail!("it still goes on after 15 minutes: vm_status says how it is\n{said}"),
+        }
+    }
+
+    /// Starts `a.vm`, and waits as long as asked for macOS to be up. A suspended VM comes back as
+    /// it was, and one that ran already is as it is.
+    fn start(&mut self, a: &Start, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
+        let wait = a.wait.unwrap_or(START_WAIT);
+        if wait > 300 {
+            bail!("wait is 0 to 300 seconds, not {wait}");
+        }
+        let vm = self.open(&a.vm)?;
+        let boots = !crate::suspend::saved(&vm) && runtime::pid(&vm).is_none();
+        let mut ctl = vec!["start", &a.vm];
+        ctl.extend(a.headless.then_some("--headless"));
+        let said = self.state(&a.vm, &ctl)?;
+        if wait == 0 {
+            return Ok(vec![text(said)]);
+        }
+        if !boots {
+            return self.after(&vm, 0, None, None, &said, stop);
+        }
+        match self.up(&vm, Duration::from_secs(wait), stop) {
+            Ok((up, now)) => self.answer(&vm, 0, (None, None), &format!("{said}\n{up}"), Ok(now)),
+            Err(e) => Ok(vec![text(format!("{said}\n{e:#}"))]),
+        }
+    }
+
+    /// Waits, for at most `limit`, until macOS shows its login window or desktop in `vm`, which was
+    /// just started: what came of it in words, and the picture at the end.
+    ///
+    /// That is known from the guest's graphics driver: as macOS's kernel starts it, the display
+    /// shows the boot screen, and nothing but the login window, the desktop or the window of an
+    /// installer comes after that. The cursor, which macOS shows for the first time then, would not
+    /// do: at an automatic login of 26.7.2 it came 5 s before the desktop.
+    fn up(&self, vm: &Vm, limit: Duration, stop: &dyn Fn() -> bool) -> Result<(String, Picture)> {
+        let began = Instant::now();
+        let look = || screen::picture(vm, 0, &Cut::default(), &self.dir);
+        let left = || limit.saturating_sub(began.elapsed());
+        let late = || format!("macOS does not show its login window or desktop after {limit:?}");
+        loop {
+            match runtime::driver_started(vm) {
+                Some(true) => break,
+                Some(false) => {}
+                None => bail!(
+                    "this VM's display device can't tell when macOS is up, which takes up to a \
+                     minute more"
+                ),
+            }
+            if left().is_zero() {
+                return Ok((late(), look()?));
+            }
+            screen::rest(screen::LOOK, stop)?;
+        }
+        let mut boot = look()?;
+        loop {
+            let watch = Watch {
+                area: None,
+                part: screen::ANOTHER_SCREEN,
+                quiet: left(),
+                limit: left(),
+            };
+            let (shown, now) = screen::done(Some(&boot), watch, stop, look)?;
+            // macOS took a display size of its own: the boot screen is there still where nearly
+            // all of it has the old one's ground.
+            let ground = boot.rgb.first_chunk::<3>();
+            let of_it = |p: &&[u8; 3]| Some(*p) == ground;
+            let all = now.rgb.as_chunks::<3>().0;
+            let grounds = all.iter().filter(of_it).count();
+            let still_boots = (all.len() - grounds) * screen::ANOTHER_SCREEN < all.len();
+            if now.of != boot.of && still_boots && !left().is_zero() {
+                boot = now;
+                continue;
+            }
+            let s = began.elapsed().as_secs_f64();
+            return Ok((
+                match shown {
+                    Shown::Nothing => late(),
+                    _ => format!("macOS shows its login window or desktop after {s:.0} s"),
+                },
+                now,
+            ));
         }
     }
 
@@ -1533,6 +1621,7 @@ impl Server {
         }
         let watch = Watch {
             area,
+            part: screen::SOMETHING,
             quiet: limit,
             limit,
         };
@@ -1773,6 +1862,7 @@ impl Server {
         }
         let watch = Watch {
             area: None,
+            part: screen::SOMETHING,
             quiet: TO_BEGIN,
             limit: TO_END,
         };
@@ -2563,6 +2653,81 @@ mod tests {
         for new in [between.unwrap(), later.unwrap()] {
             assert!(new.starts_with("shown after "), "{new}");
         }
+    }
+
+    /// macOS is up once its display shows more than the boot screen it had as the driver started:
+    /// neither the bar that fills nor a display size of macOS's own makes it so, nor what the
+    /// firmware showed. Where that does not come in time, the answer says so, and at once where the
+    /// device can't tell.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_answers_once_macos_is_up() {
+        let env = Env::new("mcp-up");
+        // The display at each look since the driver started, its width with it: the grounds, and
+        // the bar's length.
+        type Shows = fn(u32) -> (u32, u8, u32);
+        let desktop: Shows = |n| match n {
+            0..3 => (160, 0, n),
+            3..9 => (200, 0, n),
+            _ => (200, 90, 0),
+        };
+        let resized: Shows = |n| if n < 3 { (160, 0, n) } else { (200, 90, 0) };
+        let stuck: Shows = |n| (160, 0, n % 9);
+        let blind: Shows = |_| (160, 0, 0);
+        let mut said = Vec::new();
+        for (name, shows, connected) in [
+            ("a", desktop, 1),
+            ("b", resized, 1),
+            ("c", stuck, 1),
+            ("d", blind, 0),
+        ] {
+            let vm = register(&env, name);
+            let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+            let socket = vm.qmp_socket_made();
+            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            let (asks, looks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            fake_qmp(&socket, move |asked| {
+                if asked["arguments"]["property"] == "display-changes" {
+                    asks.set(asks.get() + 1);
+                    return json!({ "return": asks.get() > 2 });
+                }
+                if asked["execute"] == "qom-get" {
+                    return json!({ "return": connected });
+                }
+                if asked["execute"] == "screendump" {
+                    let (w, ground, bar) = shows(looks.get());
+                    looks.set(looks.get() + 1);
+                    let mut ppm = format!("P6\n{w} 100\n255\n").into_bytes();
+                    ppm.resize(ppm.len() + w as usize * 100 * 3, ground);
+                    let at = ppm.len() - 3 * bar as usize;
+                    ppm[at..].fill(255);
+                    std::fs::write(asked["arguments"]["filename"].as_str().unwrap(), ppm).unwrap();
+                }
+                json!({ "return": {} })
+            });
+            let limit = Duration::from_secs(if name == "c" { 2 } else { 20 });
+            let up = server(&[]).up(&vm, limit, &|| false);
+            let _ = qemu.kill();
+            let _ = qemu.wait();
+            let _ = std::fs::remove_file(&socket);
+            said.push(up.map_or_else(|e| e.to_string(), |(s, p)| format!("{} {s}", p.of.0)));
+        }
+        for up in &said[..2] {
+            assert!(
+                up.starts_with("200 macOS shows its login window or desktop"),
+                "{up}"
+            );
+        }
+        assert!(
+            said[2].starts_with("160 macOS does not show"),
+            "{}",
+            said[2]
+        );
+        assert!(
+            said[3].contains("can't tell when macOS is up"),
+            "{}",
+            said[3]
+        );
     }
 
     /// A display's picture comes at the size asked, with the view number a click on it takes, and
