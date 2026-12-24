@@ -88,7 +88,12 @@ impl Report {
                 "  STARTED, NOT FINISHED. The last line below says what was running when it ended.\r\n",
             );
         }
-        for line in self.results.iter().chain([&String::new()]).chain(&self.lines) {
+        for line in self
+            .results
+            .iter()
+            .chain([&String::new()])
+            .chain(&self.lines)
+        {
             text.push_str(line);
             text.push_str("\r\n");
         }
@@ -165,7 +170,10 @@ fn every() -> Result<(), String> {
     let folder = me.parent().ok_or("its own folder is not known")?;
     let mut report = Report::new(folder.join("hevctry.txt"))?;
     let (probe, probe_text) = (folder.join("encprobe.exe"), folder.join("encprobe.txt"));
-    let _ = std::fs::write(&probe_text, "encprobe 2, its checks started by hevctry 1\r\n");
+    let _ = std::fs::write(
+        &probe_text,
+        "encprobe 2, its checks started by hevctry 1\r\n",
+    );
     println!("This takes about two minutes. Please leave the window open.\n");
     let build = Command::new("cmd").args(["/c", "ver"]).output();
     report.say(&build.map_or_else(
@@ -292,9 +300,16 @@ fn said(lines: &[String]) -> Came {
 /// GPU did not finish.
 fn tells_a_loss(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    ["887a0005", "887a0006", "887a0007", "887a0020", "gpu did not finish", "device was removed"]
-        .iter()
-        .any(|word| text.contains(word))
+    [
+        "887a0005",
+        "887a0006",
+        "887a0007",
+        "887a0020",
+        "gpu did not finish",
+        "device was removed",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
 }
 
 /// Runs `command`, ended after `most`: its lines, and what `read` makes of them, or what stopped
@@ -314,7 +329,12 @@ fn ran(
         .spawn();
     let mut child = match started {
         Ok(child) => child,
-        Err(why) => return (Vec::new(), Came::Stops(format!("a check did not start: {why}"))),
+        Err(why) => {
+            return (
+                Vec::new(),
+                Came::Stops(format!("a check did not start: {why}")),
+            );
+        }
     };
     // Read as they are written, so that a full pipe holds nobody.
     let reader = |from: Option<Box<dyn Read + Send>>| {
@@ -333,7 +353,9 @@ fn ran(
             Ok(Some(status)) if status.success() => break None,
             Ok(Some(status)) => {
                 let code = status.code().unwrap_or(-1);
-                break Some(format!("the driver crashed (its process ended with {code:#010x})"));
+                break Some(format!(
+                    "the driver crashed (its process ended with {code:#010x})"
+                ));
             }
             Ok(None) if start.elapsed() > most => {
                 let _ = child.kill();
@@ -343,7 +365,10 @@ fn ran(
             Err(why) => break Some(format!("a check's process was lost: {why}")),
         }
     };
-    if broke.as_ref().is_some_and(|why| why.starts_with("no answer")) {
+    if broke
+        .as_ref()
+        .is_some_and(|why| why.starts_with("no answer"))
+    {
         // A process held in the driver may not end; it is not waited for longer than this.
         for _ in 0..100 {
             if !matches!(child.try_wait(), Ok(None)) {
@@ -361,13 +386,18 @@ fn ran(
         Some(why) => Came::Stops(why),
         None if tells_a_loss(&out) => {
             let line = lines.iter().rfind(|line| tells_a_loss(line)).cloned();
-            Came::Stops(format!("the graphics card was lost: {}", line.unwrap_or_default().trim()))
+            Came::Stops(format!(
+                "the graphics card was lost: {}",
+                line.unwrap_or_default().trim()
+            ))
         }
         None => read(&lines),
     };
     // The driver's own words, but for one that names a folder.
     let errors = errors.join().unwrap_or_default();
-    let words = errors.lines().filter(|l| !l.contains(['\\', '/']) && !l.trim().is_empty());
+    let words = errors
+        .lines()
+        .filter(|l| !l.contains(['\\', '/']) && !l.trim().is_empty());
     for (i, line) in words.take(12).enumerate() {
         lines.insert(i, format!("the driver said: {line}"));
     }
@@ -404,7 +434,9 @@ fn reset_since(within: Duration) -> Result<Option<String>, String> {
         return Ok(Some("Windows reset the graphics driver".to_owned()));
     }
     if asked("Application", "Windows Error Reporting", 1001)?.contains("LiveKernelEvent") {
-        return Ok(Some("Windows reports a hang of the graphics card".to_owned()));
+        return Ok(Some(
+            "Windows reports a hang of the graphics card".to_owned(),
+        ));
     }
     Ok(None)
 }
@@ -483,7 +515,10 @@ fn one(luid: &str, depth: &str) -> String {
     println!("both depths listed at a constant QP: {word}");
     let start = Instant::now();
     let result = hevc_trial_of(&display, support);
-    println!("the trial took {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "the trial took {:.0} ms",
+        start.elapsed().as_secs_f64() * 1e3
+    );
     // Asked while the display, and so its device, is there.
     let removed = removed_reason(bytes);
     match (result, removed) {

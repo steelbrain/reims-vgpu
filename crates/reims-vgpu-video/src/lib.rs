@@ -22,10 +22,10 @@ pub mod codec;
 #[cfg(windows)]
 mod com;
 pub mod core;
-#[cfg(windows)]
-pub mod hevctry;
 #[cfg(any(target_os = "linux", windows))]
 mod dl;
+#[cfg(windows)]
+pub mod hevctry;
 #[cfg(windows)]
 pub mod mediafoundation;
 #[cfg(any(target_os = "linux", windows))]

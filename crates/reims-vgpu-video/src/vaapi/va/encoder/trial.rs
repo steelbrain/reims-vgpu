@@ -68,7 +68,9 @@ pub fn hevc_to_try(display: &Display) -> Option<Vec<EncoderSupport>> {
 pub fn hevc_trial(display: &Display) -> Result<(), String> {
     let listed = hevc_to_try(display)
         .ok_or("the driver does not list both HEVC Main and Main 10 at a constant QP")?;
-    listed.iter().try_for_each(|support| hevc_trial_of(display, support))
+    listed
+        .iter()
+        .try_for_each(|support| hevc_trial_of(display, support))
 }
 
 /// [`hevc_trial`] of the one profile of `support`.
