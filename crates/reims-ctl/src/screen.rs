@@ -682,7 +682,14 @@ mod tests {
         let dir = crate::testenv::SocketDir::new("screen-pointer");
         // The displays plugged in, the cursor's, the pointer's, the asks for it the cursor takes to
         // come (`None` where the guest can't move it), then what is set and what is said.
-        type Case = (u32, Option<u32>, u32, Option<usize>, bool, Option<&'static str>);
+        type Case = (
+            u32,
+            Option<u32>,
+            u32,
+            Option<usize>,
+            bool,
+            Option<&'static str>,
+        );
         let cases: [Case; 8] = [
             (0b0001, None, 0, None, false, None),
             (0b0101, Some(0), 0, None, false, None),
