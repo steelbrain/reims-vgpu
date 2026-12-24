@@ -142,18 +142,18 @@ fn used_by(path: &Path, name: &str) -> Result<Option<String>> {
 }
 
 /// Whether a download is writing `path`: an IPSW's part, whose download holds its lock file
-/// (reims-restore's download.rs), or an installer while reims-util downloads into the
-/// installers directory, which it locks.
+/// (reims-restore's download.rs), or an installer or its part while reims-util downloads into the
+/// installers directory, which reims-ctl locks (reims_util.rs).
 fn being_downloaded(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let lock = if let Some(base) = name.strip_suffix(".part") {
-        reims_restore::download::lock_path(path.parent().unwrap_or(Path::new(".")), base)
-    } else if catalog::name_parts(&path.file_name().unwrap_or_default().to_string_lossy()).is_some()
-    {
+    let is_ipsw = |n: &str| catalog::name_parts(n).is_some();
+    let lock = match name.strip_suffix(".part") {
+        Some(ipsw) if is_ipsw(ipsw) => {
+            reims_restore::download::lock_path(path.parent().unwrap_or(Path::new(".")), ipsw)
+        }
         // a whole IPSW is written no more
-        return false;
-    } else {
-        path.with_file_name(".lock")
+        None if is_ipsw(&name) => return false,
+        _ => path.with_file_name(".lock"),
     };
     let Ok(f) = std::fs::OpenOptions::new().read(true).open(&lock) else {
         return false;
@@ -290,5 +290,28 @@ mod tests {
         assert!(!inst.join(ipsw).exists());
         let e = delete("nothing.ipsw").unwrap_err().to_string();
         assert!(e.starts_with("no download is named nothing.ipsw"), "{e}");
+    }
+
+    /// What reims-util writes isn't deleted while a download holds the installers directory's
+    /// lock: neither an installer nor its part, which reims-util renames to it at the end. A
+    /// part a stopped download left is deleted.
+    #[test]
+    fn an_installers_part_is_kept_while_reims_util_downloads() {
+        let _env = crate::testenv::Env::new("downloads-installer-part");
+        let [inst, _] = dirs();
+        std::fs::create_dir_all(&inst).unwrap();
+        let installer = "macOS-Tahoe-26.6.2-25G83-offline-installer.img";
+        let part = &format!("{installer}.part");
+        let lock = std::fs::File::create(inst.join(".lock")).unwrap();
+        lock.try_lock().unwrap();
+        for name in [installer, part] {
+            std::fs::write(inst.join(name), b"i").unwrap();
+            let e = delete(name).unwrap_err().to_string();
+            assert!(e.contains("is being downloaded now"), "{e}");
+            assert!(inst.join(name).exists());
+        }
+        drop(lock);
+        delete(part).unwrap();
+        assert!(!inst.join(part).exists());
     }
 }
