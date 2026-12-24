@@ -26,6 +26,7 @@ mod private;
 mod resets;
 mod run;
 mod wireless;
+pub(crate) use wireless::on_iwd;
 
 #[cfg(windows)]
 pub(crate) use resets::days_from_civil;

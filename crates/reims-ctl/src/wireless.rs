@@ -51,6 +51,8 @@ use std::time::{Duration, Instant};
 pub(crate) const NETWORK_CONTROL: &str = "org.freedesktop.NetworkManager.network-control";
 /// Its polkit action for a scan. An older NetworkManager has none, and lets every session scan.
 pub(crate) const SCAN: &str = "org.freedesktop.NetworkManager.wifi.scan";
+/// Its polkit action for saving a connection every user of the host may use.
+pub(crate) const SAVE_FOR_ALL: &str = "org.freedesktop.NetworkManager.settings.modify.system";
 
 /// QEMU's Wi-Fi card.
 pub const WIFI_DEVICE: &str = "reims-wlan";
@@ -660,6 +662,9 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             if halves.wifi.is_ok() {
                 let held = crate::macos::lately_on(vm);
                 said.extend(no_driver(vm.config.profile, held.as_deref()));
+                if host.os == Os::Linux && crate::logs::on_iwd() {
+                    said.extend(no_new_networks(held.as_deref(), &nmcli));
+                }
             }
             let given =
                 || crate::usb::bluetooth_adapter(&vm.config.usb, &crate::usb::host_devices());
@@ -753,6 +758,27 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     }
     (held.is_none() && profile == Profile::VmappleArm64).then(|| {
         format!("{works}. Any other macOS, 27 too, shows no Wi-Fi and stays on the wired network")
+    })
+}
+
+/// What a VM is told whose host's Wi-Fi runs on iwd, by the macOS its disk holds, `held`. macOS 15
+/// and earlier give a network's key and not its password, and iwd takes a key alone from a network
+/// saved for every user, which NetworkManager may not let this session save. macOS 26 gives the
+/// password.
+fn no_new_networks(held: Option<&[Macos]>, nmcli: &dyn Fn(&[&str]) -> Answer) -> Option<String> {
+    let new = |m: &Macos| crate::reims_util::major(&m.version) >= 26;
+    if held.is_some_and(|held| !held.is_empty() && held.iter().all(new)) {
+        return None;
+    }
+    let asked = ["-t", "-f", "PERMISSION,VALUE", "general", "permissions"];
+    let Answer::Said(permissions) = nmcli(&asked) else {
+        return None;
+    };
+    (permission(&permissions, SAVE_FOR_ALL) != Some("yes")).then(|| {
+        "macOS 15 and earlier can join a Wi-Fi network with a password only once this computer has \
+         joined it: this computer's Wi-Fi runs on iwd, and NetworkManager doesn't let this session \
+         save a network for every user, as iwd needs then. Join the network on this computer first"
+            .into()
     })
 }
 

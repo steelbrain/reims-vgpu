@@ -174,9 +174,14 @@ fn session(over_ssh: bool, kind: Option<&str>) -> &'static str {
     }
 }
 
-/// The program that has NetworkManager's Wi-Fi: iwd where its settings say so, and else
-/// wpa_supplicant. Of its files, the last of the folder that counts most decides.
-fn backend(host: &Host) -> String {
+/// Whether iwd has this computer's Wi-Fi, by NetworkManager's settings.
+pub(crate) fn on_iwd() -> bool {
+    set_to_iwd(&Host::this()) == Some(true)
+}
+
+/// Whether NetworkManager's settings give its Wi-Fi to iwd, where they name a program at all. Of its
+/// files, the last of the folder that counts most decides.
+fn set_to_iwd(host: &Host) -> Option<bool> {
     let of = |path: &str| {
         let text = host.file(path)?;
         text.lines().rev().find_map(|l| {
@@ -189,11 +194,16 @@ fn backend(host: &Host) -> String {
         let conf = names.iter().rev().filter(|n| n.ends_with(".conf"));
         conf.filter_map(|n| of(&format!("{folder}/{n}"))).next()
     };
-    let set = within("etc/NetworkManager/conf.d")
+    within("etc/NetworkManager/conf.d")
         .or_else(|| of("etc/NetworkManager/NetworkManager.conf"))
         .or_else(|| within("run/NetworkManager/conf.d"))
-        .or_else(|| within("usr/lib/NetworkManager/conf.d"));
-    let (program, why) = match set {
+        .or_else(|| within("usr/lib/NetworkManager/conf.d"))
+}
+
+/// The program that has NetworkManager's Wi-Fi: iwd where its settings say so, and else
+/// wpa_supplicant.
+fn backend(host: &Host) -> String {
+    let (program, why) = match set_to_iwd(host) {
         Some(true) => ("iwd", "by its settings"),
         Some(false) => ("wpa_supplicant", "by its settings"),
         None => ("wpa_supplicant", "its usual one"),
@@ -523,11 +533,10 @@ fn linux(host: &Host) -> Vec<String> {
             of(crate::wireless::SCAN)
         ));
         let own = "org.freedesktop.NetworkManager.settings.modify.own";
-        let system = "org.freedesktop.NetworkManager.settings.modify.system";
         says.push(format!(
             "  it lets this session save networks for its user: {}; for everyone: {}",
             of(own),
-            of(system)
+            of(crate::wireless::SAVE_FOR_ALL)
         ));
     }
     says.push(format!(

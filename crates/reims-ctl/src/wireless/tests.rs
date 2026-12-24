@@ -265,6 +265,30 @@ fn a_second_bluetooth_adapter_is_told() {
     assert_eq!(none, None);
 }
 
+/// On iwd, a session that may save no network for every user is told what macOS 15 and earlier can't
+/// join there, and nothing where macOS gives the password or the session may.
+#[test]
+fn what_iwd_takes_no_key_for_is_told() {
+    let macos = |version: &str| Macos {
+        version: version.into(),
+        build: None,
+    };
+    let told = |held: Option<&[Macos]>, may: &str| {
+        let out = format!("{NETWORK_CONTROL}:yes\n{SAVE_FOR_ALL}:{may}\n");
+        no_new_networks(held, &|_| Answer::Said(out.clone()))
+    };
+    let old = [macos("26.7.5"), macos("15.8.2")];
+    for held in [None, Some(&[][..]), Some(&old[..])] {
+        for may in ["no", "auth"] {
+            let said = told(held, may).unwrap();
+            assert!(said.contains("on this computer first"), "{said}");
+        }
+        assert_eq!(told(held, "yes"), None);
+    }
+    assert_eq!(told(Some(&old[..1]), "no"), None);
+    assert_eq!(no_new_networks(None, &|_| Answer::Late), None);
+}
+
 /// What a VM does without is a sentence a half, and nothing where it has both.
 #[test]
 fn a_missing_half_is_one_sentence() {

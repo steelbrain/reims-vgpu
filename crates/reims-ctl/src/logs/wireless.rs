@@ -14,6 +14,7 @@
 //! read is left out, and the file says what that is.
 
 mod glance;
+pub(crate) use glance::on_iwd;
 pub(super) mod lines;
 
 use super::{End, LOG_CAP, read_tail, run, run_limited};
