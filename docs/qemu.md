@@ -1477,7 +1477,8 @@ p99 750 ms, in the 45 s before it with nothing written or deleted. Uncached
 4 KiB reads took at most 1.7 ms in both. The file had held at least 7.8 GiB of
 space the guest had freed before QEMU passed its TRIMs on, since the 8 GiB
 written lengthened it by 0.2 GiB; neither the first start nor the restart gave
-that back.
+that back, as OpenCore kept macOS from it then ("The free space at a start",
+below); a start since has not been tried on a Windows host.
 
 ### Windows hosts: guest RAM in a section
 
@@ -2712,6 +2713,38 @@ guest's disk", here of 300 ms or more):
 With `discard=unmap` alone a discard waits for the image file's `fdatasync`
 under the image's lock; with both, none did. Without `discard` the image keeps
 the space the guest frees, as on AHCI, and the guest's next writes reuse it.
+
+**The free space at a start.** macOS TRIMs all the free space of its volumes
+as it starts, which gives back what it freed while QEMU dropped its TRIMs, as
+reims-ctl's drive line had it do before 2026-12-13 on Linux hosts and
+2026-12-22 on Windows ones: the image can't tell such a range from one in use.
+OpenCore can keep macOS from it, with its config.plist's Kernel > Quirks >
+SetApfsTrimTimeout at 0, as reims-util's images have it. So each start of a VM
+whose TRIMs reach the image writes -1 there in place of a 0
+(`trim_at_start`, `crates/reims-ctl/src/opencore.rs`), which leaves macOS as
+Apple made it, and leaves any other value as its user set it. Up to macOS 11
+macOS ends that TRIM by itself after 10 s; from macOS 12 on OpenCore can only
+turn it off (**cited**: OpenCore's Configuration.pdf, 1.0.8).
+
+**Measured** on 2026-12-24, a macOS 26.7.2 guest on a Linux host with an NVMe
+SSD under btrfs. Its disk had 4,200 files of 8 MiB and 40,000 of 96 KiB
+written with the guest's TRIMs dropped, and 24,275 MiB of them deleted; each
+way had four starts, two on fresh copies of that disk and two after them:
+
+| the start | the Dock, after QEMU's start | the image's file | the longest wait of the guest's disk |
+|---|---|---|---|
+| with the TRIM, the first of a disk | 13, 11 s | 75,587 to 52,498 and to 52,501 MiB | a read of 100 to 200 ms |
+| with it, the next | 12, 12 s | as it was | under 20 ms |
+| without | 11, 11, 13, 12 s | as it was | under 50 ms |
+
+macOS TRIMmed 37,821 ranges in 0.61 and 0.50 s at the first starts, and as
+many in 0.08 s at the next. The space came back between 2.3 and 2.9 s after
+QEMU's start, before the desktop.
+
+The same disk on virtio-blk, one start and one after it: the Dock came 15 and
+12 s after QEMU's start, and the file went from 75,587 to 52,506 MiB, and to
+52,505 at the next. The longest wait of the first start was two reads of 100
+to 200 ms, of the next under 20 ms.
 
 **Unknown**: how NVMe and AHCI compare on a host whose SSD shows no waits
 (the Samsung 970 EVO Plus, above); how the three NVMe drives' waits compare

@@ -559,20 +559,14 @@ Apple silicon VM gave a Mac and a Linux host back 2 GiB for a 2 GiB file; we hav
 Windows host. The file's size as listed stays the same; what it takes on your disk
 shrinks (`du` on Linux and on a Mac, "Size on disk" in the file's properties on Windows).
 
-On a Windows host, a VM you made with a reims-ctl from before 24 December 2026 keeps the space of
-what you had deleted until then. In our test, starting and restarting a VM with such a disk gave none
-of it back, but writing an 8 GiB file in macOS and deleting it gave back 8 GiB. So once you've updated,
-write a file about as big as what you had deleted, and delete it. For 8 GiB, in macOS's Terminal:
+A VM you made with an older reims-ctl can still hold the space of all you had deleted in it. Once
+you've updated, shut the VM down and start it: macOS gives that space back by itself as it starts,
+and there is nothing to click. In our test on a Linux host, a disk file of 73.8 GiB took 22.5 GiB
+less by the time the desktop showed. We haven't tried this on a Windows host yet.
 
-```sh
-dd if=/dev/urandom of=~/fill bs=1m count=8192; rm ~/fill
-```
-
-The disk file can grow by that much while the command runs, so leave that much free on the Windows
-drive.
-
-An Apple silicon VM made with an older reims-ctl gives space back once you've updated, shut it down
-and started it again. That start also gives back what macOS had freed before.
+A disk with snapshots gives back less: a snapshot keeps the space of what it holds until you delete
+it. On macOS 11, a start stops giving space back after 10 seconds, so a large disk whose files are
+in many pieces can need a few starts.
 
 The file keeps the space where the drive it's on can't hold a file with holes in it, as an exFAT
 drive can't, and where the disk image is in qcow2's older version 2 format, which reims-ctl never
