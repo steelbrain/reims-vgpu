@@ -2000,8 +2000,9 @@ Photo Booth showed its pictures in both.
 - AVCaptureMovieFileOutput recorded H.264 movies from both formats, whose
   pictures all decode with rising times.
 - AVAssetWriter and ordinary VideoToolbox sessions encode those `2vuy` pictures as
-  H.264, as the guest's GPU says it sits in a slot
-  ([design.md](graphics-kext/design.md), "The GPU sits in a slot"). Low-latency
+  H.264: on the host's GPU, as the guest's GPU says it sits in a slot
+  ([design.md](graphics-kext/design.md), "The GPU sits in a slot"), or in
+  macOS's own software where the host encodes no ordinary H.264. Low-latency
   sessions refuse them ([known-issues.md](known-issues.md)).
 
 **Not tried**: pulling the camera out of a running VM and plugging it back in,

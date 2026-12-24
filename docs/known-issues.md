@@ -185,12 +185,12 @@ or has no player for them at all:
   encode a frame over again in its place. On a Linux host, GPUs that encode through VA-API can.
   On a Linux or a Windows host, NVIDIA GPUs can where their driver allows it. With any other GPU,
   the guest encodes HEVC in software.
-- **Most encoding on a Windows host with an Intel or AMD GPU.** There the guest encodes H.264 and
-  HEVC in software, and your GPU still decodes them. On the Intel GPU we tried, macOS's software
-  made a better picture than the GPU did, in fewer bytes and mostly faster. The exception is
-  low-latency H.264, which apps that share your screen or make video calls may ask for and macOS
-  never encodes in software: your GPU encodes that, where its driver does what macOS asks of it. We
-  haven't tried it on an AMD GPU.
+- **HEVC encoding on a Windows host with an Intel or AMD GPU.** There the guest encodes HEVC in
+  software. Your GPU decodes it, and encodes H.264 where its driver does what macOS asks of it. We
+  haven't tried that on an AMD GPU.
+- **H.264 encoding at 4K on a Windows host with an Intel GPU.** On the one we tried, a UHD 630, a
+  3840x2160 recording was encoded at about 17 frames a second, and low-latency video, which apps
+  that share your screen may ask for, at about 27. At 1920x1080 a recording ran at 34 to 46.
 - **Low-latency H.264 encoding on macOS 11.** An app that asks macOS 11 for H.264 at low latency
   gets an error on every host, and one that doesn't then ask again without low latency can't send
   its video. macOS 12 to 26 do encode it, where your GPU encodes H.264

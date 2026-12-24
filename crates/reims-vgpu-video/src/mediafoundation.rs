@@ -42,13 +42,9 @@
 //!   and coded no picture sooner on it. With the host's display off, one in twenty pictures
 //!   about 60 ms apart took half a second more on either device, as that GPU then starts its work
 //!   late (measured, the same GPU and day; docs/video/devices.md).
-//! - **Against the guest's software encoder** it loses on that GPU, so a guest is offered it for
-//!   low-latency sessions alone, which macOS never codes in software. In a macOS 26.7.2 guest,
-//!   asked for 8 Mbit/s at 1920x1080, it gave 45.9 dB in 6.4 Mbit/s and macOS's software 47.9 dB in
-//!   5.2; 64 and 39 pictures a second in two runs alike, for 73 and 72; an export's 47 for 77. The
-//!   driver's own coding took 6 to 14 ms a picture from run to run, and the copy out of the
-//!   surface's cache 3.5 to 5.8. At the encoder's own setting the two runs gave 57 and 46. It
-//!   spared the guest's CPU: 4 ms a picture for 51 (measured, 2026-12-24).
+//! - **Against the guest's software encoder**: docs/video/devices.md, "H.264 through Media
+//!   Foundation". The driver's own coding took 6 to 14 ms a picture of 1920x1080 from run to run at
+//!   its fastest, and the copy out of the surface's cache 3.5 to 5.8 (measured, 2026-12-24).
 //! - **The stream** is the encoder's own, its headers included, read and put in the guest's form
 //!   by [`crate::codec::encode::h264_written`].
 //! - **The source** is copied by the CPU into a sample of system memory, one the encoder was given

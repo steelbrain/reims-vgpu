@@ -395,7 +395,7 @@ below):
   lists a constant QP for H.264, whose sessions take frames in display order with the guest
   choosing which P pictures are references ("An encode", below);
   `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE` beside it, with no rate control listed, where the
-  entry takes no other session, as Media Foundation's does; and
+  entry takes no other session, which no arm's does; and
   `RGFX_VIDEO_ENCODE_CAP_IN_PLACE` where the arm codes a frame in
   place of the last one: always on VA-API; on NVENC where NVENC says it
   codes a frame without advancing its state (`NV_ENC_CAPS_DISABLE_ENC_STATE_ADVANCE`) for every
@@ -585,7 +585,8 @@ entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`, or has th
 ([bugs.md](bugs.md), B106).
 
 Of a host with `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`, whose encoder is offered for these
-sessions and no other, the driver lists the pair and not the ordinary H.264 encode. macOS then
+sessions and no other, as no arm's is now, the driver lists the pair and not the ordinary H.264
+encode. macOS then
 codes low-latency sessions on the driver and the rest in its own software: 60 of 60 frames of each
 low-latency session came from the driver, with one temporal layer and with two, an ordinary
 session and a 720p export were coded in software, and an ordinary session that required hardware
@@ -705,7 +706,7 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
 
 ### H.264 through Media Foundation
 
-On a Windows host whose GPU is not NVIDIA's, low-latency H.264 is encoded on the encoder the GPU's
+On a Windows host whose GPU is not NVIDIA's, H.264 is encoded on the encoder the GPU's
 driver gives Windows, a hardware transform of Media Foundation's: the first that `MFTEnum2` lists for the
 runtime device's DXGI adapter, from NV12, whatever its vendor
 (`crates/reims-vgpu-video/src/mediafoundation.rs`, the arm's half in
@@ -719,21 +720,30 @@ runtime device's DXGI adapter, from NV12, whatever its vendor
   pictures are IDR pictures, that each is a reference, and the profile and the size in the SPS. A
   second encoder, of two temporal layers, is to code the first of them to the same bytes and then
   every other one as a picture no other predicts from. The encoder is offered up to the largest
-  size it takes and codes within a frame of 30 a second, by the time the quickest of the eight
-  took: a larger low-latency session is refused, as where no driver takes one. Where the
+  size it takes, 4096x2304 at most, or as tall; one that by the quickest of the eight would not
+  code 1280x720 within a frame of 30 a second is not offered at all. Where the
   encoder passes, its entry is added to the caps already in the region (`add_video_codec` in
   `graphics.rs`: the entry first, then the count). The guest's kext reads them once, as its kernel
   starts, so a trial that ended later would leave that boot without the encoder. Nothing waits
   for the trial but a session a restored guest asks for meanwhile. The log says what was found, or
   why nothing was, and how long it took.
-- **The entry** lists the profiles that passed and NV12, and takes low-latency sessions alone
-  (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`), at a constant QP. A bitrate an app asks reaches the
-  encoder as a QP a picture, which AppleGVA's rate control picks from the sizes that came out.
-- **No other session** is offered it, as macOS's software does better at them than the encoder
-  tried, an Intel UHD 630's: at 8 Mbit/s and 1920x1080 a guest got 45.9 dB in 6.4 Mbit/s from the
-  GPU and 47.9 dB in 5.2 from the software, and an export coded 47 pictures a second on the GPU
-  and 77 in software (**measured**, macOS 26.7.2 guest, driver 31.0.101.2140, 2026-12-24, potluck
-  job 119901).
+- **The entry** lists the profiles that passed and NV12, at a constant QP, for ordinary sessions
+  and low-latency ones. A bitrate an app asks reaches the encoder as a QP a picture, which
+  AppleGVA's rate control picks from the sizes that came out.
+- **Its speed.** A low-latency session has the encoder's fastest setting, an ordinary one the one
+  halfway to its best (`Speed` in `crates/reims-vgpu-video/src/mediafoundation/encoder.rs`).
+- **Against macOS's software encoder**, which a session that names no encoder got before, an Intel
+  UHD 630 gave film 0.1 to 1.6 dB more and a desktop with text 10 to 18 dB more at the
+  same bitrates, at 1280x720 and 1920x1080, 0.8 to 10 Mbit/s. A drawn pattern of 3840x2160, which
+  needs far less than the 30 Mbit/s asked, it coded worse: 48.5 dB in 13.4 Mbit/s for 52.5 in 10.8.
+  It coded 34 to 46 pictures a second at 1920x1080 for 23 to 50 in software and 17 at 3840x2160
+  for 11, at 5 ms of the guest's CPU a picture of 1920x1080 for 72 to 218. A low-latency
+  session at 3840x2160 ran at 27 (**measured**, macOS 26.7.2 guest, the GPU in a slot, driver
+  31.0.101.2140, 2026-12-24).
+- **Frames in coding order** (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), which an x86-64 guest sends no
+  longer in H.264 ([design.md](../graphics-kext/design.md), "The GPU sits in a slot"), it takes too.
+  Its headers know no places, so each picture's goes into its slice headers as an order count of
+  ours (`codec/encode/h264_written.rs`).
 - **Temporal layers.** Media Foundation takes a number of layers for a stream and no choice of
   references for each picture. With two, every other picture from a keyframe on is one no other
   predicts from, the pattern AppleGVA asks. A session starts with one layer. Where its second

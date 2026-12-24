@@ -1064,12 +1064,15 @@ It was built in stages, which the sections are named after:
       they list (Main into NV12, Main 10 into P010). It encodes H.264 where
       the caps list an H.264 encoder with a rate control, or one of
       low-latency sessions alone ("Low-latency H.264 as a pair", below), and
-      the accelerator then publishes `IOGVAH264EncodeCapabilities`, the ratings
-      VideoToolbox ranks the encoder by, as an AMD Mac's (`VTRating` 350,
-      `VTQualityRating` 50 on a Radeon Pro 5300M's, macOS 26.7.1): AppleGVA's
-      `h264.gva` is listed as hardware, and a session requiring hardware is
-      made and encodes on the host's encoder. On a host that decodes and
-      encodes no H.264 it publishes `IOGVAEncoderRestricted` in their place
+      the accelerator then publishes `IOGVAH264EncodeCapabilities`, with the
+      ratings of an AMD Mac's (`VTRating` 350, `VTQualityRating` 50 on a Radeon
+      Pro 5300M's, macOS 26.7.1): AppleGVA's `h264.gva` is listed as hardware,
+      and a session requiring hardware is made and encodes on the host's
+      encoder. Those ratings do not rank it: VideoToolbox lists `h264.gva` at
+      400 whatever they say and its own software encoder at 200, so a session
+      that names no encoder gets `h264.gva` too (**measured**, macOS 26.7.2 and
+      11.7.11 guests, Iris Xe host, 2026-12-24). On a host that decodes
+      and encodes no H.264 it publishes `IOGVAEncoderRestricted` in their place
       (`rgfxHidesH264Encoder`), with which VideoToolbox keeps `h264.gva` off
       its list; without it the encoder was listed there, and no session that
       required it could be made (**measured**, macOS 26.7.2 guest, RTX 3090
@@ -1129,9 +1132,12 @@ It was built in stages, which the sections are named after:
       it gave film 0.23 dB less to 0.03 dB more, at up to 1.3% fewer bytes,
       and a desktop with text 1.6 to 3.7 dB more (**measured**, macOS 26.7.2
       guest, against "built in", 2026-12-24). On a host that
-      encodes no ordinary H.264, as a Windows one without NVENC, the device
-      stays "built in" (`place_built_in`): macOS codes those sessions in its
-      own software, which takes 2vuy as it is. An arm64 guest's
+      encodes no ordinary H.264, as a Linux one whose Mesa was built without
+      it, the device stays "built in" (`place_built_in`): macOS codes those
+      sessions in its own software, which takes 2vuy as it is. A Windows host
+      without NVENC tries its encoder as the device opens and may not know yet:
+      there the device sits in a slot unless the trial has found no encoder
+      by then (`GraphicsVideo::on_later_codec`). An arm64 guest's
       device keeps "built in", as Metal gives a location to Intel Macs' GPUs
       alone.
     - **The GPU is named GFX0.** AppleGVA's video routing finds the GPU by
