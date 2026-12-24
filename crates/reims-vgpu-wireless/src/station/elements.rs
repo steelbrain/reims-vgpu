@@ -4,8 +4,10 @@
 //! menu's lock and the way it asks for a password come from the security element, the speed and
 //! the "Wi-Fi 5" of its details from the others.
 //!
-//! A network newer than 802.11ac is given as 802.11ac: its own elements are left out, as macOS
-//! would go by capabilities the host's radio does not report.
+//! A network newer than 802.11ac is given as 802.11ac on 2.4 and 5 GHz: its own elements are left
+//! out, as macOS would go by capabilities the host's radio does not report. On 6 GHz there is no
+//! 802.11ac, and each network is given as 802.11ax (IEEE Std 802.11ax-2021), with no more than
+//! its width takes and two streams.
 
 use super::{Band, Generation, Network, Security};
 
@@ -19,6 +21,12 @@ const MORE_RATES: u8 = 50;
 const HT_OPERATION: u8 = 61;
 const VHT_CAPABILITIES: u8 = 191;
 const VHT_OPERATION: u8 = 192;
+const MORE_SECURITY: u8 = 244;
+/// The elements whose own number is their body's first byte.
+const EXTENDED: u8 = 255;
+const HE_CAPABILITIES: u8 = 35;
+const HE_OPERATION: u8 = 36;
+const HE_6_GHZ_CAPABILITIES: u8 = 59;
 
 /// Each stream of two takes the indices 0 to 9, and no other stream any.
 const TWO_STREAMS: [u8; 2] = 0xfffa_u16.to_le_bytes();
@@ -59,7 +67,8 @@ pub(super) fn of(network: &Network) -> Vec<u8> {
         put(RATES, &[0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c]);
     }
     put(TRAFFIC_MAP, &NO_TRAFFIC);
-    if network.generation >= Generation::N {
+    let six = network.band == Band::Six;
+    if network.generation >= Generation::N && !six {
         put(HT_CAPABILITIES, &ht_capabilities(network.width));
     }
     if let Some(body) = security(network.security) {
@@ -68,12 +77,21 @@ pub(super) fn of(network: &Network) -> Vec<u8> {
     if network.band == Band::Two {
         put(MORE_RATES, &[0x30, 0x48, 0x60, 0x6c]);
     }
-    if network.generation >= Generation::N {
+    if network.generation >= Generation::N && !six {
         put(HT_OPERATION, &ht_operation(network));
     }
-    if network.generation >= Generation::Ac && network.band != Band::Two {
+    if network.generation >= Generation::Ac && network.band == Band::Five {
         put(VHT_CAPABILITIES, &vht_capabilities(network.width));
         put(VHT_OPERATION, &vht_operation(network));
+    }
+    if six {
+        if matches!(network.security, Security::Wpa3 | Security::Wpa2Wpa3) {
+            // SAE with a hash to an element, the one way 6 GHz has.
+            put(MORE_SECURITY, &[0x20]);
+        }
+        put(EXTENDED, &he_capabilities(network.width));
+        put(EXTENDED, &he_operation(network));
+        put(EXTENDED, &he_6_ghz_capabilities());
     }
     out
 }
@@ -169,20 +187,83 @@ fn vht_capabilities(width: u16) -> [u8; 12] {
 }
 
 fn vht_operation(network: &Network) -> [u8; 5] {
-    let (wide, first, second) = match network.width {
-        ..80 => (0, 0, 0),
-        80 => (1, network.center, 0),
-        // The 80 MHz with the primary channel, then the middle of it all.
-        _ => {
-            let low = primary_place(network) < 4;
-            let half = network.center;
-            let first = if low {
-                half.saturating_sub(8)
-            } else {
-                half.saturating_add(8)
-            };
-            (1, first, half)
-        }
+    let (wide, [first, second]) = match network.width {
+        ..80 => (0, [0, 0]),
+        80 => (1, [network.center, 0]),
+        _ => (1, middles_of_160(network)),
     };
     [wide, first, second, TWO_STREAMS[0], TWO_STREAMS[1]]
+}
+
+/// The middle of the 80 MHz with the primary channel, then the middle of it all.
+fn middles_of_160(network: &Network) -> [u8; 2] {
+    let middle = network.center;
+    let first = if primary_place(network) < 4 {
+        middle.saturating_sub(8)
+    } else {
+        middle.saturating_add(8)
+    };
+    [first, middle]
+}
+
+fn he_capabilities(width: u16) -> Vec<u8> {
+    const CONTROL: u8 = 0x01;
+    const WIDTHS_40_80: u8 = 0x04;
+    const WIDTH_160: u8 = 0x08;
+    const LDPC: u8 = 0x20;
+    /// Each stream of two takes the indices 0 to 11, and no other stream any.
+    const TWO_STREAMS: [u8; 2] = 0xfffa_u16.to_le_bytes();
+    let mut body = vec![0; 18];
+    body[0] = HE_CAPABILITIES;
+    body[1] = CONTROL; // the first of 6 bytes of the access layer's
+    body[7] = match width {
+        ..40 => 0,
+        40..160 => WIDTHS_40_80,
+        160.. => WIDTHS_40_80 | WIDTH_160,
+    }; // the first of 11 bytes of the radio's
+    body[8] = LDPC;
+    // Received and sent, up to 80 MHz, and once more at 160.
+    for _ in 0..if width >= 160 { 4 } else { 2 } {
+        body.extend_from_slice(&TWO_STREAMS);
+    }
+    body
+}
+
+fn he_operation(network: &Network) -> [u8; 12] {
+    const NO_SEND_THRESHOLD: u32 = 0x3ff << 4;
+    const NO_LONG_RANGE: u32 = 0x01_0000;
+    const SAYS_6_GHZ: u32 = 0x02_0000;
+    const NO_COLOR: u8 = 0x80;
+    /// One stream takes the indices 0 to 7.
+    const ONE_STREAM: [u8; 2] = 0xfffc_u16.to_le_bytes();
+    let [a, b, c, _] = (NO_SEND_THRESHOLD | NO_LONG_RANGE | SAYS_6_GHZ).to_le_bytes();
+    let (wide, [first, second]) = match network.width {
+        ..40 => (0, [network.channel, 0]),
+        40..80 => (1, [network.center, 0]),
+        80..160 => (2, [network.center, 0]),
+        160.. => (3, middles_of_160(network)),
+    };
+    let slowest = 6; // Mbit/s
+    [
+        HE_OPERATION,
+        a,
+        b,
+        c,
+        NO_COLOR,
+        ONE_STREAM[0],
+        ONE_STREAM[1],
+        network.channel,
+        wide,
+        first,
+        second,
+        slowest,
+    ]
+}
+
+fn he_6_ghz_capabilities() -> [u8; 3] {
+    const APART_4_US: u16 = 5;
+    const AGGREGATES_1_MIB: u16 = 7 << 3;
+    const NO_POWER_SAVE: u16 = 3 << 9;
+    let [low, high] = (APART_4_US | AGGREGATES_1_MIB | NO_POWER_SAVE).to_le_bytes();
+    [HE_6_GHZ_CAPABILITIES, low, high]
 }

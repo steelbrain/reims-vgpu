@@ -188,6 +188,13 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // header alone. Only a harness makes the host send it.
 #define RWL_EVENT_READY 6
 
+// A bit of [`RwlPower`]'s `on`: the guest's Wi-Fi is on.
+#define RWL_POWER_ON 1
+
+// A bit of [`RwlPower`]'s `on`, beside [`RWL_POWER_ON`]: the kext tells macOS of networks on
+// 6 GHz. Without it the host tells such a network as one on 5 GHz.
+#define RWL_POWER_SIX 2
+
 // A network with no key.
 #define RWL_SECURITY_OPEN 0
 
@@ -417,7 +424,7 @@ typedef struct {
 typedef struct {
   // The header.
   RwlHeader header;
-  // 1 on, 0 off.
+  // `RWL_POWER_*`, 0 where it is off.
   uint32_t on;
 } RwlPower;
 

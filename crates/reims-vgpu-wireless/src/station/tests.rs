@@ -1382,6 +1382,100 @@ fn a_network_on_6_ghz_alone_is_told_on_5_ghz() {
     assert_eq!(heard(alone())[0], (RWL_BAND_5, [36, 42], 80, 1, 0));
 }
 
+/// The Wi-Fi comes on under a kext that tells macOS of 6 GHz networks.
+fn power_six() -> Vec<u8> {
+    let bits = RWL_POWER_ON | RWL_POWER_SIX;
+    record(RWL_REQUEST_POWER, 0, &bits.to_le_bytes())
+}
+
+#[test]
+fn a_kext_that_tells_macos_of_6_ghz_is_told_of_it() {
+    let p = Played::new();
+    let on = |width: u16| {
+        let mut quality = quality(-50);
+        quality.width = width;
+        Report::Connection(Some(Connection {
+            network: six(1, width),
+            quality,
+        }))
+    };
+    let heard = |p: &Played| {
+        p.station.request(&scan(7, ""));
+        p.report(Report::Networks(vec![six(1, 160), network("home", 36)]));
+        told(p)
+    };
+    // The host was on it before the guest was there.
+    p.report(on(160));
+    p.station.request(&power_six());
+    assert_eq!(told(&p), [(RWL_BAND_6, [37, 47], 160, 1, 160)]);
+    let as_it_is = [
+        (RWL_BAND_6, [37, 47], 160, 1, 0),
+        (RWL_BAND_5, [36, 36], 20, 36, 0),
+    ];
+    assert_eq!(heard(&p), as_it_is);
+    p.report(Report::Connection(None));
+    assert_eq!(heard(&p), as_it_is, "heard on 5 GHz too, and not joined");
+    // Another kext after a stop, or the same after an off, says for itself.
+    p.report(on(80));
+    assert_eq!(told(&p), [(RWL_BAND_6, [37, 47], 80, 1, 80)]);
+    p.station.reset();
+    p.station.request(&power(true));
+    assert_eq!(told(&p), [(RWL_BAND_5, [36, 36], 20, 1, 20)]);
+    p.station.request(&power(false));
+    p.station.request(&power_six());
+    assert_eq!(told(&p), [(RWL_BAND_6, [37, 47], 80, 1, 80)]);
+}
+
+#[test]
+fn a_network_on_6_ghz_has_802_11ax_s_elements() {
+    let of = |network: &Network| {
+        elements(network)
+            .into_iter()
+            .filter(|(id, _)| ![0, 1, 5, 48].contains(id))
+            .collect::<Vec<_>>()
+    };
+    // By IEEE Std 802.11ax-2021, 9.4.2.248, 9.4.2.249 and 9.4.2.263.
+    let streams = [0xfa, 0xff];
+    let capabilities = |widths: u8, times: usize| {
+        let mut body = vec![35, 1, 0, 0, 0, 0, 0, widths, 0x20];
+        body.extend([0; 9]);
+        body.extend(streams.repeat(times));
+        (255, body)
+    };
+    let operation = |place: [u8; 4]| {
+        let mut body = vec![36, 0xf0, 0x3f, 0x03, 0x80, 0xfc, 0xff];
+        body.extend(place);
+        body.push(6);
+        (255, body)
+    };
+    let hash = (244, vec![0x20]);
+    let band = (255, vec![59, 0x3d, 0x06]);
+    let mut n = six(1, 160);
+    let mut all = vec![
+        hash,
+        capabilities(0x0c, 4),
+        operation([37, 3, 39, 47]),
+        band,
+    ];
+    assert_eq!(of(&n), all);
+    n.channel = 49;
+    all[2] = operation([49, 3, 55, 47]);
+    assert_eq!(of(&n), all);
+    (n.channel, n.center, n.width) = (37, 39, 80);
+    all[1] = capabilities(0x04, 2);
+    all[2] = operation([37, 2, 39, 0]);
+    assert_eq!(of(&n), all);
+    (n.center, n.width) = (35, 40);
+    all[2] = operation([37, 1, 35, 0]);
+    assert_eq!(of(&n), all);
+    (n.center, n.width) = (37, 20);
+    all[1] = capabilities(0, 2);
+    all[2] = operation([37, 0, 37, 0]);
+    assert_eq!(of(&n), all);
+    n.security = Security::Open;
+    assert_eq!(of(&n), all[1..], "no key, and no way to prove one");
+}
+
 /// A station on the made-up radio, and what the guest sees of it.
 struct Aired {
     station: Station,

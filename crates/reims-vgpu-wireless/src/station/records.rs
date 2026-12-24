@@ -19,8 +19,8 @@ pub(super) enum Request {
     Join { id: u32, join: Option<Join> },
     /// Leave the network, or with its id give up a join and nothing else.
     Leave { join: u32 },
-    /// The guest's Wi-Fi is on, or off.
-    Power(bool),
+    /// The guest's Wi-Fi is on, or off; `six` where its kext tells macOS of 6 GHz networks.
+    Power { on: bool, six: bool },
     /// The station's address.
     Address,
 }
@@ -105,9 +105,10 @@ pub(super) fn read(record: &[u8]) -> Option<Request> {
             Some(Request::Join { id, join })
         }
         RWL_REQUEST_LEAVE => Some(Request::Leave { join: id }),
-        RWL_REQUEST_POWER => {
-            word(record, offset_of!(RwlPower, on)).map(|on| Request::Power(on != 0))
-        }
+        RWL_REQUEST_POWER => word(record, offset_of!(RwlPower, on)).map(|bits| Request::Power {
+            on: bits & RWL_POWER_ON != 0,
+            six: bits & RWL_POWER_SIX != 0,
+        }),
         RWL_REQUEST_ADDRESS => {
             at::<6>(record, offset_of!(RwlAddress, address)).map(|_| Request::Address)
         }

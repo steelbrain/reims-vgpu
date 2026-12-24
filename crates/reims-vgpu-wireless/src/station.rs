@@ -345,19 +345,31 @@ enum Choice {
     On { until: Instant, lasts: Duration },
 }
 
+/// A place in a band.
+#[derive(Clone, Copy)]
+struct Place {
+    channel: u8,
+    center: u8,
+    width: u16,
+}
+
 struct State {
     radio: Box<dyn Radio>,
     events: VecDeque<Vec<u8>>,
     /// The guest's Wi-Fi is on.
     powered: bool,
+    /// The guest's kext tells macOS of 6 GHz networks.
+    six: bool,
     /// The guest knows of the connection.
     told: bool,
     /// The guest left the connection, and is not told of it.
     hidden: bool,
     scanning: Option<Scanning>,
     joining: Option<Joining>,
-    /// The host's connection, as the guest is told of it ([`State::shown`]).
+    /// The host's connection. The guest is told of its network as [`State::shown`] has it.
     connection: Option<Connection>,
+    /// Where on 5 GHz a guest without 6 GHz is told that connection is, where it is on 6 GHz.
+    stands_in: Option<Place>,
     /// The 5 GHz networks of the last scan, on the channels the guest's kext offers macOS.
     fives: Vec<Network>,
     /// The network the guest joined last, until the host is on another by itself.
@@ -445,11 +457,13 @@ impl Station {
                 radio: Box::new(Unstarted),
                 events: VecDeque::new(),
                 powered: false,
+                six: false,
                 told: false,
                 hidden: false,
                 scanning: None,
                 joining: None,
                 connection: None,
+                stands_in: None,
                 fives: Vec::new(),
                 guests: None,
                 choice: None,
@@ -511,6 +525,7 @@ impl Station {
                 state.radio.give_up_join();
             }
             state.powered = false;
+            state.six = false;
             state.told = false;
             state.hidden = false;
             state.hold = None;
@@ -591,13 +606,14 @@ impl State {
             }
             Request::Join { id, join } => self.join(id, join),
             Request::Leave { join } => self.leave(join),
-            Request::Power(on) => self.power(on),
+            Request::Power { on, six } => self.power(on, six),
             // The frames carry it; the host's radio has an address of its own.
             Request::Address => {}
         }
     }
 
-    fn power(&mut self, on: bool) {
+    fn power(&mut self, on: bool, six: bool) {
+        self.six = on && six;
         if on == self.powered {
             return;
         }
@@ -774,7 +790,9 @@ impl State {
     /// as the host's own.
     fn tell(&mut self, id: u32) {
         if let (true, Some(connection)) = (self.powered, &self.connection) {
-            let event = records::link_up(id, connection);
+            let network = self.shown(&connection.network);
+            let quality = within(connection.quality, &network);
+            let event = records::link_up(id, &Connection { network, quality });
             self.told = true;
             self.push(event);
         }
@@ -805,13 +823,13 @@ impl State {
                 for network in &networks {
                     if scan.name.as_ref().is_none_or(|name| *name == network.name) {
                         let on = self.connection.as_ref();
-                        let network =
+                        let event =
                             if on.is_some_and(|on| on.network.is(network)) || !elsewhere(network) {
-                                &self.shown(network.clone())
+                                records::network(scan.id, &self.shown(network))
                             } else {
-                                network
+                                records::network(scan.id, network)
                             };
-                        self.push_minor(records::network(scan.id, network));
+                        self.push_minor(event);
                         count += 1;
                     }
                 }
@@ -831,6 +849,7 @@ impl State {
                 if let Some(old) = self.connection.take() {
                     self.lost = self.joining.is_none().then_some(old.network.name);
                 }
+                self.stands_in = None;
                 // A network that is lost may be joined at once.
                 self.choice
                     .take_if(|choice| matches!(choice, Choice::On { .. }));
@@ -845,9 +864,10 @@ impl State {
                 let Some(connection) = &mut self.connection else {
                     return;
                 };
-                let quality = within(quality, &connection.network);
                 connection.quality = quality;
+                let network = connection.network.clone();
                 if self.told {
+                    let quality = within(quality, &self.shown(&network));
                     self.push_minor(records::quality(&quality));
                 }
             }
@@ -855,19 +875,31 @@ impl State {
     }
 
     /// An access point as the guest is told of it, where the host is on it or its network is heard
-    /// on 6 GHz alone. The guest's kext tells macOS of no 6 GHz channel, and leaves out what is on
-    /// one: a host on 6 GHz would be on no network to macOS, a join that led there would fail, and
-    /// a network that is there alone could not be chosen. So these are told on a 5 GHz channel:
-    /// one that the network was heard on, else 36, which no region forbids. The one the host is on
-    /// keeps that as long as it is. macOS tunes no radio by it. 80 MHz is the widest they are told
-    /// with, as no guest was seen on more.
-    fn shown(&self, network: Network) -> Network {
-        if network.band != Band::Six {
-            return network;
+    /// on 6 GHz alone. A kext that does not say [`wire::RWL_POWER_SIX`] tells macOS of no 6 GHz
+    /// channel, and leaves out what is on one: a host on 6 GHz would be on no network to macOS, a
+    /// join that led there would fail, and a network that is there alone could not be chosen. So
+    /// these are told on a 5 GHz channel, and macOS tunes no radio by it. The one the host is on
+    /// keeps its channel as long as it is.
+    fn shown(&self, network: &Network) -> Network {
+        let mut network = network.clone();
+        if network.band == Band::Six && !self.six {
+            let on = self.connection.as_ref();
+            let place = self
+                .stands_in
+                .filter(|_| on.is_some_and(|on| on.network.is(&network)))
+                .unwrap_or_else(|| self.stand_in(&network));
+            network.band = Band::Five;
+            network.channel = place.channel;
+            network.center = place.center;
+            network.width = place.width;
         }
-        let on = self.connection.as_ref().map(|on| &on.network);
-        let on = on.filter(|on| on.is(&network) && on.band == Band::Five);
-        let five = on.or_else(|| self.fives.iter().find(|five| five.name == network.name));
+        network
+    }
+
+    /// The place on 5 GHz a 6 GHz access point is told at: one that its network was heard at, else
+    /// channel 36, which no region forbids. 80 MHz is the widest, as no guest was seen on more.
+    fn stand_in(&self, network: &Network) -> Place {
+        let five = self.fives.iter().find(|five| five.name == network.name);
         let (channel, center, width) = match (five, network.width) {
             // The half of its 160 MHz that its channel is in.
             (Some(five), _) if five.width > 80 && five.channel < five.center => {
@@ -879,25 +911,21 @@ impl State {
             (None, 40..80) => (36, 38, 40),
             (None, 80..) => (36, 42, 80),
         };
-        Network {
-            band: Band::Five,
+        Place {
             channel,
             center,
             width,
-            ..network
         }
     }
 
     fn connected(&mut self, connection: Connection) {
-        let network = self.shown(connection.network);
-        let connection = Connection {
-            quality: within(connection.quality, &network),
-            network,
-        };
         let name = connection.network.name.clone();
         let old = self.connection.as_ref().map(|old| &old.network);
         let stays = old.is_some_and(|old| old.name == name);
         let same = old.is_some_and(|old| old.is(&connection.network));
+        let place = self.stands_in.filter(|_| same);
+        self.stands_in = (connection.network.band == Band::Six)
+            .then(|| place.unwrap_or_else(|| self.stand_in(&connection.network)));
         // The guest's join, where this is the network it asked for; else the host went elsewhere
         // by itself, and the join is over. More of the connection there was says nothing of it.
         let id = match self.joining.take() {

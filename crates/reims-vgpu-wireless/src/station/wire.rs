@@ -139,6 +139,12 @@ pub const RWL_EVENT_QUALITY: u32 = 5;
 /// header alone. Only a harness makes the host send it.
 pub const RWL_EVENT_READY: u32 = 6;
 
+/// A bit of [`RwlPower`]'s `on`: the guest's Wi-Fi is on.
+pub const RWL_POWER_ON: u32 = 1;
+/// A bit of [`RwlPower`]'s `on`, beside [`RWL_POWER_ON`]: the kext tells macOS of networks on
+/// 6 GHz. Without it the host tells such a network as one on 5 GHz.
+pub const RWL_POWER_SIX: u32 = 2;
+
 /// A network with no key.
 pub const RWL_SECURITY_OPEN: u8 = 0;
 /// WPA2 with a shared key.
@@ -356,7 +362,7 @@ pub struct RwlJoin {
 pub struct RwlPower {
     /// The header.
     pub header: RwlHeader,
-    /// 1 on, 0 off.
+    /// `RWL_POWER_*`, 0 where it is off.
     pub on: u32,
 }
 
