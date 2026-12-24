@@ -443,10 +443,9 @@ void link()
 	check((kIs.capabilities > 4 + 94 / 8 && does(94)) == kIs.sixGhz, "the 6 GHz band, on macOS 26");
 	check(!does(32) && !does(29), "AWDL only where the host has it");
 	rwlnPutCapabilities(can.data(), true);
-	check(does(32) == (RWLN_MACOS >= 26) && !does(29) && can[end] == 0xee,
-	      "where the host has it, on macOS 26");
+	check(does(32) && !does(29) && can[end] == 0xee, "where the host has it");
 	rwlnPutCapabilities(can.data(), true, RWL_AWDL_CHANNEL_149);
-	check(does(29) == (RWLN_MACOS >= 26), "and on two bands where the host may use the second");
+	check(does(29), "and on two bands where the host may use the second");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }

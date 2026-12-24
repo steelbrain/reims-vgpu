@@ -719,11 +719,11 @@ inline void rwlnPutCapabilities(void *data, bool awdl = false, uint32_t channels
 		bits[kRwlnProtectedFrames / 8] |= 1u << kRwlnProtectedFrames % 8;
 		bits[kRwlnPasswordKey / 8] |= 1u << kRwlnPasswordKey % 8;
 		bits[kRwlnSixGhzBand / 8] |= 1u << kRwlnSixGhzBand % 8;
-		if (awdl)
-			bits[kRwlnAwdl / 8] |= 1u << kRwlnAwdl % 8;
-		if (awdl && rwlnAwdlTwoBands(channels))
-			bits[kRwlnAwdlTwoBands / 8] |= 1u << kRwlnAwdlTwoBands % 8;
 	}
+	if (awdl)
+		bits[kRwlnAwdl / 8] |= 1u << kRwlnAwdl % 8;
+	if (awdl && rwlnAwdlTwoBands(channels))
+		bits[kRwlnAwdlTwoBands / 8] |= 1u << kRwlnAwdlTwoBands % 8;
 }
 
 // The adapter is there and on.
