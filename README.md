@@ -20,12 +20,21 @@ reims-vgpu is in beta: how well it runs still depends on your GPU and its driver
 
 ## Get started
 
-1. On Linux or Windows, download the archive for your computer from the
-   [releases page](https://github.com/steelbrain/reims-vgpu/releases) and unpack it. On a Mac,
-   [install from source](docs/install-from-source.md).
-2. Run `bin/reims-ctl` in that folder. `bin/reims-ctl doctor` tells you if your computer is missing
-   something.
-3. Press `n`, pick a macOS and press Ctrl-S. When the download is done, press `s` to start the VM.
+1. Download the newest release. On Linux or a Mac, run this in a terminal:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh
+   ```
+
+   On Windows, run this in PowerShell:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.ps1 | iex
+   ```
+
+   It lists anything your computer still lacks, and opens `reims-ctl`'s window.
+2. Press **New VM**, pick a macOS and press **Create**. When it's done, press **Start**: the
+   steps of installing macOS show beside the VM.
 
 [Installing and updating](docs/install.md) has the details, and
 [Using reims-ctl](docs/using-reims-ctl.md) goes on from there.

@@ -43,19 +43,38 @@ copies of the guest's memory instead of the memory itself. `reims-ctl doctor` an
 installer tell you the value that avoids the copies, if yours is lower. It's optional: the
 guest works at your distribution's default.
 
-On Windows there's nothing to prepare once the installer has turned on the Windows Hypervisor
-Platform and you've restarted, and on a Mac there's nothing to prepare at all.
+On Windows and on a Mac there's nothing to prepare but what the install below lists.
 
 ## Install
 
-On Linux and Windows, download the archive for your computer from the
-[releases page](https://github.com/steelbrain/reims-vgpu/releases), unpack it into a folder of
-yours, and keep that folder whole. Then run `bin/reims-ctl` in it. The examples in these docs say
-`reims-ctl` alone, as if that `bin` folder were on your `PATH`.
+On Linux or an Apple silicon Mac, run this in a terminal:
 
-On Windows there's nothing else to install. On Linux the programs use your distribution's own
-libraries, so its updates cover them. Debian, Ubuntu, Arch Linux and openSUSE with GNOME or KDE
-Plasma, and Fedora KDE, come with all of them but three, which you install once:
+```sh
+curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh
+```
+
+On an x86-64 Windows PC, run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.ps1 | iex
+```
+
+It downloads the newest release, QEMU included, into `reims-ctl` in your home folder, checks it
+against the release's checksums, and opens `reims-ctl-gui`, the window where you create and run your
+VMs. From then on that's among your apps. It needs no administrator rights and installs nothing
+else. What your computer still lacks for a VM, it lists, and `reims-ctl doctor` lists it again:
+
+- **Linux:** three libraries from your distribution, with the commands below, and what "Before your
+  first VM" above says. A release runs on Arch, and on Ubuntu 24.04, Debian 13, Fedora 44, openSUSE
+  Leap 16.0 and newer.
+- **A Mac:** macOS 26 or later, and six packages from [Homebrew](https://brew.sh):
+  `brew install glib gnutls libslirp pixman mesa vulkan-loader`.
+- **Windows:** the Windows Hypervisor Platform. Press **Turn it on** in the window, which asks for an
+  administrator, then restart.
+
+On Linux the programs use your distribution's own libraries, so its updates cover them. Debian,
+Ubuntu, Arch Linux and openSUSE with GNOME or KDE Plasma, and Fedora KDE, come with all of them but
+three, which you install once:
 
 | your system | command |
 |---|---|
@@ -64,10 +83,29 @@ Plasma, and Fedora KDE, come with all of them but three, which you install once:
 | Fedora | `sudo dnf install libfdt libslirp spice-server` |
 | openSUSE | `sudo zypper install libfdt1 libslirp0 libspice-server1` |
 
-`reims-ctl doctor` checks your computer and the install, and the archive's `THIRD-PARTY.txt` lists
-every library it takes from your system, for one with less on it.
+In a terminal it's `reims-ctl`. On Windows the script adds its `bin` folder to your own `Path`. On
+Linux and a Mac it puts a small file that starts it in `~/.local/bin` where your shell looks there,
+and otherwise shows you the one line that adds the folder to your `PATH`. If you have another
+`reims-ctl` already, that one keeps the name, and the script tells you.
 
-On a Mac, or to build it yourself anywhere, see [install-from-source.md](install-from-source.md).
+With `--channel nightly` it takes the newest nightly instead of the weekly release, and with `--dir`
+another folder: `... | sh -s -- --channel nightly --dir ~/apps/reims-ctl`.
+
+### From the releases page
+
+You can also download the archive for your computer from the
+[releases page](https://github.com/steelbrain/reims-vgpu/releases), unpack it into a folder of
+yours, and open `bin/reims-ctl-gui` in it. Keep that folder whole. Its `THIRD-PARTY.txt` lists
+every library it takes from your system. A browser marks what it downloads, which the commands above don't:
+
+- **Windows** says "Windows protected your PC" when you open the program. Choose **More info**, then
+  **Run anyway**.
+- **A Mac** refuses to run it, as Apple hasn't notarized it: use the command above there.
+
+[Smart App Control](known-issues.md#windows-can-stop-a-prebuilt-archives-programs), where it's on,
+blocks the programs however they came, since they aren't signed.
+
+To build it yourself, see [install-from-source.md](install-from-source.md).
 
 The releases also have an installer ISO for Reims OS, our Arch-based Linux system with
 `reims-ctl` on it.

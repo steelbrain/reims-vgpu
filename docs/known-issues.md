@@ -316,8 +316,9 @@ records can have gaps of about 0.01 s, more so while the VM also plays sound.
 The programs in our Windows archive aren't signed, and Windows checks unsigned programs in two ways:
 
 - **SmartScreen** looks at files you downloaded with a browser, and can show "Windows protected your
-  PC" when you start one. If you trust the download, choose **Run anyway**. To avoid the question,
-  clear Windows' mark on the zip before you unpack it, in PowerShell:
+  PC" when you start one. If you trust the download, choose **More info**, then **Run anyway**.
+  [The install command](install.md#install) downloads without a browser, so it's never asked about.
+  To avoid the question for a zip, clear Windows' mark on it before you unpack it, in PowerShell:
 
   ```powershell
   Unblock-File .\reims-vgpu-<version>-windows-x86_64.zip
