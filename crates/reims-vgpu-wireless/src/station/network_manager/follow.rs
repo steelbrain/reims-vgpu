@@ -38,7 +38,7 @@ const SCAN_WITHIN: Duration = Duration::from_secs(20);
 const IWD_SETTLES: Duration = Duration::from_millis(200);
 /// And after this long where nothing it hears has changed, which is longer than a scan of every
 /// band takes.
-const IWD_SCANS: Duration = Duration::from_secs(8);
+const IWD_SCANS: Duration = Duration::from_secs(12);
 /// A join has failed after this long: NetworkManager's own bound on reaching a network is 25 s,
 /// after which it says why, and the guest's kext waits for 30 s.
 const JOIN_WITHIN: Duration = Duration::from_secs(28);
