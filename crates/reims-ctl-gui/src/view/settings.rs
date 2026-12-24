@@ -15,6 +15,7 @@ const MAIN: &[&str] = &[
     "network",
     "wireless",
     "audio",
+    "webcam",
 ];
 
 /// The others, by what they are about. One of the form's that no list names shows under Other, so
