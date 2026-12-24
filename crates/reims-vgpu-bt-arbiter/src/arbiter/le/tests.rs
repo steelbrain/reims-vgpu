@@ -261,7 +261,8 @@ fn reports_of(events: Vec<Vec<u8>>, address: [u8; 6]) -> Vec<Vec<u8>> {
 /// the advertiser's random address and type of advertising. The data has the published form of
 /// AirDrop's advertisement: flags, then the manufacturer's data of type 0x05, 18 bytes long. It
 /// goes under the guest's next random address once the guest advertises again, and ends with
-/// its advertising.
+/// its advertising. The scan filters duplicates, as macOS's does, and goes by the legacy commands
+/// or, of a guest that uses advertising sets, by the extended ones, each with its form of report.
 #[test]
 fn a_guest_hears_another_guests_airdrop_advertisement() {
     // The event mask macOS writes: subevents 1 to 5.
@@ -273,9 +274,13 @@ fn a_guest_hears_another_guests_airdrop_advertisement() {
     data.extend_from_slice(&airdrop);
     data.resize(32, 0);
     // Connectable undirected advertising, and not connectable.
-    for kind in [0x00, 0x03] {
+    for (kind, extended) in [(0x00, false), (0x03, false), (0x00, true), (0x03, true)] {
         let mut sender = rig(Caps::default());
-        let mut receiver = rig(Caps::default());
+        let mut receiver = if extended {
+            rig_with_sets(Caps::default())
+        } else {
+            rig(Caps::default())
+        };
         for rig in [&mut sender, &mut receiver] {
             assert_eq!(rig.send(Stack::Guest, 0x2001, &mask), vec![0]);
             assert_eq!(rig.host(0x2036, &set_params(0, 0x0013, 0)), vec![0, 0]);
@@ -284,9 +289,14 @@ fn a_guest_hears_another_guests_airdrop_advertisement() {
             assert_eq!(rig.host(0x2041, &ext_scan(0, 0, true)), vec![0]);
             assert_eq!(rig.host(0x2042, &[1, 1, 0, 0, 0, 0]), vec![0]);
         }
-        let scan = legacy_scan(1, 0, false);
-        assert_eq!(receiver.send(Stack::Guest, 0x200b, &scan), vec![0]);
-        assert_eq!(receiver.send(Stack::Guest, 0x200c, &[1, 0]), vec![0]);
+        let (set, scan, enable, on): (u16, _, u16, &[u8]) = if extended {
+            (0x2041, ext_scan(1, 0, false), 0x2042, &[1, 1, 0, 0, 0, 0])
+        } else {
+            (0x200b, legacy_scan(1, 0, false), 0x200c, &[1, 1])
+        };
+        assert_eq!(receiver.send(Stack::Guest, 0x2005, &HOST_RANDOM_2), vec![0]);
+        assert_eq!(receiver.send(Stack::Guest, set, &scan), vec![0]);
+        assert_eq!(receiver.send(Stack::Guest, enable, on), vec![0]);
         let mut params = legacy_params(1);
         params[4] = kind;
         assert_eq!(sender.send(Stack::Guest, 0x2006, &params), vec![0]);
@@ -297,11 +307,23 @@ fn a_guest_hears_another_guests_airdrop_advertisement() {
             receiver.r.air.peers = sender.r.on_air();
             assert_eq!(receiver.r.air.peers.len(), 2, "the host's and the guest's");
             receiver.tick();
-            let mut report = vec![0x02, 1, kind, 0x01];
-            report.extend_from_slice(&address);
+            let mut report = if extended {
+                // The legacy PDU's event type, the primary LE 1M PHY alone, no set, no power.
+                let event_type = if kind == 0x00 { 0x13 } else { 0x10 };
+                let mut report = vec![0x0d, 1, event_type, 0, 0x01];
+                report.extend_from_slice(&address);
+                report.extend_from_slice(&[1, 0, 0xff, 0x7f, 0xc4, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                report
+            } else {
+                let mut report = vec![0x02, 1, kind, 0x01];
+                report.extend_from_slice(&address);
+                report
+            };
             report.push(data[0]);
             report.extend_from_slice(&airdrop);
-            report.push(0xc4);
+            if !extended {
+                report.push(0xc4);
+            }
             let guest = receiver.le_events(Stack::Guest);
             assert_eq!(reports_of(guest, address), vec![report]);
             let host = reports_of(receiver.le_events(Stack::Host), address);
