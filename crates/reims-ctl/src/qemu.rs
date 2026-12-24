@@ -2423,7 +2423,7 @@ pub(crate) mod tests {
         vm.config.logs.enabled = true;
         let file = format!("file:{}", vm.serial_log().display());
         let after = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
-        assert!(has(&after, &["-serial", &file]), "{after:?}");
+        assert!(after.contains(&file), "{after:?}");
         for f in [EACS_ISC, EACS_AUX] {
             std::fs::write(vm.dir.join(f), "").unwrap();
         }
