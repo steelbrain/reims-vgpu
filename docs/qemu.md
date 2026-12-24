@@ -1977,9 +1977,9 @@ Photo Booth showed its pictures in both.
   AVCaptureVideoDataOutput for no format is given `2vuy` for either.
 - AVCaptureMovieFileOutput recorded H.264 movies from both formats, whose
   pictures all decode with rising times.
-- AVAssetWriter and VideoToolbox fail to encode the `2vuy` pictures as H.264
-  (-12912), whether a camera gave them or not
-  ([known-issues.md](known-issues.md)).
+- AVAssetWriter and VideoToolbox encode those `2vuy` pictures as H.264, as the
+  guest's GPU says it sits in a slot
+  ([design.md](graphics-kext/design.md), "The GPU sits in a slot").
 
 **Not tried**: pulling the camera out of a running VM and plugging it back in,
 and two cameras of one model, which unit tests cover alone; recording in an

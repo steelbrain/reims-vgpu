@@ -1118,8 +1118,8 @@ It was built in stages, which the sections are named after:
       −12912; in a slot VideoToolbox converts them first. 2vuy is what
       AVFoundation gives an app that takes a webcam's frames and names no
       format (**measured**, macOS 26.7.2 guest, a USB webcam of MJPEG and
-      YUY2, 2026-12-24, potluck job 120980). An arm64 guest's device keeps
-      "built in", as Metal gives a location to Intel Macs' GPUs alone.
+      YUY2, 2026-12-24). An arm64 guest's device keeps "built in", as Metal
+      gives a location to Intel Macs' GPUs alone.
     - **The GPU is named GFX0.** AppleGVA's video routing finds the GPU by
       the name real AMD Macs give its PCI device, `GFX0`. HEVC needs it: the
       accelerator names its IOPCIDevice provider `GFX0` in `start`, before
