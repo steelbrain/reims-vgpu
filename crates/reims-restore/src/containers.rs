@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, ensure};
 use reims_apfs::canon::SourceRun;
 use reims_apfs::write::tree::Run;
-use reims_apfs::write::{self as apfs_write, VolumeDef, fsbuild, sealed, volume};
+use reims_apfs::write::{self as apfs_write, Kept, VolumeDef, fsbuild, sealed, volume};
 use uuid::Uuid;
 
 use crate::aea::AppleKeyService;
@@ -352,7 +352,8 @@ fn copy_exact(
 /// Write the container of `volumes` at `part` of `disk`. Sealing a system volume sets
 /// `src.root_hash`, which the volumes after it that hold boot directories need. The seal is a step
 /// of `events`, and the write one it calls `what`; each tells how far it is, the seal by the
-/// content it has read and the write by the bytes it has written.
+/// content it has read and the write by the bytes it has written. With `kept`, the container is
+/// formed around the volumes and blocks `kept` names of the one at `part`, which stay as they are.
 ///
 /// # Errors
 ///
@@ -363,6 +364,7 @@ pub fn write_container(
     what: &str,
     part: &Partition,
     volumes: &[plan::Volume],
+    kept: Option<&Kept>,
     src: &mut Sources,
     events: &mut dyn FnMut(Event),
 ) -> Result<()> {
@@ -403,7 +405,7 @@ pub fn write_container(
         src.t,
         src.key_os_version,
         defs,
-        None,
+        kept,
     )
     .context("lay out the container")?;
     // The log's line between the seal's read, which ends with the layout, and the copy.

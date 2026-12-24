@@ -30,6 +30,7 @@ pub mod signed;
 pub mod sys;
 pub mod tss;
 pub mod udif;
+pub mod upgrade;
 pub mod xml_plist;
 
 pub use reims_apfs::source;

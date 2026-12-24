@@ -135,9 +135,12 @@ pub struct Inputs<'a> {
     /// The recoveryOS container's LocalPolicy, from TSS, and its `ronh` in upper-case hex.
     pub recovery_os_policy: Arc<[u8]>,
     pub ronh: String,
-    /// The main container's partition GUID, which EACS's cookie names: the guest's first boot
-    /// makes the Data volume itself ([`eacs_cookie`]).
-    pub eacs_store: Uuid,
+    /// The main container's partition GUID, which EACS's cookie names, where the guest's first
+    /// boot is to make the Data volume itself ([`eacs_cookie`]); `None` where the VM keeps one.
+    pub eacs_store: Option<Uuid>,
+    /// What an upgraded VM keeps of its old Preboot ([`crate::upgrade`]), each after its parent:
+    /// one of a path the restore writes itself stays out.
+    pub records: Vec<Entry>,
 }
 
 /// Where a restore that leaves the Data volume out puts EACS's cookie, under the volume group's
@@ -515,10 +518,15 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     }
     let staging = format!("staging/{boot}");
     pb.dirs(&staging, 0o755);
-    let cookie = Data::Bytes(eacs_cookie(i.group, i.eacs_store));
-    pb.at(&g)
-        .dirs("var/db", 0o755)
-        .file(EACS_COOKIE, cookie, 0o644);
+    if let Some(store) = i.eacs_store {
+        let cookie = Data::Bytes(eacs_cookie(i.group, store));
+        pb.at(&g)
+            .dirs("var/db", 0o755)
+            .file(EACS_COOKIE, cookie, 0o644);
+    }
+    for e in &i.records {
+        pb.add(&e.path, e.node.clone(), e.mode, (e.uid, e.gid));
+    }
 
     // The main container's Recovery.
     let mut rec = Tree::default();
@@ -662,7 +670,8 @@ mod tests {
             policy_recovery: ("P.recovery.img4".into(), b("policy recovery")),
             recovery_os_policy: b("recovery os policy"),
             ronh: "RONH".into(),
-            eacs_store: Uuid::from_u128(0x2471_2d74_0861_48b6_96ce_8cf3_1423_da73),
+            eacs_store: Some(Uuid::from_u128(0x2471_2d74_0861_48b6_96ce_8cf3_1423_da73)),
+            records: Vec::new(),
         }
     }
 
@@ -772,7 +781,7 @@ mod tests {
         let Node::File(Data::Bytes(b)) = &e.node else {
             panic!("{:?}", e.node)
         };
-        assert_eq!(&b[..], &eacs_cookie(i.group, i.eacs_store)[..]);
+        assert_eq!(&b[..], &eacs_cookie(i.group, i.eacs_store.unwrap())[..]);
         let v = Value::from_reader_xml(&b[..]).unwrap();
         let d = v.as_dictionary().unwrap();
         assert_eq!(d.get("MigrationMode"), Some(&Value::Integer(2.into())));

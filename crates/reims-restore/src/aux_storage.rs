@@ -3,7 +3,7 @@
 //! storage"). A restore writes two regions of it, NVRAM and the ean storage; the firmware's own
 //! regions stay empty.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use uuid::Uuid;
 
 use crate::gpt;
@@ -193,6 +193,88 @@ pub fn ean_entries(region: &[u8]) -> Option<u32> {
     let word = |at: usize| Some(u32::from_le_bytes(region.get(at..at + 4)?.try_into().ok()?));
     let crc = crc32fast::hash(region.get(..EAN_HEADER_CRC_AT)?);
     (word(0)? == 1 && word(4)? == EAN_MAGIC && word(EAN_HEADER_CRC_AT)? == crc).then(|| word(8))?
+}
+
+/// The auxiliary storage of an upgraded VM: `old`, the VM's own, with `sfr_manifest` in place of
+/// the old one in the ean storage. The keystore's entries stay, with which the guest reads its
+/// Data volume's keys, and NVRAM's policy nonces, to which the new LocalPolicies are bound.
+///
+/// # Errors
+///
+/// `old`'s ean storage does not check, or has no room for the manifest.
+pub fn upgraded(old: &[u8], sfr_manifest: &[u8]) -> Result<Vec<u8>> {
+    ensure!(old.len() == SIZE, "an auxiliary storage is {SIZE} bytes");
+    let mut a = old.to_vec();
+    replace_aptk(&mut a[EAN_AT..EAN_AT + EAN_LEN], sfr_manifest)?;
+    for i in 0..2 {
+        // A boot asked for that the old macOS did not get to.
+        edit_system(&mut a, i, |e| e.retain(|(k, _)| k != "recovery-boot-mode"))?;
+    }
+    Ok(a)
+}
+
+/// Puts `sfr_manifest` in the slot of `aptk` in the ean storage `e`, or where it does not fit
+/// there in a new slot past the last one, and checksums the slot and the header again. The other
+/// entries stay as they are.
+fn replace_aptk(e: &mut [u8], sfr_manifest: &[u8]) -> Result<()> {
+    let count = ean_entries(e).context("the VM's ean storage does not check")? as usize;
+    ensure!(
+        count <= (EAN_HEADER_CRC_AT - EAN_ENTRIES_AT) / 0x18,
+        "an ean storage of {count} entries"
+    );
+    let word = |e: &[u8], at: usize| u32::from_le_bytes(e[at..at + 4].try_into().unwrap()) as usize;
+    let mut end = word(e, 0x10);
+    let mut aptk = None;
+    for at in (0..count).map(|i| EAN_ENTRIES_AT + 0x18 * i) {
+        let (from, len) = (word(e, at + 4), word(e, at + 8));
+        let slot = e.get(from..from.saturating_add(len));
+        ensure!(
+            from >= EAN_PAGE
+                && slot.is_some_and(|s| crc32fast::hash(s) as usize == word(e, at + 16)),
+            "entry {:?} of the VM's ean storage does not check",
+            String::from_utf8_lossy(&e[at..at + 4])
+        );
+        if word(e, at) == u32::from_be_bytes(*b"aptk") as usize {
+            aptk = Some((at, from, len));
+        }
+    }
+    let (at, mut from, mut len) = aptk.context("the VM's ean storage holds no aptk")?;
+    ensure!(!sfr_manifest.is_empty(), "an empty SFR manifest");
+    if sfr_manifest.len() > len {
+        len = sfr_manifest.len().next_multiple_of(EAN_PAGE);
+        from = end.next_multiple_of(EAN_PAGE);
+        end = from + len;
+        ensure!(
+            from >= EAN_PAGE && end <= e.len(),
+            "the VM's ean storage has no room for an SFR manifest of {} bytes",
+            sfr_manifest.len()
+        );
+    }
+    let slot = &mut e[from..from + len];
+    slot.fill(0);
+    slot[..sfr_manifest.len()].copy_from_slice(sfr_manifest);
+    let crc = crc32fast::hash(slot);
+    let mut put = |at: usize, v: u32| e[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let as_u32 = |n: usize| u32::try_from(n).expect("the ean storage is 6 MiB");
+    put(at + 4, as_u32(from));
+    put(at + 8, as_u32(len));
+    put(at + 16, crc);
+    put(0x10, as_u32(end));
+    let header = crc32fast::hash(&e[..EAN_HEADER_CRC_AT]);
+    e[EAN_HEADER_CRC_AT..EAN_HEADER_CRC_AT + 4].copy_from_slice(&header.to_le_bytes());
+    Ok(())
+}
+
+/// The policy nonces NVRAM holds, as a restore writes them ([`Nvram::policy_nonces`]).
+pub fn policy_nonces(aux: &[u8]) -> Option<[[u8; 16]; 7]> {
+    let v = system_value(aux, "boop-storage-nonces")?;
+    let mut n = [[0; 16]; 7];
+    (v.len() == 112).then(|| {
+        for (n, v) in n.iter_mut().zip(v.chunks(16)) {
+            n.copy_from_slice(v);
+        }
+        n
+    })
 }
 
 /// The NVRAM entries a guest's EACS boot deletes that the restore's LocalPolicies are bound to:
@@ -551,6 +633,52 @@ mod tests {
         assert_eq!(ean_entries(&e), None);
         assert_eq!(ean_entries(&[0u8; 0x1000]), None, "an empty region");
         assert_eq!(ean_entries(&[]), None);
+    }
+
+    /// An upgrade gives the guest the new SFR manifest, in the old one's slot where it fits and past
+    /// the last slot where not, and leaves the keystore's entry and NVRAM's nonces as they are.
+    #[test]
+    fn an_upgrade_replaces_aptk_alone() {
+        let mut old = trimmed(&nvram(), &ticket()).unwrap();
+        let e = &mut old[EAN_AT..];
+        e[0x3000..0x4000].fill(0x77);
+        let crc = crc32fast::hash(&e[0x3000..0x4000]);
+        let entry = [u32::from_be_bytes(*b"xrtP"), 0x3000, 0x1000, 8, crc, 0];
+        for (i, w) in entry.iter().enumerate() {
+            e[0x204 + 4 * i..0x208 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        e[8] = 2;
+        e[0x10..0x14].copy_from_slice(&0x4000u32.to_le_bytes());
+        let crc = crc32fast::hash(&e[..0xffc]);
+        e[0xffc..0x1000].copy_from_slice(&crc.to_le_bytes());
+        add_system_entry(&mut old, 0, "recovery-boot-mode", b"x");
+
+        for (new, from, len, end) in [
+            (vec![0x5a; 0x1800], 0x1000, 0x2000, 0x4000),
+            (vec![0x5a; 0x2001], 0x4000, 0x3000, 0x7000),
+        ] {
+            let a = upgraded(&old, &new).unwrap();
+            let e = &a[EAN_AT..];
+            assert_eq!(ean_entries(e), Some(2));
+            assert_eq!(word(e, 0x10), end);
+            let crc = crc32fast::hash(&e[from as usize..(from + len) as usize]);
+            assert_eq!(
+                (0..6).map(|i| word(e, 0x1ec + 4 * i)).collect::<Vec<_>>(),
+                [u32::from_be_bytes(*b"aptk"), from, len, 1, crc, 0]
+            );
+            assert_eq!(&e[from as usize..from as usize + new.len()], &new[..]);
+            assert_eq!(e[0x204..0x21c], old[EAN_AT + 0x204..EAN_AT + 0x21c]);
+            assert_eq!(e[0x3000..0x4000], old[EAN_AT + 0x3000..EAN_AT + 0x4000]);
+            assert_eq!(policy_nonces(&a), Some(nvram().policy_nonces));
+            assert!(!recovery_boot_mode(&a));
+        }
+        let mut torn = old.clone();
+        torn[EAN_AT + 0x3000] ^= 1;
+        assert!(
+            upgraded(&torn, b"x").is_err(),
+            "an entry that fails its CRC"
+        );
+        assert!(upgraded(&old, &vec![1; EAN_LEN - 0x4000 + 1]).is_err());
     }
 
     /// The guest's EACS boot leaves `system` without the policy entries and with entries of its

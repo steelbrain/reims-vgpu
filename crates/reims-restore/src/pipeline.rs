@@ -5,7 +5,7 @@
 //! restore by Virtualization.framework leaves them. No VM runs, and none of Apple's code.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
 use plist::{Dictionary, Value};
+use reims_apfs::write::Kept;
 use uuid::Uuid;
 
 use crate::aea::AppleKeyService;
@@ -22,7 +23,9 @@ use crate::ipsw::Ipsw;
 use crate::manifest::{BuildManifest, VARIANT_ERASE, VARIANT_INSTALL};
 use crate::sys::synced;
 use crate::tss::{self, ApNonces, ApTicket, LocalPolicyArgs, TssClient};
-use crate::{anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce, signed};
+use crate::{
+    anchors, containers, image, img4, kernelcache, plan, policy, policy_nonce, signed, upgrade,
+};
 
 /// A restore to run.
 #[derive(Debug, Clone)]
@@ -147,6 +150,17 @@ pub struct Secrets {
 /// Runs a restore. `events` hears its steps; setting `cancel` stops it between steps. On
 /// success the VM's files are in `r.dir`; otherwise none of them is.
 pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> Result<Restored> {
+    restore(r, None, events, cancel)
+}
+
+/// [`run`], and with `old` an upgrade: the restore of another macOS around `old`'s Data volume,
+/// into a clone of its disk ([`crate::upgrade`]).
+pub(crate) fn restore(
+    r: &Restore,
+    old: Option<&upgrade::Old>,
+    events: &mut dyn FnMut(Event),
+    cancel: &AtomicBool,
+) -> Result<Restored> {
     let step = |events: &mut dyn FnMut(Event), s: &str| events(Event::Step(s.to_owned()));
 
     step(events, "Reading the IPSW");
@@ -170,14 +184,21 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         ),
     };
     events(Event::Note(format!("macOS {version} ({build})")));
-    events(Event::Note(
-        "macOS makes its Data volume at its first boot: the restore leaves it out".into(),
-    ));
+    events(Event::Note(match old {
+        None => "macOS makes its Data volume at its first boot: the restore leaves it out".into(),
+        Some(o) => format!("the VM's Data volume stays: {} blocks", o.blocks()),
+    }));
 
     check_dir(&r.dir)?;
     check_disk(r.disk_size)?;
-    let table = Table::layout(r.disk_size)?;
-    let secrets = Secrets::generate(r.ecid, &table)?;
+    let (table, secrets) = match old {
+        Some(o) => (o.table.clone(), o.secrets()?),
+        None => {
+            let table = Table::layout(r.disk_size)?;
+            let secrets = Secrets::generate(r.ecid, &table)?;
+            (table, secrets)
+        }
+    };
     cancelled(cancel)?;
 
     step(events, "Reading the system image");
@@ -285,7 +306,8 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         ),
         recovery_os_policy: recovery_os_policy.into(),
         ronh: img4::upper_hex(&policy_args.policy_nonce),
-        eacs_store: table.main().guid,
+        eacs_store: old.is_none().then_some(table.main().guid),
+        records: old.map_or_else(Vec::new, |o| o.records.clone()),
     })?;
     cancelled(cancel)?;
 
@@ -303,10 +325,17 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
         cancel,
     )?;
 
-    let aux = aux::trimmed(&secrets.nvram, &sfr_manifest)?;
+    let aux = match old {
+        None => aux::trimmed(&secrets.nvram, &sfr_manifest)?,
+        Some(o) => aux::upgraded(&o.aux, &sfr_manifest)?,
+    };
     step(events, "Making the VM's disks");
     let files = Files::new(&r.dir);
-    if let Err(e) = files.make(r.disk_size) {
+    let made = match old {
+        None => files.make(r.disk_size),
+        Some(o) => files.make_from(&o.disk),
+    };
+    if let Err(e) = made {
         files.discard();
         return Err(e);
     }
@@ -319,9 +348,17 @@ pub fn run(r: &Restore, events: &mut dyn FnMut(Event), cancel: &AtomicBool) -> R
             .with_context(|| format!("macOS {version}'s build {build} is not of the form 23G93"))?,
         cancel,
     };
-    let written = write(&files, &table, &aux, &the_plan, src, events, cancel)
-        .and_then(|()| files.keep_for_eacs(&table));
-    if written.is_ok() && !files.keep_disk_for_eacs() {
+    let kept = old.map(|o| &o.data.kept);
+    let written = write(&files, &table, &aux, &the_plan, kept, src, events, cancel).and_then(
+        |()| match old {
+            None => files.keep_for_eacs(&table),
+            Some(o) => {
+                events(Event::Step("Checking the VM's files".to_owned()));
+                o.check(&files.part(DISK))
+            }
+        },
+    );
+    if old.is_none() && written.is_ok() && !files.keep_disk_for_eacs() {
         events(Event::Note(
             "kept no copy of the restored disk, as this file system makes no clones: a first boot \
              of the VM that fails or is cut short leaves it to be restored again"
@@ -366,12 +403,15 @@ impl Secrets {
 
 /// Writes the disk's table, its containers as `plan` lays them out (the main container's system
 /// volume sealed first, so its boot directories carry the seal's root hash), and the auxiliary
-/// storage `aux` into the restore's files.
+/// storage `aux` into the restore's files. With `kept`, the disk is an upgraded VM's, and its
+/// main container is formed around what `kept` names.
+#[allow(clippy::too_many_arguments)]
 fn write(
     files: &Files,
     table: &Table,
     aux: &[u8],
     plan: &plan::Plan,
+    kept: Option<&Kept>,
     mut src: containers::Sources,
     events: &mut dyn FnMut(Event),
     cancel: &AtomicBool,
@@ -383,17 +423,26 @@ fn write(
     table
         .write(&mut disk)
         .context("write the disk's partition table")?;
-    for (what, part, volumes) in [
-        ("Writing the main container", table.main(), &plan.main),
-        ("Writing the iBoot system container", table.isc(), &plan.isc),
+    for (what, part, volumes, around) in [
+        ("Writing the main container", table.main(), &plan.main, kept),
+        (
+            "Writing the iBoot system container",
+            table.isc(),
+            &plan.isc,
+            None,
+        ),
         (
             "Writing the recoveryOS container",
             table.recovery(),
             &plan.recovery,
+            None,
         ),
     ] {
         cancelled(cancel)?;
-        containers::write_container(&mut disk, what, part, volumes, &mut src, events)?;
+        if kept.is_some() && around.is_none() {
+            clear_checkpoints(&mut disk, part, volumes.len())?;
+        }
+        containers::write_container(&mut disk, what, part, volumes, around, &mut src, events)?;
     }
     events(Event::Step("Flushing the disk".to_owned()));
     synced(&disk).context("flush the disk")?;
@@ -404,6 +453,21 @@ fn write(
     trimmed
         .write_all(aux)
         .context("write the auxiliary storage")?;
+    Ok(())
+}
+
+/// Zeroes the container's own structures at `part`, its checkpoints among them: of a container
+/// formed there anew, no newer state of the old one is to be found.
+fn clear_checkpoints(disk: &mut File, part: &crate::gpt::Partition, volumes: usize) -> Result<()> {
+    use reims_apfs::write::geometry::{BLOCK_SIZE, Geometry, volume_capacity};
+    let blocks = part.len() / BLOCK_SIZE;
+    let g = Geometry::with_max_volumes(blocks, volume_capacity(blocks).max(volumes as u64));
+    disk.seek(SeekFrom::Start(part.offset()))?;
+    std::io::copy(
+        &mut std::io::repeat(0).take(g.first_free * BLOCK_SIZE),
+        disk,
+    )
+    .context("clear a container's old checkpoints")?;
     Ok(())
 }
 
@@ -495,7 +559,8 @@ fn check_dir(dir: &Path) -> Result<()> {
 /// The files a restore leaves in the VM's directory, in the order it moves them into place, the
 /// machine identifier last, and whether [`Files::finish`] flushes each first: the others are
 /// flushed as they are written. The disk's clone is there only where the file system makes one
-/// ([`Files::keep_disk_for_eacs`]); the tests' own restores make none.
+/// ([`Files::keep_disk_for_eacs`]); the tests' own restores make none, and an upgrade leaves none
+/// of the three EACS's.
 const MADE: [(&str, bool); 8] = [
     (DISK, true),
     (AUX_TRIMMED, true),
@@ -532,6 +597,20 @@ impl Files {
                 .with_context(|| format!("size {} to {size} bytes", p.display()))?;
         }
         Ok(())
+    }
+
+    /// The files of an upgrade: the disk a clone of `disk`, or a copy where the file system makes
+    /// none.
+    fn make_from(&self, disk: &Path) -> Result<()> {
+        let to = self.part(DISK);
+        if !clone_file(disk, &to) {
+            let from = File::open(disk).with_context(|| format!("open {}", disk.display()))?;
+            let len = from.metadata()?.len();
+            copy_sparse(&from, 0, len, &to)?;
+        }
+        let p = self.part(AUX_TRIMMED);
+        (File::create(&p).and_then(|f| f.set_len(AUX_SIZE)))
+            .with_context(|| format!("make {}", p.display()))
     }
 
     /// Keeps the iBoot system container's partition of the disk and the auxiliary storage as
@@ -579,7 +658,9 @@ impl Files {
             .to_file_binary(&id)
             .with_context(|| format!("write {}", id.display()))?;
         let made = || {
-            (MADE.into_iter()).filter(|(name, _)| *name != EACS_DISK || self.part(name).exists())
+            (MADE.into_iter()).filter(|(name, _)| {
+                ![EACS_ISC, EACS_AUX, EACS_DISK].contains(name) || self.part(name).exists()
+            })
         };
         for (name, _) in made().filter(|(_, flushed_here)| *flushed_here) {
             flush(&self.part(name))?;
@@ -904,7 +985,7 @@ impl Main {
 }
 
 /// A UUID as the guest names its directories: upper-case, hyphenated.
-fn upper(u: Uuid) -> String {
+pub(crate) fn upper(u: Uuid) -> String {
     u.to_string().to_uppercase()
 }
 
