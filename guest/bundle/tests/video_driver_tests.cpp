@@ -4,16 +4,17 @@
  * (src/RgfxVideoChannel.hpp) that counts what the driver opens, closes, forgets and sends. It
  * checks that a context the driver deletes, by DeleteContexts or by a CreateContexts that fails
  * part way, takes its session with it, closed and out of the live sessions, that a decode the
- * driver cannot send fails its schedule, that an HEIF grid's HEVC tile lands at its place in its
- * canvas, cropped to the canvas, that no answer of the driver AppleGVA may divide by is 0 (an
- * alignment, a plane's size or pitch, a budget, a limit, a decoder's tile parameter), that a tile
- * parameter it cannot write whole is refused rather than answered unwritten, that each driver
- * AppleGVA makes keeps bitstream pools of its own, and that a context's schedule waits only for
- * its own context's, not for another's held in its work. Of the encoder: that H.264 encode is
- * listed and its contexts made only where the host encodes it, that its pixel pools are given and
- * freed by kind, and that a frame is sent with the settings AppleGVA's records give and its access
- * unit published in AppleGVA's ring as it is queried done, a failed one failing the next schedule,
- * and that an HEVC-with-alpha stream's colour layer is published with a VPS of two layers.
+ * driver cannot send fails its schedule, and so does a command it carries out nowhere, that an
+ * HEIF grid's HEVC tile lands at its place in its canvas, cropped to the canvas, that no answer of
+ * the driver AppleGVA may divide by is 0 (an alignment, a plane's size or pitch, a budget, a
+ * limit, a decoder's tile parameter), that a tile parameter it cannot write whole is refused
+ * rather than answered unwritten, that each driver AppleGVA makes keeps bitstream pools of its
+ * own, and that a context's schedule waits only for its own context's, not for another's held in
+ * its work. Of the encoder: that H.264 encode is listed and its contexts made only where the host
+ * encodes it, that its pixel pools are given and freed by kind, and that a frame is sent with the
+ * settings AppleGVA's records give and its access unit published in AppleGVA's ring as it is
+ * queried done, a failed one failing the next schedule, and that an HEVC-with-alpha stream's
+ * colour layer is published with a VPS of two layers.
  *
  * Exits 0 and prints a one-line summary when every check passes; aborts on the first failure.
  */
@@ -1839,6 +1840,41 @@ void checkEncodeListed()
 	}
 }
 
+// A command the driver carries out nowhere (of a function it has no work for, whether it lists it
+// or not, a pipeline that leads to no decode, or none at all) fails its schedule and sends nothing,
+// alone or behind a decode that was sent: answered done, its caller would take a surface nothing
+// was written into for its result, as VideoToolbox's copies from '420v' to '420v' came out empty.
+void checkCommandNotCarriedOut()
+{
+	const struct {
+		uint32_t function;
+		uint64_t sub;
+		const char *what;
+	} kinds[] = {{kFunctionProcess, 0x10, "a frame processing"},
+	             {kFunctionProcess, kProcessFrameStatistics, "frame statistics"},
+	             {0x10, 1, "a frame transfer with no decode"},
+	             {0x80, 1, "a pipeline that leads nowhere"},
+	             {0x77, 0x77, "a function no one has"}};
+	for (const auto &k : kinds) {
+		Command c = {};
+		c.function_id = k.function;
+		c.sub_id = k.sub;
+		const Command *list[1] = {&c};
+		void *tokens[1] = {};
+		CommandList cl = {1, 0, list};
+		TokenList tl = {1, 0, tokens};
+		const size_t sent = g_sent.size();
+		CHECK(call(kSchedule, &cl, &tl) == kNotSent, "%s answered done", k.what);
+		CHECK(tokens[0] != nullptr, "%s: no token for the command", k.what);
+		CHECK(g_sent.size() == sent, "%s sent a decode", k.what);
+	}
+	const Command *none[1] = {};
+	void *tokens[1] = {};
+	CommandList cl = {1, 0, none};
+	TokenList tl = {1, 0, tokens};
+	CHECK(call(kSchedule, &cl, &tl) == kNotSent, "no command answered done");
+}
+
 // The stand-in host's rate controls where a check does not change them.
 constexpr uint32_t kCqpVbr = 1u << RGFX_VIDEO_RATE_CQP | 1u << RGFX_VIDEO_RATE_VBR;
 
@@ -3024,6 +3060,7 @@ int main(int argc, char **argv)
 	RUN(checkDecodeSizeAtCreate);
 	RUN(checkDelete);
 	RUN(checkUnsentDecode);
+	RUN(checkCommandNotCarriedOut);
 	RUN(checkTileLanding);
 	RUN(checkHostBounds);
 	RUN(checkHostVerdict);

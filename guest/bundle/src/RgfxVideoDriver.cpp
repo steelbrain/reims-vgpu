@@ -920,6 +920,26 @@ void notSent(std::atomic<bool> &said, const char *why)
 		os_log_error(rgfxLog(), "RGFX: video: a picture not sent: %{public}s", why);
 }
 
+// Logs command `c` (null: none), which the driver carries out nowhere: each function and sub-ID once
+// a process.
+void notCarriedOut(const Command *c)
+{
+	const std::pair<uint32_t, uint64_t> kind =
+	    c ? std::pair(c->function_id, c->sub_id) : std::pair(0u, uint64_t{0});
+	static std::mutex lock;
+	static std::vector<std::pair<uint32_t, uint64_t>> said;
+	{
+		std::lock_guard<std::mutex> hold(lock);
+		// The kinds AppleGVA has are few; a caller that makes them up is not logged without end.
+		if (said.size() >= 32 || std::find(said.begin(), said.end(), kind) != said.end())
+			return;
+		said.push_back(kind);
+	}
+	os_log_error(rgfxLog(),
+	             "RGFX: video: a command the driver does not carry out: function 0x%x, sub-ID 0x%llx",
+	             kind.first, (unsigned long long)kind.second);
+}
+
 // Logs the first failed video schedule and its reason.
 void scheduleFailed(const char *why)
 {
@@ -2444,6 +2464,10 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 				holds.emplace_back(context->schedule);
 			for (uint32_t i = 0; i < cl->count && sent; i++) {
 				const Command *decode = workCommand(cl->commands[i]);
+				// A command the driver carries out nowhere fails its schedule: answered done, its
+				// caller would take a surface nothing was written into for its result.
+				if (!decode)
+					notCarriedOut(cl->commands[i]);
 				Context *context = decode ? (Context *)decode->context : nullptr;
 				const bool encode = decode && decode->function_id == kFunctionEncode;
 				// An encode the host failed since this context's last schedule fails this one
@@ -2475,7 +2499,7 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 					      encode && work ? const_cast<uint8_t *>(decode->parameters) : nullptr, false};
 					tl->tokens[i] = t;
 				}
-				sent = !decode || work || failed || split;
+				sent = work || failed || split;
 				if (work && context && !encode &&
 				    rgfx::video::waitsForHost(context->sub_id == kCodecHevc))
 					verdicts.push_back(rgfx::video::retainToken(work));
