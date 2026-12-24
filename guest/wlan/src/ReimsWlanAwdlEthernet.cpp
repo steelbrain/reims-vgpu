@@ -193,20 +193,21 @@ void ReimsWlanAwdl::setEnabled(bool now)
 		enabled = now;
 		if (now) {
 			startOutputQueues();
-			serviceSoon(); // has the link follow too
 		} else {
 			stopOutputQueues();
 			giveBackTaken();
 			stalled = false;
-			followLink();
 		}
+		followLink();
+		if (now)
+			serviceSoon(); // where the interface has no mark yet, that looks again
 		return kIOReturnSuccess;
 	});
 }
 
 // The keeper of the peers sets AWDL up once the interface's link comes up, and until then takes no
-// service of any program's. On the later releases the family sees to it. The network stack marks the
-// interface as up only after it has asked for it, so a pass looks again.
+// service of any program's. On the later releases the family sees to it. Here it looks at the link
+// as soon as the interface is enabled, and says nothing where that is still down.
 void ReimsWlanAwdl::followLink()
 {
 	const bool up = enabled && (ifnet_flags(getIfnet()) & IFF_UP);
