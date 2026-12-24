@@ -105,6 +105,7 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
         headset: Headset::new(peers::SINK, kept.0.clone()),
     };
     // The guest's name, by which the arbiter knows whose key a device's is.
+    c.rig.a.attach_guest();
     c.rig.put(Stack::Guest, &guest::hello(peers::IDENTITY));
     let events = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f];
     c.command(0x0c01, &events);
@@ -216,16 +217,8 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
     c.rig.r.peer_disconnects(handle);
     event(&c.rounds(1), hci::DISCONNECTION_COMPLETE);
     c.headset = Headset::new(peers::SINK, kept.0.clone());
-    c.headset.told();
     let heard = c.rounds(PAGE_EVERY + 2);
-    let told = c.headset.told();
-    let counts: Vec<_> = c.rig.a.counts().into_iter().collect();
-    assert_eq!(told, ["it pages its host"], "{counts:?}");
-    assert!(
-        !heard.is_empty(),
-        "to the host: {:02x?}; {counts:?}",
-        c.rig.host
-    );
+    assert_eq!(c.headset.told(), ["it pages its host"]);
     let asked = event(&heard, hci::CONNECTION_REQUEST);
     assert_eq!(asked[..6], peers::SINK);
     let accept = [&peers::SINK[..], &[1]].concat();
