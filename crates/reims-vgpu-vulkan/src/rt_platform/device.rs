@@ -2286,8 +2286,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     fn own_memory_budget(&self) -> u64 {
         let raw = self.rt.raw();
         // SAFETY: the instance and physical device are rt's, read only, while the device lives.
-        let budget =
-            unsafe { identity::device_local_budget_of(raw.instance, raw.physical_device) };
+        let budget = unsafe { identity::device_local_budget_of(raw.instance, raw.physical_device) };
         within_limit(budget, self.facts.shared_limit)
     }
 

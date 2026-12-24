@@ -226,7 +226,9 @@ pub fn registry_id(uuid: &[u8; vk::UUID_SIZE]) -> u64 {
 fn working_set(facts: &Facts) -> u64 {
     const DESKTOP_S: u64 = 1 << 30;
     let told = |limit: u64| limit - DESKTOP_S.min(limit / 2);
-    (facts.shared_limit).map_or(facts.device_local, |limit| facts.device_local.min(told(limit)))
+    (facts.shared_limit).map_or(facts.device_local, |limit| {
+        facts.device_local.min(told(limit))
+    })
 }
 
 /// `maxArgumentBufferSamplerCount`: the indices of rt's sampler class, each of which a sampler
