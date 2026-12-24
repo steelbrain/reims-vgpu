@@ -39,13 +39,20 @@ const char *const kRequestNames[] = {
 #undef RWLN_NAME
 };
 
+// In the machine's own units.
+uint64_t uptime()
+{
+	uint64_t now = 0;
+	clock_get_uptime(&now);
+	return now;
+}
+
 } // namespace
 
 uint64_t ReimsWlanAwdl::uptimeUs()
 {
-	uint64_t now = 0, ns = 0;
-	clock_get_uptime(&now);
-	absolutetime_to_nanoseconds(now, &ns);
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(uptime(), &ns);
 	return ns / 1000;
 }
 
@@ -318,7 +325,7 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 	if (ring.publish())
 		side->ring(1u << RWL_RING_TRANSMIT);
 	if (IO80211PeerManager *const peers = one ? getP2PSkywalkPeerMgr() : nullptr)
-		peers->setLastUnicastTxLinkActivity(mach_absolute_time());
+		peers->setLastUnicastTxLinkActivity(uptime());
 	bool again = sentCount != 0;
 	if (n < count) {
 		stalled = true;
@@ -378,7 +385,7 @@ bool ReimsWlanAwdl::takeFrames()
 	if (ring.giveBack())
 		side->ring(1u << RWL_RING_RECEIVE);
 	if (IO80211PeerManager *const peers = one ? getP2PSkywalkPeerMgr() : nullptr)
-		peers->setLastUnicastRxLinkActivity(mach_absolute_time());
+		peers->setLastUnicastRxLinkActivity(uptime());
 	return more;
 }
 
