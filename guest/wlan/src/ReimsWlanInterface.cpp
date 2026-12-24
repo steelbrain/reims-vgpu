@@ -804,11 +804,13 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 	} else {
 		counters.unasked++;
 	}
+	const bool elsewhere = memcmp(now.bssid, hostAt, 6) != 0;
+	memcpy(hostAt, now.bssid, 6);
 	// Another network, or the answer to a join of the same one: macOS waits for a join's messages.
 	if (hostLink.stays(answers, rwlnSameName(now.ssid, now.ssid_length, network.ssid,
 	                                         network.ssid_length))) {
 		// It keeps the access point it joined, which to it is on another channel now.
-		if (memcmp(now.bssid, network.bssid, 6) != 0)
+		if (elsewhere)
 			counters.moves++;
 		memcpy(now.bssid, network.bssid, 6);
 	} else if (hostLink.told) {

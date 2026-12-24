@@ -192,6 +192,7 @@ private:
 
 	// The host's link, and what macOS knows of it.
 	RwlnLink hostLink;
+	uint8_t hostAt[6]; // the access point the host was on last, where macOS has the one it joined
 	// The last changes of the console and leaves of macOS's, for the registry.
 	static constexpr uint32_t kTimes = 16;
 	struct {
