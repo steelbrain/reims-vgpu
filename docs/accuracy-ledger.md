@@ -343,11 +343,11 @@ or dispatch that binds one, or that may reach one through a handle while one liv
 sRGB transfer. Three things differ from Metal (metal2vulkan's
 measurements and its runtime's known gaps; read from code). Metal's linear sample filters the
 decoded values, and since metal2vulkan a8aa262651 so does one of a 2D or 2D array texture bound at
-a slot, in a function of at most four samples that may filter it: equal to Metal's over one level,
+a slot, in a function of at most sixteen samples that may filter it: equal to Metal's over one level,
 within `1 / 8192` between two (its measurement against an M3 Max), at about five times the cost of
 the device's own filter. Every other linear sample (through a handle, through an anisotropic
 sampler, of a 1D, 3D or cube texture, or in a function of more) decodes the device's filter of the
-codes, which lies up to 0.45 from Metal's between texels of unlike codes; a read, a gather and a
+codes, which lies up to 0.66 from Metal's between texels of unlike codes; a read, a gather and a
 nearest sample mix no texels. Work encoded while no
 such texture lived, which then reaches one through a handle (a heap's under `useHeap:`, or a
 resource ID written before the commit), reads its raw UNORM fields. That first draw waits for its
