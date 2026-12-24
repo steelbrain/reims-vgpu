@@ -126,6 +126,9 @@ arrive.
 
 - Right after the install, the service tries your card for some seconds. If the card can't keep the
   second link beside its connection, the VM has Wi-Fi and Bluetooth without AirDrop.
+- AirDrop needs a card whose Linux driver lets programs listen to other devices. The driver of
+  Qualcomm's WCN6855 family, `ath11k`, doesn't, so a VM there has Wi-Fi and Bluetooth without
+  AirDrop. We read this in the driver's source and haven't tried such a card.
 - If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
   that card for good. To try the card again, remove the services and install them again.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.

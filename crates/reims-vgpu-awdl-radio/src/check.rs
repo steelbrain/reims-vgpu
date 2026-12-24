@@ -55,25 +55,46 @@ pub fn driver_s(only: Option<u32>) -> io::Result<(String, bool)> {
         .filter(|c| only.is_none_or(|n| n == c.number))
         .map(|c| (c.channels, of(c)))
         .collect();
-    Ok(
-        if said.iter().any(|(channels, p)| p.is_ok() && *channels > 1) {
-            let says =
-                "This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.";
-            (says.into(), true)
-        } else if said.iter().any(|(_, p)| matches!(p, Ok(_) | Err(No::Now))) {
-            let says = "This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is \
+    Ok(told(&said))
+}
+
+/// The line for cards of so many channels each, with a place for the link or none.
+fn told(said: &[(u32, Result<(u8, u32), No>)]) -> (String, bool) {
+    if said.iter().any(|(channels, p)| p.is_ok() && *channels > 1) {
+        let says =
+            "This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.";
+        (says.into(), true)
+    } else if said.iter().any(|(_, p)| matches!(p, Ok(_) | Err(No::Now))) {
+        let says = "This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is \
                     connected on channel 6, 44 or 149, as the card has one channel.";
-            (says.into(), true)
-        } else if said.iter().any(|(_, p)| *p == Err(No::Channels)) {
-            let says = "This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no \
+        (says.into(), true)
+    } else if said.iter().any(|(_, p)| *p == Err(No::Channels)) {
+        let says = "This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no \
                     link of its own on channel 6, 44 or 149.";
-            (says.into(), false)
-        } else if said.is_empty() {
-            ("This computer has no Wi-Fi card.".into(), false)
-        } else {
-            let says = "This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no \
+        (says.into(), false)
+    } else if said.iter().any(|(_, p)| *p == Err(No::Listener)) {
+        let says = "This computer's Wi-Fi card can't carry AirDrop for a VM: its driver doesn't let \
+                    programs listen to other devices, which AirDrop needs.";
+        (says.into(), false)
+    } else if said.is_empty() {
+        ("This computer has no Wi-Fi card.".into(), false)
+    } else {
+        let says = "This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no \
                     second link beside a connection.";
-            (says.into(), false)
-        },
-    )
+        (says.into(), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_driver_that_keeps_the_listener_out_is_named_as_the_reason() {
+        let (says, can) = told(&[(2, Err(No::Listener))]);
+        assert!(!can && says.contains("listen to other devices"), "{says}");
+        // Another card's reason, and one that can.
+        assert!(told(&[(1, Err(No::Card))]).0.contains("second link"));
+        assert!(told(&[(2, Err(No::Listener)), (2, Ok((6, 2437)))]).1);
+    }
 }

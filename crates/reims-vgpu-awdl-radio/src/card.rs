@@ -18,7 +18,6 @@ pub mod attribute {
     pub const WIPHY_FREQ: u16 = 38;
     pub const WIPHY_ANTENNA_AVAIL_TX: u16 = 113;
     pub const INTERFACE_COMBINATIONS: u16 = 120;
-    pub const SOFTWARE_IFTYPES: u16 = 121;
     pub const MLO_LINKS: u16 = 312;
 }
 
@@ -38,7 +37,9 @@ pub const MEETING: [(u8, u32); 3] = [(44, 5220), (149, 5745), (6, 2437)];
 pub struct Card {
     /// Its number, which its name `phyN` has too unless it was renamed.
     pub number: u32,
-    /// Which kinds of interface it has, a bit each.
+    /// Which kinds of interface the kernel makes on it, a bit each. The kernel's own list of kinds
+    /// that need nothing of the card is no such promise: it has the listener for every card, though
+    /// a driver may keep it out, as Qualcomm's ath11k does for some, and none can be made then.
     kinds: u32,
     /// On how many channels at once it keeps a connection and a group owner; 0 for a card that
     /// can't have the two.
@@ -172,9 +173,7 @@ impl Card {
         };
         for (kind, value) in read(message) {
             match kind {
-                attribute::SUPPORTED_IFTYPES | attribute::SOFTWARE_IFTYPES => {
-                    card.kinds |= kinds(value);
-                }
+                attribute::SUPPORTED_IFTYPES => card.kinds |= kinds(value),
                 attribute::INTERFACE_COMBINATIONS => {
                     let most = read(value).map(|(_, c)| beside(c)).max();
                     card.channels = card.channels.max(most.unwrap_or(0));
@@ -199,9 +198,15 @@ impl Card {
         self.kinds >> kind & 1 != 0
     }
 
-    /// Whether it can have a group owner and a listener beside a connection.
-    fn can(&self) -> bool {
-        self.has(GROUP_OWNER) && self.has(LISTENER) && self.channels != 0
+    /// Why it can't have a group owner and a listener beside a connection, where it can't.
+    fn lacks(&self) -> Option<No> {
+        if !self.has(GROUP_OWNER) || self.channels == 0 {
+            Some(No::Card)
+        } else if !self.has(LISTENER) {
+            Some(No::Listener)
+        } else {
+            None
+        }
     }
 }
 
@@ -259,8 +264,10 @@ impl Interface {
 pub enum No {
     /// It has none now: the card's one channel is the host's connection's, or is kept for it.
     Now,
-    /// The card, or its driver, can't have a group owner and a listener beside a connection.
+    /// The card, or its driver, can't have a group owner beside a connection.
     Card,
+    /// Its driver allows no listener.
+    Listener,
     /// The rules for the place the computer is in, as the driver has them, let it start nothing on
     /// any of the link's meeting channels.
     Channels,
@@ -271,6 +278,7 @@ impl std::fmt::Display for No {
         f.write_str(match self {
             No::Now => "the Wi-Fi card has one channel, and the computer's connection needs it",
             No::Card => "the Wi-Fi card's driver has no second link beside a connection",
+            No::Listener => "the Wi-Fi card's driver doesn't let programs listen to other devices",
             No::Channels => "the Wi-Fi card may start no link on channel 6, 44 or 149",
         })
     }
@@ -291,8 +299,8 @@ fn connected(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
 /// # Errors
 /// Why there is none.
 pub fn place(card: &Card, interfaces: &[Interface], channels: Channels) -> Result<(u8, u32), No> {
-    if !card.can() {
-        return Err(No::Card);
+    if let Some(no) = card.lacks() {
+        return Err(no);
     }
     let told = MEETING.iter().filter(|(channel, _)| channels.has(*channel));
     let mut free = told.filter(|(_, mhz)| card.free.contains(mhz));
@@ -356,8 +364,15 @@ mod tests {
         flags.iter().fold(a, |a, f| a.with(*f, &[]))
     }
 
-    /// A card as its driver describes it, in the two messages it may take.
+    /// A card as its driver describes it, whose driver leaves the listener in its list, where the
+    /// kernel has put it.
     fn card(kinds: &[u32], combinations: &[Attributes], frequencies: &[Attributes]) -> Card {
+        described(&[kinds, &[LISTENER]].concat(), combinations, frequencies)
+    }
+
+    /// A card as the kernel describes it, in the two messages it may take, with the listener in the
+    /// kernel's own list in any case.
+    fn described(kinds: &[u32], combinations: &[Attributes], frequencies: &[Attributes]) -> Card {
         let list = |of: &[Attributes]| {
             (of.iter().zip(0..)).fold(Attributes::default(), |a, (o, n)| a.nest(n, o))
         };
@@ -502,6 +517,27 @@ mod tests {
             &[frequency(2437, &[2]), frequency(5220, &[5])],
         );
         assert_eq!(place(&off, &[], Channels::ALL), Err(No::Channels));
+    }
+
+    /// A WCN6855 as ath11k describes it (its mac.c and core.c): a group owner beside a connection
+    /// on two channels, and the listener taken out of the driver's list alone. The kernel answers a
+    /// wish for one there with EOPNOTSUPP.
+    #[test]
+    fn a_card_whose_driver_keeps_the_listener_out_is_told_so() {
+        let limits = [
+            limit(2, &[STATION]),
+            limit(16, &[3, 8, GROUP_OWNER]),
+            limit(1, &[10]),
+        ];
+        let kinds = [STATION, 3, 4, 8, GROUP_OWNER, 10];
+        let combinations = [combination(&limits, 16, 1), combination(&limits, 4, 2)];
+        let frequencies = [frequency(2437, &[]), frequency(5220, &[])];
+        let qualcomm = described(&kinds, &combinations, &frequencies);
+        assert_eq!(qualcomm.channels, 2);
+        assert_eq!(place(&qualcomm, &[], Channels::ALL), Err(No::Listener));
+        // The same card with a driver that lets the listener be.
+        let other = card(&kinds, &combinations, &frequencies);
+        assert_eq!(place(&other, &[], Channels::ALL), Ok((44, 5220)));
     }
 
     #[test]
