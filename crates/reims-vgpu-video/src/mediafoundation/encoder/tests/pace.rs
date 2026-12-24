@@ -407,13 +407,8 @@ impl Query {
     /// Whether the GPU is past its end.
     fn is_done(&self) -> Result<bool, String> {
         const GET_DATA: usize = 29;
-        type Get = unsafe extern "system" fn(
-            *mut c_void,
-            *mut c_void,
-            *mut c_void,
-            u32,
-            u32,
-        ) -> Hresult;
+        type Get =
+            unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, u32, u32) -> Hresult;
         // SAFETY: the method at its index and of its signature in the SDK's headers, given no
         // place to write.
         let result = unsafe {
