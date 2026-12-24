@@ -1261,12 +1261,19 @@ fn stage_plane<P: Platform>(
         return blits.one("a copy out of a surface's plane", copy);
     }
     // Into its cache, a plane takes the rows below its crop the CPU wrote too; out of it, an
-    // encode's source, its crop's alone.
-    let rows = match into {
-        true => rows.min(plane.rows_held).max(plane.height),
-        false => plane.height,
+    // encode's source, its crop's alone, by one copy from its first row to its last: the bytes
+    // between its rows land in the staging buffer, where nothing reads them, and a copy a row, of
+    // a plane whose rows do not fill their pitch, takes the GPU milliseconds.
+    let copies = if into {
+        let rows = rows.min(plane.rows_held).max(plane.height);
+        plane_copies(at, plane, rows)
+    } else {
+        let end = plane_end(0, plane.bytes_per_row, plane.height, plane.row_bytes);
+        end.map(|size| (at, plane.offset, size))
+            .into_iter()
+            .collect()
     };
-    for (staged_at, cache_at, size) in plane_copies(at, plane, rows) {
+    for (staged_at, cache_at, size) in copies {
         let staged = (buffer, staged_at);
         let cached = (&plane.buffer, cache_at);
         let (from, to) = if into {
@@ -1286,7 +1293,7 @@ fn stage_plane<P: Platform>(
     Ok(())
 }
 
-/// The copies of `rows` rows of a plane staged at `at` into its buffer, each (staged offset,
+/// The copies of `rows` rows of a plane staged at `at` into its cache's buffer, each (staged offset,
 /// buffer offset, size): one of its rows from first to last where its rows fill its pitch, else
 /// one a row, so the bytes past each row (another texture's, inside a larger plane) stay.
 fn plane_copies<P: Platform>(at: u64, plane: &OutputPlane<P>, rows: u64) -> Vec<(u64, u64, u64)> {

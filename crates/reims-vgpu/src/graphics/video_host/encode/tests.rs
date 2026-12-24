@@ -576,15 +576,14 @@ fn a_source_in_a_device_cache_is_copied_out_of_it_first() {
     assert_eq!(with_settings(&s, settings(), &e).unwrap(), 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     let copies = p.call_log().calls_to(COPY);
-    // One a row: 64 bytes of each 128.
-    assert_eq!(copies.len(), 32);
+    // One of all its rows, 64 bytes of each 128, and the bytes between them.
+    assert_eq!(copies.len(), 1);
     let from = Arg::obj(&cache);
     assert_eq!(copies[0].args[0], from);
     assert_eq!(
         (copies[0].args[1].clone(), copies[0].args[4].clone()),
-        (Arg::U64(0), Arg::U64(64))
+        (Arg::U64(0), Arg::U64(31 * 128 + 64))
     );
-    assert_eq!(copies[31].args[1], Arg::U64(31 * 128));
     assert_eq!(result_in(&bytes(&out)).status, RGFX_VIDEO_ENCODE_OK);
     assert_eq!(s.counts.lock().staged, 1);
     let finished = log.lock().last().cloned();
