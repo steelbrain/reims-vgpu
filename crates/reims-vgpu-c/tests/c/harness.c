@@ -735,8 +735,11 @@ int main(int argc, char **argv) {
     rvg_write_counts();
     /* As QEMU does at its quit, the last call before the exit, whose answer is whether the exit
      * may run; a second call answers at once, with the first answer. On false the harness ends as
-     * QEMU then does: its streams flushed, then _Exit, which runs no exit handler. */
-    bool may_exit = rvg_quiesce_for_exit(5000);
+     * QEMU then does: its streams flushed, then _Exit, which runs no exit handler. On Windows each
+     * device above began a trial of the GPU's video encoder, and the quiesce waits for those still
+     * running, over a second for five at once and more on a host under load, so its bound is
+     * longer than QEMU's 5 s. */
+    bool may_exit = rvg_quiesce_for_exit(60000);
     CHECK(rvg_quiesce_for_exit(0) == may_exit);
     printf("harness: quiesce answered %s\n", may_exit ? "true" : "false");
     int status = 0;
