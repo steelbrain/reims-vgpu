@@ -65,6 +65,14 @@ void results()
 	rwlnPutScanResult(d.data(), quiet, nullptr);
 	check(rwlnGet<uint32_t>(d.data(), 0x10) == 0 && rwlnGet<int16_t>(d.data(), 0x14) == 0,
 	      "no noise where the host knows none");
+	for (const int16_t signal : {int16_t(-95), int16_t(-96)}) {
+		quiet.signal = signal;
+		quiet.noise = -95;
+		rwlnPutScanResult(d.data(), quiet, nullptr);
+		check(rwlnGet<uint32_t>(d.data(), 0x10) == 0 && rwlnGet<int16_t>(d.data(), 0x14) == 0 &&
+		          rwlnGet<int16_t>(d.data(), 0x16) == signal,
+		      "nor one the signal is not above");
+	}
 
 	// More elements than there is room for, and more rates.
 	std::vector<uint8_t> many;

@@ -37,7 +37,7 @@ inline void rwlnPutScanResult(void *data, const RwlNetwork &network, const uint8
 	rwlnPut<uint32_t>(data, 0x08, network.channel);
 	rwlnPut<uint32_t>(data, 0x0c, rwlnChannelFlags(network.band, network.channel, network.center,
 	                                               network.width));
-	if (network.noise != 0) {
+	if (rwlnNoiseGiven(network.signal, network.noise)) {
 		rwlnPut<int16_t>(data, 0x10, 1); // the noise is given, and the signal's distance to it
 		rwlnPut<int16_t>(data, 0x12, network.noise);
 		rwlnPut<int16_t>(data, 0x14, static_cast<int16_t>(network.signal - network.noise));

@@ -173,6 +173,15 @@ void networks()
 	check(rwlnGet<uint32_t>(m.data(), 0x34) == 0 &&
 	          rwlnGet<uint32_t>(m.data(), kIs.beaconFlags) == 0x4082,
 	      "and no noise where the host knows none");
+	RwlNetwork weak = n;
+	for (const int16_t signal : {int16_t(-95), int16_t(-96)}) {
+		weak.signal = signal;
+		weak.noise = -95;
+		rwlnPutBeacon(m.data(), weak, elements);
+		check(rwlnGet<int32_t>(m.data(), 0x30) == signal && rwlnGet<uint32_t>(m.data(), 0x34) == 0 &&
+		          rwlnGet<uint32_t>(m.data(), kIs.beaconFlags) == 0x4082,
+		      "nor one the signal is not above");
+	}
 	check(m[kIs.elements] == 0 && m[kIs.elements + 2] == 'x' && m[kIs.elements + 3] == 0xee,
 	      "its elements, and nothing past them");
 
@@ -421,6 +430,10 @@ void link()
 	check(d[0x0b] == 1 && rwlnGet<int16_t>(d, 0x0c) == 35 && d[0x0e] == 1 &&
 	          rwlnGet<int16_t>(d, 0x10) == -95 && rwlnGet<int32_t>(d, 4) == -60,
 	      "and with it and the distance to it where it does");
+	rwlnPutLinkQuality(d, -95, -95, 48, 7, 1000);
+	check(d[0] == 1 && rwlnGet<int32_t>(d, 4) == -95 && d[0x0b] == 0 && d[0x0e] == 0 &&
+	          rwlnGet<uint16_t>(d, 0x0c) == 0 && rwlnGet<uint16_t>(d, 0x10) == 0,
+	      "but not where the signal is not above it");
 	rwlnPutBeacons(d, 48);
 	check(rwlnGet<uint32_t>(d, 0x54) == 48, "the beacons");
 	check(rwlnBeaconsIn(5000, 100) == 48 && rwlnBeaconsIn(5000, 0) == 48 && rwlnBeaconsIn(0, 100) == 1,
