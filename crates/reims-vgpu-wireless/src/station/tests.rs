@@ -1345,6 +1345,43 @@ fn an_access_point_on_6_ghz_is_told_on_5_ghz_while_the_host_is_on_it() {
     assert_eq!(heard(&p), all);
 }
 
+#[test]
+fn a_network_on_6_ghz_alone_is_told_on_5_ghz() {
+    let p = Played::on();
+    let named = |name: &str, network: Network| Network {
+        name: Name::new(name.as_bytes()).unwrap(),
+        ..network
+    };
+    let heard = |air: Vec<Network>| {
+        p.station.request(&scan(7, ""));
+        p.report(Report::Networks(air));
+        told(&p)
+    };
+    let alone = || vec![named("attic", six(1, 160)), named("attic", six(2, 20))];
+    let mut air = alone();
+    air.extend([six(3, 80), network("home", 6)]);
+    assert_eq!(
+        heard(air),
+        [
+            (RWL_BAND_5, [36, 42], 80, 1, 0),
+            (RWL_BAND_5, [36, 36], 20, 2, 0),
+            (RWL_BAND_6, [37, 47], 80, 3, 0),
+            (RWL_BAND_2, [6, 6], 20, 6, 0),
+        ],
+        "one that is on 2.4 GHz too is chosen there"
+    );
+    // The guest joins it, and it stays on the channel it was chosen by.
+    let key = join(8, "attic", RWL_SECURITY_WPA3, RWL_KEY_PASSWORD, b"long one");
+    p.station.request(&key);
+    assert_eq!(p.asked().last(), Some(&Asked::Join(8)));
+    p.report(Report::Connection(Some(Connection {
+        network: named("attic", six(1, 160)),
+        quality: quality(-50),
+    })));
+    assert_eq!(told(&p), [(RWL_BAND_5, [36, 42], 80, 1, 20)]);
+    assert_eq!(heard(alone())[0], (RWL_BAND_5, [36, 42], 80, 1, 0));
+}
+
 /// A station on the made-up radio, and what the guest sees of it.
 struct Aired {
     station: Station,

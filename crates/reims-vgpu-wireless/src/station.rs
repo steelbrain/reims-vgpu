@@ -797,14 +797,20 @@ impl State {
                     return;
                 };
                 let mut count = 0;
+                let elsewhere = |six: &Network| {
+                    networks
+                        .iter()
+                        .any(|n| n.band != Band::Six && n.name == six.name)
+                };
                 for network in &networks {
                     if scan.name.as_ref().is_none_or(|name| *name == network.name) {
                         let on = self.connection.as_ref();
-                        let network = if on.is_some_and(|on| on.network.is(network)) {
-                            &self.shown(network.clone())
-                        } else {
-                            network
-                        };
+                        let network =
+                            if on.is_some_and(|on| on.network.is(network)) || !elsewhere(network) {
+                                &self.shown(network.clone())
+                            } else {
+                                network
+                            };
                         self.push_minor(records::network(scan.id, network));
                         count += 1;
                     }
@@ -848,12 +854,13 @@ impl State {
         }
     }
 
-    /// The access point the host is on, as the guest is told of it. The guest's kext tells macOS
-    /// of no 6 GHz channel, and leaves out what is on one: a host on 6 GHz would be on no network
-    /// to macOS, and a join that led there would fail. So this one access point is told on a
-    /// 5 GHz channel: one that the network was heard on, else 36, which no region forbids. It
-    /// keeps that as long as the host is on it. macOS tunes no radio by it. 80 MHz is the widest
-    /// it is told with, as no guest was seen on more.
+    /// An access point as the guest is told of it, where the host is on it or its network is heard
+    /// on 6 GHz alone. The guest's kext tells macOS of no 6 GHz channel, and leaves out what is on
+    /// one: a host on 6 GHz would be on no network to macOS, a join that led there would fail, and
+    /// a network that is there alone could not be chosen. So these are told on a 5 GHz channel:
+    /// one that the network was heard on, else 36, which no region forbids. The one the host is on
+    /// keeps that as long as it is. macOS tunes no radio by it. 80 MHz is the widest they are told
+    /// with, as no guest was seen on more.
     fn shown(&self, network: Network) -> Network {
         if network.band != Band::Six {
             return network;
