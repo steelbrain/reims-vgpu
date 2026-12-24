@@ -1494,10 +1494,28 @@ idle host:
   none. So a Windows job that boots a guest or times anything sets its shell to
   memory priority 5 first (`SetProcessInformation` with
   `ProcessMemoryPriority`), as what it starts takes its priority.
-- **Not touched at start.** reims-ctl asks no `prealloc` of the RAM backend on
-  Windows. It would leave every page resident and dirty from the start, so a
-  host short of RAM would page out pages the guest never touched; what it
-  would save a guest is not measured.
+- **Taken ahead of the guest.** The device's pre-fault thread
+  (`rgfx-prefault`) has Hyper-V back the guest's RAM from the machine's start
+  on, beside the vCPUs, in 2 MiB slices and behind the pool's pieces. A first
+  touch then costs 0.009 us in place of 11 us (measured, medians of three),
+  for 167 ms a GiB on an idle host. macOS 26.7.2 with 8 GiB came from QEMU's
+  first line to our kext in 15.2 and 15.5 s with it and in 20.9 and 19.2 s
+  without, and to its first frame in 19.1 and 20.0 s against 25.4 and 23.3 s
+  (measured 2026-12-24, two boots each). QEMU holds more RAM earlier for it,
+  and as much soon after: its working set was 8.8 and 8.9 GiB as the Dock
+  showed, against 7.0 and 7.6 GiB without, and 30 s later 9.4 GiB against 9.3
+  and 9.5 GiB.
+- **What it leaves.** It takes 8 GiB at most, nothing below 1 MiB, and nothing
+  once less than a quarter of the host's memory is available. The firmware's
+  writes of the chipset's memory attributes have QEMU unmap the low RAM and
+  map it again, which drops what was backed, so a range that is mapped again
+  is taken anew. The `reims_graphics_prefault_ram` trace says how much was
+  taken and why it stopped.
+- **No `prealloc`.** reims-ctl asks none of the RAM backend on Windows: it
+  would hold the start up, and leave the hypervisor's own fault on each page
+  to the guest.
+- **No jemalloc.** With the library's memory from jemalloc in place of
+  Windows' heap, a walk of app launches paused and drew as before (one boot).
 
 ### Windows hosts: the Shared pool
 
