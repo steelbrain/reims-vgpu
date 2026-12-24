@@ -1133,8 +1133,8 @@ impl crate::snapshot::checkpoint::Guest for Here<'_> {
         crate::suspend::suspend_while(self.vm, self.host, progress, cancel, meanwhile)
     }
 
-    fn let_go(&mut self, s: &snapshot::Snapshot) -> Result<()> {
-        snapshot::let_go(self.vm, s)
+    fn let_go(&mut self, s: &crate::snapshot::Snapshot) -> Result<()> {
+        crate::snapshot::let_go(self.vm, s)
     }
 
     fn start(&mut self) -> Result<()> {
