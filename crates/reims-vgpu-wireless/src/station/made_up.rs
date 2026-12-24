@@ -414,7 +414,7 @@ fn net(take: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Option<Made> {
             center: center(band, channel, width)?,
             width,
             signal,
-            noise: -95,
+            noise: 0,
             beacon_interval: 100,
             security,
             generation: match band {
