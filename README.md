@@ -36,10 +36,10 @@ and runs macOS VMs for you.
 We don't ship disk images: macOS comes straight from Apple. `reims-ctl` downloads the installer
 from Apple and sets the VM up for you, or uses a disk that already has macOS on it.
 
-x86-64 macOS needs an x86-64 Linux host or an x86-64 Windows PC. Our drivers load on macOS 26.4
-and later for now; we've tested macOS 26 on an RTX 5080 laptop GPU and a Radeon 780M on Linux, and
-on an Intel UHD 630 on Windows 11. A contributor has also booted x86-64 macOS 27 to its desktop on a
-Windows host with a Radeon 780M; we haven't run it ourselves yet.
+x86-64 macOS needs an x86-64 Linux host or an x86-64 Windows PC. Our drivers load on macOS 11
+and later; we've tested macOS 26 on an RTX 5080 laptop GPU and a Radeon 780M on Linux, and on an
+Intel UHD 630 on Windows 11, and booted macOS 11 to 15 on Linux. A contributor has also booted x86-64
+macOS 27 to its desktop on a Windows host with a Radeon 780M; we haven't run it ourselves yet.
 
 On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kernel hands an AMD
 GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
