@@ -28,6 +28,17 @@ RWL_WIRE_SIZE(RwlScanDone, 24)
 RWL_WIRE_SIZE(RwlJoinFailed, 20)
 RWL_WIRE_SIZE(RwlLink, 108)
 RWL_WIRE_SIZE(RwlQualityEvent, 36)
+RWL_WIRE_SIZE(RwlAwdlPower, 28)
+RWL_WIRE_SIZE(RwlAwdlTemplate, 20)
+RWL_WIRE_SIZE(RwlAwdlRepeat, 24)
+RWL_WIRE_SIZE(RwlAwdlSend, 36)
+RWL_WIRE_SIZE(RwlAwdlRole, 32)
+RWL_WIRE_SIZE(RwlAwdlChannel, 4)
+RWL_WIRE_SIZE(RwlAwdlSequence, 84)
+RWL_WIRE_SIZE(RwlAwdlState, 28)
+RWL_WIRE_SIZE(RwlAwdlFrame, 40)
+RWL_WIRE_SIZE(RwlAwdlClock, 112)
+RWL_WIRE_SIZE(RwlAwdlSent, 20)
 #endif
 
 #ifdef RWL_WIRE_FIELD

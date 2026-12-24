@@ -36,6 +36,17 @@ prefix = ""
 item_types = ["constants", "structs"]
 include = [
     "RwlAddress",
+    "RwlAwdlChannel",
+    "RwlAwdlClock",
+    "RwlAwdlFrame",
+    "RwlAwdlPower",
+    "RwlAwdlRepeat",
+    "RwlAwdlRole",
+    "RwlAwdlSend",
+    "RwlAwdlSent",
+    "RwlAwdlSequence",
+    "RwlAwdlState",
+    "RwlAwdlTemplate",
     "RwlConfig",
     "RwlHeader",
     "RwlJoin",
