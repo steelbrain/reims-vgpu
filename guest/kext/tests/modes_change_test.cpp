@@ -38,6 +38,20 @@ int main()
 		check(!c.refreshed(), "and not again at the next refresh");
 	}
 
+	// The publish: of a change where one was taken since the last, and else of the whole list
+	// after a short one, which leaves nothing out.
+	{
+		RgfxModesChange c = {};
+		c.reset();
+		c.started();
+		check(!c.publishing(), "no change was taken");
+		c.listed(true);
+		check(!c.publishing(), "nor is one while it is owed");
+		c.refreshed();
+		check(c.publishing(), "the change taken is published as one");
+		check(!c.publishing(), "and the publish after it is not");
+	}
+
 	// The stop: nothing after it.
 	{
 		RgfxModesChange c = {};

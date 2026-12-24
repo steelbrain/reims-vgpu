@@ -225,6 +225,7 @@ bool ReimsGraphics::startMobile()
 	mobileChange.reset();
 	mobileHotPlugged = false;
 	mobileTimingId = 0;
+	mobileShortList = false;
 	// The ICC pairs, held from nothing at each start, with the release's numbering of the blocks
 	// by the kernel's major version; without them every block is refused.
 	if (!mobileICCLock)
@@ -281,6 +282,7 @@ void ReimsGraphics::stopMobile()
 	// No change of the display's is taken from here: one under way ends first, and one the
 	// device's work loop asked for meanwhile finds the framebuffer stopped (mobileDisplayChanged).
 	mobileChange.stopped();
+	__atomic_store_n(&mobileShortList, false, __ATOMIC_SEQ_CST);
 	if (mobileChangeCall)
 		thread_call_cancel_wait(mobileChangeCall);
 	removeProperty("CursorPlane");
@@ -780,7 +782,7 @@ void ReimsGraphics::detachMobileNode()
 // (startMobile); its own ParavirtDisplayPrefs and ParavirtBrightnessCaps are not published, nor
 // the DisplayContainerID its host may give it. A change of the device's modes publishes them all
 // again (republishMobileDisplay).
-void ReimsGraphics::publishMobileDisplay()
+void ReimsGraphics::publishMobileDisplay(uint32_t withheld)
 {
 	IOLockLock(stateLock);
 	const Mode native = nativeMode(Mode{});
@@ -788,6 +790,7 @@ void ReimsGraphics::publishMobileDisplay()
 	const UInt32 scale = displayScale;
 	IOLockUnlock(stateLock);
 	const uint32_t serial = rgfxDisplaySerial(id);
+	mobileScale = scale;
 
 	setProperty("external", true);
 	char uuid[40];
@@ -854,7 +857,7 @@ void ReimsGraphics::publishMobileDisplay()
 		setProperty("IOMFBScalingLimits", scaling);
 		scaling->release();
 	}
-	publishMobileModes();
+	publishMobileModes(withheld);
 	IOLog("ReimsGraphics: display %u is external, %ux%u native, UUID %s\n", id, native.width,
 	      native.height, uuid);
 }
@@ -879,7 +882,7 @@ void setElementId(OSObject *element, uint32_t id, uint32_t score)
 // WindowServer sets one of them with set_digital_out_mode where it has two to pick from. None on a
 // release whose class is not known (rgfxLegacySwapLayoutOf), which begins no swap: an element's ID
 // and score are written at offsets known on the listed releases alone (RgfxMobileModes.hpp).
-void ReimsGraphics::publishMobileModes()
+void ReimsGraphics::publishMobileModes(uint32_t withheld)
 {
 	if (!mobileSwapLayout)
 		return;
@@ -892,7 +895,7 @@ void ReimsGraphics::publishMobileModes()
 	const UInt32 id = displayId;
 	IOLockUnlock(stateLock);
 	RgfxMobileTiming timings[kMaxModes];
-	const uint32_t count = rgfxMobileTimings(modes, n, preferred, timings);
+	const uint32_t count = rgfxMobileTimings(modes, n, preferred, withheld, timings);
 
 	OSObject *color =
 	    rgfxIOAVColorWithCapabilities(kRgfxIOAVStandardType, kRgfxColorDepth, 0, 0, 0,
@@ -951,9 +954,12 @@ void ReimsGraphics::publishMobileModes()
 // hot-plug client it is plugged in, as none has before start_hardware, tells them only that.
 // WindowServer then reads the new modes and sets one (set_digital_out_mode). Before it tells
 // anyone, a display whose timing the device no longer lists shows the new start timing, as
-// start_hardware does, so the display shows a mode it publishes until WindowServer sets one. On a
-// thread call: the mode's set waits for the device's answers, which the device's work loop, where
-// the change is found, takes.
+// start_hardware does, so the display shows a mode it publishes until WindowServer sets one. One of
+// several displays is told without the unplug (rgfxMobileChangesLive), first with a list that lacks
+// the timing shown (rgfxMobileWithheldTiming), and once WindowServer has set a mode
+// (set_digital_out_mode) it is published again with the whole list. On a thread call: the mode's
+// set waits for the device's answers, which the device's work loop, where the change is found,
+// takes.
 void ReimsGraphics::mobileDisplayChanged(thread_call_param_t self, thread_call_param_t)
 {
 	static_cast<ReimsGraphics *>(self)->republishMobileDisplay();
@@ -964,10 +970,9 @@ void ReimsGraphics::republishMobileDisplay()
 	if (!hasStarted())
 		return;
 	const bool wasPlugged = mobileHotPlugged;
-	if (wasPlugged)
-		rgfxLegacyHotPlugNotify(this, 0);
-	publishMobileDisplay();
+	const bool change = mobileChange.publishing();
 	IOLockLock(stateLock);
+	const bool rescaled = displayScale != mobileScale;
 	Mode kept{};
 	const uint32_t shownTiming = __atomic_load_n(&mobileTimingId, __ATOMIC_RELAXED);
 	const bool listed = shownTiming && rgfxMobileModeFor(kRgfxColorElementId, shownTiming,
@@ -975,9 +980,17 @@ void ReimsGraphics::republishMobileDisplay()
 	const uint32_t startTiming =
 	    rgfxMobileStartTimingId(modeSet.modes, modeSet.modeCount, modeSet.preferredId);
 	IOLockUnlock(stateLock);
+	const bool live = rgfxMobileChangesLive(drivenDisplays(), wasPlugged, rescaled);
+	const uint32_t withheld =
+	    live && change && listed ? rgfxMobileWithheldTiming(shownTiming, startTiming) : 0;
+	const bool keeps = listed && !withheld;
+	if (wasPlugged && !live)
+		rgfxLegacyHotPlugNotify(this, 0);
+	publishMobileDisplay(withheld);
+	__atomic_store_n(&mobileShortList, withheld != 0, __ATOMIC_SEQ_CST);
 	Mode shown = kept;
 	IOReturn set = kIOReturnSuccess;
-	if (!listed)
+	if (!keeps)
 		set = startTiming ? setMobileMode(kRgfxColorElementId, startTiming, &shown)
 		                  : kIOReturnNotReady;
 	rgfxLegacyHotPlugNotify(this, 1);
@@ -986,9 +999,9 @@ void ReimsGraphics::republishMobileDisplay()
 	if (logged(kDisplayChanged))
 		IOLog("ReimsGraphics: display %u changed: %s timing %u, %ux%u at %u.%03u Hz (0x%x); "
 		      "hot-plug clients told %s\n",
-		      displayId, listed ? "keeps" : "shows", listed ? shownTiming : startTiming,
+		      displayId, keeps ? "keeps" : "shows", keeps ? shownTiming : startTiming,
 		      shown.width, shown.height, shown.refreshMhz / 1000, shown.refreshMhz % 1000, set,
-		      wasPlugged ? "0, then 1" : "1");
+		      wasPlugged && !live ? "0, then 1" : "1");
 }
 
 void ReimsGraphics::mobileVblank(OSObject *client, UInt64 count, UInt64 time, UInt64 next)
@@ -1571,6 +1584,9 @@ RgfxIOMFBWord ReimsGraphics::set_digital_out_mode(uint32_t colorId, uint32_t tim
 {
 	Mode mode{};
 	const IOReturn r = setMobileMode(colorId, timingId, &mode);
+	// WindowServer has left the mode a short list lacks: the whole list follows.
+	if (__atomic_exchange_n(&mobileShortList, false, __ATOMIC_SEQ_CST) && mobileChangeCall)
+		thread_call_enter(mobileChangeCall);
 	if (logged(kSetDigitalOutMode))
 		IOLog("ReimsGraphics: set_digital_out_mode(%u, %u) = 0x%x: %ux%u at %u.%03u Hz\n", colorId,
 		      timingId, r, mode.width, mode.height, mode.refreshMhz / 1000, mode.refreshMhz % 1000);

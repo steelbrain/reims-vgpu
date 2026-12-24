@@ -150,20 +150,23 @@ void timings()
 {
 	const RgfxMode modes[] = {{3, 1280, 720, 60000}, {7, 1920, 1080, 60000}, {9, 2560, 1440, 59940}};
 	RgfxMobileTiming out[3];
-	check(rgfxMobileTimings(modes, 3, 7, out) == 3, "a timing for each mode", "order");
+	check(rgfxMobileTimings(modes, 3, 7, 0, out) == 3, "a timing for each mode", "order");
 	check(out[0].mode.id == 7 && out[1].mode.id == 3 && out[2].mode.id == 9,
 	      "the preferred mode first, then the device's order", "order");
 	check(out[0].id == 1007 && out[1].id == 1003 && out[2].id == 1009,
 	      "a timing's ID is 1000 and the mode's", "order");
 	check(out[0].score == 1000 && out[1].score == 999 && out[2].score == 998,
 	      "scores fall from 1000 by place", "order");
-	check(rgfxMobileTimings(modes, 3, 42, out) == 3 && out[0].mode.id == 3,
+	check(rgfxMobileTimings(modes, 3, 42, 0, out) == 3 && out[0].mode.id == 3,
 	      "with no preferred mode listed, the device's order", "order");
-	check(rgfxMobileTimings(modes, 0, 7, out) == 0, "no modes, no timings", "order");
+	check(rgfxMobileTimings(modes, 0, 7, 0, out) == 0, "no modes, no timings", "order");
+	check(rgfxMobileTimings(modes, 3, 7, 1003, out) == 2 && out[0].id == 1007 &&
+	          out[1].id == 1009 && out[1].score == 999,
+	      "a withheld timing is left out", "order");
 
 	// The display starts in the timing listed first.
 	check(rgfxMobileStartTimingId(modes, 3, 7) == 1007, "the preferred mode's timing", "start");
-	check(rgfxMobileTimings(modes, 3, 42, out) == 3 &&
+	check(rgfxMobileTimings(modes, 3, 42, 0, out) == 3 &&
 	          rgfxMobileStartTimingId(modes, 3, 42) == out[0].id,
 	      "with none preferred, the first timing listed", "start");
 	const RgfxMode unnumbered[] = {{0, 640, 480, 60000}, {5, 800, 600, 60000}};
@@ -182,6 +185,26 @@ void timings()
 	      "set");
 	check(!rgfxMobileModeFor(100, 1000, modes, 3, &m), "no timing of mode 0", "set");
 	check(!rgfxMobileModeFor(100, 7, modes, 3, &m), "no mode by its own ID", "set");
+}
+
+// A change of the modes: one of several displays stays plugged in, or the others would move as it
+// goes, and the list that tells it lacks the timing shown, or WindowServer would keep that one.
+void changes()
+{
+	check(rgfxMobileChangesLive(2, true, false), "one of two displays stays plugged in", "change");
+	check(!rgfxMobileChangesLive(1, true, false), "the only display is unplugged", "change");
+	check(!rgfxMobileChangesLive(2, true, true), "another scale is told by the unplug", "change");
+	check(!rgfxMobileChangesLive(2, false, false), "as is a display not plugged in yet", "change");
+
+	// 1728 x 1080 shown, and a new size of 3456 x 2160 that lists it too.
+	const RgfxMode modes[] = {{4, 1728, 1080, 60000}, {8, 3456, 2160, 60000}, {9, 2304, 1440, 60000}};
+	const uint32_t start = rgfxMobileStartTimingId(modes, 3, 8);
+	const uint32_t withheld = rgfxMobileWithheldTiming(1004, start);
+	RgfxMobileTiming out[3];
+	const uint32_t n = rgfxMobileTimings(modes, 3, 8, withheld, out);
+	check(withheld == 1004 && n == 2 && out[0].id == 1008 && out[1].id == 1009,
+	      "the list lacks the timing shown", "change");
+	check(rgfxMobileWithheldTiming(1008, start) == 0, "but never the new size's own", "change");
 }
 
 std::string readFile(const char *path)
@@ -231,6 +254,7 @@ int main()
 	layouts();
 	values();
 	timings();
+	changes();
 	imports();
 	std::printf("mobile_modes_test: %d checks passed (%zu releases)\n", checks,
 	            sizeof(kReleases) / sizeof(kReleases[0]));

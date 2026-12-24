@@ -457,7 +457,10 @@ It was built in stages, which the sections are named after:
       publishes the display's attributes and modes again, shows the new
       preferred mode where the device no longer lists the one shown, and
       tells WindowServer through the class's hot-plug notice
-      (`hotPlug_notify`) and `kIOMessageServicePropertyChange`.
+      (`hotPlug_notify`) and `kIOMessageServicePropertyChange`. The notice
+      says the display is unplugged and plugged in again, except for one of
+      several displays at the same scale, which stays plugged in, so that
+      the displays keep their places (`rgfxMobileChangesLive`).
     - The arm64 display's colour. WindowServer sets its accessibility
       matrix with each swap until the call succeeds
       (`swap_set_color_matrix`, function 2), and the display shows it as
