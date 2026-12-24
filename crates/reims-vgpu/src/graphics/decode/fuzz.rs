@@ -337,6 +337,7 @@ const LET_GO: Duration = Duration::from_secs(60);
 /// threads let go of its region a while after the decoder drops, and a case may take less than
 /// that: Windows commits each region whole as it is made, so dozens of them waiting to be let go
 /// of take gigabytes that no case uses.
+#[allow(clippy::disallowed_methods)] // test scaffolding: a real-time wait for other threads
 fn next_region() -> Arc<Region> {
     thread_local! {
         static LAST: RefCell<Weak<Region>> = const { RefCell::new(Weak::new()) };
