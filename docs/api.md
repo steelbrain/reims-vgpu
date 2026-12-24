@@ -18,9 +18,10 @@ Its objects are three devices:
 - AWDL (`rvg_awdl_*`), Apple's direct Wi-Fi link, which AirDrop goes over: the host side of the
   reims-wlan device's second part. The guest's macOS runs the link, and this carries out what it
   asks of its Wi-Fi card (`crates/reims-vgpu-wireless`'s `awdl` module, over
-  `crates/reims-vgpu-awdl`) on a radio that a service on the host has. The one such service so far
-  is a made-up air for tests, which guests share over its socket. QEMU's `reims-wlan` is its host
-  too, and passes the guest's frames to it rather than to a network backend;
+  `crates/reims-vgpu-awdl`) on a radio that a service on the host has: a Linux host's own Wi-Fi card
+  (`crates/reims-vgpu-awdl-radio`), or for tests a made-up air, which guests share over its socket.
+  QEMU's `reims-wlan` is its host too, and passes the guest's frames to it rather than to a network
+  backend;
 - the Bluetooth controller model (`rvg_bluetooth_device_*`), the controller of a USB Bluetooth
   adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). Where the host gives
