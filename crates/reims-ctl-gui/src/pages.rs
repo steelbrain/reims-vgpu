@@ -117,7 +117,11 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
             let _ = a.update(Message::Step(to));
         }
     };
-    let every = |a: &mut App| a.every = true;
+    // In a window that shows them all.
+    let every = |a: &mut App| {
+        a.every = true;
+        a.size.height = 1900.0;
+    };
 
     let mut empty = samples::vm();
     empty.vms.clear();
