@@ -71,6 +71,7 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 	void (^_deallocator)(void); // gives a Shared heap's region or pool block back
 	uint64_t _gpuAddress;       // the GPU address its create picked, given back after its destroy
 	BOOL _hostAddress;          // its address is the host's for its pool block: none to give back
+	BOOL _elsewhere;            // the host made it at an address of its own (RgfxCreated::elsewhere)
 	uint8_t *_contents;         // a Shared heap's bytes, its region or pool block's; null for any other
 	// An Automatic heap's placements, under _rangesLock; null for a heap of another type.
 	std::unique_ptr<RgfxHeapRanges> _ranges;
@@ -119,8 +120,10 @@ RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
 	RgfxHeap *heap = [[RgfxHeap alloc] initWithObjId:created.obj_id
 	                                          device:device
 	                                      serializer:serializer];
-	if (heap)
+	if (heap) {
 		heap->_traceId = RgfxNextTraceObjectId();
+		heap->_elsewhere = created.elsewhere;
+	}
 	[heap rgfxTakeDescriptor:descriptor gpuAddress:created.gpu_address];
 	return heap;
 }
@@ -420,7 +423,7 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 		return nil; // the device never got it
 	// At the heap's address plus the offset, where the host places it in the heap it pinned.
 	// A Shared heap's buffer is the heap's bytes there, which the host's is too; it keeps the
-	// heap, and so the bytes, alive.
+	// heap, and so the bytes, alive. In a heap the host made elsewhere, its address is asked.
 	const uint64_t address = _gpuAddress + offset;
 	RgfxBuffer *buffer =
 	    _contents != nullptr
@@ -438,6 +441,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	                                    options:options
 	                                     device:self.device
 	                                 serializer:ser];
+	if (_elsewhere)
+		[buffer rgfxAskAddress];
 	[buffer rgfxSetHeap:self];
 	return buffer;
 }

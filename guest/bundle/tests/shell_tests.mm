@@ -19369,6 +19369,83 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
 
+// Where the host has no Private block for a Private buffer, or for a Private heap, it makes the
+// object at an address of its own, or refuses it: the buffer's `gpuAddress`, or that of one in the
+// heap, is the host's answer (PAGES_BUFFER_ADDRESS), asked after the create at the first read and
+// kept, and 0 for one the host refused. A buffer in a block the host gave asks nothing.
+void test_private_buffers_with_no_block_ask_the_host_s_address()
+{
+	struct Host {
+		bool gives = false;
+		std::vector<RgfxObjId> asked;
+		std::map<RgfxObjId, uint64_t> at; // REFUSED for any other
+		static bool take(void *c, uint64_t size, uint64_t *gpuAddress, uint64_t *length)
+		{
+			*gpuAddress = uint64_t{1} << 44;
+			*length = size;
+			return static_cast<Host *>(c)->gives;
+		}
+		static void give(void *, uint64_t, uint64_t) {}
+		static bool ask(void *c, const void *message, uint32_t size, void *reply, uint32_t capacity,
+		                uint32_t *replySize)
+		{
+			Host *h = static_cast<Host *>(c);
+			RgfxPagesBufferAddress m = {};
+			CHECK(size == sizeof(m) && capacity >= sizeof(RgfxPagesAnswer));
+			std::memcpy(&m, message, sizeof(m));
+			CHECK(m.header.type == RGFX_CMD_PAGES_BUFFER_ADDRESS);
+			h->asked.push_back(m.obj_id);
+			const auto it = h->at.find(m.obj_id);
+			RgfxPagesAnswer answer = {};
+			answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), 7};
+			answer.status = it != h->at.end() ? RGFX_STATUS_OK : RGFX_STATUS_REFUSED;
+			answer.gpu_address = it != h->at.end() ? it->second : 0;
+			std::memcpy(reply, &answer, sizeof(answer));
+			*replySize = sizeof(answer);
+			return true;
+		}
+	} host;
+	QueueFixture f;
+	(void)expectQueueCreate(f.control);
+	f.ids.setPrivateBlockSource(&Host::take, &Host::give, &host);
+	f.ser.setAsker(&Host::ask, &host);
+	const uint64_t lies = uint64_t{3} << 40;
+	auto buffer = [&] {
+		return [RgfxBuffer bufferWithLength:0x1000
+		                            options:MTLResourceStorageModePrivate
+		                             device:nil
+		                         serializer:&f.ser];
+	};
+	@autoreleasepool {
+		RgfxBuffer *made = buffer();
+		auto create = expectMessage<RgfxBufferCreate>(f.control, RGFX_CMD_BUFFER_CREATE);
+		CHECK(made != nil && create.obj_id == made.rgfxObjId && create.gpu_address != 0);
+		CHECK(host.asked.empty());
+		host.at[made.rgfxObjId] = lies;
+		CHECK(made.gpuAddress == lies && made.gpuAddress == lies);
+		CHECK(host.asked.size() == 1 && host.asked[0] == made.rgfxObjId);
+		RgfxBuffer *refused = buffer();
+		CHECK(refused != nil && refused.gpuAddress == 0);
+		// In a heap made elsewhere too.
+		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+		hd.size = 0x10000;
+		hd.type = MTLHeapTypePlacement;
+		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:hd device:nil serializer:&f.ser];
+		RgfxBuffer *placed =
+		    (RgfxBuffer *)[heap newBufferWithLength:0x1000
+		                                    options:MTLResourceStorageModePrivate
+		                                     offset:0x8000];
+		CHECK(placed != nil);
+		host.at[placed.rgfxObjId] = 2 * lies;
+		CHECK(placed.gpuAddress == 2 * lies);
+		// In a block: at the pick, nothing asked.
+		const size_t before = host.asked.size();
+		host.gives = true;
+		CHECK(buffer().gpuAddress == uint64_t{1} << 44 && host.asked.size() == before);
+	}
+	drainRing(f.control);
+}
+
 // The references the VM object under `address` has, mapping and memory entries alike
 // (vm_region_recurse_64's ref_count), or 0 where nothing is mapped there.
 static unsigned objectReferences(const void *address)
@@ -27287,6 +27364,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers_over_the_same_bytes_share_a_block();
 		test_no_copy_buffers_lie_at_the_host_s_address();
 		test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();
+		test_private_buffers_with_no_block_ask_the_host_s_address();
 		test_no_copy_buffer_over_remapped_memory_takes_its_own_block();
 		test_no_copy_buffer_escape_notes();
 			test_no_copy_shadows_lie_in_slabs();

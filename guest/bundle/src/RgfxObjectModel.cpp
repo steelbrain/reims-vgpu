@@ -255,10 +255,16 @@ void RgfxIdSpace::setPrivateBlockSource(PrivateTakeFn take, PrivateGiveFn give, 
 	m_privateContext = context;
 }
 
-uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_t blockAlign)
+uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_t blockAlign,
+                                          bool *elsewhere)
 {
 	if (m_privateTake == nullptr)
 		return allocAddress(size, asked);
+	auto inOwnRange = [&]() -> uint64_t {
+		if (elsewhere != nullptr)
+			*elsewhere = true;
+		return allocAddress(size, asked);
+	};
 	const uint64_t align = std::max({asked, blockAlign, kAddressGranule});
 	const uint64_t span = addressSpan(size);
 	// The address a free range is aligned from: 0, or with a `blockAlign` its block's first
@@ -298,7 +304,7 @@ uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_
 			             "Private objects the context's blocks have no room for lie in its own "
 			             "range",
 			             (unsigned long long)want, (unsigned long long)size);
-		return allocAddress(size, asked);
+		return inOwnRange();
 	}
 	{
 		std::lock_guard<std::mutex> hold(m_addressLock);
@@ -317,7 +323,7 @@ uint64_t RgfxIdSpace::allocPrivateAddress(uint64_t size, uint64_t asked, uint64_
 			return start;
 	}
 	// Other threads' picks took the room first: the context's range, as for a refusal.
-	return allocAddress(size, asked);
+	return inOwnRange();
 }
 
 size_t RgfxIdSpace::privateBlocksHeld() const

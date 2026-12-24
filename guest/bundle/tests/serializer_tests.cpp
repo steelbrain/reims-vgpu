@@ -267,7 +267,9 @@ void test_private_address_picks()
 	ids.setBases(uint64_t{4} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 	ids.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &f);
 	CHECK(ids.privateBlocks());
-	const uint64_t a = ids.allocPrivateAddress(1u << 20, 256);
+	bool elsewhere = false;
+	const uint64_t a = ids.allocPrivateAddress(1u << 20, 256, 0, &elsewhere);
+	CHECK(!elsewhere); // the host makes the object at the pick
 	CHECK(f.taken.size() == 1 && f.taken[0].second == blockBytes + f.extra);
 	const uint64_t first = f.taken[0].first;
 	CHECK(a == first);
@@ -346,15 +348,16 @@ void test_private_address_picks()
 		CHECK(g.given.size() == 1);
 	}
 
-	// Refused: the context's range, and no block held.
+	// Refused: the context's range, where the host makes nothing at the pick, and no block held.
 	{
 		FakePrivate r;
 		r.refuse = true;
 		RgfxIdSpace refused;
 		refused.setBases(uint64_t{6} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, RGFX_CONTEXT_VA_UNIT);
 		refused.setPrivateBlockSource(&fakePrivateTake, &fakePrivateGive, &r);
-		const uint64_t at = refused.allocPrivateAddress(0x4000, 1);
-		CHECK(at == base && refused.privateBlocksHeld() == 0);
+		bool own = false;
+		const uint64_t at = refused.allocPrivateAddress(0x4000, 1, 0, &own);
+		CHECK(at == base && own && refused.privateBlocksHeld() == 0);
 		const uint64_t next = refused.allocPrivateAddress(0x4000, 1);
 		CHECK(next == base + RgfxIdSpace::addressSpan(0x4000));
 		refused.freeAddress(at);

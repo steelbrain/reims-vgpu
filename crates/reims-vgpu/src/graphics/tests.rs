@@ -7218,6 +7218,22 @@ fn a_region_buffer_s_address_is_answered_after_its_create() {
     assert_eq!(ask(&mut guest, obj(1, 2)), (RGFX_STATUS_REFUSED, 0));
     // An id of nothing.
     assert_eq!(ask(&mut guest, obj(1, 3)), (RGFX_STATUS_NOT_FOUND, 0));
+
+    // A Private buffer's, which the guest asks for where it had no Private block to pick an
+    // address in: the address it lies at, and 0 for one the platform refused.
+    guest.send(&device, buffer_create(obj(1, 4)));
+    let (status, address) = ask(&mut guest, obj(1, 4));
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert_ne!(address, 0);
+    #[cfg(not(windows))]
+    assert_eq!(device.decoder_gpu_address(obj(1, 4)), Some(address));
+    platform
+        .script()
+        .push("newBufferWithDescriptor:", Step::Nil);
+    guest.send(&device, buffer_create(obj(1, 5)));
+    assert_eq!(ask(&mut guest, obj(1, 5)), (RGFX_STATUS_REFUSED, 0));
+    // Another process's buffer.
+    assert_eq!(ask(&mut guest, obj(2, 4)), (RGFX_STATUS_NOT_FOUND, 0));
 }
 
 /// A `TEXTURE_FROM_BUFFER` of more than one level, WindowServer's 54 x 54 BGRA8 of 6 levels at

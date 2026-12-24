@@ -181,6 +181,11 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// them, whose own object is the Managed buffer over its copy.
 - (BOOL)rgfxOverPagesItself;
 
+/// The host places the buffer at an address of its own (RgfxCreated::elsewhere): its `gpuAddress`
+/// is asked of the host at its first read, 0 for one the host refused, which a shader reads as a
+/// null pointer. Called as the buffer is made, before anyone else holds it.
+- (void)rgfxAskAddress;
+
 /// Designated initialiser: wraps an already-created host buffer. `objId` and
 /// `gpuAddress` are the guest-picked values the create returned; `length` and
 /// `options` are the buffer's. Allocates the CPU-visible backing `contents` vends,

@@ -4361,6 +4361,16 @@ void test_argument_encoder_members()
 	[enc setArgumentBuffer:args offset:64];
 	[enc setBuffer:data offset:16 atIndex:4];
 	CHECK(wordAt(args, 64 + 48) == 0x2000010);
+	// A buffer at no address, as one the host refused: a null pointer, whatever the offset.
+	RgfxBuffer *nowhere = [[RgfxBuffer alloc] initWithObjId:0x52
+	                                             gpuAddress:0
+	                                                 length:0x40000
+	                                                options:MTLResourceStorageModePrivate
+	                                                 device:nil
+	                                             serializer:nullptr];
+	[enc setBuffer:nowhere offset:0x20000 atIndex:4];
+	CHECK(wordAt(args, 64 + 48) == 0);
+	[enc setBuffer:data offset:16 atIndex:4];
 	RgfxTextureDescriptor tw = {};
 	tw.pixel_format = 70;
 	tw.texture_type = 2;

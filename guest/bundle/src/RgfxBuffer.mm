@@ -251,8 +251,8 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	// which answers its length.
 	NSUInteger _allocatedSize;
 	// The GPU address the create picked, which goes back after the destroy where `_ownsAddress`:
-	// a buffer over pages lies past it by its pointer's offset in its page; 0 for any other,
-	// whose pick is `_gpuAddress`.
+	// a buffer over pages lies past it by its pointer's offset in its page, and one whose address
+	// is asked (rgfxAskAddress) lies elsewhere; 0 for any other, whose pick is `_gpuAddress`.
 	uint64_t _addressPick;
 	// A no-copy buffer over the app's own pages (bufferOverPagesOf): the region whose pages block
 	// it lies over, which the buffer leaves joinable no longer as it goes (RgfxRegion::leavePages),
@@ -265,9 +265,10 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	// YES for the buffer newBufferWithBytesNoCopy: makes (bufferWithBytesNoCopy), over the
 	// caller's bytes, which stays NonVolatile (setPurgeableState:).
 	BOOL _noCopy;
-	// YES for a Shared buffer over a pages block the host placed
-	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER): `_gpuAddress` is 0 until its first read asks the
-	// host (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
+	// YES for a buffer the host placed: a Shared one over a pages block
+	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER), or a Private one it had no Private block for
+	// (rgfxAskAddress). `_gpuAddress` is 0 until its first read asks the host
+	// (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
 	BOOL _asksAddress;
 	// Held while the buffer's escape note is posted (rgfxNoteEscape:), so a thread whose act
 	// comes while another's posts it returns only once it has gone. No post path takes it.
@@ -296,9 +297,19 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	                                            serializer:serializer];
 	// One whose contents could not be made keeps its address from use: its destroy may wait
 	// behind command buffers in flight, and nothing here follows it.
-	if (buffer != nil)
+	if (buffer != nil) {
 		buffer->_ownsAddress = YES;
+		if (created.elsewhere)
+			[buffer rgfxAskAddress];
+	}
 	return buffer;
+}
+
+- (void)rgfxAskAddress
+{
+	_addressPick = _gpuAddress;
+	_gpuAddress = 0;
+	_asksAddress = YES;
 }
 
 + (instancetype)bufferOverHostMemoryWithContents:(void *)contents

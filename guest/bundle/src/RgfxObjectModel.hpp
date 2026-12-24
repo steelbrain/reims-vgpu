@@ -130,8 +130,11 @@ public:
 	/// own address is aligned only to the host's granule (a heap, whose textures the
 	/// host binds at their alignment in that memory). Where no source is set, or the
 	/// source has no block, allocAddress's pick in the context's range at `align`
-	/// alone (the refusal logged once). 0 where no address is left.
-	uint64_t allocPrivateAddress(uint64_t size, uint64_t align, uint64_t blockAlign = 0);
+	/// alone (the refusal logged once). 0 where no address is left. `*elsewhere`, where asked for,
+	/// is set where a source is set and the pick lies in none of its blocks: the host makes that
+	/// object at an address of its own, not at the pick.
+	uint64_t allocPrivateAddress(uint64_t size, uint64_t align, uint64_t blockAlign = 0,
+	                             bool *elsewhere = nullptr);
 
 	/// The bytes of addresses the space asks a Private block for: 16 MiB,
 	/// metal2vulkan-runtime's unit (`MemoryClass::block_len`), which rt's block maker

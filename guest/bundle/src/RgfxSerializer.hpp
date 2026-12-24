@@ -250,6 +250,11 @@ struct RgfxCreated {
 	/// at its CPU copy's (createManagedBuffer, managedAtCopy), which goes back with the copy, never
 	/// through this answer (refused, releaseAddress).
 	bool sharesAddress = false;
+	/// Whether the host makes the object at an address of its own, not at `gpu_address`: a Private
+	/// buffer's or heap's the host had no Private block for (RgfxIdSpace::allocPrivateAddress). A
+	/// pointer made from the pick reaches nothing, so the address of the buffer, or of one in the
+	/// heap, is asked of the host (pagesBufferAddress).
+	bool elsewhere = false;
 	/// A queue's (createQueue): the RGFX_QUEUE_* flags the kext granted it, 0 for none.
 	uint32_t queueFlags = 0;
 };
@@ -539,10 +544,11 @@ public:
 	                                       uint64_t block_offset, uint64_t block_size,
 	                                       uint64_t offset);
 
-	/// The GPU address of `buffer`, a buffer createBufferOverPagesLater made, asked of the host
-	/// (PAGES_BUFFER_ADDRESS), which answers once the buffer lies there; 0 where no asker is set,
-	/// no answer came, the host refused the buffer's create, or it knows no such buffer of the
-	/// process's.
+	/// The GPU address of `buffer`, one the host placed (createBufferOverPagesLater,
+	/// RgfxCreated::elsewhere), asked of the host (PAGES_BUFFER_ADDRESS), which answers once the
+	/// buffer lies there. What the control ring holds is posted first, the buffer's create among
+	/// it. 0 where no asker is set, the route refused a held message, no answer came, the host
+	/// refused the buffer's create, or it knows no such buffer of the process's.
 	uint64_t pagesBufferAddress(RgfxObjId buffer);
 
 	/// Whether the host laid the Managed texture `texture` over its CPU copy (`*over`), or keeps it

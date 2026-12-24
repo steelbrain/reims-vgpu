@@ -5303,7 +5303,14 @@ its kext sets that bit and the device took the feature.
   address need not be.
 - **Refused.** Where the host refuses a take, the bundle picks the object's
   address in the context's own range, as a guest that did not take the bit
-  does, and logs the first refusal of the process.
+  does, and logs the first refusal of the process. The host makes such an
+  object at an address of its own, which no pointer made from the pick
+  reaches, or refuses it. So the bundle asks the host for the buffer's
+  address, or that of a buffer in such a heap, at the first read of its
+  `gpuAddress` (`PAGES_BUFFER_ADDRESS`, below): where the host made the
+  buffer its shaders reach it through an argument buffer, and where it
+  refused it the answer is 0, a null pointer, which metal2vulkan's shaders
+  read as zeros.
 - **A give.** When a block's last object goes and the context holds another
   empty block, the bundle gives the block back (selector 22, `PrivateGive`);
   the one empty block left is kept for the next picks. A pick's own block
@@ -5461,10 +5468,11 @@ device took the feature.
   would lie had the answer carried the address: what `gpuAddress` answers is
   unchanged. The bundle learns the address only where the process asks for it,
   with `PAGES_BUFFER_ADDRESS` (ring 0, `0x23d`), answered by an
-  `RgfxPagesAnswer` once the buffer is made. The same ask answers a
-  `BUFFER_OVER_HOST_MEMORY` buffer of the sender's, `REFUSED` where the host
-  refused its create: the bundle asks it of its copy reserve alone
-  ("Managed storage"), and keeps only that the host made it, so a resumed
+  `RgfxPagesAnswer` once the buffer is made. The same ask answers any buffer
+  of the sender's, `REFUSED` where the host refused its create: the bundle
+  asks it of a Private buffer it had no block for ("Refused", above), and of
+  its copy reserve ("Managed storage"), of which it keeps only that the host
+  made it, so a resumed
   VM's reserve may lie at another address. A host offers the bit only where
   its platform imports the views as blocks it knows (`ViewImports`), as the
   Vulkan platform does. A Windows

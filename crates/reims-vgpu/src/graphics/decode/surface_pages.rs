@@ -3213,11 +3213,12 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     }
 
     /// A `PAGES_BUFFER_ADDRESS`' answer: [`RGFX_STATUS_OK`] and the GPU address of the buffer it
-    /// names, a no-copy buffer a `BUFFER_OVER_PAGES` or a `BUFFER_OVER_HOST_MEMORY` of the
-    /// sender's made, the address it lies at (a pages buffer's `gpuAddress` where the guest took
-    /// `IMPORT_ADDRESSES_LATER`; the host's own for a region buffer the guest gave none, the
-    /// guest's bundle's copy reserve); [`RGFX_STATUS_REFUSED`] where the host refused the buffer's
-    /// create, [`RGFX_STATUS_NOT_FOUND`] where the id names no such buffer the sender may name
+    /// names, one of the sender's, the address it lies at (a pages buffer's `gpuAddress` where the
+    /// guest took `IMPORT_ADDRESSES_LATER`; the host's own for a region buffer the guest gave
+    /// none, the guest's bundle's copy reserve, and for a Private buffer or one in a Private heap
+    /// whose pin lay in no block of the sender's); [`RGFX_STATUS_REFUSED`] where the host refused
+    /// the buffer's create, [`RGFX_STATUS_NOT_FOUND`] where the id names no buffer the sender may
+    /// name
     /// (another context's object among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body too
     /// short, each with 0. `None` for a message too short to carry its seqno, which no
     /// one can be answered by. The caller carries it out after the sender's messages before it,
@@ -3246,19 +3247,14 @@ impl<P: Platform> super::GraphicsDecoder<P> {
             escape.hand(super::escape::HandedTo::Guest);
         }
         Some(
-            match entry.map(|e| (&e.handle, e.escape.as_ref().map(|e| e.over()))) {
-                Some((super::ObjHandle::Refused(refused), _)) => {
+            match entry.map(|e| &e.handle) {
+                Some(super::ObjHandle::Refused(refused)) => {
                     refused.used(m.obj_id);
                     answer(RGFX_STATUS_REFUSED, 0)
                 }
-                Some((
-                    super::ObjHandle::Buffer(buffer),
-                    Some(
-                        super::escape::NoCopy::Pages
-                        | super::escape::NoCopy::ReadOnlyPages
-                        | super::escape::NoCopy::HostMemory,
-                    ),
-                )) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
+                Some(super::ObjHandle::Buffer(buffer)) => {
+                    answer(RGFX_STATUS_OK, buffer.gpu_address())
+                }
                 _ => answer(RGFX_STATUS_NOT_FOUND, 0),
             },
         )

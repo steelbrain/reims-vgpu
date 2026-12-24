@@ -392,7 +392,8 @@ RgfxCreated RgfxSerializer::createHeap(uint64_t size_bytes, uint32_t options, in
 	// In a Private block where the context takes them (a heap that is not Shared is the GPU's
 	// alone), at a multiple of kHeapAddressAlign from the block's first byte. No address left
 	// for it: no object, as Metal answers one it cannot place.
-	out.gpu_address = m_ids.allocPrivateAddress(size_bytes, align, kHeapAddressAlign);
+	out.gpu_address =
+	    m_ids.allocPrivateAddress(size_bytes, align, kHeapAddressAlign, &out.elsewhere);
 	if (out.gpu_address == 0)
 		return out;
 	out.obj_id = m_ids.allocObjId();
@@ -466,7 +467,7 @@ RgfxCreated RgfxSerializer::createBuffer(uint64_t length, uint32_t options, uint
 	RgfxCreated out = {};
 	// In a Private block where the context takes them (a buffer the device makes is the GPU's
 	// alone). No address left for it: no object, as Metal answers one it cannot place.
-	out.gpu_address = m_ids.allocPrivateAddress(length, align);
+	out.gpu_address = m_ids.allocPrivateAddress(length, align, 0, &out.elsewhere);
 	if (out.gpu_address == 0)
 		return out;
 	out.obj_id = m_ids.allocObjId();
@@ -616,7 +617,8 @@ RgfxCreated RgfxSerializer::createBufferOverPagesLater(uint64_t length, uint32_t
 
 uint64_t RgfxSerializer::pagesBufferAddress(RgfxObjId buffer)
 {
-	if (m_ask == nullptr)
+	// The ask does not go through the control ring's writer: the create it asks about may be held.
+	if (m_ask == nullptr || !m_control.flushLater())
 		return 0;
 	RgfxPagesBufferAddress msg = {};
 	msg.header.type = RGFX_CMD_PAGES_BUFFER_ADDRESS;
