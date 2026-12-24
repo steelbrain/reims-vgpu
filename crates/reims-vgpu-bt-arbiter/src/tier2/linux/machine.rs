@@ -8,7 +8,7 @@
 //! the binary's does, and then prints what the radio saw.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
 
@@ -28,6 +28,28 @@ pub fn main(guests: &str) -> ExitCode {
     arbiter::ended(serve(guests))
 }
 
+/// The host's stack: it turns on simple pairing and secure connections, settings of the adapter's
+/// that are the host's, each once the last one was answered, as a controller takes them; then it
+/// hears the arbiter until its end closes.
+fn turns_on(mut h: UnixStream) {
+    let mut buf = [0u8; 4096];
+    for opcode in [0x0c56u16, 0x0c7a] {
+        if h.write_all(&guest::command(opcode, &[1])).is_err() {
+            return;
+        }
+        loop {
+            let Ok(n @ 1..) = h.read(&mut buf) else {
+                return;
+            };
+            let heard = buf.get(..n).unwrap_or(&[]);
+            if heard.windows(2).any(|w| w == opcode.to_le_bytes()) {
+                break;
+            }
+        }
+    }
+    while matches!(h.read(&mut buf), Ok(1..)) {}
+}
+
 /// Makes the ends and runs A until it dies; its counts are then logged.
 fn serve(guests: &str) -> io::Result<Death> {
     // Before the radio's thread, which would otherwise take the signals.
@@ -36,11 +58,11 @@ fn serve(guests: &str) -> io::Result<Death> {
     let mut virt = Virt::new(peers::machine_caps());
     (virt.air.peers, virt.air.classic) = peers::named();
     let (real, r) = UnixStream::pair()?;
-    let (host, mut silent) = UnixStream::pair()?;
-    // Simple pairing and secure connections: settings of the adapter's that are the host's.
-    for opcode in [0x0c56, 0x0c7a] {
-        silent.write_all(&guest::command(opcode, &[1]))?;
-    }
+    let (host, h) = UnixStream::pair()?;
+    #[expect(clippy::disallowed_types, reason = "the harness calls no driver")]
+    std::thread::Builder::new()
+        .name("t2-host".into())
+        .spawn(move || turns_on(h))?;
     let mouse = OnRadio::new(peers::MOUSE, format!("{guests}.mouse").into());
     let headset = Headset::new(peers::SINK, format!("{guests}.headset").into());
     headset.wakes(&mut virt);

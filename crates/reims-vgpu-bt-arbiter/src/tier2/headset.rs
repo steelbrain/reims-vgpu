@@ -5,7 +5,10 @@
 //! nothing: the packets of the stream are counted and dropped. It offers no calls (HFP).
 //!
 //! It keeps its link key in a file, as a headset does while it is off, and pages its host when it
-//! is turned on, as one does that was paired before: a few times, until it is linked.
+//! is turned on, as one does that was paired before: a few times, until it is linked. On a link it
+//! made so, it has the host prove the key, turns encryption on and opens its stream's signalling.
+//! While a file of its key's name, ending in `quiet`, is there, it pages no one, as one whose user
+//! has the host connect it.
 //!
 //! The parts of the specifications it speaks: L2CAP (volume 3, part A, 4), SDP (volume 3, part B,
 //! 3 and 4), AVDTP 1.3 (8) and A2DP 1.3 (4.3, the SBC codec's element).
@@ -37,7 +40,19 @@ const ENDPOINT: u8 = 1;
 /// block length, with a bit pool of 2 to 53.
 const CAPABILITIES: [u8; 10] = [0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0xff, 0xff, 2, 53];
 
-/// A channel a host opened to it.
+/// What it does itself on a link it made by its page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Opens {
+    /// Nothing: the host's link, or done.
+    #[default]
+    Nothing,
+    /// It asks the host for the key.
+    Key,
+    /// The host's answer is under way; then its stream's signalling opens.
+    Stream,
+}
+
+/// A channel between a host and it.
 #[derive(Clone, Copy, Debug)]
 struct Channel {
     /// The host's end.
@@ -63,6 +78,9 @@ pub struct Headset {
     stream: Vec<u8>,
     rounds: u32,
     pages: u32,
+    /// Whether it paged its host for the link to come.
+    paged: bool,
+    opens: Opens,
     /// The stream's packets it took.
     pub media: u32,
     told: Vec<String>,
@@ -82,6 +100,8 @@ impl Headset {
             stream: Vec::new(),
             rounds: 0,
             pages: 0,
+            paged: false,
+            opens: Opens::Nothing,
             media: 0,
             told: Vec::new(),
         }
@@ -111,6 +131,12 @@ impl Headset {
             self.parts.clear();
             self.channels.clear();
             self.stream.clear();
+            self.opens = if link.is_some() && self.paged {
+                Opens::Key
+            } else {
+                Opens::Nothing
+            };
+            self.paged = false;
             let said = if link.is_some() {
                 "linked"
             } else {
@@ -132,10 +158,12 @@ impl Headset {
         }
     }
 
-    /// One round of the radio: a headset with a key and no link pages its host, a few times.
+    /// One round of the radio: a headset with a key and no link pages its host, a few times, and
+    /// goes on with a link it made so.
     pub fn round(&mut self, virt: &mut Virt) {
-        if self.link.is_some() {
+        if let Some(handle) = self.link {
             self.pages = PAGES;
+            self.goes_on(virt, handle);
         }
         if self.kept.is_none() || self.pages >= PAGES {
             return;
@@ -145,9 +173,36 @@ impl Headset {
             return;
         }
         self.rounds = 0;
+        if self.file.with_extension("quiet").exists() {
+            return;
+        }
         if virt.classic_pages(self.address) {
             self.pages = self.pages.saturating_add(1);
+            self.paged = true;
             self.told.push("it pages its host".to_owned());
+        }
+    }
+
+    /// The next step on a link it made by its page ([`Opens`]).
+    fn goes_on(&mut self, virt: &mut Virt, handle: u16) {
+        match self.opens {
+            Opens::Key if virt.classic_authenticates(handle) => self.opens = Opens::Stream,
+            Opens::Stream if virt.classic_authenticated(handle) => {
+                self.opens = Opens::Nothing;
+                self.told.push("THE HOST HAS ITS KEY".to_owned());
+                virt.encrypts(handle, true);
+                let channel = Channel {
+                    theirs: 0,
+                    psm: AVDTP,
+                    media: false,
+                };
+                self.channels.insert(FIRST_CHANNEL, channel);
+                let [p0, p1] = AVDTP.to_le_bytes();
+                let [c0, c1] = FIRST_CHANNEL.to_le_bytes();
+                let asks = [0x02, 1, 4, 0, p0, p1, c0, c1];
+                virt.peer_sends(handle, &frame(SIGNALLING, &asks));
+            }
+            _ => {}
         }
     }
 
@@ -253,6 +308,20 @@ impl Headset {
                 self.told.push(format!("refuses the service {first:#06x}"));
                 say(0x03, id, &[0, second, 0x0002, 0], &[]);
             }
+            // Connection Response: to its own request; a pending one is answered once more.
+            0x03 => match (self.channels.get_mut(&second), u16_at(data, 4)) {
+                (Some(channel), 0) => {
+                    channel.theirs = first;
+                    self.told.push("the host takes its signalling".to_owned());
+                    say(0x04, 2, &[first, 0], &[]);
+                }
+                (Some(_), 1) | (None, _) => {}
+                (Some(_), why) => {
+                    self.channels.remove(&second);
+                    self.told
+                        .push(format!("the host refuses its signalling: {why:#06x}"));
+                }
+            },
             // Configuration Request: taken as it is.
             0x04 => {
                 let theirs = self.channels.get(&first).map_or(0, |c| c.theirs);
@@ -272,7 +341,7 @@ impl Headset {
                 _ => say(0x0b, id, &[first, 1], &[]),
             },
             // Answers to its own.
-            0x01 | 0x03 | 0x05 | 0x07 | 0x09 | 0x0b => {}
+            0x01 | 0x05 | 0x07 | 0x09 | 0x0b => {}
             // Command Reject: not understood.
             _ => {
                 self.told.push(format!("L2CAP command {code:#04x} unknown"));

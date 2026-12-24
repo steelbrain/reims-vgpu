@@ -222,12 +222,30 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
     let asked = event(&heard, hci::CONNECTION_REQUEST);
     assert_eq!(asked[..6], peers::SINK);
     let accept = [&peers::SINK[..], &[1]].concat();
-    let made = event(&c.command(0x0409, &accept), hci::CONNECTION_COMPLETE);
-    let heard = c.command(0x0411, &made[1..3]);
+    let heard = c.command(0x0409, &accept);
+    let made = event(&heard, hci::CONNECTION_COMPLETE);
+    let handle = u16::from_le_bytes([made[1], made[2]]);
+    // It asks for the key, turns encryption on and opens its stream's signalling, which the
+    // guest then speaks on.
     assert_eq!(event(&heard, hci::LINK_KEY_REQUEST), peers::SINK);
     let reply = [&peers::SINK[..], &key].concat();
     let heard = c.command(0x040b, &reply);
-    assert_eq!(event(&heard, 0x06), [0, made[1], made[2]]);
+    let on = [0, made[1], made[2], 1];
+    assert_eq!(event(&heard, hci::ENCRYPTION_CHANGE), on);
+    let asks = frame(SIGNALLING, &[0x02, 1, 4, 0, 0x19, 0, 0x40, 0]);
+    assert!(heard.iter().any(|p| p.ends_with(&asks)), "{heard:02x?}");
+    let taken = [0x03, 1, 8, 0, 0x60, 0, 0x40, 0, 0, 0, 0, 0];
+    let got = c.ask(handle, SIGNALLING, &taken);
+    assert_eq!(got, [(SIGNALLING, vec![0x04, 2, 4, 0, 0x60, 0, 0, 0])]);
+    let got = c.ask(handle, 0x0040, &[0x10, 0x01]);
+    assert_eq!(got, [(0x0060, vec![0x12, 0x01, 0x04, 0x08])]);
+    let told = c.headset.told();
+    let steps = [
+        "linked",
+        "THE HOST HAS ITS KEY",
+        "the host takes its signalling",
+    ];
+    assert_eq!(told[..3], steps);
 }
 
 /// A search's answer longer than the host takes comes in parts, each asked for with the state the
