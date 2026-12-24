@@ -911,6 +911,17 @@ void ReimsWlanInterface::takeLink()
 	});
 }
 
+// The link's state in the family's own numbers, 1 down and 2 up.
+inline void ReimsWlanInterface::setState(bool up)
+{
+	const auto state = static_cast<IO80211LinkState>(up ? 2 : 1);
+#if RWLN_MACOS >= 26
+	setLinkState(state, 0, false, 0, 0);
+#else
+	setLinkState(state, 0, false, 0);
+#endif
+}
+
 // The messages a join of the network leaves macOS with, whoever joined it: the network as a scan
 // finds it, the link up, and the join's steps done. macOS then asks for the network joined.
 void ReimsWlanInterface::announce()
@@ -928,17 +939,6 @@ void ReimsWlanInterface::announce()
 	});
 	setMeasure(rwlnLinkMeasure(quality.signal));
 	reportSoon();
-}
-
-// The link's state in the family's own numbers, 1 down and 2 up.
-void ReimsWlanInterface::setState(bool up)
-{
-	const auto state = static_cast<IO80211LinkState>(up ? 2 : 1);
-#if RWLN_MACOS >= 26
-	setLinkState(state, 0, false, 0, 0);
-#else
-	setLinkState(state, 0, false, 0);
-#endif
 }
 
 void ReimsWlanInterface::withdraw()
