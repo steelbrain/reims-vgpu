@@ -36,6 +36,17 @@ constexpr uint64_t buffersAt(uint32_t ring)
 constexpr uint64_t kControlSize = ringAt(RWL_RINGS);
 constexpr uint64_t kDataSize = buffersAt(RWL_RINGS);
 
+// Lets the device read and write the machine's memory. macOS 11 has only the older method, which later
+// SDKs deprecate for its new name.
+void masterBus(IOPCIDevice *device, bool on)
+{
+#if RWLN_MACOS >= 12
+	device->setBusLeadEnable(on);
+#else
+	device->setBusMasterEnable(on);
+#endif
+}
+
 constexpr bool fits(uint32_t ring, uint32_t most)
 {
 	return kShapes[ring].size >= most && kShapes[ring].size <= PAGE_SIZE_64 &&
@@ -98,7 +109,7 @@ const char *RwlnDevice::open(IOPCIDevice *provider)
 	device = provider;
 	device->retain();
 	device->setMemoryEnable(true);
-	device->setBusLeadEnable(true);
+	masterBus(device, true);
 	map = device->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
 	if (!map || map->getLength() < RWL_BAR_SIZE)
 		return "its registers are not mapped";
@@ -192,7 +203,7 @@ void RwlnDevice::close()
 	control.drop();
 	data.drop();
 	if (device)
-		device->setBusLeadEnable(false);
+		masterBus(device, false);
 	OSSafeReleaseNULL(device);
 	vector = -1;
 }
