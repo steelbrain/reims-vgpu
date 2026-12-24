@@ -216,11 +216,12 @@ void test_staging_shapes()
 	CHECK(s.chunk == kPage && s.blocks == 1 && s.bytes == 2 * kPage);
 	s = rgfxStagingShape(kRgfxStagingChunkMax, kRgfxStagingChunkMax);
 	CHECK(s.chunk == kRgfxStagingChunkMax && s.blocks == 1);
-	s = rgfxStagingShape(40 * kMiB, kRgfxStagingChunkMax); // two chunks of 20 MiB
-	CHECK(s.chunk == 20 * kMiB && s.blocks == 2 && s.bytes == kPage + 40 * kMiB);
-	s = rgfxStagingShape(160000000, kRgfxStagingChunkMax); // QuartzCore's: five chunks
-	CHECK(s.blocks == 2 && s.chunk <= kRgfxStagingChunkMax && 5 * s.chunk >= 160000000 &&
-	      4 * s.chunk < 160000000);
+	s = rgfxStagingShape(3 * kMiB, kRgfxStagingChunkMax); // two chunks of 1.5 MiB
+	CHECK(s.chunk == 3 * kMiB / 2 && s.blocks == 2 && s.bytes == kPage + 3 * kMiB);
+	s = rgfxStagingShape(160000000, kRgfxStagingChunkMax); // QuartzCore's: 77 chunks
+	CHECK(s.blocks == 2 && s.chunk <= kRgfxStagingChunkMax && 77 * s.chunk >= 160000000 &&
+	      76 * s.chunk < 160000000);
+	CHECK(s.bytes <= kPage + 4 * kMiB); // the most of the region any library's window takes
 	for (uint64_t length = 1; length < 300 * kMiB; length = length * 3 + 7) {
 		for (uint64_t max = kRgfxStagingChunkMax;;) {
 			const RgfxStagingShape t = rgfxStagingShape(length, max);
@@ -236,11 +237,11 @@ void test_staging_shapes()
 	std::vector<uint64_t> sizes = {max};
 	while (rgfxStagingSmaller(&max))
 		sizes.push_back(max);
-	CHECK((sizes == std::vector<uint64_t>{32 * kMiB, 8 * kMiB, 2 * kMiB, 512 * 1024, 128 * 1024,
-	                                      32 * 1024, 8 * 1024, kPage}));
+	CHECK((sizes == std::vector<uint64_t>{2 * kMiB, 512 * 1024, 128 * 1024, 32 * 1024, 8 * 1024,
+	                                      kPage}));
 }
 
-// A library through a window made for it: the window is its size, not a process-long 64 MiB, and
+// A library through a window made for it: the window is its size, not a process-long one, and
 // goes back once the stream is done, so a second stream takes a window of its own.
 void test_window_made_and_given_back()
 {
@@ -250,9 +251,9 @@ void test_window_made_and_given_back()
 	CHECK(small.gives.size() == 1 && small.heldAfter == 0);
 	CHECK(small.host.chunks.size() == 1 && small.host.chunks[0].byte_length == 12296);
 
-	Run big = stream(70 * kMiB, 128 * kMiB, ~0ull); // three chunks through two blocks
+	Run big = stream(5 * kMiB, 128 * kMiB, ~0ull); // three chunks through two blocks
 	CHECK(big.ok && big.status == RGFX_STATUS_OK);
-	const RgfxStagingShape s = rgfxStagingShape(70 * kMiB, kRgfxStagingChunkMax);
+	const RgfxStagingShape s = rgfxStagingShape(5 * kMiB, kRgfxStagingChunkMax);
 	CHECK((big.takes == std::vector<uint64_t>{s.bytes}) && s.blocks == 2);
 	CHECK(big.host.chunks.size() == 3 && big.gives.size() == 1 && big.heldAfter == 0);
 	// The two blocks in turn, each ack slot in the window's first page.

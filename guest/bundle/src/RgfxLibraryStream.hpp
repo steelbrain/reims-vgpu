@@ -47,9 +47,12 @@ class RgfxSerializer;
 
 /// A page: the ack slots' block and the unit every chunk is a multiple of.
 constexpr uint64_t kRgfxStagingPage = 0x1000;
-/// The most bytes one chunk carries: 32 MiB, so QuartzCore's 160 MB library goes in five chunks
-/// per block.
-constexpr uint64_t kRgfxStagingChunkMax = 32ull << 20;
+/// The most bytes one chunk carries: 2 MiB, so no window is more than 4 MiB and its ack page. The
+/// kext zeroes a window before the process has it, and the host makes each page of the region's as
+/// it is first touched, which the stream waits for: with windows as large as their library, up to
+/// 64 MiB, 14 to 54 MiB of the region were first touched in a boot, in 1.5 to 265 ms (30 boots of
+/// macOS 11 to 26 on a Radeon 780M and an RTX 3090 host).
+constexpr uint64_t kRgfxStagingChunkMax = 2ull << 20;
 
 /// A staging window's shape: its chunks' size, how many chunk blocks it holds (1 or 2), and its
 /// bytes, the ack page with them.
