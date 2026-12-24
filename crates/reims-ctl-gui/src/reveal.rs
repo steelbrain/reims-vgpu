@@ -11,7 +11,11 @@ const ROOM: f32 = 24.0;
 
 /// Scrolls the page that holds the focused widget as far as shows it whole.
 pub fn focused<M: Send + 'static>() -> Task<M> {
-    operate::<()>(operation::then(Find::default(), |to| Scroll { to, seen: 0 })).discard()
+    operate::<()>(operation::then(Find::default(), |to| Scroll {
+        to,
+        seen: 0,
+    }))
+    .discard()
 }
 
 /// Finds the focused widget, and how far the scrollable that holds it has to go.
@@ -156,7 +160,9 @@ mod tests {
         find.traverse(&mut |o| o.focusable(None, at(0.0, 20.0), &mut Fake(false)));
         find.scrollable(None, list, page, by, &mut Fake(false));
         // A row in it, whose own children are the page's too.
-        find.traverse(&mut |o| o.traverse(&mut |o| o.focusable(None, at(y, 20.0), &mut Fake(true))));
+        find.traverse(&mut |o| {
+            o.traverse(&mut |o| o.focusable(None, at(y, 20.0), &mut Fake(true)))
+        });
         find.found
     }
 

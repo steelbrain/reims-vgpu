@@ -115,11 +115,26 @@ fn line(f: &Field, whole: bool) -> E<'_> {
 /// What a field that everyone sees is, in fewer and plainer words than its help, which "More"
 /// shows.
 const PLAIN: &[(&str, &str)] = &[
-    ("disk_size", "The most it can grow to. It takes only what macOS writes."),
-    ("resolution", "The size its window opens at, in width x height."),
-    ("displays", "How many displays macOS has, each in a window of its own."),
-    ("network", "The VM gets on the network through this computer."),
-    ("wireless", "macOS uses this computer's Wi-Fi and Bluetooth, and so does this computer still."),
+    (
+        "disk_size",
+        "The most it can grow to. It takes only what macOS writes.",
+    ),
+    (
+        "resolution",
+        "The size its window opens at, in width x height.",
+    ),
+    (
+        "displays",
+        "How many displays macOS has, each in a window of its own.",
+    ),
+    (
+        "network",
+        "The VM gets on the network through this computer.",
+    ),
+    (
+        "wireless",
+        "macOS uses this computer's Wi-Fi and Bluetooth, and so does this computer still.",
+    ),
 ];
 
 /// The first sentence of `help`, and the rest.
