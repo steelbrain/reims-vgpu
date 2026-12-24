@@ -1,3 +1,4 @@
+use reims_vgpu_graphics::ops::video::RGFX_VIDEO_ENCODE_INTERACTIVE;
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
     RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
@@ -854,14 +855,20 @@ fn pictures_the_guest_makes_no_references_can_be_left_out() {
                 .collect();
             assert!(!slices.is_empty(), "{what} frame {n}");
             for header in slices {
-                assert_eq!(header & 0x60 == 0, left_out(n), "{what} frame {n}: {header:#x}");
+                assert_eq!(
+                    header & 0x60 == 0,
+                    left_out(n),
+                    "{what} frame {n}: {header:#x}"
+                );
             }
             units.push((n, au));
         }
         for all in [true, false] {
             let mut decoder = H264Decoder::new_annex_b(&display);
             let mut decoded = Vec::new();
-            let sent: Vec<_> = (units.iter()).filter(|(n, _)| all || !left_out(*n)).collect();
+            let sent: Vec<_> = (units.iter())
+                .filter(|(n, _)| all || !left_out(*n))
+                .collect();
             for (n, au) in &sent {
                 decoded.extend(decoder.decode(au, *n).unwrap());
             }
