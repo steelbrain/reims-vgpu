@@ -1197,6 +1197,14 @@ them) ask for the same class (`crates/reims-vgpu-vulkan/src/os/macos/hints.rs`).
 So does QEMU's main loop (`qemu_main_loop`), which delivers each of the device's
 interrupts under HVF, unless macOS runs its thread higher already.
 
+QEMU's event loops wait with `poll()` on a Mac (`qemu_poll_ns`,
+util/qemu-timer.c). GLib's `g_poll()` is `select()` there, whose waits macOS
+may end late, to save power. **Measured**: in a background program on an M3
+Max a 10 ms wait takes 109 ms with `select()` and 11 ms with `poll()`, at the
+median, and 12.5 and 11.0 ms in a normal one. On GitHub's hosted Mac QEMU's
+audio timer, due every 10 ms, ran up to 90 ms apart with `select()`, and its
+sound broke, at worst about twice a second.
+
 ## Windows hosts
 
 `scripts/install.ps1` installs reims-ctl on a Windows host as README.md says
