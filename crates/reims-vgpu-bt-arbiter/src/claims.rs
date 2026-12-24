@@ -344,11 +344,13 @@ pub(crate) const GUEST_SCO: [u16; 5] = [
     0x043e, // Enhanced Accept Synchronous Connection Request
 ];
 
-/// The advertising commands the guest is told R has where it shares R's advertising sets: legacy
-/// advertising's, which the arbiter carries on a set of the guest's. The guest is not told of
-/// extended advertising ([`GUEST_LE_FEATURES`]), nor of its commands, which the arbiter takes from
-/// it all the same.
-const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
+/// The commands the guest is told R has where it shares R's advertising sets: legacy
+/// advertising's, which the arbiter carries on a set of the guest's, and those of extended
+/// advertising ([`GUEST_LE_FEATURES`]), its scan and its connections among them.
+const GUEST_ADVERTISING: [u16; 16] = [
+    0x2006, 0x2008, 0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c,
+    0x203d, 0x2041, 0x2042, 0x2043,
+];
 
 /// The LE features the guest is told where R has them, each by its bit (volume 6, part B, 4.6)
 /// with the commands it is told with: it is told a feature only where it is told every one of
@@ -364,12 +366,11 @@ const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
 /// more on a link once it had the features, both ends having the length extension (measured; the
 /// guest was told an LE pool of no packets then too, so which of the two held it is not known).
 /// The others left out are the connection parameters request (bit 1, LE Remote Connection Parameter
-/// Request), the extended scanning filter policies (bit 7, LE Directed Advertising Report),
-/// extended advertising (bit 12, its own reports and ends) and channel selection algorithm #2 (bit
-/// 14, LE Channel Selection Algorithm). Link-layer privacy stays: a connection's completion comes
+/// Request), the extended scanning filter policies (bit 7, LE Directed Advertising Report) and
+/// channel selection algorithm #2 (bit 14, LE Channel Selection Algorithm). Link-layer privacy stays: a connection's completion comes
 /// in the form the mask asks for ([`crate::conn::for_mask`]). The guest's links are so at 1M, 27
 /// bytes a packet on the air, as an adapter of Bluetooth 4.0 has them.
-const GUEST_LE_FEATURES: [(u8, &[u16]); 9] = [
+const GUEST_LE_FEATURES: [(u8, &[u16]); 10] = [
     (0, &[0x2019, 0x201a, 0x201b]), // LE Encryption
     (2, &[]),                       // Extended Reject Indication
     (3, &[0x2016]),                 // Peripheral-initiated Features Exchange
@@ -377,6 +378,16 @@ const GUEST_LE_FEATURES: [(u8, &[u16]); 9] = [
     (6, &[0x2027, 0x2028, 0x2029, 0x202a, 0x202d, 0x204e]),
     (9, &[]),  // Stable Modulation Index, transmitter
     (10, &[]), // Stable Modulation Index, receiver
+    // LE Extended Advertising. macOS 26 starts its advertiser on an adapter of this kind by the
+    // specification's sets alone, and needs a boot argument for that; without the feature it then
+    // neither advertises nor scans (measured on macOS 26.7.2).
+    (
+        12,
+        &[
+            0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d, 0x2041, 0x2042,
+            0x2043,
+        ],
+    ),
     (15, &[]), // LE Power Class 1
     (16, &[]), // Minimum Number of Used Channels Procedure
     (27, &[]), // Remote Public Key Validation
