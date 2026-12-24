@@ -704,7 +704,6 @@ fn what_is_told_of_the_old_connection_ends_no_join() {
     assert_eq!(
         p.events(),
         [
-            Seen::Down(RWL_DOWN_HOST),
             Seen::Up { id: 0, channel: 11 },
             Seen::Down(RWL_DOWN_HOST),
             Seen::Up { id: 2, channel: 36 }
@@ -870,7 +869,9 @@ fn a_host_that_moves_inside_its_network_is_not_taken_to_another() {
     hosts.report(connection("cafe", 6));
     for p in [Played::joined("cafe"), hosts] {
         // To another access point and back, and to one after a loss.
+        p.events();
         p.report(connection("cafe", 36));
+        assert_eq!(p.events(), [Seen::Up { id: 0, channel: 36 }], "no end");
         tries(&p, 2);
         // The network it is on is no other.
         p.station.request(&open(4, "cafe"));

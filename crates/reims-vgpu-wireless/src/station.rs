@@ -25,10 +25,11 @@
 //!   where the VM was paused as it was due;
 //! - one while a join runs gives up that join alone.
 //!
-//! **A move.** As the host goes from one access point of its network to another, or is back on a
-//! network it lost, the guest's link ends and comes again, and macOS at once joins any network it
-//! knows. That would take the host along, so joins of other networks are refused then for a short
-//! time (`MOVES`), as they are after a choice of the host's user.
+//! **A move.** As the host goes from one access point of its network to another, the guest is told
+//! of a link on the new one, with no end before it. A kext may end the link all the same, and as
+//! any link of its ends, also where the host lost its network and is back on it, macOS at once
+//! joins any network it knows. That would take the host along, so joins of other networks are
+//! refused then for a short time (`MOVES`), as they are after a choice of the host's user.
 //!
 //! A connection is the guest's where its network is the one the guest joined last: also where it
 //! was made again after a join of another network failed.
@@ -849,7 +850,10 @@ impl State {
         }
         self.hidden = false;
         self.hold = None;
-        self.untell(records::Down::Host);
+        // Of a move inside the network the guest hears as one: its link need not end.
+        if id != 0 || !stays {
+            self.untell(records::Down::Host);
+        }
         self.tell(id);
     }
 }
