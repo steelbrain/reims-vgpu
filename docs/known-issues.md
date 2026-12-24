@@ -676,8 +676,9 @@ a Radeon 780M and an RTX 2080:
 - **LuxMark 3.1:** LuxBall HDR and Neumann TLM-102 SE run on both, and pass LuxMark's own check of
   the picture. Hotel lobby runs on the 780M, but not on the RTX 2080: NVIDIA's driver needs more
   memory to compile one of its programs than the 3 GB we let a compile take.
-- **LuxMark 4.0 alpha 0:** Wallpaper runs on the 780M. Hall Bench and Food stop on every GPU, as
-  translating their programs for your GPU takes more memory than we allow for one program.
+- **LuxMark 4.0 alpha 0:** Wallpaper runs on both, and passes the same check. Hall Bench and Food
+  stop on every GPU, as translating their programs for your GPU takes more memory than we allow for
+  one program.
 
 Where a scene can't run, LuxMark says `OpenCL ERROR: clCreateKernel(-48)`. The VM and your other
 apps keep running. We're working on making these programs smaller. Until then, use the scenes that
