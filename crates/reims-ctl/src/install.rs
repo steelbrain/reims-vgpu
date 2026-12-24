@@ -490,8 +490,9 @@ pub const HOST_SOUND: [&str; 3] = ["pipewire", "pa", "alsa"];
 /// `host` then ([`sound_answers`]), among `available`, the backends this QEMU was built with
 /// ([`audio_backends`]): PipeWire, then PulseAudio, then ALSA ([`HOST_SOUND`]), then DirectSound
 /// (Windows', which waits for a device where Windows has none: `crate::qemu::input_apart`), then
-/// SDL; else `none`, on which the guest's sound devices play and record silence. Where QEMU could
-/// not be asked (not installed yet), among the backends the installer's QEMU has on this host's OS.
+/// CoreAudio (macOS's, which only a Mac's QEMU has), then SDL; else `none`, on which the guest's
+/// sound devices play and record silence. Where QEMU could not be asked (not installed yet), among
+/// the backends the installer's QEMU has on this host's OS.
 ///
 /// A choice by what QEMU was built with alone killed the start of a QEMU with PulseAudio's on a
 /// host where no sound server runs: its `pa` exits at its start ("could not stat pidfile").
@@ -500,6 +501,8 @@ pub const HOST_SOUND: [&str; 3] = ["pipewire", "pa", "alsa"];
 pub fn default_audio_backend(available: &[String], host: &crate::os::SoundHost) -> String {
     let usual: &[&str] = if cfg!(windows) {
         &["dsound"]
+    } else if cfg!(target_os = "macos") {
+        &["coreaudio"]
     } else {
         &HOST_SOUND
     };
@@ -510,7 +513,7 @@ pub fn default_audio_backend(available: &[String], host: &crate::os::SoundHost) 
             available.iter().any(|a| a == w)
         }
     };
-    ["pipewire", "pa", "alsa", "dsound", "sdl"]
+    ["pipewire", "pa", "alsa", "dsound", "coreaudio", "sdl"]
         .into_iter()
         .find(|&w| built(w) && sound_answers(w, host))
         .unwrap_or("none")
@@ -536,7 +539,9 @@ pub fn default_audio_backend(available: &[String], host: &crate::os::SoundHost) 
 ///   `/dev/snd`: not in an ssh or service session of a user with no `audio` group, which the
 ///   seat's ACL leaves out.
 /// - `sdl` reaches the host's sound through one of those three, and answers where one does.
-/// - Every other (`dsound`, `none`) answers.
+/// - Every other (`dsound`, `coreaudio`, `none`) answers. CoreAudio's opens the Mac's output
+///   device as the guest's sound starts, on a queue of its own. Where the Mac has none it drops the
+///   sound at its rate, so that the guest gets its buffers back, and takes one that comes later.
 ///
 /// A server that ends between this and QEMU's own connect gives QEMU's error, as a backend the VM
 /// names does.
@@ -2937,7 +2942,12 @@ echo installed
         assert_eq!(pick(&["none", "alsa", "pa"]), "alsa");
         assert_eq!(pick(&["none", "sdl"]), "sdl");
         assert_eq!(pick(&["none", "dbus"]), "none");
-        let installer = if cfg!(windows) { "dsound" } else { "pipewire" };
+        assert_eq!(pick(&["none", "coreaudio", "dbus", "wav"]), "coreaudio");
+        let installer = match std::env::consts::OS {
+            "windows" => "dsound",
+            "macos" => "coreaudio",
+            _ => "pipewire",
+        };
         assert_eq!(pick(&[]), installer);
     }
 }

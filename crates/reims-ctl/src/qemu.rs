@@ -1048,11 +1048,13 @@ pub fn input_apart(backend: &str, devices: crate::os::SoundDevices) -> bool {
 /// Two output voices, as two devices play on `snd0`: the guest's virtio sound device and the HDA
 /// codec of OpenCore's boot chime. The codec opens its voice first, 16-bit at 44.1 kHz, and keeps
 /// it, and with QEMU's default of one voice the guest's sound shared that one, converted to it.
+/// CoreAudio's backend has one output voice, and an arm64 VM has no such codec.
 fn audiodev(backend: &str) -> String {
     let own = match backend {
         "pipewire" | "pa" | "alsa" | "dsound" | "sdl" | "none" => {
             ",out.fixed-settings=off,out.voices=2,in.fixed-settings=off"
         }
+        "coreaudio" => ",out.fixed-settings=off",
         _ => "",
     };
     format!("{},id=snd0{own}", opt(backend))
