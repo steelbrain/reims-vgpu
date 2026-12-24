@@ -518,6 +518,7 @@ fn a_join_is_answered_by_its_link_or_its_failure() {
     assert_eq!(
         crate::test_log::lines(),
         [
+            "station: the guest's Wi-Fi driver made its first request",
             "station: the guest joined a network",
             "station: the guest's link ended: the host's connection ended or moved",
             "station: the guest's join failed: the network refused the key",

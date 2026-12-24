@@ -277,6 +277,7 @@ awdl: the radio's service takes no frames
 awdl: the radio's service doesn't answer
 awdl: left out: {left}
 awdl: left out in all: {lefts}
+station: the guest's Wi-Fi driver made its first request
 station: a malformed request
 station: the guest takes no events: its request is dropped
 station: a scan for the guest broke the host's Wi-Fi link: it scans for the guest much less often while the host is on a network

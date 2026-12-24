@@ -369,6 +369,8 @@ struct State {
     told: bool,
     /// The guest left the connection, and is not told of it.
     hidden: bool,
+    /// The guest has made a request, which the log has said.
+    heard: bool,
     /// The log has said that a request was malformed.
     malformed: bool,
     scanning: Option<Scanning>,
@@ -467,6 +469,7 @@ impl Station {
                 six: false,
                 told: false,
                 hidden: false,
+                heard: false,
                 malformed: false,
                 scanning: None,
                 joining: None,
@@ -503,8 +506,13 @@ impl Station {
     }
 
     /// Takes one of the guest's requests, a record of the wire. A malformed one is dropped, and
-    /// a kind the wire does not have too.
+    /// a kind the wire does not have too. The log says once that one came: without the line, no
+    /// driver in the guest ever used the card.
     pub fn request(&self, record: &[u8]) {
+        if !std::mem::replace(&mut self.shared.state.lock().heard, true) {
+            log::info!(target: "reims_vgpu::station",
+                "station: the guest's Wi-Fi driver made its first request");
+        }
         match records::read(record) {
             Some(request) => self.shared.with(|state| state.request(request)),
             None => {
