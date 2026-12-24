@@ -2704,13 +2704,15 @@ mod tests {
         assert_eq!(live.once_fill_bytes, 0, "copied through twice");
     }
 
-    /// A buffer whose memory a download made counts, once copied through, as the download's; one
+    /// A buffer whose memory a download made, going through it, counts, once copied through, as
+    /// the download's; one
     /// a command of the guest's made, which names the buffer itself, counts made with no copy of
     /// the caches' own through it, and is not among those copied through once
     #[test]
     fn the_buffers_copied_through_once_are_told_by_what_made_them() {
         use reims_vgpu_graphics::wire::{RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED};
         let (mut r, _) = placing_deferred();
+        r.dec.surface_caches.set_no_straight_downloads();
         let page = r.page;
         compute_pipeline(&mut r, 31);
         writable_image(&mut r, 25);
@@ -8652,7 +8654,11 @@ mod tests {
         let filled = fills(&r.p.call_log().since(mark));
         assert_eq!(filled.len(), 1, "{filled:?}");
         let (piece, at, image) = filled[0];
-        assert_eq!((at, image), (0, own), "the shape, from its rows' first byte");
+        assert_eq!(
+            (at, image),
+            (0, own),
+            "the shape, from its rows' first byte"
+        );
         let bytes = buffer_bytes(&r, piece, None);
         assert_eq!(bytes[..1024], written[..1024], "the CPU's write");
         complete_staged(&r);
@@ -8698,8 +8704,9 @@ mod tests {
     impl FreshOnVulkan {
         /// One whose RAM holds `bytes` and no fewer.
         fn of_bytes(bytes: u64) -> Self {
-            use reims_vgpu_graphics::wire::{RGFX_CMD_QUEUE_CREATE, RgfxMsgHeader, RgfxQueueCreate};
-            use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
+            use reims_vgpu_graphics::wire::{
+                RGFX_CMD_QUEUE_CREATE, RgfxMsgHeader, RgfxQueueCreate,
+            };
             use zerocopy::IntoBytes as _;
 
             use super::super::surface_pages::tests::rt_pages_rig;
@@ -8848,9 +8855,11 @@ mod tests {
 
         /// The `SURFACE_DOWNLOAD` of the block at `block`, waited for: the time to its answer.
         fn downloaded(&self, block: u64) -> std::time::Duration {
+            use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
             let (answer, answered) = std::sync::mpsc::channel();
             let refused = answer.clone();
-            let begun = std::time::Instant::now();
+            let now = || self.dec.platform.clock().now_mono();
+            let begun = now();
             self.dec.surface_download(
                 &self.device,
                 block,
@@ -8859,7 +8868,7 @@ mod tests {
             );
             let done = answered.recv_timeout(std::time::Duration::from_secs(20));
             assert_eq!(done, Ok(true), "answered done");
-            begun.elapsed()
+            now().saturating_duration_since(begun)
         }
 
         /// The RAM's bytes from byte `first`, `length` of them.
