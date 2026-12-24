@@ -1775,11 +1775,11 @@ int listedChild(char **argv)
 	if (listed(kFunctionEncode, kEncodeHevc) != wantHevc ||
 	    listed(kFunctionProcess, kProcessFrameStatistics) != wantHevc)
 		return 3;
-	// The low-latency pair: on an x86-64 guest of macOS 26 or later (Darwin 25), where the host
+	// The low-latency pair: on an x86-64 guest of macOS 13 or later (Darwin 22), where the host
 	// encodes H.264 at a constant QP with guest-chosen references.
 	bool split = false;
 #if defined(__x86_64__)
-	split = g_darwin >= 25 && g_hostEncodes && (g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) &&
+	split = g_darwin >= 22 && g_hostEncodes && (g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) &&
 	        (g_encodeFlags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
 #endif
 	if (listed(kFunctionEncode, 0x40) != split || listed(kFunctionEncode, 0x80) != split ||
@@ -1820,9 +1820,9 @@ void checkEncodeListedApart()
 	              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_VBR, 1, 0, "interactive H.264 without CQP",
 	              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
-	// The low-latency pair is keyed by the guest's release, Darwin 25 (macOS 26) on, never by a
-	// build: listed on 25 and 26 (x86-64), not on 24.
-	for (int darwin : {24, 25, 26})
+	// The low-latency pair is keyed by the guest's release, Darwin 22 (macOS 13) on, never by a
+	// build: listed on 22 to 25 (x86-64), not on 20 or 21.
+	for (int darwin : {20, 21, 22, 23, 24, 25})
 		checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "interactive H.264 by release",
 		              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, darwin);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "HEVC encode listed of Main alone",

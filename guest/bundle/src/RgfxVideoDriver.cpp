@@ -205,13 +205,13 @@ const RgfxVideoCodecCaps *hevcEncoder()
 }
 
 // The first Darwin release whose AppleGVA is offered the H.264 low-latency pair (kAnalyzeH264,
-// kInteractiveH264, kProcessH264): 25, macOS 26, the release its final pass's layout was measured
-// on (26.7.3, 25G342; encodeInteractive). x86-64 macOS ends at 26, so on an x86-64 guest this is
-// macOS 26 alone. A release is keyed as the kexts key one (rgfxVtServesRelease in
-// guest/kext/src/RgfxVtRoutes.hpp): by its major, never by a build, and each schedule checks the
-// block's layout itself. x86-64 alone: an arm64 guest is never offered the pair.
+// kInteractiveH264, kProcessH264): 22, macOS 13, the oldest whose final pass was measured to be
+// laid out as encodeInteractive reads it. A release is keyed as the kexts key one
+// (rgfxVtServesRelease in guest/kext/src/RgfxVtRoutes.hpp): by its major, never by a build, and
+// each schedule checks the block's layout itself. x86-64 alone: an arm64 guest is never offered
+// the pair.
 #if defined(__x86_64__)
-constexpr int kInteractiveFirstDarwin = 25;
+constexpr int kInteractiveFirstDarwin = 22;
 
 // Whether Darwin release `darwinMajor` (kern.osrelease's major) is offered the low-latency pair.
 bool interactiveRelease(int darwinMajor) { return darwinMajor >= kInteractiveFirstDarwin; }
