@@ -1006,12 +1006,16 @@ impl Inner {
                 }
                 !self.pending.is_empty()
             }
-            Standing::Looked if shared.may_fail() => {
-                shared.standing = Standing::Found;
-                self.counts.sharing.note("found again by a look", 0);
-                self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]))
+            Standing::Looked => {
+                let told = shared.may_fail();
+                if told {
+                    shared.standing = Standing::Found;
+                    self.counts.sharing.note("found again by a look", 0);
+                    self.answer(&h4::event(commands::HARDWARE_ERROR, &[0]));
+                }
+                told
             }
-            _ => false,
+            Standing::Guests | Standing::Found => false,
         }
     }
 

@@ -430,7 +430,7 @@ fn a_guest_is_not_linked_to_another_adapter_than_its_own() {
     link.tells(OTHER);
     assert_eq!(take(&d, done().len()), done(), "the model's");
     link.closes();
-    assert_eq!(link.got, [], "nothing of the guest's went");
+    assert!(link.got.is_empty(), "nothing of the guest's went");
     assert_eq!(read_address(&d), with(ADAPTER));
     assert_eq!(count(&d, "sharing", refused), 1);
 
