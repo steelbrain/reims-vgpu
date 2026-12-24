@@ -209,7 +209,8 @@ pub fn run(
                 ipsw::Found::Download { total, have, .. } => (*total, total.saturating_sub(*have)),
             };
             let need = rest + restore::space_needed(total) + c.bytes;
-            check_copy(vm, reims_restore::pipeline::free_space(&vm.dir)?, need, c.bytes)?;
+            let free = reims_restore::pipeline::free_space(&vm.dir)?;
+            check_copy(vm, free, need, c.bytes)?;
             format!(" It's slow: {}.", c.line)
         }
         None => String::new(),
