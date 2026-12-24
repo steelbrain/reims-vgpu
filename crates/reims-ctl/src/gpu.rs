@@ -5,8 +5,8 @@
 //! before integrated; it times none (reims-vgpu-vulkan's `device_choice`). The
 //! list comes from asking each driver's manifest (an ICD JSON file) in a child process
 //! (`reims-ctl __vulkan-probe`), so a driver that hangs or crashes costs only that one. The
-//! manifests are the loader's: on Linux in its search paths, on Windows in the registry
-//! ([`icd_files`]).
+//! manifests are the loader's: on Linux in its search paths, on Windows in the registry, and those
+//! alone that the user's `VK_DRIVER_FILES` names, where it is set ([`icd_files`]).
 //!
 //! **A VM's GPU.** A GPU picked from the list is named by its vendor and device IDs, in
 //! `MESA_VK_DEVICE_SELECT` and `VK_LOADER_DEVICE_SELECT` ([`crate::vm::Gpu::select`]): both list
@@ -206,17 +206,74 @@ impl GpuInfo {
     }
 }
 
-/// The Vulkan driver manifests the loader would read, in its search order (the Khronos loader's
+/// The loader's variable that names the drivers it reads alone, and its older name, which a loader
+/// from 1.3.207 on reads where the first is not set.
+const DRIVER_FILES: [&str; 2] = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"];
+
+/// Which of [`DRIVER_FILES`] is set in the user's environment, and what it names: manifests, and
+/// directories of them. A VM's own variables, and the driver a start limits QEMU to, are in QEMU's
+/// environment, not in this one.
+fn named_by_user() -> Option<(&'static str, std::ffi::OsString)> {
+    let set = |v| Some((v, std::env::var_os(v).filter(|named| !named.is_empty())?));
+    DRIVER_FILES.into_iter().find_map(set)
+}
+
+/// The Vulkan driver manifests the loader would read, in its order: those the user's environment
+/// names, and no other, or those installed.
+pub fn icd_files() -> Vec<PathBuf> {
+    let Some((_, named)) = named_by_user() else {
+        return installed_icd_files();
+    };
+    std::env::split_paths(&named)
+        .filter(|p| !p.as_os_str().is_empty())
+        .flat_map(|p| {
+            if p.is_dir() {
+                manifests_in(&p)
+            } else {
+                vec![p]
+            }
+        })
+        .collect()
+}
+
+/// What to say where no GPU was found and the user's environment names the drivers to look at.
+pub fn named_note() -> Option<String> {
+    let (variable, named) = named_by_user()?;
+    Some(format!(
+        "{variable} is set, so only the Vulkan drivers it names are looked at: {}. Unset it to \
+         look at every driver installed",
+        named.to_string_lossy()
+    ))
+}
+
+/// Why no GPU was found where a driver may have one: this account may not open it
+/// ([`crate::runtime::closed_render_node`]), or the user's environment leaves its driver out
+/// ([`named_note`]).
+pub fn why_none() -> Option<String> {
+    crate::runtime::closed_render_node().or_else(named_note)
+}
+
+/// The manifests in `dir`, by name.
+fn manifests_in(dir: &Path) -> Vec<PathBuf> {
+    let mut here: Vec<PathBuf> = (std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    here.sort();
+    here
+}
+
+/// The Vulkan driver manifests installed, in the loader's search order (the Khronos loader's
 /// Windows registry keys, [`crate::os::vulkan_driver_files`]).
 #[cfg(windows)]
-pub fn icd_files() -> Vec<PathBuf> {
+fn installed_icd_files() -> Vec<PathBuf> {
     crate::os::vulkan_driver_files()
 }
 
-/// The Vulkan driver manifests the loader would read, in its search order (the Khronos loader's
-/// Linux search paths).
+/// The Vulkan driver manifests installed, in the loader's search order (the Khronos loader's Linux
+/// search paths).
 #[cfg(not(windows))]
-pub fn icd_files() -> Vec<PathBuf> {
+fn installed_icd_files() -> Vec<PathBuf> {
     let home = crate::paths::home();
     let env_list = |var: &str, default: &str| -> Vec<PathBuf> {
         std::env::var(var)
@@ -244,16 +301,7 @@ pub fn icd_files() -> Vec<PathBuf> {
     dirs.extend(env_list("XDG_DATA_DIRS", "/usr/local/share:/usr/share"));
     let mut files = Vec::new();
     for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d.join("vulkan/icd.d")) else {
-            continue;
-        };
-        let mut here: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
-            .collect();
-        here.sort();
-        for p in here {
+        for p in manifests_in(&d.join("vulkan/icd.d")) {
             if !files.contains(&p) {
                 files.push(p);
             }
@@ -270,13 +318,31 @@ pub fn list() -> Vec<GpuInfo> {
 /// What each driver's manifest's probe found, in the loader's order of manifests: the GPUs, each
 /// with that manifest as its [`GpuInfo::driver_file`].
 pub fn probes() -> Vec<Vec<GpuInfo>> {
+    probes_of(icd_files())
+}
+
+/// [`probes`], with that of `kept`, the manifest a VM's settings name its GPU by, where the user's
+/// environment names others alone: the VM's own pick goes before those, in QEMU too
+/// ([`crate::qemu`]).
+pub fn probes_with(kept: Option<&Path>) -> Vec<Vec<GpuInfo>> {
+    let mut files = icd_files();
+    if let Some(kept) = kept.filter(|k| named_by_user().is_some() && k.is_file())
+        && !files.iter().any(|f| fold(f) == fold(kept))
+    {
+        files.push(kept.to_path_buf());
+    }
+    probes_of(files)
+}
+
+/// What each of `files`' probe found, in their order.
+fn probes_of(files: Vec<PathBuf>) -> Vec<Vec<GpuInfo>> {
     if !cfg!(any(target_os = "linux", windows)) {
         return Vec::new();
     }
     let Ok(exe) = std::env::current_exe() else {
         return Vec::new();
     };
-    let handles: Vec<_> = icd_files()
+    let handles: Vec<_> = files
         .into_iter()
         .map(|file| {
             let exe = exe.clone();
@@ -426,7 +492,7 @@ fn checked_in(said: &str) -> Option<Vec<Checked>> {
 
 /// Why no VM can run on a GPU of the host's as it is, where `devices` ([`checked`]) hold none that
 /// can, with the CPU implementation a VM runs on instead, if there is one. `closed` says so of a
-/// GPU this account may not open ([`crate::runtime::closed_render_node`]), which `devices` lack.
+/// GPU that `devices` lack though it may be there ([`why_none`]).
 pub fn no_usable_gpu(
     devices: &[Checked],
     closed: fn() -> Option<String>,
@@ -1017,6 +1083,36 @@ mod tests {
             ..vm.clone()
         };
         assert_eq!(own_driver(&by_file, &files, &|_| vec![own()]), None);
+    }
+
+    /// Where the user's environment names the drivers the loader reads, no other is looked at,
+    /// though the host has them installed: files, the manifests of a directory, and, where only the
+    /// older variable is set, its own. Finding no GPU then says so, and with neither set, or set
+    /// to nothing, says nothing.
+    #[test]
+    fn only_the_drivers_the_user_names_are_looked_at() {
+        let env = crate::testenv::Env::new("named-drivers");
+        let dir = env.root.join("icd.d");
+        std::fs::create_dir(&dir).unwrap();
+        for f in ["b.json", "a.json", "readme"] {
+            std::fs::write(dir.join(f), "{}").unwrap();
+        }
+        let one = env.root.join("one.json");
+        for v in DRIVER_FILES {
+            env.set(v, "");
+        }
+        assert_eq!(icd_files(), installed_icd_files());
+        assert_eq!(named_note(), None);
+        env.set("VK_ICD_FILENAMES", &one);
+        assert_eq!(icd_files(), [one.clone()]);
+        let named = std::env::join_paths([&one, &dir]).unwrap();
+        env.set("VK_DRIVER_FILES", &named);
+        let both = [one, dir.join("a.json"), dir.join("b.json")];
+        assert_eq!(icd_files(), both);
+        let said = named_note().unwrap();
+        let begins = "VK_DRIVER_FILES is set, so only the Vulkan drivers it names are looked at: ";
+        assert!(said.starts_with(begins), "{said}");
+        assert!(said.contains(&*named.to_string_lossy()), "{said}");
     }
 
     /// Drivers a VM's variables or the user's environment name are the ones loaded, and a GPU a

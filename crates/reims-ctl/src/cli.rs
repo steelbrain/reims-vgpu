@@ -3218,11 +3218,10 @@ fn gpus(host: Host) {
     }
     let list = gpu::list();
     if list.is_empty() {
-        let what = if cfg!(windows) {
-            "install your GPU's own driver, or restart if you have just updated it".into()
-        } else {
-            no_linux_gpu()
-        };
+        let what = gpu::named_note().unwrap_or_else(|| match cfg!(windows) {
+            true => "install your GPU's own driver, or restart if you have just updated it".into(),
+            false => no_linux_gpu(),
+        });
         return println!("No GPU found: {what}");
     }
     println!(
@@ -3777,12 +3776,7 @@ fn doctor_on(
             line(ok, "/dev/kvm", detail);
             let (ok, detail) = udmabuf_check();
             line(ok, "/dev/udmabuf", detail);
-            let (ok, detail) = vulkan_line(
-                &gpus(),
-                checked(),
-                &no_linux_gpu(),
-                runtime::closed_render_node,
-            );
+            let (ok, detail) = vulkan_line(&gpus(), checked(), &no_linux_gpu(), gpu::why_none);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3818,12 +3812,7 @@ fn doctor_on(
                 let note = runtime::min_ttl_note(ms);
                 line(true, MIN_TTL_LINE, note.unwrap_or(ms.to_string()));
             }
-            let (ok, detail) = vulkan_line(
-                &gpus(),
-                checked(),
-                &no_linux_gpu(),
-                runtime::closed_render_node,
-            );
+            let (ok, detail) = vulkan_line(&gpus(), checked(), &no_linux_gpu(), gpu::why_none);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
             line(ok, "usb", detail);
@@ -3885,8 +3874,7 @@ fn doctor_on(
 /// doctor's vulkan line on Linux and Windows: `gpus`, and a failure where there are none, which
 /// `none` says what to do about; where every one is a CPU implementation; and where `checked`, the
 /// library's own check of them ([`gpu::checked`]), if there is one, finds no GPU a VM can run on.
-/// `closed` says so of a GPU this account may not open ([`runtime::closed_render_node`]), whose
-/// driver then names none.
+/// `closed` says so of a GPU that may be there though no driver names it ([`gpu::why_none`]).
 fn vulkan_line(
     gpus: &[gpu::GpuInfo],
     checked: Option<Vec<gpu::Checked>>,
@@ -4065,7 +4053,7 @@ fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, Strin
         qemu.and_then(|qemu| gpu::checked(&qemu)),
         "install your GPU's own driver, whose Vulkan the VMs use, or restart if you have just \
          updated it",
-        || None,
+        gpu::why_none,
     );
     line(ok, "vulkan", detail);
     let sound = crate::os::sound_devices();

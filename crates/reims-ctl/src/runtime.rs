@@ -2010,7 +2010,9 @@ pub fn invocation_for_print(vm: &Vm, host: Host, headless: bool) -> Result<Invoc
 pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocation, Vm)> {
     crate::update::refuse_replaced()?;
     let _ = trim_aux(vm);
-    let started = as_started(vm, host, &crate::gpu::probes);
+    let started = as_started(vm, host, &|| {
+        crate::gpu::probes_with(vm.config.gpu.driver_file.as_deref())
+    });
     let vm = &started;
     let ctx = context_but_gpu(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
@@ -3242,7 +3244,9 @@ fn ready_to_run(
     let left_copy = crate::compact::at_start(vm, progress)?;
     // Its GPU's driver where the host has it now, saved where it moved.
     let mut found = vm.clone();
-    refind_gpu(&mut found, host, &crate::gpu::probes, progress)?;
+    let kept = found.config.gpu.driver_file.clone();
+    let probes = || crate::gpu::probes_with(kept.as_deref());
+    refind_gpu(&mut found, host, &probes, progress)?;
     // The frontend's own arguments and environment, for this start alone: after the GPU's
     // move above is saved, so no save a start makes can carry them into vm.toml.
     extras.apply(&mut found.config);
@@ -4230,7 +4234,7 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
     }
     if log.contains(NO_GPU_OPENED) || log.contains(NO_DRIVER) {
         said.push('\n');
-        said.push_str(&no_gpu_opened(vm.name(), closed_render_node()));
+        said.push_str(&no_gpu_opened(vm.name(), crate::gpu::why_none()));
     }
     let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
     if !saved && let Some(note) = crate::install::library_note(&qemu, log) {
@@ -4246,7 +4250,7 @@ fn exited_message(vm: &Vm, log: &str, how: Option<RamRefused>, left_copy: bool) 
 const REPAIR_FAILED: &str = "Could not repair dirty image";
 
 /// What a start of the VM `name` says where the library opened no GPU: `closed`
-/// ([`closed_render_node`]) where that is why, else what may help.
+/// ([`crate::gpu::why_none`]) where that is why, else what may help.
 fn no_gpu_opened(name: &str, closed: Option<String>) -> String {
     let why = closed.unwrap_or_else(|| {
         "no GPU here has all that VMs need of its Vulkan driver. Install your GPU's own driver, or \
