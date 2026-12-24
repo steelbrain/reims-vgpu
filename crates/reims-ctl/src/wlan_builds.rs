@@ -7,8 +7,10 @@
 //! In that file each kernel is a line, whose comment names the macOS releases with it:
 //! `"xnu-...", // macOS 14.8.9 (23J631), 14.8.10 (23J643)`. One after a semicolon,
 //! `; 11.7.10 (20G1427) too`, is a release the drivers start on and which no guest has run: it is
-//! no reason to tell a user anything, and not named as one that works. The arm64 kernels come
-//! first, up to the drivers with AWDL.
+//! no reason to tell a user anything, and not named as one that works. So is one whose own kernel
+//! lies between two that guests have run, and which was only compared with them:
+//! `"xnu-...", // macOS 15.8.3 (24H241), compared alone`. The arm64 kernels come first, up to the
+//! drivers with AWDL.
 
 /// What ends the arm64 kernels in the drivers' list.
 const X86_64_FROM: &str = "#elif RWLN_AWDL";
@@ -21,7 +23,7 @@ pub type Build = (String, String);
 pub struct Builds {
     /// Those a guest has run.
     pub run: Vec<Build>,
-    /// Those that only share a kernel with one of them.
+    /// Those that only share a kernel with one of them, or were only compared with two of them.
     pub too: Vec<Build>,
 }
 
@@ -40,15 +42,16 @@ fn part(text: &str) -> Result<Builds, String> {
         }
         let (_, said) =
             (line.split_once("// macOS ")).ok_or_else(|| format!("no macOS: {line}"))?;
-        let (run, too) = match said.split_once("; ") {
-            Some((run, too)) => {
+        let (run, too) = match (said.split_once("; "), said.strip_suffix(", compared alone")) {
+            (None, Some(compared)) => (None, Some(compared)),
+            (Some((run, too)), _) => {
                 let too =
                     (too.strip_suffix(" too")).ok_or_else(|| format!("no \"too\": {line}"))?;
-                (run, Some(too))
+                (Some(run), Some(too))
             }
-            None => (said, None),
+            (None, None) => (Some(said), None),
         };
-        for (said, to) in [(Some(run), &mut builds.run), (too, &mut builds.too)] {
+        for (said, to) in [(run, &mut builds.run), (too, &mut builds.too)] {
             for one in said.into_iter().flat_map(|said| said.split(", ")) {
                 let build = release(one).ok_or_else(|| format!("no release and build: {line}"))?;
                 if !to.contains(&build) {
@@ -96,6 +99,7 @@ mod tests {
     \"xnu-2~1\", // macOS 14.8.9 (23J631), 14.8.10 (23J643)
 #elif RWLN_MACOS >= 14
     \"xnu-2~1\", // macOS 14.8.9 (23J631), 14.8.10 (23J643)
+    \"xnu-3~1\", // macOS 15.8.3 (24H241), compared alone
 #else // the oldest
     \"xnu-1~1\", // macOS 11.7.11 (20G1443); 11.7.10 (20G1427) too
 #endif
@@ -109,7 +113,8 @@ mod tests {
             build("14.8.10", "23J643"),
         ];
         assert_eq!(x86_64.run, run);
-        assert_eq!(x86_64.too, [build("11.7.10", "20G1427")]);
+        let too = [build("11.7.10", "20G1427"), build("15.8.3", "24H241")];
+        assert_eq!(x86_64.too, too);
     }
 
     /// A line that says no release stops the build, as reims-ctl would call it one without Wi-Fi.
@@ -128,6 +133,7 @@ mod tests {
             "\"xnu-1~1\", // macOS 14.x (23J631)",
             "\"xnu-1~1\", // macOS 14.8.9 (23J631), 14.8.10",
             "\"xnu-1~1\", // macOS 11.7.11 (20G1443); 11.7.10 (20G1427)",
+            "\"xnu-1~1\", // macOS 15.8.3 (24H241), compared",
         ] {
             assert!(with(line).is_err(), "{line}");
         }
