@@ -24,6 +24,10 @@ pub struct Qmp {
     timeout: Duration,
     /// How many commands it sent, the last one's `id`.
     sent: u64,
+    /// What it read of a line whose end had not come at the socket's timeout.
+    line: String,
+    /// The reason of the SHUTDOWN event it read, kept as other events are skipped.
+    shutdown: Option<String>,
 }
 
 /// The QOM path of a VM's display device, which qemu.rs names `gfx`.
@@ -96,6 +100,8 @@ impl Qmp {
             socket: socket.to_path_buf(),
             timeout,
             sent: 0,
+            line: String::new(),
+            shutdown: None,
         };
         let greeting = q.read()?;
         if greeting.get("QMP").is_none() {
@@ -106,15 +112,27 @@ impl Qmp {
     }
 
     fn read(&mut self) -> Result<Value> {
-        let mut line = String::new();
-        let read = self.reader.read_line(&mut line);
-        #[cfg(test)]
-        trace::note(&self.socket, || trace::read(&read, &line));
-        match read {
-            Ok(0) => bail!("QMP closed the connection"),
-            Ok(_) => Ok(serde_json::from_str(&line)?),
+        match self.next_line() {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => bail!("QMP closed the connection"),
             Err(e) => Err(self.failed(e)),
         }
+    }
+
+    /// QEMU's next line, or `None` where it closed the connection.
+    fn next_line(&mut self) -> std::io::Result<Option<Value>> {
+        let read = self.reader.read_line(&mut self.line);
+        #[cfg(test)]
+        trace::note(&self.socket, || trace::read(&read, &self.line));
+        if read? == 0 {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_str(&std::mem::take(&mut self.line))?;
+        if v["event"] == "SHUTDOWN" {
+            let reason = v["data"]["reason"].as_str().unwrap_or_default();
+            self.shutdown = Some(reason.to_string());
+        }
+        Ok(Some(v))
     }
 
     /// What `e`, an error reading or writing the socket, says: that QEMU did not answer
@@ -134,16 +152,12 @@ impl Qmp {
     pub fn shutdown_reason(&mut self) -> Result<Option<String>> {
         self.reader.get_ref().set_read_timeout(None)?;
         loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line) {
-                Ok(0) => return Ok(None),
-                Ok(_) => {
-                    let v: Value = serde_json::from_str(&line)?;
-                    if v["event"] == "SHUTDOWN" {
-                        let reason = v["data"]["reason"].as_str().unwrap_or_default();
-                        return Ok(Some(reason.to_string()));
-                    }
-                }
+            if let Some(reason) = self.shut_down() {
+                return Ok(Some(reason));
+            }
+            match self.next_line() {
+                Ok(None) => return Ok(None),
+                Ok(Some(_)) => {}
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -155,6 +169,12 @@ impl Qmp {
                 Err(e) => return Err(self.failed(e)),
             }
         }
+    }
+
+    /// The reason of QEMU's SHUTDOWN event, where this client read it while it waited for an
+    /// answer.
+    pub fn shut_down(&mut self) -> Option<String> {
+        self.shutdown.take()
     }
 
     /// The VM's display device's property `name`.

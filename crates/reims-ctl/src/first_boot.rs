@@ -21,6 +21,14 @@
 //! terminal), nothing waits, and the VM's next start finishes what the boot did. A VM that resets
 //! [`EARLY_MAX`] times in a row before EACS began is not started again.
 //!
+//! macOS's eraser, which runs EACS, can crash at such a boot, before it erased anything, and macOS
+//! neither runs it again nor resets the VM: the screen keeps the logo and an empty bar for good.
+//! It crashes on a volume its disk service has not named yet, a race it loses where QEMU emulates
+//! the CPU (reims-restore's design.md has the measurements). There the waiter also reads the
+//! console of the guest's kernel from a buffer in QEMU's memory ([`CONSOLE`]), and where the
+//! kernel says the eraser crashed, it powers QEMU off and starts the first boot again, up to
+//! [`CRASHES_MAX`] in a row.
+//!
 //! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
 
 use crate::host::Host;
@@ -30,6 +38,7 @@ use crate::runtime::{self, StartExtras, Started};
 use crate::vm::Vm;
 use anyhow::{Result, bail};
 use reims_restore::pipeline::{Finish, GiveUp};
+use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -106,10 +115,29 @@ pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()
 /// the first boot still to run) before [`wait`] stops starting the VM again.
 pub const EARLY_MAX: u32 = 3;
 
+/// How many boots in a row the eraser's crash may end before [`wait`] stops starting the VM again.
+pub const CRASHES_MAX: u32 = 10;
+
+/// The chardev of an emulated first boot's serial port ([`emulated`]): a buffer of
+/// [`CONSOLE_SIZE`] bytes in QEMU's memory, which keeps the newest, and which QMP's
+/// `ringbuf-read` reads from where the last read ended.
+pub const CONSOLE: &str = "console";
+
+/// [`CONSOLE`]'s bytes, a power of two, as QEMU asks: more than the kernel writes between two
+/// reads ([`CONSOLE_EVERY`]).
+pub const CONSOLE_SIZE: usize = 1 << 20;
+
+/// How often [`Qemu`] reads [`CONSOLE`].
+const CONSOLE_EVERY: Duration = Duration::from_secs(2);
+
+/// What [`Boots::end`] gives where the eraser crashed and QEMU was powered off for it, beside
+/// QEMU's own reasons.
+const CRASHED: &str = "eraser-crash";
+
 /// What [`wait`] needs of the VM's QEMU, apart so its tests run without one.
 pub trait Boots {
-    /// Waits for the running first boot's end: QEMU's SHUTDOWN reason, or `None` where QEMU
-    /// ended without one.
+    /// Waits for the running first boot's end: QEMU's SHUTDOWN reason, [`CRASHED`], or `None`
+    /// where QEMU ended without either.
     fn end(&mut self, vm: &Vm) -> Result<Option<String>>;
     /// Waits for the QEMU whose boot ended to exit.
     fn gone(&mut self, vm: &Vm) -> Result<()>;
@@ -148,7 +176,7 @@ pub fn wait_on(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Option<Started>> {
     let name = vm.name();
-    let mut early = 0;
+    let (mut early, mut crashes) = (0, 0);
     progress(&waiting(name));
     loop {
         let end = match boots.end(vm) {
@@ -159,7 +187,21 @@ pub fn wait_on(
             ),
         };
         match end.as_deref() {
-            Some(reason @ ("guest-reset" | "guest-panic")) => progress(&ended_with(reason)),
+            Some(CRASHED) => {
+                crashes += 1;
+                if crashes >= CRASHES_MAX {
+                    bail!(
+                        "macOS's first boot crashed {CRASHES_MAX} times in a row before it made \
+                         its Data volume, so {name} was not started again: reims-ctl start \
+                         {name} tries again"
+                    );
+                }
+                progress(&crashed(crashes));
+            }
+            Some(reason @ ("guest-reset" | "guest-panic")) => {
+                crashes = 0;
+                progress(&ended_with(reason));
+            }
             Some(reason) => {
                 progress(&format!(
                     "its first boot ended before it finished ({}): reims-ctl start {name} \
@@ -178,7 +220,7 @@ pub fn wait_on(
         let started = boots.start(
             vm,
             &mut |done, progress| {
-                if !matches!(done, Finish::FirstBootLeft) {
+                if crashes > 0 || !matches!(done, Finish::FirstBootLeft) {
                     early = 0;
                     return Ok(());
                 }
@@ -235,6 +277,16 @@ fn ended_with(reason: &str) -> String {
     format!("its first boot ended with the guest's {by} ({reason}): finishing the VM")
 }
 
+/// What a wait says where the eraser crashed for the `n`th time in a row, before the VM's next
+/// start.
+fn crashed(n: u32) -> String {
+    format!(
+        "macOS crashed before it made its Data volume, as it can where its CPU is emulated, and \
+         would stand still from here on ({n} of {CRASHES_MAX} such crashes in a row): starting \
+         its first boot again"
+    )
+}
+
 /// What ended a first boot, by its SHUTDOWN event's `reason` other than the guest's reset or
 /// panic.
 fn ended_by(reason: &str) -> String {
@@ -263,7 +315,12 @@ struct Qemu<'a> {
 
 impl Boots for Qemu<'_> {
     fn end(&mut self, vm: &Vm) -> Result<Option<String>> {
-        qmp::Qmp::connect(&socket(vm), CONNECT_WAIT)?.shutdown_reason()
+        let mut qmp = qmp::Qmp::connect(&socket(vm), CONNECT_WAIT)?;
+        if emulated(vm, self.host) {
+            end_or_crash(&mut qmp, CONSOLE_EVERY)
+        } else {
+            qmp.shutdown_reason()
+        }
     }
 
     fn gone(&mut self, vm: &Vm) -> Result<()> {
@@ -284,6 +341,53 @@ impl Boots for Qemu<'_> {
 
     fn start(&mut self, vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<Started> {
         runtime::start_after(vm, self.host, self.headless, self.extras, go, progress)
+    }
+}
+
+/// The end of the first boot of the QEMU `qmp` is connected to: its SHUTDOWN reason, or
+/// [`CRASHED`] once its [`CONSOLE`], read at each `every`, tells of the eraser's crash, for which
+/// this powers QEMU off. A QEMU with no such buffer gives its SHUTDOWN reason alone.
+fn end_or_crash(qmp: &mut qmp::Qmp, every: Duration) -> Result<Option<String>> {
+    let mut console = Console::default();
+    loop {
+        std::thread::sleep(every);
+        let read = json!({ "device": CONSOLE, "size": CONSOLE_SIZE });
+        let read = qmp.execute("ringbuf-read", Some(read));
+        if let Some(reason) = qmp.shut_down() {
+            return Ok(Some(reason));
+        }
+        match read {
+            Ok(text) if console.crash(text.as_str().unwrap_or_default()) => {
+                // A QEMU that ends before it answers was told all the same.
+                let _ = qmp.execute("quit", None);
+                return Ok(Some(CRASHED.into()));
+            }
+            Ok(_) => {}
+            Err(e) if e.is::<qmp::Unanswered>() => {}
+            Err(_) => return qmp.shutdown_reason(),
+        }
+    }
+}
+
+/// The guest's console as [`end_or_crash`] reads it, a piece at a time.
+#[derive(Default)]
+struct Console {
+    /// The line whose end has not come.
+    line: String,
+}
+
+impl Console {
+    /// Whether a line that `text` ends or begins says that the kernel denied the eraser a core
+    /// dump, as it does when one of macOS's own programs crashes: it names the program by the
+    /// first 16 characters of its name, in brackets.
+    fn crash(&mut self, text: &str) -> bool {
+        self.line.push_str(text);
+        let crash = |l: &str| l.contains("core dump") && l.contains("(mobile_obliterat");
+        let found = self.line.lines().any(crash);
+        if let Some(end) = self.line.rfind('\n') {
+            self.line.drain(..=end);
+        }
+        found
     }
 }
 
@@ -451,6 +555,99 @@ mod tests {
             "{e}"
         );
         assert!(e.ends_with("reims-ctl start t finishes the VM"), "{e}");
+    }
+
+    /// A first boot whose eraser crashed is started again, each saying so and in how many it was,
+    /// and not counted as a reset before EACS began, which its disk looks like; the VM of
+    /// [`CRASHES_MAX`] in a row is not started again, and a boot the guest's reset ended starts
+    /// that count again.
+    #[test]
+    fn a_first_boot_whose_eraser_crashed_is_started_again() {
+        let some = CRASHES_MAX as usize - 1;
+        let mut ends = vec![Some(CRASHED); some];
+        ends.push(Some("guest-reset"));
+        ends.extend(vec![Some(CRASHED); some + 1]);
+        let mut finishes = vec![Finish::FirstBootLeft; some];
+        finishes.push(Finish::BootAgain("again".into()));
+        finishes.extend(vec![Finish::FirstBootLeft; some]);
+        let mut fake = Fake {
+            ends,
+            finishes,
+            started: Vec::new(),
+        };
+        let (r, said) = run(&mut fake);
+        let e = r.unwrap_err();
+        assert!(
+            e.starts_with(&format!("macOS's first boot crashed {CRASHES_MAX} times")),
+            "{e}"
+        );
+        assert!(e.ends_with("reims-ctl start t tries again"), "{e}");
+        assert_eq!(fake.started.len(), 2 * some + 1);
+        let of = |n: u32| said.iter().filter(|s| **s == crashed(n)).count();
+        assert_eq!((of(1), of(CRASHES_MAX - 1)), (2, 2), "{said:?}");
+        assert!(!said.iter().any(|s| s.starts_with("it reset before")));
+    }
+
+    /// The wait on an emulated first boot reads the guest's console from QEMU's buffer at every
+    /// turn. Where the kernel says there that the eraser crashed, in two pieces here, it powers
+    /// QEMU off; another program's crash is none; and it gives QEMU's own reason where the guest
+    /// resets, read while it waited for an answer, and where QEMU has no such buffer.
+    #[test]
+    fn the_wait_on_an_emulated_first_boot_notices_its_erasers_crash() {
+        use std::io::{BufRead, BufReader, Write};
+        // What each connection's QEMU answers to its reads of the console, in order.
+        let quiet = "no core dump for (diskmanagementd) here\n";
+        let consoles: [&[&str]; 3] = [
+            &[
+                quiet,
+                "made no core dump for pid 7 (mobile",
+                "_obliterator)\n",
+            ],
+            &[quiet, "RESET"],
+            &["ERROR"],
+        ];
+        let dir = crate::testenv::SocketDir::new("eraser-crash");
+        let sock = dir.0.join("fb.sock");
+        let listener = crate::os::UnixListener::bind(&sock).unwrap();
+        let (told, quits) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reset = "{\"event\": \"SHUTDOWN\", \"data\": {\"reason\": \"guest-reset\"}}\n";
+            for (mut conn, texts) in listener.incoming().map_while(Result::ok).zip(consoles) {
+                let mut texts = texts.iter();
+                let _ = conn.write_all(b"{\"QMP\": {}}\n");
+                let lines = BufReader::new(conn.try_clone().unwrap()).lines();
+                for line in lines.map_while(Result::ok) {
+                    let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let mut answer = json!({ "return": {}, "id": asked["id"] });
+                    if asked["execute"] == "ringbuf-read" {
+                        assert_eq!(asked["arguments"]["device"], CONSOLE);
+                        match texts.next() {
+                            Some(&"RESET") => {
+                                let _ = conn.write_all(reset.as_bytes());
+                            }
+                            Some(&"ERROR") => {
+                                answer = json!({ "error": { "desc": "no" }, "id": asked["id"] });
+                            }
+                            text => answer["return"] = json!(text),
+                        }
+                    }
+                    told.send(asked["execute"] == "quit").unwrap();
+                    let _ = conn.write_all(format!("{answer}\n").as_bytes());
+                    if answer.get("error").is_some() {
+                        let _ = conn.write_all(reset.as_bytes());
+                    }
+                }
+            }
+        });
+        let end = || {
+            let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
+            let end = end_or_crash(&mut q, Duration::from_millis(1)).unwrap();
+            drop(q);
+            (end, quits.try_iter().any(|quit| quit))
+        };
+        assert_eq!(end(), (Some(CRASHED.into()), true));
+        assert_eq!(end(), (Some("guest-reset".into()), false));
+        assert_eq!(end(), (Some("guest-reset".into()), false));
     }
 
     /// Boots that reset before EACS began are started again up to [`EARLY_MAX`] in a row, each
