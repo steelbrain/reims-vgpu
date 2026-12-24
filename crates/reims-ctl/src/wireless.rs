@@ -836,18 +836,27 @@ fn unknown_build(
     ))
 }
 
+/// The newest release of `m`'s major version that a driver is for on a VM of `profile`; None on
+/// arm64, whose drivers don't follow Apple's updates.
+fn newest_known(profile: Profile, m: &Macos) -> Option<&'static str> {
+    let of_it = |v: &&str| numbers(v).first() == numbers(&m.version).first();
+    (profile == Profile::Q35X86_64).then_some(())?;
+    (driver_builds(profile).into_iter().flatten())
+        .map(|(version, _)| *version)
+        .filter(of_it)
+        .max_by_key(|v| numbers(v))
+}
+
+/// The numbers of a release's version.
+fn numbers(version: &str) -> Vec<u32> {
+    let parts = version.split('.');
+    parts.map_while(|n| n.parse().ok()).collect()
+}
+
 /// Whether `m` is newer than every macOS of its major version that a driver is for: Apple's updates
 /// of those get one, in an update of reims-ctl.
 fn newer_than_known(profile: Profile, m: &Macos) -> bool {
-    let numbers = |v: &str| -> Vec<u32> { v.split('.').map_while(|n| n.parse().ok()).collect() };
-    let own = numbers(&m.version);
-    let mut of_it = driver_builds(profile)
-        .into_iter()
-        .flatten()
-        .map(|(version, _)| numbers(version))
-        .filter(|v| v.first() == own.first())
-        .peekable();
-    profile == Profile::Q35X86_64 && of_it.peek().is_some() && of_it.all(|v| v <= own)
+    newest_known(profile, m).is_some_and(|newest| numbers(newest) <= numbers(&m.version))
 }
 
 /// What a VM of `profile` that has the Wi-Fi card is told of the macOS its disk holds, `held`: that
@@ -857,9 +866,19 @@ fn newer_than_known(profile: Profile, m: &Macos) -> bool {
 fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     let releases = macos_with_wifi(profile);
     let (last, before) = releases.split_last()?;
-    let works = format!("Wi-Fi works in macOS {} and {last}", before.join(", "));
-    let without: Vec<String> = (held.unwrap_or_default().iter())
+    let mut works = format!("Wi-Fi works in macOS {} and {last}", before.join(", "));
+    let without: Vec<&Macos> = (held.unwrap_or_default().iter())
         .filter(|m| !has_wifi_driver(profile, m) && !newer_than_known(profile, m))
+        .collect();
+    // An update of their own release is all they need.
+    let updates: Option<Vec<&str>> = (without.iter()).map(|m| newest_known(profile, m)).collect();
+    if let Some(updates) = updates.filter(|u| !u.is_empty()) {
+        works = format!(
+            "Wi-Fi works in macOS {}: update macOS in the VM",
+            updates.join(" and ")
+        );
+    }
+    let without: Vec<String> = (without.iter())
         .map(|m| match releases.contains(&m.version.as_str()) {
             // Another build of a release that has one.
             true => m.describe(),
