@@ -36,6 +36,17 @@ reims-ctl set mac --env MESA_VK_DEVICE_SELECT=1002:15bf
 on your host, the VM gets the GPU it would without it. A Mac has one GPU, so there's nothing to pick
 there.
 
+## A kill or a power cut can cost an x86-64 VM its startup disk choice
+
+About once in 50 starts, the VM's firmware rewrites its settings file, which takes a few seconds.
+It also holds what macOS keeps in NVRAM. If QEMU is killed or your computer loses power in those
+seconds, the file is left half written. The next start repairs it, and says so:
+
+- "they are repaired from the firmware's own copy, and nothing is lost": there's nothing to do.
+- "they are lost, so the VM starts with new ones": choose your startup disk again in System
+  Settings, and set your boot arguments again if you had any. Nothing on the VM's disk changed. The
+  old file stays in the VM's folder as `OVMF_VARS.fd.broken`, and you can delete it.
+
 ## About This Mac can say "Unknown" for the processor
 
 On an Intel Mac guest, About This Mac names your host's processor the way Apple names the
