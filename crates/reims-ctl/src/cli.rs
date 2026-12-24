@@ -3068,7 +3068,15 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
         c.memory_mib = parse_size_mib(m)?;
     }
     if let Some(g) = &given.graphics {
-        c.graphics = Some(vm::Graphics::parse(g)?);
+        let g = vm::Graphics::parse(g)?;
+        if c.q35.is_none() && g != vm::Graphics::ReimsVgpu {
+            bail!(
+                "{}: an arm64 VM runs on reims-vgpu's own device, not {}",
+                c.name,
+                g.name()
+            );
+        }
+        c.graphics = Some(g);
     }
     if let Some(d) = &a.disk_controller {
         let d = vm::DiskController::parse(d)?;
@@ -5473,6 +5481,32 @@ mod tests {
         let x86 = set_args(&["reims-ctl", "set", "x", "--serial", "MYMAC01"]);
         let e = format!("{:#}", set(x86, host).unwrap_err());
         assert!(e.contains("only an arm64 VM's can be set"), "{e}");
+    }
+
+    /// `set --graphics` refuses VMware SVGA for an arm64 VM, which runs on reims-vgpu's own device
+    /// alone and would not start, saving nothing; it takes reims-vgpu, which such a VM has.
+    #[test]
+    fn set_refuses_vmware_svga_for_an_arm64_vm() {
+        let env = Env::new("set-arm64-graphics");
+        let dir = env.root.join("vms/t");
+        register(
+            "t",
+            &dir,
+            "name = \"t\"\nprofile = \"vmapple-arm64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.img\"\n[vmapple]\naux = \"aux.img\"\necid = \"0x1\"\n",
+        );
+        let host = Host::current();
+        let set_to = |g: &str| {
+            let argv = ["reims-ctl", "set", "t", "--graphics", g];
+            set(set_args(&argv), host)
+        };
+        let graphics = || Vm::load(&dir).unwrap().config.graphics();
+        let e = set_to("vmware-svga").map_err(|e| format!("{e:#}"));
+        assert_eq!(graphics(), vm::Graphics::ReimsVgpu, "{e:?}");
+        let e = e.unwrap_err();
+        assert!(e.contains("runs on reims-vgpu's own device"), "{e}");
+        set_to("reims-vgpu").unwrap();
+        assert_eq!(graphics(), vm::Graphics::ReimsVgpu);
     }
 
     /// `set --extra-args` refuses a backslash outside single quotes, saving nothing, as the
