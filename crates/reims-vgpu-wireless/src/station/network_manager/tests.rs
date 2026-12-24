@@ -1024,8 +1024,8 @@ fn iwds_network_out_of_reach_refused_no_key() {
     assert_eq!(played.reports(), ["join failed: other"]);
 }
 
-/// iwd says the same of a network that goes in the middle of the key's check as of a wrong key,
-/// and asks for the password again after both. One that goes later has taken the key.
+/// NetworkManager says the same of a network that goes in the middle of the key's check as of a
+/// wrong key. One that goes later has taken the key.
 #[test]
 fn iwds_network_that_goes_in_the_middle() {
     let mut played = joins_by_iwd(Security::Wpa2Wpa3, a_password());

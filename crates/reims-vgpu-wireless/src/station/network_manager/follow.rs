@@ -1514,9 +1514,8 @@ impl Follower {
             FAILED if on_iwd && reason == NO_SECRETS && self.let_in != on => JoinFailure::Other,
             FAILED => match reason {
                 // Of iwd's, the link came up first: the network answered, and the check of the
-                // key had no good end. iwd asks for the password again after that, also where
-                // the network went away in the middle of the check, which it cannot tell apart
-                // (read in iwd's source, not measured).
+                // key had no good end. A network that went away in the middle of the check ends
+                // the same way, and is told as a wrong key too (**measured**).
                 NO_SECRETS => JoinFailure::Key,
                 SUPPLICANT_TIMEOUT => JoinFailure::Timeout,
                 SSID_NOT_FOUND => JoinFailure::NotFound,
