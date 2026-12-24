@@ -15,13 +15,10 @@ const VERDICT: u8 = 2;
 /// What a try of a card came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
-    /// The link's frames went out, and the card went on working.
+    /// It took the link and its frames, and went on working beside the host's connection.
     Can,
-    /// They did not.
+    /// Its driver, or the kernel, refused the link.
     Cannot,
-    /// Those for one node did, and the action frames for all did not: no other device would find
-    /// the guest.
-    Unheard,
     /// The host's connection, or its whole interface, was gone after it, and the card still
     /// worked. A network that went away by itself looks the same.
     Lost,
@@ -30,11 +27,10 @@ pub enum Found {
 }
 
 /// The words of the file.
-const WORDS: [(&str, Option<Found>); 6] = [
+const WORDS: [(&str, Option<Found>); 5] = [
     ("untried", None),
     ("can", Some(Found::Can)),
     ("cannot", Some(Found::Cannot)),
-    ("unheard", Some(Found::Unheard)),
     ("lost", Some(Found::Lost)),
     ("hung", Some(Found::Hung)),
 ];
@@ -180,7 +176,7 @@ impl Memory {
         let holds = match found {
             Found::Can => true,
             Found::Hung => line.start == start || line.bad >= VERDICT,
-            Found::Cannot | Found::Unheard | Found::Lost => line.bad >= VERDICT,
+            Found::Cannot | Found::Lost => line.bad >= VERDICT,
         };
         holds.then_some(found)
     }
@@ -232,7 +228,7 @@ mod tests {
 
     #[test]
     fn one_bad_try_is_no_verdict_and_two_in_a_row_are_one_for_this_kernel() {
-        for bad in [Cannot, Unheard, Lost] {
+        for bad in [Cannot, Lost] {
             let one = || (Finds(bad), "7.3", "today");
             assert_eq!(after(&[one()]), None);
             assert_eq!(after(&[one(), one()]), Some(bad));

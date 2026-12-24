@@ -118,7 +118,7 @@ nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44
 hold "$N0"; is "case 9: the link shares its channel" grep -q 'channel: 44' hold.txt; is "case 9: the connection stays there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
 hold "$N0" 6; is "case 9: but not for a guest that knows channel 6 alone" grep -q 'channel: 6' hold.txt; kill -9 $H; wait $H 2> /dev/null; is "case 9: and one that starts there is told of 44" grep -q 'May(Plan { channels: Channels(1)' <(try ask "/run/awdl/$N0")
 for k in 1 2; do on "$W0" || join "$W0"; hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 9, the connection goes away with the link, time $k"; done
-is "case 9: a card that costs the connection twice is not used again" eval '! asks'; grep -q '	cannot	' "$KEPT" || bad "case 9: and that is not kept"; systemctl stop "awdl$N0.service"; rm -f "$KEPT"
+is "case 9: a card that costs the connection twice is not used again" eval '! asks'; grep -q '	lost	2	' "$KEPT" || bad "case 9: and that is not kept"; systemctl stop "awdl$N0.service"; rm -f "$KEPT"
 nmcli --wait 10 connection delete id theirs > /dev/null
 systemctl stop "awdl$N0.socket" "awdl$N1.socket" "awdl$N0.service" "awdl$N1.service" 2> /dev/null; is "case 9: the sockets go with their units" [ -z "$(ls /run/awdl)" ]; rm -f /run/awdl/*
 

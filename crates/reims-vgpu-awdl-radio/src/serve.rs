@@ -114,10 +114,8 @@ impl std::fmt::Display for Why {
             Why::Tried(Found::Hung) => {
                 f.write_str("the Wi-Fi card stopped working with it since the computer started")
             }
-            Why::Tried(Found::Unheard) => {
-                f.write_str("the Wi-Fi card doesn't send frames for all beside a connection")
-            }
-            Why::Tried(_) => f.write_str("the Wi-Fi card can't have it beside a connection"),
+            Why::Tried(Found::Lost) => f.write_str("the host's own connection doesn't stand it"),
+            Why::Tried(_) => f.write_str("the Wi-Fi card's driver refuses it"),
             Why::Trying => f.write_str("the Wi-Fi card is being tried"),
             Why::Now(why) => f.write_str(why),
         }
@@ -564,7 +562,7 @@ impl Service {
             }
             Ok(Done::After(_)) if self.costs >= 2 => {
                 log::warn!("the Wi-Fi card's own connection doesn't stand a VM's direct link");
-                self.note(&seat, Found::Cannot, true);
+                self.note(&seat, Found::Lost, true);
             }
             Ok(Done::After(_)) => {}
             // It ended with no word, as it broke.
@@ -670,15 +668,16 @@ impl Service {
                  it stays off until the computer starts again."
                     .into()
             }
-            Why::Tried(Found::Unheard) => {
-                "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, and no \
-                 other device would find the VM, as the card doesn't send what is for all of them."
+            Why::Tried(Found::Lost) => {
+                "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, and the \
+                 computer's own connection didn't stand it."
                     .into()
             }
-            Why::Tried(_) => "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, \
-                              and the VM's frames didn't go out, or the computer's own connection \
-                              didn't stand it."
-                .into(),
+            Why::Tried(_) => {
+                "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, and the \
+                 card's driver refused."
+                    .into()
+            }
             why => format!(
                 "Whether this computer's Wi-Fi card can carry AirDrop for a VM couldn't be tried \
                  now: {why}."
