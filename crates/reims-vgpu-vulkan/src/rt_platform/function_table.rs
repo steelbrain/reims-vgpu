@@ -87,7 +87,7 @@ impl RtFunctionTable {
 impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
     /// rt's: the device address of the table's words.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::plain_resource_id(self, || self.rt.gpu_resource_id())
+        crate::recorder::resource_id(self, || self.rt.gpu_resource_id())
     }
 
     /// The bytes of the table's words in whole pages ([`PAGE`]).

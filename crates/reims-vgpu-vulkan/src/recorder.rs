@@ -1512,23 +1512,12 @@ pub fn part_cut(active: &mut Option<Active>) {
 
 /// `object`'s `gpuResourceID` as `read` answers it, recorded as a call of Metal's getter on it
 /// with its answer `gpuResourceID`: the ID the program saw, which a replay gives again where its
-/// runtime can. A getter that raises answers nothing.
-pub fn resource_id<O: Receiver + ?Sized, E>(
-    object: &O,
-    read: impl FnOnce() -> Result<u64, E>,
-) -> Result<u64, E> {
+/// runtime can.
+pub fn resource_id<O: Receiver + ?Sized>(object: &O, read: impl FnOnce() -> u64) -> u64 {
     let mut active = rec_call!("gpuResourceID", object);
     let id = run(read);
-    if let Ok(id) = &id {
-        answer(&mut active, "gpuResourceID", || Value::Uint(*id));
-    }
+    answer(&mut active, "gpuResourceID", || Value::Uint(id));
     rec_done!(active, ());
-    id
-}
-
-/// [`resource_id`] of a getter that never raises.
-pub fn plain_resource_id<O: Receiver + ?Sized>(object: &O, read: impl FnOnce() -> u64) -> u64 {
-    let Ok(id) = resource_id(object, || Ok::<u64, std::convert::Infallible>(read()));
     id
 }
 

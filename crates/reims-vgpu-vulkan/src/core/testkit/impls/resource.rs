@@ -23,7 +23,6 @@ use crate::core::platform::texture_contents::{Contents, ContentsInfo};
 use crate::core::platform::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use crate::core::platform::values::SurfacePlane;
 use crate::core::platform::{Encoded, Handle as _, HostRange, ObjId, Platform};
-use crate::core::raise::RaiseResult;
 use crate::core::testkit::script::Step;
 
 /// `MTLHeapTypePlacement`.
@@ -823,16 +822,6 @@ impl SamplerState for Fk<kind::SamplerState> {
 
     fn resource_index(&self) -> u64 {
         self.resource_index_value()
-    }
-}
-
-impl DepthStencilState for Fk<kind::DepthStencilState> {
-    fn gpu_resource_id(&self) -> RaiseResult<u64> {
-        self.thr("gpuResourceID", vec![], || self.gpu_resource_id_value())
-    }
-
-    fn resource_index(&self) -> RaiseResult<u64> {
-        self.thr("resourceIndex", vec![], || self.resource_index_value())
     }
 }
 

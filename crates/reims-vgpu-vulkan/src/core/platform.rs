@@ -80,7 +80,7 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// `id<MTLSamplerState>`.
     type SamplerState: resource::SamplerState;
     /// `id<MTLDepthStencilState>`.
-    type DepthStencilState: resource::DepthStencilState;
+    type DepthStencilState: Handle;
     /// `id<MTLFence>`.
     type Fence: Handle;
     /// `id<MTLEvent>`.

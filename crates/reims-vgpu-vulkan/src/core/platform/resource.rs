@@ -1,7 +1,6 @@
 //! Platform traits for Metal resources and state objects: `GpuResource`, `Buffer`, `Texture`,
-//! `Heap`, `SamplerState` (architecture 4.1's `StateObject`), `DepthStencilState`,
-//! `ComputePipeline`, `RenderPipeline`, `Library`. The tables a compute pipeline state makes are
-//! `function_table`'s.
+//! `Heap`, `SamplerState` (architecture 4.1's `StateObject`), `ComputePipeline`, `RenderPipeline`,
+//! `Library`. The tables a compute pipeline state makes are `function_table`'s.
 //!
 //! Conventions (architecture 4.2): one method per selector core sends; each doc line is
 //! `sel: <selector> [SPI]`. Integer widths
@@ -17,7 +16,6 @@ use super::types::{MtlRegion, MtlSize, NsRange, Swizzle};
 use super::values::SurfacePlane;
 use super::{Encoded, Handle, Platform};
 use crate::core::host::HostPtr;
-use crate::core::raise::RaiseResult;
 
 /// Architecture 4.1's name for the sampler state's bound (`type SamplerState: StateObject`).
 pub use self::SamplerState as StateObject;
@@ -486,20 +484,6 @@ pub trait SamplerState: Handle {
     fn gpu_resource_id(&self) -> u64;
     /// sel: resourceIndex SPI
     fn resource_index(&self) -> u64;
-}
-
-/// `MTLDepthStencilState`.
-pub trait DepthStencilState: Handle {
-    /// sel: gpuResourceID
-    /// `MTLResourceID._impl` (runtime `{MTLResourceID=Q}`). `RaiseResult`, unlike the other
-    /// zero-argument getters (4.2 item 3): the host's AGX class implements it as a stub that raises
-    /// `NSInvalidArgumentException`, which reaches the info decoder's `@catch`.
-    fn gpu_resource_id(&self) -> RaiseResult<u64>;
-    /// sel: resourceIndex SPI
-    /// Undeclared in the headers: core sends it to an `id`, which clang binds to a `- (uint64_t)`
-    /// declaration of another protocol. The runtime encoding is `Q16@0:8` (measured on the AGX
-    /// class, macOS 26.7). `RaiseResult` as `gpu_resource_id`: the AGX stub raises.
-    fn resource_index(&self) -> RaiseResult<u64>;
 }
 
 /// `MTLComputePipelineState` (with `MTLComputePipelineStateSPI`).

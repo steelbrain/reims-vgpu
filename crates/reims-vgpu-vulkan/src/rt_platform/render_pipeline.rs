@@ -728,7 +728,7 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
     /// 0: rt's indirect commands set no pipeline state of their own (`super::icb`), so no shader
     /// reaches a state through it.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::plain_resource_id(self, || 0)
+        crate::recorder::resource_id(self, || 0)
     }
 
     /// rt's answer; 0 where rt refuses it, counted (`rt_refused`).

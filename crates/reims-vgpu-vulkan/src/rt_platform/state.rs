@@ -17,15 +17,13 @@
 //!   past the device's samplers (`rt-refused-limit`), and a state the guest places at an index it
 //!   did not reserve, on a rule of rt's own (`rt-refused-ours`): nil, counted.
 //! - **A depth-stencil state** is rt's, which holds no Vulkan object: a draw under it sets its
-//!   tests as dynamic state. Its `gpuResourceID` is 0 and its `resourceIndex` raises, as the
-//!   host's stubs answer below Apple10 (measured on the M3 Max).
+//!   tests as dynamic state.
 
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Handle;
-use crate::core::platform::resource::{DepthStencilState, SamplerState};
+use crate::core::platform::resource::SamplerState;
 use crate::core::platform::values::{DepthStencilDesc, SamplerDesc, StencilDesc};
-use crate::core::raise::{Raise, RaiseResult};
 
 use super::RtObj;
 use super::device::RtDevice;
@@ -240,22 +238,11 @@ pub fn new_depth_stencil_state(
 /// rt's ID and its index (the module's docs).
 impl SamplerState for RtObj<RtSampler> {
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::plain_resource_id(self, || self.rt.gpu_resource_id().to_bits())
+        crate::recorder::resource_id(self, || self.rt.gpu_resource_id().to_bits())
     }
 
     fn resource_index(&self) -> u64 {
         u64::from(self.rt.gpu_resource_id().index)
-    }
-}
-
-/// The host's stubs' answers (the module's docs).
-impl DepthStencilState for RtObj<rt::DepthStencilState> {
-    fn gpu_resource_id(&self) -> RaiseResult<u64> {
-        crate::recorder::resource_id(self, || Ok(0))
-    }
-
-    fn resource_index(&self) -> RaiseResult<u64> {
-        Err(Raise::platform("resourceIndex"))
     }
 }
 
@@ -413,9 +400,7 @@ mod tests {
         assert_eq!(counted(gap), before);
 
         let depth = device.new_depth_stencil_state(&DepthStencilDesc::default());
-        let depth = depth.expect("a depth-stencil state");
-        assert_eq!(depth.gpu_resource_id(), Ok(0));
-        assert!(depth.resource_index().is_err());
+        assert!(depth.is_some());
         let before = counted(metal);
         let unknown = DepthStencilDesc {
             depth_compare_function: Some(8),

@@ -513,7 +513,7 @@ pub(super) fn keep_again(
 impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {
     /// rt's: the records' header's device address.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::plain_resource_id(self, || self.rt.gpu_resource_id())
+        crate::recorder::resource_id(self, || self.rt.gpu_resource_id())
     }
 
     /// Nil, Metal's refusal, counted: every buffer of rt's holds draws alone.

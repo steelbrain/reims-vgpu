@@ -1702,7 +1702,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
 
     /// rt's: its index and the translator's word of its format and swizzle.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::plain_resource_id(self, || self.rt().gpu_resource_id().to_bits())
+        crate::recorder::resource_id(self, || self.rt().gpu_resource_id().to_bits())
     }
 
     fn height(&self) -> u64 {

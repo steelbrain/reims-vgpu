@@ -542,7 +542,7 @@ impl<'a> Taking<'a> {
 impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
     /// 0: rt makes no indirect command buffer of dispatches, whose commands would take the ID.
     fn gpu_resource_id(&self) -> u64 {
-        crate::recorder::plain_resource_id(self, || 0)
+        crate::recorder::resource_id(self, || 0)
     }
 
     /// rt's handle of `function` among the functions the kernel links in `functions` or
