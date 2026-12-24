@@ -795,12 +795,12 @@ impl RtSwapchain {
                 }
             }
         };
-        let untold = self.turn.untold();
+        let told = self.turn.tells();
         let came = (self.turn).wait(self.presents.made, self.refresh, now, shows);
-        if self.turn.untold() && !untold {
-            log::warn!(
+        if self.turn.tells() && !told {
+            log::info!(
                 target: TARGET,
-                "the driver tells of no present shown: the window's draws no longer wait for one"
+                "the driver tells when a frame is shown: the window's draws wait for that"
             );
         }
         long.end("window-turn");

@@ -1067,13 +1067,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   shows, two frames at most wait behind the one on the screen, and one once
   the screen has shown 16 s of frames in step; a frame shown late has two
   wait again. While the screen shows none of them, no more are presented,
-  so none is held with the guest's work behind it, unless the driver has
-  never told of a frame shown. `manual`,
+  so none is held with the guest's work behind it. Until the driver has
+  told of a first frame shown, the window waits for none. `manual`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_draws_its_next_frame_as_the_last_one_shows`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_one_shows_late`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_keeps_two_frames_waiting_where_some_show_a_little_late`,
   `test: reims-vgpu-vulkan::swapchain::a_fifo_window_presents_nothing_more_while_its_frames_do_not_show`,
-  `test: reims-vgpu-vulkan::swapchain::a_fifo_window_goes_on_where_the_driver_tells_of_no_present_shown`
+  `test: reims-vgpu-vulkan::swapchain::a_fifo_window_s_draws_wait_only_once_the_driver_has_told_of_a_frame_shown`
 - Sharp at any scale, fractional ones included: one drawable pixel per
   screen pixel, the swapchain made again whenever the window's pixels
   change, across screens and scale changes. `manual`
