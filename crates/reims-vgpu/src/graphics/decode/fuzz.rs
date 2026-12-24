@@ -29,10 +29,11 @@
 //! takes unanswered: the same platform calls in the same order, so the same commits, and the same
 //! outcomes and records, in the same order.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::time::{Duration, Instant};
 
 use reims_vgpu_graphics::icb::{
     RGFX_ICB_OP_DISPATCH_THREADGROUPS, RGFX_ICB_OP_DRAW, RGFX_ICB_OP_KERNEL_BUFFER,
@@ -329,13 +330,39 @@ struct Made {
     value: std::cell::Cell<u64>,
 }
 
+/// How long [`next_region`] waits for the case before to let go of its region.
+const LET_GO: Duration = Duration::from_secs(60);
+
+/// A region of a case's own, made once the one this test made before is freed. A decoder's
+/// threads let go of its region a while after the decoder drops, and a case may take less than
+/// that: Windows commits each region whole as it is made, so dozens of them waiting to be let go
+/// of take gigabytes that no case uses.
+fn next_region() -> Arc<Region> {
+    thread_local! {
+        static LAST: RefCell<Weak<Region>> = const { RefCell::new(Weak::new()) };
+    }
+    LAST.with_borrow_mut(|last| {
+        let from = Instant::now();
+        while last.strong_count() > 0 {
+            assert!(
+                from.elapsed() < LET_GO,
+                "the region of the case before is held {LET_GO:?} after its decoder dropped"
+            );
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
+        *last = Arc::downgrade(&region);
+        region
+    })
+}
+
 /// [`setup`], the decoder taking `pool`, of which the context holds a block, where there is one.
 fn setup_over(
     pool: Option<&FuzzPool>,
 ) -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen, Made) {
     let p = Arc::new(FakePlatform::new());
     p.world().set_auto_complete(Some(CompleteOn::Thread));
-    let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
+    let region = next_region();
     region.grant(CONTEXT, BLOCK, BLOCK_SIZE);
     let (keyed, key) = keyed_library();
     assert!(region.write(LIBRARY_BYTES, keyed));
