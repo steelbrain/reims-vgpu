@@ -8,6 +8,14 @@ use super::bits::BitReader;
 use super::scaling::{ScalingLists, ScalingSyntax};
 use crate::codec::num::ToUsize;
 
+/// Where parts of an SPS lie, in its RBSP bits, the header byte's among them.
+pub(crate) struct Places {
+    /// `max_num_ref_frames` and `gaps_in_frame_num_value_allowed_flag`.
+    pub(crate) references: std::ops::Range<usize>,
+    /// `vui_parameters_present_flag`, and the VUI after it.
+    pub(crate) vui: usize,
+}
+
 /// A sequence parameter set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)] // each field is the syntax element or API field it is named after
@@ -172,12 +180,11 @@ fn has_chroma_info(profile_idc: u8) -> bool {
 impl Sps {
     /// Parses an SPS NAL unit, header byte included.
     pub fn parse(nal: &[u8]) -> Result<Self, Error> {
-        Self::parse_to_vui(nal).map(|(sps, _)| sps)
+        Self::parse_places(nal).map(|(sps, _)| sps)
     }
 
-    /// As [`Self::parse`], and the RBSP bits before `vui_parameters_present_flag`, the header
-    /// byte's among them: everything of the SPS but its VUI.
-    pub(crate) fn parse_to_vui(nal: &[u8]) -> Result<(Self, usize), Error> {
+    /// As [`Self::parse`], and where in it its references and its VUI lie.
+    pub(crate) fn parse_places(nal: &[u8]) -> Result<(Self, Places), Error> {
         let mut r = BitReader::new(nal);
         r.skip(8)?;
         let profile_idc = r.u8(8)?;
@@ -234,8 +241,10 @@ impl Sps {
             }
             _ => {}
         }
+        let references_from = r.position();
         let max_num_ref_frames = r.ue_u8(16, "max_num_ref_frames")?;
         let gaps_in_frame_num_value_allowed_flag = r.bit()?;
+        let references = references_from..r.position();
         // 8192 macroblocks a side is past every level's MaxFS (Table A-1).
         let pic_width_in_mbs_minus1 = r.ue_u16(8191, "pic_width_in_mbs_minus1")?;
         let pic_height_in_map_units_minus1 = r.ue_u16(8191, "pic_height_in_map_units_minus1")?;
@@ -248,7 +257,8 @@ impl Sps {
                 *offset = r.ue()?;
             }
         }
-        let vui_at = r.position();
+        let vui = r.position();
+        let places = Places { references, vui };
         let vui_parameters_present_flag = r.bit()?;
         // A VUI that does not parse costs nothing the decode needs: it
         // is dropped, as if absent, rather than refusing the stream.
@@ -304,7 +314,7 @@ impl Sps {
             vui,
             derived,
         };
-        Ok((sps, vui_at))
+        Ok((sps, places))
     }
 
     /// `MaxFrameNum` (7-10).

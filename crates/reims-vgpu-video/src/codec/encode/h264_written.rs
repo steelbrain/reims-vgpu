@@ -5,7 +5,14 @@
 //!   writes them with it, with every picture, or once. The SPS is the encoder's, but its VUI is
 //!   ours ([`Vui`]): the source's range and colours and the frame rate, as the settings give them,
 //!   and that no frame waits for a later one, which the encoder's own may leave out.
-//! - **The slices** go out as they are; access unit delimiters, SEI and filler are left out.
+//! - **One layer and two** go out alike, so that a stream of the one can go on in the other
+//!   (`mediafoundation::Encoder::go_on_from`). An encoder of two temporal layers says two
+//!   reference frames, that frame numbers may have gaps, and a `nal_ref_idc` for each layer, where
+//!   the same one of one layer says neither and one `nal_ref_idc`. So the SPS always says the
+//!   former, which a stream of one layer keeps to as well, and each reference has a `nal_ref_idc`
+//!   of 1.
+//! - **The slices** go out as they are but for that; access unit delimiters, SEI and filler are
+//!   left out.
 //! - **What is refused** is a stream the guest could not decode as it is told of it: a parameter
 //!   set that changed between IDR pictures, as the guest has the ones of the last IDR picture; a
 //!   slice with no parameter sets before it; an access unit of no slice; and a B slice, as the VUI
@@ -202,24 +209,41 @@ impl Stream {
     }
 }
 
-/// Adds `unit` to an Annex B stream.
+/// Adds `unit` to an Annex B stream, its `nal_ref_idc` 1 where it is not 0.
 fn push(out: &mut Vec<u8>, unit: &[u8]) {
     out.extend_from_slice(&START_CODE);
-    out.extend_from_slice(unit);
+    if let Some((&header, rest)) = unit.split_first() {
+        let reference = if header & 0x60 == 0 { 0 } else { 0x20 };
+        out.push((header & !0x60) | reference);
+        out.extend_from_slice(rest);
+    }
 }
 
-/// The SPS unit `unit` with `vui` for its VUI, whose DPB holds the frames the SPS references.
+/// The reference frames of a stream of two layers.
+const REFERENCES: u8 = 2;
+
+/// The SPS unit `unit` with the references of two layers and `vui` for its VUI, whose DPB holds
+/// the frames the SPS references.
 fn with_vui(unit: &[u8], vui: &Vui) -> Result<Vec<u8>, Error> {
-    let (sps, vui_at) = Sps::parse_to_vui(unit)?;
+    let (sps, places) = Sps::parse_places(unit)?;
+    let references = sps.max_num_ref_frames.max(REFERENCES);
     let mut from = BitReader::new(unit);
     let mut to = BitWriter::new();
     let header = from.u8(8)?;
-    for _ in 8..vui_at {
+    for _ in 8..places.references.start {
+        to.bit(from.bit()?);
+    }
+    to.ue(u32::from(references));
+    to.flag(true); // gaps_in_frame_num_value_allowed_flag
+    for _ in places.references.clone() {
+        from.bit()?;
+    }
+    for _ in places.references.end..places.vui {
         to.bit(from.bit()?);
     }
     to.flag(true); // vui_parameters_present_flag
     let vui = Vui {
-        max_dec_frame_buffering: u32::from(sps.max_num_ref_frames),
+        max_dec_frame_buffering: u32::from(references),
         ..vui.clone()
     };
     write_vui(&mut to, &vui);

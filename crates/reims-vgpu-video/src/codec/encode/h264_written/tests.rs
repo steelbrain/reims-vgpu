@@ -101,6 +101,9 @@ fn an_idr_picture_goes_out_with_its_sets_and_our_vui_and_a_later_one_as_its_slic
         let picture = |idr, reference, qp| Picture { idr, reference, qp };
         assert_eq!(said, Ok(picture(true, true, 20)));
         let sent = units(&out);
+        // Each unit is one others need, whatever priority the encoder gave it.
+        let mut pps = pps;
+        pps[0] = 0x28;
         assert_eq!(&sent[1..], [pps.clone(), idr]);
         let ours = Sps::parse(&sent[0]).unwrap();
         let vui = ours.vui.clone().unwrap();
@@ -109,7 +112,11 @@ fn an_idr_picture_goes_out_with_its_sets_and_our_vui_and_a_later_one_as_its_slic
         assert_eq!(vui.timing, Some((1, 120)));
         assert_eq!(vui.max_num_reorder_frames, Some(0));
         assert_eq!(vui.max_dec_frame_buffering, Some(3));
-        let but_vui = |sps: Sps| Sps { vui: None, ..sps };
+        let but_vui = |sps: Sps| Sps {
+            vui: None,
+            gaps_in_frame_num_value_allowed_flag: true,
+            ..sps
+        };
         assert_eq!(but_vui(ours), but_vui(Sps::parse(&theirs).unwrap()));
 
         // The encoder writes its sets with every picture: the guest has them already.
@@ -127,6 +134,34 @@ fn an_idr_picture_goes_out_with_its_sets_and_our_vui_and_a_later_one_as_its_slic
         assert_eq!(said, Ok(picture(true, true, 31)));
         assert_eq!(units(&out), [sent[0].clone(), pps, idr]);
     }
+}
+
+/// The same picture of an encoder of one layer and of one of two, which say other references in
+/// their SPS and other priorities, goes out as the same bytes.
+#[test]
+fn one_layer_and_two_begin_alike() {
+    let set = pps(Profile::H264High, 26);
+    let sent = [(1u8, 0x20u8), (2, 0x60)].map(|(references, priority)| {
+        let theirs = h264::Sps {
+            max_num_ref_frames: references,
+            ..sps(Profile::H264High)
+        };
+        let idr = slice(Coded::I, true, 26, &set);
+        let units = [theirs.to_nal().unwrap(), set.to_nal().unwrap(), idr].map(|mut unit| {
+            unit[0] = (unit[0] & 0x1f) | priority;
+            unit
+        });
+        let mut out = Vec::new();
+        let picture = Stream::new(&settings())
+            .take(&written(&[&units[0], &units[1], &units[2]]), &mut out)
+            .unwrap();
+        assert!(picture.idr && picture.reference);
+        out
+    });
+    assert_eq!(sent[0], sent[1]);
+    let sps = Sps::parse(&units(&sent[0])[0]).unwrap();
+    assert_eq!(sps.max_num_ref_frames, 2);
+    assert!(sps.gaps_in_frame_num_value_allowed_flag);
 }
 
 #[test]
