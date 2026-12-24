@@ -19,13 +19,15 @@
 // device's nil, as the x86 Macs answer (measured: macOS 26.7.1, the AMD Radeon Pro 5300M and the
 // Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
 // (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
-// (checkName), and the other name MPS's code gets (checkMpsName); its default sample positions
+// (checkName), the other name MPS's code gets (checkMpsName) and the other class name the OpenGL
+// renderer's gets (checkGLClassName); its default sample positions
 // (checkSamplePositions); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
 
 #include "RgfxCaps.hpp"
+#include "RgfxGLCaller.hpp"
 #include "RgfxMpsCaller.hpp"
 #include "reims_graphics_wire.h"
 
@@ -445,6 +447,66 @@ void checkMpsName(const char *bundle)
 	}
 }
 
+// The device's class name for the system's OpenGL renderer (src/RgfxGLCaller.hpp says why it is
+// another): for an address in the renderer the class it takes AMD's settings by, where the device
+// info says the host draws under GL's modes, and the device's own where it says no, as an older
+// host's does; for the code of OpenGL's framework, Metal, MPS, Core Image, SkyLight and this program
+// the device's own on either host.
+void checkGLClassName(const char *bundle)
+{
+	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
+	using ClassNameFor = NSString *(*)(const void *caps, const void *caller, NSString *own);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto load = image ? reinterpret_cast<Load>(dlsym(image, "_ZN8RgfxCaps4loadERK14RgfxDeviceInfo")) : nullptr;
+	const auto classNameFor =
+	    image ? reinterpret_cast<ClassNameFor>(dlsym(image, "_Z22rgfxDeviceClassNameForRK8RgfxCapsPKvP8NSString"))
+	          : nullptr;
+	if (load == nullptr || classNameFor == nullptr) {
+		fail(@"the bundle exports no RgfxCaps::load or no rgfxDeviceClassNameFor");
+		return;
+	}
+	const struct {
+		const char *image, *symbol;
+		bool renderer;
+	} callers[] = {
+	    {"/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/MacOS/AppleMetalOpenGLRenderer",
+	     "gldCreateContext", true},
+	    {"/System/Library/Frameworks/OpenGL.framework/OpenGL", "CGLCreateContext", false},
+	    {"/System/Library/Frameworks/Metal.framework/Metal", "MTLCreateSystemDefaultDevice", false},
+	    {"/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders",
+	     "MPSSupportsMTLDevice", false},
+	    {"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", "CGMainDisplayID", false},
+	    {nullptr, nullptr, false},
+	};
+	alignas(RgfxCaps) static uint8_t caps[sizeof(RgfxCaps)]; // loaded by the bundle's own code
+	for (const bool draws : {false, true}) {
+		static RgfxDeviceInfo info;
+		memset(&info, 0, sizeof(info));
+		info.version = RGFX_DEVICE_INFO_VERSION;
+		info.flags[kRgfxFlagSupportsGLRasterModes] = draws;
+		if (!load(caps, info)) {
+			fail(@"RgfxCaps::load refused a device info");
+			continue;
+		}
+		for (const auto &c : callers) {
+			void *of = c.image != nullptr ? dlopen(c.image, RTLD_NOW) : nullptr;
+			const void *code = c.image == nullptr ? reinterpret_cast<const void *>(&checkGLClassName)
+			                   : of != nullptr    ? dlsym(of, c.symbol)
+			                                      : nullptr;
+			if (code == nullptr) {
+				fail([NSString stringWithFormat:@"%s has no %s", c.image, c.symbol]);
+				continue;
+			}
+			NSString *want = c.renderer && draws ? @"BronzeMtlDevice" : @"RgfxMetalDevice";
+			NSString *got = classNameFor(caps, code, @"RgfxMetalDevice");
+			if (![got isEqualToString:want])
+				fail([NSString stringWithFormat:@"the class name for %s's code, where the host draws GL's modes: %d, "
+				                                @"answers %@ (want %@)",
+				                                c.image != nullptr ? c.image : "this program", draws, got, want]);
+		}
+	}
+}
+
 // The device's refusals at a URL that Metal answers before it reads the URL: newArchiveWithURL:error:
 // a device without Metal 4's, and newBinaryLibraryWithOptions:url:error: of no option, "At least one
 // option must be set.", each at every URL, nil among them (measured: macOS 26.7.1, the AMD Radeon
@@ -585,6 +647,7 @@ int main(int argc, char **argv)
 		checkUrlRefusals(device);
 		checkName(device, argv[1]);
 		checkMpsName(argv[1]);
+		checkGLClassName(argv[1]);
 		checkSamplePositions(device, argv[1]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);

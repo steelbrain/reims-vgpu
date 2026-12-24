@@ -91,7 +91,7 @@ CORE_SRCS = src/RgfxObjectModel.cpp src/RgfxCaps.cpp src/RgfxRingWriter.cpp \
 	src/RgfxSlabs.cpp src/RgfxIcbSlotTable.cpp \
 	src/RgfxLibraryStream.cpp src/RgfxMetallibWriter.cpp src/RgfxGLLowering.cpp \
 	src/RgfxClMode.cpp src/RgfxLog.cpp src/RgfxFilePages.cpp src/RgfxMemoryShadow.cpp src/RgfxFiles.cpp \
-	src/RgfxMpsCaller.cpp
+	src/RgfxMpsCaller.cpp src/RgfxGLCaller.cpp
 
 # The video driver AppleGVA loads from this bundle (C++, src/RgfxVideoDriver.cpp): bundle only.
 VIDEO_SRCS = src/RgfxVideoDriver.cpp src/RgfxVideoH264.cpp src/RgfxVideoH265.cpp

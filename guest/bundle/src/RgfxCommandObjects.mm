@@ -4556,9 +4556,10 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	RgfxStageArguments _air;
 	// Whether the host makes mesh pipelines, so the object and mesh stages' commands are sent.
 	BOOL _meshes;
-	// The index the encoder's indexed strips restart at since setPrimitiveRestartEnabled:YES
-	// index:, where `_restartSet` (else their index type's all-ones index, as before any call).
-	BOOL _restartSet;
+	// Whether the host draws OpenGL's modes, so that a restart that is off is one.
+	BOOL _glRasterModes;
+	// The restart the encoder's indexed strips have: the op last sent, or a new encoder's.
+	BOOL _restartEnabled;
 	NSUInteger _restartIndex;
 }
 
@@ -4598,6 +4599,9 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 		_emitEnd = emitEnd;
 		_meshes = [(id)device respondsToSelector:@selector(rgfxMakesMeshPipelines)] &&
 		          [(id<RgfxMeshPipelineDevice>)device rgfxMakesMeshPipelines];
+		_glRasterModes = [(id)device respondsToSelector:@selector(rgfxDrawsGLRasterModes)] &&
+		                 [(id<RgfxGLRasterModeDevice>)device rgfxDrawsGLRasterModes];
+		_restartIndex = kRgfxRestartAtAllOnes;
 	}
 	return self;
 }
@@ -5729,23 +5733,27 @@ RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 // encoder answers it (measured, macOS 26.7.1; the AMD Radeon Pro 5300M's answers neither this nor
 // setProvokingVertexMode:). Enabled, a strip drawn after it restarts at `index` alone, 16- and
 // 32-bit alike, and draws its index type's all-ones index as a vertex; not enabled, at that
-// all-ones index again, as with no call, whatever `index` is. The host draws the index the op
-// carries in either case, so a call that is not enabled carries the all-ones index, and only where
-// an enabled one came before it. The GL renderer sends this before its draws, not enabled on the
-// 630 whatever GL's restart state, and restarts GL's strips itself; where an encoder answers
-// neither, it writes "setPrimitiveRestartEnabled:index: unsupported!" to stderr once a process.
+// all-ones index again, as with no call, whatever `index` is. The GL renderer sends this before
+// its draws. With the settings the 630 is given it is not enabled whatever GL's restart state, and
+// the renderer restarts GL's strips itself; where an encoder answers neither, it writes
+// "setPrimitiveRestartEnabled:index: unsupported!" to stderr once a process.
+//
+// An odd behaviour: with the settings it is given where the host draws OpenGL's modes
+// (RgfxGLCaller.hpp), the renderer draws GL's 16- and 32-bit strips as they are and sends GL's
+// restart state and index, so a restart that is not enabled is OpenGL's, off: the all-ones index is
+// a vertex, where the 630's encoder restarts at it. Held by the encoder SPIs' ops of
+// tests/protocol_tests.mm and by gl_cases' restart-off.
+//
+// A call that leaves the encoder's restart as it is posts nothing.
 - (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index
 {
-	if (enabled) {
-		if (_restartSet && _restartIndex == index)
-			return;
-		_enc->renderSetPrimitiveRestartEnabled(index, true);
-		_restartSet = YES;
-		_restartIndex = index;
-	} else if (_restartSet) {
-		_enc->renderSetPrimitiveRestartEnabled(kRgfxRestartAtAllOnes, false);
-		_restartSet = NO;
-	}
+	if (!enabled)
+		index = _glRasterModes ? kRgfxRestartNever : kRgfxRestartAtAllOnes;
+	if (_restartEnabled == !!enabled && _restartIndex == index)
+		return;
+	_enc->renderSetPrimitiveRestartEnabled(index, enabled);
+	_restartEnabled = !!enabled;
+	_restartIndex = index;
 }
 
 // The vertex a primitive's flat inputs come from, which the host's encoder draws: mode 0 the

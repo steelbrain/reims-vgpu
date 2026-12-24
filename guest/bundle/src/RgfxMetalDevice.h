@@ -118,6 +118,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// RGFX_FEATURE_MESH_PIPELINES (RgfxMeshPipelineDevice, which the render encoders ask).
 - (BOOL)rgfxMakesMeshPipelines;
 
+/// Whether the host draws OpenGL's modes: the caps' kRgfxFlagSupportsGLRasterModes
+/// (RgfxGLRasterModeDevice, which the render encoders ask).
+- (BOOL)rgfxDrawsGLRasterModes;
+
 /// Whether the host makes compute pipelines of OpenCL mode, of the GL renderer's OpenCL kernels:
 /// the caps' features hold RGFX_FEATURE_OPENCL_MODE (RgfxFunction's newFunctionWithPluginData:).
 - (BOOL)rgfxMakesOpenCLModePipelines;

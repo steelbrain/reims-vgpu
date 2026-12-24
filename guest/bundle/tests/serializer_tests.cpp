@@ -42,6 +42,7 @@
 #include "RgfxIcbSlotTable.hpp"
 #include "RgfxLibraryKey.hpp"
 #include "RgfxMemoryShadow.hpp"
+#include "RgfxGLCaller.hpp"
 #include "RgfxMpsCaller.hpp"
 #include "RgfxObjectModel.hpp"
 #include <chrono>
@@ -1061,6 +1062,15 @@ void test_mps_names()
 	CHECK(rgfxMpsNameOnRelease(24) && rgfxMpsNameOnRelease(25));  // macOS 15 and 26
 	CHECK(!rgfxCalledByMps(nullptr));
 	CHECK(!rgfxCalledByMps(reinterpret_cast<const void *>(&test_metal_names)));
+	const std::string gl = "/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/";
+	CHECK(rgfxIsGLRendererImage((gl + "Contents/MacOS/AppleMetalOpenGLRenderer").c_str()));
+	CHECK(!rgfxIsGLRendererImage(("/Applications/A.app/Contents" + gl + "Contents/MacOS/AppleMetalOpenGLRenderer").c_str()));
+	CHECK(!rgfxIsGLRendererImage("/System/Library/Extensions/AppleMetalOpenGLRenderer.bundleX/A"));
+	CHECK(!rgfxIsGLRendererImage((system + "OpenGL.framework/Versions/A/OpenGL").c_str()));
+	CHECK(!rgfxIsGLRendererImage(""));
+	CHECK(!rgfxIsGLRendererImage(nullptr));
+	CHECK(!rgfxCalledByGLRenderer(nullptr));
+	CHECK(!rgfxCalledByGLRenderer(reinterpret_cast<const void *>(&test_metal_names)));
 }
 
 // No answer of an x86-64 guest's device, its name or its vendor, holds "intel" or "nvidia" in any

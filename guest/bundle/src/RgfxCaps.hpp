@@ -57,7 +57,10 @@ enum RgfxLimit {
 	kRgfxLimitCount
 };
 
-/// The 25 BOOL properties, in the host `Flags` field order.
+/// The 25 BOOL answers of RgfxDeviceInfo::flags, by position: each a property of the device, but
+/// kRgfxFlagSupportsGLRasterModes, whether the host draws under setProvokingVertexMode: 1,
+/// setTriangleFillMode: 2 and any index of setPrimitiveRestartEnabled:index:, on which the device's
+/// className for the OpenGL renderer hangs (RgfxGLCaller.hpp).
 enum RgfxFlag {
 	kRgfxFlagAreRasterOrderGroupsSupported = 0,
 	kRgfxFlagIsDepth24Stencil8PixelFormatSupported,
@@ -66,7 +69,7 @@ enum RgfxFlag {
 	kRgfxFlagIsRGB10A2GammaSupported,
 	kRgfxFlagSupportsBufferWithAddressRanges,
 	kRgfxFlagSupportsBufferWithIOSurface,
-	kRgfxFlagSupportsCommandBufferJump,
+	kRgfxFlagSupportsGLRasterModes,
 	kRgfxFlagSupportsComputeCompressedTextureWrite,
 	kRgfxFlagSupportsConditionalLoadStore,
 	kRgfxFlagSupportsDynamicAttributeStride,

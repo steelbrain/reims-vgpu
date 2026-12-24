@@ -44,6 +44,7 @@
 #include "RgfxHeapSizes.hpp"
 #include "RgfxKnownPipelines.hpp"
 #include "RgfxLibraryStream.hpp"
+#include "RgfxGLCaller.hpp"
 #include "RgfxMpsCaller.hpp"
 #include "RgfxPipelineAwaits.hpp"
 #include "RgfxRegion.hpp"
@@ -1577,6 +1578,24 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 RGFX_ANSWERS(NSString *, name,
              rgfxDeviceNameFor(_caps, __builtin_return_address(0), rgfx::video::darwinRelease()))
 
+// The device's class name for the code at `caller`, its return address, where it is `own`
+// (`className`, below).
+NSString *rgfxDeviceClassNameFor(const RgfxCaps &caps, const void *caller, NSString *own)
+{
+	if (caps.valid() && caps.flag(kRgfxFlagSupportsGLRasterModes) && rgfxCalledByGLRenderer(caller))
+		return [NSString stringWithUTF8String:kRgfxGLClassName];
+	return own;
+}
+
+// Foundation's, the class's own name, for every caller but one.
+//
+// An odd behaviour: the system's OpenGL renderer gets the class name it takes AMD's settings by,
+// where the host draws under GL's provoking vertex and point fill mode (RgfxGLCaller.hpp), as it
+// else rewrites the indices of every draw of triangles with a dispatch. Held by checkGLClassName
+// (tests/inherited_tests.mm).
+RGFX_ANSWERS(NSString *, className,
+             rgfxDeviceClassNameFor(_caps, __builtin_return_address(0), [super className]))
+
 // The MTLDeviceSPI family name, from the host's name (rgfxFamilyNameOf), on either guest:
 // "GeForce RTX" for "NVIDIA GeForce RTX 5080 Laptop GPU". Metal's devices answer the name without
 // the vendor and the model number, each its own, so the answer is the lane's choice inside what
@@ -2015,6 +2034,7 @@ RGFX_ANSWERS(BOOL, supportsCMPIndirectCommandBuffers, YES)
 // Whether the host makes mesh render pipelines and draws them (RgfxMeshPipelineDevice): its
 // MESH_PIPELINES feature taken.
 RGFX_ANSWERS(BOOL, rgfxMakesMeshPipelines, (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0)
+RGFX_ANSWERS(BOOL, rgfxDrawsGLRasterModes, _caps.flag(kRgfxFlagSupportsGLRasterModes))
 RGFX_ANSWERS(BOOL, rgfxMakesOpenCLModePipelines, (_caps.features() & RGFX_FEATURE_OPENCL_MODE) != 0)
 
 // Mesh shaders where the host makes mesh pipelines, as the M3 Max, the AMD 5300M and the Intel 630

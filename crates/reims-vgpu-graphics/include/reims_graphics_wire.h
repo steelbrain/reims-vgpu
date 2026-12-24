@@ -5039,9 +5039,16 @@ typedef struct {
   uint8_t primitive_types[10];
   // `supportsTextureWriteRoundingMode:` of 1, 2 by position; a gap reads 0.
   uint8_t write_rounding_modes[2];
-  // The 25 `BOOL` properties, in the host `Flags` field order
-  // (`are_raster_order_groups_supported` first, `supports_tile_shaders` last),
-  // 1 or 0 by position.
+  // The 25 `BOOL` answers, 1 or 0 by position, in the order of the guest's `RgfxFlag`
+  // (`guest/bundle/src/RgfxCaps.hpp`): properties of the device (`rasterOrderGroupsSupported`
+  // first, `supportsTileShaders` last), 0 where no guest reads one, but the eighth, which is
+  // 1 where the host draws under `setProvokingVertexMode:` 1, `setTriangleFillMode:` 2 and every
+  // index of `setPrimitiveRestartEnabled:index:`, none among them
+  // ([`RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE`](crate::ops::render::RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE),
+  // [`RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE`](crate::ops::render::RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE),
+  // [`RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED`](crate::ops::render::RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED)),
+  // by which the guest's OpenGL renderer is given the settings that send all three; 0 from a
+  // host older than that, which wrote it as zero.
   uint8_t flags[25];
   // The `BOOL` identity answers, in the host `IdentityFlags` field order
   // (`is_low_power` first, `supports_placement_sparse` last), 1 or 0 by
@@ -6507,9 +6514,13 @@ typedef struct {
   uint32_t reserved_04;
 } RgfxOpSetLineWidth;
 
-// `setPrimitiveRestartEnabled:index:` (SPI). `enabled` is a `BOOL` (0 or 1).
+// `setPrimitiveRestartEnabled:index:` (SPI): where the encoder's indexed line and triangle strips
+// restart from here on. `enabled` 1: at `index` alone, or at the index type's all-ones index where
+// that is less. `enabled` 0 and `index` 0: at no index, which a guest sends only where
+// [`RgfxDeviceInfo::flags`](crate::wire::RgfxDeviceInfo::flags) says its host draws it. `enabled` 0
+// and any other `index`: at the index type's all-ones index, as with no op.
 typedef struct {
-  // The restart index.
+  // The restart index, or with `enabled` 0 which of the two it asks for.
   uint64_t index;
   // `enabled` (0 or 1).
   uint32_t enabled;

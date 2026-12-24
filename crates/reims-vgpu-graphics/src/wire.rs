@@ -5437,9 +5437,16 @@ pub struct RgfxDeviceInfo {
     pub primitive_types: [u8; 10],
     /// `supportsTextureWriteRoundingMode:` of 1, 2 by position; a gap reads 0.
     pub write_rounding_modes: [u8; 2],
-    /// The 25 `BOOL` properties, in the host `Flags` field order
-    /// (`are_raster_order_groups_supported` first, `supports_tile_shaders` last),
-    /// 1 or 0 by position.
+    /// The 25 `BOOL` answers, 1 or 0 by position, in the order of the guest's `RgfxFlag`
+    /// (`guest/bundle/src/RgfxCaps.hpp`): properties of the device (`rasterOrderGroupsSupported`
+    /// first, `supportsTileShaders` last), 0 where no guest reads one, but the eighth, which is
+    /// 1 where the host draws under `setProvokingVertexMode:` 1, `setTriangleFillMode:` 2 and every
+    /// index of `setPrimitiveRestartEnabled:index:`, none among them
+    /// ([`RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE`](crate::ops::render::RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE),
+    /// [`RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE`](crate::ops::render::RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE),
+    /// [`RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED`](crate::ops::render::RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED)),
+    /// by which the guest's OpenGL renderer is given the settings that send all three; 0 from a
+    /// host older than that, which wrote it as zero.
     pub flags: [u8; 25],
     /// The `BOOL` identity answers, in the host `IdentityFlags` field order
     /// (`is_low_power` first, `supports_placement_sparse` last), 1 or 0 by

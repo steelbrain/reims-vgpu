@@ -7,15 +7,17 @@
 // where the program does not link), and the last line counts them. The cases run in a 4.1 core
 // context, except those named legacy-*, which run in a legacy one. Those named msaa-* draw into a
 // framebuffer of 4 samples, resolved into the one read, and those named point-* draw points. A
-// case with a draw of its own (the provoking-vertex and primitive-restart cases) draws with it in
-// place of the quad, and may check more pixels than the centre; one whose GL lacks what it draws
-// prints "NAME: skip (why)" and is not counted. GL_CASES_RENDERER=TEXT runs the cases on the first
-// renderer whose GL_RENDERER string holds TEXT (offline renderers included), and -v prints the
-// renderer each context runs on. It makes no window.
+// case with a draw of its own (the provoking-vertex, primitive-restart, polygon-mode,
+// transform-feedback and multi-draw cases) draws with it in place of the quad, and may check more
+// pixels than the centre; one whose GL lacks what it draws prints "NAME: skip (why)" and is not
+// counted. GL_CASES_RENDERER=TEXT runs the cases on the first renderer whose GL_RENDERER string
+// holds TEXT (offline renderers included), or on macOS's software renderer where TEXT is "software",
+// and -v prints the renderer each context runs on. It makes no window.
 // Our own code.
 #define GL_SILENCE_DEPRECATION 1
 #import <Foundation/Foundation.h>
 #import <OpenGL/OpenGL.h>
+#import <OpenGL/CGLRenderers.h>
 #import <OpenGL/gl3.h>
 #include <math.h>
 
@@ -338,6 +340,119 @@ static int drawProvokingLine(GLuint p, const char **skip) {
 	return 1;
 }
 
+// The strip's vertices as a fan over the framebuffer, red, green, blue and white: triangle 0
+// (vertices 0, 1, 2) right of the diagonal from (-1, -1) to (1, 1), triangle 1 (0, 2, 3) left of
+// it. Triangle i's provoking vertex is i + 2 under the last-vertex convention (blue right, white
+// left) and i + 1 under the first-vertex one (green right, blue left), as a fan's first vertex is
+// every triangle's.
+static const float kFan[24] = {-1, -1, 1, 0, 0, 1, 1, -1, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1, -1, 1, 1, 1, 1, 1};
+static int drawProvokingFan(GLuint p, const char **skip) {
+	vertices(p, kFan, 4);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+	return 1;
+}
+
+// `count` indices into the bound vertex array's element buffer, of `type`.
+static void indices(GLenum type, const uint32_t *idx, int count) {
+	uint8_t bytes[4 * 16];
+	const size_t size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : 4;
+	for (int i = 0; i < count; i++) memcpy(bytes + (size_t)i * size, &idx[i], size);
+	GLuint ibo = 0;
+	glGenBuffers(1, &ibo);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(size * (size_t)count), bytes, GL_STATIC_DRAW);
+}
+
+// The strip drawn backwards by its indices, 3, 2, 1, 0: triangle 0 (vertices 3, 2, 1) above the
+// diagonal, triangle 1 (2, 1, 0) below it. Under the last-vertex convention green above and red
+// below, under the first-vertex one white above and blue below.
+static int drawProvokingIndexed(GLuint p, GLenum type) {
+	const uint32_t back[4] = {3, 2, 1, 0};
+	vertices(p, kStrip, 4);
+	indices(type, back, 4);
+	glDrawElements(GL_TRIANGLE_STRIP, 4, type, 0);
+	return 1;
+}
+static int drawProvokingIndex8(GLuint p, const char **skip) { return drawProvokingIndexed(p, GL_UNSIGNED_BYTE); }
+static int drawProvokingIndex16(GLuint p, const char **skip) { return drawProvokingIndexed(p, GL_UNSIGNED_SHORT); }
+static int drawProvokingIndex32(GLuint p, const char **skip) { return drawProvokingIndexed(p, GL_UNSIGNED_INT); }
+
+// The strip's two triangles as two draws of one call: from the vertices, each its three as a list,
+// and from 16-bit indices, each a strip of three. Flat as drawProvokingStrip's.
+static int drawMultiArrays(GLuint p, const char **skip) {
+	float v[36];
+	memcpy(v, kStrip, 18 * sizeof(float));
+	memcpy(v + 18, kStrip + 6, 18 * sizeof(float));
+	const GLint first[2] = {0, 3};
+	const GLsizei count[2] = {3, 3};
+	vertices(p, v, 6);
+	glMultiDrawArrays(GL_TRIANGLES, first, count, 2);
+	return 1;
+}
+static int drawMultiElements(GLuint p, const char **skip) {
+	const uint32_t idx[6] = {0, 1, 2, 1, 2, 3};
+	const GLsizei count[2] = {3, 3};
+	const void *const at[2] = {0, (const void *)(3 * sizeof(uint16_t))};
+	vertices(p, kStrip, 4);
+	indices(GL_UNSIGNED_SHORT, idx, 6);
+	glMultiDrawElements(GL_TRIANGLE_STRIP, count, GL_UNSIGNED_SHORT, (const GLvoid *const *)at, 2);
+	return 1;
+}
+
+// The strip drawn with its vertices' colours captured by transform feedback, two triangles of three:
+// the framebuffer holds what drawProvokingStrip draws where the first triangle's captured colours
+// are vertices 0, 1 and 2's in order, the second's are 1, 2 and 3's in some order, and GL counts
+// two triangles written; else magenta.
+static int drawFeedback(GLuint p, const char **skip) {
+	const char *varying = "c";
+	glTransformFeedbackVaryings(p, 1, &varying, GL_INTERLEAVED_ATTRIBS);
+	glLinkProgram(p);
+	glUseProgram(p);
+	vertices(p, kStrip, 4);
+	GLuint captured = 0, query = 0, written = 0;
+	glGenBuffers(1, &captured);
+	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, captured);
+	glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, 24 * sizeof(float), NULL, GL_STATIC_READ);
+	glGenQueries(1, &query);
+	glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, query);
+	glBeginTransformFeedback(GL_TRIANGLES);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	glEndTransformFeedback();
+	glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN);
+	glGetQueryObjectuiv(query, GL_QUERY_RESULT, &written);
+	float got[24] = {0};
+	glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof got, got);
+	int seen = 0; // the strip's vertices the second triangle holds, a bit each
+	BOOL same = written == 2;
+	for (int i = 0; i < 6; i++)
+		for (int k = 0; k < 4; k++) {
+			const BOOL is = memcmp(got + i * 4, kStrip + k * 6 + 2, 4 * sizeof(float)) == 0;
+			if (i < 3 && k == i) same = same && is;
+			if (i >= 3 && is) seen |= 1 << k;
+		}
+	if (!same || seen != 0xe) {
+		printf("    captured %u triangles, colours", written);
+		for (int i = 0; i < 6; i++) printf(" %g,%g,%g,%g", got[i * 4], got[i * 4 + 1], got[i * 4 + 2], got[i * 4 + 3]);
+		printf("\n");
+		glClearColor(1, 0, 1, 1);
+		glClear(GL_COLOR_BUFFER_BIT);
+	}
+	return 1;
+}
+
+// A triangle of white vertices at the centres of pixels (16, 16), (48, 16) and (16, 48), its
+// polygons drawn as points, the three pixels alone, or as lines, its edges alone.
+static int drawPolygonMode(GLuint p, GLenum mode) {
+	const float lo = 16.5f / 32 - 1, hi = 48.5f / 32 - 1;
+	const float v[18] = {lo, lo, 1, 1, 1, 1, hi, lo, 1, 1, 1, 1, lo, hi, 1, 1, 1, 1};
+	vertices(p, v, 3);
+	glPolygonMode(GL_FRONT_AND_BACK, mode);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	return 1;
+}
+static int drawPolygonPoints(GLuint p, const char **skip) { return drawPolygonMode(p, GL_POINT); }
+static int drawPolygonLines(GLuint p, const char **skip) { return drawPolygonMode(p, GL_LINE); }
+
 static void setupFirstVertex(GLuint p) {
 	glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
 }
@@ -363,22 +478,42 @@ static void restartVertices(GLuint p, int count, int at3) {
 	free(v);
 }
 
-// The strip drawn over 16- or 32-bit indices 0, 1, 2, `split`, 4, 5, 6.
-static void restartDraw(GLenum type, uint32_t split) {
+// The strip drawn over indices 0, 1, 2, `split`, 4, 5, 6 of `type`; as a fan or a list its two
+// triangles are the same.
+static void restartDrawAs(GLenum primitive, GLenum type, uint32_t split) {
 	const uint32_t idx[7] = {0, 1, 2, split, 4, 5, 6};
-	GLuint ibo = 0;
-	glGenBuffers(1, &ibo);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-	if (type == GL_UNSIGNED_SHORT) {
-		uint16_t idx16[7];
-		for (int i = 0; i < 7; i++) idx16[i] = (uint16_t)idx[i];
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof idx16, idx16, GL_STATIC_DRAW);
-	} else
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof idx, idx, GL_STATIC_DRAW);
-	glDrawElements(GL_TRIANGLE_STRIP, 7, type, 0);
+	indices(type, idx, 7);
+	glDrawElements(primitive, 7, type, 0);
+}
+static void restartDraw(GLenum type, uint32_t split) {
+	restartDrawAs(GL_TRIANGLE_STRIP, type, split);
 }
 
-// Restart on at index 3, a vertex index the strip also uses: 16- and 32-bit.
+// Restart on at index 3, a vertex index the strip also uses: 8-, 16- and 32-bit, and 16-bit as a
+// fan and as a list, which GL restarts too.
+static int drawRestartIndex8(GLuint p, const char **skip) {
+	restartVertices(p, 7, 3);
+	glEnable(GL_PRIMITIVE_RESTART);
+	glPrimitiveRestartIndex(3);
+	restartDraw(GL_UNSIGNED_BYTE, 3);
+	return 1;
+}
+static int drawRestartFan(GLuint p, const char **skip) {
+	restartVertices(p, 7, 3);
+	glEnable(GL_PRIMITIVE_RESTART);
+	glPrimitiveRestartIndex(3);
+	restartDrawAs(GL_TRIANGLE_FAN, GL_UNSIGNED_SHORT, 3);
+	return 1;
+}
+// The list restarted is triangles (0, 1, 2) and (4, 5, 6); not restarted, its second is (3, 4, 5),
+// which covers pixel (60, 32).
+static int drawRestartList(GLuint p, const char **skip) {
+	restartVertices(p, 7, 3);
+	glEnable(GL_PRIMITIVE_RESTART);
+	glPrimitiveRestartIndex(3);
+	restartDrawAs(GL_TRIANGLES, GL_UNSIGNED_SHORT, 3);
+	return 1;
+}
 static int drawRestartIndex16(GLuint p, const char **skip) {
 	restartVertices(p, 7, 3);
 	glEnable(GL_PRIMITIVE_RESTART);
@@ -391,6 +526,40 @@ static int drawRestartIndex32(GLuint p, const char **skip) {
 	glEnable(GL_PRIMITIVE_RESTART);
 	glPrimitiveRestartIndex(3);
 	restartDraw(GL_UNSIGNED_INT, 3);
+	return 1;
+}
+
+// Restart on at index 3 in the strip of flat colours, each triangle's vertices red, green and blue
+// in turn: each strip's own provoking vertex, blue under the last-vertex convention and red under
+// the first-vertex one.
+static int drawRestartFlat(GLuint p, const char **skip) {
+	float v[42];
+	for (int i = 0; i < 7; i++) {
+		const int k = i % 4; // 3, the restart index's vertex, white
+		const float c[6] = {kRestart[i][0], kRestart[i][1], k == 0 || k == 3, k == 1 || k == 3, k == 2 || k == 3, 1};
+		memcpy(v + i * 6, c, sizeof c);
+	}
+	vertices(p, v, 7);
+	glEnable(GL_PRIMITIVE_RESTART);
+	glPrimitiveRestartIndex(3);
+	restartDraw(GL_UNSIGNED_SHORT, 3);
+	return 1;
+}
+
+// A line strip along row 32 through its left quarter and its right one, restarted between them.
+static int drawRestartLines(GLuint p, const char **skip) {
+	const float x[4] = {-1, -0.5f, 0.5f, 1};
+	const uint32_t idx[5] = {0, 1, 4, 2, 3};
+	float v[24];
+	for (int i = 0; i < 4; i++) {
+		const float c[6] = {x[i], 0.015625f, 1, 1, 1, 1};
+		memcpy(v + i * 6, c, sizeof c);
+	}
+	vertices(p, v, 4);
+	indices(GL_UNSIGNED_SHORT, idx, 5);
+	glEnable(GL_PRIMITIVE_RESTART);
+	glPrimitiveRestartIndex(4);
+	glDrawElements(GL_LINE_STRIP, 5, GL_UNSIGNED_SHORT, 0);
 	return 1;
 }
 
@@ -452,6 +621,21 @@ static int drawLegacyFlat(GLuint p, const char **skip) {
 	return 1;
 }
 
+// Legacy flat shading of one quad over the framebuffer, its vertices red, green, blue and white: as
+// GL_QUADS the last vertex's colour, white, and as a polygon the first's, red.
+static int drawLegacyFlatFour(GLenum primitive) {
+	glShadeModel(GL_FLAT_LEGACY);
+	glBegin(primitive);
+	for (int i = 0; i < 4; i++) {
+		glColor4f(kFan[i * 6 + 2], kFan[i * 6 + 3], kFan[i * 6 + 4], 1);
+		glVertex2f(kFan[i * 6], kFan[i * 6 + 1]);
+	}
+	glEnd();
+	return 1;
+}
+static int drawLegacyFlatQuads(GLuint p, const char **skip) { return drawLegacyFlatFour(GL_QUADS); }
+static int drawLegacyFlatPolygon(GLuint p, const char **skip) { return drawLegacyFlatFour(GL_POLYGON); }
+
 // --- the cases ------------------------------------------------------------------------------
 
 #define VS41 "#version 410\nin vec2 p; out vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.5, 1.0); }\n"
@@ -464,6 +648,11 @@ static int drawLegacyFlat(GLuint p, const char **skip) {
 #define VSFLAT "#version 410\nin vec2 p; in vec4 col; flat out vec4 c; void main() { c = col; gl_Position = vec4(p, 0.5, 1.0); }\n"
 #define FSFLAT "#version 410\nflat in vec4 c; out vec4 o; void main() { o = c; }\n"
 #define FSWHITE FS41("void main() { o = vec4(1.0); }")
+#define CLEARED {64, 128, 191, 255}
+#define RED {255, 0, 0, 255}
+#define GREEN {0, 255, 0, 255}
+#define BLUE {0, 0, 255, 255}
+#define WHITE {255, 255, 255, 255}
 #define RESTART_MORE {{4, 4, {255, 255, 255, 255}}, {60, 60, {255, 255, 255, 255}}}, 2
 
 static const Case kCases[] = {
@@ -550,6 +739,28 @@ static const Case kCases[] = {
      {{20, 20, {255, 0, 0, 255}}}, 1},
     {"provoking-line-last", VSFLAT, FSFLAT, NULL, 0, {0, 255, 0, 255}, 0, drawProvokingLine},
     {"provoking-line-first", VSFLAT, FSFLAT, setupFirstVertex, 0, {255, 0, 0, 255}, 0, drawProvokingLine},
+    {"provoking-fan-last", VSFLAT, FSFLAT, NULL, 0, BLUE, 0, drawProvokingFan, 40, 20, {{20, 40, WHITE}}, 1},
+    {"provoking-fan-first", VSFLAT, FSFLAT, setupFirstVertex, 0, GREEN, 0, drawProvokingFan, 40, 20, {{20, 40, BLUE}}, 1},
+    {"provoking-index8-last", VSFLAT, FSFLAT, NULL, 0, GREEN, 0, drawProvokingIndex8, 40, 40, {{20, 20, RED}}, 1},
+    {"provoking-index8-first", VSFLAT, FSFLAT, setupFirstVertex, 0, WHITE, 0, drawProvokingIndex8, 40, 40, {{20, 20, BLUE}}, 1},
+    {"provoking-index16-last", VSFLAT, FSFLAT, NULL, 0, GREEN, 0, drawProvokingIndex16, 40, 40, {{20, 20, RED}}, 1},
+    {"provoking-index16-first", VSFLAT, FSFLAT, setupFirstVertex, 0, WHITE, 0, drawProvokingIndex16, 40, 40, {{20, 20, BLUE}}, 1},
+    {"provoking-index32-last", VSFLAT, FSFLAT, NULL, 0, GREEN, 0, drawProvokingIndex32, 40, 40, {{20, 20, RED}}, 1},
+    {"provoking-index32-first", VSFLAT, FSFLAT, setupFirstVertex, 0, WHITE, 0, drawProvokingIndex32, 40, 40, {{20, 20, BLUE}}, 1},
+    {"multidraw-arrays-last", VSFLAT, FSFLAT, NULL, 0, WHITE, 0, drawMultiArrays, 40, 40, {{20, 20, BLUE}}, 1},
+    {"multidraw-arrays-first", VSFLAT, FSFLAT, setupFirstVertex, 0, GREEN, 0, drawMultiArrays, 40, 40, {{20, 20, RED}}, 1},
+    {"multidraw-elements-last", VSFLAT, FSFLAT, NULL, 0, WHITE, 0, drawMultiElements, 40, 40, {{20, 20, BLUE}}, 1},
+    {"multidraw-elements-first", VSFLAT, FSFLAT, setupFirstVertex, 0, GREEN, 0, drawMultiElements, 40, 40, {{20, 20, RED}}, 1},
+    {"feedback-last", VSFLAT, FSFLAT, NULL, 0, WHITE, 0, drawFeedback, 40, 40, {{20, 20, BLUE}}, 1},
+    {"feedback-first", VSFLAT, FSFLAT, setupFirstVertex, 0, GREEN, 0, drawFeedback, 40, 40, {{20, 20, RED}}, 1},
+    {"polygon-point", VS41, FSWHITE, NULL, 0, WHITE, 0, drawPolygonPoints, 16, 16, {{48, 16, WHITE}, {24, 24, CLEARED}}, 2},
+    {"polygon-line", VS41, FSWHITE, NULL, 0, WHITE, 0, drawPolygonLines, 32, 16, {{16, 32, WHITE}, {24, 24, CLEARED}}, 2},
+    {"restart-index8", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartIndex8, 0, 0, RESTART_MORE},
+    {"restart-fan", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartFan, 0, 0, RESTART_MORE},
+    {"restart-list", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartList, 60, 32, RESTART_MORE},
+    {"restart-flat-last", VSFLAT, FSFLAT, NULL, 0, CLEARED, 0, drawRestartFlat, 0, 0, {{4, 4, BLUE}, {60, 60, BLUE}}, 2},
+    {"restart-flat-first", VSFLAT, FSFLAT, setupFirstVertex, 0, CLEARED, 0, drawRestartFlat, 0, 0, {{4, 4, RED}, {60, 60, RED}}, 2},
+    {"restart-line", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartLines, 0, 0, {{8, 32, WHITE}, {56, 32, WHITE}}, 2},
     {"restart-index16", VS41, FSWHITE, NULL, 0, {64, 128, 191, 255}, 0, drawRestartIndex16, 0, 0, RESTART_MORE},
     {"restart-index32", VS41, FSWHITE, NULL, 0, {64, 128, 191, 255}, 0, drawRestartIndex32, 0, 0, RESTART_MORE},
     {"restart-allones", VS41, FSWHITE, NULL, 0, {64, 128, 191, 255}, 0, drawRestartAllOnes, 0, 0, RESTART_MORE},
@@ -557,6 +768,8 @@ static const Case kCases[] = {
     {"restart-on-then-off", VS41, FSWHITE, NULL, 0, {255, 255, 255, 255}, 0, drawRestartOnThenOff, 0, 0, RESTART_MORE},
     {"restart-fixed", VS41, FSWHITE, NULL, 0, {64, 128, 191, 255}, 0, drawRestartFixed, 0, 0, RESTART_MORE},
     {"legacy-flat", NULL, NULL, NULL, 0, {0, 0, 255, 255}, 0, drawLegacyFlat},
+    {"legacy-flat-quads", NULL, NULL, NULL, 0, WHITE, 0, drawLegacyFlatQuads},
+    {"legacy-flat-polygon", NULL, NULL, NULL, 0, RED, 0, drawLegacyFlatPolygon},
 };
 
 // --- running one ----------------------------------------------------------------------------
@@ -565,7 +778,7 @@ static const Case kCases[] = {
 static CGLContextObj contextOn(BOOL legacy, GLint rendererID) {
 	CGLPixelFormatAttribute attrs[12];
 	int a = 0;
-	attrs[a++] = kCGLPFAAccelerated;
+	if (rendererID != (GLint)kCGLRendererGenericFloatID) attrs[a++] = kCGLPFAAccelerated;
 	attrs[a++] = kCGLPFAOpenGLProfile;
 	attrs[a++] = (CGLPixelFormatAttribute)(legacy ? kCGLOGLPVersion_Legacy : kCGLOGLPVersion_GL4_Core);
 	attrs[a++] = kCGLPFAColorSize;
@@ -592,6 +805,7 @@ static GLint gRendererID = 0;
 static GLint pickRenderer(void) {
 	const char *want = getenv("GL_CASES_RENDERER");
 	if (!want || !want[0]) return 0;
+	if (strcmp(want, "software") == 0) return (GLint)kCGLRendererGenericFloatID;
 	CGLPixelFormatAttribute attrs[] = {kCGLPFAAccelerated, kCGLPFAAllowOfflineRenderers, kCGLPFAOpenGLProfile,
 	                                   (CGLPixelFormatAttribute)kCGLOGLPVersion_GL4_Core, (CGLPixelFormatAttribute)0};
 	CGLPixelFormatObj pf = NULL;

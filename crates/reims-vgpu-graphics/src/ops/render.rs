@@ -837,13 +837,17 @@ pub struct RgfxOpSetDepthBias {
     pub reserved_0c: u32,
 }
 
-/// `setPrimitiveRestartEnabled:index:` (SPI). `enabled` is a `BOOL` (0 or 1).
+/// `setPrimitiveRestartEnabled:index:` (SPI): where the encoder's indexed line and triangle strips
+/// restart from here on. `enabled` 1: at `index` alone, or at the index type's all-ones index where
+/// that is less. `enabled` 0 and `index` 0: at no index, which a guest sends only where
+/// [`RgfxDeviceInfo::flags`](crate::wire::RgfxDeviceInfo::flags) says its host draws it. `enabled` 0
+/// and any other `index`: at the index type's all-ones index, as with no op.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
 pub struct RgfxOpSetPrimitiveRestartEnabled {
-    /// The restart index.
+    /// The restart index, or with `enabled` 0 which of the two it asks for.
     pub index: u64,
     /// `enabled` (0 or 1).
     pub enabled: u32,
