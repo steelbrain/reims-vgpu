@@ -2424,8 +2424,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         not(windows),
-        ignore = "runs install.ps1's PowerShell, which Windows has: elsewhere run it with \
-                  --ignored where pwsh is on PATH"
+        ignore = "runs install.ps1, which reads Windows' registry"
     )]
     fn the_installers_dry_run_updates_only_a_clone_it_does_not_run_from() {
         let d = std::env::temp_dir().join(format!("reims-ctl-ps1-dry-{}", std::process::id()));
