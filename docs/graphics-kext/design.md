@@ -1250,39 +1250,45 @@ It was built in stages, which the sections are named after:
       the encoder's level, rated as the H.264 encoder. It carries no
       `IODVDBundleName`, which AppleGVA's own loader looks for, and no Metal
       device or framebuffer hangs off it.
-      - **Both profiles, or no nub.** The plug-in names two profiles, Main and
-        Main 10, and reads four source formats, `420v`, `420f`, `x420` and
-        `xf20` (macOS 26.7.1's plug-in). VideoToolbox hands it a session of a
-        profile the nub does not list: a Main 10 session on a nub of Main alone
-        was made on `hevc.gva`, and its first frame came to the driver with a
-        10-bit source (Iris Xe and Radeon 780M hosts). The driver's create sees
-        only the session's size, so it cannot refuse such a session, and the nub
-        stands only where the host encodes both profiles. A host of Main alone
-        gets none, and VideoToolbox encodes HEVC in software, as before. Tries
-        with a nub of Main alone on macOS 26.7.2 guests (**measured**: an RX 550
-        host, 2026-12-03; an Iris Xe host whose driver refused 10 bits,
-        2026-12-24, potluck job 120541) say why:
-        - Main sessions were made on `hevc.gva`, and every frame was coded.
-        - Main 10 sessions were made on `hevc.gva` too, both with no encoder
-          specification, as an app makes one, and requiring the hardware. On the
-          Iris Xe the nub was rated 1, and still came first: VideoToolbox lists
-          its software encoder at a performance rating of 0.
-        - The driver's create gets the same record for either depth, which
-          names NV12.
-        - No frame of a Main 10 session came out. On the Iris Xe its create,
-          each frame's encode call and `VTCompressionSessionCompleteFrames`
-          answered success with no callback made. A callback of −12912
-          (`kVTVideoEncoderMalfunctionErr`) for each frame came about a second
-          later, as the app invalidated the session. It was the same whether the
-          driver failed the frame's schedule (with 1, 5 or 7), took the frame
-          and answered an error for its status, or failed the status query.
-        - A create the driver refuses fails a session that requires the
-          hardware at once (−12903), and one that states no preference is made
-          on the software encoder; but the driver could refuse only both depths
-          alike.
+      - **Both profiles, or no nub.** A host that encodes Main and no Main 10
+        gets no nub, and VideoToolbox encodes HEVC in software there. The
+        plug-in would drive such a host, and no session hangs, but 10-bit
+        encodes that software does today would fail or come out at 8 bits.
+        `IOGVAHEVCEncode` tells the plug-in the depths, as a number: Apple's
+        Intel kexts publish "2" on a GPU of 8 and 10 bits (Kaby Lake and Ice
+        Lake) and "1" on one of 8 bits alone (Skylake, whose nub lists Main
+        alone; macOS 11.7.11 has its kext, 14.8.9 and 26.7.2 do not). Under 2
+        the plug-in asks VideoToolbox for `420v` and `420f` frames alone, and
+        refuses a session's Main 10 with −12900 (`kVTPropertyNotSupportedErr`;
+        read in the plug-ins of those three releases, which agree).
+        VideoToolbox passes over an encoder for a profile its nub does not list
+        only where the caller names the profile at the create
+        (`RequiredPropertySupport`, a key no public header has); any other
+        session is made on the encoder rated highest. **Measured**, macOS 26.7.2
+        guests, 2026-12-24: a nub of Main alone with "1", rated as the H.264
+        encoder, on an RX 550, which encodes Main alone; and the nub as it is,
+        on a Radeon 780M:
 
-        With Main alone, a Main 10 encode that VideoToolbox does in software
-        would get no frame and its error too late, so the rule stands.
+        | 1280x720 | "1", Main alone | "2", both |
+        |---|---|---|
+        | 8-bit sessions, hardware required or not | hardware, 8 bits | hardware, 8 bits |
+        | `x420`, Main 10 set after the create | −12900, then 8 bits | hardware, 10 bits |
+        | `x420`, no profile set | 8 bits, no error | hardware, 10 bits |
+        | `x420`, Main 10 named at the create | software, 10 bits | hardware, 10 bits |
+        | `x420`, software alone | software, 10 bits | software, 10 bits |
+        | `AVAssetWriter`, `x420`, Main 10 | fails | 10 bits |
+        | `AVAssetWriter`, `x420`, no profile | 8 bits, no error | 10 bits |
+
+        The value has to agree with the profiles: a nub of Main alone with "2"
+        takes 10-bit sessions the host cannot encode, and no frame of one comes
+        out (**measured**, macOS 26.7.2 guests: an RX 550 host, 2026-12-03; an
+        Iris Xe host whose driver refused 10 bits, 2026-12-24, potluck job
+        120541). The create, each frame's encode call and
+        `VTCompressionSessionCompleteFrames` answer success with no callback
+        made; one of −12912 (`kVTVideoEncoderMalfunctionErr`) for each frame
+        comes as the app invalidates the session, whichever way the driver
+        fails the frame. The driver cannot refuse such a session at its create
+        either, which gets the same record for both depths and names NV12.
       - **The driver path is a link to the bundle.** The plug-in loads the
         driver the generation names, `AppleIntelSKLGraphicsVADriver.bundle`,
         from `/Library/GPUBundles` before `/System/Library/Extensions`, and
