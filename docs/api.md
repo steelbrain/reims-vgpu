@@ -15,6 +15,12 @@ Its objects are three devices:
   NetworkManager, a Windows host's through its Native Wifi API, or one with made-up networks.
   QEMU's `reims-wlan` (`vendor/qemu/hw/net/reims-wlan.c`) is its host: it works the device's rings,
   and carries the frames on its own network backend;
+- AWDL (`rvg_awdl_*`), Apple's direct Wi-Fi link, which AirDrop goes over: the host side of the
+  reims-wlan device's second part. The guest's macOS runs the link, and this carries out what it
+  asks of its Wi-Fi card (`crates/reims-vgpu-wireless`'s `awdl` module, over
+  `crates/reims-vgpu-awdl`) on a radio that a service on the host has. The one radio so far is a
+  made-up air for tests, which guests share over its service's socket. QEMU's `reims-wlan` is its
+  host too, and passes the guest's frames to it rather than to a network backend;
 - the Bluetooth controller model (`rvg_bluetooth_device_*`), the controller of a USB Bluetooth
   adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). Where the host gives
@@ -56,6 +62,7 @@ every call to the host are the device's, and a window's are the window's.
 | `RvgGraphicsDevice` | `rvg_graphics_device_create` | `rvg_graphics_device_release` | its windows close and its threads end at its release, waited for by nothing but the release of the process's last device ("The process's exit"); its region stays mapped until both threads and the window's GPU work have let it go |
 | `RvgDisplayFrame` | `rvg_graphics_device_display_frame_at` | `rvg_display_frame_release` | its pixels' memory goes to the display's next frame, or is freed where the device is gone. It may outlive its device, but it holds the GPU device, so the host releases it before the release of the process's last graphics device, which waits for it as for that device's objects |
 | `RvgStation` | `rvg_station_create` | `rvg_station_release` | the release waits for a `wake` under way; its own thread and its radio's end by themselves, and call nothing of the host's again |
+| `RvgAwdl` | `rvg_awdl_create` | `rvg_awdl_release` | it goes off the air, and the release waits for a `wake` under way; its threads end by themselves, and call nothing of the host's again |
 | `RvgBluetoothDevice` | `rvg_bluetooth_device_create` | `rvg_bluetooth_device_release` | the release lets its link to the arbiter go and waits for its threads, which end at once |
 
 - **One reference.** The host owns exactly one reference to a device; there is no retain.
@@ -480,7 +487,8 @@ a video the guest plays, while a window is open), `reims-vgpu.station-made-up`,
 `reims-vgpu.station-network-manager` and `reims-vgpu.station-native-wifi` (the Wi-Fi station's
 radio), `reims-vgpu.station-bus` (which
 reads the system bus for it), `reims-vgpu.station-hold` (which calls the station's `wake` as a
-leave's hold ends), and `reims-vgpu.graphics-video-<i>`,
+leave's hold ends), `reims-vgpu.awdl` (which waits for AWDL's next frame's time) and
+`reims-vgpu.awdl-radio` (which reads what its service heard), and `reims-vgpu.graphics-video-<i>`,
 `reims-vgpu.graphics-let-go-<i>` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's), and `reims-vgpu.graphics-load`, on which
 `rvg_graphics_device_snapshot_load` makes the guest's objects and compiles its pipelines while the

@@ -637,6 +637,51 @@ static void check_station(void) {
     rvg_station_release(NULL);
 }
 
+/* AWDL: refused without a wake, a socket and with a radio there is none of; made with no service
+ * at its socket, it wakes the host with that news for a guest that turns it on. */
+static _Atomic int awdl_wakes;
+
+static void on_awdl_wake(void *ctx) {
+    (void)ctx;
+    awdl_wakes++;
+}
+
+static void check_awdl(void) {
+    RvgAwdlCallbacks cb = {sizeof cb, NULL, NULL};
+    RvgAwdlConfig c = {sizeof c, RVG_AWDL_RADIO_MADE_UP, "/nonexistent/air", &cb};
+    RvgAwdl *a = NULL;
+    static const uint8_t on[28] = {1, 0, 0, 0, 28, [16] = 1, [20] = 2, [25] = 7};
+    uint8_t buf[4096];
+    CHECK_STATUS(rvg_awdl_create(NULL, &a), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_ERR_INVALID_ARGUMENT);
+    cb.wake = on_awdl_wake;
+    c.radio = 0;
+    CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_ERR_INVALID_ARGUMENT);
+    c.radio = RVG_AWDL_RADIO_MADE_UP;
+    c.socket = NULL;
+    CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_ERR_INVALID_ARGUMENT);
+    c.socket = "/nonexistent/air";
+#ifndef _WIN32
+    CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_OK);
+    CHECK(rvg_awdl_next_event(a, buf, sizeof buf) == 0);
+    rvg_awdl_request(a, on, sizeof on);
+    CHECK(awdl_wakes == 1);
+    CHECK(rvg_awdl_next_event(a, buf, 8) == 0);
+    CHECK(rvg_awdl_next_event(a, buf, sizeof buf) == 28);
+    rvg_awdl_send(a, buf, 60);
+    CHECK(rvg_awdl_receive(a, buf, sizeof buf) == 0);
+    rvg_awdl_reset(a);
+    rvg_awdl_release(a);
+#else
+    CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_ERR_INVALID_ARGUMENT);
+    (void)on;
+    CHECK(sizeof buf > 0 && awdl_wakes == 0);
+    CHECK(rvg_awdl_request != NULL && rvg_awdl_next_event != NULL);
+    CHECK(rvg_awdl_send != NULL && rvg_awdl_receive != NULL && rvg_awdl_reset != NULL);
+#endif
+    rvg_awdl_release(NULL);
+}
+
 /* A create refused after the library opened the GPU device, for a memory map whose ranges overlap,
  * in a process that made no other: the host then exits, as QEMU does, with no device to release
  * and no quiesce. What the quiesce answers here says whether a GPU device is left live. */
@@ -677,6 +722,7 @@ int main(int argc, char **argv) {
     check_snapshot();
     check_bluetooth();
     check_station();
+    check_awdl();
     /* As QEMU does when reims-ctl's report asks for them while the guest runs: the degradation
      * counts on stderr now, where they changed since the library last wrote them. */
     rvg_write_counts();
