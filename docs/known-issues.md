@@ -509,9 +509,6 @@ less, the start says how much it needs and goes on without copying. A disk with 
 it is, since the copy would lose them, and the start tells you that too. We haven't run this on a
 Windows host yet.
 
-An Apple silicon (arm64) VM's disk file never gives back the space macOS frees, neither while the
-VM runs nor at a start: it keeps all the space macOS has ever written to.
-
 ## VMs made before NVMe became the default move their disk to NVMe
 
 New Intel Mac VMs have their disk on NVMe. In our tests it did small random reads 1.7 to 2.9
