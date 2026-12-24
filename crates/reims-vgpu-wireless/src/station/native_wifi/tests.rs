@@ -622,6 +622,40 @@ fn a_network_with_a_login_is_shown_while_the_host_is_on_it() {
     assert_eq!(played.reports(), ["down", "heard Loft Shed"]);
 }
 
+/// A scan's failure is in the log once for each code, and so is each change between some networks
+/// and none.
+#[test]
+fn the_log_tells_why_nothing_is_heard() {
+    let mut played = Played::on(false);
+    crate::test_log::start();
+    for code in [87, 87, 31, 87] {
+        played.world.lock().fails.insert("scan", code);
+        played.scan();
+    }
+    let codes = ["error 87", "error 31"];
+    let lines = crate::test_log::lines();
+    assert_eq!(lines.len(), codes.len(), "{lines:?}");
+    assert!(lines.iter().zip(codes).all(|(line, code)| line.contains(code)));
+    played.world.lock().fails.clear();
+    let points = std::mem::take(&mut played.world.lock().points);
+    let mut heard = |points: Vec<Point>| {
+        played.world.lock().points = points;
+        played.scan();
+        played.notice(Notice::Scanned);
+    };
+    heard(points.clone());
+    assert_eq!(crate::test_log::lines().len(), 2, "networks are what a scan hears");
+    heard(Vec::new());
+    heard(Vec::new());
+    heard(points);
+    let lines = crate::test_log::lines();
+    let [.., gone, back] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(gone.contains("no network near") && back.contains("a network near"));
+}
+
 /// What the log was told of whether Windows lets this process see networks.
 fn told() -> Vec<&'static str> {
     let lines = crate::test_log::lines();

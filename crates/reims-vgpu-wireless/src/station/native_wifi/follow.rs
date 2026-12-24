@@ -101,6 +101,10 @@ pub(super) struct Follower {
     quality: Option<Instant>,
     /// Whether Windows' location setting lets this process see networks, once a call has shown it.
     seen: Option<bool>,
+    /// The other codes a scan failed with, which the log has once each.
+    codes: Vec<Code>,
+    /// Whether the last scan heard any network, once one was read.
+    any: Option<bool>,
     /// When the scan that runs is answered with what is known.
     scan: Option<Instant>,
     scans: Scans,
@@ -133,6 +137,8 @@ impl Follower {
             told: None,
             quality: None,
             seen: None,
+            codes: Vec::new(),
+            any: None,
             scan: None,
             scans: Scans::default(),
             kept: Kept::default(),
@@ -552,6 +558,7 @@ impl Follower {
             }
         };
         self.allowed();
+        self.any(!points.is_empty());
         let on = self.told.as_ref().map(|told| &told.connection.network);
         let mut networks: Vec<Network> = Vec::new();
         for heard in points {
@@ -569,8 +576,21 @@ impl Follower {
     fn unscanned(&mut self, code: Code) {
         if code == DENIED {
             self.denied();
+        } else if !self.codes.contains(&code) {
+            self.codes.push(code);
+            log::warn!(target: "reims_vgpu::station", code:% = code;
+                "station: Windows does not scan or tell what it heard: error {code}");
         }
         self.report(Report::ScanFailed);
+    }
+
+    /// Says when Windows starts and ends telling of no network at all: one that keeps them from
+    /// this process without an error looks so.
+    fn any(&mut self, any: bool) {
+        if self.any.replace(any).unwrap_or(true) != any {
+            log::info!(target: "reims_vgpu::station", any = any;
+                "station: Windows tells of {} network near the host", if any { "a" } else { "no" });
+        }
     }
 
     // Joins.
