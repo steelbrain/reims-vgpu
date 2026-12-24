@@ -4,7 +4,7 @@ use super::{
 };
 use crate::arbiter::Stack;
 use crate::bits;
-use crate::hci::{self, Command};
+use crate::hci::{self, Command, u8_at};
 use reims_vgpu_wireless::bluetooth::sharing;
 
 /// A version answer: HCI version, revision, LMP version (the HCI one again), company and LMP
