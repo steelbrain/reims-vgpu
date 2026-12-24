@@ -1273,7 +1273,11 @@ pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<O
         bail!(
             "{what}, encrypted, which reims-ctl {}: it takes no image's key. Give a decrypted copy \
              of it",
-            if qcow2 { "can't open" } else { "doesn't convert" }
+            if qcow2 {
+                "can't open"
+            } else {
+                "doesn't convert"
+            }
         );
     }
     let over = p.backing.is_some();
