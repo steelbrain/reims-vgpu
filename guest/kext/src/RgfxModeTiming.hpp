@@ -43,16 +43,22 @@ inline RgfxModeTiming rgfxModeTiming(const RgfxMode &mode)
 	// macOS takes the display's rate from this timing: CVDisplayLink's nominal period is
 	// IOFBCurrentPixelCount / IOFBCurrentPixelClock (measured on an x86 Mac's 60 Hz panel:
 	// 6225200 / 373510000 s, a nominal period of 16666755 ns), and WebKit rounds that
-	// period's inverse to whole frames a second to pick its pages' rate. Others cut it to whole
-	// frames, and read a 60 Hz mode as 59 where the clock falls short of its rate by any amount. So
-	// the clock is the mode's to the hertz, a part of one rounded up: at a whole rate it is exact,
-	// and never does it give less than the mode's rate, nor more by as much as one pixel a second.
-	t.pixelClock = (total * mode.refreshMhz + 999) / 1000;
+	// period's inverse to whole frames a second to pick its pages' rate. Others may cut it to whole
+	// frames, which makes 59 of a 60 Hz mode that falls short of its rate by any amount, and of one
+	// at its rate exactly too where they keep the period in nanoseconds, rounded (16666667 is
+	// 59.9999988 Hz), or in single precision. So the clock is the next step of 10 kHz past the
+	// mode's own and a millionth more, room for either rounding at every rate a display has. The
+	// rate is over the mode's by a little more than 10 kHz over the frame's pixels at the most,
+	// 0.0025 Hz at 2560x1440 and 0.03 Hz at 640x480: far below the half hertz that would change
+	// WebKit's whole number. The host paces the refreshes by the mode's own rate.
+	const uint64_t clock = total * mode.refreshMhz / 1000;
+	t.pixelClock = ((clock + clock / 1000000) / 10000 + 1) * 10000;
 	return t;
 }
 
 // The rate of a timing of `total` pixels a frame, blanking included, in thousandths of a hertz, to
-// the nearest: rgfxModeTiming's gives back its mode's. 0 for a timing of no pixels.
+// the nearest: for rgfxModeTiming's its mode's, or a little over, by which the mode is still found
+// (RgfxDisplayModes::deviceMode). 0 for a timing of no pixels.
 inline uint32_t rgfxTimingRefreshMhz(uint64_t pixelClock, uint64_t total)
 {
 	return total ? static_cast<uint32_t>((pixelClock * 1000 + total / 2) / total) : 0;

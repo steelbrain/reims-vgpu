@@ -106,8 +106,9 @@ void layouts()
 
 void values()
 {
-	// 1920x1080 at 60 Hz as rgfxModeTiming gives it: 80 pixels of horizontal blank (8 front, 32 sync),
-	// 31 lines of vertical blank (17 front, 8 sync, 6 back), 2000 x 1111 at 60 Hz.
+	// 1920x1080 at 60 Hz as rgfxModeTiming gives it: 80 pixels of horizontal blank (8 front, 32
+	// sync), 31 lines of vertical blank (17 front, 8 sync, 6 back), 2000 x 1111 at 60 Hz, and the
+	// clock the step of 10 kHz past that.
 	const RgfxModeTiming t = rgfxModeTiming(RgfxMode{1, 1920, 1080, 60000});
 	const RgfxIOAVTimingData d = rgfxIOAVTimingData(t, 60000);
 	for (const Release &r : kReleases) {
@@ -123,10 +124,10 @@ void values()
 	      "the vertical blank", "1080p");
 	check(d.axis[1].preciseSyncRate == 60 << 16, "the vertical rate is the device's, in 16.16 Hz",
 	      "1080p");
-	// 133.32 MHz over 2000 pixels: 66.66 kHz, in 16.16, as IOAVVideoTimingUpdateSyncRates rounds it.
-	check(d.axis[0].preciseSyncRate == static_cast<int32_t>((66660ull * 65536 + 500) / 1000),
+	// 133.33 MHz over 2000 pixels: 66.665 kHz, in 16.16, as IOAVVideoTimingUpdateSyncRates rounds it.
+	check(d.axis[0].preciseSyncRate == static_cast<int32_t>((66665ull * 65536 + 500) / 1000),
 	      "the line rate is the pixel clock's, in 16.16 kHz", "1080p");
-	check(d.pixelClock == 133320000, "the pixel clock in hertz", "1080p");
+	check(d.pixelClock == 133330000, "the pixel clock in hertz", "1080p");
 	check(d.axis[0].syncPolarity == 0 && d.axis[1].syncPolarity == 0 &&
 	          d.axis[0].pixelRepetition == 0 && d.axis[1].pixelRepetition == 0,
 	      "no polarity or repetition", "1080p");

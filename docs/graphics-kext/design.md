@@ -3155,9 +3155,10 @@ holds `IOFB0Hz` beside modes of 59.9996 Hz); with a scratch framebuffer that
 gave every mode 120 Hz on the same host, no `IOFB0Hz`, 120 Hz on all seven and
 System Information's "@ 120.00Hz". A titled window's display lists its screen's
 rate alone, so on a 60 Hz screen the 0 stays: CVDisplayLink's nominal period
-still comes from the framebuffer's pixel clock and count (`rgfxModeTiming`), at
-the host's rate and never below it, and the display pipe's refresh times from
-the host's `VBLANK`s (`RgfxVblankClock.hpp`). A borderless window's display lists its screen's lower
+still comes from the framebuffer's pixel clock and count (`rgfxModeTiming`), a
+little over the host's rate, so an app that cuts it to whole frames reads 60 and
+not 59, and the display pipe's refresh times from the host's `VBLANK`s
+(`RgfxVblankClock.hpp`). A borderless window's display lists its screen's lower
 rates as well (`DISPLAY_RATE`, "Display", above), and a mode's rate reads as
 listed wherever one of them lies outside the range: on a 120 Hz screen, no
 `IOFB0Hz`, and every size at 120 and at 60 Hz. The arm64e framebuffer's modes,
