@@ -962,7 +962,8 @@ when there's no room left joins the guest at the VM's next start, which makes ro
 A device is known by its vendor and product IDs, so the VM has it in any port. Where this host \
 has two devices with the same IDs, the one you give is known by its port too, and the VM has it \
 only in that port. A device that isn't plugged in joins the guest when it is, and one unplugged \
-comes back when it is plugged in again.
+comes back when it is plugged in again. Another one with its IDs that this host has isn't taken in \
+its place.
 
 On Windows, QEMU opens a device through UsbDk where UsbDk is installed, and otherwise only one \
 whose Windows driver is WinUSB, libusbK or libusb0, which Zadig can give it.

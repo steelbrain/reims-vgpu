@@ -21,7 +21,9 @@
 //! - A chosen device that is not plugged in when the VM starts joins the guest when it is: QEMU
 //!   looks for the match of each `usb-host` device without one every 2 s
 //!   (hw/usb/host-libusb.c, `usb_host_auto_check`). One unplugged leaves the guest, and comes
-//!   back when it is plugged in again.
+//!   back when it is plugged in again, in any port. QEMU takes no other device with its IDs for
+//!   it: one with another serial number, or, without any, one that was plugged in already as it
+//!   left. A suspend and a resume hand on what QEMU knows of that ([`LAST`]).
 //! - While the VM runs, a device chosen or taken back is attached or detached at once, with
 //!   QMP's `device_add` and `device_del`, and kept for the next start ([`apply`]): on an x86-64
 //!   VM, on its first controller with a free port; with none free, it joins at the next start.
@@ -50,6 +52,7 @@ use crate::vm::{UsbDevice, Vm};
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
+use std::collections::BTreeMap;
 #[cfg(not(windows))]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -823,10 +826,32 @@ pub(crate) fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
     peripherals(q, "usb-host")
 }
 
-/// Takes every one of the host's USB devices out of the running VM of QMP's `q`, as a pull of
-/// each does, for a suspend, whose state holds none of the host's hardware.
-pub fn take_out(q: &mut qmp::Qmp) -> Result<()> {
+/// The file in a VM's directory that holds, from a suspend that takes its USB devices out to the
+/// moment they are given back, what QEMU knew of each by its id: which of the host's devices it
+/// was, and which others with its IDs are not it (vendor/qemu's `usb-host`, `last-device`).
+const LAST: &str = ".reims-ctl-usb-last";
+
+/// Takes every one of the host's USB devices out of the running VM `vm` of QMP's `q`, as a pull
+/// of each does, for a suspend, whose state holds none of the host's hardware, until
+/// [`put_back`].
+pub fn take_out(vm: &Vm, q: &mut qmp::Qmp) -> Result<()> {
     let all = given(q)?;
+    let mut last = BTreeMap::new();
+    for id in &all {
+        let at = json!({ "path": format!("/machine/peripheral/{id}"), "property": "last-device" });
+        // A QEMU from before it had this says nothing.
+        if let Ok(serde_json::Value::String(known)) = q.execute("qom-get", Some(at))
+            && !known.is_empty()
+        {
+            last.insert(id.as_str(), known);
+        }
+    }
+    // Where it can't be written, each is found by its IDs again, as at a start.
+    let file = vm.dir.join(LAST);
+    let _ = match last.is_empty() {
+        true => std::fs::remove_file(&file),
+        false => std::fs::write(&file, json!(last).to_string()),
+    };
     take_out_these(q, &all)
 }
 
@@ -846,19 +871,36 @@ pub(crate) fn take_out_these(q: &mut qmp::Qmp, ids: &[String]) -> Result<()> {
 }
 
 /// Gives the running VM of QMP's `q` the USB devices of `vm`'s settings again, those a free port
-/// is there for: the guest sees each plugged in. One it has already stays, and one QEMU does not
-/// take is the guest's at the VM's next boot.
+/// is there for: the guest sees each plugged in, and gets the one [`take_out`] took and no other
+/// with its IDs. One it has already stays, and one QEMU does not take is the guest's at the VM's
+/// next boot.
 pub fn put_back(vm: &Vm, q: &mut qmp::Qmp) {
     let webcam = crate::webcam::take(vm, Host::current());
+    let file = vm.dir.join(LAST);
+    let last: BTreeMap<String, String> = (std::fs::read(&file).ok())
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
     for u in vm.config.usb.iter().chain(&webcam) {
-        let _ = give(q, vm.config.profile, u);
+        let known = last.get(&qemu_id(u)).map(String::as_str);
+        let _ = give_as(q, vm.config.profile, u, known);
     }
+    let _ = std::fs::remove_file(&file);
 }
 
 /// Gives the running VM of QMP's `q` the device `u`, on an x86-64 VM on its first controller with a
 /// free port, on an arm64 VM on the machine's own, which has room for every device the VM takes.
 /// False where every port is taken.
 pub(crate) fn give(q: &mut qmp::Qmp, profile: Profile, u: &UsbDevice) -> Result<bool> {
+    give_as(q, profile, u, None)
+}
+
+/// [`give`], of the device that QEMU `last` knew it for ([`LAST`]), where it did.
+fn give_as(
+    q: &mut qmp::Qmp,
+    profile: Profile,
+    u: &UsbDevice,
+    last: Option<&str>,
+) -> Result<bool> {
     let bus = match profile {
         Profile::VmappleArm64 => controller_bus(profile, 0),
         Profile::Q35X86_64 => match live_bus(&running_usb(q)?) {
@@ -866,7 +908,11 @@ pub(crate) fn give(q: &mut qmp::Qmp, profile: Profile, u: &UsbDevice) -> Result<
             None => return Ok(false),
         },
     };
-    q.execute("device_add", Some(device_add(u, &bus)?))?;
+    let mut device = device_add(u, &bus)?;
+    if let Some(last) = last {
+        device["last-device"] = json!(last);
+    }
+    q.execute("device_add", Some(device))?;
     Ok(true)
 }
 
@@ -2322,6 +2368,57 @@ mod tests {
         let used = running_usb(&mut q).unwrap();
         assert_eq!(used, vec![4, 2]);
         assert_eq!(live_bus(&used), Some("xhci1.0".into()));
+    }
+
+    /// A suspend takes a VM's devices out with what QEMU knows each for, and whoever brings the
+    /// VM back, another reims-ctl among them, gives QEMU each with that, once.
+    #[test]
+    fn a_suspend_hands_on_which_device_a_vm_had() {
+        let dir = crate::testenv::SocketDir::new("usb-last");
+        let sock = dir.0.join("qmp.sock");
+        let had = std::sync::Mutex::new(vec!["usb-1050-0407", "usb-0403-6001"]);
+        let (tell, added) = std::sync::mpsc::channel();
+        crate::testenv::fake_qmp(&sock, move |asked| {
+            let a = &asked["arguments"];
+            let mut had = had.lock().unwrap();
+            let ret = match asked["execute"].as_str().unwrap() {
+                "qom-list" => {
+                    let child = |d: &&str| json!({ "name": d, "type": "child<usb-host>" });
+                    let mut all: Vec<_> = had.iter().map(child).collect();
+                    all.push(json!({ "name": "xhci", "type": "child<qemu-xhci>" }));
+                    json!(all)
+                }
+                "qom-get" if a["property"] == "last-device" => {
+                    match a["path"].as_str().unwrap().ends_with("usb-1050-0407") {
+                        true => json!("in;3-2;3-4;=A;\"1"),
+                        false => json!(""),
+                    }
+                }
+                "device_del" => {
+                    had.retain(|d| a["id"] != *d);
+                    json!({})
+                }
+                "device_add" => {
+                    tell.send((a["id"].clone(), a["last-device"].clone())).unwrap();
+                    json!({})
+                }
+                _ => json!({}),
+            };
+            json!({ "return": ret })
+        });
+        let mut vm = crate::qemu::tests::q35_vm();
+        vm.dir = dir.0.clone();
+        vm.config.usb = vec![choice("1050:0407", None, ""), choice("0403:6001", None, "")];
+        let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
+        take_out(&vm, &mut q).unwrap();
+        assert!(given(&mut q).unwrap().is_empty());
+        put_back(&vm, &mut q);
+        let known = json!("in;3-2;3-4;=A;\"1");
+        let none = serde_json::Value::Null;
+        assert_eq!(added.try_recv().unwrap(), (json!("usb-1050-0407"), known));
+        assert_eq!(added.try_recv().unwrap(), (json!("usb-0403-6001"), none.clone()));
+        put_back(&vm, &mut q);
+        assert_eq!(added.try_recv().unwrap(), (json!("usb-1050-0407"), none));
     }
 
     /// Apple's iOS devices, as usbmuxd's udev rule names them, and those alone are never reset:

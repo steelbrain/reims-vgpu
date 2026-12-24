@@ -1821,6 +1821,19 @@ hw/usb/host-libusb.c):
   again comes back. A device it fails to open three times (`libusb_open:
   -3 [ACCESS]` in QEMU's log, where the user may not write its file in
   `/dev/bus/usb`) is tried again only once it is unplugged.
+- Once a `usb-host` device has had a device, it takes no other one with the
+  same IDs in its place (`usb_host_pick`). Another serial number is another
+  device. Where there is none, or two have the same one, the device in the old
+  port is the guest's, and one that was plugged in already as the guest's own
+  left stays the host's, after a guest restart too. One plugged in since is the
+  guest's in any port, unless there are two that may be it. The property
+  `last-device` tells what QEMU knows of this: a suspend, which takes the
+  devices out, keeps it in the VM's directory, and the resume gives it to the
+  new QEMU. A device without a serial number that moved to another port while
+  the VM was suspended stays the host's until it is plugged in anew. A VM that
+  starts knows only the IDs, and takes the first device that has them.
+  **Tested** with a stand-in for libusb (tests/qtest/usb-host-test.c), not
+  with devices pulled out of a host.
 - QEMU takes a device from the host's drivers as it opens it
   (`libusb_detach_kernel_driver`), so a file system the host has mounted from
   a USB stick or disk loses its disk mid-use, with what the host had not

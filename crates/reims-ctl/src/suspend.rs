@@ -697,7 +697,7 @@ fn stand(
         files: Vec::new(),
     };
 
-    let taken = crate::usb::take_out(&mut q);
+    let taken = crate::usb::take_out(vm, &mut q);
     let gone = || runtime::wait_gone(pid, END_WAIT);
     let answer = taken.and_then(|()| {
         while_it_passes(&mut until, cancel, progress, |progress| {
