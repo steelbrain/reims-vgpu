@@ -10,8 +10,8 @@
 #   scripts/internal/windows-tests.sh [-p PACKAGE]... [-- NEXTEST-ARGS...]
 #
 #   -p PACKAGE     a crate whose tests run (default: the library's crates, reims-vgpu-graphics,
-#                  reims-vgpu-vulkan, reims-vgpu-window, reims-vgpu, reims-vgpu-c and
-#                  reims-vgpu-video)
+#                  reims-vgpu-vulkan, reims-vgpu-window, reims-vgpu, reims-vgpu-c,
+#                  reims-vgpu-video and reims-vgpu-wireless)
 #   NEXTEST-ARGS   more arguments for the tests' `cargo nextest run`, as a filter (`-E EXPR`)
 #
 # Both jobs build for x86_64-pc-windows-gnullvm in MSYS2 CLANG64, whose clang the gnullvm target
@@ -49,7 +49,7 @@ set -u
 node=homelab-mac-mini-2018
 gpu=8086:3e9b
 target=x86_64-pc-windows-gnullvm
-default_packages="reims-vgpu-graphics reims-vgpu-vulkan reims-vgpu-window reims-vgpu reims-vgpu-c reims-vgpu-video"
+default_packages="reims-vgpu-graphics reims-vgpu-vulkan reims-vgpu-window reims-vgpu reims-vgpu-c reims-vgpu-video reims-vgpu-wireless"
 
 job=
 if [ "${1:-}" = --job ]; then

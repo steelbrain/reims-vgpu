@@ -20,3 +20,12 @@ log.workspace = true
 # The user's name, which the host's NetworkManager knows a profile's owner by
 # (`station::network_manager`).
 libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The types and constants of Windows' Native Wifi API; its DLL is loaded as a radio starts
+# (`station::native_wifi`).
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+] }

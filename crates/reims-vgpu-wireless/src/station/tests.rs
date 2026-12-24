@@ -180,7 +180,7 @@ fn record(kind: u32, id: u32, body: &[u8]) -> Vec<u8> {
     record
 }
 
-fn power(on: bool) -> Vec<u8> {
+pub(super) fn power(on: bool) -> Vec<u8> {
     record(RWL_REQUEST_POWER, 0, &u32::from(on).to_le_bytes())
 }
 
@@ -199,7 +199,7 @@ fn join(id: u32, name: &str, security: u8, kind: u8, key: &[u8]) -> Vec<u8> {
     record(RWL_REQUEST_JOIN, id, &body)
 }
 
-fn open(id: u32, name: &str) -> Vec<u8> {
+pub(super) fn open(id: u32, name: &str) -> Vec<u8> {
     join(id, name, RWL_SECURITY_OPEN, RWL_KEY_NONE, &[])
 }
 

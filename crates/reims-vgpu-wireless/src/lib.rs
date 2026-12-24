@@ -1,7 +1,7 @@
 //! The host side of the guest's Wi-Fi and Bluetooth, which are two devices:
 //! - the Wi-Fi station ([`station`]) behind the reims-wlan device, whose guest driver is this
 //!   repository's own kext: it carries out the guest's scans, joins and leaves on a radio, a Linux
-//!   host's own or one with made-up networks;
+//!   or Windows host's own or one with made-up networks;
 //! - the controller ([`bluetooth`]) of the USB Bluetooth adapter that the guest's own Bluetooth
 //!   stack drives.
 //!
