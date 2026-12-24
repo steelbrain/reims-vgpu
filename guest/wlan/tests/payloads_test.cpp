@@ -83,6 +83,16 @@ void channels()
 	      "1, 36 and 52, the last shared with radar");
 	check(entry(n - 1) == (kIs.sixGhz ? 0x00e90000000050e9 : 0x00a500000000d0a5) && entry(n) == 0,
 	      "the last of them, and none after it");
+	std::vector<uint8_t> info(kRwlnChannelsInfoSize);
+	check(rwlnPutChannelsInfo(info.data()) == 38 && rwlnGet<uint16_t>(info.data(), 0x0c) == 38,
+	      "AWDL's channels, on two bands");
+	auto is = [&](size_t at, uint16_t spec, uint8_t channel, uint8_t radar, uint8_t two, uint8_t five) {
+		return rwlnGet<uint16_t>(info.data(), 0x0e + 2 * at) == spec && info[0x32e + at] == channel &&
+		       info[0x64e + at] == radar && info[0x96e + at] == two && info[0xafe + at] == five;
+	};
+	check(is(5, 0x1006, 6, 0, 1, 0) && is(15, 0xd02c, 44, 0, 0, 1) && is(17, 0xd034, 52, 1, 0, 1) &&
+	          is(33, 0xd095, 149, 0, 0, 1) && is(38, 0, 0, 0, 0, 0),
+	      "6, 44, 52 with radar and 149, and none after the last");
 }
 
 // Whether `fault` is there and names `what`.
@@ -393,9 +403,9 @@ void link()
 	      "WPA3's protected management frames and its password, on macOS 26");
 	// The block is shorter on macOS 13, 12 and 11, and ends before that bit.
 	check((kIs.capabilities > 4 + 94 / 8 && does(94)) == kIs.sixGhz, "the 6 GHz band, on macOS 26");
-	check(!does(32), "AWDL only where the host has it");
+	check(!does(32) && !does(29), "AWDL only where the host has it");
 	rwlnPutCapabilities(can.data(), true);
-	check(does(32) == (RWLN_MACOS >= 26) && can[end] == 0xee, "where the host has it, on macOS 26");
+	check(does(32) == (RWLN_MACOS >= 26) && does(29) == (RWLN_MACOS >= 26) && can[end] == 0xee, "where the host has it, on macOS 26");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }

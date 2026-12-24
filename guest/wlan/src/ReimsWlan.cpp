@@ -138,6 +138,7 @@ bool takenForAwdl(int command)
 	case 0x9e: // DEVICE_CAPABILITIES
 	case 0xa4: // PEER_TRAFFIC_REGISTRATION
 	case 0xcd: // SECONDARY_MASTER_CHANNEL
+	case 0xcf: // CHANNELS_INFO, of the station's interface
 	case 0xd0: // AF_TX_MODE
 	case 0xd5: // MIN_RATE
 	case 0xdb: // ENCRYPTION_KEYS

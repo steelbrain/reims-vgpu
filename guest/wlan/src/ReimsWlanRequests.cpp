@@ -82,6 +82,21 @@ IOReturn ReimsWlanInterface::getWCL_CHANNELS_INFO(apple80211ChannelInfo *data)
 }
 #endif
 
+#if RWLN_MACOS >= 15
+// Asked for where the adapter does AWDL alone (ReimsWlan.cpp's takenForAwdl()).
+IOReturn ReimsWlanInterface::getCHANNELS_INFO(apple80211_channels_info *data)
+{
+	RWLN_TAKE(getCHANNELS_INFO);
+#if RWLN_AWDL
+	if (device->awdlOffered()) {
+		rwlnPutChannelsInfo(data);
+		return kIOReturnSuccess;
+	}
+#endif
+	return kIOReturnUnsupported;
+}
+#endif
+
 IOReturn ReimsWlanInterface::getHW_ADDR(apple80211_hw_mac_address *data)
 {
 	RWLN_TAKE(getHW_ADDR);

@@ -177,6 +177,27 @@ inline uint32_t rwlnPutCoreChannels(void *data)
 	return n;
 }
 
+// Them as macOS 26 asks for them where the adapter does AWDL on two bands, 6 GHz left out: AWDL is
+// not there. A channel is one place in each of the block's arrays, and the caller has cleared the
+// block: what is not written says no.
+static constexpr size_t kRwlnChannelsInfoSize = 0x2720;
+inline uint32_t rwlnPutChannelsInfo(void *data)
+{
+	uint32_t n = 0;
+	rwlnEachChannel([&](uint8_t band, uint8_t channel, uint32_t) {
+		if (band != RWL_BAND_2 && band != RWL_BAND_5)
+			return;
+		rwlnPut<uint16_t>(data, 0x00e + 2 * n, rwlnChannelSpec(band, channel, channel, 20));
+		rwlnPut<uint8_t>(data, 0x32e + n, channel);
+		if (rwlnChannelFlags(band, channel, channel, 20) & kRwlnRadar)
+			rwlnPut<uint8_t>(data, 0x64e + n, 1);
+		rwlnPut<uint8_t>(data, (band == RWL_BAND_2 ? 0x96e : 0xafe) + n, 1);
+		n++;
+	});
+	rwlnPut<uint16_t>(data, 0x00c, static_cast<uint16_t>(n));
+	return n;
+}
+
 // --- Networks -----------------------------------------------------------------------------------
 
 // Why the kext cannot go by a network the device names, null where it can: a name and elements no
@@ -622,11 +643,13 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 // before it asks the driver; the host's adapter does what they promise. The third says that there
 // may be networks on 6 GHz. The block is 0x18 bytes on macOS 15, four fewer on 14 and four more on
 // 26, which stay as the caller has them. `awdl` says that the host's radio can do AWDL, which macOS
-// asks for an interface of its own only then.
+// asks for an interface of its own only then, and that it does so on two bands: without that, macOS
+// keeps AWDL to channel 6, and with it, macOS asks for the channels (rwlnPutChannelsInfo).
 static constexpr uint32_t kRwlnProtectedFrames = 52; // protected management frames
 static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
 static constexpr uint32_t kRwlnSixGhzBand = 94;      // the 6 GHz band
 static constexpr uint32_t kRwlnAwdl = 32;
+static constexpr uint32_t kRwlnAwdlTwoBands = 29;
 inline void rwlnPutCapabilities(void *data, bool awdl = false)
 {
 	static constexpr uint8_t kBits[RWLN_MACOS >= 15 ? 0x14 : RWLN_MACOS >= 14 ? 0x10 : 0x0a] = {0x6f, 0xe6, 0x73, 0x04, 0,
@@ -638,8 +661,10 @@ inline void rwlnPutCapabilities(void *data, bool awdl = false)
 		bits[kRwlnProtectedFrames / 8] |= 1u << kRwlnProtectedFrames % 8;
 		bits[kRwlnPasswordKey / 8] |= 1u << kRwlnPasswordKey % 8;
 		bits[kRwlnSixGhzBand / 8] |= 1u << kRwlnSixGhzBand % 8;
-		if (awdl)
+		if (awdl) {
 			bits[kRwlnAwdl / 8] |= 1u << kRwlnAwdl % 8;
+			bits[kRwlnAwdlTwoBands / 8] |= 1u << kRwlnAwdlTwoBands % 8;
+		}
 	}
 }
 

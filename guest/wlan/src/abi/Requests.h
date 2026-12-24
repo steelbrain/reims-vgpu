@@ -41,7 +41,7 @@ using RwlnAbortJoin = void;
 	X(REFUSE, getPOWER_DEBUG_INFO, apple80211_power_debug_info *) /* 480 */ \
 	X(REFUSE, getHT_CAPABILITY, apple80211_ht_capability *) /* 481 */ \
 	X(ANSWER, getMCS_VHT, apple80211_mcs_vht_data *) /* 482 */ \
-	X(REFUSE, getCHANNELS_INFO, apple80211_channels_info *) /* 483 */ \
+	X(ANSWER, getCHANNELS_INFO, apple80211_channels_info *) /* 483 */ \
 	X(REFUSE, getVHT_CAPABILITY, apple80211_vht_capability *) /* 484 */ \
 	X(REFUSE, getROAM_PROFILE, apple80211_roam_profile_all_bands *) /* 485 */ \
 	X(REFUSE, getCHIP_COUNTER_STATS, apple80211_chip_stats *) /* 486 */ \
