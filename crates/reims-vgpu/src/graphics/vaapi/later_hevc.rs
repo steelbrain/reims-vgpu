@@ -275,6 +275,7 @@ mod tests {
                 eprintln!("not run: the driver lists HEVC Main and Main 10 encoders");
                 return;
             }
+            eprintln!("the helper's argument here: {:?}", argument(luid));
             let listed = display.capabilities().unwrap();
             let later = LaterHevc::open(&display, luid, &listed, &runtime);
             assert!(later.work.is_none() && later.now().is_none() && later.wait().is_none());
