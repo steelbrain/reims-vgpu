@@ -55,12 +55,14 @@ enum Came {
     Stops(String),
 }
 
-/// The text file, written whole again at each line, so that it is there however the program ends,
-/// with the results at its top.
+/// The text file, written whole again at each line and through to the disk, so that it is there
+/// however the program or the PC ends, with the results at its top. Until the last line it says that
+/// the program started and did not finish, and its last line then names what was running.
 struct Report {
     path: PathBuf,
     results: Vec<String>,
     lines: Vec<String>,
+    finished: bool,
 }
 
 impl Report {
@@ -69,6 +71,7 @@ impl Report {
             path,
             results: Vec::new(),
             lines: Vec::new(),
+            finished: false,
         };
         (report.write())
             .map_err(|e| format!("hevctry.txt cannot be written beside the program: {e}"))?;
@@ -80,15 +83,18 @@ impl Report {
         let mut text = format!(
             "hevctry 1, of reims-vgpu's source {commit}\r\nCan reims-vgpu encode HEVC on this PC's graphics cards?\r\n\r\n"
         );
-        let results = match self.results.is_empty() {
-            true => &["  The program has not come to a result.".to_owned()][..],
-            false => &self.results,
-        };
-        for line in results.iter().chain([&String::new()]).chain(&self.lines) {
+        if !self.finished {
+            text.push_str(
+                "  STARTED, NOT FINISHED. The last line below says what was running when it ended.\r\n",
+            );
+        }
+        for line in self.results.iter().chain([&String::new()]).chain(&self.lines) {
             text.push_str(line);
             text.push_str("\r\n");
         }
-        std::fs::write(&self.path, text)
+        let mut file = std::fs::File::create(&self.path)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
     }
 
     fn say(&mut self, line: &str) {
@@ -166,6 +172,7 @@ fn every() -> Result<(), String> {
         |_| "Windows' build is not known".to_owned(),
         |out| String::from_utf8_lossy(&out.stdout).trim().to_owned(),
     ));
+    report.say("The list of graphics cards: started");
     let cards = cards()?;
     if cards.is_empty() {
         report.result("  No graphics card with a driver of its own was found.".to_owned());
@@ -178,6 +185,7 @@ fn every() -> Result<(), String> {
             card.name, card.vendor, card.device, card.driver
         ));
         let mut probed = |what: &str, report: &mut Report| {
+            report.say(&format!("  encprobe's check \"{what}\": started"));
             let mut command = Command::new(&probe);
             command
                 .args([&format!("--{what}"), &card.index.to_string()])
@@ -213,7 +221,7 @@ fn every() -> Result<(), String> {
                 ));
                 continue;
             }
-            report.say(&format!("  {title}"));
+            report.say(&format!("  {title}: started"));
             let mut command = Command::new(&me);
             command.args([ONE, &luid, depth]);
             let (lines, came) = ran(command, MOST, said);
@@ -261,6 +269,8 @@ fn every() -> Result<(), String> {
         Ok(Some(_)) => "Windows reports a graphics driver reset in the last ten minutes.",
         Err(_) => "Windows' own log of driver resets could not be read.",
     });
+    report.finished = true;
+    let _ = report.write();
     Ok(())
 }
 
