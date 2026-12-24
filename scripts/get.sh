@@ -1,0 +1,136 @@
+#!/bin/sh
+# Downloads the newest prebuilt release of reims-ctl, the QEMU it runs included, into a folder of
+# yours, and opens it. On x86-64 and arm64 Linux, and on Apple silicon Macs:
+#
+#   curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/steelbrain/reims-vgpu/master/scripts/get.sh | sh -s -- [OPTIONS]
+#
+#   --channel nightly   the newest nightly release, in place of the weekly one (stable, the
+#                       default); reims-ctl update then follows the nightlies too
+#   --dir DIR           the folder it goes in, in place of ~/reims-ctl
+#
+# It runs as you, never as root, and writes only that folder. The archive is checked against the
+# release's SHA256SUMS before it is unpacked. What reims-ctl doctor finds missing on this computer
+# is listed, with what installs it, and left to you. Where the folder holds a reims-ctl already, it
+# runs that one's own update. To uninstall, delete the folder; docs/uninstall.md says where the VMs
+# are.
+#
+# A Mac refuses to run a program its browser downloaded unless Apple notarized it, which these are
+# not; curl marks no file as downloaded, so these run.
+set -eu
+
+# All in one function, called on the last line, so that a download cut short runs nothing.
+get() {
+  releases=${REIMS_CTL_RELEASES:-https://github.com/steelbrain/reims-vgpu/releases}
+  channel=stable
+  asked=''
+  dir=$HOME/reims-ctl
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --channel) channel=${2:-}; asked=$channel; shift ;;
+      --channel=*) channel=${1#*=}; asked=$channel ;;
+      --dir) dir=${2:-}; shift ;;
+      --dir=*) dir=${1#*=} ;;
+      *) die "unknown option $1: --channel stable|nightly and --dir DIR are the ones it has" ;;
+    esac
+    [ $# -eq 0 ] || shift
+  done
+  case $channel in stable | nightly) ;; *) die "--channel is stable or nightly, not '$channel'" ;; esac
+  case $dir in '') die "--dir needs a folder" ;; /*) ;; *) dir=$PWD/$dir ;; esac
+  dir=${dir%/}
+  command -v curl >/dev/null || die "curl isn't installed: install it, then run this again"
+
+  case $(uname -s) in
+    Linux)
+      case $(uname -m) in
+        x86_64) platform=linux-x86_64 ;;
+        aarch64) platform=linux-arm64 ;;
+        *) die "there is no release for a $(uname -m) Linux computer: x86-64 and arm64 have one" ;;
+      esac
+      ;;
+    # A shell under Rosetta calls the Mac x86_64.
+    Darwin)
+      [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] ||
+        die "reims-ctl runs on Macs with Apple silicon; this one has an Intel processor"
+      platform=macos-arm64
+      ;;
+    *) die "there is no release for $(uname -s): on Windows, use scripts/get.ps1" ;;
+  esac
+
+  if [ -x "$dir/bin/reims-ctl" ] && [ -f "$dir/VERSION" ]; then
+    say "reims-ctl is in $dir already: updating it"
+    exec "$dir/bin/reims-ctl" update ${asked:+--channel "$asked"}
+  fi
+  if [ -e "$dir" ] && ! rmdir "$dir" 2>/dev/null; then
+    die "$dir is there already and is not this script's: choose another folder with --dir"
+  fi
+  if other=$(command -v reims-ctl); then
+    say "You have reims-ctl already, $other. It stays as it is, and shares its VMs with the one that comes now"
+  fi
+
+  case $channel in
+    stable)
+      tag=$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$releases/latest") || unreachable
+      tag=${tag##*/tag/} version=$tag
+      ;;
+    nightly)
+      feed=$(curl -fsSL "$releases.atom") || unreachable
+      tag=$(printf '%s\n' "$feed" | sed -n 's|.*/releases/tag/\(nightly-[0-9a-f.-]*\).*|\1|p' | sed -n 1p)
+      version=${tag#nightly-}
+      ;;
+  esac
+  case $version in
+    20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) die "GitHub named no $channel release: try again later" ;;
+  esac
+  name=reims-vgpu-$version-$platform
+
+  mkdir -p "$(dirname "$dir")"
+  # Beside the folder, so that the move into place is one rename.
+  work=$(mktemp -d "$dir.download-XXXXXX") || die "can't write beside $dir: choose another folder with --dir"
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 130' INT TERM HUP
+  sums=$(curl -fsSL "$releases/download/$tag/SHA256SUMS") || unreachable
+  sum=$(printf '%s\n' "$sums" | awk -v n="$name.tar.gz" '$2 == n { print $1 }')
+  [ -n "$sum" ] || die "the release $tag has no archive for this computer ($name.tar.gz)"
+  say "Downloading reims-ctl $version, the newest $channel release"
+  curl -fL --retry 3 --progress-bar -o "$work/archive" "$releases/download/$tag/$name.tar.gz" || unreachable
+  if command -v sha256sum >/dev/null; then got=$(sha256sum "$work/archive"); else got=$(shasum -a 256 "$work/archive"); fi
+  [ "${got%% *}" = "$sum" ] || die "the download isn't the release's file: its SHA-256 is ${got%% *}, and SHA256SUMS says $sum. Nothing was kept; run this again"
+
+  say "Unpacking it into $dir"
+  tar -C "$work" -xzf "$work/archive" || die "the archive did not unpack: is the disk full?"
+  new=$work/$name
+  "$new/bin/reims-ctl" --version >/dev/null 2>"$work/why" ||
+    die "reims-ctl $version doesn't run on this computer, and nothing was kept: $(sed -n 1p "$work/why")
+A release needs a system as new as Ubuntu 24.04, or macOS 26. On an older Linux, build it from its source: https://github.com/steelbrain/reims-vgpu"
+  [ "$channel" = stable ] || echo "$channel" >"$new/update-channel"
+  mv "$new" "$dir"
+
+  # doctor fails where a check does, and says each in a line.
+  lacks=$("$dir/bin/reims-ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
+  if [ -n "$lacks" ]; then
+    say "A VM needs this from your computer first:"
+    printf '%s\n' "$lacks"
+  fi
+  say "reims-ctl is in $dir. In a terminal, run $dir/bin/reims-ctl; its update command updates it"
+  if [ -x "$dir/bin/reims-ctl-gui" ] && desktop; then
+    say "Opening it. It's among your apps from now on"
+    "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
+  fi
+}
+
+# Whether this shell can open a window: one over SSH can't.
+desktop() {
+  [ -z "${SSH_CONNECTION:-}" ] || return 1
+  [ "$platform" = macos-arm64 ] || [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]
+}
+
+say() { echo "==> $*"; }
+die() {
+  echo "get.sh: $*" >&2
+  exit 1
+}
+unreachable() { die "the download from GitHub failed (curl's own line above says why): check this computer's connection, then run this again"; }
+
+get "$@"
