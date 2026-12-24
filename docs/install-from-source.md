@@ -44,12 +44,14 @@ that toolchain beside yours if your Rust is set up for Visual Studio, so you don
 Studio. It installs `reims-ctl` into `%USERPROFILE%\.cargo\bin`. On an Intel Core i7-8700B a
 first install took about 20 minutes, and running it again about a minute, measured before the
 install also built QEMU for arm64 VMs. From a clone,
-`powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same. Windows support is
-newer than Linux's. On an NVIDIA GPU, the guest's H.264 and HEVC video decodes and encodes on the GPU
-there, through your NVIDIA driver; encoding needs driver 570 or later. Only contributors have tested
-that so far: our own Windows host has an Intel GPU. On an Intel or AMD GPU, that video decodes on the
-GPU through Mesa's VA-API driver for Direct3D 12, which the install adds from MSYS2, and the guest
-encodes video in software.
+`powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same.
+
+Windows support is newer than Linux's. On an NVIDIA GPU, the guest's H.264 and HEVC video decodes
+and encodes on the GPU there, through your NVIDIA driver; encoding needs driver 570 or later. Only
+contributors have tested that so far: our own Windows host has an Intel GPU. On an Intel or AMD GPU,
+that video decodes on the GPU through Mesa's VA-API driver for Direct3D 12, which the install adds
+from MSYS2, and the guest encodes video in software. The one exception is H.264 for an app that asks
+for low latency: your GPU encodes that where its Windows driver has a low-latency encoder.
 
 ## Updating
 
