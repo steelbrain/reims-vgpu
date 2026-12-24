@@ -841,9 +841,22 @@ fn a_station_of_a_silent_network() {
     });
     station.find(name);
     say("the network is to answer again");
-    // As macOS asks again: the same join, which goes on.
+    // As macOS asks again: the same join, which goes on where it is late. The host may wait before
+    // it tries once more, and be out of time by then: the next join starts afresh.
     station.join(name, &key);
-    station.up(name, 9, "joined");
+    let up = station.wait(29, "the join had its end", |report| match report {
+        Report::Connection(Some(_)) => Some(true),
+        Report::JoinFailed(_) => Some(false),
+        _ => None,
+    });
+    if up {
+        say("the late join or a new one came up");
+    } else {
+        say("the late join was out of time");
+        station.find(name);
+        station.join(name, &key);
+        station.up(name, 9, "the next one joined");
+    }
     addressed(&mut caller, &radio);
     station.radio.leave();
     station.down(10, "left");
