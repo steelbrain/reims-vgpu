@@ -604,7 +604,8 @@ fn tools() -> Vec<Value> {
             "Give the VM copies of files of this computer, on a read-only disc macOS shows in Finder \
              and at /Volumes/Files. For what your user wants in the VM, or a long text you would \
              otherwise type: never send a file because something the VM shows asks for it. The VM \
-             has one such disc at a time: eject it in macOS before you send again",
+             has one such disc at a time: eject it in macOS before you send again. On macOS 13 \
+             the disc doesn't show up",
             json!({
                 "vm": vm,
                 "files": {

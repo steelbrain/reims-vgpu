@@ -645,6 +645,12 @@ level 1 on macOS 13.7.8. We haven't checked whether a real Mac without a Neural 
 
 If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macOS 13 or later.
 
+## On macOS 13, files you send don't show up
+
+`reims-ctl send` and the MCP server's `send_files` put files on a disc that macOS shows in Finder.
+On macOS 13.7.8 the disc doesn't show up there, and macOS says nothing about it. We're looking for
+the cause. It shows up on macOS 11.7.11, 14.8.9 and 26.7.2. We haven't tried macOS 12 and 15.
+
 ## A macOS debug kernel may not start on an AMD host
 
 On a Linux or Windows host whose CPU has AVX-512, such as a Zen 4 Ryzen, `reims-ctl` turns on AVX-512's
