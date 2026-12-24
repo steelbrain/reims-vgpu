@@ -1990,9 +1990,11 @@ codec opens first, in the codec's format. Read from code (vendor/qemu's
   (`state.restore-props`), or macOS's sound plays at the chime's. A volume set
   before the server keeps it is set again (`playback_state_cb` in
   `audio/paaudio.c`, `on_stream_state_changed` in `audio/pwaudio.c`).
-- PipeWire, ALSA and DirectSound take the guest's volume as a factor of the
-  samples, and PulseAudio takes it on its own scale, whose factor is the cube
-  of it.
+- Every backend takes the guest's volume as a factor of the samples.
+  PulseAudio's scale is another, whose factor is the cube of it, so it gets the
+  volume whose cube is the guest's (`audio/paaudio-volume.h`). A tone at 50, 53
+  and 80 % is as loud there as on PipeWire, to 0.1 dB (**measured** 2026-12-23
+  with no guest, `job 116555`).
 - A recording keeps its level and its samples too (`in.fixed-settings=off`):
   what isn't the tone at most -150 dB on PipeWire, PulseAudio's server and
   ALSA's PipeWire plugin (**measured** with no guest, `job 109358`).
