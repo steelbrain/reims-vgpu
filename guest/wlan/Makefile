@@ -110,7 +110,7 @@ include tests.mk
 
 # The older releases', with the tool that staged macOS 26's: for x86-64 alone, as no arm64 guest
 # has run them.
-ifeq ($(RWLN_MACOS)-$(ARCH_NAME),26-x86_64)
+ifeq ($(RWLN_MACOS)-$(ARCH_NAME)$(AWDL),26-x86_64)
 FOR_11 = RWLN_MACOS=11 BUILD=$(BUILD)/11 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_12 = RWLN_MACOS=12 BUILD=$(BUILD)/12 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
