@@ -302,7 +302,8 @@ pub enum ProcessorTypeChange {
 /// read back and then renamed over the image, so a write stopped at any point leaves the image as
 /// it was, byte for byte, or the whole new one at the VM's path, and either boots. Only
 /// config.plist's own clusters change, its length kept ([`with_processor_type`]): the image's other
-/// files, its volume's tables and the qcow2's are the same.
+/// files, its volume's tables and the qcow2's are the same. A read-only image's copy is made
+/// writable, as a merge's is, and so the VM's image is writable from then on.
 pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(ProcessorTypeChange::Kept);
@@ -358,7 +359,12 @@ fn rewrite_config(
     part.push(".part");
     let part = PathBuf::from(part);
     let written = (|| -> Result<()> {
+        // One a write stopped part way left may be read-only, which no copy writes over.
+        let _ = std::fs::remove_file(&part);
         std::fs::copy(&image, &part).with_context(|| format!("copy {}", image.display()))?;
+        // A copy of a read-only image is read-only too.
+        crate::os::make_writable(&part)
+            .with_context(|| format!("make {} writable", part.display()))?;
         let disk = Disk::open_rw(&part, format)?;
         let volume = Fat32::open(&disk, esp(&disk)?)?;
         if edited.len() == config.len() {
@@ -375,8 +381,7 @@ fn rewrite_config(
             }
             Ok(())
         })?;
-        crate::os::rename_held(&part, &image, crate::os::HELD_FILE)
-            .with_context(|| format!("replace {}", image.display()))
+        rename_over(&part, &image).with_context(|| format!("replace {}", image.display()))
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
@@ -5852,6 +5857,59 @@ pub(crate) mod tests {
         let c = Config::read(&dir.join("opencore.qcow2"), ImageFormat::Qcow2).unwrap();
         assert_eq!(c.processor_type(), Some(0x0709));
         assert!(!part.exists());
+    }
+
+    /// A read-only image takes the value as another does, and one given through a link leaves its
+    /// target as it was. A read-only copy that an earlier write left beside it is replaced.
+    #[test]
+    fn a_read_only_image_takes_the_processor_type() {
+        let env = crate::testenv::Env::new("processor-type-read-only");
+        let read_only = |p: &Path| {
+            let mut perm = std::fs::metadata(p).unwrap().permissions();
+            perm.set_readonly(true);
+            std::fs::set_permissions(p, perm).unwrap();
+        };
+        let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let raw = image_of_config(&config, carried_a(), &[]);
+        let written = ProcessorTypeChange::Written {
+            from: 0,
+            to: 0x0709,
+        };
+        for (format, file) in [
+            (ImageFormat::Raw, "opencore.img"),
+            (ImageFormat::Qcow2, "opencore.qcow2"),
+        ] {
+            let dir = env.root.join(format!("{format:?}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let image = match format {
+                ImageFormat::Raw => raw.clone(),
+                ImageFormat::Qcow2 => qcow2(&raw),
+            };
+            let v = on_reims_vgpu(&dir, &image, format);
+            let (path, part) = (dir.join(file), dir.join(format!("{file}.part")));
+            read_only(&path);
+            std::fs::write(&part, b"left by a write killed before").unwrap();
+            read_only(&part);
+            assert_eq!(match_processor_type(&v, 0x0709).unwrap(), written);
+            let c = Config::read(&path, format).unwrap();
+            assert_eq!(c.processor_type(), Some(0x0709));
+            assert!(!part.exists());
+        }
+        #[cfg(unix)]
+        {
+            let dir = env.root.join("link");
+            std::fs::create_dir_all(&dir).unwrap();
+            let v = on_reims_vgpu(&dir, &raw, ImageFormat::Raw);
+            let (path, target) = (dir.join("opencore.img"), env.root.join("target.img"));
+            std::fs::rename(&path, &target).unwrap();
+            read_only(&target);
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            assert_eq!(match_processor_type(&v, 0x0709).unwrap(), written);
+            assert!(std::fs::metadata(&target).unwrap().permissions().readonly());
+            assert_eq!(std::fs::read(&target).unwrap(), raw);
+            let c = Config::read(&path, ImageFormat::Raw).unwrap();
+            assert_eq!(c.processor_type(), Some(0x0709));
+        }
     }
 
     /// The write is refused before any copy while another VM runs on the same image, which its
