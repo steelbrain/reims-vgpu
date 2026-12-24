@@ -20,8 +20,11 @@ const SECOND: u64 = 10_000_000;
 /// The QP range of H.264 at 8 bits.
 const MOST_QP: u8 = 51;
 
-/// The encoder's quality against its speed, of 100: its fastest (module doc).
+/// The encoder's quality against its speed, of 100, for frames in display order: its fastest
+/// (module doc).
 const SPEED: u32 = 0;
+/// The same for frames in coding order, an ordinary session's: between its fastest and its best.
+const BALANCED: u32 = 50;
 
 /// The samples kept for the pictures to come: one, and one for each the encoder still holds.
 const KEPT: usize = 4;
@@ -154,7 +157,12 @@ impl Encoder {
             .first()
             .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
         let mut encoder = Self::of(api, first, settings, runtime)?;
-        encoder.configure(settings, layers, SPEED)?;
+        let speed = if settings.coding_order {
+            BALANCED
+        } else {
+            SPEED
+        };
+        encoder.configure(settings, layers, speed)?;
         Ok(encoder)
     }
 
