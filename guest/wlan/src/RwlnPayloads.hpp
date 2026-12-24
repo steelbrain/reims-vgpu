@@ -5,8 +5,9 @@
  * What macOS's Wi-Fi family and the reims-wlan device say to each other, in the family's
  * layouts: each request's and event's fields by their offsets, written from and read into the
  * device's records (reims_wlan_wire.h). macOS 15 and 26 have the same ones but where RWLN_MACOS
- * chooses between two, and macOS 14 more of its own (RwlnPayloads14.hpp). Only offsets, sizes and values are the family's; the code is ours. Nothing
- * here needs the kernel, so the native tests run it (tests/payloads_test.cpp).
+ * chooses between two, and macOS 14 more of its own (RwlnPayloads14.hpp). Only offsets, sizes and
+ * values are the family's; the code is ours. Nothing here needs the kernel, so the native tests run
+ * it (tests/payloads_test.cpp).
  */
 
 #pragma once
@@ -393,6 +394,7 @@ static constexpr size_t kRwlnScanName = RWLN_MACOS >= 15 ? 0x1c : 0x10;
 #if RWLN_MACOS >= 15
 using RwlnUpper = uint32_t;
 static constexpr size_t kRwlnJoinUpper = 0x14, kRwlnJoinName = 0x1c, kRwlnJoinKey = 0x44;
+static constexpr size_t kRwlnJoinAddress = 0x21c; // the first candidate's
 #else
 using RwlnUpper = uint16_t;
 static constexpr size_t kRwlnJoinUpper = 0x08, kRwlnJoinName = 0x0c, kRwlnJoinKey = 0x3c;
@@ -417,13 +419,12 @@ inline bool rwlnReadJoin(const void *candidates, RwlJoin &join)
 	const uint32_t upper = rwlnGet<RwlnUpper>(candidates, kRwlnJoinUpper);
 	const uint32_t keyLength = rwlnGet<uint32_t>(candidates, kRwlnJoinKey);
 	const uint32_t cipher = rwlnGet<uint32_t>(candidates, kRwlnJoinKey + 4);
-	const auto *bytes = static_cast<const uint8_t *>(candidates);
 #if RWLN_MACOS >= 15
 	const uint32_t count = rwlnGet<uint32_t>(candidates, 0x214);
-	const uint8_t *const address = count != 0 ? bytes + 0x21c : nullptr;
 #else
-	const uint8_t *const address = bytes + kRwlnJoinAddress;
+	constexpr uint32_t count = 1; // the one it has room for
 #endif
+	const auto *bytes = static_cast<const uint8_t *>(candidates);
 	// WPA3's password alone, and WPA's and WPA2's shared keys.
 	static constexpr uint32_t kSae = 1u << 12, kShared = 1u << 1 | 1u << 3 | 1u << 10;
 	static constexpr uint32_t kPassword = 10; // the cipher of a password's own bytes
@@ -432,8 +433,8 @@ inline bool rwlnReadJoin(const void *candidates, RwlJoin &join)
 		return false;
 	memcpy(join.ssid, bytes + kRwlnJoinName + 4, nameLength);
 	join.ssid_length = static_cast<uint8_t>(nameLength);
-	if (address && !(address[0] & 1))
-		memcpy(join.bssid, address, 6);
+	if (count != 0 && !(bytes[kRwlnJoinAddress] & 1))
+		memcpy(join.bssid, bytes + kRwlnJoinAddress, 6);
 	if (keyLength == 0) {
 		if (upper != 0)
 			return false;

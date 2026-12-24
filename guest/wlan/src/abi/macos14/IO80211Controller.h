@@ -14,6 +14,7 @@
 struct ether_addr;
 struct __mbuf;
 class CCFaultReporter;
+class CCLogStream;
 class CCPipe;
 struct FlowIdMetadata;
 class IO80211CommandGate;

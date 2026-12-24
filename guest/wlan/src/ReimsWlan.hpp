@@ -86,4 +86,8 @@ private:
 	static constexpr uint32_t kCommands = 0x240;
 	uint16_t refused[kCommands];
 	uint32_t refusedChanged;
+#if RWLN_MACOS < 15
+public:
+	uint32_t reporterAsked; // how often macOS asked for the fault reporter
+#endif
 };

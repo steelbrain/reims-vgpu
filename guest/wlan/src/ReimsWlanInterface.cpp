@@ -414,7 +414,9 @@ CCLogStream *ReimsWlanInterface::getLogger() const
 {
 	return controller ? controller->getLogger() : nullptr;
 }
+#if RWLN_MACOS >= 15
 IO80211Controller *ReimsWlanInterface::getController() { return controller; }
+#endif
 uint32_t ReimsWlanInterface::getTxQueueDepth() { return kTransmitDepth; }
 uint32_t ReimsWlanInterface::getRxQueueCapacity() { return kReceiveDepth; }
 IOSkywalkPacketQueue *ReimsWlanInterface::getMultiCastQueue() { return nullptr; }
@@ -752,9 +754,30 @@ void ReimsWlanInterface::tell(uint32_t code, void *data, size_t length)
 #if RWLN_MACOS >= 15
 	controller->postMessage(this, code, data, length, true);
 #else
+	// Two words of what a message says, of those that say how a scan, a join or a link ended.
+	uint32_t said[2] = {};
+	if (code == kRwlnJoinEnd)
+		memcpy(said, static_cast<const uint8_t *>(data) + 8, sizeof(said));
+	else if (code == kRwlnScanDone || code == kRwlnAssociated || code == kRwlnAuthenticated)
+		memcpy(said, data, length < sizeof(said) ? length : sizeof(said));
+	noted('m', code, said[0], said[1]);
 	controller->postMessage(code, data, length, getInterfaceId(), nullptr);
 #endif
 }
+
+#if RWLN_MACOS < 15
+IOReturn ReimsWlanInterface::postMessage(uint32_t code, void *data, unsigned long length, bool wait)
+{
+	noted('f', code);
+	return super::postMessage(code, data, length, wait);
+}
+
+void ReimsWlanInterface::noted(char what, uint32_t number, uint32_t first, uint32_t second)
+{
+	const uint32_t i = __atomic_fetch_add(&orderCount, 1, __ATOMIC_RELAXED) % kOrder;
+	order[i] = {uptimeMs(), number, first, second, what};
+}
+#endif
 
 void ReimsWlanInterface::badEvent(uint32_t kind, const char *why)
 {
@@ -973,6 +996,9 @@ void ReimsWlanInterface::takeLink()
 // The link's state in the family's own numbers, 1 down and 2 up.
 inline void ReimsWlanInterface::setState(bool up)
 {
+#if RWLN_MACOS < 15
+	noted(up ? 'u' : 'd', 0);
+#endif
 	const auto state = static_cast<IO80211LinkState>(up ? 2 : 1);
 #if RWLN_MACOS >= 26
 	setLinkState(state, 0, false, 0, 0);
@@ -1244,8 +1270,47 @@ void ReimsWlanInterface::reportSoon()
 void ReimsWlanInterface::counted(uint32_t request)
 {
 	requestCounts[request]++;
+#if RWLN_MACOS < 15
+	// What macOS wants done, and each network it takes of a scan; the rest it asks all the time.
+#define RWLN_DOES(kind, method, argument) #method[0] == 's',
+	static constexpr bool kDoes[] = {RWLN_REQUESTS(RWLN_DOES)};
+#undef RWLN_DOES
+	if (kDoes[request])
+		noted('r', request);
+#endif
 	reportSoon();
 }
+
+#if RWLN_MACOS < 15
+// In ms since the start, as "Times": the requests to do something (r) by their names, a leave's
+// with its reason (l), the messages the driver posts (m) with two of their words, those the family
+// posts by itself (f), and the link's state set to up (u) and down (d).
+void ReimsWlanInterface::reportOrder()
+{
+#define RWLN_NAME(kind, method, argument) #method,
+	static const char *const kNames[] = {RWLN_REQUESTS(RWLN_NAME)};
+#undef RWLN_NAME
+	constexpr size_t kSize = 8192;
+	auto *text = static_cast<char *>(IOMallocZero(kSize));
+	if (!text)
+		return;
+	const uint32_t count = __atomic_load_n(&orderCount, __ATOMIC_RELAXED);
+	size_t at = static_cast<size_t>(
+	    snprintf(text, kSize, "reporter-asked %u noted %u ", controller->reporterAsked, count));
+	for (uint32_t i = count > kOrder ? count - kOrder : 0; i < count && at + 96 < kSize; i++) {
+		const auto &one = order[i % kOrder];
+		int put;
+		if (one.what == 'r')
+			put = snprintf(text + at, kSize - at, "%llu r %s, ", one.at, kNames[one.number]);
+		else
+			put = snprintf(text + at, kSize - at, "%llu %c 0x%x %x %x, ", one.at, one.what, one.number,
+			               one.first, one.second);
+		at += static_cast<size_t>(put);
+	}
+	setProperty("Order", text);
+	IOFree(text, kSize);
+}
+#endif
 
 // What a harness reads with ioreg: counts and states, never a name, an address or a key.
 void ReimsWlanInterface::report()
@@ -1253,6 +1318,9 @@ void ReimsWlanInterface::report()
 	__atomic_store_n(&reporting, false, __ATOMIC_RELAXED);
 	controller->reportRefused();
 	lookAtConsole();
+#if RWLN_MACOS < 15
+	reportOrder();
+#endif
 	constexpr size_t kSize = 4096;
 	auto *text = static_cast<char *>(IOMallocZero(kSize));
 	if (!text)

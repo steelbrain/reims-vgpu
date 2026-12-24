@@ -337,7 +337,11 @@ CCLogStream *ReimsWlan::getLogger() const { return reinterpret_cast<CCLogStream 
 #if RWLN_MACOS >= 15
 IO80211FaultReporter *ReimsWlan::getFaultReporterFromDriver() { return faultReporter; }
 #else
-CCFaultReporter *ReimsWlan::getFaultReporterFromDriver() { return streamReporter; }
+CCFaultReporter *ReimsWlan::getFaultReporterFromDriver()
+{
+	reporterAsked++;
+	return streamReporter;
+}
 #endif
 
 IOReturn ReimsWlan::selectMedium(const IONetworkMedium *medium)

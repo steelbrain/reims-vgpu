@@ -11,6 +11,8 @@
 
 #include "ReimsWlan.hpp"
 
+#include <net/ethernet.h>
+
 namespace {
 
 // What an adapter answers about a link, or a channel, that it does not have.
@@ -502,9 +504,10 @@ IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 {
 	counted(kRequest_setWCL_LEAVE_NETWORK);
 #else
-IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *)
+IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *data)
 {
 	counted(kRequest_setDISASSOCIATE);
+	noted('l', 0, data ? rwlnGet<uint32_t>(data, 4) : ~0u);
 #endif
 	return gated([this] {
 		lookAtConsole();

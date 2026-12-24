@@ -165,6 +165,7 @@ struct apple80211_wcl_qos_params;
 struct apple80211_wcl_real_time_mode;
 struct apple80211_wcl_traffic_counters;
 struct apple80211_wcl_ulofdma_state;
+struct apple80211_wcl_update_link_state;
 struct apple80211_wcl_wnm_config_t;
 struct apple80211_wcl_wnm_offload_t;
 struct apple80211_wifi_assertion_data;

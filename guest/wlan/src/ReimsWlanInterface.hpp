@@ -25,7 +25,7 @@
  * macOS leaves is in RwlnLink.hpp.
  *
  * macOS 14's family has no Wi-Fi core that a scan's networks, a join and a link go through: it
- * asks the driver itself, in requests of its own (ReimsWlan14.cpp).
+ * asks the driver itself, in requests of its own (ReimsWlanRequests.cpp).
  */
 
 #pragma once
@@ -70,7 +70,9 @@ public:
 	IOReturn processBSDCommand(__ifnet *netif, uint32_t command, void *data) override;
 
 	CCLogStream *getLogger() const override;
+#if RWLN_MACOS >= 15
 	IO80211Controller *getController() override;
+#endif
 	uint32_t getTxQueueDepth() override;
 	uint32_t getRxQueueCapacity() override;
 	IOSkywalkPacketQueue *getMultiCastQueue() override;
@@ -87,6 +89,9 @@ public:
 	IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *data) override;
 #elif RWLN_MACOS >= 15
 	IOReturn setMacAddress(ether_addr &address) override;
+#else
+	// The family's own messages, which it posts on the interface: only noted.
+	IOReturn postMessage(uint32_t code, void *data, unsigned long length, bool wait) override;
 #endif
 	// Every request of the protocol, in ReimsWlanRequests.cpp.
 #define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
@@ -167,6 +172,10 @@ private:
 	// The registry's counters, at most once a second.
 	void counted(uint32_t request);
 	void report();
+#if RWLN_MACOS < 15
+	void noted(char what, uint32_t number, uint32_t first = 0, uint32_t second = 0);
+	void reportOrder();
+#endif
 
 	ReimsWlan *controller; // not held: the controller owns the interface
 	RwlnDevice *device;
@@ -221,6 +230,14 @@ private:
 #if RWLN_MACOS < 15
 	RwlnHeard *heardNetworks; // what macOS is given of a scan
 	uint32_t joinStatus;      // how the last join ended, 0 where it worked
+	// The last things macOS asked for and was told, in their order, for the registry.
+	static constexpr uint32_t kOrder = 128;
+	struct {
+		uint64_t at;
+		uint32_t number, first, second;
+		char what;
+	} order[kOrder];
+	uint32_t orderCount;
 #endif
 	uint8_t takenName[RWL_SSID_MAX], takenLength; // what macOS asked for
 	uint8_t associate[kRwlnAssociateSize]; // takeLink()'s request, and its network as heard: a
