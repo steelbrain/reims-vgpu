@@ -7,9 +7,9 @@ goes on using both:
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-Wi-Fi works in macOS 26.6.1 and 26.7.2. In any other macOS the VM shows no Wi-Fi, and stays online
-over its wired network. That's also so after you update macOS to a release this reims-vgpu doesn't
-know yet, until you update reims-vgpu.
+Wi-Fi works in macOS 26.6.1, 26.7.2 and 26.7.5. In any other macOS the VM shows no Wi-Fi, and stays
+online over its wired network. That's also so after you update macOS to a release this reims-vgpu
+doesn't know yet, until you update reims-vgpu.
 
 macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, through
 NetworkManager. There's one connection for both, so what you do in the VM can change your computer's:
