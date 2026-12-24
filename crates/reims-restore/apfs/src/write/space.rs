@@ -16,8 +16,8 @@
 use crate::fletcher;
 use crate::ondisk::{NX_MAGIC, cpm, nx, obj};
 
-use super::geometry::{BLOCK_SIZE, Geometry};
 use super::Kept;
+use super::geometry::{BLOCK_SIZE, Geometry};
 use super::node::{Layout, NodeSpec};
 use super::tree::Run;
 
@@ -373,7 +373,11 @@ fn space_manager(g: &Geometry, xid: u64, taken: &[Run]) -> Vec<(u64, Vec<u8>)> {
     // which come first in it, used ---
     for i in 0..g.pool_bitmaps {
         let mut bm = vec![0u8; BLOCK];
-        set_bits(&mut bm, 0, pool_used.saturating_sub(i * bpc).min(bpc) as usize);
+        set_bits(
+            &mut bm,
+            0,
+            pool_used.saturating_sub(i * bpc).min(bpc) as usize,
+        );
         out.push((g.pool_bitmap_base + i, bm));
     }
 

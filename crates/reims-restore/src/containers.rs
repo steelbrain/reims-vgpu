@@ -547,6 +547,7 @@ mod tests {
             "Writing it",
             &part,
             &[volume],
+            None,
             &mut src,
             &mut |e| seen.push(e),
         )

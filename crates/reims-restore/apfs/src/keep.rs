@@ -239,7 +239,10 @@ pub fn data(c: &Container) -> Result<Data> {
     }
 
     let used = c.used_runs()?;
-    if used.first().is_none_or(|r| r.start > 0 || r.end < g.first_free) {
+    if used
+        .first()
+        .is_none_or(|r| r.start > 0 || r.end < g.first_free)
+    {
         return Err(corrupt(0, "a container's own structures are marked free"));
     }
     let (xid, v) = c

@@ -65,7 +65,9 @@ fn main() -> Result<()> {
     for (runs, &i) in formed.stream_blocks[0].iter().zip(&stream_items) {
         let mut left = &bytes[i][..];
         for run in runs {
-            let n = left.len().min(((run.end - run.start) * BLOCK_SIZE) as usize);
+            let n = left
+                .len()
+                .min(((run.end - run.start) * BLOCK_SIZE) as usize);
             disk.seek(SeekFrom::Start(part.offset() + run.start * BLOCK_SIZE))?;
             disk.write_all(&left[..n])?;
             left = &left[n..];
