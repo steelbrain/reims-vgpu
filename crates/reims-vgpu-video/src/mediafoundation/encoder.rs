@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::ffi::{
-    self, Activate, Api, Attributes, Event, Message, Output, Sample, Transform, Value, next_event, set_codec,
-    shut_down,
+    self, Activate, Api, Attributes, Event, Message, Output, Sample, Transform, Value, next_event,
+    set_codec, shut_down,
 };
 use crate::codec::encode::h264_written::{Picture, Stream};
 use crate::codec::encode::{EncoderSettings, Entropy, Plane, Profile};
@@ -154,11 +154,7 @@ impl Encoder {
     }
 
     /// A type of video of `subtype` at the settings' size and rate.
-    fn video_type(
-        &self,
-        subtype: &Guid,
-        settings: &EncoderSettings,
-    ) -> Result<Attributes, String> {
+    fn video_type(&self, subtype: &Guid, settings: &EncoderSettings) -> Result<Attributes, String> {
         let rate = settings.frame_rate.reduced();
         let made = self.api.media_type(subtype)?;
         made.set_u32(&ffi::MT_INTERLACE_MODE, ffi::PROGRESSIVE)?;
@@ -427,7 +423,8 @@ pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, Str
     let square = WIDEST.map(|[width, _]| encoder.takes(profile, [width, width]));
 
     encoder.configure(&settings)?;
-    let picture = tried(&mut encoder, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
+    let picture =
+        tried(&mut encoder, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
     let (max_size, square) = (taken.into_iter().zip(square))
         .find(|&((size, taken), _)| taken && time_at(size, picture) <= FRAME)
         .map(|((size, _), square)| (size, square))
