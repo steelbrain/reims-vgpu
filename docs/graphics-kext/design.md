@@ -7337,15 +7337,16 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   passes gl_cases' restart-list (measured, macOS 27.0.1).
 - Whether GL's `GL_POINT` polygon mode goes to the encoder as
   `setTriangleFillMode:` 2, which no public `MTLTriangleFillMode` names. The
-  Apple, AMD and Intel settings send it, and draw its points without
-  `glPointSize`, one pixel each. Measured with a triangle at mode 2: the
+  Apple, AMD and Intel settings send it. Measured with a triangle at mode 2: the
   M3 Max and the Intel 630 draw its three vertices' pixels, the 5300M fills it.
   The Vulkan platform draws them as the M3 Max does, as points of one pixel (the
   runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where the
   device has `fillModeNonSolid`, and `pointPolygons` on a portability-subset
   device; elsewhere it fills the triangle.
 - Whether the front and back faces' polygon modes, where they differ, are one:
-  AMD's settings draw both faces in the back's.
+  AMD's settings draw both faces in the back's (read from the renderer), the
+  Apple ones each in its own (measured: the M3 Max passes gl_cases'
+  legacy-polygon-modes, and polygon-point-size, macOS 27.0.1).
 - Whether texture uploads and mipmap generation take the renderer's other
   path (`gldModifyTexSubImage`, `gldGenerateTexMipmaps`): the Apple settings
   alone.
@@ -7386,10 +7387,7 @@ or an older one, says no, and its guests keep NVIDIA's settings. The renderer
 asks once a process, so an app that was running when its VM was saved keeps the
 settings it had, on whatever host the VM resumes: with AMD's on a device that
 draws no last vertex, its flat inputs come from the first, counted, with one
-line in the log. Under AMD's settings glPointSize no longer counts under a
-`GL_POINT` polygon mode, and where the front and the back polygon modes differ
-both faces take the back's, as on a Mac of that driver (read from the renderer,
-macOS 12.7.6 to 26.7.2).
+line in the log.
 
 Its arm64 guests get NVIDIA's settings, or Intel's on an
 Intel host. An arm64 guest on the M3 Max gets NVIDIA's

@@ -686,20 +686,6 @@ it's still slow or wrong with such a build, please tell us, with the log.
 A game that uses a tessellation shader and a geometry shader together still has its shapes worked
 out on the processor. macOS does that on a real Mac too.
 
-## A few things in OpenGL look different after an update
-
-Builds from December 25 on draw OpenGL apps in an Intel Mac guest with less work for your processor,
-where your GPU's driver can do it. macOS then handles two rarely used things in another way, so
-an app that uses one can look different from how it looked before:
-
-- **Shapes drawn as points** (`glPolygonMode` with `GL_POINT`): each corner is a point one pixel
-  wide, and `glPointSize` no longer changes that. Points an app draws as points keep their size.
-- **Different modes for the front and the back of a shape** (`glPolygonMode` for `GL_FRONT` and
-  `GL_BACK`): both sides are drawn in the back's mode.
-
-We read both in the part of macOS that draws OpenGL: it does the same on Macs with some older AMD
-GPUs. If an app looks wrong to you after the update, please tell us its name.
-
 ## LuxMark's heaviest scenes stop with an error
 
 LuxMark renders 3D scenes with very large OpenCL programs. Builds from December 25 on run the
