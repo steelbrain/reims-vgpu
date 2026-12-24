@@ -24,6 +24,7 @@ mod command {
     pub const TRIGGER_SCAN: u8 = 33;
     pub const NEW_SCAN_RESULTS: u8 = 34;
     pub const SCAN_ABORTED: u8 = 35;
+    pub const GET_SURVEY: u8 = 50;
 }
 
 /// The attributes of those commands (NL80211_ATTR_*), beside [`attribute`]'s.
@@ -37,10 +38,12 @@ mod given {
     pub const SCAN_FREQUENCIES: u16 = 44;
     pub const SSID: u16 = 52;
     pub const STA_FLAGS2: u16 = 67;
+    pub const SURVEY_INFO: u16 = 84;
     pub const HIDDEN_SSID: u16 = 126;
     pub const CHANNEL_WIDTH: u16 = 159;
     pub const SPLIT_WIPHY_DUMP: u16 = 174;
     pub const SOCKET_OWNER: u16 = 204;
+    pub const SURVEY_RADIO_STATS: u16 = 218;
 }
 
 /// Generic netlink's own family, which says the number of another by its name.
@@ -286,6 +289,15 @@ impl Wifi {
         }
     }
 
+    /// How long the radio of the interface numbered `index` has sent so far, in milliseconds, all
+    /// that it sends counted. None where its driver doesn't say.
+    pub fn sent_for(&mut self, index: u32) -> Option<u64> {
+        let a = Attributes::default()
+            .number(attribute::IFINDEX, index)
+            .with(given::SURVEY_RADIO_STATS, &[]);
+        sent_for(&self.ask(command::GET_SURVEY, LIST, &a).ok()?)
+    }
+
     /// Deletes one of the service's interfaces, by its number.
     ///
     /// # Errors
@@ -294,6 +306,18 @@ impl Wifi {
         let a = Attributes::default().number(attribute::IFINDEX, index);
         self.ask(command::DEL_INTERFACE, 0, &a).map(drop)
     }
+}
+
+/// The time sent in all of a survey's `answers`: a driver tells it of its radio as a whole, or of
+/// each channel.
+fn sent_for(answers: &[Vec<u8>]) -> Option<u64> {
+    const TIME_TX: u16 = 8; // NL80211_SURVEY_INFO_TIME_TX
+    let of = answers.iter().flat_map(|a| read(a));
+    let of = of.filter(|(kind, _)| *kind == given::SURVEY_INFO);
+    let of = of.flat_map(|(_, survey)| read(survey));
+    let times = of.filter(|(kind, _)| *kind == TIME_TX);
+    let times = times.filter_map(|(_, time)| time.first_chunk().copied().map(u64::from_le_bytes));
+    times.reduce(u64::saturating_add)
 }
 
 /// The beacon: no name, no way to join (it says that it wants a key, and which it doesn't say),
@@ -327,4 +351,26 @@ pub fn addresses() -> Vec<Address> {
             bytes.ok()?.try_into().ok().map(Address)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_survey_s_time_sent_is_that_of_all_its_answers() {
+        let answer = |inner: Attributes| {
+            let a = Attributes::default().number(attribute::IFINDEX, 7);
+            a.nest(given::SURVEY_INFO, &inner).bytes().to_vec()
+        };
+        let time = |ms: u64| Attributes::default().with(8, &ms.to_le_bytes());
+        let none = answer(Attributes::default().number(1, 2437));
+        assert_eq!(sent_for(&[]), None);
+        assert_eq!(sent_for(&[none.clone()]), None);
+        assert_eq!(sent_for(&[answer(time(0))]), Some(0));
+        assert_eq!(
+            sent_for(&[answer(time(1 << 40)), none, answer(time(3))]),
+            Some((1 << 40) + 3)
+        );
+    }
 }

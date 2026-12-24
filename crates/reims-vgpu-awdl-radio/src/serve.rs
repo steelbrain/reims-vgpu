@@ -95,6 +95,9 @@ impl std::fmt::Display for Why {
         match self {
             Why::No(no) => write!(f, "{no}"),
             Why::Tried(Found::Hung) => f.write_str("the Wi-Fi card stopped working with it once"),
+            Why::Tried(Found::Unheard) => {
+                f.write_str("the Wi-Fi card doesn't send frames for all beside a connection")
+            }
             Why::Tried(_) => f.write_str("the Wi-Fi card can't have it beside a connection"),
             Why::Now(why) => f.write_str(why),
         }
@@ -475,6 +478,11 @@ impl Service {
             Why::Tried(Found::Hung) => {
                 "This computer's Wi-Fi card stopped working when AirDrop for a VM was tried on it, so \
                  it stays off here."
+                    .into()
+            }
+            Why::Tried(Found::Unheard) => {
+                "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, and no \
+                 other device would find the VM, as the card doesn't send what is for all of them."
                     .into()
             }
             Why::Tried(_) => "This computer's Wi-Fi card can't carry AirDrop for a VM: it was tried, \

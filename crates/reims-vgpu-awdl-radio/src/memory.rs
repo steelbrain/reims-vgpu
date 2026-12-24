@@ -12,6 +12,8 @@ pub enum Found {
     Can,
     /// They did not.
     Cannot,
+    /// Those for one node did, and those for all did not: no other device would find the guest.
+    Unheard,
     /// The host's connection, or its whole interface, was gone after it, and the card still
     /// worked. A network that went away by itself looks the same, so it takes two of these.
     Lost,
@@ -24,9 +26,10 @@ pub enum Found {
 }
 
 /// The words of the file.
-const WORDS: [(&str, Found); 6] = [
+const WORDS: [(&str, Found); 7] = [
     ("can", Found::Can),
     ("cannot", Found::Cannot),
+    ("unheard", Found::Unheard),
     ("lost", Found::Lost),
     ("hung", Found::Hung),
     ("trying", Found::Trying),
@@ -106,7 +109,7 @@ impl Memory {
     pub fn of(&self, card: &str, release: &str, start: &str) -> Option<Found> {
         match self.last(card)? {
             (Found::Lost, _) => None,
-            (Found::Cannot, when) if when != release => None,
+            (Found::Cannot | Found::Unheard, when) if when != release => None,
             (Found::Trying | Found::TryingAgain, when) => (when != start).then_some(Found::Hung),
             (found, _) => Some(found),
         }
@@ -134,6 +137,8 @@ mod tests {
         assert_eq!(after(&[(Hung, "7.2", "")]), Some(Hung));
         assert_eq!(after(&[(Cannot, "7.3", "")]), Some(Cannot));
         assert_eq!(after(&[(Cannot, "7.2", "")]), None, "another driver");
+        assert_eq!(after(&[(Unheard, "7.3", "")]), Some(Unheard));
+        assert_eq!(after(&[(Unheard, "7.2", "")]), None, "another driver");
         assert_eq!(after(&[(Trying, "7.3", "today")]), None);
         assert_eq!(after(&[(Trying, "7.3", "before")]), Some(Hung));
         assert_eq!(

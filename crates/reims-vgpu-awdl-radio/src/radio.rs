@@ -112,6 +112,11 @@ impl Radio {
         Ok(radio)
     }
 
+    /// How long the card has sent so far, in milliseconds, where its driver says so.
+    pub fn sent_for(&mut self) -> Option<u64> {
+        self.wifi.sent_for(self.owner)
+    }
+
     /// Has the card know the node at `to`, the one not used for the longest making room where the
     /// guest or the card has no more.
     ///

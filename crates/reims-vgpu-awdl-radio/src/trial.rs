@@ -3,7 +3,9 @@
 //! can't may stop altogether, so the card is asked for a scan at the end, which one that works
 //! always answers.
 //!
-//! A try shows that frames go out and that the host's connection stands it. That another node's
+//! A try shows that frames go out and that the host's connection stands it. Whether those for all
+//! went, no outcome says: a card may drop them and call them sent. The time that the card has spent
+//! sending does say it, where its driver counts that. That another node's
 //! frames are heard and acknowledged it can't show, with no other node there.
 
 use std::io;
@@ -26,6 +28,15 @@ use crate::serve::{self, now};
 const FRAMES: Duration = Duration::from_secs(3);
 /// How long the interfaces stay beside a connection, which takes a while to be found lost.
 const STANDS: Duration = Duration::from_secs(3);
+/// The frames by which the card's time is looked at: how many go one after the other, how far
+/// apart, how long each is, and how long a card has for them, which may keep those for all until a
+/// beacon.
+const MANY: u16 = 14;
+const APART: Duration = Duration::from_millis(10);
+const LONG: usize = 1400;
+const WINDOW: Duration = Duration::from_millis(350);
+/// The least time, in milliseconds, that sending them takes: half of what they take at 12 Mbit/s.
+const LEAST: u64 = 6;
 /// How long a card that doesn't answer may take to come back to itself: a driver starts one that
 /// stopped again.
 const RECOVERS: Duration = Duration::from_secs(5);
@@ -97,9 +108,70 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
     }
 }
 
-/// Sends frames for all and for a node that isn't there, and says whether they went: whether the
-/// outcome of one for the node came, as not every driver tells that of a group's.
-fn frames(place: Place, packets: &Packets) -> io::Result<bool> {
+/// What the card sent for in the same time with nothing to send, with frames for all, and with
+/// frames for one node, in milliseconds.
+#[derive(Default)]
+struct Sent {
+    nothing: Vec<u64>,
+    /// Action frames, then data.
+    all: [Vec<u64>; 2],
+    one: u64,
+}
+
+impl Sent {
+    /// Whether frames for all go out. None where nothing says so: a count that frames for one node
+    /// don't move says nothing of those for all.
+    fn goes_out(self) -> Option<bool> {
+        // The one in the middle, as the host's own frames count too.
+        let middle = |mut of: Vec<u64>| {
+            of.sort_unstable();
+            of.get(of.len() / 2).copied().unwrap_or(0)
+        };
+        let least = middle(self.nothing).saturating_add(LEAST);
+        if self.all.into_iter().all(|kind| middle(kind) >= least) {
+            return Some(true);
+        }
+        (self.one >= least).then_some(false)
+    }
+}
+
+/// Looks at how long the card sends for with frames for all and for `nobody`. None where its driver
+/// doesn't say.
+fn time(radio: &mut Radio, packets: &Packets, nobody: Address) -> Option<Sent> {
+    let own = radio.address;
+    // Of no maker's kind, and no packet: a node that hears them leaves them.
+    let action = [&[127, 2, 0, 0][..], &[0; LONG]].concat();
+    let action = radiotap::write(&write_action(Address::ALL, own, &action), true);
+    let data = radiotap::write(&write_data(Address::ALL, own, 0, &[0; LONG]), true);
+    let one = radiotap::write(&write_data(nobody, own, 0, &[0; LONG]), false);
+    let mut window = |frame: Option<&[u8]>| {
+        let end = serve::after(WINDOW);
+        let before = radio.sent_for()?;
+        for _ in 0..MANY {
+            if let Some(frame) = frame {
+                packets.send(frame);
+            }
+            sleep(APART);
+        }
+        sleep(end.saturating_duration_since(now()));
+        Some(radio.sent_for()?.saturating_sub(before))
+    };
+    let mut sent = Sent::default();
+    for _ in 0..3 {
+        sent.nothing.push(window(None)?);
+        for (kind, frame) in sent.all.iter_mut().zip([&action, &data]) {
+            kind.push(window(Some(frame))?);
+        }
+    }
+    // Last, as a card tries each of these for long.
+    sent.one = window(Some(&one))?;
+    Some(sent)
+}
+
+/// Sends frames for all and for a node that isn't there, and says what the card can: whether the
+/// outcome of one for the node came, as not every driver tells that of a group's, and whether those
+/// for all go out.
+fn frames(place: Place, packets: &Packets) -> io::Result<Found> {
     let (own, nobody) = (random()?, random()?);
     let beside = connected(&place.card, &place.there);
     let mut radio = Radio::make(place, own, packets, 0)?;
@@ -124,12 +196,20 @@ fn frames(place: Place, packets: &Packets) -> io::Result<bool> {
             sleep(Duration::from_millis(5));
         }
     }
+    let stood = serve::after(STANDS);
+    // Asked twice before it is no: the host may have sent much just then.
+    let mut dropped = || time(&mut radio, packets, nobody)?.goes_out().map(|goes| !goes);
+    let unheard = came && dropped() == Some(true) && dropped() == Some(true);
     if came && beside {
-        sleep(STANDS);
+        sleep(stood.saturating_duration_since(now()));
     }
     let stands = radio.stands(0).is_ok();
     radio.end();
-    Ok(came && stands)
+    Ok(match (came && stands, unheard) {
+        (false, _) => Found::Cannot,
+        (true, true) => Found::Unheard,
+        (true, false) => Found::Can,
+    })
 }
 
 /// Whether an error of the kernel's says nothing about the card: Wi-Fi that is switched off, or a
@@ -165,8 +245,7 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
         return Ok(Found::Lost);
     }
     match sent {
-        Ok(true) => Ok(Found::Can),
-        Ok(false) => Ok(Found::Cannot),
+        Ok(found) => Ok(found),
         Err(e) if passes(&e) => Err(e.to_string()),
         Err(e) => {
             log::warn!("the Wi-Fi card doesn't take the direct link: {e}");
@@ -178,6 +257,25 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_for_all_that_take_no_time_do_not_go_out() {
+        let goes = |nothing: [u64; 3], action: [u64; 3], data: [u64; 3], one| {
+            let all = [action.into(), data.into()];
+            let nothing = nothing.into();
+            Sent { nothing, all, one }.goes_out()
+        };
+        let (none, some) = ([0, 1, 0], [13, 14, 13]);
+        assert_eq!(goes(none, some, some, 90), Some(true));
+        assert_eq!(goes(none, none, none, 90), Some(false));
+        assert_eq!(goes(none, some, none, 90), Some(false), "data alone");
+        assert_eq!(goes(none, none, none, 1), None, "a count that stands");
+        // The host's own frames, all the while and for a moment.
+        assert_eq!(goes([80; 3], [94; 3], [93; 3], 170), Some(true));
+        assert_eq!(goes([80; 3], [80; 3], [81; 3], 170), Some(false));
+        assert_eq!(goes([0, 70, 0], [0, 0, 70], none, 90), Some(false));
+        assert_eq!(goes([0, 70, 0], some, some, 90), Some(true));
+    }
 
     #[test]
     fn an_error_that_passes_is_not_the_card_s() {
