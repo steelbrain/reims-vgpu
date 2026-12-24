@@ -620,14 +620,15 @@ Someone reported that RuneLite's 117 HD plugin doesn't draw properly in a VM. Th
 virtual GPU refusing two pairs of the plugin's shaders because their parts passed each other values
 of different types, such as a whole number that the next part reads as a fraction. OpenGL on a real
 Mac accepts that. When our GPU refused it, macOS drew the scene on the processor instead of your
-GPU, which gives the right picture but far too slowly for a game.
+GPU.
 
-We drew a test scene of 540,000 vertices with such a mismatch on a Radeon 780M. A frame now takes
-about 2 ms, as long as the same scene without the mismatch.
+We drew a test scene of 540,000 vertices with such a mismatch on a Radeon 780M, in two versions. A
+frame took 0.6 to 0.7 seconds, and in one version the colours came out wrong. Builds from
+December 25 on draw both on the GPU, with the right colours, in about 1.5 ms a frame, as long as
+the same scene takes without the mismatch.
 
-Builds from December 25 on accept these shaders. Update reims-ctl, then shut the VM down and start
-it again. We haven't run the plugin itself, so if it's still slow with such a build, please tell us,
-with the log.
+Update reims-ctl, then shut the VM down and start it again. We haven't run the plugin itself, so if
+it's still slow or wrong with such a build, please tell us, with the log.
 
 A game that uses a tessellation shader and a geometry shader together still has its shapes worked
 out on the processor. macOS does that on a real Mac too.
