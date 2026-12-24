@@ -3067,9 +3067,8 @@ mod tests {
         // Where the buttons are, the pictures until they go, how far across the pointer is, and was
         // at each press.
         type Shows = (Vec<u32>, u32, Value, Vec<Value>);
-        let state = Arc::new(Mutex::new(
-            (vec![20], u32::MAX, Value::Null, Vec::new()) as Shows
-        ));
+        let first: Shows = (vec![20], u32::MAX, Value::Null, Vec::new());
+        let state = Arc::new(Mutex::new(first));
         let shown = state.clone();
         fake_qmp(&socket, move |asked| {
             let mut now = shown.lock().unwrap();
