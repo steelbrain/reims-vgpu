@@ -199,6 +199,22 @@ fn a_refusal_says_what_to_do_about_it() {
     assert!(!line.contains("SSH"), "{line}");
 }
 
+/// A VM that runs with the card isn't told that this session may not have it, as where `show` runs
+/// over SSH and the VM was started at the desktop. Any other thing in the way is told of it too.
+#[test]
+fn a_running_vm_with_the_card_is_not_told_of_this_session() {
+    let halves = |no| Halves {
+        wifi: Err(no),
+        bluetooth: Ok(()),
+    };
+    for no in [NoWifi::NotPermitted, NoWifi::NobodyAtTheComputer] {
+        assert!(as_it_runs(halves(no), || true).wifi.is_ok());
+        assert_eq!(as_it_runs(halves(no), || false), halves(no));
+    }
+    let gone = halves(NoWifi::NotRunning);
+    assert_eq!(as_it_runs(gone, || panic!("asked of QEMU")), gone);
+}
+
 /// A VM with its network off gets no Wi-Fi, and one on a QEMU without the card none either; its
 /// Bluetooth is a matter of its own: the adapter first, then QEMU's, then the service.
 #[test]

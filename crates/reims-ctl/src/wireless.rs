@@ -600,6 +600,22 @@ fn of(vm: &Vm, host: Host) -> Option<Result<Halves, Refusal>> {
     vm.config.wireless.then(|| halves_of(vm, host))
 }
 
+/// `halves`, asked from this session, for a VM that may run already: one whose QEMU `has_the_card`
+/// was let have the host's Wi-Fi as it started, whatever this session may.
+fn as_it_runs(halves: Halves, has_the_card: impl Fn() -> bool) -> Halves {
+    let wifi = match halves.wifi {
+        Err(NoWifi::NotPermitted | NoWifi::NobodyAtTheComputer) if has_the_card() => Ok(()),
+        wifi => wifi,
+    };
+    Halves { wifi, ..halves }
+}
+
+/// Whether `vm` runs with the Wi-Fi card, by its QEMU's command.
+fn runs_with_the_card(vm: &Vm) -> bool {
+    let command = crate::runtime::pid(vm).and_then(crate::os::cmdline);
+    command.is_some_and(|c| String::from_utf8_lossy(&c).contains(WIFI_DEVICE))
+}
+
 /// The devices a start of `vm` on `host` gives it.
 pub fn given(vm: &Vm, host: Host) -> Given {
     match of(vm, host) {
@@ -630,7 +646,7 @@ fn airdrop_lacks(vm: &Vm, halves: Halves, host: Host) -> Option<airdrop::No> {
 /// Whether `vm`, with wireless on, has AirDrop on `host`, and why not; None where nothing is to be
 /// said of it.
 pub fn airdrop_says(vm: &Vm, host: Host) -> Option<String> {
-    let halves = of(vm, host)?.ok()?;
+    let halves = as_it_runs(of(vm, host)?.ok()?, || runs_with_the_card(vm));
     airdrop_with(vm.config.profile, halves, host).map(|a| a.says())
 }
 
@@ -729,6 +745,7 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
     }
     let said = match of(vm, host) {
         Some(Ok(halves)) => {
+            let halves = as_it_runs(halves, || runs_with_the_card(vm));
             let renewal = halves.bluetooth.is_ok().then(bluetooth_sharing::renewal);
             let mut said = missing(halves);
             if halves.wifi.is_ok() {
