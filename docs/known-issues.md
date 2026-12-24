@@ -460,7 +460,8 @@ wireless on ([AirDrop](wireless.md#airdrop)).
 
 The iPhone Mirroring app opens in an Intel Mac VM, but it says "Unable to Connect to iPhone". Apple
 allows it only on Macs with Apple silicon or a T2 chip. The app opens because the VM has the model
-of an iMac with a T2 chip, but the VM has no such chip.
+of an iMac with a T2 chip, but the VM has no such chip. A user told us of this; we haven't tried to
+pair an iPhone with the app ourselves.
 
 ## An Intel Mac VM's disk can still pause for a moment while macOS writes a lot of new data
 
