@@ -58,8 +58,11 @@ pub fn driver_s(only: Option<u32>) -> io::Result<(String, bool)> {
     Ok(told(&said))
 }
 
-/// The line for cards of so many channels each, with a place for the link or none.
-fn told(said: &[(u32, Result<(u8, u32), No>)]) -> (String, bool) {
+/// How many channels a card has, and its place for the link or why it has none.
+type Said = (u32, Result<(u8, u32), No>);
+
+/// The line for these cards, and whether one of them can.
+fn told(said: &[Said]) -> (String, bool) {
     if said.iter().any(|(channels, p)| p.is_ok() && *channels > 1) {
         let says =
             "This computer's Wi-Fi card can carry AirDrop for a VM beside its own connection.";
