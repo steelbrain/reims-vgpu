@@ -27,7 +27,10 @@ fn read(image: &[u8], kind: u8) -> Vec<(Vec<u8>, Vec<u8>, [u8; 7])> {
     let paths = u32::from_le_bytes(d[140..144].try_into().unwrap());
     assert_eq!(at(image, paths)[2..6], start.to_le_bytes());
     let paths = u32::from_be_bytes(d[148..152].try_into().unwrap());
-    assert_eq!(at(image, paths)[2..8], [&start.to_be_bytes()[..], &[0, 1]].concat());
+    assert_eq!(
+        at(image, paths)[2..8],
+        [&start.to_be_bytes()[..], &[0, 1]].concat()
+    );
     let folder = &at(image, start)[..long];
     let (mut found, mut i) = (Vec::new(), 0);
     while i < long {
@@ -36,7 +39,10 @@ fn read(image: &[u8], kind: u8) -> Vec<(Vec<u8>, Vec<u8>, [u8; 7])> {
             i = (i + 1).next_multiple_of(SECTOR);
             continue;
         }
-        assert!(i % SECTOR + usize::from(r[0]) <= SECTOR, "a record across two sectors");
+        assert!(
+            i % SECTOR + usize::from(r[0]) <= SECTOR,
+            "a record across two sectors"
+        );
         let name = r[33..33 + usize::from(r[32])].to_vec();
         let (from, bytes) = (u32_at(r, 2), u32_at(r, 10) as usize);
         if r[25] & 2 != 0 {
@@ -137,8 +143,14 @@ fn a_file_that_is_not_whole_is_refused() {
         write(&mut files, to, 0, &|| false).map_err(|e| e.to_string())
     };
     disc("FOUR").unwrap();
-    assert_eq!(disc("three").unwrap_err(), "log.txt is longer than its length says");
-    assert_eq!(disc("one").unwrap_err(), "log.txt is shorter than its length says");
+    assert_eq!(
+        disc("three").unwrap_err(),
+        "log.txt is longer than its length says"
+    );
+    assert_eq!(
+        disc("one").unwrap_err(),
+        "log.txt is shorter than its length says"
+    );
     #[cfg(target_os = "linux")]
     {
         let mut proc = opened(&[PathBuf::from("/proc/version")]).unwrap();
@@ -156,8 +168,13 @@ fn a_file_that_is_not_whole_is_refused() {
     }
     let files = opened(std::slice::from_ref(&file)).unwrap();
     refuse_no_room(&files, &dir, 2 << 20).unwrap();
-    let e = refuse_no_room(&files, &dir, 1 << 20).unwrap_err().to_string();
-    assert!(e.starts_with("not enough space to send them: the copy takes"), "{e}");
+    let e = refuse_no_room(&files, &dir, 1 << 20)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with("not enough space to send them: the copy takes"),
+        "{e}"
+    );
 }
 
 /// A VM gets a drive with its first disc, whole before macOS sees it, and each further disc in

@@ -148,7 +148,11 @@ fn folder(at: u32, files: &[(Vec<u8>, u32, u32, i64)], now: i64) -> Vec<u8> {
     files.sort();
     let mut out = Vec::new();
     // Itself and the one above it, the same, whose length is known last.
-    let own = |bytes: u32| [[0u8], [1]].map(|id| record(&id, at, bytes, now, true)).concat();
+    let own = |bytes: u32| {
+        [[0u8], [1]]
+            .map(|id| record(&id, at, bytes, now, true))
+            .concat()
+    };
     out.extend(own(0));
     for (name, at, bytes, changed) in files {
         let r = record(name, *at, *bytes, *changed, false);
@@ -241,14 +245,32 @@ fn head(files: &[(&str, u64, i64)], now: i64) -> Result<(Vec<u8>, Vec<u32>)> {
     let all = u32::try_from(next).context("the files are too much for a disc")?;
     let (short, long) = (listed(&starts, false, first), listed(&starts, true, second));
     let mut out = vec![0; 16 * SECTOR];
-    out.extend(descriptor(false, all, first, short.len() as u32, paths, now));
-    out.extend(descriptor(true, all, second, long.len() as u32, paths + 2, now));
+    out.extend(descriptor(
+        false,
+        all,
+        first,
+        short.len() as u32,
+        paths,
+        now,
+    ));
+    out.extend(descriptor(
+        true,
+        all,
+        second,
+        long.len() as u32,
+        paths + 2,
+        now,
+    ));
     out.extend(b"\xffCD001\x01");
     for at in [first, second] {
         for big in [false, true] {
             out.resize(out.len().next_multiple_of(SECTOR), 0);
             let mut p = PATHS;
-            p[2..6].copy_from_slice(&if big { at.to_be_bytes() } else { at.to_le_bytes() });
+            p[2..6].copy_from_slice(&if big {
+                at.to_be_bytes()
+            } else {
+                at.to_le_bytes()
+            });
             p[6..8].copy_from_slice(&if big { [0, 1] } else { [1, 0] });
             out.extend(p);
         }
