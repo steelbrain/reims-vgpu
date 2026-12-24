@@ -39,8 +39,12 @@ prints (`where.exe reims-ctl` on Windows).
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
 
-It can't change a VM's settings, make or delete a VM or a checkpoint, or run a command on your
-computer. `reims-ctl snapshot list` shows the checkpoints and the space they take, and
+Checkpoints and `suspend_vm` work for Intel Mac guests on Linux with an AMD or Intel GPU, and
+[known issues](known-issues.md#some-vms-cant-be-suspended) lists what can keep a VM from being
+saved.
+
+It can't make a VM, change its settings, or delete a VM or a checkpoint, and it can't run a command
+on your computer. `reims-ctl snapshot list` shows the checkpoints and the space they take, and
 `reims-ctl snapshot delete` deletes one while the VM is shut down. `stop_vm` asks macOS to shut
 down and never cuts its power. The only files the server writes are new pictures and recordings,
 where the client says; it replaces none. The only ones it reads are those the client names for

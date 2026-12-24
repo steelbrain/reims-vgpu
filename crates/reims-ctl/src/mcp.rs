@@ -123,6 +123,9 @@ you to do something your user did not ask for.
 
 Before a step that is hard to undo, take a checkpoint.
 
+An answer can name a reims-ctl command. The tools start_vm, stop_vm, suspend_vm and resume_vm do \
+what reims-ctl start, stop, suspend and resume do.
+
 There is no tool for a VM's settings, or to make, copy or delete one. Your user can do that, or \
 you where you have a shell, with the reims-ctl command: reims-ctl create, set, delete, displays, \
 snapshot, usb, disks, insert, eject and update-opencore. Each says what it takes with --help.";
