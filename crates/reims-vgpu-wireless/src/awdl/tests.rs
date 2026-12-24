@@ -28,7 +28,7 @@ impl Guest {
             count.fetch_add(1, Ordering::Relaxed);
         };
         Guest {
-            awdl: Awdl::new(wake, connect).unwrap(),
+            awdl: Awdl::new(wake, connect, Channels::C44).unwrap(),
             woken,
             events: Vec::new(),
         }
@@ -182,7 +182,7 @@ fn sent(event: &[u8]) -> u32 {
 
 #[test]
 fn two_guests_hear_each_other_s_frames_and_packets() {
-    let hub = Hub::new(0);
+    let hub = Hub::new(6, 0);
     let (mut one, mut two) = (Guest::on(&hub, 1), Guest::on(&hub, 2));
     one.turn_on(ONE);
     two.turn_on(TWO);
@@ -251,7 +251,7 @@ fn a_guest_with_no_service_is_told_so_and_can_ask_again() {
 
 #[test]
 fn a_service_that_ends_takes_awdl_off_and_a_new_one_brings_it_back() {
-    let hub = Hub::new(0);
+    let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     guest.turn_on(ONE);
     // The service's end of the stream, as its process ends.
@@ -264,7 +264,7 @@ fn a_service_that_ends_takes_awdl_off_and_a_new_one_brings_it_back() {
 
 #[test]
 fn what_the_guest_asks_before_the_radio_is_there_is_asked_after() {
-    let hub = Hub::new(0);
+    let hub = Hub::new(6, 0);
     let mut two = Guest::on(&hub, 2);
     two.turn_on(TWO);
     let one = Guest::on(&hub, 1);
@@ -294,7 +294,7 @@ fn a_malformed_request_is_dropped() {
 
 #[test]
 fn the_host_is_woken_for_events_while_frames_wait_and_for_what_the_link_held_back() {
-    let hub = Hub::new(0);
+    let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     guest.turn_on(ONE);
     let woken = |guest: &Guest, before: usize| {
@@ -338,8 +338,37 @@ fn a_guest_that_asks_and_never_listens_fills_no_memory() {
 }
 
 #[test]
+fn a_guest_is_told_of_the_radio_s_channels_and_put_on_those_alone() {
+    let clock_s = |channel: u8| {
+        let mut guest = Guest::on(&Hub::new(channel, 0), 1);
+        guest.awdl.request(&power(1, ONE));
+        let (state, _) = guest.state();
+        (state == RWL_AWDL_ON).then(|| {
+            let clock = guest.event(RWL_AWDL_EVENT_CLOCK, |_| true);
+            clock[offset_of!(RwlAwdlClock, windows) + offset_of!(RwlAwdlChannel, channel)]
+        })
+    };
+    // The guests here were told of 44.
+    assert_eq!([6, 44, 149].map(clock_s), [Some(6), Some(44), None]);
+
+    let folder = std::env::temp_dir().join(format!("rvg-awdl-{}", std::process::id()));
+    let path = folder.to_str().unwrap();
+    assert_eq!(channels_at(path), Channels::default(), "no service");
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    thread("test-air", move || {
+        // One that ends at a question it doesn't know, and one that answers.
+        drop(listener.accept());
+        let _ = Hub::new(6, 0).listen(&listener);
+    })
+    .unwrap();
+    assert_eq!(channels_at(path), Channels::default());
+    assert_eq!(channels_at(path), Channels::C44.and(Channels::C149));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_reset_forgets_the_guest() {
-    let hub = Hub::new(0);
+    let hub = Hub::new(6, 0);
     let mut guest = Guest::on(&hub, 1);
     guest.turn_on(ONE);
     guest.event(RWL_AWDL_EVENT_CLOCK, |_| true);

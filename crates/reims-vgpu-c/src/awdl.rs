@@ -73,7 +73,8 @@ unsafe fn live<'a>(awdl: *const RvgAwdl, call: &'static str) -> &'a Awdl {
 }
 
 /// A new AWDL, which the guest has not turned on yet. The radio's service may be away: it is asked
-/// for each time the guest turns AWDL on, and the guest is told where there is none. Refusals:
+/// for each time the guest turns AWDL on, and the guest is told where there is none. It is asked
+/// once here for the radio's channels (rvg_awdl_channels), and waited for 2 s at most. Refusals:
 /// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket or one not in UTF-8, no wake, a
 /// radio this host has none of), RVG_ERR_HOST_RESOURCES (no thread). Calls back: never.
 ///
@@ -124,6 +125,7 @@ unsafe fn create(config: *const RvgAwdlConfig, awdl: *mut *mut RvgAwdl) -> RvgSt
             ffi::host_call("wake", || unsafe { wake(ctx) });
         },
         reims_vgpu_wireless::awdl::service_at(socket),
+        reims_vgpu_wireless::awdl::channels_at(socket),
     );
     let inner = match made {
         Ok(inner) => inner,
@@ -161,6 +163,22 @@ pub unsafe extern "C" fn rvg_awdl_reset(awdl: *mut RvgAwdl) {
     ffi::export(|| {
         // SAFETY: the caller's contract.
         unsafe { live(awdl, "rvg_awdl_reset") }.reset();
+    })
+}
+
+/// The channels beside 6 that the host may put the radio on for the guest, the wire's
+/// RWL_AWDL_CHANNEL_* bits, the same for the handle's life. 0, also where the radio's service did
+/// not answer at the create, is channel 6 alone. The radio stays on one channel for as long as
+/// AWDL is on, and the clock events say which. On any thread. Calls back: never.
+///
+/// # Safety
+/// `awdl` is a live AWDL handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_awdl_channels(awdl: *const RvgAwdl) -> u32 {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let a = unsafe { live(awdl, "rvg_awdl_channels") };
+        a.channels().0.into()
     })
 }
 
@@ -309,6 +327,7 @@ mod tests {
         (on[16], on[20], on[25]) = (1, 2, 7);
         // SAFETY: `a` is live until its release, and each buffer has the bytes named.
         unsafe {
+            assert_eq!(rvg_awdl_channels(a), 0);
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), buf.len()), 0);
             rvg_awdl_request(a, std::ptr::null(), 0);
             rvg_awdl_request(a, on.as_ptr(), on.len());

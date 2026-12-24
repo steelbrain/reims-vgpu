@@ -26,7 +26,7 @@ use parking_lot::{Condvar, Mutex};
 use reims_vgpu_awdl::Address;
 use reims_vgpu_awdl::end::{Counts, End, Event};
 use reims_vgpu_awdl::frame::{IPV6, LONGEST_PACKET, Refused};
-use reims_vgpu_awdl::service::{Inbox, Order, Report};
+use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
 
 use records::{Asked, Request, State as Told};
 
@@ -77,6 +77,50 @@ pub fn service_at(path: &str) -> impl Fn() -> io::Result<Link> + Send + 'static 
     }
 }
 
+/// The longest the service is waited for as the VM starts, systemd starting it first: one that
+/// doesn't answer is as one that isn't there.
+#[cfg(unix)]
+const ANSWERS: Duration = Duration::from_secs(2);
+
+/// The channels beside 6 that the radio of the service at `path` may be put on, or none where no
+/// service answers. It is asked for them alone, and the radio stays as it is.
+#[cfg(unix)]
+pub fn channels_at(path: &str) -> Channels {
+    let ask = || -> io::Result<Option<Channels>> {
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        stream.set_write_timeout(Some(UNREAD))?;
+        stream.write_all(&Order::Which.bytes())?;
+        let end = now() + ANSWERS;
+        let mut inbox = Inbox::default();
+        let mut buffer = [0; 64];
+        loop {
+            let left = end.saturating_duration_since(now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            stream.set_read_timeout(Some(left))?;
+            let len = stream.read(&mut buffer)?;
+            if len == 0 {
+                return Ok(None);
+            }
+            inbox.take(&buffer[..len]);
+            if let Some(message) = inbox.message().map_err(|_| io::ErrorKind::InvalidData)? {
+                return Ok(match Report::read(&message) {
+                    Some(Report::May(channels)) => Some(channels),
+                    _ => None,
+                });
+            }
+        }
+    };
+    ask().ok().flatten().unwrap_or_default()
+}
+
+/// No service runs on this host.
+#[cfg(not(unix))]
+pub fn channels_at(_: &str) -> Channels {
+    Channels::default()
+}
+
 /// No service runs on this host.
 #[cfg(not(unix))]
 pub fn service_at(_: &str) -> impl Fn() -> io::Result<Link> + Send + 'static {
@@ -108,6 +152,8 @@ enum Power {
 
 struct State {
     connect: Connect,
+    /// The channels the guest was told, beside 6.
+    channels: Channels,
     power: Power,
     /// The stream while there is one, and its number, so that a word of an older one is told
     /// apart.
@@ -160,7 +206,8 @@ fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<()> {
 }
 
 impl Awdl {
-    /// AWDL the guest has not turned on yet. `connect` makes a stream to the service with the
+    /// AWDL the guest has not turned on yet, which is told of `channels` for good, those
+    /// [`channels_at`] gives. `connect` makes a stream to the service with the
     /// radio each time the guest turns it on. `wake` is called, on any thread and under no lock of
     /// this device's, as an event comes where none waits to be taken, or a frame where none does.
     ///
@@ -169,10 +216,12 @@ impl Awdl {
     pub fn new(
         wake: impl Fn() + Send + Sync + 'static,
         connect: impl Fn() -> io::Result<Link> + Send + 'static,
+        channels: Channels,
     ) -> io::Result<Awdl> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 connect: Box::new(connect),
+                channels,
                 power: Power::Off,
                 write: None,
                 stream: 0,
@@ -188,6 +237,11 @@ impl Awdl {
         let clock = Arc::clone(&shared);
         thread("reims-vgpu.awdl", move || clock.keep_time())?;
         Ok(Awdl { shared })
+    }
+
+    /// The channels beside 6 that the radio may be put on, the same as long as this is.
+    pub fn channels(&self) -> Channels {
+        self.shared.state.lock().channels
     }
 
     /// Takes one of the guest's requests, a record of the wire. A malformed one is dropped.
@@ -409,7 +463,7 @@ impl State {
 
     fn connect(&mut self, address: Address, shared: &Arc<Shared>) -> io::Result<()> {
         let mut link = (self.connect)()?;
-        link.write.write_all(&Order::Join(address).bytes())?;
+        link.write.write_all(&Order::Join(address, self.channels).bytes())?;
         self.stream += 1;
         let stream = self.stream;
         let read = std::mem::replace(&mut link.read, Box::new(io::empty()));

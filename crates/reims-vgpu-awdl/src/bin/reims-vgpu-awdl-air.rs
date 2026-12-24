@@ -1,6 +1,7 @@
-//! `reims-vgpu-awdl-air SOCKET [LOSE]`: a made-up air for the guests of one computer
+//! `reims-vgpu-awdl-air SOCKET [LOSE [CHANNEL]]`: a made-up air for the guests of one computer
 //! ([`reims_vgpu_awdl::hub`]). Each QEMU whose reims-wlan device has AWDL over SOCKET is a radio on
-//! it. One frame in LOSE is lost, or none. The proof boots' alone: it touches no radio.
+//! it, on CHANNEL, which is 6, 44 or 149, and 6 where none is given. One frame in LOSE is lost, or
+//! none. The proof boots' alone: it touches no radio.
 //!
 //! It makes SOCKET, readable and writable by its own user alone, and goes on until it is ended.
 //! Every 10 s in which frames passed, it says how many.
@@ -14,11 +15,14 @@ use reims_vgpu_awdl::hub::Hub;
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let (Some(socket), Ok(lose)) = (args.next(), args.next().map_or(Ok(0), |n| n.parse())) else {
-        eprintln!("usage: reims-vgpu-awdl-air SOCKET [LOSE]");
+    let socket = args.next();
+    let lose = args.next().map_or(Ok(0), |n| n.parse());
+    let channel = args.next().map_or(Ok(6), |n| n.parse());
+    let (Some(socket), Ok(lose), Ok(channel @ (6 | 44 | 149))) = (socket, lose, channel) else {
+        eprintln!("usage: reims-vgpu-awdl-air SOCKET [LOSE [6 | 44 | 149]]");
         return ExitCode::from(2);
     };
-    match run(&socket, lose) {
+    match run(&socket, channel, lose) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("reims-vgpu-awdl-air: {error}");
@@ -27,11 +31,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(socket: &str, lose: u32) -> std::io::Result<()> {
+fn run(socket: &str, channel: u8, lose: u32) -> std::io::Result<()> {
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     println!("reims-vgpu-awdl-air: ready");
-    let hub = Hub::new(lose);
+    let hub = Hub::new(channel, lose);
     let told = hub.clone();
     #[allow(
         clippy::disallowed_types,

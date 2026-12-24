@@ -16,11 +16,43 @@ use crate::template::Served;
 /// body, with this message's own fields before it.
 pub const LONGEST: usize = crate::frame::LONGEST_BODY + 24 + 16;
 
+/// The channels beside 6 on which the link's nodes meet, those in the 5 GHz band, that a radio may
+/// be put on: a bit each, as the device's wire has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Channels(pub u8);
+
+impl Channels {
+    /// Channel 44.
+    pub const C44: Channels = Channels(1);
+    /// Channel 149.
+    pub const C149: Channels = Channels(2);
+
+    /// These and `other`.
+    #[must_use]
+    pub fn and(self, other: Channels) -> Channels {
+        Channels(self.0 | other.0)
+    }
+
+    /// Whether a guest that was told these plans for `channel` too. Every one does for channel 6.
+    pub fn has(self, channel: u8) -> bool {
+        let bit = match channel {
+            6 => return true,
+            44 => Channels::C44,
+            149 => Channels::C149,
+            _ => return false,
+        };
+        self.0 & bit.0 != 0
+    }
+}
+
 /// A message to the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
-    /// Put a radio on the air for a node at this address.
-    Join(Address),
+    /// Say which channels the radio may be put on. It is put on none for it.
+    Which,
+    /// Put a radio on the air for a node at this address, whose guest was told these channels: it
+    /// is on one of them, or on channel 6, for as long as this stream has it.
+    Join(Address, Channels),
     /// Send this frame.
     Send {
         /// What its outcome is named by.
@@ -35,6 +67,8 @@ pub enum Order {
 /// A message from the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
+    /// The channels the radio may be put on.
+    May(Channels),
     /// The radio is on the air, and serves this.
     Joined(Served),
     /// It can't be now: the host's own connection needs the radio, or another guest has it.
@@ -85,7 +119,8 @@ impl Order {
     /// The message's bytes.
     pub fn bytes(&self) -> Vec<u8> {
         match self {
-            Order::Join(address) => message(1, &[&address.0]),
+            Order::Which => message(3, &[]),
+            Order::Join(address, channels) => message(1, &[&address.0, &[channels.0]]),
             Order::Send { number, one, bytes } => {
                 message(2, &[&number.to_le_bytes(), &[u8::from(*one)], bytes])
             }
@@ -96,7 +131,8 @@ impl Order {
     pub fn read(bytes: &[u8]) -> Option<Order> {
         let mut r = Reader::new(bytes);
         let order = match r.u8()? {
-            1 => Order::Join(r.address()?),
+            1 => Order::Join(r.address()?, Channels(r.u8()?)),
+            3 => Order::Which,
             2 => {
                 return Some(Order::Send {
                     number: r.array().map(u64::from_le_bytes)?,
@@ -114,6 +150,7 @@ impl Report {
     /// The message's bytes.
     pub fn bytes(&self) -> Vec<u8> {
         match self {
+            Report::May(channels) => message(6, &[&[channels.0]]),
             Report::Joined(s) => message(1, &[&[s.channel], &s.slots.0.to_le_bytes()]),
             Report::Busy => message(2, &[]),
             Report::Refused => message(3, &[]),
@@ -159,6 +196,7 @@ impl Report {
                 number: r.array().map(u64::from_le_bytes)?,
                 heard: flag(&mut r)?,
             },
+            6 => Report::May(Channels(r.u8()?)),
             _ => return None,
         };
         r.is_empty().then_some(report)
@@ -211,7 +249,8 @@ mod tests {
     fn each_message_reads_back() {
         let bytes = vec![0xd0; 30];
         for order in [
-            Order::Join(Address([2, 0, 0, 0, 0, 1])),
+            Order::Which,
+            Order::Join(Address([2, 0, 0, 0, 0, 1]), Channels::C149),
             Order::Send {
                 number: 1 << 40,
                 one: true,
@@ -225,6 +264,7 @@ mod tests {
             slots: Slots(0x8001),
         };
         for report in [
+            Report::May(Channels::C44.and(Channels::C149)),
             Report::Joined(served),
             Report::Busy,
             Report::Refused,
@@ -247,6 +287,14 @@ mod tests {
         ] {
             assert_eq!(Report::read(&whole(&report.bytes())), Some(report));
         }
+    }
+
+    #[test]
+    fn every_guest_plans_for_channel_6_and_for_what_it_was_told() {
+        let has = |c: Channels| [6, 44, 149, 36, 0].map(|channel| c.has(channel));
+        assert_eq!(has(Channels::default()), [true, false, false, false, false]);
+        assert_eq!(has(Channels::C44), [true, true, false, false, false]);
+        assert_eq!(has(Channels(0xff)), [true, true, true, false, false]);
     }
 
     #[test]
@@ -275,6 +323,8 @@ mod tests {
             &[][..],
             &[9],
             &[1, 2, 3],
+            &[3, 0],
+            &[6],
             &[2, 0],
             &[5, 0, 0, 0, 0, 0, 0, 0, 0, 2],
         ] {

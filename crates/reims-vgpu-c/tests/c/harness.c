@@ -663,6 +663,7 @@ static void check_awdl(void) {
     c.socket = "/nonexistent/air";
 #ifndef _WIN32
     CHECK_STATUS(rvg_awdl_create(&c, &a), RVG_OK);
+    CHECK(rvg_awdl_channels(a) == 0);
     CHECK(rvg_awdl_next_event(a, buf, sizeof buf) == 0);
     rvg_awdl_request(a, on, sizeof on);
     CHECK(awdl_wakes == 1);
@@ -677,6 +678,7 @@ static void check_awdl(void) {
     (void)on;
     CHECK(sizeof buf > 0 && awdl_wakes == 0);
     CHECK(rvg_awdl_request != NULL && rvg_awdl_next_event != NULL);
+    CHECK(rvg_awdl_channels != NULL);
     CHECK(rvg_awdl_send != NULL && rvg_awdl_receive != NULL && rvg_awdl_reset != NULL);
 #endif
     rvg_awdl_release(NULL);

@@ -920,7 +920,8 @@ extern "C" {
 const char *rvg_status_message(RvgStatus status);
 
 // A new AWDL, which the guest has not turned on yet. The radio's service may be away: it is asked
-// for each time the guest turns AWDL on, and the guest is told where there is none. Refusals:
+// for each time the guest turns AWDL on, and the guest is told where there is none. It is asked
+// once here for the radio's channels (rvg_awdl_channels), and waited for 2 s at most. Refusals:
 // RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket or one not in UTF-8, no wake, a
 // radio this host has none of), RVG_ERR_HOST_RESOURCES (no thread). Calls back: never.
 //
@@ -942,6 +943,15 @@ void rvg_awdl_release(RvgAwdl *awdl);
 // # Safety
 // `awdl` is a live AWDL handle.
 void rvg_awdl_reset(RvgAwdl *awdl);
+
+// The channels beside 6 that the host may put the radio on for the guest, the wire's
+// RWL_AWDL_CHANNEL_* bits, the same for the handle's life. 0, also where the radio's service did
+// not answer at the create, is channel 6 alone. The radio stays on one channel for as long as
+// AWDL is on, and the clock events say which. On any thread. Calls back: never.
+//
+// # Safety
+// `awdl` is a live AWDL handle.
+uint32_t rvg_awdl_channels(const RvgAwdl *awdl);
 
 // Takes one record of the guest's AWDL request ring, `len` bytes at `record` as the guest wrote
 // them: the library checks every field, and drops a malformed one. The host passes on a copy the

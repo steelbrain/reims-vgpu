@@ -1,5 +1,5 @@
 //! A service with a made-up air in place of a radio ([`crate::service`]): each stream that
-//! connects is a radio on it, all on channel 6 in every slot. Two guests on one computer meet over
+//! connects is a radio on it, all on one channel in every slot. Two guests on one computer meet over
 //! it with no radio of the host's touched. The proof boots' and the tests'.
 
 use std::collections::BTreeMap;
@@ -14,14 +14,9 @@ use crate::Address;
 use crate::air::{Air, is_from};
 use crate::end::Send;
 use crate::sequence::Slots;
-use crate::service::{Inbox, Order, Report};
+use crate::service::{Channels, Inbox, Order, Report};
 use crate::template::Served;
 
-/// What each radio serves.
-pub const SERVED: Served = Served {
-    channel: 6,
-    slots: Slots::ALL,
-};
 /// The signal each frame is heard with, a node's in the same room.
 const SIGNAL: i8 = -40;
 /// How long a guest's process may leave its stream unread before it is let go of.
@@ -36,24 +31,30 @@ pub struct Passed {
     pub unheard: u64,
 }
 
-#[derive(Default)]
 struct State {
     air: Air,
+    /// The channel every radio is on.
+    channel: u8,
     streams: BTreeMap<u32, UnixStream>,
     addresses: BTreeMap<u32, Address>,
     passed: Passed,
 }
 
 /// The service.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Hub(Arc<Mutex<State>>);
 
 impl Hub {
-    /// A service whose air loses one frame in `lose_one_in`, or none where that is 0.
-    pub fn new(lose_one_in: u32) -> Hub {
-        let hub = Hub::default();
-        hub.0.lock().air = Air::new(0, lose_one_in);
-        hub
+    /// A service with each radio on `channel`, whose air loses one frame in `lose_one_in`, or none
+    /// where that is 0.
+    pub fn new(channel: u8, lose_one_in: u32) -> Hub {
+        Hub(Arc::new(Mutex::new(State {
+            air: Air::new(0, lose_one_in),
+            channel,
+            streams: BTreeMap::new(),
+            addresses: BTreeMap::new(),
+            passed: Passed::default(),
+        })))
     }
 
     /// What passed so far.
@@ -123,12 +124,20 @@ impl State {
 
     fn order(&mut self, number: u32, order: Order) {
         match order {
-            Order::Join(address) => {
-                let joined =
-                    address.is_one_node() && self.air.join(number, SERVED.channel, address);
-                if joined {
+            Order::Which => {
+                let both = Channels::C44.and(Channels::C149);
+                self.tell(number, &Report::May(both));
+            }
+            // A guest that doesn't plan for the channel would meet no one there.
+            Order::Join(_, channels) if !channels.has(self.channel) => {
+                self.tell(number, &Report::Busy);
+            }
+            Order::Join(address, _) => {
+                if address.is_one_node() && self.air.join(number, self.channel, address) {
                     self.addresses.insert(number, address);
-                    self.tell(number, &Report::Joined(SERVED));
+                    let slots = Slots::ALL;
+                    let channel = self.channel;
+                    self.tell(number, &Report::Joined(Served { channel, slots }));
                 } else {
                     self.tell(number, &Report::Refused);
                 }
@@ -181,7 +190,13 @@ mod tests {
     use super::*;
     use crate::frame::write_data;
 
-    /// A guest's process on the hub, joined at `address`.
+    const ALL: Channels = Channels(3);
+    const SERVED: Served = Served {
+        channel: 44,
+        slots: Slots::ALL,
+    };
+
+    /// A guest's process on the hub.
     struct Guest {
         stream: UnixStream,
         inbox: Inbox,
@@ -230,13 +245,13 @@ mod tests {
 
     #[test]
     fn a_frame_goes_from_one_process_to_the_other() {
-        let hub = Hub::new(0);
+        let hub = Hub::new(44, 0);
         let (mut a, mut b) = (Guest::new(&hub, 1), Guest::new(&hub, 2));
-        a.say(&Order::Join(node(1)));
+        a.say(&Order::Join(node(1), ALL));
         assert_eq!(a.hear(), Some(Report::Joined(SERVED)));
-        b.say(&Order::Join(node(1)));
+        b.say(&Order::Join(node(1), ALL));
         assert_eq!(b.hear(), Some(Report::Refused), "the address is taken");
-        b.say(&Order::Join(node(2)));
+        b.say(&Order::Join(node(2), ALL));
         assert_eq!(b.hear(), Some(Report::Joined(SERVED)));
         let bytes = write_data(node(2), node(1), 0, &[0x60; 40]);
         let send = |number, bytes: &[u8]| Order::Send {
@@ -267,15 +282,27 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_ends_or_says_nonsense_leaves_the_air() {
-        let hub = Hub::new(0);
+    fn a_guest_is_told_the_channels_and_is_on_none_it_does_not_know() {
+        let hub = Hub::new(44, 0);
         let mut a = Guest::new(&hub, 1);
-        a.say(&Order::Join(node(1)));
+        a.say(&Order::Which);
+        assert_eq!(a.hear(), Some(Report::May(ALL)));
+        a.say(&Order::Join(node(1), Channels::C149));
+        assert_eq!(a.hear(), Some(Report::Busy));
+        a.say(&Order::Join(node(1), Channels::C44));
+        assert_eq!(a.hear(), Some(Report::Joined(SERVED)));
+    }
+
+    #[test]
+    fn a_process_that_ends_or_says_nonsense_leaves_the_air() {
+        let hub = Hub::new(44, 0);
+        let mut a = Guest::new(&hub, 1);
+        a.say(&Order::Join(node(1), ALL));
         a.hear();
         a.stream.write_all(&[0; 4]).unwrap();
         assert_eq!(a.hear(), None);
         let mut b = Guest::new(&hub, 2);
-        b.say(&Order::Join(node(1)));
+        b.say(&Order::Join(node(1), ALL));
         assert_eq!(
             b.hear(),
             Some(Report::Joined(SERVED)),
