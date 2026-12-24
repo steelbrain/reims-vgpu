@@ -2210,8 +2210,9 @@ std::vector<uint32_t> drawnBits(id<MTLDevice> metal, const std::string &vertex, 
 
 // Two GL functions and a vertex descriptor that do not agree, which Metal's devices take of the
 // renderer and refuse of functions `metal` compiled: RgfxGLLinksOf says what each is asked, and
-// RgfxGLLinkText makes the vertex or fragment function do it. This Mac's Metal refuses each pair as
-// it is, and draws the made pair's values.
+// RgfxGLLinkText makes the vertex or fragment function do it. Metal draws the made pair's values.
+// Whether it takes the pair as it is depends on the device (an M3 Max refuses it, a virtual Mac's
+// device does not), so the test only says which.
 void test_gl_functions_linked()
 {
 	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
@@ -2227,6 +2228,11 @@ void test_gl_functions_linked()
 		std::memcpy(&b, &f, 4);
 		return b;
 	};
+	auto asItIs = [&](const char *pair, const std::string &vertex, const std::string &fragment,
+	                  const uint32_t formats[31], const std::vector<uint32_t> &words) {
+		const bool refused = drawnBits(metal, vertex, fragment, formats, words, why).empty();
+		printf("test_gl_functions_linked: this Metal %s %s\n", refused ? "refuses" : "takes", pair);
+	};
 	const uint32_t kFloat4 = MTLVertexFormatFloat4;
 	// Integers' bits in float4 varyings, as the renderer's own vertices carry them, to an integer
 	// input of fewer lanes, NaN patterns among them; and a float2 of a float4.
@@ -2239,7 +2245,7 @@ void test_gl_functions_linked()
 		CHECK(f.empty() && v.attributes.empty() && v.varyings.size() == 2);
 		CHECK(v.key() == "v11:user(slot8)uint3;v11:user(slot9)float2;");
 		const std::vector<uint32_t> words = {0xfffffffb, 7, 1000, 0, bits(1.5f), bits(-2), bits(3), bits(4)};
-		CHECK(drawnBits(metal, vertex, fragment, formats, words, why).empty());
+		asItIs("a float4 varying read as a uint3", vertex, fragment, formats, words);
 		std::string text = vertex;
 		CHECK(RgfxGLLinkText(text, v, why));
 		CHECK(has(text, "define internal { <4 x float>, <4 x float>, <4 x float> } @__main.rgfx_gl(<4 x float> %0, "));
@@ -2269,7 +2275,7 @@ void test_gl_functions_linked()
 		RgfxGLLinksOf(entryOf(lowered(passVertex(), RgfxMetallibStage::Vertex)), nullptr, formats, v, f);
 		CHECK(v.key() == "a1sa2u" && f.empty() && formats[1] == MTLVertexFormatInt4);
 		const std::vector<uint32_t> words = {static_cast<uint32_t>(-2), 0x7fffffff, 0, 0, 5, 0xfffffffe, 0, 0};
-		CHECK(drawnBits(metal, passVertex(), fragment, formats, words, why).empty());
+		asItIs("an integer attribute read as a float4", passVertex(), fragment, formats, words);
 		std::string text = passVertex();
 		CHECK(RgfxGLLinkText(text, v, why));
 		CHECK(has(text, "!7 = !{i32 1, !\"air.vertex_input\", !\"air.location_index\", i32 1, i32 1, "
