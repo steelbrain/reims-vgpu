@@ -149,10 +149,15 @@ fn served(sharing: State) -> Result<(), No> {
 }
 
 /// What `reims-ctl bluetooth-sharing` says of AirDrop on a host with `card`, whose service stands
-/// as `sharing` says.
-pub fn service_says(card: &Card, sharing: State) -> String {
+/// as `sharing` says, and is an older install's where `old`.
+pub fn service_says(card: &Card, sharing: State, old: bool) -> String {
     match served(sharing) {
         Err(no) if card.can => format!("AirDrop: {no}."),
+        _ if old => format!(
+            "AirDrop: {} Its service is from an earlier version: {} renews it.",
+            card.says,
+            bluetooth_sharing::INSTALL
+        ),
         _ => format!("AirDrop: {}", card.says),
     }
 }

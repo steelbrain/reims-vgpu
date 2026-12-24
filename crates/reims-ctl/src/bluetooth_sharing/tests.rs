@@ -370,6 +370,69 @@ fn airdrops_service_comes_and_goes_with_it() {
     assert!(services.iter().all(|s| !s.is_there()));
 }
 
+/// After an update that changes either service's program, a VM's start names the service that is
+/// older, by the program beside the Bluetooth one: AirDrop's alone too, whose user would otherwise
+/// not hear of it. One that is not at hand is not old, nor one this install has no program for.
+#[test]
+fn an_update_of_either_program_is_told_of_as_that_service() {
+    let env = crate::testenv::Env::new("bluetooth-old");
+    let files = files(&env.root);
+    let carried = env.root.join("carried").join(NAME);
+    let airdrops = carried.with_file_name(airdrop::NAME);
+    fs::create_dir_all(carried.parent().unwrap()).unwrap();
+    let carry = |bluetooth: &str, airdrop: &str| {
+        fs::write(&carried, bluetooth).unwrap();
+        fs::write(&airdrops, airdrop).unwrap();
+        files.old(&carried, 1000)
+    };
+    assert_eq!(carry("b1", "a1"), None, "neither is installed");
+
+    let both = env.root.join("both");
+    fs::write(&both, "b1a1").unwrap();
+    let script = install_script(&[files.bluetooth_part(1000, 2), files.airdrop_part(1000, 2)]);
+    let opened = Stdio::from(fs::File::open(&both).unwrap());
+    assert!(run(&env.root, &script, opened).0);
+    let listen = |services: &[&Service]| {
+        let mut list = String::new();
+        for service in services {
+            fs::write(&service.socket, "").unwrap();
+            let path = service.socket.display();
+            list += &format!("0: 00000002 00000000 00010000 0001 01 1234 {path}\n");
+        }
+        fs::write(&files.listeners, list).unwrap();
+    };
+    listen(&[&files.bluetooth, &files.airdrop]);
+
+    assert_eq!(carry("b1", "a1"), None);
+    assert_eq!(carry("b2", "a1"), Some(Old::Bluetooth));
+    assert_eq!(carry("b2", "a2"), Some(Old::Both));
+    assert_eq!(carry("b1", "a2"), Some(Old::AirDrop));
+    fs::remove_file(&airdrops).unwrap();
+    assert_eq!(files.old(&carried, 1000), None);
+    listen(&[&files.bluetooth]);
+    assert_eq!(carry("b1", "a2"), None);
+    listen(&[&files.airdrop]);
+    assert_eq!(carry("b2", "a2"), None);
+
+    let end = "from an earlier version of reims-vgpu: reims-ctl bluetooth-sharing install renews";
+    for (old, says) in [
+        (
+            Old::Bluetooth,
+            format!("this host's Bluetooth sharing service is {end} it"),
+        ),
+        (
+            Old::AirDrop,
+            format!("this host's AirDrop service is {end} it"),
+        ),
+        (
+            Old::Both,
+            format!("this host's Bluetooth sharing and AirDrop services are {end} them"),
+        ),
+    ] {
+        assert_eq!(old.says(), says);
+    }
+}
+
 /// An install that fails half way puts back what was there, whole, and starts it again; one on a
 /// host without the service leaves none of it. No file of the install's own stays either way. In
 /// dash too, some hosts' sh, where the test's host has it.

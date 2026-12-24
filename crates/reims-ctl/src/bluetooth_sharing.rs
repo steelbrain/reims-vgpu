@@ -358,6 +358,22 @@ impl Files {
         stale(&self.airdrop_part(user, 0), program)
     }
 
+    /// Which services at hand are older than an install of `program`, with AirDrop's beside it, for
+    /// `user`. None where Bluetooth's is not at hand: what is said of that comes first.
+    fn old(&self, program: &Path, user: u32) -> Option<Old> {
+        if self.state() != State::Ready {
+            return None;
+        }
+        let airdrop = self.airdrop_state() == State::Ready
+            && self.airdrop_stale(&program.with_file_name(airdrop::NAME), user);
+        match (self.stale(program, user), airdrop) {
+            (true, true) => Some(Old::Both),
+            (true, false) => Some(Old::Bluetooth),
+            (false, true) => Some(Old::AirDrop),
+            (false, false) => None,
+        }
+    }
+
     /// The Bluetooth sharing service for `user`, whose program has `size` bytes. It can't have a
     /// network namespace of its own: Bluetooth's sockets are the host's alone
     /// (net/bluetooth/af_bluetooth.c, `bt_sock_create`).
@@ -467,6 +483,33 @@ impl Files {
     /// AirDrop's service, where any of it is installed.
     fn airdrop_there(&self) -> Option<&Service> {
         Some(&self.airdrop).filter(|s| s.is_there())
+    }
+}
+
+/// The services that are an older install's ([`Files::old`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Old {
+    Bluetooth,
+    AirDrop,
+    Both,
+}
+
+impl Old {
+    /// This host's, by this install and for the user that runs reims-ctl.
+    fn here() -> Option<Old> {
+        Files::host().old(&beside_qemu().ok()?, user())
+    }
+
+    /// What is told of them at a VM's start.
+    fn says(self) -> String {
+        let (services, them) = match self {
+            Old::Bluetooth => ("Bluetooth sharing service is", "it"),
+            Old::AirDrop => ("AirDrop service is", "it"),
+            Old::Both => ("Bluetooth sharing and AirDrop services are", "them"),
+        };
+        format!(
+            "this host's {services} from an earlier version of reims-vgpu: {INSTALL} renews {them}"
+        )
     }
 }
 
@@ -663,20 +706,7 @@ fn user() -> u32 {
 /// What is told of the service at a VM's start where it is an older install's, or AirDrop's is;
 /// None where they are this one's, or not there.
 pub fn renewal() -> Option<String> {
-    let files = Files::host();
-    let bluetooth = |program: PathBuf| files.stale(&program, user());
-    let airdrop = |program: PathBuf| {
-        let program = program.with_file_name(airdrop::NAME);
-        files.airdrop_state() == State::Ready && files.airdrop_stale(&program, user())
-    };
-    let old = files.state() == State::Ready
-        && beside_qemu().is_ok_and(|program| bluetooth(program.clone()) || airdrop(program));
-    old.then(|| {
-        format!(
-            "this host's Bluetooth sharing service is from an earlier version of reims-vgpu: \
-             {INSTALL} renews it"
-        )
-    })
+    Old::here().map(Old::says)
 }
 
 /// How the service stands on this host, for `reims-ctl bluetooth-sharing`.
@@ -689,19 +719,28 @@ pub fn status(host: Host) -> String {
         true => "",
         false => " This host has no Bluetooth adapter now.",
     };
+    let old = Old::here();
     let state = match files.state() {
         State::NotInstalled => format!("not installed: {INSTALL} installs it"),
         State::AnotherUsers => {
             format!("installed for another user: {INSTALL} makes it yours instead")
         }
         State::NotListening => format!("installed, but {NOT_LISTENING}"),
-        State::Ready => match renewal() {
-            Some(_) => format!("installed, from an earlier version: {INSTALL} renews it"),
-            None => "installed: a VM with --wireless on has this host's Bluetooth".into(),
+        State::Ready => match old {
+            Some(Old::Bluetooth | Old::Both) => {
+                format!("installed, from an earlier version: {INSTALL} renews it")
+            }
+            Some(Old::AirDrop) | None => {
+                "installed: a VM with --wireless on has this host's Bluetooth".into()
+            }
         },
     };
     let airdrop = match airdrop_here(host) {
-        Some((_, card)) => format!(" {}", airdrop::service_says(&card, files.airdrop_state())),
+        Some((_, card)) => {
+            let old = matches!(old, Some(Old::AirDrop | Old::Both));
+            let says = airdrop::service_says(&card, files.airdrop_state(), old);
+            format!(" {says}")
+        }
         None => String::new(),
     };
     format!("The Bluetooth sharing service is {state}.{adapter}{airdrop}")

@@ -107,15 +107,23 @@ fn an_arm64_vm_has_the_link_by_the_same_rule_and_is_told_of_no_airdrop() {
     }
 }
 
-/// `reims-ctl bluetooth-sharing` says what the card can, and what the service lacks where it can.
+/// `reims-ctl bluetooth-sharing` says what the card can, and what the service lacks where it can,
+/// or that it is an older install's.
 #[test]
 fn the_services_state_is_told_where_the_card_can() {
     let says = "AirDrop: This computer's card says so.";
-    assert_eq!(service_says(&card(true), State::Ready), says);
-    assert_eq!(service_says(&card(false), State::NotInstalled), says);
+    assert_eq!(service_says(&card(true), State::Ready, false), says);
+    assert_eq!(service_says(&card(false), State::NotInstalled, false), says);
     assert_eq!(
-        service_says(&card(true), State::NotInstalled),
+        service_says(&card(true), State::NotInstalled, false),
         format!("AirDrop: {}.", No::NotInstalled)
+    );
+    assert_eq!(
+        service_says(&card(true), State::Ready, true),
+        format!(
+            "{says} Its service is from an earlier version: reims-ctl bluetooth-sharing install \
+             renews it."
+        )
     );
 }
 
