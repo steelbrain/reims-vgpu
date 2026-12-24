@@ -125,5 +125,5 @@ Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's.
 - The service may change your computer's network settings, which it needs to share the card. It
   touches only the Wi-Fi card, and it can read AirDrop's own radio frames and no other traffic.
 
-If your computer has only one of Wi-Fi and Bluetooth, the VM gets that one, and `reims-ctl show mac` says why it
-has no other. `reims-ctl set mac --wireless false` turns it off.
+If your computer has only one of Wi-Fi and Bluetooth, the VM gets that one, and `reims-ctl show mac`
+says why it has no other. `reims-ctl set mac --wireless false` turns it off.
