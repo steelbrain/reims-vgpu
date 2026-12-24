@@ -105,8 +105,9 @@
  * an integer its value as a float; a float or half its value toward zero, held to the integer's
  * range; a component the format lacks 0, 0, 0 and 1. A normalized format of 8-bit components read by
  * an integer input is its codes, and the pipeline takes the format of the codes (RgfxGLCodesFormat).
- * So it does for the wider ones, for which the M3 Max reads the attribute's words as they are:
- * OpenGL leaves every value of a float pointer an integer input reads undefined.
+ * So it does for the wider ones, the one kind of pair the M3 Max's Metal refuses too, for which the
+ * renderer there reads the attribute's words as they are, in software: OpenGL leaves every value of
+ * a float pointer an integer input reads undefined.
  * A vertex function that gives each primitive its ID, as the one the renderer draws a geometry
  * shader's primitives through does, has an output of air.primitive_id, which `metal` writes in no
  * vertex function. It is made the varying user(rgfx_primitive_id), and the fragment function of a
