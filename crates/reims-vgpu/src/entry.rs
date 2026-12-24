@@ -2,10 +2,9 @@
 //!
 //! An entry marks its thread as the library's (a panic then aborts at its op, 6.5) and pushes a
 //! real autorelease pool. No handler is live in it, so a raise in it dies at the raise. When the
-//! entry's work returns, the pool pops, before the call returns to the host: what Metal
-//! autoreleases on the host's thread (a `+0` result, such as a frame's command buffer) goes there,
-//! not in the host's pool, which a host in C does not have, so no uncommitted buffer outlives the
-//! call and holds one of its queue's 64 slots.
+//! entry's work returns, the pool pops, before the call returns to the host: what KosmicKrisp and
+//! Foundation autorelease on the host's thread goes there, not in the host's pool, which a host in
+//! C does not have.
 //!
 //! An entry is also a step of the exit gate ([`reims_vgpu_vulkan::exit_gate`]), since any may
 //! call the GPU's driver: the C API's calls, the device's callbacks on its threads and on the
@@ -74,8 +73,7 @@ mod tests {
         assert!(!is_our_thread());
     }
 
-    /// With the real pool: what the body autoreleases goes when the pool pops, before `run`
-    /// returns. In a child, since the pool is installed for the process.
+    /// What the body autoreleases goes when the pool pops, before `run` returns
     #[cfg(target_os = "macos")]
     #[test]
     fn an_entry_pops_its_pool_before_it_returns() {
@@ -87,24 +85,6 @@ mod tests {
             unsafe { objc2::msg_send![o, retainCount] }
         }
 
-        if std::env::var_os("RVG_ENTRY_POOL_CHILD").is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "entry::tests::an_entry_pops_its_pool_before_it_returns",
-                    "--test-threads=1",
-                ])
-                .env("RVG_ENTRY_POOL_CHILD", "1")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-            assert!(
-                String::from_utf8_lossy(&out.stdout).contains(" 1 passed"),
-                "{out:?}"
-            );
-            return;
-        }
-        reims_vgpu_vulkan::os::install_process_services();
         let object = NSObject::new();
         let alone = retain_count(&object);
         let body = || {

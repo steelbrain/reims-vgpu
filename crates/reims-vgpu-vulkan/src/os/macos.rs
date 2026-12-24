@@ -1,10 +1,9 @@
 //! The OS services on macOS: core's threads ([`threads`]) and the scheduling hint of the graphics
 //! device's walk threads and of those on the guest's wake path ([`hints`]), clocks ([`clock`]),
-//! Mach VM ([`vm`]) and the Objective-C autorelease pool ([`autorelease`]); and the message layer
+//! Mach VM ([`vm`]) and the Objective-C autorelease pool ([`pool_push`]); and the message layer
 //! the Objective-C sends go through ([`msg`]), which the window's AppKit side uses too; and the rt
 //! platform's instance on the Vulkan driver the platform runs on here ([`rt_driver`]).
 
-mod autorelease;
 mod clock;
 mod hints;
 pub mod msg;
@@ -13,7 +12,7 @@ mod thread_times;
 mod threads;
 mod vm;
 
-use std::ffi::CStr;
+use std::ffi::{CStr, c_void};
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol as _, ProtocolObject, Sel};
@@ -38,10 +37,20 @@ pub type OsThreads = MacThreads;
 /// Mach VM: [`vm`]'s.
 pub type OsVm = MacVm;
 
-/// Installs what the process's platform needs before it runs: the Objective-C autorelease pool
-/// core's pools push, which KosmicKrisp and Foundation autorelease into.
-pub fn install_process_services() {
-    autorelease::install();
+/// Installs what the process's platform needs before it runs, once: nothing on macOS.
+pub fn install_process_services() {}
+
+/// `objc_autoreleasePoolPush()`: a token for [`pool_pop`].
+pub(crate) fn pool_push() -> *mut c_void {
+    // SAFETY: no preconditions; the token is popped on this thread by `pool_pop`.
+    unsafe { objc2::ffi::objc_autoreleasePoolPush() }
+}
+
+/// `objc_autoreleasePoolPop(token)`: releases everything autoreleased since `token`'s push.
+pub(crate) fn pool_pop(token: *mut c_void) {
+    // SAFETY: `token` came from `pool_push` on this thread and has not been popped (core pops a
+    // token once, and never one an outer pop already took).
+    unsafe { objc2::ffi::objc_autoreleasePoolPop(token) }
 }
 
 /// The instance's surface extension a display's window presents over, besides `VK_KHR_surface`,

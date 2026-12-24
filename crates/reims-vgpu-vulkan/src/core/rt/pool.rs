@@ -1,9 +1,9 @@
 //! The platform's real autorelease pool around a unit of work: [`Pool`].
 //!
-//! A `Pool` pushes the real pool when it is made and pops it when it drops, so what Metal
-//! autoreleases inside it (its `+0` returns: an uncommitted command buffer, its encoders) is freed
-//! there. Without it an uncommitted buffer lives on, and the queue's 65th `-commandBuffer` blocks.
-//! With no real pool (the testkit) a `Pool` does nothing.
+//! A `Pool` pushes the real pool when it is made and pops it when it drops, so what is
+//! autoreleased inside it is freed there: on macOS by KosmicKrisp and Foundation. Core's own
+//! values never go to it. On the other hosts, where no Objective-C runs, a `Pool` does nothing
+//! ([`crate::os::pool_push`]).
 //!
 //! The threads core starts (a queue's worker, a named thread) also keep a last-resort pool, for
 //! what is autoreleased on them outside any unit: [`drain_idle`] pops it and pushes the next once
@@ -12,36 +12,19 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 
-use crate::core::platform::os::autorelease::NativePool;
-
-#[cfg(test)]
-thread_local! {
-    static TEST_NATIVE: Cell<Option<NativePool>> = const { Cell::new(None) };
-}
-
-/// The thread's real pool: a test's recording one (the tests' `test_native`), else the platform's.
-pub(crate) fn native() -> Option<NativePool> {
-    #[cfg(test)]
-    if let Some(n) = TEST_NATIVE.with(Cell::get) {
-        return Some(n);
-    }
-    crate::core::platform::os::autorelease::installed()
-}
+use crate::os::{pool_pop, pool_push};
 
 /// One real pool, pushed while it lives. Thread-bound (`!Send`: the pool is the thread's).
 #[derive(Debug)]
 pub struct Pool {
-    /// The pushed pool (`objc_autoreleasePoolPush`'s token); `None` on a platform with no real
-    /// pool.
-    token: Option<*mut c_void>,
+    /// The pushed pool's token.
+    token: *mut c_void,
 }
 
 impl Pool {
     /// Pushes the platform's real pool.
     pub fn here() -> Pool {
-        Pool {
-            token: native().map(|n| (n.push)()),
-        }
+        Pool { token: pool_push() }
     }
 }
 
@@ -49,11 +32,8 @@ impl Drop for Pool {
     /// Pops the pool. A death unwinding (a test's captured one) leaves it
     /// pushed, as a death that ends the process does.
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
-        if let (Some(token), Some(n)) = (self.token.take(), native()) {
-            (n.pop)(token);
+        if !std::thread::panicking() {
+            pool_pop(self.token);
         }
     }
 }
@@ -64,127 +44,17 @@ thread_local! {
 }
 
 /// A thread core started (a queue's worker, a named thread), outside any unit: pops its
-/// last-resort real pool, releasing what Metal autoreleased on it outside any unit, and pushes
+/// last-resort real pool, releasing what was autoreleased on it outside any unit, and pushes
 /// the next. A worker calls it once it has left its queue (as libdispatch's pool
 /// around a worker's drain), a named thread at its start.
 pub(crate) fn drain_idle() {
-    let Some(n) = native() else { return };
-    if let Some(token) = LAST_RESORT.with(Cell::take) {
-        (n.pop)(token);
-    }
-    let next = (n.push)();
-    LAST_RESORT.with(|l| l.set(Some(next)));
+    drain_thread_end();
+    LAST_RESORT.with(|l| l.set(Some(pool_push())));
 }
 
 /// A core thread's end, outside any unit: pops its last-resort real pool.
 pub(crate) fn drain_thread_end() {
-    if let (Some(token), Some(n)) = (LAST_RESORT.with(Cell::take), native()) {
-        (n.pop)(token);
-    }
-}
-
-/// A recording real pool for other modules' tests: `push 0x…` and `pop 0x…` events, in order,
-/// on the current thread.
-#[cfg(test)]
-pub(crate) mod test_native {
-    use super::TEST_NATIVE;
-    use crate::core::platform::os::autorelease::NativePool;
-    use std::cell::{Cell, RefCell};
-    use std::ffi::c_void;
-
-    thread_local! {
-        static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-        static NEXT_TOKEN: Cell<usize> = const { Cell::new(0x100) };
-    }
-
-    fn t_push() -> *mut c_void {
-        let t = NEXT_TOKEN.with(|n| {
-            let t = n.get();
-            n.set(t.wrapping_add(1));
-            t
-        });
-        EVENTS.with(|e| e.borrow_mut().push(format!("push {t:#x}")));
-        std::ptr::without_provenance_mut(t)
-    }
-
-    fn t_pop(t: *mut c_void) {
-        EVENTS.with(|e| e.borrow_mut().push(format!("pop {:#x}", t.addr())));
-    }
-
-    /// Records a note among the pool events (a test's own marker, e.g. a Metal call).
-    pub(crate) fn note(s: impl Into<String>) {
-        EVENTS.with(|e| e.borrow_mut().push(s.into()));
-    }
-
-    /// Runs `f` with the recording pool installed as this thread's real pool. Tokens restart at
-    /// 0x100 on each call.
-    pub(crate) fn with_test_native(f: impl FnOnce()) {
-        NEXT_TOKEN.with(|n| n.set(0x100));
-        let _ = events();
-        TEST_NATIVE.with(|n| {
-            n.set(Some(NativePool {
-                push: t_push,
-                pop: t_pop,
-            }))
-        });
-        f();
-        TEST_NATIVE.with(|n| n.set(None));
-    }
-
-    /// The events recorded since the last call.
-    pub(crate) fn events() -> Vec<String> {
-        EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::test_native::{events, note, with_test_native};
-    use super::*;
-
-    /// A pool pops at its drop, after the work inside it
-    #[test]
-    fn a_pool_pops_at_its_drop() {
-        with_test_native(|| {
-            let pool = Pool::here();
-            note("body");
-            drop(pool);
-            assert_eq!(events(), ["push 0x100", "body", "pop 0x100"]);
-        });
-    }
-
-    /// With no real pool (the testkit) a pool does nothing
-    #[test]
-    fn with_no_real_pool_a_pool_does_nothing() {
-        drop(Pool::here());
-        assert!(events().is_empty());
-    }
-
-    /// A core thread's drain pops its last-resort pool and pushes the next; its end pops it and
-    /// pushes none.
-    #[test]
-    fn a_drain_pops_the_last_resort_pool_and_the_end_pushes_none() {
-        #[allow(clippy::disallowed_methods)] // a fresh thread: no last resort yet, as a core one
-        std::thread::spawn(|| {
-            with_test_native(|| {
-                drain_idle();
-                note("outside any unit");
-                drain_idle();
-                drain_thread_end();
-                drain_thread_end();
-                assert_eq!(
-                    events(),
-                    [
-                        "push 0x100",
-                        "outside any unit",
-                        "pop 0x100",
-                        "push 0x101",
-                        "pop 0x101"
-                    ]
-                );
-            });
-        })
-        .join()
-        .unwrap();
+    if let Some(token) = LAST_RESORT.with(Cell::take) {
+        pool_pop(token);
     }
 }

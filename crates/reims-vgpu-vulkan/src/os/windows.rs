@@ -2,8 +2,8 @@
 //! VM's calls over views of pagefile-backed sections ([`WindowsVm`]), whose views of the guest's
 //! pages map the sections the backing table names (`crate::os`'s `files`), what the window
 //! system's Vulkan extensions take here (`crate::os`'s `wsi`: the Win32 surface), and the user's
-//! cache directory (`app_data`). No Objective-C runs here: core pushes no autorelease pool where
-//! none is installed.
+//! cache directory (`app_data`). No Objective-C runs here, so core's autorelease
+//! pools do nothing.
 
 mod app_data;
 mod clock;

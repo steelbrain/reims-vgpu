@@ -3,8 +3,7 @@
 //! table names (`files`), dma-bufs of host memory lent to the device (`device_lend`), what
 //! the window system's Vulkan extensions take here (`crate::os`'s `wsi`: the surface
 //! extensions), and the heap a heavy pipeline make left free handed back to Linux
-//! (`heap_trim`). No Objective-C runs here: core pushes no autorelease pool where none is
-//! installed.
+//! (`heap_trim`). No Objective-C runs here, so core's autorelease pools do nothing.
 
 mod budget;
 mod clock;

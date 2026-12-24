@@ -67,7 +67,7 @@ table is retired and not reused.
 | D17 | One platform instance per process (`RtPlatform`), a singleton in production (`reims-vgpu/src/singleton.rs`). | Process-wide where the platform holds one state per process (its devices by registry ID, its compiled shaders); every test hermetic. |
 | D18 | The guest's RAM is reached only through the host's mapping of it, by copies and the platform's imports; there is never a Rust reference into guest memory (15.1). | The guest writes concurrently; a Rust reference into memory another writer changes is undefined behaviour. |
 | D19 | Integer widths and wrap points are visible: std's `wrapping_*`, `overflowing_*`, `checked_*`, `From`/`TryFrom`, and `num::` for the few with odd semantics (17.4). | Widths and wrap points are behaviour. |
-| D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what Metal autoreleases (7.4). | Metal's autoreleased returns must be drained (the 65th command buffer); the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
+| D22 | Values drop where Rust's scoping puts them. Each unit of work (a command, an API entry) pushes a real pool (`rt::Pool`) for what KosmicKrisp and Foundation autorelease on a Mac (7.4). | What they autorelease must be drained; the host's callbacks and IOSurface counts are observable, the lifetime of the library's own values is not. |
 | D24 | The display's present shaders are the library's own, in Metal Shading Language (`reims-vgpu-vulkan/src/gpu/shaders.metal`), which the Vulkan platform loads as the metallib its build makes of that source, once per device (4.7). | No shader of Apple's is read at run time or committed. |
 | D27 | The C API: prefix `rvg_`; an opaque handle; one config struct per object, headed by `struct_size`; one callback table per object, with one `ctx` (the window's from its own config); a status from every call that can fail; no Objective-C types, dispatch queues or blocks; a cbindgen header (11). | A C host calls it with nothing of Objective-C, as QEMU's `reims-graphics-pci` does. |
 | D29 | QEMU's `reims-graphics-pci` is C on the C API, and links the library statically through pkg-config (12). | |
@@ -284,9 +284,8 @@ calls it.
 ### 4.5 OS services
 
 `platform/os/`: `clock` (monotonic and wall time, `wait_until`), `threads` (the threads the library
-runs on), `autorelease` (the real pool), `vm` (allocate, remap, protect, deallocate). The Vulkan
-crate implements each over the system: macOS's on macOS, Linux's on Linux, Windows' on Windows; the
-testkit models each (13.2).
+runs on), `vm` (allocate, remap, protect, deallocate). The Vulkan crate implements each over the
+system: macOS's on macOS, Linux's on Linux, Windows' on Windows; the testkit models each (13.2).
 
 ### 4.6 The answer layer and the macOS message layer
 
@@ -502,14 +501,13 @@ handler at its base (D35): the platform starts them as pthreads (`reims-vgpu-vul
 ### 7.4 Autorelease pools and release points
 
 Values drop where Rust's scoping puts them. There is no pool emulation for the library's own
-values. Two things remain, each for what crosses the API.
+values. One thing remains, for what the system's frameworks and the driver autorelease.
 
 - **Real pools** (`rt/pool.rs`). A `Pool` pushes the platform's real pool around a unit of work and
-  pops it at the unit's end, so that what Metal autoreleases inside it is freed there: a command of
-  the device's decoder, an API entry (`reims_vgpu::entry::run`), a window's draw. Without one, an
-  uncommitted command buffer lives on in a dev build, where Metal's autorelease of it is not elided
-  (4.6), and the queue's 65th `-commandBuffer` blocks. The library's threads keep a last-resort
-  pool for what is autoreleased on them outside any unit.
+  pops it at the unit's end, so that what KosmicKrisp and Foundation autorelease inside it on a Mac
+  is freed there: a command of the device's decoder, an API entry (`reims_vgpu::entry::run`), a
+  window's draw. The library's threads keep a last-resort pool for what is autoreleased on them
+  outside any unit. On Linux and Windows, where no Objective-C runs, both do nothing.
 
 ### 7.5 Clocks
 
@@ -611,7 +609,7 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
   panic hook (6.5), then the stderr logger if `REIMS_VGPU_LOG` asks for it (14). The platform is
   `RtPlatform`, an `ApiPlatform` (`platform/rt.rs`).
 - **Entries.** Every public method, and every release of a handle, runs inside `entry::run`: the
-  thread is marked as the library's (6.5), and a real pool is open (7.4), so what Metal autoreleased
+  thread is marked as the library's (6.5), and a real pool is open (7.4), so what was autoreleased
   on the thread is released before it returns.
 - **The window** (`window.rs`, D51). A `WindowConfig` makes the device's `Window` (the window
   crate's), which keeps its size: the device offers the guest the window's size in pixels, its
@@ -1051,7 +1049,7 @@ crosses the API, or the platform under it, forces them.
 
 | mechanism | where | forced by |
 |---|---|---|
-| a real autorelease pool around each unit of work, and a last-resort one on the library's threads | `rt/pool.rs`, `rt/queue.rs`, `reims-vgpu/src/entry.rs`, `reims-vgpu-vulkan/src/os/macos/autorelease.rs` | Metal: what it autoreleases (an uncommitted command buffer in a dev build, its encoders) must go at the unit's end, or the queue's 65th `-commandBuffer` hangs |
+| a real autorelease pool around each unit of work, and a last-resort one on the library's threads | `rt/pool.rs`, `rt/queue.rs`, `reims-vgpu/src/entry.rs`, `reims-vgpu-vulkan/src/os/macos.rs` | KosmicKrisp and Foundation: what they autorelease must go at the unit's end, as a host in C has no pool of its own |
 | a raise as a value, and `no_catch` where no frame handles it | `raise.rs`, `reims-vgpu/src/entry.rs` | where a run dies: a raise no frame handles ends the process at the send that raised (6.2) |
 | every Objective-C call inside a catch: the message layer around AppKit, `host_call` around every host call | `reims-vgpu-vulkan/src/os/macos/msg.rs`, `reims-vgpu-c/src/ffi.rs` | an exception out of Metal, Foundation or host code ends the process at the call (D35, 6.7) |
 | one typed call per Metal method, each ordered call where its caller makes it, with raw guest values; descriptor values applied to real descriptors in a stated order | `platform/`, `reims-vgpu-vulkan/src/rt_platform/` | Metal's results, aborts and numbering (resource indices, GPU addresses) follow the calls a process makes (D4, D5) |
