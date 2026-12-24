@@ -203,9 +203,7 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
     }
     let about = match kind {
         TextOf::Log { .. } => "Its last 2000 lines.",
-        _ => {
-            "What reims-ctl starts this VM with. Save as launch.sh puts it into the VM's folder."
-        }
+        _ => "What reims-ctl starts this VM with. Save as launch.sh puts it into the VM's folder.",
     };
     column![
         head(name.into(), about),

@@ -2,7 +2,8 @@
 //! in it while that is to do, and behind one switch all the rest.
 
 use super::{
-    E, body, button, capital, card, error, fact, heading, named, problem, progress, quiet, small, title,
+    E, body, button, capital, card, error, fact, heading, named, problem, progress, quiet, small,
+    title,
 };
 use crate::app::{App, Message};
 use crate::icon::{self, Icon};
