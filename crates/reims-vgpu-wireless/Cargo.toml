@@ -16,8 +16,9 @@ parking_lot.workspace = true
 # The devices' lines: the Bluetooth commands by opcode and count, and what the station met.
 log.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# The user's name, which the host's NetworkManager knows a profile's owner by
+[target.'cfg(unix)'.dependencies]
+# poll(2), on a link to the host's Bluetooth sharing service (`bluetooth::device`), and on Linux the
+# user's name, which the host's NetworkManager knows a profile's owner by
 # (`station::network_manager`).
 libc.workspace = true
 

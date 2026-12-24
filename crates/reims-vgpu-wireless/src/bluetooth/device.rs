@@ -8,6 +8,8 @@ use std::io::{ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::net::Shutdown;
 #[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -110,7 +112,7 @@ struct Shared {
     /// Reset does later where no link is up.
     due: bool,
     /// The link, while it is up.
-    link: Option<UnixStream>,
+    link: Option<Link>,
     /// The link that is up, by number: a link's thread hands on what it reads only while its
     /// link is the device's.
     generation: u64,
@@ -147,6 +149,18 @@ struct Shared {
     /// The last link's thread: one at a time, as a new link waits for the last one's thread
     /// first, and so does the device's release.
     reader: Option<JoinHandle<()>>,
+}
+
+/// The device's end of a link.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Link {
+    /// The arbiter's socket.
+    socket: UnixStream,
+    /// One end of a pair whose other the link's thread has: it closes as the link is let go, which
+    /// ends the thread's wait ([`readable`]).
+    #[expect(dead_code, reason = "held for what its closing does")]
+    held: UnixStream,
 }
 
 /// Whose a link that is up is.
@@ -412,7 +426,7 @@ impl Device {
 /// The link is the guest's, or a `look`'s. A look asks the arbiter whether it serves the guest by a
 /// read of its adapter's address after the identity, and so does the guest's link where the guest
 /// has an adapter's address, which must be that one ([`Inner::checked`]).
-/// The last link was let go (its socket shut down, which wakes its thread's read at once): its
+/// The last link was let go, which ends its thread's wait at once ([`Link`]): its
 /// thread is waited for with the device's lock let go, as it takes the lock once more to find its
 /// link gone.
 #[cfg(unix)]
@@ -460,9 +474,11 @@ fn link(device: &Arc<Mutex<Inner>>, inner: &mut MutexGuard<'_, Inner>, look: boo
     let made = UnixStream::connect(&shared.sharing.socket).and_then(|stream| {
         stream.set_write_timeout(Some(wait))?;
         let reading = stream.try_clone()?;
-        Ok((stream, reading))
+        let (held, gone) = UnixStream::pair()?;
+        let socket = stream;
+        Ok((Link { socket, held }, reading, gone))
     });
-    let Ok((stream, reading)) = made else {
+    let Ok((made, reading, gone)) = made else {
         shared.look_later();
         if !look {
             inner.counts.sharing.note("no arbiter listening", 0);
@@ -479,14 +495,14 @@ fn link(device: &Arc<Mutex<Inner>>, inner: &mut MutexGuard<'_, Inner>, look: boo
     )]
     let spawned = thread::Builder::new()
         .name("reims-vgpu.bluetooth-arbiter".into())
-        .spawn(move || read_link(&read, reading, generation, &*host));
+        .spawn(move || read_link(&read, reading, &gone, generation, &*host));
     let Ok(reader) = spawned else {
-        let _ = stream.shutdown(Shutdown::Both);
+        let _ = made.socket.shutdown(Shutdown::Both);
         shared.look_later();
         return inner.counts.sharing.note("no thread for the link", 0);
     };
     shared.reader = Some(reader);
-    shared.link = Some(stream);
+    shared.link = Some(made);
     shared.merging = None;
     shared.asked = None;
     shared.served = false;
@@ -595,16 +611,47 @@ fn end_inquiries(device: &Mutex<Inner>, wake: &Condvar, host: Option<&dyn Host>)
     }
 }
 
-/// A link's thread: it waits on the link's read alone, and takes the device's lock only to hand
-/// on what it read, while the link (number `generation`) is the device's, the host then told of
-/// each read that brought some; at the link's end, the device answers alone, the command the
-/// arbiter left unanswered first. Letting the link go
-/// shuts its socket down, which ends a read at once, so the thread then ends.
+/// Waits until `link` has something to read, its end or a failure among it: whether it has. It has
+/// not once the other end of `gone` is closed, which ends the wait too: the device let the link
+/// go.
 #[cfg(unix)]
-fn read_link(device: &Mutex<Inner>, mut stream: UnixStream, generation: u64, host: &dyn Host) {
+pub(super) fn readable(link: &UnixStream, gone: &UnixStream) -> bool {
+    let mut fds = [link, gone].map(|socket| libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: the two pollfds are this function's own, their descriptors open as long as the
+        // sockets it borrows.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if n > 0 {
+            let [link, gone] = fds.map(|fd| fd.revents != 0);
+            return link && !gone;
+        }
+        if n < 0 && std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+/// A link's thread: it waits for the link's next bytes ([`readable`]), and takes the device's lock
+/// only to hand on what it read, while the link (number `generation`) is the device's, the host
+/// then told of each read that brought some; at the link's end, the device answers alone, the
+/// command the arbiter left unanswered first. It ends as the device lets the link go, which closes
+/// the other end of `gone`. That does not rest on the socket's shutdown waking a read that waits:
+/// one was once seen to go on waiting on macOS, and the release with it.
+#[cfg(unix)]
+fn read_link(
+    device: &Mutex<Inner>,
+    mut stream: UnixStream,
+    gone: &UnixStream,
+    generation: u64,
+    host: &dyn Host,
+) {
     let mut splitter = Splitter::new(Limits::SPEC);
     let mut buf = vec![0u8; LINK_READ];
-    loop {
+    while readable(&stream, gone) {
         let n = match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -845,7 +892,7 @@ impl Inner {
         let Some(link) = self.shared.as_mut().and_then(|s| s.link.as_mut()) else {
             return false;
         };
-        if link.write_all(packet).is_ok() {
+        if link.socket.write_all(packet).is_ok() {
             return true;
         }
         self.unlink(Some("link let go: the arbiter took no more"));
@@ -869,7 +916,8 @@ impl Inner {
         let Some(link) = shared.link.take() else {
             return;
         };
-        let _ = link.shutdown(Shutdown::Both);
+        let _ = link.socket.shutdown(Shutdown::Both);
+        drop(link);
         shared.generation = shared.generation.wrapping_add(1);
         shared.merging = None;
         shared.held = None;

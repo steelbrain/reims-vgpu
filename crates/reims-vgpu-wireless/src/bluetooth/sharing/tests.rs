@@ -18,7 +18,7 @@ use super::{
     named, valid_identity,
 };
 use crate::bluetooth::commands::{self, KNOWN, supported_commands};
-use crate::bluetooth::device::FAILURES_MOST;
+use crate::bluetooth::device::{FAILURES_MOST, readable};
 use crate::bluetooth::h4::{self, Limits, Split, Splitter};
 use crate::bluetooth::{Config, Device, MAX_PENDING, identity};
 
@@ -1107,6 +1107,40 @@ fn the_first_packet_after_a_power_on_links_and_the_release_ends_the_links() {
     drop(d);
     second.closes();
     assert_eq!(Arc::strong_count(&told), 1, "the release let the host go");
+}
+
+/// A link's thread waits for the link's bytes or its end, and stops as the device lets the link go,
+/// without the link's socket having to wake it: here it is neither shut down nor closed. Bytes that
+/// wait on a link let go are not read.
+#[test]
+fn a_links_thread_ends_as_the_link_is_let_go() {
+    let (mut arbiter, link) = UnixStream::pair().unwrap();
+    let (held, gone) = UnixStream::pair().unwrap();
+    arbiter.write_all(&[1]).unwrap();
+    assert!(readable(&link, &gone), "bytes wait");
+    let mut byte = [0];
+    (&link).read_exact(&mut byte).unwrap();
+    let (ended, end) = std::sync::mpsc::channel();
+    let waiting = (link.try_clone().unwrap(), gone.try_clone().unwrap());
+    let thread = std::thread::spawn(move || {
+        let _ = ended.send(readable(&waiting.0, &waiting.1));
+    });
+    let waits = end.recv_timeout(Duration::from_millis(50));
+    assert!(
+        waits.is_err(),
+        "nothing to read, and the link is the device's"
+    );
+    drop(held);
+    assert_eq!(end.recv_timeout(PATIENCE), Ok(false), "the link was let go");
+    thread.join().unwrap();
+    arbiter.write_all(&[2]).unwrap();
+    assert!(!readable(&link, &gone), "bytes on a link let go");
+
+    let (_held, gone) = UnixStream::pair().unwrap();
+    (&link).read_exact(&mut byte).unwrap();
+    drop(arbiter);
+    assert!(readable(&link, &gone), "the link's end is to be read");
+    assert_eq!((&link).read(&mut byte).unwrap(), 0);
 }
 
 /// An identity is a static random address, or none: its two top bits set and its other 46
