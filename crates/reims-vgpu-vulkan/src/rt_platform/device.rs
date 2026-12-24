@@ -1678,6 +1678,11 @@ fn facts(
         function_pointers: device.supports_function_pointers(),
         max_threadgroup_memory_length: device.max_threadgroup_memory_length(),
         programmable_sample_positions: device.programmable_sample_positions_supported(),
+        gl_raster_modes: answers::gl_raster_modes(
+            device.supports_provoking_vertex_mode(),
+            device.supports_triangle_fill_mode(rt::TriangleFillMode::Points),
+            device.supports_primitive_restart_index(),
+        ),
         raster_order_groups: floor.features.interlock.fragment_shader_pixel_interlock == vk::TRUE,
         mesh_shaders: render_pipeline::makes_mesh_states(device),
     }

@@ -7313,23 +7313,40 @@ NVIDIA's otherwise), "NVIDIA" or "Intel"; for any other vendor by
 that answers none ("Unknown GPU!!"). Among what the settings decide:
 - Whether the renderer sends GL's provoking vertex to the encoder
   (`setProvokingVertexMode:`, 1 for GL's default last-vertex convention, 0 for
-  the first). The Apple and AMD settings do. Under NVIDIA's and Intel's, the
-  renderer reorders each triangle's vertices itself, and a line keeps its first
-  vertex's flat value: gl_cases' provoking-line-last fails. Measured: the M3 Max
+  the first), before the first draw of each encoder and at each change. The
+  Apple and AMD settings do. Under NVIDIA's and Intel's, the
+  renderer reorders each triangle's vertices itself, with a compute dispatch
+  that rewrites the draw's indices before every draw of triangles under the
+  last-vertex convention, and a line keeps its first
+  vertex's flat value: gl_cases' provoking-line-last fails. Measured: a game of
+  about 770 draws a frame sends 770 such dispatches beside them (Xonotic, macOS
+  26.7.2 on a Radeon 780M host). Measured: the M3 Max
   sends 1 and 0 to its encoder and passes every provoking case (macOS 27.0.1);
   the Intel 630's Metal GL renderer fails that one case (macOS 26.7.1, commit
   17b468160's measurement). The AMD Radeon Pro 5300M's Metal device is not of
   the older driver's class, so it takes NVIDIA's settings (its class read on
   macOS 26.7.1).
+- With it, where GL's strips restart. The renderer rewrites the indices of a draw
+  Metal has no primitive or index type of under any settings (fans, quads,
+  polygons, line loops, 8-bit indices), and GL's restart with them. A draw it
+  rewrites for no other reason than the last-vertex convention it draws, under
+  the Apple and AMD settings, from its own indices, and GL's restart state and
+  index are then the encoder's (`setPrimitiveRestartEnabled:index:`, sent for
+  each encoder under every settings). Metal restarts strips alone, so a list with
+  GL's restart index in it no longer restarts there, which GL asks for: it draws
+  the index as a vertex, as on every Apple silicon Mac (gl_cases'
+  restart-list; read from the renderer of macOS 26.7.2).
 - Whether GL's `GL_POINT` polygon mode goes to the encoder as
   `setTriangleFillMode:` 2, which no public `MTLTriangleFillMode` names. The
-  Apple, AMD and Intel settings send it. Measured with a triangle at mode 2: the
+  Apple, AMD and Intel settings send it, and draw its points without
+  `glPointSize`, one pixel each. Measured with a triangle at mode 2: the
   M3 Max and the Intel 630 draw its three vertices' pixels, the 5300M fills it.
   The Vulkan platform draws them as the M3 Max does, as points of one pixel (the
   runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where the
   device has `fillModeNonSolid`, and `pointPolygons` on a portability-subset
-  device; elsewhere the runtime refuses the mode. A guest given Intel's settings
-  sends it.
+  device; elsewhere it fills the triangle.
+- Whether the front and back faces' polygon modes, where they differ, are one:
+  AMD's settings draw both faces in the back's.
 - Whether texture uploads and mipmap generation take the renderer's other
   path (`gldModifyTexSubImage`, `gldGenerateTexMipmaps`): the Apple settings
   alone.
@@ -7356,8 +7373,26 @@ alone is answered a `name` of no vendor on either guest, from macOS 15 on,
 `guest/bundle/src/RgfxMpsCaller.hpp`). On an arm64 guest it answers the host
 GPU's vendor, and "AMD" for any other (`rgfxVendorNameOf`). It answers no
 Apple family short of Apple7 (`crates/reims-vgpu/src/graphics/device_info.rs`).
-So its x86-64 guests get NVIDIA's settings on every host, as the 5300M does,
-an Intel host's among them, and its arm64 guests NVIDIA's, or Intel's on an
+So its x86-64 guests get AMD's settings where the host draws all that they
+leave to the encoder, and NVIDIA's elsewhere, as the 5300M does. The renderer
+picks AMD's by the device's `className` alone, the name of AMD's older driver's
+class, so the device answers that name to the renderer's own code and its own
+class name to every other caller (`guest/bundle/src/RgfxGLCaller.hpp`): Metal,
+Core Image, WindowServer, Metal Performance Shaders and apps see no change. It
+answers it where the device info's `flags` say the host draws under a last
+provoking vertex, points for polygons and a restart at any index or none (the
+Vulkan platform's `answers::gl_raster_modes`: `VK_EXT_provoking_vertex`,
+`fillModeNonSolid` and `VK_EXT_primitive_restart_index`). A host that lacks one,
+or an older one, says no, and its guests keep NVIDIA's settings. The renderer
+asks once a process, so an app that was running when its VM was saved keeps the
+settings it had, on whatever host the VM resumes: with AMD's on a device that
+draws no last vertex, its flat inputs come from the first, counted, with one
+line in the log. Under AMD's settings glPointSize no longer counts under a
+`GL_POINT` polygon mode, and where the front and the back polygon modes differ
+both faces take the back's, as on a Mac of that driver (read from the renderer,
+macOS 12.7.6 to 26.7.2).
+
+Its arm64 guests get NVIDIA's settings, or Intel's on an
 Intel host. An arm64 guest on the M3 Max gets NVIDIA's
 settings where the M3 Max's own renderer takes the Apple ones: GL lines under
 the last-vertex convention take their first vertex's flat value there (arm64

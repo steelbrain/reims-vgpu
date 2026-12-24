@@ -566,13 +566,17 @@ fn lane_limits(mut limits: Limits, guest: GuestArch, line: u64) -> Limits {
 ///   (the one- and two-channel 8-bit sRGB formats on ANV and NVIDIA, and the packed 16-bit ones
 ///   and `RGB9E5Float` on NVIDIA) is a gap its creator answers nil for
 ///   (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused_error`);
+/// - `supports_gl_raster_modes`, by which the guest's OpenGL renderer is given AMD's settings
+///   (`guest/bundle/src/RgfxGLCaller.hpp`), for an x86-64 guest the platform's, and for an arm64
+///   guest no, which keeps the settings it has: no arm64 guest has run under the others;
 /// - `supportsTileShaders`, `supportsNonSquareTileShaders` and `supportsImageBlocks` no, as the
 ///   5300M and the UHD 630 answer: the lane carries neither tile pipelines, nor their non-square
 ///   dispatch, nor imageblocks ([`Piece::TilePipelines`], [`Piece::NonsquareTileDispatch`],
 ///   [`Piece::Imageblocks`]).
 fn lane_flags(mut flags: Flags, guest: GuestArch) -> Flags {
-    if guest == GuestArch::X86_64 {
-        flags.is_framebuffer_read_supported = false;
+    match guest {
+        GuestArch::X86_64 => flags.is_framebuffer_read_supported = false,
+        GuestArch::Arm64 => flags.supports_gl_raster_modes = false,
     }
     flags.supports_tile_shaders = false;
     flags.supports_non_square_tile_shaders = false;
@@ -786,7 +790,7 @@ pub fn device_info(
         false,
         false,
         false,
-        false,
+        f.supports_gl_raster_modes,
         false,
         false,
         f.supports_dynamic_attribute_stride,
@@ -1315,9 +1319,9 @@ mod tests {
         // is_framebuffer_read_supported (2), supports_image_blocks (14),
         // supports_non_square_tile_shaders (17) and supports_tile_shaders (24) no; the others
         // the platform's, all yes on the fake but is_depth24_stencil8_pixel_format_supported (1),
-        // where a guest reads them.
+        // where a guest reads them, supports_gl_raster_modes (7) among them.
         for (k, &flag) in info.flags.iter().enumerate() {
-            let want = matches!(k, 0 | 10 | 18 | 21 | 23);
+            let want = matches!(k, 0 | 7 | 10 | 18 | 21 | 23);
             assert_eq!(flag, u8::from(want), "flag {k}");
         }
         // NVIDIA's driver's 128 stays 128, not the 5300M's 256; a platform that needs more than

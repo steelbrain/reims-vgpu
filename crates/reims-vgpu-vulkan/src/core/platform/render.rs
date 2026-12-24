@@ -261,7 +261,9 @@ pub enum RenderCmd<'a, P: Platform> {
     SetLineWidth { line_width: f32 },
     /// `setObjectThreadgroupMemoryLength:atIndex:`
     SetObjectThreadgroupMemoryLength { length: u64, index: u64 },
-    /// `setPrimitiveRestartEnabled:index:` (SPI)
+    /// `setPrimitiveRestartEnabled:index:` (SPI), as the device's op carries it: enabled, indexed
+    /// strips restart at `index` alone, or at their index type's all-ones index where that is less;
+    /// not enabled, at no index where `index` is 0, and at the all-ones index otherwise.
     SetPrimitiveRestartEnabled { enabled: bool, index: u64 },
     /// `setProvokingVertexMode:` (SPI)
     SetProvokingVertexMode { mode: u64 },

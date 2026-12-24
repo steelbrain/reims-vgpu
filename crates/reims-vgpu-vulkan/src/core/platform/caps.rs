@@ -44,12 +44,17 @@ caps_struct! {
 }
 
 caps_struct! {
-    /// The device's `BOOL` properties, one field per selector.
+    /// The device's `BOOL` properties, one field per selector, and
+    /// `supports_gl_raster_modes`, which no selector asks: whether a render encoder draws under
+    /// `setProvokingVertexMode:` 1 (a primitive's last vertex), `setTriangleFillMode:` 2 (points)
+    /// and `setPrimitiveRestartEnabled:index:` with any index or none, all of which macOS's OpenGL
+    /// renderer leaves to the encoder of a device it gives AMD's settings.
     Flags: bool;
     are_raster_order_groups_supported,
     is_depth24_stencil8_pixel_format_supported,
     is_framebuffer_read_supported,
     supports_dynamic_attribute_stride,
+    supports_gl_raster_modes,
     supports_image_blocks,
     supports_non_square_tile_shaders,
     supports_programmable_sample_positions,

@@ -49,6 +49,10 @@
 //!   `VK_EXT_sample_locations` with Metal's grid of positions at every sample count it renders,
 //!   and no elsewhere, where rt refuses a pass's positions other than the defaults, as Metal
 //!   refuses them on a device that does not support them;
+//! - whether the guest's OpenGL renderer is given the settings that leave its provoking vertex, its
+//!   polygons drawn as points and its strips' restart index to the encoder (`Flags`'
+//!   `supports_gl_raster_modes`) is rt's: yes where it draws all three ([`gl_raster_modes`]), and no
+//!   elsewhere, where the renderer keeps the settings under which it rewrites the indices itself;
 //! - no sparse tile answers: rt has no sparse textures;
 //! - no rasterization rate map layer count (the identity's
 //!   `largest_rasterization_rate_map_layer_count` 0): rt makes no rate map (its
@@ -120,6 +124,7 @@ pub mod metal {
         is_depth24_stencil8_pixel_format_supported: false,
         is_framebuffer_read_supported: true,
         supports_dynamic_attribute_stride: true,
+        supports_gl_raster_modes: true,
         supports_image_blocks: true,
         supports_non_square_tile_shaders: true,
         supports_programmable_sample_positions: true,
@@ -202,6 +207,9 @@ pub struct Facts {
     /// rt's `programmableSamplePositionsSupported` (its
     /// `Device::programmable_sample_positions_supported`).
     pub programmable_sample_positions: bool,
+    /// Whether rt's render encoder draws under all of the modes macOS's OpenGL sends it beside
+    /// Metal's public ones ([`gl_raster_modes`]).
+    pub gl_raster_modes: bool,
     /// Whether rt's device creation enabled `fragmentShaderPixelInterlock`, of
     /// `VK_EXT_fragment_shader_interlock`, which it enables where the device lists the extension
     /// and reports the feature (its floor's `features`): its translator orders a fragment
@@ -259,6 +267,16 @@ fn bgra8_refused() -> Raise {
     Raise::platform(LINEAR_ALIGNMENT).with_detail("metal2vulkan-runtime refused BGRA8Unorm")
 }
 
+/// Whether rt draws what macOS's OpenGL renderer leaves to the encoder of a device it gives AMD's
+/// settings, once a process: a primitive's flat inputs from its last vertex (`provoking_vertex`, its
+/// `Device::supports_provoking_vertex_mode`), triangles filled with points (`points`, its
+/// `Device::supports_triangle_fill_mode`), and strips that restart at any index
+/// (`restart_index`, its `Device::supports_primitive_restart_index`). All three, as the renderer
+/// has one setting for the first two and leaves the third to the encoder with them.
+pub(super) fn gl_raster_modes(provoking_vertex: bool, points: bool, restart_index: bool) -> bool {
+    provoking_vertex && points && restart_index
+}
+
 /// The device's capabilities: Metal's answers ([`metal`]), held to `facts`' Vulkan limits where
 /// one bounds them, with the Vulkan platform's own answers where they are its own (the module
 /// docs).
@@ -300,6 +318,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
     };
     let flags = Flags {
         are_raster_order_groups_supported: facts.raster_order_groups,
+        supports_gl_raster_modes: facts.gl_raster_modes,
         supports_image_blocks: stand_in::IMAGE_BLOCKS,
         supports_non_square_tile_shaders: stand_in::TILE_SHADERS,
         supports_programmable_sample_positions: facts.programmable_sample_positions,
@@ -453,6 +472,7 @@ pub(crate) mod tests {
             function_pointers: true,
             max_threadgroup_memory_length: 32768,
             programmable_sample_positions: true,
+            gl_raster_modes: true,
             raster_order_groups: true,
             mesh_shaders: true,
         }
@@ -539,6 +559,7 @@ pub(crate) mod tests {
         facts.function_pointers = false;
         facts.max_threadgroup_memory_length = 16368;
         facts.programmable_sample_positions = false;
+        facts.gl_raster_modes = false;
         facts.raster_order_groups = false;
         facts
     }
@@ -712,6 +733,30 @@ pub(crate) mod tests {
             );
         }
         assert!(!caps(&tight()).flags.supports_programmable_sample_positions);
+    }
+
+    /// `supports_gl_raster_modes` is rt's answer, on every device.
+    #[test]
+    fn gl_raster_modes_are_rt_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                gl_raster_modes: answer,
+                ..roomy()
+            };
+            assert_eq!(caps(&facts).flags.supports_gl_raster_modes, answer);
+        }
+        assert!(!caps(&tight()).flags.supports_gl_raster_modes);
+    }
+
+    /// The guest's OpenGL renderer is given the settings that leave its modes to the encoder where
+    /// rt draws all three, and on a device that lacks any one it keeps the settings it has.
+    #[test]
+    fn gl_raster_modes_take_all_three_of_rt_s_answers() {
+        for lacking in 0..8_u8 {
+            let has = |bit: u8| lacking >> bit & 1 == 0;
+            let answer = gl_raster_modes(has(0), has(1), has(2));
+            assert_eq!(answer, lacking == 0, "lacking {lacking:#b}");
+        }
     }
 
     /// `areRasterOrderGroupsSupported` is rt's answer: yes where its device creation enabled the

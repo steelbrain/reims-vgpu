@@ -102,8 +102,8 @@
 //! - **Nothing to record**: the store action options (the one option is custom sample positions,
 //!   which rt's pass keeps none of: `super::descriptor`); the tile function's buffers, textures and
 //!   samplers, and the tile and object threadgroup memory lengths (rt makes no state with a tile
-//!   function, or with an object function that takes threadgroup memory as an argument); and, each
-//!   at Metal's default, primitive restart enabled and one vertex amplification view.
+//!   function, or with an object function that takes threadgroup memory as an argument); and, at
+//!   Metal's default, one vertex amplification view.
 //! - **The line width** (`setLineWidth:`) is rt's, which takes every width. Where the device has
 //!   Vulkan's `wideLines` (the `rt capabilities:` line at its open names it, `wide_lines`), rt draws
 //!   the encoder's later lines at the width Metal does, to a whole number of pixels by Vulkan's rule
@@ -123,8 +123,19 @@
 //!   in place of the word, as a `Reset` pass does (rt's docs, measured there;
 //!   docs/accuracy-ledger.md).
 //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: tile
-//!   dispatches, and the private settings of other than Metal's default rt has none of (the
-//!   provoking vertex, primitive restart disabled and vertex amplification).
+//!   dispatches, and the private settings of other than Metal's default rt has none of (a
+//!   provoking vertex mode past 1 and vertex amplification).
+//! - **OpenGL's modes**, which macOS's OpenGL renderer sends a device it gives AMD's settings, are
+//!   rt's. `setProvokingVertexMode:` 0 and 1: a primitive's flat inputs are read from its first or
+//!   its last vertex. `setTriangleFillMode:` 2: a triangle is drawn as its vertices' points, of one
+//!   pixel. `setPrimitiveRestartEnabled:index:`: the encoder's indexed line and triangle strips
+//!   restart at that index alone, at none, or at the all-ones index as Metal's do
+//!   ([`primitive_restart`]); lists don't, and an indirect command buffer's strips restart at the
+//!   all-ones index under each. The guest's renderer is given those settings only where rt draws all
+//!   three on the host's device (`Flags`' `supports_gl_raster_modes`), once a process. So a process
+//!   goes on sending them on a device that lacks one only where its VM was resumed there: rt then
+//!   refuses the last vertex, or an index that is not the all-ones one, counted, the first with its
+//!   line on stderr, and draws as before the call, and it fills the triangles of points.
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
@@ -640,8 +651,15 @@ impl RtRenderEncoder {
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
                 e.draw_mesh_threadgroups_indirect(arguments, offset, object, mesh)?;
             }
-            RenderCmd::DispatchThreadsPerTile { .. } | RenderCmd::SetProvokingVertexMode { .. } => {
+            RenderCmd::DispatchThreadsPerTile { .. } => {
                 return Err(Stop::Unbuilt(Unbuilt::RenderCommand));
+            }
+            RenderCmd::SetProvokingVertexMode { mode } => {
+                e.set_provoking_vertex_mode(match mode {
+                    0 => rt::ProvokingVertexMode::FirstVertex,
+                    1 => rt::ProvokingVertexMode::LastVertex,
+                    _ => return Err(Stop::Unbuilt(Unbuilt::RenderCommand)),
+                })?;
             }
             RenderCmd::SetVisibilityResultMode { mode, offset } => {
                 e.set_visibility_result_mode(visibility_mode(mode)?, offset)?;
@@ -650,7 +668,9 @@ impl RtRenderEncoder {
             RenderCmd::SetTessellationFactorScale { scale } => {
                 e.set_tessellation_factor_scale(scale);
             }
-            RenderCmd::SetPrimitiveRestartEnabled { enabled, .. } => unbuilt_unless(enabled)?,
+            RenderCmd::SetPrimitiveRestartEnabled { enabled, index } => {
+                e.set_primitive_restart(primitive_restart(enabled, index))?;
+            }
             RenderCmd::SetVertexAmplificationCount { view_mappings } => {
                 unbuilt_unless(view_mappings.len() <= 1)?;
             }
@@ -946,6 +966,17 @@ fn set(pipeline: &Option<RtObj<RtRenderPipeline>>) -> Result<(), Stop> {
     match pipeline {
         Some(_) => Ok(()),
         None => Err(Stop::Metal("a draw with no pipeline state set")),
+    }
+}
+
+/// rt's restart of indexed strips for the device's op of `setPrimitiveRestartEnabled:index:`
+/// ([`RenderCmd::SetPrimitiveRestartEnabled`]).
+fn primitive_restart(enabled: bool, index: u64) -> rt::PrimitiveRestart {
+    match (enabled, index) {
+        // rt takes the index type's all-ones index where it is less, as an index past 32 bits is.
+        (true, _) => rt::PrimitiveRestart::Index(u32::try_from(index).unwrap_or(u32::MAX)),
+        (false, 0) => rt::PrimitiveRestart::Never,
+        (false, _) => rt::PrimitiveRestart::AllOnes,
     }
 }
 
@@ -3681,14 +3712,17 @@ mod tests {
             RenderCmd::SetLineWidth { line_width: 2.0 },
             RenderCmd::SetVisibilityResultMode { mode: 0, offset: 0 },
             RenderCmd::SetLineWidth { line_width: 1.0 },
-            // Primitive restart disabled: not built.
             RenderCmd::SetPrimitiveRestartEnabled {
                 enabled: false,
                 index: 0,
             },
             RenderCmd::SetPrimitiveRestartEnabled {
                 enabled: true,
-                index: 0,
+                index: 0xffff_ffff,
+            },
+            // Two views amplified: not built.
+            RenderCmd::SetVertexAmplificationCount {
+                view_mappings: &[VertexAmplificationViewMapping::default(); 2],
             },
             RenderCmd::UseResources {
                 resources: &[None],
@@ -3737,6 +3771,19 @@ mod tests {
         assert_eq!(texels(), every(red));
     }
 
+    /// The restart op as rt takes it: an index alone where it is enabled, one past 32 bits as the
+    /// all-ones index; not enabled, none for index 0 and the all-ones index, Metal's, for the index
+    /// every guest set sends.
+    #[test]
+    fn a_restart_op_is_an_index_none_or_metal_s() {
+        use rt::PrimitiveRestart::{AllOnes, Index, Never};
+        assert!(matches!(primitive_restart(true, 0), Index(0)));
+        assert!(matches!(primitive_restart(true, 3), Index(3)));
+        assert!(matches!(primitive_restart(true, u64::MAX), Index(u32::MAX)));
+        assert!(matches!(primitive_restart(false, 0), Never));
+        assert!(matches!(primitive_restart(false, 0xffff_ffff), AllOnes));
+    }
+
     /// What an encoder takes none of is refused, each by its own rule: a value no Metal
     /// enumeration has, a bind past the 31 buffer, 128 texture and 16 sampler slots, a buffer
     /// offset at a slot no buffer is bound at, and a setting rt keeps none of away from Metal's
@@ -3783,6 +3830,8 @@ mod tests {
             texture: None,
             index,
         };
+        let restart =
+            |enabled, index| RenderCmd::<RtPlatform>::SetPrimitiveRestartEnabled { enabled, index };
         let refused = [
             (
                 RenderCmd::SetFrontFacingWinding {
@@ -3820,14 +3869,7 @@ mod tests {
                 },
                 "unbuilt",
             ),
-            (RenderCmd::SetProvokingVertexMode { mode: 1 }, "unbuilt"),
-            (
-                RenderCmd::SetPrimitiveRestartEnabled {
-                    enabled: false,
-                    index: 0,
-                },
-                "unbuilt",
-            ),
+            (RenderCmd::SetProvokingVertexMode { mode: 2 }, "unbuilt"),
             (
                 RenderCmd::SetVertexAmplificationCount {
                     view_mappings: &[VertexAmplificationViewMapping::default(); 2],
@@ -3852,14 +3894,29 @@ mod tests {
             vertex_offset(30),
             texture(127),
             sampler(15),
-            RenderCmd::SetPrimitiveRestartEnabled {
-                enabled: true,
-                index: 0,
-            },
+            // The restart at the all-ones index, which every device draws, at none, and back.
+            restart(true, 0xffff_ffff),
+            restart(false, 0),
+            restart(false, 0xffff_ffff),
+            RenderCmd::SetProvokingVertexMode { mode: 0 },
+            RenderCmd::SetTriangleFillMode { fill_mode: 2 },
         ];
         for cmd in taken {
             let sel = cmd.selector();
             assert_eq!(send(cmd), Encoded::RECORDED, "{sel}");
+        }
+        // OpenGL's last vertex, and a restart at an index of its own: taken where rt says its device
+        // draws them, which the guest's OpenGL renderer is told, and refused elsewhere.
+        let rt = device.rt();
+        for (cmd, drawn) in [
+            (
+                RenderCmd::SetProvokingVertexMode { mode: 1 },
+                rt.supports_provoking_vertex_mode(),
+            ),
+            (restart(true, 3), rt.supports_primitive_restart_index()),
+        ] {
+            let sel = cmd.selector();
+            assert_eq!(send(cmd).recorded(), drawn, "{sel}");
         }
         assert_eq!(send(RenderCmd::EndEncoding), Encoded::RECORDED);
         stopped();

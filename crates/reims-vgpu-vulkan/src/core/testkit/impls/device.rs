@@ -1032,6 +1032,7 @@ pub fn fake_caps() -> DeviceCaps {
             is_depth24_stencil8_pixel_format_supported: false,
             is_framebuffer_read_supported: true,
             supports_dynamic_attribute_stride: true,
+            supports_gl_raster_modes: true,
             supports_image_blocks: true,
             supports_non_square_tile_shaders: true,
             supports_programmable_sample_positions: true,
