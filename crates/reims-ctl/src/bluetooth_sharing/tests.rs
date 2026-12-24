@@ -12,6 +12,7 @@ fn files(root: &Path) -> Files {
     Files {
         bluetooth: service(NAME, "run/guests"),
         airdrop: service(airdrop::NAME, "run/airdrop-guests"),
+        airdrop_kept: ["private/airdrop", "airdrop"].map(|p| root.join(p)),
         listeners: root.join("run/unix"),
         state: root.join("state dir"),
         controllers: root.join("class"),
@@ -269,8 +270,14 @@ fn airdrops_service_comes_and_goes_with_it() {
     assert_eq!(run(&env.root, &script(1), opened()), (false, String::new()));
     assert!(!files.airdrop_stale(&carried[1], 1000));
 
+    // What it wrote down goes with it, and the link to it.
+    let [kept, link] = &files.airdrop_kept;
+    fs::create_dir_all(kept).unwrap();
+    fs::write(kept.join("cards"), "").unwrap();
+    symlink(kept, link).unwrap();
     let (done, ran) = run(&env.root, &files.remove_script(), Stdio::null());
     assert!(done);
+    assert!(!kept.exists() && fs::symlink_metadata(link).is_err());
     let name = airdrop::NAME;
     let first = format!("systemctl disable --now {NAME}.socket {name}.socket\n");
     assert!(ran.starts_with(&first), "{ran}");
@@ -319,7 +326,14 @@ fn what_is_installed_is_what_was_said() {
     assert!(bluetooth.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
     // A start reads there which adapter the service shares.
     assert!(bluetooth.contains("StateDirectoryMode=0755\n"));
-    // AirDrop's is not root's.
+    // AirDrop's is not root's, and what it keeps is where a removal looks for it.
+    let kept = format!("StateDirectory={}\n", airdrop::NAME);
+    assert!(airdrop.contains(&kept) && !airdrop.contains("ProtectKernelTunables"));
+    let places = [
+        format!("/var/lib/private/{}", airdrop::NAME),
+        format!("/var/lib/{}", airdrop::NAME),
+    ];
+    assert_eq!(files.airdrop_kept, places.map(PathBuf::from));
     assert!(airdrop.contains("DynamicUser=yes\n"));
     assert!(airdrop.contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n"));
 }

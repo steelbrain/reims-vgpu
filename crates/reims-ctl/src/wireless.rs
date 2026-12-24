@@ -555,6 +555,14 @@ fn airdrop_with(profile: Profile, halves: Halves, host: Host) -> Option<AirDrop>
     airdrop::here(profile, host, &qemu, halves)
 }
 
+/// What keeps AirDrop from `vm`, which gets `halves`, where that is its service
+/// ([`airdrop::lacks_the_service`]).
+fn airdrop_lacks(vm: &Vm, halves: Halves, host: Host) -> Option<airdrop::No> {
+    let profile = vm.config.profile;
+    let qemu = crate::install::qemu_binary(profile).ok()?;
+    airdrop::lacks_the_service(profile, host, &qemu, halves)
+}
+
 /// Whether `vm`, with wireless on, has AirDrop on `host`, and why not; None where nothing is to be
 /// said of it.
 pub fn airdrop_says(vm: &Vm, host: Host) -> Option<String> {
@@ -623,10 +631,9 @@ pub fn lacks_the_service(vm: &Vm, host: Host) -> bool {
     let Some(Ok(halves)) = of(vm, host) else {
         return false;
     };
-    let airdrop = || airdrop_with(vm.config.profile, halves, host)?.given.err();
     match halves.bluetooth {
         Err(no) => no.is_the_services(),
-        Ok(()) => airdrop().is_some_and(airdrop::No::is_the_services),
+        Ok(()) => airdrop_lacks(vm, halves, host).is_some(),
     }
 }
 
@@ -660,10 +667,7 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             let mut said = missing(halves);
             said.extend(arm64_macos(vm.config.profile, halves));
             // The one install that renews the service puts AirDrop's there too.
-            let airdrop = || {
-                let no = airdrop_with(vm.config.profile, halves, host)?.given.err()?;
-                no.is_the_services().then(|| format!("No AirDrop: {no}"))
-            };
+            let airdrop = || airdrop_lacks(vm, halves, host).map(|no| format!("No AirDrop: {no}"));
             said.extend(renewal.flatten().or_else(airdrop));
             if halves.wifi.is_ok() && host.os == Os::Windows {
                 said.extend(no_networks_of(vm, crate::os::wifi_location()));

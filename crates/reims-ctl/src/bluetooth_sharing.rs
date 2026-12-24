@@ -39,6 +39,13 @@ pub const AIRDROP_SOCKET: &str = "/run/reims-vgpu-awdl-radio/guests";
 /// The service's state: whose each paired device's key is, the host's or a VM's, which root alone
 /// reads, and which adapter it took first ([`ADAPTER`]).
 const STATE: &str = "/var/lib/reims-vgpu-bt-arbiter";
+/// What AirDrop's service wrote down of each Wi-Fi card, root's alone to read, and the link to it,
+/// as systemd places them for a service of a made-up user. A renewal keeps it, so a card that hung
+/// stays off until the service is removed.
+const AIRDROP_KEPT: [&str; 2] = [
+    "/var/lib/private/reims-vgpu-awdl-radio",
+    "/var/lib/reims-vgpu-awdl-radio",
+];
 /// The file in the service's state with the address of the adapter it took first, which it goes on
 /// taking where the host has several, and every user may read.
 const ADAPTER: &str = "adapter";
@@ -63,10 +70,11 @@ To share this host's Bluetooth with your VMs, and give them AirDrop through its 
 reims-ctl installs two system services, once, with sudo:
   reims-vgpu-bt-arbiter and reims-vgpu-awdl-radio in /usr/local/libexec
   a .socket and a .service unit of each in /etc/systemd/system
-They run only while a VM uses them. Only programs you run can reach them.
+They run only while they are needed. Only programs you run can reach them.
 Bluetooth's runs as root and may control network and Bluetooth adapters.
 AirDrop's may change this host's network settings, which it needs to share the Wi-Fi card. It
-touches your Wi-Fi card only, and can read AirDrop's own radio frames and no other traffic.
+touches your Wi-Fi card only, and can read AirDrop's own radio frames and no other traffic. It tries
+the card once, for some seconds, right after the install.
 This host goes on using its Bluetooth and Wi-Fi. Its Bluetooth devices drop for a few seconds when a
 VM starts to share them, and again when the service ends, 5 minutes after the last VM stopped.
 A VM with wireless on can connect to Bluetooth devices you paired with this host, such as headphones
@@ -176,6 +184,7 @@ struct Part<'a> {
 pub struct Files {
     bluetooth: Service,
     airdrop: Service,
+    airdrop_kept: [PathBuf; 2],
     listeners: PathBuf,
     state: PathBuf,
     controllers: PathBuf,
@@ -215,6 +224,7 @@ impl Files {
                 UNITS.as_ref(),
                 AIRDROP_SOCKET.into(),
             ),
+            airdrop_kept: AIRDROP_KEPT.map(PathBuf::from),
             listeners: LISTENERS.into(),
             state: STATE.into(),
             controllers: CONTROLLERS.into(),
@@ -341,26 +351,31 @@ impl Files {
     }
 
     /// AirDrop's service for `user`, whose program has `size` bytes. It gives CAP_NET_RAW away
-    /// itself before it listens to a VM, and holds no file, device or state.
+    /// itself before it listens to a VM, and holds no file but its state, and no device. The
+    /// kernel's settings stay open to it, as it turns IPv6 off on the interfaces it makes.
     fn airdrop_part(&self, user: u32, size: u64) -> Part<'_> {
-        let own = "DynamicUser=yes\n\
-                   AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW\n\
-                   CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n\
-                   NoNewPrivileges=yes\n\
-                   PrivateDevices=yes\n\
-                   RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET\n\
-                   SystemCallFilter=@system-service\n\
-                   MemoryDenyWriteExecute=yes\n\
-                   ProtectSystem=strict\n\
-                   ProtectHome=yes\n\
-                   PrivateTmp=yes\n";
+        let own = format!(
+            "DynamicUser=yes\n\
+             StateDirectory={}\n\
+             AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW\n\
+             CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n\
+             NoNewPrivileges=yes\n\
+             PrivateDevices=yes\n\
+             RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET\n\
+             SystemCallFilter=@system-service\n\
+             MemoryDenyWriteExecute=yes\n\
+             ProtectSystem=strict\n\
+             ProtectHome=yes\n\
+             PrivateTmp=yes\n",
+            airdrop::NAME
+        );
         let service = &self.airdrop;
         Part {
             socket_text: service
                 .socket_text("The AirDrop service's socket for reims-ctl's VMs", user),
             service_text: service.service_text(
                 "Gives reims-ctl's VMs AirDrop through this host's Wi-Fi card",
-                own,
+                &own,
             ),
             service,
             size,
@@ -372,6 +387,10 @@ impl Files {
     fn remove_script(&self) -> String {
         let mut services = vec![&self.bluetooth, &self.airdrop];
         services.retain(|s| s.is_there());
+        let mut kept = vec![quoted(&self.state)];
+        if self.airdrop.is_there() {
+            kept.extend(self.airdrop_kept.iter().map(|p| quoted(p)));
+        }
         let files: Vec<_> = (services.iter())
             .flat_map(|s| [&s.socket_unit, &s.service_unit, &s.program])
             .map(|p| quoted(p))
@@ -386,7 +405,7 @@ impl Files {
             units(&services, &["socket"]),
             units(&services, &["service"]),
             files.join(" "),
-            quoted(&self.state)
+            kept.join(" ")
         )
     }
 
@@ -635,7 +654,15 @@ pub fn install(host: Host, confirm: &dyn Fn(&str) -> bool) -> Result<String> {
         return Ok("The Bluetooth sharing service is installed".into());
     }
     match files.airdrop_state() {
-        State::Ready => Ok("The Bluetooth sharing and AirDrop services are installed".into()),
+        State::Ready => {
+            println!("Trying this host's Wi-Fi card for AirDrop, which takes some seconds");
+            // The first question to the service, while the user is there.
+            let says = airdrop_here(host).map(|(_, card)| format!(". {}", card.says));
+            let says = says.unwrap_or_default();
+            Ok(format!(
+                "The Bluetooth sharing and AirDrop services are installed{says}"
+            ))
+        }
         _ => bail!(
             "the Bluetooth sharing service is installed, and so is AirDrop's, but that is stopped \
              (systemctl status {} says why): {INSTALL} starts it again",

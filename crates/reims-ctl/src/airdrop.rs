@@ -6,8 +6,10 @@
 //! ([`card`]): the guest's driver, [`AWDL_KEXT`](crate::prebuilt::AWDL_KEXT); QEMU's Wi-Fi card,
 //! whose [`PROPERTY`] names the socket of the third; and [`NAME`], a system service that has the
 //! card carry the link's frames. The service is installed with the Bluetooth sharing one, by one
-//! question ([`crate::bluetooth_sharing`]). Its program says without any right whether this
-//! computer's card can do it, in the sentence reims-ctl shows.
+//! question ([`crate::bluetooth_sharing`]). Its program says whether this computer's card can do
+//! it, in the sentence reims-ctl shows ([`card`]): by what the card's driver offers, and once the
+//! service is installed by what it found as it tried the card, or as a VM used it. No card is told
+//! by its name.
 //!
 //! macOS calls AirDrop ready only with Wi-Fi and Bluetooth both on, so a VM that gets one of the
 //! two has none. What is missing is looked for anew at each start ([`here`]).
@@ -151,6 +153,18 @@ pub fn here(profile: Profile, host: Host, qemu: &Path, halves: Halves) -> Option
     Some(AirDrop::with(profile, halves, card, &sharing))
 }
 
+/// What keeps AirDrop from a VM as [`here`] says, where that is its service, which the user can
+/// have mended. The card is asked only where that service is not at hand, so this may be asked as
+/// often as an interface draws.
+pub fn lacks_the_service(profile: Profile, host: Host, qemu: &Path, halves: Halves) -> Option<No> {
+    program(host, qemu)?;
+    if bluetooth_sharing::Files::host().airdrop_state() == State::Ready {
+        return None;
+    }
+    let no = here(profile, host, qemu, halves)?.given.err()?;
+    no.is_the_services().then_some(no)
+}
+
 /// The service's program, which an install of reims-vgpu puts beside `qemu`, where this install has
 /// every part of AirDrop: the first asked for is a file, as an install without it asks no more.
 pub fn program(host: Host, qemu: &Path) -> Option<PathBuf> {
@@ -162,17 +176,19 @@ pub fn program(host: Host, qemu: &Path) -> Option<PathBuf> {
     whole.then_some(program)
 }
 
-/// What this computer's Wi-Fi card can, where this install has AirDrop.
+/// What this computer's Wi-Fi card can, where this install has AirDrop. An installed service is
+/// started by it, and tries the card at the first such question, for some seconds: so it is asked
+/// for a start, or where the user asks, and never again and again ([`lacks_the_service`]).
 pub fn card(host: Host, qemu: &Path) -> Option<Card> {
     let mut check = Command::new(program(host, qemu)?);
     Some(asked(check.arg("--check")))
 }
 
-/// What `check` says: a sentence on its standard output, and whether it ended well. It only asks
-/// the kernel, which every user may.
+/// What `check` says: a sentence on its standard output, and whether it ended well.
 fn asked(check: &mut Command) -> Card {
-    /// How long it may take: it does in some milliseconds, and one that hangs would hold a start.
-    const WAIT: Duration = Duration::from_secs(2);
+    /// How long it may take: some milliseconds, but up to 8 s where the service tries the card. One
+    /// that hangs would hold a start.
+    const WAIT: Duration = Duration::from_secs(10);
     let (ended_well, said) = crate::wireless::output(check, WAIT).unwrap_or_default();
     match said.lines().next().map(str::trim) {
         Some(says) if !says.is_empty() => Card {
