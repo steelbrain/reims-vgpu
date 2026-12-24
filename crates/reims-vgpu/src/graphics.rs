@@ -110,13 +110,14 @@ use reims_vgpu_graphics::wire::{
     RGFX_SCANOUTS_SPAN, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK,
     RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET,
     RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264,
-    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_H264_BASELINE,
-    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
-    RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant,
-    RgfxBlockRelease, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted,
-    RgfxColorEntry, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
-    RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
-    RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
+    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
+    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
+    RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease, RgfxBufferOverPages,
+    RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxComplete,
+    RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
+    RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxScheduledAsk,
+    RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
     RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_graphics::{
@@ -1207,10 +1208,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // paravirtual path lists, as `vt_lists` keeps them for the guest's architecture.
             let mut vt = paravirt::Host::default();
             let mut awaited_video = None;
+            let mut encodes_h264 = false;
             let video_runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             if let Some(video) = platform.graphics_video(&gpu_device, video_runtime) {
                 let caps = video_caps(&*video);
                 debug_assert!(caps.codec_count as usize <= RGFX_VIDEO_CAPS_CODECS);
+                encodes_h264 = encodes_ordinary_h264(&caps);
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
                 // A codec the video finds later, once: the thread that found it adds its entry.
                 let into = Arc::downgrade(&region);
@@ -1255,6 +1258,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     choose_video_caches(&decoder, &*video, &reset_gate);
                 }
                 decoder.set_video(video);
+            }
+            // No guest reads the device info before this returns.
+            if config.guest_arch == GuestArch::X86_64 && !encodes_h264 {
+                device_info::place_built_in(&mut info);
+                region.write(RGFX_DEVICE_INFO_OFFSET, info.as_bytes());
             }
             // Each display's presented surface, display `i`'s at index `i`.
             let presented: Vec<Arc<Presented<P>>> = (0..count)
@@ -8572,6 +8580,16 @@ fn video_caps<P: Platform>(video: &dyn GraphicsVideo<P>) -> RgfxVideoCaps {
         caps.codec_count += 1;
     }
     caps
+}
+
+/// Whether `caps`, as the video opens, list an H.264 encoder of sessions with no low latency.
+fn encodes_ordinary_h264(caps: &RgfxVideoCaps) -> bool {
+    (caps.codecs.iter().zip(&caps.encode))
+        .take(caps.codec_count as usize)
+        .any(|(c, encode)| {
+            (c.codec, c.direction) == (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE)
+                && encode.rate_controls != 0
+        })
 }
 
 /// Adds `codec`, with what an encode of it takes beyond it, to the video caps `written` in

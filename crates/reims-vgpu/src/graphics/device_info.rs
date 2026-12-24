@@ -654,6 +654,15 @@ fn lane_location(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCaps {
     identity
 }
 
+/// Answers in `info` that the device is built in, as every Mac's GPU without a location is, for an
+/// x86-64 guest on a host that encodes no ordinary H.264. macOS codes those sessions in its own
+/// software there, and what it does with one that carries the registry ID of a GPU in a slot is
+/// not known to be the same ([`lane_location`]).
+pub(super) fn place_built_in(info: &mut RgfxDeviceInfo) {
+    // `location`, `locationNumber` and `maxTransferRate`.
+    info.sizes[1..=3].fill(0);
+}
+
 /// The device-info caps blob for `caps` and `identity`, for a guest of `guest`'s architecture with
 /// `guest_ram` bytes of RAM where the host maps it: every value the guest bundle reads once at
 /// init, the host device's answers but where the lane's own differ ([`lane`],
@@ -1035,6 +1044,11 @@ mod tests {
             ([1, 1, 16_000_000_000], [0, 0])
         );
         assert_eq!(answers(true, GuestArch::X86_64), ([1, 1, 0], [0, 0]));
+        let mut info = device_info(&caps, p.device().identity_caps(), GuestArch::X86_64, None);
+        let slot = info;
+        place_built_in(&mut info);
+        assert_eq!(info.sizes[..4], [slot.sizes[0], 0, 0, 0]);
+        assert_eq!(info.sizes[4..], slot.sizes[4..]);
         let z = p.device().identity_caps().sizes;
         let platforms = [z.location, z.location_number, z.max_transfer_rate];
         for unified in [false, true] {

@@ -1126,7 +1126,10 @@ It was built in stages, which the sections are named after:
       pictures, as on the iMac Pro and the 2019 Mac Pro. On a Radeon 780M and
       an RX 7900 XTX that gave 0.2 dB less to 1.3 dB more at a bitrate, and
       0.5 dB less for a fast film of 1280x720 at 1.5 Mbit/s (**measured**,
-      macOS 26.7.2 guest, against "built in", 2026-12-24). An arm64 guest's
+      macOS 26.7.2 guest, against "built in", 2026-12-24). On a host that
+      encodes no ordinary H.264, as a Windows one without NVENC, the device
+      stays "built in" (`place_built_in`): macOS codes those sessions in its
+      own software, which takes 2vuy as it is. An arm64 guest's
       device keeps "built in", as Metal gives a location to Intel Macs' GPUs
       alone.
     - **The GPU is named GFX0.** AppleGVA's video routing finds the GPU by

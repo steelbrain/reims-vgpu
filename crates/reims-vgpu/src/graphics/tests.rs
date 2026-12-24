@@ -971,6 +971,8 @@ fn device_info_is_written_into_the_region_at_init() {
         assert_eq!(feature_set(set), Some(0), "feature set {set}");
     }
     assert_eq!(feature_set(10005), Some(1));
+    // The fake has no video, so the device is in no slot.
+    assert_eq!(info.sizes[1..=3], [0; 3]);
 }
 
 /// The guest's RAM the host maps reaches the blob: on the fake's GPU, which shares the CPU's
@@ -16842,6 +16844,25 @@ fn a_video_s_outputs_are_cached_with_no_layout() {
     );
     assert_eq!(caps.flags, RGFX_VIDEO_CAPS_OUTPUT_CACHED);
     assert_eq!(caps.layouts[0], RgfxVideoOutputLayout::default());
+}
+
+/// A host encodes ordinary H.264 where an H.264 encode entry lists a rate control: not one of
+/// low-latency sessions alone, a decoder's or another codec's.
+#[test]
+fn an_encoder_of_ordinary_h264_lists_a_rate_control() {
+    let of = |codec, direction, rate_controls| {
+        let mut caps = RgfxVideoCaps {
+            codec_count: 1,
+            ..video_caps(&CapsVideo)
+        };
+        (caps.codecs[0].codec, caps.codecs[0].direction) = (codec, direction);
+        caps.encode[0].rate_controls = rate_controls;
+        encodes_ordinary_h264(&caps)
+    };
+    assert!(of(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE, 1));
+    assert!(!of(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE, 0));
+    assert!(!of(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_DECODE, 0));
+    assert!(!of(RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE, 1));
 }
 
 /// A codec the video finds after its caps are written is added behind them, once, however often
