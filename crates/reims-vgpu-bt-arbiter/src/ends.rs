@@ -233,7 +233,7 @@ pub fn is_the_hosts(index: u16) -> io::Result<bool> {
 pub fn has_a_twin(index: u16) -> io::Result<bool> {
     let own = address(index)?;
     let twins = listed()?.into_iter().filter_map(|(name, node)| {
-        let index = name.strip_prefix("hci")?.parse().ok()?;
+        let index = name.strip_prefix("hci")?.parse::<u16>().ok()?;
         node.starts_with(VIRTUAL).then_some(index)
     });
     // One that went since is none.
@@ -249,7 +249,9 @@ pub fn is_switched_off(index: u16) -> io::Result<bool> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    let is_set = |of: &str| Ok(fs::read_to_string(Path::new(&switch).join(of))?.trim() == "1");
+    let is_set = |of: &str| -> io::Result<bool> {
+        Ok(fs::read_to_string(Path::new(&switch).join(of))?.trim() == "1")
+    };
     Ok(is_set("soft")? || is_set("hard")?)
 }
 

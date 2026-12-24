@@ -18,9 +18,9 @@ use super::super::Secret;
 pub(super) const BUS: &str = "org.freedesktop.DBus";
 
 /// A method call.
-pub(super) const CALL: u8 = 1;
+pub(crate) const CALL: u8 = 1;
 /// A call's answer.
-pub(super) const RETURN: u8 = 2;
+pub(crate) const RETURN: u8 = 2;
 /// A call's failure.
 pub(crate) const ERROR: u8 = 3;
 /// A signal.
@@ -305,10 +305,10 @@ pub(crate) struct Head {
     /// The name of an error.
     pub(crate) error: Option<String>,
     /// The serial of the call this answers.
-    pub(super) reply: Option<u32>,
+    pub(crate) reply: Option<u32>,
     pub(crate) destination: Option<String>,
     /// Who sent it, which the bus itself writes.
-    pub(super) sender: Option<String>,
+    pub(crate) sender: Option<String>,
 }
 
 const PATH: u8 = 1;
@@ -333,7 +333,7 @@ pub(crate) struct Message {
 
 /// A message's bytes. They ask that no service is started for it, and that nobody is asked for a
 /// password by the bus.
-pub(super) fn write(kind: u8, serial: u32, head: &Head, args: &[Arg<'_>]) -> Secret {
+pub(crate) fn write(kind: u8, serial: u32, head: &Head, args: &[Arg<'_>]) -> Secret {
     const NO_REPLY: u8 = 1;
     const NO_AUTO_START: u8 = 2;
     // Room for the longest message there is, a join's, so that growing leaves no copy of its key.
@@ -588,7 +588,7 @@ impl Message {
 }
 
 /// What comes in on a connection.
-pub(super) struct Incoming(BufReader<UnixStream>);
+pub(crate) struct Incoming(BufReader<UnixStream>);
 
 impl Incoming {
     /// The messages that come in on `stream`, which has no login of its own to do.
@@ -598,7 +598,7 @@ impl Incoming {
 
     /// The messages behind a login that `reader` has read.
     #[cfg(test)]
-    pub(super) fn of(reader: BufReader<UnixStream>) -> Incoming {
+    pub(crate) fn of(reader: BufReader<UnixStream>) -> Incoming {
         Incoming(reader)
     }
 
@@ -607,7 +607,7 @@ impl Incoming {
     /// # Errors
     /// The stream's own, and `InvalidData` for what is no message; the connection is of no more
     /// use after either.
-    pub(super) fn next(&mut self) -> io::Result<Message> {
+    pub(crate) fn next(&mut self) -> io::Result<Message> {
         const FIXED: usize = 16;
         let mut bytes = vec![0; FIXED];
         self.0.read_exact(&mut bytes)?;

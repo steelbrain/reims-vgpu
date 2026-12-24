@@ -3,7 +3,7 @@
 //!
 //! `reims-vgpu-bt-arbiter --mend` has the host's Bluetooth service have its adapter again, where it
 //! lost it as the service gave it back, and else does nothing (`reims_vgpu_bt_arbiter::mend`). It
-//! ends within 15 seconds, and well whatever it found.
+//! ends well whatever it found, or by SIGALRM after 15 seconds.
 //!
 //! `reims-vgpu-bt-arbiter [--index N] [--guests PATH]` takes controller hciN as R over its user
 //! channel, and without `--index` the one it took first, which it records in the file `adapter` in
