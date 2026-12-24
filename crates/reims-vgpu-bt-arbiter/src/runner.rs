@@ -13,15 +13,19 @@
 //! records, counted ([`RECORDS_REPLACED`]), new records, hashing under a key of 16 random bytes,
 //! take their place and are saved at once; where no random bytes came for them, counted
 //! ([`RECORDS_UNKEPT`]), the records are kept for this run alone, in no file. After each turn
-//! that changed them, and as A dies, the runner saves them whole: to a new file beside the old,
-//! which only the service's user may read or write, synced, renamed over the old, and its
+//! that changed them, and as A dies, the runner has them saved whole: to a new file beside the
+//! old, which only the service's user may read or write, synced, renamed over the old, and its
 //! directory synced, so that a crash or a power cut leaves the old records or the new. A save
 //! that fails is counted ([`RECORDS_UNSAVED`]) and made again at their next change. The records
 //! hold the guests' and the shared link keys whole: none of the file's bytes is ever logged.
 //!
-//! Once the arbiter's init of R ended, the runner writes how many advertising sets a guest that uses
-//! them gets on R to the file [`Ends::guest_sets`] names, where one is given and it says otherwise
-//! ([`chosen::guest_sets`]); where that fails, counted ([`SETS_UNSAVED`]), A runs on.
+//! A thread of its own makes the saves (the module `saves`), so that no stack waits for the disk
+//! but a guest that is given a stand-in key, for at most a second. The runner waits for every
+//! save only once its ends closed, as A dies.
+//!
+//! Once the arbiter's init of R ended, that thread also writes how many advertising sets a guest
+//! that uses them gets on R to the file [`Ends::guest_sets`] names, where one is given and it says
+//! otherwise ([`chosen::guest_sets`]); where that fails, counted ([`SETS_UNSAVED`]), A runs on.
 //!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
 //! as the guest's controller model connects ([`Ends::guests`]), its model's first command
@@ -97,6 +101,10 @@ use crate::chosen;
 use crate::claims::Claims;
 use crate::records::Records;
 use crate::switch::Switch;
+
+mod saves;
+
+use saves::{HOLD_MS, Save, Saver, Writer};
 
 /// The most bytes one read takes from an end: one of the longest H4 packets (an ACL packet's
 /// kind byte, 4-byte header and 65535-byte payload: volume 4, part E, 5.4.2).
@@ -269,29 +277,54 @@ impl Ports {
 }
 
 /// Runs `a` over `ends` until A dies: see the module's documentation. Err where poll itself
-/// failed, or the guests' socket did.
-pub fn run(a: &mut Arbiter, mut ends: Ends, stop: OwnedFd) -> io::Result<Death> {
+/// failed, or the guests' socket did, or the saves' thread could not be started.
+pub fn run(a: &mut Arbiter, ends: Ends, stop: OwnedFd) -> io::Result<Death> {
+    let writer = files(ends.records.clone(), ends.guest_sets.clone());
+    run_saving(a, ends, stop, writer, HOLD_MS)
+}
+
+/// [`run`], `writer` making the saves, and a guest's packets held for one for at most `hold_ms`.
+fn run_saving(
+    a: &mut Arbiter,
+    ends: Ends,
+    stop: OwnedFd,
+    writer: Writer,
+    hold_ms: u64,
+) -> io::Result<Death> {
     let mut random = File::open(RANDOM_SOURCE).ok();
     if random.is_none() {
         a.note(RANDOM_UNREAD);
     }
-    let records = ends.records.take();
-    let records = records.filter(|path| load_records(a, path, random.as_mut()));
-    let death = turns(a, ends, stop, &mut random, records.as_deref());
-    if let Some(path) = records.as_deref() {
-        save_records(a, path);
+    let loaded = match ends.records.as_deref() {
+        Some(path) => load_records(a, path, random.as_mut()),
+        None => Loaded::Unkept,
+    };
+    let (keeps, new) = match loaded {
+        Loaded::Unkept => (false, None),
+        Loaded::Kept => (true, None),
+        Loaded::New(bytes) => (true, Some(bytes)),
+    };
+    let sets = ends.guest_sets.is_some();
+    let mut saver = if keeps || sets {
+        Some(Saver::start(writer, keeps, new, sets, hold_ms)?)
+    } else {
+        None
+    };
+    let death = turns(a, ends, stop, &mut random, &mut saver);
+    if let Some(saver) = saver {
+        saver.finish(a);
     }
     death
 }
 
 /// The runner's turns over `ends` until A dies, `random` the random source while it can be
-/// read, and `records` the records' file where they are kept in one: see [`run`].
+/// read, and `saver` what makes its saves, where it makes any: see [`run`].
 fn turns(
     a: &mut Arbiter,
     ends: Ends,
     stop: OwnedFd,
     random: &mut Option<File>,
-    records: Option<&Path>,
+    saver: &mut Option<Saver>,
 ) -> io::Result<Death> {
     let start = origin();
     // Before any end is taken out of `ends`, which closes them in their order where this fails.
@@ -301,7 +334,6 @@ fn turns(
     let owner = ends.guest_uid;
     let idle = ends.idle_ms;
     let mut switch = ends.switch;
-    let mut sets = ends.guest_sets;
     // Since when no guest is attached, while none is.
     let mut alone: Option<u64> = None;
     let guests = ends.guests;
@@ -323,16 +355,14 @@ fn turns(
             a.note(RANDOM_UNREAD);
             *random = None;
         }
-        if let Some(path) = records {
-            save_records(a, path);
+        if let Some(saver) = saver.as_mut() {
+            saver.turn(a, millis(start));
         }
-        if let Some(known) = a.claims()
-            && let Some(path) = sets.take()
-            && save_guest_sets(known, &path).is_err()
-        {
-            a.note(SETS_UNSAVED);
-        }
+        let held = saver.as_ref().and_then(Saver::held);
         for port in ports.each() {
+            if port.end == End::Guest && port.file.is_some() && held.is_some() {
+                continue;
+            }
             if port.flush(a).is_err() {
                 if port.end == End::Real {
                     return Ok(Death::RealGone);
@@ -360,7 +390,7 @@ fn turns(
         }
         // Past it, what R says next ends the host's last link: no time does.
         let leave = leave.filter(|at| *at > now);
-        let times = [a.deadline(), ending.map(|(_, by)| by), leave];
+        let times = [a.deadline(), ending.map(|(_, by)| by), leave, held];
         let timeout = times.into_iter().flatten().min().map_or(-1, |at| {
             let ms = at.saturating_sub(now);
             libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX)
@@ -371,17 +401,27 @@ fn turns(
             readable(stop.as_raw_fd(), ending.is_none()),
             poll_fd(&ports.real),
             poll_fd(&ports.host),
-            poll_fd(g),
+            if held.is_some() {
+                listen_fd(g)
+            } else {
+                poll_fd(g)
+            },
+            saver
+                .as_ref()
+                .map_or(readable(-1, false), |s| readable(s.fd(), true)),
             switch
                 .as_ref()
                 .map_or(readable(-1, false), |s| readable(s.as_raw_fd(), true)),
             readable(guests.as_raw_fd(), taking),
         ];
         wait(&mut fds, timeout)?;
-        let [stopped, ready @ .., switched, arrived] = fds.map(|f| f.revents != 0);
+        let [stopped, ready @ .., saved, switched, arrived] = fds.map(|f| f.revents != 0);
         if stopped {
             a.end();
             ending = Some((Death::Stopped, millis(start).saturating_add(END_MS)));
+        }
+        if saved && let Some(saver) = saver.as_mut() {
+            saver.ended(a);
         }
         if switched && let Some(s) = switch.as_mut() {
             match s.blocked() {
@@ -463,16 +503,27 @@ pub(crate) fn feed_random(a: &mut Arbiter, source: &mut impl Read) -> io::Result
     Ok(())
 }
 
+/// What [`load_records`] found.
+#[derive(Debug, PartialEq, Eq)]
+enum Loaded {
+    /// The file's records.
+    Kept,
+    /// New records, whose bytes are to be saved at once.
+    New(Vec<u8>),
+    /// Records kept for this run alone.
+    Unkept,
+}
+
 /// Loads `a`'s records from the file at `path`, at the runner's start. Where the file is absent,
 /// or could not be read as records (counted), new records made from 16 of `random`'s bytes take
-/// their place and are saved at once. False where no random bytes came for them, counted: the
-/// records are then kept for this run alone.
-fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) -> bool {
+/// their place. Where no random bytes came for them, counted, the records are kept for this run
+/// alone.
+fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) -> Loaded {
     match fs::read(path) {
         Ok(bytes) => {
             if let Ok(records) = Records::from_bytes(&bytes) {
                 a.load_records(records);
-                return true;
+                return Loaded::Kept;
             }
             a.note(RECORDS_REPLACED);
         }
@@ -482,23 +533,21 @@ fn load_records(a: &mut Arbiter, path: &Path, random: Option<&mut impl Read>) ->
     let mut seed = [0u8; 16];
     if random.is_none_or(|source| source.read_exact(&mut seed).is_err()) {
         a.note(RECORDS_UNKEPT);
-        return false;
+        return Loaded::Unkept;
     }
     a.load_records(Records::new(seed));
-    if write_whole(path, &a.records().to_bytes(), 0o600).is_err() {
-        a.note(RECORDS_UNSAVED);
-    }
-    true
+    Loaded::New(a.records().to_bytes())
 }
 
-/// Saves `a`'s records to the file at `path` where they changed since the last save. A save that
-/// fails is counted, and made again at their next change.
-fn save_records(a: &mut Arbiter, path: &Path) {
-    if let Some(bytes) = a.records_to_save()
-        && write_whole(path, &bytes, 0o600).is_err()
-    {
-        a.note(RECORDS_UNSAVED);
-    }
+/// What makes the saves: the records to the file at `records`, readable and writable by the
+/// service's user alone, and how many sets a guest gets to the one at `sets`. Nothing is asked of
+/// it where no file is named.
+fn files(records: Option<PathBuf>, sets: Option<PathBuf>) -> Writer {
+    Box::new(move |save| match (save, &records, &sets) {
+        (Save::Records(bytes), Some(path), _) => write_whole(path, &bytes, 0o600),
+        (Save::Sets(known), _, Some(path)) => save_guest_sets(&known, path),
+        _ => Ok(()),
+    })
 }
 
 /// Writes how many advertising sets a guest that uses them gets on R, `known`, to the file at
@@ -668,6 +717,12 @@ fn poll_fd(port: &Port) -> libc::pollfd {
         events,
         revents: 0,
     }
+}
+
+/// What poll waits for on `port` while its packets are held: its bytes alone.
+fn listen_fd(port: &Port) -> libc::pollfd {
+    let fd = port.file.as_ref().map_or(-1, AsRawFd::as_raw_fd);
+    readable(fd, true)
 }
 
 /// What poll waits for on `fd`: its bytes where `on`, else nothing.

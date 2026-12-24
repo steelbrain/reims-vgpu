@@ -144,6 +144,9 @@ pub(super) struct Bridge {
     waiting: Fifo<Vec<u8>>,
     /// What the bridge did for the host's links, by handle: at most [`MAX_GIVEN`].
     given: Table<u16, Given>,
+    /// Whether a guest was given a stand-in since the runner last asked
+    /// ([`Arbiter::take_stand_in_given`]).
+    stand_in_given: bool,
 }
 
 /// What the bridge did for a host link.
@@ -164,6 +167,7 @@ impl Bridge {
             answers: Table::new(MAX_ANSWERS),
             waiting: Fifo::new(MAX_ANSWERS),
             given: Table::new(MAX_GIVEN),
+            stand_in_given: false,
         }
     }
 
@@ -181,6 +185,7 @@ impl std::fmt::Debug for Bridge {
             .field("answers", &self.answers)
             .field("waiting", &self.waiting.len())
             .field("given", &self.given)
+            .field("stand_in_given", &self.stand_in_given)
             .finish()
     }
 }
@@ -215,6 +220,12 @@ impl Arbiter {
     pub fn give_random(&mut self, bytes: &[u8]) {
         let wanted = self.random_wanted();
         self.bridge.random.extend(bytes.iter().take(wanted));
+    }
+
+    /// Whether a guest was given a stand-in since the last call, which clears it. What it stands
+    /// for is in the records alone, so the runner lets the guest hear it once they are saved.
+    pub fn take_stand_in_given(&mut self) -> bool {
+        std::mem::take(&mut self.bridge.stand_in_given)
     }
 
     /// A stand-in for `key`: the next 16 random bytes, made other than all zeros and other
@@ -374,6 +385,7 @@ impl Arbiter {
         self.send(End::Guest, h4::event(hci::LINK_KEY_NOTIFICATION, &params));
         if let Some(identity) = self.identity() {
             self.pairing.records.share(identity, peer, shared);
+            self.bridge.stand_in_given = true;
         }
         self.bridge_link(peer);
     }

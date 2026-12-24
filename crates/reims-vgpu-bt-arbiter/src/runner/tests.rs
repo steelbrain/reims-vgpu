@@ -6,6 +6,7 @@
     reason = "a wait's deadline is real time, which is what it bounds"
 )]
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -19,18 +20,20 @@ use std::time::{Duration, Instant};
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
+use super::saves::{HELD_LONG, HOLD_MS, Save, Writer};
 use super::{
-    Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT,
-    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SETS_UNSAVED, SWITCH_UNREAD, load_records,
-    run, save_guest_sets, save_records, socket_owner, write_out,
+    Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT, Loaded,
+    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SETS_UNSAVED, SWITCH_UNREAD, files,
+    load_records, run_saving, save_guest_sets, socket_owner, write_out,
 };
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::chosen;
 use crate::claims::Claims;
 use crate::hci::{self, Command, Event};
 use crate::records::{LinkKey, Records, Shared};
-use crate::rig::Rig;
+use crate::rig::{Rig, create_connection};
 use crate::switch::{self, Switch};
+use crate::virt::bredr::Classic;
 use crate::virt::{Caps, Peer, Virt};
 
 /// How long a test waits for what it waits on before it fails.
@@ -44,10 +47,12 @@ const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
 const HEADSET: [u8; 6] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
 const SPEAKER: [u8; 6] = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26];
 
-/// A stack's side of its end: the stream, and the packets split from it.
+/// A stack's side of its end: the stream, the packets split from it, and the events among them
+/// that no wait took yet.
 struct Side {
     stream: UnixStream,
     split: Splitter,
+    heard: VecDeque<Event>,
 }
 
 impl Side {
@@ -59,6 +64,7 @@ impl Side {
         Side {
             stream,
             split: Splitter::new(Limits::SPEC),
+            heard: VecDeque::new(),
         }
     }
 
@@ -75,26 +81,40 @@ impl Side {
     /// the end closes.
     fn until(&mut self, what: &str, mut want: impl FnMut(&Event) -> bool) {
         let deadline = Instant::now() + PATIENCE;
-        let mut buf = [0u8; 4096];
-        while Instant::now() < deadline {
-            let n = match self.stream.read(&mut buf) {
-                Ok(0) => panic!("{what}: the end closed"),
-                Ok(n) => n,
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    continue;
-                }
-                Err(e) => panic!("{what}: {e}"),
-            };
-            for split in self.split.feed(&buf[..n]) {
-                if let Split::Packet { kind, bytes } = split
-                    && kind == hci::EVENT
-                    && want(&Event::parse(&bytes))
-                {
+        loop {
+            while let Some(e) = self.heard.pop_front() {
+                if want(&e) {
                     return;
                 }
             }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: none within {PATIENCE:?}"
+            );
+            self.hear(what);
         }
-        panic!("{what}: none within {PATIENCE:?}");
+    }
+
+    /// Reads the events that are there, or that one short wait brings: whether any bytes came.
+    /// Fails with `what` where the end closed.
+    fn hear(&mut self, what: &str) -> bool {
+        let mut buf = [0u8; 4096];
+        let n = match self.stream.read(&mut buf) {
+            Ok(0) => panic!("{what}: the end closed"),
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return false;
+            }
+            Err(e) => panic!("{what}: {e}"),
+        };
+        for split in self.split.feed(&buf[..n]) {
+            if let Split::Packet { kind, bytes } = split
+                && kind == hci::EVENT
+            {
+                self.heard.push_back(Event::parse(&bytes));
+            }
+        }
+        true
     }
 
     /// Waits for the answer to `opcode`.
@@ -279,6 +299,10 @@ struct How {
     idle_ms: Option<u64>,
     /// H's switch.
     switch: Option<Switch>,
+    /// What makes the saves, where it is not what [`run`](super::run) has make them.
+    writer: Option<Writer>,
+    /// How long a guest's packets wait for a save at most, where it is not [`HOLD_MS`].
+    hold_ms: Option<u64>,
 }
 
 /// A over R, `virt`, running, its records kept in the file at `records` where one is given, and
@@ -323,7 +347,11 @@ fn start_how(virt: Virt, how: How) -> Running {
                 idle_ms: how.idle_ms,
                 switch: how.switch,
             };
-            let death = run(&mut a, ends, a_stop.into());
+            let writer = how.writer;
+            let writer =
+                writer.unwrap_or_else(|| files(ends.records.clone(), ends.guest_sets.clone()));
+            let hold_ms = how.hold_ms.unwrap_or(HOLD_MS);
+            let death = run_saving(&mut a, ends, a_stop.into(), writer, hold_ms);
             (death, a)
         })
         .unwrap();
@@ -848,7 +876,8 @@ fn the_guests_keys_survive_a_restart() {
     let dir = Dir::new();
     let mut a = Arbiter::new(Config::default());
     let mut random: &[u8] = &[0x5c; 16];
-    assert!(load_records(&mut a, &dir.records(), Some(&mut random)));
+    let new = load_records(&mut a, &dir.records(), Some(&mut random));
+    assert!(matches!(new, Loaded::New(_)), "{new:?}");
     let mut records = a.records().clone();
     records.guest_paired(GUEST, HEADSET, None);
     records.guest_key(GUEST, HEADSET, LinkKey([0x7c; 16]), Some(0x04));
@@ -862,11 +891,12 @@ fn the_guests_keys_survive_a_restart() {
     };
     records.share(GUEST, SPEAKER, shared);
     a.load_records(records);
-    save_records(&mut a, &dir.records());
-    assert_eq!(a.count(RECORDS_UNSAVED), 0);
+    let changed = a.records_to_save().unwrap();
+    files(Some(dir.records()), None)(Save::Records(changed)).unwrap();
     let mut b = Arbiter::new(Config::default());
     let mut none: &[u8] = &[];
-    assert!(load_records(&mut b, &dir.records(), Some(&mut none)));
+    let kept = load_records(&mut b, &dir.records(), Some(&mut none));
+    assert_eq!(kept, Loaded::Kept);
     let claim = b.records().claim(HEADSET).map(|(_, c)| c.key);
     assert_eq!(claim, Some(Some(LinkKey([0x7c; 16]))));
     let found = b.records().shared(GUEST, SPEAKER);
@@ -875,19 +905,203 @@ fn the_guests_keys_survive_a_restart() {
     assert_eq!(b.records(), a.records());
 }
 
-/// A records' file that holds no records is counted and replaced by new records, saved at
-/// once.
+/// A records' file that holds no records is counted and replaced by new records, saved in the
+/// run that made them.
 #[test]
 fn a_records_file_that_is_not_records_is_counted_and_replaced() {
     let dir = Dir::new();
     std::fs::write(dir.records(), b"not records").unwrap();
-    let mut a = Arbiter::new(Config::default());
-    let mut random: &[u8] = &[0x5c; 16];
-    assert!(load_records(&mut a, &dir.records(), Some(&mut random)));
+    let t = start_with(r(), Some(dir.records()), None);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
     assert_eq!(a.count(RECORDS_REPLACED), 1);
-    assert_eq!(a.records(), &Records::new([0x5c; 16]));
+    assert_eq!(a.count(RECORDS_UNSAVED), 0);
     let bytes = std::fs::read(dir.records()).unwrap();
     assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(a.records()));
+}
+
+/// `files`' saves on a disk that answers no sync: each save `stuck` picks says that it began and
+/// then waits until the sender given back is dropped.
+fn on_a_stuck_disk(
+    mut files: Writer,
+    stuck: impl Fn(&Save) -> bool + Send + 'static,
+) -> (Writer, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (begins, began) = mpsc::channel();
+    let (answers, answered) = mpsc::channel::<()>();
+    let writer = Box::new(move |save: Save| {
+        if stuck(&save) {
+            let _ = begins.send(());
+            let _ = answered.recv();
+        }
+        files(save)
+    });
+    (writer, began, answers)
+}
+
+/// While the disk answers no sync, the host's commands and the guest's are answered; as A dies it
+/// waits for the disk, and what was to be saved is in its files.
+#[test]
+fn a_disk_that_answers_no_sync_holds_up_neither_stack() {
+    let dir = Dir::new();
+    let sets = dir.0.join(chosen::GUEST_SETS);
+    let to = files(Some(dir.records()), Some(sets.clone()));
+    let (writer, began, disk) = on_a_stuck_disk(to, |_| true);
+    let how = How {
+        records: Some(dir.records()),
+        guest_sets: Some(sets.clone()),
+        writer: Some(writer),
+        ..How::default()
+    };
+    let mut t = start_how(r(), how);
+    began.recv_timeout(PATIENCE).unwrap();
+    t.host.send(0x1001, &[]);
+    t.host.answer(0x1001);
+    let mut guest = t.attached();
+    guest.send(0x1001, &[]);
+    guest.answer(0x1001);
+    assert!(!dir.records().exists() && !sets.exists(), "nothing saved");
+    drop(t.stop);
+    t.host.closes("H's end");
+    assert!(!t.runner.is_finished(), "A waits for the disk");
+    drop(disk);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(RECORDS_UNSAVED) + a.count(SETS_UNSAVED), 0);
+    let bytes = std::fs::read(dir.records()).unwrap();
+    assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(a.records()));
+    assert!(sets.exists());
+}
+
+/// A save that fails is counted, and what waits after it is saved.
+#[test]
+fn a_save_that_fails_is_counted_and_the_next_is_made() {
+    let dir = Dir::new();
+    let sets = dir.0.join(chosen::GUEST_SETS);
+    let mut to = files(None, Some(sets.clone()));
+    let how = How {
+        records: Some(dir.records()),
+        guest_sets: Some(sets.clone()),
+        writer: Some(Box::new(move |save| match save {
+            Save::Records(_) => Err(ErrorKind::StorageFull.into()),
+            save => to(save),
+        })),
+        ..How::default()
+    };
+    let t = start_how(r(), how);
+    drop(t.attached());
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(RECORDS_UNSAVED), 1);
+    assert_eq!(a.count(SETS_UNSAVED), 0);
+    assert!(sets.exists());
+}
+
+/// The host's key for the headset.
+const HOST_KEY: [u8; 16] = [0x5a; 16];
+
+/// An A whose guest was given a stand-in for the host's key for the headset, by the bridge, on a
+/// disk that answers no sync of the records that keep it: A, the guest, and what has the disk
+/// answer. The guest's packets are held for `hold_ms` at most.
+fn stand_in_unsaved(dir: &Dir, hold_ms: u64) -> (Running, Side, mpsc::Sender<()>) {
+    let mut virt = r();
+    let mut headset = Classic::controller(HEADSET);
+    headset.keys.insert(Caps::default().public, HOST_KEY);
+    virt.air.classic.push(headset);
+    let to = files(Some(dir.records()), None);
+    let (writer, began, disk) = on_a_stuck_disk(to, |save| match save {
+        Save::Records(bytes) => {
+            let records = Records::from_bytes(bytes).unwrap();
+            records.shared(GUEST, HEADSET).is_some()
+        }
+        Save::Sets(_) => false,
+    });
+    let how = How {
+        records: Some(dir.records()),
+        writer: Some(writer),
+        hold_ms: Some(hold_ms),
+        ..How::default()
+    };
+    let mut t = start_how(virt, how);
+    // The host's stack resets its controller and answers the probe of the address nobody has.
+    t.host.send(hci::RESET, &[]);
+    t.host.answer(hci::RESET);
+    let asked = |peer: [u8; 6]| {
+        move |e: &Event| e.code == hci::LINK_KEY_REQUEST && hci::peer_at(&e.params, 0) == peer
+    };
+    t.host.until("the liveness probe", asked([0; 6]));
+    t.host.send(0x040c, &[0; 6]);
+    t.host.answer(0x040c);
+    // The guest links to the headset, for which it holds no key and the host holds one.
+    let mut guest = t.attached();
+    guest.send(0x0405, &create_connection(HEADSET));
+    let mut handle = 0;
+    guest.until("the guest's link", |e| {
+        handle = hci::handle_at(&e.params, 1);
+        e.code == hci::CONNECTION_COMPLETE && e.params[0] == 0
+    });
+    guest.send(0x0411, &handle.to_le_bytes());
+    t.host.until("the probe of the host's key", asked(HEADSET));
+    let mut reply = HEADSET.to_vec();
+    reply.extend_from_slice(&HOST_KEY);
+    t.host.send(0x040b, &reply);
+    guest.until("the request for the guest's key", asked(HEADSET));
+    guest.send(0x040c, &HEADSET);
+    began.recv_timeout(PATIENCE).unwrap();
+    (t, guest, disk)
+}
+
+/// The key of a Link Key Notification for the headset.
+fn notified(e: &Event) -> Option<LinkKey> {
+    let named = e.code == hci::LINK_KEY_NOTIFICATION && hci::peer_at(&e.params, 0) == HEADSET;
+    let key = e.params.get(6..)?.first_chunk::<16>()?;
+    named.then_some(LinkKey(*key))
+}
+
+/// A guest hears the stand-in the bridge gives it only once the records that say what it stands
+/// for are saved, and the host's commands are answered meanwhile.
+#[test]
+fn a_guest_hears_a_stand_in_once_it_is_saved() {
+    let dir = Dir::new();
+    let (mut t, mut guest, disk) = stand_in_unsaved(&dir, u64::MAX);
+    // Two answers to the host: the turn that gave the save, and one after it, wrote every packet
+    // they were to write.
+    for _ in 0..2 {
+        t.host.send(0x1001, &[]);
+        t.host.answer(0x1001);
+    }
+    while guest.hear("the guest's packets") {}
+    assert!(guest.heard.iter().all(|e| notified(e).is_none()));
+    drop(disk);
+    let mut key = None;
+    guest.until("the stand-in", |e| {
+        key = notified(e);
+        key.is_some()
+    });
+    let saved = Records::from_bytes(&std::fs::read(dir.records()).unwrap()).unwrap();
+    let shared = saved.shared(GUEST, HEADSET).unwrap();
+    assert_eq!((shared.stand_in, shared.key), (key, LinkKey(HOST_KEY)));
+    guest.send(0x1001, &[]);
+    guest.answer(0x1001);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(HELD_LONG), 0);
+}
+
+/// Where the disk takes too long, the guest hears its stand-in all the same, counted.
+#[test]
+fn a_guest_hears_a_stand_in_in_time_where_the_disk_answers_no_sync() {
+    let dir = Dir::new();
+    let (t, mut guest, disk) = stand_in_unsaved(&dir, 50);
+    guest.until("the stand-in", |e| notified(e).is_some());
+    drop(disk);
+    drop(t.stop);
+    let (death, a) = t.runner.join().unwrap();
+    assert_eq!(death.unwrap(), Death::Stopped);
+    assert_eq!(a.count(HELD_LONG), 1);
+    assert_eq!(a.count(RECORDS_UNSAVED), 0);
 }
 
 /// The user this process runs as: the owner of a directory it made.
