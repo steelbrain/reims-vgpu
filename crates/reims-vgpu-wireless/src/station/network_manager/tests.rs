@@ -876,6 +876,77 @@ fn a_scan_for_a_name_that_the_host_takes_none_of_is_one_for_all() {
     assert!(played.calls().is_empty());
 }
 
+/// iwd has the radio: NetworkManager says the time a scan starts, never its end, and has the
+/// networks a scan heard all at once as it ends.
+#[test]
+fn a_scan_by_iwd_ends_as_the_networks_come() {
+    let mut objects = host(true);
+    objects[0].1[1]
+        .1
+        .push(("WirelessCapabilities", Arg::Word(0x68)));
+    let mut played = Played::with(YES, &objects);
+    played.reports();
+    let scans = |played: &mut Played| {
+        played.now += Duration::from_secs(120);
+        played.follower.scan(None, played.now);
+        let calls = played.calls();
+        played.answer(&calls, "RequestScan", &[]);
+        played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+        assert_eq!(played.reports(), [""; 0], "it only starts");
+    };
+    scans(&mut played);
+    played.after(Duration::from_secs(2));
+    // The one the radio is on is measured without a scan too.
+    played.change(ATTIC, POINT, &[("Strength", Arg::Byte(60))]);
+    played.after(Duration::from_secs(1));
+    let heard = |played: &Played| {
+        let reports = played.reports();
+        reports.iter().filter(|r| r.starts_with("heard")).count()
+    };
+    assert_eq!(heard(&played), 0);
+    played.change(LOFT, POINT, &[("Strength", Arg::Byte(30))]);
+    played.after(Duration::from_millis(300));
+    assert_eq!(heard(&played), 1, "a strength");
+
+    scans(&mut played);
+    let points = [("AccessPoints", Arg::Paths(&[ATTIC]))];
+    played.change(RADIO, WIRELESS, &points);
+    played.after(Duration::from_millis(300));
+    assert_eq!(heard(&played), 1, "one network less");
+
+    // Where all is as it was, nothing is said.
+    scans(&mut played);
+    played.after(Duration::from_secs(8));
+    assert_eq!(heard(&played), 1, "nothing new");
+}
+
+/// iwd asks for a password once after a key was wrong, and refuses a master key for one.
+#[test]
+fn a_master_key_iwd_wants_a_password_for_is_tried_once_more() {
+    let member = "AddAndActivateConnection2";
+    let played = |reason| {
+        let mut objects = host(false);
+        objects[2].1 = iwds_point("Loft", "00:01:02:00:00:05", WPA2);
+        objects.truncate(3);
+        let mut played = Played::with(["yes"; 4], &objects);
+        let master = Key::Pmk(Secret::new(&[0xab; 32]));
+        played.join("Loft", Security::Wpa2, master);
+        played.starts(member, JOINED, NEW_PROFILE, None);
+        played.state(120, reason);
+        played
+    };
+    let mut again = played(10);
+    assert_eq!(again.reports(), [""; 0]);
+    again.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    again.state(120, 10);
+    assert_eq!(again.reports(), ["join failed: other"], "once");
+    assert!(!again.named().0.iter().any(|call| call == member));
+
+    let mut wrong = played(7);
+    assert_eq!(wrong.reports(), ["join failed: key"]);
+    assert!(!wrong.named().0.iter().any(|call| call == member));
+}
+
 /// iwd takes WPA2's master key from its own file for the network alone, which NetworkManager
 /// writes for a profile that is everybody's, and iwd has no other kind.
 #[test]

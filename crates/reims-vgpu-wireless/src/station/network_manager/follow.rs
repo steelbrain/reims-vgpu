@@ -33,6 +33,12 @@ const AGENT: &str = "org.freedesktop.NetworkManager.SecretAgent";
 /// A scan is answered after this long with what is known: NetworkManager starts one up to 8 s
 /// after it is asked while connected, and the guest's kext waits for 25 s.
 const SCAN_WITHIN: Duration = Duration::from_secs(20);
+/// Where the radio is iwd's, NetworkManager says no scan's end. It has what the scan heard then, all
+/// at once: a scan is answered this long after the first of it.
+const IWD_SETTLES: Duration = Duration::from_millis(200);
+/// And after this long where nothing it hears has changed, which is longer than a scan of every
+/// band takes.
+const IWD_SCANS: Duration = Duration::from_secs(8);
 /// A join has failed after this long: NetworkManager's own bound on reaching a network is 25 s,
 /// after which it says why, and the guest's kext waits for 30 s.
 const JOIN_WITHIN: Duration = Duration::from_secs(28);
@@ -69,6 +75,7 @@ const DEACTIVATED: i64 = 4;
 const NO_SECRETS: i64 = 7;
 const SUPPLICANT_DISCONNECT: i64 = 8;
 const SUPPLICANT_CONFIG_FAILED: i64 = 9;
+const SUPPLICANT_FAILED: i64 = 10;
 const SUPPLICANT_TIMEOUT: i64 = 11;
 const PROFILE_REMOVED: i64 = 38;
 const USER_REQUESTED: i64 = 39;
@@ -157,6 +164,8 @@ struct Joining {
     made: Option<String>,
     /// NetworkManager has fetched the key of the profile it connects by.
     asked_key: bool,
+    /// iwd has wanted a password for the master key, and the join is made again.
+    again: bool,
 }
 
 impl Joining {
@@ -523,8 +532,12 @@ impl Follower {
                     self.ask_scan(&radio, None, due);
                     return;
                 }
+                let by_iwd = self.on_iwd();
                 if let Some(scan) = self.scan.as_mut().filter(|scan| scan.serial == serial) {
                     scan.asked = true;
+                    if by_iwd {
+                        scan.due = scan.due.min(now + IWD_SCANS);
+                    }
                     if failed {
                         self.scan = None;
                         self.scans.forget();
@@ -653,16 +666,27 @@ impl Follower {
                 {
                     strength.written();
                 }
+                let link = (self.radio.as_ref())
+                    .and_then(|radio| self.objects.object(radio, WIRELESS, "ActiveAccessPoint"));
+                let news = match &*of {
+                    WIRELESS => {
+                        self.radio.as_ref() == Some(path) && values.at("AccessPoints").is_some()
+                    }
+                    // The signal of the link itself is measured without a scan too.
+                    ACCESS_POINT => values.at("Strength").is_some() && link != Some(path.as_str()),
+                    _ => false,
+                };
                 self.objects.changed(path, &of, values);
                 if scanned {
-                    self.scans.ended(now);
-                    // One that broke the link has heard little.
-                    if !self.link_lost() {
-                        self.kept.clear();
-                        self.kept.with(self.heard(), None);
-                    }
+                    self.scan_ended(now);
                 }
-                if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {
+                let by_iwd = self.on_iwd();
+                let Some(scan) = self.scan.as_mut().filter(|scan| scan.asked) else {
+                    return;
+                };
+                if by_iwd && news {
+                    scan.due = scan.due.min(now + IWD_SETTLES);
+                } else if !by_iwd && scanned && !first {
                     self.scan = None;
                     self.networks();
                 }
@@ -1027,6 +1051,25 @@ impl Follower {
         });
     }
 
+    /// The radio has ended a scan, or iwd started one: what it hears then is what it has heard.
+    fn scan_ended(&mut self, now: Instant) {
+        self.scans.ended(now);
+        // One that broke the link has heard little.
+        if !self.link_lost() {
+            self.kept.clear();
+            self.kept.with(self.heard(), None);
+        }
+    }
+
+    /// Whether NetworkManager has the radio from iwd: it knows the bands of every other.
+    fn on_iwd(&self) -> bool {
+        const BANDS_KNOWN: i64 = 0x100;
+        let radio = self.radio.as_ref();
+        let can = radio.and_then(|r| self.objects.number(r, WIRELESS, "WirelessCapabilities"));
+        can.is_some_and(|can| can != 0 && can & BANDS_KNOWN == 0)
+            || self.points().any(|(_, heard)| heard.of_iwd)
+    }
+
     pub(super) fn stop_scan(&mut self) {
         self.scan = None;
     }
@@ -1121,6 +1164,7 @@ impl Follower {
             active: None,
             made: None,
             asked_key: false,
+            again: false,
         });
         let name = joining.join.name.clone();
         let allowed = self.rights.is_some_and(|rights| rights.control);
@@ -1252,7 +1296,7 @@ impl Follower {
             return Err(JoinFailure::Security);
         }
         let rights = self.rights.unwrap_or_default();
-        let on_iwd = self.points().any(|(_, heard)| heard.of_iwd);
+        let on_iwd = self.on_iwd();
         // iwd asks NetworkManager for a password and refuses a master key. That one it takes from
         // its own file for the network alone, which NetworkManager writes for a profile that is
         // everybody's, as every network iwd knows is.
@@ -1415,6 +1459,7 @@ impl Follower {
             self.left(reason);
         }
         let on = self.active().map(str::to_owned);
+        let on_iwd = self.on_iwd();
         if state == FAILED
             && let Some(ended) = on.as_deref().filter(|on| self.is_early(on))
             && let Some((_, name)) = self.early.take()
@@ -1461,11 +1506,16 @@ impl Follower {
         log::info!(target: "reims_vgpu::station",
             "station: the host's connection for a join of the guest failed, for NetworkManager's \
              reason {reason}");
+        // iwd asks for a password once after a key was wrong, whatever its file has by then, and
+        // NetworkManager gives it the master key, which is none.
+        let wants_password = reason == SUPPLICANT_FAILED
+            && joining.asked_key
+            && matches!(joining.join.key, Key::Pmk(_))
+            && !std::mem::replace(&mut joining.again, true);
+        let own = joining.made.is_none();
         // The user's profile may hold a key that is not the network's any more.
-        if failure == JoinFailure::Key
-            && joining.made.is_none()
-            && !matches!(joining.join.key, Key::None)
-        {
+        let old_key = failure == JoinFailure::Key && own && !matches!(joining.join.key, Key::None);
+        if old_key || (on_iwd && wants_password && !own) {
             self.make(now);
         } else {
             self.fail(failure);
@@ -1578,6 +1628,9 @@ impl Follower {
     pub(super) fn due(&mut self, now: Instant) {
         if let Some(scan) = self.scan.take_if(|scan| scan.due <= now) {
             if scan.asked {
+                if self.on_iwd() {
+                    self.scan_ended(now);
+                }
                 self.networks();
             } else {
                 (self.reports)(Report::ScanFailed);
