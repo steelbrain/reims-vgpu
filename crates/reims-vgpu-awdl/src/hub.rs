@@ -124,10 +124,7 @@ impl State {
 
     fn order(&mut self, number: u32, order: Order) {
         match order {
-            Order::Which => {
-                let both = Channels::C44.and(Channels::C149);
-                self.tell(number, &Report::May(both));
-            }
+            Order::Which => self.tell(number, &Report::May(Channels::of(self.channel))),
             // A guest that doesn't plan for the channel would meet no one there.
             Order::Join(_, channels) if !channels.has(self.channel) => {
                 self.tell(number, &Report::Busy);
@@ -190,7 +187,6 @@ mod tests {
     use super::*;
     use crate::frame::write_data;
 
-    const ALL: Channels = Channels(3);
     const SERVED: Served = Served {
         channel: 44,
         slots: Slots::ALL,
@@ -247,11 +243,11 @@ mod tests {
     fn a_frame_goes_from_one_process_to_the_other() {
         let hub = Hub::new(44, 0);
         let (mut a, mut b) = (Guest::new(&hub, 1), Guest::new(&hub, 2));
-        a.say(&Order::Join(node(1), ALL));
+        a.say(&Order::Join(node(1), Channels::ALL));
         assert_eq!(a.hear(), Some(Report::Joined(SERVED)));
-        b.say(&Order::Join(node(1), ALL));
+        b.say(&Order::Join(node(1), Channels::ALL));
         assert_eq!(b.hear(), Some(Report::Refused), "the address is taken");
-        b.say(&Order::Join(node(2), ALL));
+        b.say(&Order::Join(node(2), Channels::ALL));
         assert_eq!(b.hear(), Some(Report::Joined(SERVED)));
         let bytes = write_data(node(2), node(1), 0, &[0x60; 40]);
         let send = |number, bytes: &[u8]| Order::Send {
@@ -282,11 +278,15 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_is_told_the_channels_and_is_on_none_it_does_not_know() {
+    fn a_guest_is_told_the_radio_s_channel_and_is_on_none_it_does_not_know() {
+        for channel in [6, 44, 149] {
+            let mut a = Guest::new(&Hub::new(channel, 0), 1);
+            a.say(&Order::Which);
+            let told = Channels::of(channel);
+            assert_eq!(a.hear(), Some(Report::May(told)));
+        }
         let hub = Hub::new(44, 0);
         let mut a = Guest::new(&hub, 1);
-        a.say(&Order::Which);
-        assert_eq!(a.hear(), Some(Report::May(ALL)));
         a.say(&Order::Join(node(1), Channels::C149));
         assert_eq!(a.hear(), Some(Report::Busy));
         a.say(&Order::Join(node(1), Channels::C44));
@@ -297,12 +297,12 @@ mod tests {
     fn a_process_that_ends_or_says_nonsense_leaves_the_air() {
         let hub = Hub::new(44, 0);
         let mut a = Guest::new(&hub, 1);
-        a.say(&Order::Join(node(1), ALL));
+        a.say(&Order::Join(node(1), Channels::ALL));
         a.hear();
         a.stream.write_all(&[0; 4]).unwrap();
         assert_eq!(a.hear(), None);
         let mut b = Guest::new(&hub, 2);
-        b.say(&Order::Join(node(1), ALL));
+        b.say(&Order::Join(node(1), Channels::ALL));
         assert_eq!(
             b.hear(),
             Some(Report::Joined(SERVED)),

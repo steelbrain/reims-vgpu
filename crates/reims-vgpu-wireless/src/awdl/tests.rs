@@ -361,11 +361,11 @@ fn a_guest_is_told_of_the_radio_s_channels_and_put_on_those_alone() {
     thread("test-air", move || {
         // One that ends at a question it doesn't know, and one that answers.
         drop(listener.accept());
-        let _ = Hub::new(6, 0).listen(&listener);
+        let _ = Hub::new(149, 0).listen(&listener);
     })
     .unwrap();
     assert_eq!(channels_at(path), Channels::default());
-    assert_eq!(channels_at(path), Channels::C44.and(Channels::C149));
+    assert_eq!(channels_at(path), Channels::C149);
     std::fs::remove_file(path).unwrap();
 }
 

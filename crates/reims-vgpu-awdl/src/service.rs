@@ -16,8 +16,10 @@ use crate::template::Served;
 /// body, with this message's own fields before it.
 pub const LONGEST: usize = crate::frame::LONGEST_BODY + 24 + 16;
 
-/// The channels beside 6 on which the link's nodes meet, those in the 5 GHz band, that a radio may
-/// be put on: a bit each, as the device's wire has them.
+/// The channels beside 6 on which the link's nodes meet, those in the 5 GHz band, that a guest
+/// plans for: a bit each, as the device's wire has them. A guest's macOS that was told of one is in
+/// that band for half of its windows, and sends its plan again and again where the radio is not, so
+/// it is told of none but the one the radio will be on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Channels(pub u8);
 
@@ -26,29 +28,29 @@ impl Channels {
     pub const C44: Channels = Channels(1);
     /// Channel 149.
     pub const C149: Channels = Channels(2);
+    /// Both.
+    pub const ALL: Channels = Channels(3);
 
-    /// These and `other`.
+    /// The one for a radio on `channel`: none for channel 6, which every guest plans for.
     #[must_use]
-    pub fn and(self, other: Channels) -> Channels {
-        Channels(self.0 | other.0)
+    pub fn of(channel: u8) -> Channels {
+        match channel {
+            44 => Channels::C44,
+            149 => Channels::C149,
+            _ => Channels::default(),
+        }
     }
 
     /// Whether a guest that was told these plans for `channel` too. Every one does for channel 6.
     pub fn has(self, channel: u8) -> bool {
-        let bit = match channel {
-            6 => return true,
-            44 => Channels::C44,
-            149 => Channels::C149,
-            _ => return false,
-        };
-        self.0 & bit.0 != 0
+        channel == 6 || self.0 & Channels::of(channel).0 != 0
     }
 }
 
 /// A message to the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
-    /// Say which channels the radio may be put on. It is put on none for it.
+    /// Say which channels a guest that starts now is to plan for. The radio is put on none for it.
     Which,
     /// Put a radio on the air for a node at this address, whose guest was told these channels: it
     /// is on one of them, or on channel 6, for as long as this stream has it.
@@ -67,7 +69,7 @@ pub enum Order {
 /// A message from the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
-    /// The channels the radio may be put on.
+    /// The channels a guest is to plan for beside 6.
     May(Channels),
     /// The radio is on the air, and serves this.
     Joined(Served),
@@ -264,7 +266,7 @@ mod tests {
             slots: Slots(0x8001),
         };
         for report in [
-            Report::May(Channels::C44.and(Channels::C149)),
+            Report::May(Channels::ALL),
             Report::Joined(served),
             Report::Busy,
             Report::Refused,
@@ -293,6 +295,7 @@ mod tests {
     fn every_guest_plans_for_channel_6_and_for_what_it_was_told() {
         let has = |c: Channels| [6, 44, 149, 36, 0].map(|channel| c.has(channel));
         assert_eq!(has(Channels::default()), [true, false, false, false, false]);
+        assert_eq!([6, 44, 149].map(|c| Channels::of(c).0), [0, 1, 2]);
         assert_eq!(has(Channels::C44), [true, true, false, false, false]);
         assert_eq!(has(Channels(0xff)), [true, true, true, false, false]);
     }

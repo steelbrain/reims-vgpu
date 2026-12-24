@@ -82,8 +82,8 @@ pub fn service_at(path: &str) -> impl Fn() -> io::Result<Link> + Send + 'static 
 #[cfg(unix)]
 const ANSWERS: Duration = Duration::from_secs(2);
 
-/// The channels beside 6 that the radio of the service at `path` may be put on, or none where no
-/// service answers. It is asked for them alone, and the radio stays as it is.
+/// The channels beside 6 that a guest is to plan for on the radio of the service at `path`, or none
+/// where no service answers. It is asked for them alone, and the radio stays as it is.
 #[cfg(unix)]
 pub fn channels_at(path: &str) -> Channels {
     let ask = || -> io::Result<Option<Channels>> {
