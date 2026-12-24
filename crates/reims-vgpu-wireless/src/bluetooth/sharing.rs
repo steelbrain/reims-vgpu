@@ -50,7 +50,7 @@
 //! service's, the guest's command held until it is answered. Where it is another one, the link is
 //! let go and the model answers alone, as with no service: the guest finds no device, and keeps
 //! its pairings. The log says so, and the model looks for the first adapter from time to time
-//! ([`OTHER_ADAPTER_WAIT`]). A machine started anew gets the address of the adapter the host has
+//! (`OTHER_ADAPTER_WAIT`). A machine started anew gets the address of the adapter the host has
 //! then. The guest has an adapter's address once it read one over a link, or where the device was
 //! made with one: an address that is not locally administered, as the ones a host makes up for its
 //! machines are (`an_adapters`).
@@ -134,6 +134,7 @@ const LOOK_WAIT_MOST: Duration = Duration::from_secs(5 * 60);
 /// The wait before the model looks again where the service has another adapter than the one the
 /// guest has the address of: past the 5 minutes a service with no guest goes on for, so that each
 /// look starts it anew, which takes the first adapter once it is back.
+#[cfg(unix)]
 pub const OTHER_ADAPTER_WAIT: Duration = Duration::from_secs(6 * 60);
 /// How long a link that served the guest is up before the service counts as one that stays.
 #[cfg(unix)]
@@ -257,6 +258,7 @@ pub fn valid_identity(identity: [u8; 6]) -> bool {
 
 /// Whether `address`, in HCI's byte order, is an adapter's own and not one a host made up for its
 /// machine: its locally administered bit, the second of its most significant byte, is not set.
+#[cfg(unix)]
 pub(super) fn an_adapters(address: [u8; 6]) -> bool {
     let [.., top] = address;
     top & 0x02 == 0
