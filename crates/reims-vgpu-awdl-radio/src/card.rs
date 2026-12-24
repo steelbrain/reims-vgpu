@@ -16,6 +16,7 @@ pub mod attribute {
     pub const WIPHY_BANDS: u16 = 22;
     pub const SUPPORTED_IFTYPES: u16 = 32;
     pub const WIPHY_FREQ: u16 = 38;
+    pub const WIPHY_ANTENNA_AVAIL_TX: u16 = 113;
     pub const INTERFACE_COMBINATIONS: u16 = 120;
     pub const SOFTWARE_IFTYPES: u16 = 121;
     pub const MLO_LINKS: u16 = 312;
@@ -42,6 +43,8 @@ pub struct Card {
     /// On how many channels at once it keeps a connection and a group owner; 0 for a card that
     /// can't have the two.
     pub channels: u32,
+    /// The antennas it sends by, a bit each. None where its driver names none.
+    pub antennas: u32,
     /// The frequencies it may start a group owner on, in MHz.
     free: Vec<u32>,
     /// What it hears of 802.11n and 802.11ac, in the 2.4 GHz band and in the 5 GHz one.
@@ -175,6 +178,9 @@ impl Card {
                 attribute::INTERFACE_COMBINATIONS => {
                     let most = read(value).map(|(_, c)| beside(c)).max();
                     card.channels = card.channels.max(most.unwrap_or(0));
+                }
+                attribute::WIPHY_ANTENNA_AVAIL_TX => {
+                    card.antennas = number(value).unwrap_or(0);
                 }
                 attribute::WIPHY_BANDS => {
                     card.free.extend(free(value));
@@ -399,6 +405,19 @@ mod tests {
             card: 3,
             on: on.into(),
         }
+    }
+
+    #[test]
+    fn a_card_says_which_antennas_it_sends_by() {
+        let of = |a: Attributes| {
+            let mut cards = Vec::new();
+            Card::take(&mut cards, a.bytes());
+            cards.remove(0).antennas
+        };
+        let none = Attributes::default().number(1, 3);
+        assert_eq!(of(none.clone()), 0);
+        // By one, though it hears by two.
+        assert_eq!(of(none.number(113, 1).number(114, 3)), 1);
     }
 
     #[test]

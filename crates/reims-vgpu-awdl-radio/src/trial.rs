@@ -131,15 +131,16 @@ impl From<io::Error> for Failed {
 fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     let (own, nobody) = (random()?, random()?);
     let beside = connected(&place.card, &place.there);
+    let antennas = place.card.antennas;
     let mut radio = Radio::make(place, own, packets, 0)?;
     radio.know(nobody, 0)?;
     // The version of the link's and the kind of a node, which every node's frame has.
     let body = [begin_body(0), vec![0x15, 2, 0, 0x34, 1]].concat();
-    let group = radiotap::write(&write_action(Address::ALL, own, &body), true);
+    let group = radiotap::for_all(&write_action(Address::ALL, own, &body), antennas);
     let mut taken = true;
     for number in 0..4 {
         let one = write_data(nobody, own, number, &[0x60; 40]);
-        taken &= packets.send(&group) && packets.send(&radiotap::write(&one, false));
+        taken &= packets.send(&group) && packets.send(&radiotap::for_one(&one));
         radio.flights.add(Some(number.into()), one, 0);
     }
     let end = serve::after(FRAMES);

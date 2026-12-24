@@ -44,18 +44,6 @@ const BAD: u8 = 0x40;
 const FAILED: u16 = 1;
 /// The rate of a frame for a group, 6 Mbit/s in halves of one: any node of either band can hear it.
 pub const GROUPS_RATE: u8 = 12;
-/// The head of a frame for a group: that rate, no wish about how it is sent, and the first two
-/// antennas, the second in a word of its own. With no antenna named a driver picks one and keeps
-/// it, which on one card was one that no other heard: of 90 frames each, 0 were heard with none
-/// named, 73 with both.
-const GROUPS: [u8; 17] = {
-    let [a, b, c, d] = (1_u32 << RATE | 1 << ANTENNA | 1 << SENT | 1 << AGAIN | MORE).to_le_bytes();
-    let [e, f, g, h] = (1_u32 << ANTENNA).to_le_bytes();
-    // The rate, the first antenna, the wishes and the second antenna.
-    let [i, j, k, l, m] = [GROUPS_RATE, 0, 0, 0, 1];
-    [0, 0, 17, 0, a, b, c, d, e, f, g, h, i, j, k, l, m]
-};
-
 /// A frame from the listener.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Got<'a> {
@@ -131,17 +119,40 @@ pub fn read(bytes: &[u8]) -> Option<Got<'_>> {
     })
 }
 
-/// `frame` as the listener sends it: one for a group at a rate all can hear, and one for a node at
-/// the rate the card finds for it.
-pub fn write(frame: &[u8], group: bool) -> Vec<u8> {
-    let mut b = Vec::with_capacity(frame.len().saturating_add(GROUPS.len()));
-    if group {
-        b.extend(GROUPS);
-    } else {
-        b.extend([0, 0, 10, 0]);
-        b.extend((1_u32 << SENT).to_le_bytes());
-        b.extend([0, 0]);
+/// `frame` as the listener sends it to one node: at the rate the card finds for it.
+pub fn for_one(frame: &[u8]) -> Vec<u8> {
+    let mut b = vec![0, 0, 10, 0];
+    b.extend((1_u32 << SENT).to_le_bytes());
+    b.extend([0, 0]);
+    b.extend(frame);
+    b
+}
+
+/// `frame` as the listener sends it to a group: at a rate all can hear, and by the first two of the
+/// card's `antennas`, a bit each. With none named a driver picks one and keeps it, which on one card
+/// was one that no other heard: of 90 frames each, 0 were heard with none named, 73 with both. One
+/// that the card doesn't have is never named, as a driver may pass it on as it is.
+pub fn for_all(frame: &[u8], antennas: u32) -> Vec<u8> {
+    let has = |antenna: u8| (antennas >> antenna & 1 != 0).then_some(antenna);
+    let (first, second) = match (has(0), has(1)) {
+        (None, second) => (second, None),
+        both => both,
+    };
+    let mut there = 1_u32 << RATE | 1 << SENT;
+    if first.is_some() {
+        there |= 1 << ANTENNA;
     }
+    if second.is_some() {
+        there |= 1 << AGAIN | MORE;
+    }
+    let mut b = vec![0, 0, if second.is_some() { 17 } else { 12 }, 0];
+    b.extend(there.to_le_bytes());
+    if second.is_some() {
+        b.extend((1_u32 << ANTENNA).to_le_bytes());
+    }
+    // The rate, the antenna, no wish about how it is sent, and the other antenna.
+    b.extend([GROUPS_RATE, first.unwrap_or(0), 0, 0]);
+    b.extend(second);
     b.extend(frame);
     b
 }
@@ -215,15 +226,56 @@ mod tests {
 
     #[test]
     fn what_is_written_reads_back() {
-        for group in [true, false] {
-            let b = write(&[1, 2, 3], group);
-            let got = read(&b).unwrap();
-            assert_eq!((got.sent, got.frame), (Some(true), &[1, 2, 3][..]));
-            assert_eq!(got.rate, group.then_some(GROUPS_RATE));
+        let one = for_one(&[1, 2, 3]);
+        let got = read(&one).unwrap();
+        assert_eq!((got.sent, got.rate), (Some(true), None));
+        assert_eq!(got.frame, [1, 2, 3]);
+        for antennas in 0..16 {
+            let all = for_all(&[1, 2, 3], antennas);
+            let got = read(&all).unwrap();
+            assert_eq!((got.sent, got.rate), (Some(true), Some(GROUPS_RATE)));
+            assert_eq!(got.frame, [1, 2, 3]);
         }
-        // The very head that was measured on a card.
-        let measured = 0x0000_1100_0488_00a0_0008_0000_0c00_0000_u128;
-        assert_eq!(GROUPS[..16], measured.to_be_bytes());
-        assert_eq!(GROUPS[16], 1);
+    }
+
+    #[test]
+    fn a_frame_for_a_group_names_the_antennas_the_card_has_and_no_other() {
+        let head = |antennas: u32| for_all(&[], antennas);
+        // The very head that was measured on a card with two.
+        let both = [
+            0,
+            0,
+            17,
+            0,
+            4,
+            0x88,
+            0,
+            0xa0,
+            0,
+            8,
+            0,
+            0,
+            GROUPS_RATE,
+            0,
+            0,
+            0,
+            1,
+        ];
+        assert_eq!(head(0b11), both);
+        assert_eq!(head(0b1111), both, "more than a frame can name");
+        assert_eq!(
+            head(0b01),
+            [0, 0, 12, 0, 4, 0x88, 0, 0, GROUPS_RATE, 0, 0, 0]
+        );
+        assert_eq!(
+            head(0b10),
+            [0, 0, 12, 0, 4, 0x88, 0, 0, GROUPS_RATE, 1, 0, 0]
+        );
+        for none in [0, 0b100] {
+            assert_eq!(
+                head(none),
+                [0, 0, 12, 0, 4, 0x80, 0, 0, GROUPS_RATE, 0, 0, 0]
+            );
+        }
     }
 }

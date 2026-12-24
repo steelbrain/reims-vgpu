@@ -834,7 +834,7 @@ impl Service {
         let to = frame.to();
         let Frame { number, one, bytes } = frame;
         let now = self.now();
-        let Some(InUse { radio, .. }) = &mut self.radio else {
+        let Some(InUse { radio, card, .. }) = &mut self.radio else {
             return Some(false);
         };
         // A group's data goes to each node near, and only so: some cards never send it. It is paid
@@ -863,7 +863,7 @@ impl Service {
             let lasts = gate::airtime(copy.len());
             if radio.pace.share.take_ahead(lasts, now)
                 && radio.know(node, now).is_ok()
-                && self.given.packets.send(&radiotap::write(&copy, false))
+                && self.given.packets.send(&radiotap::for_one(&copy))
             {
                 radio.flights.add(None, copy, now);
                 radio.near.copied(node, now);
@@ -887,7 +887,12 @@ impl Service {
                 return Some(false);
             }
         }
-        if !self.given.packets.send(&radiotap::write(&bytes, !one)) {
+        let whole = if one {
+            radiotap::for_one(&bytes)
+        } else {
+            radiotap::for_all(&bytes, card.antennas)
+        };
+        if !self.given.packets.send(&whole) {
             count(&mut self.counts.unsent, "frames the kernel didn't take");
             return Some(false);
         }
