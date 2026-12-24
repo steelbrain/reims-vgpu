@@ -583,6 +583,82 @@ fn a_scan_that_fails_stops_or_never_ends() {
     assert_eq!(played.reports(), ["scan failed"], "never answered");
 }
 
+/// A scan takes the radio off its channel, and some lose the link by it.
+#[test]
+fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {
+    let mut played = Played::on(true);
+    let asks = |played: &mut Played, name: Option<&[u8]>| {
+        let name = name.map(|name| Name::new(name).unwrap());
+        played.follower.scan(name.as_ref(), played.now);
+        let (names, calls) = played.named();
+        let asked = names.iter().filter(|name| *name == "RequestScan").count();
+        if asked == 1 {
+            played.answer(&calls, "RequestScan", &[]);
+            played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+        }
+        assert_eq!(
+            played.reports(),
+            ["heard Attic Loft"],
+            "each has its answer"
+        );
+        asked
+    };
+    // macOS asks in parts, one after the other.
+    let first: Vec<usize> = (0..5)
+        .map(|_| {
+            played.now += Duration::from_secs(10);
+            asks(&mut played, None)
+        })
+        .collect();
+    assert_eq!(first, [1, 0, 0, 0, 0]);
+    // One that hides its name is looked for at once, and then no more often than the rest.
+    assert_eq!(asks(&mut played, Some(b"Shed")), 1);
+    assert_eq!(asks(&mut played, Some(b"Loft")), 0, "one that is heard");
+    assert_eq!(asks(&mut played, Some(b"Barn")), 1, "another");
+    played.now += Duration::from_secs(59);
+    assert_eq!(asks(&mut played, Some(b"Shed")), 0);
+    assert_eq!(asks(&mut played, None), 0);
+    played.now += Duration::from_secs(1);
+    assert_eq!(asks(&mut played, None), 1);
+
+    // Another program's scan counts too, and so does one that found the link gone.
+    played.now += Duration::from_secs(50);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(7000))]);
+    played.now += Duration::from_secs(50);
+    played.change(RADIO, WIRELESS, &[("ActiveAccessPoint", Arg::Path("/"))]);
+    played.reports();
+    assert_eq!(asks(&mut played, None), 0);
+
+    // A network known from the list alone is joined.
+    played.join_loft(&saved("Attic"));
+    let (names, _) = played.named();
+    assert_eq!(names, ["AddAndActivateConnection2"]);
+}
+
+#[test]
+fn a_host_on_no_network_scans_each_time() {
+    let mut played = Played::on(false);
+    for _ in 0..3 {
+        played.follower.scan(None, played.now);
+        let calls = played.calls();
+        played.answer(&calls, "RequestScan", &[]);
+        played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+        assert_eq!(played.reports(), ["heard Attic Loft"]);
+    }
+}
+
+#[test]
+fn a_scan_the_host_refused_is_asked_for_again() {
+    let mut played = Played::on(true);
+    for _ in 0..2 {
+        played.follower.scan(None, played.now);
+        let calls = played.calls();
+        let serial = find(&calls, "RequestScan").serial;
+        played.refuse(serial, "org.freedesktop.NetworkManager.Device.NotAllowed");
+        assert_eq!(played.reports(), ["scan failed"]);
+    }
+}
+
 #[test]
 fn a_new_network_is_joined_by_a_profile_that_is_saved_once_it_is_up() {
     let mut played = Played::on(false);
