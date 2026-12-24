@@ -235,8 +235,8 @@ impl<R: Read + Seek> Disk<R> {
         let mut table = vec![0; TABLE as usize * SECTOR];
         image.seek(SeekFrom::Start(RESERVED * SECTOR as u64))?;
         image.read_exact(&mut table)?;
-        let table: Vec<_> = (table.chunks_exact(4).take(END as usize))
-            .map(|b| u32_at(b, 0) & LAST)
+        let table: Vec<_> = (table.as_chunks::<4>().0.iter().take(END as usize))
+            .map(|b| u32::from_le_bytes(*b) & LAST)
             .collect();
         Ok((table[1] & PUT_AWAY != 0).then(|| Disk {
             image,
@@ -273,7 +273,7 @@ impl<R: Read + Seek> Disk<R> {
         let mut long: Option<(u8, u8, Vec<u16>)> = None;
         for at in self.chain(first, FOLDER)? {
             self.cluster(at, &mut some)?;
-            for e in some.chunks_exact(32) {
+            for e in some.as_chunks::<32>().0 {
                 match e[0] {
                     0 => return Ok(entries),
                     0xe5 => {

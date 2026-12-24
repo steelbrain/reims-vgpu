@@ -15,7 +15,6 @@ use crate::qmp::Qmp;
 use crate::vm::Vm;
 use anyhow::{Context, Result, bail};
 use fat::{Disk, Found};
-use serde_json::json;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;

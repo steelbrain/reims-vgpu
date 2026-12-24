@@ -1,5 +1,6 @@
 use super::*;
 use crate::testenv::{Env, fake_qmp};
+use serde_json::json;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +27,7 @@ fn entry(name: &[u16], folder: bool, first: u32, bytes: u32) -> Vec<u8> {
     let mut out = Vec::new();
     for (i, part) in parts.iter().rev() {
         let mut e = [0; 32];
-        e[0] = *i as u8 + 1 | if i + 1 == parts.len() { 0x40 } else { 0 };
+        e[0] = (*i as u8 + 1) | if i + 1 == parts.len() { 0x40 } else { 0 };
         (e[11], e[13]) = (0x0f, sum);
         let at = [1..11, 14..26, 28..32].into_iter().flatten().step_by(2);
         for (at, u) in at.zip(*part) {
