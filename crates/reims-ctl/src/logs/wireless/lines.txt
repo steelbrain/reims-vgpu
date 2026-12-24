@@ -303,6 +303,7 @@ station: the driver of the card says: it knows this macOS, and has started
 station: the driver of the card says: it does not know this macOS, whose Wi-Fi types it knows, and does not start
 station: the driver of the card says: it does not know this macOS, which has other Wi-Fi types, and does not start
 station: the driver of the card says: it does not know this macOS, could not compare its Wi-Fi types, and does not start
+station: the driver of the card says: nothing yet, as the VM starts again
 station: the driver of the card says: a word this reims-vgpu does not know
 station: a malformed request
 station: the guest takes no events: its request is dropped

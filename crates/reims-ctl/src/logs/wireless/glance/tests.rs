@@ -224,6 +224,7 @@ fn the_drivers_word_is_told_in_a_sentence() {
         "/../reims-vgpu-wireless/src/station.rs"
     );
     let library = std::fs::read_to_string(library).unwrap();
+    assert!(library.contains(&format!("\"{DRIVER_RESET}\"")));
     for (said, word) in DRIVER_WORDS {
         assert!(library.contains(&format!("\"{said}\"")), "{said}");
         assert_eq!(driver_word(&line(said)), Some(word));
@@ -241,7 +242,7 @@ fn the_drivers_word_is_told_in_a_sentence() {
     let not_started = |types: &str| {
         format!(
             "it isn't for this macOS build yet, so it didn't start; its Wi-Fi types {types}. The VM \
-             is online over its wired network; an update of reims-ctl will bring Wi-Fi back"
+             is online over its wired network. Look for an update of reims-ctl"
         )
     };
     assert_eq!(
@@ -259,6 +260,10 @@ fn the_drivers_word_is_told_in_a_sentence() {
         driver_word(&boots[..2].join("\n")),
         Some(DriverWord::Started)
     );
+    // A reset takes the word back, so a boot that never got to one has none.
+    let reset = [DRIVER_WORDS[1].0, DRIVER_RESET, DRIVER_WORDS[2].0].map(line);
+    assert_eq!(driver_word(&reset[..2].join("\n")), None);
+    assert_eq!(driver_word(&reset.join("\n")), Some(DriverWord::OtherTypes));
 }
 
 #[test]

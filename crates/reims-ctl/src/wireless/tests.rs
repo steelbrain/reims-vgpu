@@ -641,16 +641,35 @@ fn a_macos_without_a_driver_is_named() {
     assert_eq!(no_driver(x86, Some(&[build("11.7.10", "20G1427")])), None);
     let another = no_driver(x86, Some(&[build("26.7.2", "25G999")])).unwrap();
     assert!(another.starts_with("No Wi-Fi in macOS 26.7.2 (25G999): we have"));
-    // Newer than all of its major version that have one, and only then.
-    let back = "over its wired network. An update of reims-ctl will bring Wi-Fi back. Wi-Fi works";
+    // One newer than all of its major version that have a driver is told of in another sentence.
+    let unknown = |profile, held: Option<&[Macos]>, refused: bool| {
+        unknown_build(profile, held, || refused, true)
+    };
     for newer in ["26.7.6", "26.10", "15.8.6", "14.8.11"] {
-        assert!(says(x86, &[newer]).unwrap().contains(back), "{newer}");
+        assert_eq!(says(x86, &[newer]), None, "{newer}");
+        assert_eq!(
+            unknown(x86, Some(&held(&[newer])), false).unwrap(),
+            format!(
+                "This reims-ctl doesn't know macOS {newer} yet, so the VM has no Wi-Fi there and \
+                 stays online over its wired network; Bluetooth works. Look for an update of \
+                 reims-ctl"
+            )
+        );
     }
-    assert!(!another.contains("bring Wi-Fi back"));
-    for older in ["26.5", "15.6.1", "27.0", "10.15.7"] {
-        assert!(!says(x86, &[older]).unwrap().contains("back"), "{older}");
+    let two = ["26.7.6", "12.5"];
+    assert!(says(x86, &two).unwrap().contains("in macOS 12.5: we"));
+    let no_bluetooth = unknown_build(x86, Some(&held(&two)), || false, false).unwrap();
+    assert!(no_bluetooth.contains("macOS 26.7.6 yet") && !no_bluetooth.contains("Bluetooth"));
+    for other in ["26.7.5", "26.5", "15.6.1", "27.0", "10.15.7"] {
+        assert_eq!(unknown(x86, Some(&held(&[other])), true), None, "{other}");
     }
-    assert!(!says(arm64, &["26.7.2"]).unwrap().contains("back"));
+    assert_eq!(unknown(arm64, Some(&held(&["26.7.2"])), false), None);
+    // Where the disk doesn't tell, the driver's own word does.
+    assert_eq!(unknown(x86, None, false), None);
+    assert!(
+        (unknown(x86, None, true).unwrap())
+            .starts_with("This reims-ctl doesn't know this VM's macOS build yet, so the VM has no")
+    );
     assert_eq!(no_driver(x86, None), None);
     assert_eq!(
         no_driver(arm64, None).unwrap(),

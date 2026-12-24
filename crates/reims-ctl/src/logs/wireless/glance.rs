@@ -177,6 +177,7 @@ pub(crate) enum DriverWord {
 
 /// The library's line for each word, after what all of them start with.
 const DRIVER_SAYS: &str = "station: the driver of the card says: ";
+const DRIVER_RESET: &str = "nothing yet, as the VM starts again";
 const DRIVER_WORDS: [(&str, DriverWord); 4] = [
     ("it knows this macOS, and has started", DriverWord::Started),
     (
@@ -204,16 +205,20 @@ impl DriverWord {
         };
         format!(
             "it isn't for this macOS build yet, so it didn't start; {types}. The VM is online over \
-             its wired network; an update of reims-ctl will bring Wi-Fi back"
+             its wired network. Look for an update of reims-ctl"
         )
     }
 }
 
-/// The driver's word in the VM's `log`, of the guest's last boot there. None where there is none,
-/// as with a driver or a QEMU from before there was one.
+/// The driver's word in the VM's `log`, of the guest's last boot there. None where that has none,
+/// as with a driver or a QEMU from before there was one: a reset takes back the word of the boot
+/// before.
 fn driver_word(log: &str) -> Option<DriverWord> {
     let lines = log.lines().rev().filter_map(super::wireless_line);
     let said = lines.filter_map(|l| l.strip_prefix(DRIVER_SAYS)).next()?;
+    if said == DRIVER_RESET {
+        return None;
+    }
     let known = DRIVER_WORDS.iter().find(|(line, _)| *line == said);
     Some(known.map_or(DriverWord::Unknown, |(_, word)| *word))
 }
