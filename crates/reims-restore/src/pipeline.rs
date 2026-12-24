@@ -1464,6 +1464,7 @@ pub mod testkit {
     }
 
     /// The disk an upgrade of `old` starts from, in `d`, made both ways: of a clone, and copied.
+    #[cfg(test)]
     pub(crate) fn upgrades_disks(d: &Path, old: &upgrade::Old) -> [PathBuf; 2] {
         let f = Files::new(d);
         f.make_from(old).unwrap();

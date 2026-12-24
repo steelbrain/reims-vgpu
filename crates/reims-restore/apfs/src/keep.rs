@@ -12,7 +12,7 @@
 //! where macOS keeps its users' unlock records, and which only the container's keybag names
 //! ([`crate::keybag`]). An upgrade that left it out gave it to a log file in macOS's first minutes,
 //! and its users lost their secure tokens **\[measured, 27.3.1\]**. So that no other such block
-//! is lost, every block the container marks used must have an owner known here ([`accounted`]).
+//! is lost, every block the container marks used must have an owner known here (`accounted`).
 //!
 //! The new container keeps the volume's blocks, its keybag's and the container's keybag's. The
 //! other volumes' are free in it.
