@@ -569,9 +569,8 @@ messages an adapter's firmware causes.
 - **A kext for each release.** macOS 15's Wi-Fi classes have other sizes and slots than 26's, and 15
   has 190 requests for 26's 199, which a class derived from them has compiled in. `RWLN_MACOS`
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
-  `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and
-  15.8's, to 24.99.99); no older release has a kext. Both 15.7.9 and 15.8.2 were booted with
-  macOS 15's, on made-up networks; guest/prebuilt does not hold it.
+  `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
+  to 24.99.99); no older release has a kext. guest/prebuilt does not hold macOS 15's.
 - **macOS 15 is told of the host's network otherwise.** To have macOS ask for the host's link, the
   kext tells the family of the network and then asks it to join. macOS 26 keeps a scan's result at
   any time. macOS 15 drops one while no scan runs, so there it is told of as a network heard outside
@@ -579,11 +578,13 @@ messages an adapter's firmware causes.
 - **It loads dormant**, for Graft to bind to the guest's Wi-Fi family with SIP on, and starts on the
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
-  wake. On another one, Graft refuses it by name where a class has another size or slot count, or
-  its unanswered requests are in another order than in Apple's own Wi-Fi driver, whose classes
-  `src/graft.json` names as siblings. Where all of that is the same the kext refuses by itself, as
-  neither can tell that a request's data is laid out the same: the kernel's version is then on the
-  device in the registry, as `ReimsWlanUnknownKernel`. The guest then has its wired card.
+  wake; macOS 15.8.2 through the same, and 15.7.9 through a login, a join, and Wi-Fi off and on,
+  both on made-up networks and with no real radio. On another one, Graft refuses it by name where a
+  class has another size or slot count, or its unanswered requests are in another order than in
+  Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of that is
+  the same the kext refuses by itself, as neither can tell that a request's data is laid out the
+  same: the kernel's version is then on the device in the registry, as `ReimsWlanUnknownKernel`. The
+  guest then has its wired card.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
