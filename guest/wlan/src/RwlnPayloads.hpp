@@ -255,9 +255,9 @@ inline uint8_t rwlnSecurityOf(const uint8_t *elements, uint32_t length)
 	return security;
 }
 
-// The driver's own request that macOS join a network (apple80211_assoc_data), as airportd makes
-// it for one a person picks. Its key is no key: the host is on the network already, and the
-// driver answers this join by itself. `exact`: only through this access point.
+// The driver's own request that macOS join a network (apple80211_assoc_data), as for one a person
+// picks. Its key is no key: the host is on the network already, and the driver answers this join by
+// itself. `exact`: only through this access point.
 static constexpr size_t kRwlnAssociateSize = 0x38c;
 static constexpr uint8_t kRwlnNoKey = '0';
 static constexpr uint32_t kRwlnNoKeyLength = 32;
@@ -422,9 +422,9 @@ inline void rwlnPutConnected(void *data, const uint8_t bssid[6], const RwlnOutco
 	rwlnPut<uint32_t>(data, 0xc, outcome.driver);
 }
 
-// All that a join which worked is told by, in the one order the family takes: the network as a scan
-// finds it, then the link up while the join still runs, as the family leaves a link that comes up
-// after its join ended, then the join's steps. `room` holds kRwlnBeaconMax bytes.
+// All that a join which worked is told by: the network as a scan finds it, then, in WTLWireless's
+// order, the link up, which macOS leaves at once where it comes after the join's last word, and the
+// join's steps. `room` holds kRwlnBeaconMax bytes.
 template <typename Tell>
 inline void rwlnTellJoined(void *room, const RwlNetwork &network, const void *elements, Tell tell)
 {

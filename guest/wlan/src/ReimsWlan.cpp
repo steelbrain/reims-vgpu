@@ -1,3 +1,5 @@
+// Parts follow WTLWireless. Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026
+// thanhnndev and contributors. abi/NOTICE says which parts, and has the licence texts.
 #include "ReimsWlan.hpp"
 
 #include "ReimsWlanInterface.hpp"
@@ -127,7 +129,7 @@ bool ReimsWlan::start(IOService *provider)
 		providerLoop = IOWorkLoop::workLoop();
 	else
 		providerLoop->retain();
-	// The family's start takes the log and the fault reporter without a look at either.
+	// Without a log and a fault reporter the kernel panics as the adapter starts.
 	if (!providerLoop || !createWorkQueue() || !makeLogger() || !makeFaultReporter()) {
 		IOLog("ReimsWlan: not started: no work queue, log or fault reporter\n");
 		device.close();
@@ -158,7 +160,7 @@ bool ReimsWlan::start(IOService *provider)
 	return true;
 }
 
-// The capture pipes' options, as the family's own adapters fill them.
+// The capture pipes' options are WTLWireless's (abi/NOTICE).
 bool ReimsWlan::makeLogger()
 {
 	auto *pipe = static_cast<uint8_t *>(IOMallocZero(kCCPipeOptionsSize));
@@ -178,7 +180,7 @@ bool ReimsWlan::makeLogger()
 		strlcpy(reinterpret_cast<char *>(stream) + kCCStreamName, kName, 0xf0);
 		logPipe = CCPipe::withOwnerNameCapacity(getProvider() ? getProvider() : this, kOwner, kName,
 		                                        reinterpret_cast<CCPipeOptions *>(pipe));
-		if (logPipe) // a stream takes its pipe without a look at it
+		if (logPipe) // a stream made with no pipe panics the kernel
 			logStream = CCStream::withPipeAndName(logPipe, kName,
 			                                      reinterpret_cast<CCStreamOptions *>(stream));
 	}
@@ -360,8 +362,8 @@ IOReturn ReimsWlan::getHARDWARE_VERSION(IO80211SkywalkInterface *, apple80211_ve
 	return putVersion(data, "Reims virtual Wi-Fi");
 }
 
-// The capability bits an adapter of Apple's own reports whatever its chip: those that come of a
-// chip's or its firmware's features stay clear.
+// The capability bits WTLWireless reports (abi/NOTICE), which hold for any adapter: those that come
+// of a chip's or its firmware's features stay clear.
 IOReturn ReimsWlan::getCARD_CAPABILITIES(IO80211SkywalkInterface *, apple80211_capability_data *data)
 {
 	static const uint8_t kBits[0x14] = {0x6f, 0xe6, 0x73, 0x04, 0, 0x41, 0x04, 0, 0x01, 0x02};

@@ -1,3 +1,5 @@
+// Parts follow WTLWireless. Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026
+// thanhnndev and contributors. abi/NOTICE says which parts, and has the licence texts.
 #include "ReimsWlanInterface.hpp"
 
 #include "ReimsWlan.hpp"
@@ -15,8 +17,8 @@
 #define super IO80211InfraProtocol
 OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
 
-// The family's own way for a request to its Wi-Fi core, a member of the interface that no header
-// declares (IO80211SkywalkInterface::routeIoctlToWcl). A release may be without it: the kext
+// The way for a driver to make a request of macOS's Wi-Fi itself, a member of the interface that no
+// header declares (IO80211SkywalkInterface::routeIoctlToWcl). A release may be without it: the kext
 // binds all the same, and only the host's own connection does not show by itself.
 extern "C" IOReturn rwlnRouteToFamily(IO80211SkywalkInterface *interface, uint32_t command,
                                       uint32_t type, void *data, unsigned long size)
@@ -65,14 +67,14 @@ uint32_t consoleSession()
 
 // The family's request to join a network (APPLE80211_IOC_ASSOCIATE), as a set.
 constexpr uint32_t kSetRequest = 0x802869c8, kAssociate = 20;
-// That nobody in the family took a request, as the family says it.
+// What that way answers where macOS's Wi-Fi did not take the request.
 constexpr IOReturn kNobodyTook = static_cast<IOReturn>(0xe082280f);
 
 // How long after each try for the host's link the next one comes, in ms.
 constexpr uint32_t kTakeAfter[] = {500, 1500, 3000, 6000, 12000, 20000, 30000, 60000};
 static_assert(sizeof(kTakeAfter) / sizeof(kTakeAfter[0]) == RwlnLink::kAsks, "a wait for each");
-// How long macOS has to ask once the family took the request. It drops one without a word that
-// comes too soon after a start, a sleep or a power-on, and ignores one while a join runs.
+// How long macOS has to ask once the request was taken. One made too soon after a start, a sleep or
+// a power-on, or while a join runs, is lost without a word.
 constexpr uint32_t kTakenMs = 4000;
 
 bool stationAddress(const uint8_t address[6])
@@ -829,16 +831,16 @@ void ReimsWlanInterface::takeIn(uint32_t ms)
 	thread_call_enter_delayed(takeCall, at);
 }
 
-// The family takes the request under the queue's gate alone, and never on the queue's own thread,
-// so this runs on one of its own. It hands the request to its join manager and waits for that, 50 s
-// at the most, with the gate let go: what macOS makes of it, setWCL_ASSOCIATE(), comes meanwhile on
-// another thread, or after it. So nothing read before the request holds after it.
+// The request is made with the queue's gate held, and never on the queue's own thread, so this runs
+// on one of its own. The call may take up to 50 s, with the gate let go meanwhile: what macOS makes
+// of it, setWCL_ASSOCIATE(), comes during it on another thread, or after it. So nothing read before
+// the request holds after it.
 void ReimsWlanInterface::takeLink()
 {
 	gated([this] {
 		takeDue = false;
 		if (routing) {
-			takeIn(kTakenMs); // the family still has the last request, on another thread
+			takeIn(kTakenMs); // the last request is still under way, on another thread
 			return kIOReturnSuccess;
 		}
 		if (taking) {
@@ -849,8 +851,8 @@ void ReimsWlanInterface::takeLink()
 		}
 		if (!published || !hostLink.due() || !enabled || !powered || taken || joinId != 0)
 			return kIOReturnSuccess;
-		// The join manager looks the network up among those the family has heard. It may know it by
-		// another access point alone, so every other try goes by the name.
+		// macOS joins only a network it has heard of, so it hears of this one first. It may have it
+		// by another access point alone, so every other try goes by the name.
 		tell(kRwlnScanResult, heard, rwlnPutBeacon(heard, network, elements));
 		rwlnPutAssociate(associate, network, elements, station, (hostLink.asked & 1) != 0);
 		taking = true;

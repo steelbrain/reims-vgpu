@@ -1,3 +1,5 @@
+// Parts follow WTLWireless. Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026
+// thanhnndev and contributors. abi/NOTICE says which parts, and has the licence texts.
 /*
  * What the interface answers to each request of macOS's Wi-Fi family (abi/IO80211InfraProtocol.h).
  * The layouts are RwlnPayloads.hpp's, or a few words written here; what is answered comes of the

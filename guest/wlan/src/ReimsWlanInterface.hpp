@@ -19,8 +19,8 @@
  * what. The interface tells macOS once its data path is up, by the messages a finished join
  * causes. macOS leaves a link at once that it did not ask for, so for a host that is already
  * connected when the guest starts, or changes its network by itself, the interface has macOS ask:
- * takeLink() gives the family the request to join that airportd gives it for a person's, and the
- * join is answered here, from the link the host has. It never reaches the device, so nothing of it
+ * takeLink() makes the request to join that a person's choice in the menu leads to, and the join
+ * is answered here, from the link the host has. It never reaches the device, so nothing of it
  * can touch the host's connection, and no password is asked or known. What becomes of a link that
  * macOS leaves is in RwlnLink.hpp.
  */
@@ -165,7 +165,7 @@ private:
 	IOSkywalkTxSubmissionQueue *submissions[kSubmissions];
 	IOSkywalkTxCompletionQueue *sentQueue;
 	IOSkywalkRxCompletionQueue *receivedQueue;
-	IOSkywalkRxSubmissionQueue *unusedQueue; // made, as the family's own adapters make it
+	IOSkywalkRxSubmissionQueue *unusedQueue; // made as WTLWireless makes it, and never registered
 	IOInterruptEventSource *interrupt;
 	IOTimerEventSource *passTimer, *scanTimer, *joinTimer, *retryTimer, *reportTimer;
 
@@ -202,7 +202,7 @@ private:
 	// has the request, and macOS asked.
 	thread_call_t takeCall;
 	bool takeDue, taking, taken;
-	bool routing; // the family is still inside the request
+	bool routing; // the call that makes the request has not returned
 	uint8_t takenName[RWL_SSID_MAX], takenLength; // what macOS asked for
 	uint8_t associate[kRwlnAssociateSize]; // takeLink()'s request, and its network as heard: a
 	uint8_t heard[kRwlnBeaconMax];         // pass may be in the middle of a message of its own
