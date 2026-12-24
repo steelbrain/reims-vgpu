@@ -69,7 +69,9 @@ void rateOf(uint32_t width, uint32_t height, uint32_t refreshMhz)
 }
 
 // The timing of each of a display's modes finds that mode again, where a small size's clock is the
-// furthest over its rate.
+// furthest over its rate. Two rates 500 to 528 mHz apart at such a size could be taken for each
+// other, as a rate within 500 mHz is the same mode's; only a timing the OS programs itself is looked
+// up so, and the display's EDID lists none for it to program.
 void found()
 {
 	const RgfxMode modes[] = {{0, 640, 480, 120000}, {0, 640, 480, 100000}, {0, 640, 480, 60000},
