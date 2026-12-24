@@ -413,9 +413,14 @@ Data out and has the first boot make it, by EACS:
 - The template migration also fails by chance. Of 33 first boots of one restored 14.6.1 disk,
   each from a clone of it, 24 failed, in 15 to 17 s, and 9 made the Data volume, in 20 to 22 s;
   neither reims-ctl's version, QEMU's, the guest set's, the serial number nor the disk's
-  `discard` decided which **[measured, M3 Max under HVF]**. Its cause is not known. At that rate
-  the 3 tries of an earlier reims-ctl left 4 VMs in 10 to be restored again, and 20 leave about 1
-  in 500.
+  `discard` decided which **[measured, M3 Max under HVF]**. At that rate the 3 tries of an
+  earlier reims-ctl left 4 VMs in 10 to be restored again, and 20 leave about 1 in 500. The cause
+  is a race inside the guest. `templateMigrator` looks at the new Data volume some 50 ms after its
+  mount, and `fseventsd` starts on the volume at the same time. In a boot that failed,
+  `fseventsd`'s first line came after the refusal, "Volume was rejected for invalid system
+  contents. Failed to get contents of target disk."; in one that passed, it came before that point
+  **[measured, one boot of each]**. The check refuses a volume whose root lists no entry, and the
+  first entry there is the directory `fseventsd` makes **[inferred]**.
 - From QEMU's start to the reset, the first boot took 95 s on 14.6.1, 105 s on 15.6.1 and 96 s
   on 26.6.2 and 27.2.1, on the M3 Max under HVF with Ambrosia 0.1.3; each VM then went through
   Setup Assistant, its first account and two restarts, and with FileVault turned on, restarted
