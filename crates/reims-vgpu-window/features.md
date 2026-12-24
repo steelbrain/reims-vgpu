@@ -1283,7 +1283,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   goes down or up is answered `cancelled`. A request goes out whole or not at
   all: at most 64 regular files, 16 GiB together, that lie in the directory
   and are reached through no link, each marked as from the internet (the Mark
-  of the Web) before the drag starts. Escape cancels the host's drag,
+  of the Web) before the drag starts. In the guest the drag ends with
+  nothing dropped: Escape is pressed there as the host's drag starts, and
+  the button goes up after it. Escape cancels the host's drag,
   and so does the window's end. While the host's drag runs, the guest runs
   and its picture goes on, and the input of the VM's windows waits, as
   while a window is moved.

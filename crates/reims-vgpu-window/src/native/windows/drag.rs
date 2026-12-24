@@ -7,13 +7,21 @@
 //! pointer and the button. The loop hands on the thread's messages, and the guest runs and its
 //! windows draw meanwhile; the work posted to the thread and the windows' input wait for its end.
 //! No window is borrowed while it runs.
+//!
+//! The guest's drag ends with nothing dropped: the window presses Escape in the guest as the
+//! host's drag starts, and lets the guest's button go once that drag is over, and at the earliest
+//! [`ESCAPE_MS`] after, since the keys and the pointer reach the guest through two devices. The
+//! window's keyboard grab is let go for the drag: SDL's hook would keep Escape from OLE's loop
+//! (read from SDL 3.4.22's code, `WIN_KeyboardHookProc`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sdl3_sys::everything::SDL_GetTicks;
+use sdl3_sys::everything::{
+    SDL_GetTicks, SDL_GetWindowKeyboardGrab, SDL_ResetKeyboard, SDL_SetWindowKeyboardGrab,
+};
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL,
     GlobalFree, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_FALSE, S_OK,
@@ -35,7 +43,13 @@ use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Watch, continue_drag};
 use crate::handle::Window;
 use crate::sdl::shell::{each_open, with_shell};
 
+/// How long after Escape the guest's button goes up at the earliest, in ms.
+const ESCAPE_MS: u64 = 100;
+
 thread_local! {
+    /// The window whose drag the host's took over and whose button is still down in the guest,
+    /// and when it goes up, in SDL's ms.
+    static LIFT: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// When the UI thread looks at the exchange.
     static WATCH: RefCell<Watch> = RefCell::new(Watch::default());
 }
@@ -71,11 +85,21 @@ pub(in super::super) fn pass() {
     let Some(dir) = crate::env::settings().drag_out_dir.as_deref() else {
         return;
     };
+    // SAFETY: SDL's clock.
+    let now = unsafe { SDL_GetTicks() };
+    if let Some((id, at)) = LIFT.get() {
+        if now < at {
+            return;
+        }
+        LIFT.set(None);
+        with_shell(id, |shell| {
+            shell.input.drag_out_ended();
+            shell.flush();
+        });
+    }
     let exchange = Exchange::new(dir);
     let drag = dragging();
     let (held, leaving) = (drag.is_some(), drag.is_some_and(|(_, leaving)| leaving));
-    // SAFETY: SDL's clock.
-    let now = unsafe { SDL_GetTicks() };
     match WATCH.with_borrow_mut(|watch| watch.pass(held, leaving, now)) {
         Pass::Nothing => {}
         Pass::Cancel => exchange.cancel(),
@@ -106,12 +130,25 @@ fn mark(file: &Path) -> std::io::Result<()> {
     std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
-/// Has the host drag `files` out of window `id` in the place of the guest's drag, which ends with
-/// it: whether they were dropped on a target that took them.
+/// Has the host drag `files` out of window `id` in the place of the guest's drag, which it ends,
+/// the button to go up at a pass after (the module doc): whether they were dropped on a target that took them.
 fn drag_out(id: u64, files: &[PathBuf]) -> bool {
-    let Some(window) = with_shell(id, |shell| Arc::clone(&shell.window)) else {
+    let Some((window, sdl)) = with_shell(id, |shell| {
+        shell.input.drag_out_starts();
+        shell.flush();
+        (Arc::clone(&shell.window), shell.sdl)
+    }) else {
         return false;
     };
+    // SAFETY: the window is SDL's, on this thread, which alone destroys it, in its work posted;
+    // SDL lets go of the keys it holds, whose ups OLE's loop takes.
+    let (now, grabbed) = unsafe {
+        SDL_ResetKeyboard();
+        let grabbed = SDL_GetWindowKeyboardGrab(sdl);
+        SDL_SetWindowKeyboardGrab(sdl, false);
+        (SDL_GetTicks(), grabbed)
+    };
+    LIFT.set(Some((id, now + ESCAPE_MS)));
     log::info!(
         "window {:?}: a drag leaves the guest with {} files",
         window.title(),
@@ -124,10 +161,10 @@ fn drag_out(id: u64, files: &[PathBuf]) -> bool {
         window.title(),
         if dropped { "dropped" } else { "cancelled" }
     );
-    with_shell(id, |shell| {
-        shell.input.drag_out_ended();
-        shell.flush();
-    });
+    if grabbed {
+        // SAFETY: as above; no work posted ran meanwhile.
+        unsafe { SDL_SetWindowKeyboardGrab(sdl, true) };
+    }
     dropped
 }
 

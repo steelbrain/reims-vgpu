@@ -16,6 +16,10 @@ use crate::geometry::{self, Rect};
 use crate::grab;
 use crate::keys::{KeyEvent, KeyState};
 
+/// Escape's USB usage.
+#[cfg(any(target_os = "windows", test))]
+const USAGE_ESCAPE: u16 = 0x29;
+
 /// What the window knows when an event reaches it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct At {
@@ -190,6 +194,15 @@ impl Guest {
                 .beyond
                 .as_deref()
                 .is_some_and(|beyond| crate::beyond::at_shared_edge(beyond, at, mode, reach, None))
+    }
+
+    /// The host's own drag takes the guest's over: every key held is lifted, as the host's drag
+    /// takes the keys' ups, and Escape is pressed, which ends a drag in macOS with nothing dropped.
+    /// The button stays down until [`Self::drag_out_ended`].
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn drag_out_starts(&mut self) {
+        self.lift_keys();
+        self.send_keys([KeyEvent::down(USAGE_ESCAPE), KeyEvent::up(USAGE_ESCAPE)]);
     }
 
     /// The host's own drag took the guest's over and ended: the button goes up where the guest
@@ -541,8 +554,9 @@ pub(crate) mod tests {
     }
 
     /// A drag may leave the guest while the left button alone is held, at the image's edges alone,
-    /// where a pointer past the image is held too; as the host's drag of it ends the button goes up
-    /// where the guest last had it, and its own up sends nothing after
+    /// where a pointer past the image is held too; as the host's drag takes it over the keys held go
+    /// up and Escape is pressed, and as that ends the button goes up where the guest last had it,
+    /// and its own up sends nothing after
     #[test]
     fn a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone() {
         let image = at((0.0, 0.0)).image;
@@ -567,7 +581,18 @@ pub(crate) mod tests {
         assert!(!input.drags());
         input.button_up(BUTTON_RIGHT, &at((99.9, 25.0)));
         assert!(input.drags());
+        input.keys.key_down(0xE2, false);
         sent(&mut input);
+        input.drag_out_starts();
+        assert_eq!(
+            sent(&mut input),
+            vec![
+                ToHost::Key(KeyEvent::up(0xE2)),
+                ToHost::Key(KeyEvent::down(0x29)),
+                ToHost::Key(KeyEvent::up(0x29)),
+            ]
+        );
+        assert!(input.drags(), "the button stays down");
         input.drag_out_ended();
         assert_eq!(sent(&mut input), vec![pointer(199, 50, 0)]);
         assert!(!input.drags());

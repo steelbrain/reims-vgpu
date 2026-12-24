@@ -283,6 +283,12 @@ impl Input {
         self.guest.at_outer_edge(image, mode)
     }
 
+    /// The host's own drag takes the guest's over ([`Guest::drag_out_starts`]).
+    #[cfg(target_os = "windows")]
+    pub(crate) fn drag_out_starts(&mut self) {
+        self.guest.drag_out_starts();
+    }
+
     /// The host's own drag took the guest's over and ended ([`Guest::drag_out_ended`]).
     #[cfg(target_os = "windows")]
     pub(crate) fn drag_out_ended(&mut self) {
