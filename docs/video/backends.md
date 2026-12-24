@@ -63,6 +63,31 @@ the VA-API arm holds Media Foundation's encoder too (`graphics/media_foundation.
 the one arm is VideoToolbox's, which declines where the host's hardware decodes none of the
 streams it would list; its encoders are those its hardware encodes a profile of.
 
+## Vulkan Video's encoders on Windows
+
+No arm encodes through Vulkan Video. A contributor wrote an encoder of H.264 High and HEVC Main on
+it and ran it on a Radeon 780M under Windows (driver 0x80018b, Vulkan 1.4.349). What follows is
+**measured** by them there, December 2026, and not repeated here, where no AMD GPU runs Windows. It is
+kept for whichever encoder of HEVC Windows gets next.
+
+- **The driver lists HEVC Main and refuses Main 10**, where Mesa's driver lists both on the same
+  GPU on Linux ([vaapi.md](vaapi.md), "The AMD drivers").
+- **A picture is coded in slice segments, and each needs its own entry**
+  (`VkVideoEncodeH265NaluSliceSegmentInfoKHR`), `maxSliceSegmentCount` of them over blocks of 64x64.
+  Given one entry, the driver writes the first segment's blocks alone, and a decoder conceals the
+  rest with no error.
+- **The SPS has to set `sample_adaptive_offset_enabled_flag`**: the driver's slice headers carry
+  the two SAO flags that it makes room for. Without it a decoder reads every field after them
+  shifted.
+- **`max_transform_hierarchy_depth_inter` and `_intra` have to be 1**: the driver codes a residual
+  quadtree. At 0 a decoder reads a flat grey picture, with no error.
+- **The parameter sets are the caller's to write**, a VPS before the SPS and PPS:
+  `vkGetEncodedVideoSessionParametersKHR` answered zero bytes. A session takes its own codec's
+  `pStdHeaderVersion`.
+- With these, one 1920x1080 picture decoded to its source at a mean error of 0.20 and 2 at most.
+- **Two slots of the decoded picture buffer** ended the process, so every picture was an IDR
+  picture ([bugs.md](bugs.md), U42).
+
 ## Tests
 
 - **Unit tests**, in each module, run on any host that builds it (`cargo nextest run -p
