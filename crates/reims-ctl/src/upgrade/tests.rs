@@ -47,12 +47,7 @@ impl Source for Fake {
         })
     }
 
-    fn download(
-        &self,
-        _: &Entry,
-        _: &mut dyn FnMut(&str),
-        _: &AtomicBool,
-    ) -> Result<PathBuf> {
+    fn download(&self, _: &Entry, _: &mut dyn FnMut(&str), _: &AtomicBool) -> Result<PathBuf> {
         self.downloads.set(self.downloads.get() + 1);
         Ok("an.ipsw".into())
     }
@@ -190,9 +185,15 @@ fn an_upgraded_vm_goes_back_to_any_snapshot_of_before() {
 fn an_upgrade_that_does_not_end_leaves_the_vm_as_it_was() {
     let env = Env::new("upgrade-fails");
     let vm = vm(&env);
-    let fails = Fake { fails: true, ..works() };
+    let fails = Fake {
+        fails: true,
+        ..works()
+    };
     let e = format!("{:#}", upgrade(&vm, &fails).unwrap_err());
-    assert!(e.starts_with("the upgrade failed, and t is as it was"), "{e}");
+    assert!(
+        e.starts_with("the upgrade failed, and t is as it was"),
+        "{e}"
+    );
     assert!(e.contains(LOG) && e.contains("TSS"), "{e}");
     let stopped = Fake {
         stopped: true,
@@ -201,7 +202,14 @@ fn an_upgrade_that_does_not_end_leaves_the_vm_as_it_was() {
     let e = format!("{:#}", upgrade(&vm, &stopped).unwrap_err());
     assert_eq!(e, "the upgrade was stopped, and t is as it was");
     let cancel = AtomicBool::new(false);
-    let no = run(&vm, "latest", &mut |_| false, &mut |_| {}, &works(), &cancel);
+    let no = run(
+        &vm,
+        "latest",
+        &mut |_| false,
+        &mut |_| {},
+        &works(),
+        &cancel,
+    );
     assert!(no.unwrap().is_none());
     assert_eq!(holds(&vm), old());
     assert_eq!(names(&vm), ["mine"]);
@@ -270,7 +278,10 @@ fn an_upgrade_cut_off_as_it_goes_in_is_finished_by_its_restore() {
         let e = snapshot::restore(&vm, name, &mut |_| {}, &cancel).unwrap_err();
         assert!(e.is::<Cut>(), "{at}: {e:#}");
         let done = snapshot::restore(&vm, name, &mut |_| {}, &cancel).unwrap();
-        assert!(done.starts_with("t: the upgrade to macOS 27.3.1 is in"), "{done}");
+        assert!(
+            done.starts_with("t: the upgrade to macOS 27.3.1 is in"),
+            "{done}"
+        );
         assert_eq!(holds(&vm), new(), "{at}");
         assert_eq!(names(&vm), ["mine", "before macOS 27.3.1"], "{at}");
         nothing_left(&vm);

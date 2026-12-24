@@ -970,11 +970,17 @@ fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
     let vm = arm64_vm(&env);
     let cancel = AtomicBool::new(false);
     let first = take(&vm, Some("restored"), &mut |_| {}, &cancel).unwrap();
-    assert_eq!(first.absent, ["aux.img.trimmed", "config.cpio"].map(PathBuf::from));
+    assert_eq!(
+        first.absent,
+        ["aux.img.trimmed", "config.cpio"].map(PathBuf::from)
+    );
     std::fs::write(vm.aux_trimmed(), b"nvram one").unwrap();
     std::fs::write(vm.ambrosia_config(), b"a bundle").unwrap();
     let booted = take(&vm, Some("booted"), &mut |_| {}, &cancel).unwrap();
-    assert_eq!(booted.files, ["aux.img.trimmed", "config.cpio"].map(PathBuf::from));
+    assert_eq!(
+        booted.files,
+        ["aux.img.trimmed", "config.cpio"].map(PathBuf::from)
+    );
     std::fs::write(vm.aux_trimmed(), b"nvram two").unwrap();
     std::fs::write(vm.ambrosia_config(), b"another").unwrap();
     restore(&vm, "booted", &mut |_| {}, &cancel).unwrap();

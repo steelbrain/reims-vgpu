@@ -369,7 +369,10 @@ mod tests {
         // In GB, as the list of downloads and the computer's file manager say it.
         assert!(e.contains(&size(space_needed(big))), "{e}");
         assert!(!e.contains("GiB"), "{e}");
-        assert!(e.ends_with("free some space, or put the VM on another disk (--dir)"), "{e}");
+        assert!(
+            e.ends_with("free some space, or put the VM on another disk (--dir)"),
+            "{e}"
+        );
         let small = check_download_space("m", 1 << 20, 0, &dir.join("dl"), &dir.join("vm"), "");
         assert!(small.is_ok());
         assert!(same_file_system(&dir.join("a/b"), &dir));

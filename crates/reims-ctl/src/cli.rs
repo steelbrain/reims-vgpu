@@ -507,7 +507,12 @@ pub enum Cmd {
         /// The VM; without one, reims-ctl itself is updated
         name: Option<String>,
         /// The macOS to upgrade to: `latest`, a version or build, or an IPSW's path
-        #[arg(long, default_value = "latest", value_name = "MACOS", requires = "name")]
+        #[arg(
+            long,
+            default_value = "latest",
+            value_name = "MACOS",
+            requires = "name"
+        )]
         ipsw: String,
         /// Do not ask
         #[arg(long, short, requires = "name")]

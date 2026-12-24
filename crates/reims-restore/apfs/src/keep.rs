@@ -303,7 +303,11 @@ pub fn data(c: &Container) -> Result<Data> {
     );
     if d.sb.fs_flags != apfs::FS_UNENCRYPTED {
         let encrypted = d.sb.fs_flags & apfs::FS_UNENCRYPTED == 0;
-        let why = if encrypted { Why::Encrypted } else { Why::Unknown };
+        let why = if encrypted {
+            Why::Encrypted
+        } else {
+            Why::Unknown
+        };
         return Err(not_kept(
             why,
             format!(

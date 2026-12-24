@@ -1736,9 +1736,8 @@ pub fn put_upgrade(
     let part = root.join(format!(".{id}.part"));
     let r = (|| {
         let to = part.join("disks").join(&disk);
-        let moves = std::iter::once((DISK, to)).chain(
-            (files.iter()).map(|(from, rel)| (*from, part.join("files").join(rel))),
-        );
+        let moves = std::iter::once((DISK, to))
+            .chain((files.iter()).map(|(from, rel)| (*from, part.join("files").join(rel))));
         for (from, to) in moves {
             if let Some(p) = to.parent() {
                 std::fs::create_dir_all(p).with_context(|| format!("create {}", p.display()))?;

@@ -594,8 +594,8 @@ impl Files {
         };
         if !clone_file(&old.disk, &to) || punched().is_err() {
             remove(&to)?;
-            let from = File::open(&old.disk)
-                .with_context(|| format!("open {}", old.disk.display()))?;
+            let from =
+                File::open(&old.disk).with_context(|| format!("open {}", old.disk.display()))?;
             copy_ranges(&from, len, &kept, &to)?;
         }
         let p = self.part(AUX_TRIMMED);

@@ -741,8 +741,7 @@ mod tests {
         let mut new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
         (new.system, new.group) = (true, [0x77; 16]);
         let (time, vols) = (super::FORMAT_TIME, vec![new]);
-        let formed =
-            super::container(block_count, [0; 16], time, OS, vols, Some(kept)).unwrap();
+        let formed = super::container(block_count, [0; 16], time, OS, vols, Some(kept)).unwrap();
         blocks.extend(formed.blocks);
         put(blocks, &formed.stream_blocks[0], &of, bytes);
     }
@@ -773,14 +772,20 @@ mod tests {
             kept.blocks = super::tree::merged(kept.blocks);
             let mut blocks = first.clone();
             let uuid = kept.uuid;
-            blocks.insert(own, keybag::write(own, 1, &uuid, keybag::CONTAINER, container));
-            blocks.insert(users, keybag::write(users, 1, &[0x22; 16], keybag::VOLUME, volume));
+            blocks.insert(
+                own,
+                keybag::write(own, 1, &uuid, keybag::CONTAINER, container),
+            );
+            blocks.insert(
+                users,
+                keybag::write(users, 1, &[0x22; 16], keybag::VOLUME, volume),
+            );
             form_around(block_count, &mut blocks, &kept, &items, &bytes);
             crate::keep::data(&opened(block_count, &blocks))
         };
-        let records = entry(0x22, keybag::UNLOCK_RECORDS, at(users));
-        let user = entry(9, keybag::UNLOCK_RECORDS, vec![5; 162]);
-        let kept = with(&[records.clone()], &[user.clone()], &[own, users]).unwrap();
+        let records = [entry(0x22, keybag::UNLOCK_RECORDS, at(users))];
+        let user = [entry(9, keybag::UNLOCK_RECORDS, vec![5; 162])];
+        let kept = with(&records, &user, &[own, users]).unwrap();
         assert_eq!(kept.kept.keylocker[..], at(own));
         for b in [own, users] {
             assert!(kept.kept.blocks.iter().any(|r| r.contains(&b)));
@@ -792,17 +797,20 @@ mod tests {
             r => panic!("{r:?}"),
         };
         for used in [&[own][..], &[own, users, users + 3]] {
-            let (why, what) = refused(with(&[records.clone()], &[user.clone()], used));
+            let (why, what) = refused(with(&records, &user, used));
             assert_eq!(why, Why::Unknown);
             assert!(what.contains("have an owner known here"), "{what}");
         }
         let key = entry(0x22, keybag::VOLUME_KEY, vec![1; 100]);
-        let (why, _) = refused(with(&[key, records.clone()], &[], &[own, users]));
+        let (why, _) = refused(with(&[key, records[0].clone()], &[], &[own, users]));
         assert_eq!(why, Why::Encrypted);
         let other = entry(0x11, keybag::UNLOCK_RECORDS, at(users));
         let (why, what) = refused(with(&[other], &[], &[own, users]));
-        assert!(why == Why::Unknown && what.contains("another volume"), "{what}");
-        let (_, what) = refused(with(&[records], &[entry(9, 7, vec![])], &[own, users]));
+        assert!(
+            why == Why::Unknown && what.contains("another volume"),
+            "{what}"
+        );
+        let (_, what) = refused(with(&records, &[entry(9, 7, vec![])], &[own, users]));
         assert!(what.contains("tag 7"), "{what}");
     }
 

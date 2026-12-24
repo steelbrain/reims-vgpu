@@ -191,8 +191,8 @@ pub fn run(
     }
     let ipsw = match found {
         ipsw::Found::Here(p) => p,
-        ipsw::Found::Download { entry, .. } => {
-            (with.ipsws().download(&entry, progress, cancel)).map_err(|e| {
+        ipsw::Found::Download { entry, .. } => (with.ipsws().download(&entry, progress, cancel))
+            .map_err(|e| {
                 stopped(
                     crate::downloads::with_clock(e),
                     format!(
@@ -200,8 +200,7 @@ pub fn run(
                          {what} continues the download"
                     ),
                 )
-            })?
-        }
+            })?,
     };
     let built = vm.dir.join(BUILDING);
     std::fs::create_dir(&built).with_context(|| format!("make {}", built.display()))?;
