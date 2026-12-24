@@ -2495,21 +2495,29 @@ interrupt mask registers and the completion queue's doorbell, and with MSI-X
 the controller needs none of the three at once. On a Linux host KVM notes them
 and the vCPU goes on, where each write used to leave the guest for QEMU; the
 notes come ahead of the next request's doorbell (`hw/nvme/ctrl.c`,
-`nvme_note_doorbells`). **Measured** on 2026-12-24, one boot of macOS 26.7.2 on
-a Radeon 780M host, on drives with nothing behind them (`null-co`), so that
-what is left is the way through the guest and QEMU; medians of three rounds:
+`nvme_note_doorbells`). On every host, a command that is the only one on its
+queue is answered where it ends, without a turn of QEMU's main loop, in which
+answers that come together share one interrupt (`nvme_post_cqes_at_once`).
+**Measured** on 2026-12-24, one boot of macOS 26.7.2 on a Radeon 780M host,
+medians of three rounds. The drives of the first four rows have nothing behind
+them (`null-co`), so what is left is the way through the guest and QEMU; those
+of the last three are qcow2 images in the host's cache:
 
-| | each write leaves the guest | noted |
-|---|---|---|
-| writes a read at depth 1 takes to QEMU | 4.1 | 1.1 |
-| random 4 KiB reads, depth 1 and 32 | 16,538, 66,227 IOPS | 21,284, 70,810 IOPS |
-| random 4 KiB writes, depth 1 and 32 | 16,501, 67,235 IOPS | 20,667, 71,968 IOPS |
-| sequential reads | 5,045 MiB/s | 6,023 MiB/s |
+| | each write leaves the guest | noted | and an only command answered at once |
+|---|---|---|---|
+| writes a read at depth 1 takes to QEMU | 4.1 | 1.1 | 1.1 |
+| random reads, depth 1 and 32 | 17,725, 63,633 IOPS | 22,223, 68,361 IOPS | 23,710, 67,512 IOPS |
+| random writes, depth 1 and 32 | 17,417, 66,569 IOPS | 22,193, 65,855 IOPS | 23,044, 66,825 IOPS |
+| sequential reads | 6,065 MiB/s | 7,268 MiB/s | 7,357 MiB/s |
+| image: random reads, depth 32 | 59,757 IOPS | 65,153 IOPS | 66,244 IOPS |
+| image: random writes, depth 1 and 32 | 13,744, 66,516 IOPS | 16,123, 66,482 IOPS | 16,846, 69,027 IOPS |
+| image: sequential reads | 2,955 MiB/s | 3,381 MiB/s | 4,045 MiB/s |
 
-A read at depth 1 takes 47 us in place of 60 there. On virtio it takes 25 us.
+A read at depth 1 with nothing behind the drive takes 56, 45 and 42 us. On
+virtio it took 25 us in another boot that day.
 
 **Starting a command in its doorbell's own exit** saved nothing at depth 1 and
-lost at depth 32 in the same boot, on images 17 % of the reads and 20 % of the
+lost at depth 32 in that other boot, on images 17 % of the reads and 20 % of the
 writes, so a command starts in QEMU's main loop, beside the guest's vCPU.
 
 **The guest's TRIMs**, **measured** on 2026-12-13 on the same SSD, two cold boots
