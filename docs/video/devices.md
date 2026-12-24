@@ -587,7 +587,11 @@ profile and the PPS's entropy mode: Baseline CAVLC, Main and High CAVLC or CABAC
 H.264 alone. Within it, `RGFX_VIDEO_ENCODE_NON_REFERENCE`, which the guest sets where
 the final pass's `nal_ref_idc` is 0, codes a P picture from the last reference without
 replacing it, so a receiver can decode the base layer alone. A change of that bit or of the QP
-keeps the session.
+keeps the session. On VA-API, in a macOS 26.7.2 guest on a Radeon 780M, low-latency sessions
+of 1024x576 to 1920x1080 coded 60 of 60 frames on the GPU, with one temporal layer and with
+two, and each stream decoded to its own pictures, in software and in hardware; the 30 frames
+of the base layer alone did too (**measured**, potluck job 116873). The encoder's own tests
+decode the same on that GPU and on an Iris Xe (jobs 116875 and 116813).
 
 An encode is an op (`ENCODE_H264` 0x4002, `ENCODE_H265` 0x4003) in a video encoder of a command
 buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.rs`):
