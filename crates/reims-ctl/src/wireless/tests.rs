@@ -282,13 +282,15 @@ fn on_windows(adapters: Result<u32, u32>, network: bool, takes: bool) -> Halves 
 }
 
 /// A Windows host whose service lists an adapter gives its Wi-Fi alone; that there is no Bluetooth
-/// is not said of every start, but as wireless is turned on. Each thing in the way of the Wi-Fi
-/// keeps the toggle from being turned on, with what to do.
+/// is not said of every start, but as wireless is turned on, and no sharing service is offered for
+/// it. Each thing in the way of the Wi-Fi keeps the toggle from being turned on, with what to do.
 #[test]
 fn a_windows_host_gives_its_wifi_alone() {
     let given = on_windows(Ok(1), true, true);
     assert_eq!(given.wifi, Ok(()));
     assert_eq!(given.bluetooth, Err(NoBluetooth::Windows));
+    assert!(!NoBluetooth::Windows.is_the_services());
+    assert!(bluetooth_sharing::installable(WINDOWS).is_err());
     assert_eq!(refused(given), Ok(()));
     assert!(missing(given).is_empty());
 
