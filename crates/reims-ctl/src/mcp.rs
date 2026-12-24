@@ -1122,8 +1122,10 @@ impl Server {
     fn call(&mut self, name: &str, args: Value, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         let vm = args["vm"].as_str().and_then(|n| self.open(n).ok());
         let vm = vm.filter(|vm| runtime::pid(vm).is_some());
-        self.run(name, args, stop)
-            .map_err(|e| vm.map_or(e, |vm| or_paused(e, &vm)))
+        self.run(name, args, stop).map_err(|e| match &vm {
+            Some(vm) => or_paused(e, vm),
+            None => e,
+        })
     }
 
     fn run(&mut self, name: &str, args: Value, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
@@ -2229,13 +2231,12 @@ mod tests {
             ..server(&["mac"])
         };
         assert_eq!(server.list(None).unwrap(), "mac: running");
-        let typo = Server {
-            ctl: ctl.clone(),
+        let server = Server {
             only: vec!["mac".into(), "mc".into()],
-            ..server(&[])
+            ..server
         };
         assert_eq!(
-            typo.list(None).unwrap(),
+            server.list(None).unwrap(),
             "mac: running\nmc: there is no VM of that name. reims-ctl create mc makes one"
         );
         let ran = |args: &[&str]| server.ctl(args, Duration::from_secs(1), &|| false).unwrap();
