@@ -354,9 +354,12 @@ void ReimsWlan::dropInterface()
 #if RWLN_AWDL
 IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 {
-	if (awdl && !awdl->there())
+	ReimsWlanAwdl *held = heldAwdl();
+	if (held && !held->there()) { // macOS ends it, or it could not be made
+		held->release();
 		return kIOReturnError;
-	if (!awdl) {
+	}
+	if (!held) {
 		static const uint8_t kNone[6] = {};
 		if (!device.awdlOffered())
 			return kIOReturnUnsupported;
@@ -381,34 +384,55 @@ IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 		setAwdlInterface(made);
 		// The network stack now attaches the interface and names it.
 		made->deferBSDAttach(false);
+		held = heldAwdl();
 	}
 	// It may have no name yet: awdl0 is what it will get.
-	const char *const now = awdl->getBSDName();
+	if (!held)
+		return kIOReturnError;
+	const char *const now = held->getBSDName();
 	strlcpy(name, now && *now ? now : "awdl0", size);
+	held->release();
 	return kIOReturnSuccess;
 }
 
-// The adapter's, as it goes, and the interface's own, where macOS ends that alone.
-void ReimsWlan::dropAwdl()
+// The interface, retained, or none.
+ReimsWlanAwdl *ReimsWlan::heldAwdl()
 {
-	if (!awdl)
-		return;
-	// The interrupt's handler looks at it under the gate.
-	ReimsWlanAwdl *gone = nullptr;
+	ReimsWlanAwdl *held = nullptr;
 	workQueue->runAction(
 	    [](OSObject *owner, void *to, void *, void *, void *) -> IOReturn {
 		    auto *self = static_cast<ReimsWlan *>(owner);
+		    if (self->awdl)
+			    self->awdl->retain();
 		    *static_cast<ReimsWlanAwdl **>(to) = self->awdl;
-		    self->awdl = nullptr;
 		    return kIOReturnSuccess;
 	    },
-	    this, &gone, nullptr, nullptr, nullptr);
-	if (!gone)
+	    this, &held, nullptr, nullptr, nullptr);
+	return held;
+}
+
+// The adapter's, as it goes, and the interface's own, where macOS ends that alone. The adapter keeps
+// the interface until the rings are freed, as makeAwdl makes no other meanwhile: it would be given
+// the rings that go. The interrupt's handler looks at it under the gate.
+void ReimsWlan::dropAwdl()
+{
+	if (!awdl || __atomic_exchange_n(&awdlGoes, true, __ATOMIC_ACQ_REL))
 		return;
-	gone->unpublish();
-	setAwdlInterface(nullptr);
-	device.awdl.drop();
-	gone->release();
+	ReimsWlanAwdl *const gone = awdl;
+	if (gone) {
+		gone->unpublish();
+		setAwdlInterface(nullptr);
+		device.awdl.drop();
+		workQueue->runAction(
+		    [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+			    static_cast<ReimsWlan *>(owner)->awdl = nullptr;
+			    return kIOReturnSuccess;
+		    },
+		    this, nullptr, nullptr, nullptr, nullptr);
+	}
+	__atomic_store_n(&awdlGoes, false, __ATOMIC_RELEASE);
+	if (gone)
+		gone->release();
 }
 
 void ReimsWlan::interrupted()

@@ -183,7 +183,8 @@ bool ReimsWlanAwdl::publish()
 	// takes it.
 	gated([this] {
 		published = true;
-		ready();
+		if (!ready() && wanted)
+			retryTimer->setTimeoutMS(rwlnAwdlAgainMs(refusals));
 		serviceSoon();
 		return kIOReturnSuccess;
 	});
@@ -436,9 +437,13 @@ void ReimsWlanAwdl::service()
 }
 
 // Whether the device's side runs, started anew where it does not. It holds nothing macOS has set
-// then. The guest's log hears of the first refusals alone, as the device may go on for good.
+// then. The guest's log hears of the first refusals alone, as the device may go on for good. A
+// request may still come as the interface ends: the side is not started then, whose rings the
+// adapter frees.
 bool ReimsWlanAwdl::ready()
 {
+	if (!published)
+		return false;
 	if (side->running())
 		return true;
 	if (const char *what = side->start()) {
@@ -651,16 +656,17 @@ void ReimsWlanAwdl::turn(bool now)
 	wanted = now;
 	on = false;
 	clock.forget();
+	due = now ? kPower | given : 0;
+	if (!published)
+		return;
 	windowTimer->cancelTimeout();
 	if (now) {
-		due = kPower | given;
 		if (ready())
 			postDue();
 		else
 			retryTimer->setTimeoutMS(rwlnAwdlAgainMs(refusals));
 		return;
 	}
-	due = 0;
 	RwlAwdlPower power = {};
 	if (side->running() && !post(&power, RWL_AWDL_REQUEST_POWER, sizeof(power), 0))
 		failed("the device takes no requests"); // so it does not send on

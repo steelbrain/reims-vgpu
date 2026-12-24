@@ -81,6 +81,9 @@ private:
 	bool makeFaultReporter();
 	bool makeInterface();
 	void dropInterface();
+#if RWLN_AWDL
+	ReimsWlanAwdl *heldAwdl();
+#endif
 
 	RwlnDevice device;
 	IOWorkLoop *providerLoop;
@@ -97,6 +100,7 @@ private:
 	ReimsWlanInterface *interface;
 #if RWLN_AWDL
 	ReimsWlanAwdl *awdl;
+	bool awdlGoes; // its rings are being freed
 #endif
 
 	uint32_t power;     // as macOS last set it
