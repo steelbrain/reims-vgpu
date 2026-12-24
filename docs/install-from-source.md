@@ -16,15 +16,17 @@ It installs what the build needs (apt on Ubuntu and Debian, dnf on Fedora, pacma
 CachyOS, Homebrew on a Mac; Rust through rustup.rs), and on Linux `vulkan-tools` too, whose
 `vulkaninfo` goes into `reims-ctl report`'s zip. It fetches `vendor/qemu`, builds the library on
 Vulkan (on a Mac, on Mesa's KosmicKrisp, from Homebrew's `mesa`) and QEMU on it, installs QEMU into
-`~/.local/share/reims-ctl/qemu`, and `reims-ctl` into `~/.cargo/bin`. Where x86-64 VMs run, it
+`~/.local/share/reims-ctl/qemu`, and `reims-ctl` with its window, `reims-ctl-gui`, into
+`~/.cargo/bin`, and puts the window among your apps as `reims-ctl`. Where x86-64 VMs run, it
 installs [reims-util](https://github.com/steelbrain/reims-util) beside it; where arm64 VMs run, it
 downloads [Ambrosia](https://github.com/steelbrain/ambrosia)'s release, which `reims-ctl` checks
 against the hash it pins. `vendor/qemu` is fetched from its public repository
 (`steelbrain/qemu-reims-vgpu`), at the commit this checkout pins, and Cargo fetches metal2vulkan
-from its public repository, at the commit the workspace's `Cargo.toml` names. On Linux it also
-writes `~/.local/share/applications/reims-vgpu.desktop`, a hidden app entry for the VMs' windows, so
-GNOME can remember your answer when it asks whether a window may take its shortcuts; it leaves alone
-a file there it didn't write. `reims-ctl doctor` checks the host and the install.
+from its public repository, at the commit the workspace's `Cargo.toml` names. The app entries on
+Linux are in `~/.local/share/applications`: `reims-ctl-gui.desktop`, and `reims-vgpu.desktop`, a
+hidden one for the VMs' windows, so GNOME can remember your answer when it asks whether a window may
+take its shortcuts. An entry there that it didn't write, it leaves alone. `reims-ctl doctor` checks
+the host and the install.
 
 ## On Windows
 
@@ -41,10 +43,10 @@ restart once before your first VM), clones the repository into your user folder 
 `scripts/install-ctl.sh` in MSYS2's CLANG64 shell. That builds the library and QEMU with MSYS2's
 clang, with the Rust toolchain that goes with it: it installs Rust if you don't have it, and adds
 that toolchain beside yours if your Rust is set up for Visual Studio, so you don't need Visual
-Studio. It installs `reims-ctl` into `%USERPROFILE%\.cargo\bin`. On an Intel Core i7-8700B a
-first install took about 20 minutes, and running it again about a minute, measured before the
-install also built QEMU for arm64 VMs. From a clone,
-`powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same.
+Studio. It installs `reims-ctl` and `reims-ctl-gui` into `%USERPROFILE%\.cargo\bin`, and puts the
+window in your Start menu as `reims-ctl`. On an Intel Core i7-8700B a first install took about 20
+minutes, and running it again about a minute, measured before the install also built QEMU for arm64
+VMs. From a clone, `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same.
 
 Windows support is newer than Linux's. On an NVIDIA GPU, the guest's H.264 and HEVC video decodes
 and encodes on the GPU there, through your NVIDIA driver; encoding needs driver 570 or later. Only

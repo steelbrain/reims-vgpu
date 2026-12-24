@@ -8,9 +8,10 @@ How to create a VM, run it, and what its window does. [install.md](install.md) i
 We don't ship disk images: macOS comes straight from Apple. `reims-ctl` downloads the installer from
 Apple and sets the VM up for you, or uses a disk that already has macOS on it.
 
-Run `reims-ctl`, press `n`, pick a macOS version and press Ctrl-S. It downloads
-the installer from Apple and makes the VM's OpenCore image and disk; then press `s` to start it.
-Or from a shell:
+Open `reims-ctl` from your apps, or run `reims-ctl-gui`: press **New VM**, pick a macOS, go through
+the steps and press **Create**. It downloads the installer from Apple and makes the VM's OpenCore
+image and disk; then press **Start**. In a terminal, `reims-ctl` does the same: press `n`, pick a
+macOS version and press Ctrl-S, then `s` to start it. Or from a shell:
 
 ```sh
 # About 1 GB; installs the newest Tahoe
@@ -66,12 +67,12 @@ finishes the VM the next time.
 
 ## Day to day
 
-`reims-ctl` with no command opens its interactive interface: create a VM, start it (each of its
-displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
-edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
-logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
-host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has
-threads gets one for each thread.
+`reims-ctl-gui` is a window, and `reims-ctl` with no command the same interface in a terminal. In
+either you create a VM, start it (each of its displays opens in a window), stop it (the guest shuts
+down, or is powered off after a timeout), edit its CPUs, memory, displays (up to four), resolution,
+borderless windows, GPU, audio and logs, change its installer, print the exact QEMU command it runs,
+and zip its logs with the host's details into Downloads for a bug report. A VM asking for more vCPUs
+than the host has threads gets one for each thread.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run
