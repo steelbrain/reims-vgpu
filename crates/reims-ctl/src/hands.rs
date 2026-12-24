@@ -4,10 +4,13 @@
 //! this module alone.
 //!
 //! The guest sees what a USB tablet and a US keyboard give it (`view/keys.rs`). macOS turns a
-//! key's position into a character by the layout its user chose, which nothing on the host sees:
-//! on a German one the key of `z` types `y`. So what types text says that it typed a US
-//! keyboard's keys ([`AS_US_KEYBOARD`]), and text with a character no such key types is refused
-//! whole, before a key of it is pressed.
+//! key's position into a character by the layout its user chose: on a German one the key of `z`
+//! types `y`. The host can't tell which that is. macOS writes `prev-lang:kbd` to the firmware's
+//! variables for it, but in macOS 26.7.2 not at a switch to U.S. or ABC, and the variables' file on
+//! the host had the first of seven switches alone, the later ones not within 12 s each (measured).
+//! So what types text says that it typed a US keyboard's keys and how to choose that layout
+//! ([`AS_US_KEYBOARD`]), and text with a character no such key types is refused whole, before a key
+//! of it is pressed.
 //!
 //! A person at the VM's window has the same pointer and keyboard. A press goes out in one report
 //! with its position, so it lands where it was meant to; a drag or a long text can be disturbed.
@@ -30,8 +33,9 @@ const REST: Duration = Duration::from_millis(120);
 pub const LONGEST: Duration = Duration::from_secs(10);
 
 /// What each caller says of the text it typed.
-pub const AS_US_KEYBOARD: &str = "typed as a US keyboard's keys: on another keyboard layout \
-                                  macOS shows other characters for some of them";
+pub const AS_US_KEYBOARD: &str = "typed as a US keyboard's keys. If other characters came out, \
+                                  macOS has another keyboard layout: choose U.S. or ABC in its \
+                                  input menu, near the right end of the menu bar, and type again";
 
 /// A point of a display: the share of the way across and down.
 #[derive(Clone, Copy, Debug, PartialEq)]
