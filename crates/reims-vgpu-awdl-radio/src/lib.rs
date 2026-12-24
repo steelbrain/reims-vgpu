@@ -8,7 +8,7 @@
 //!   nothing to a node they don't know without a complaint in the kernel's log.
 //!
 //! **Data for a group** goes to each node near as a copy for it alone ([`near`]), as some cards send
-//! none for a group. Action frames for all go as they are.
+//! none for a group. Action frames for all go as they are, by both antennas ([`radiotap`]).
 //!
 //! **Giving it back.** Both interfaces belong to the service's own netlink socket, and the kernel
 //! deletes them as that socket closes, whatever ended the process (net/wireless/nl80211.c,
@@ -27,8 +27,8 @@
 //! says whether its card stands this. A card that stops working, then or with a guest, is left alone
 //! until the computer starts again, and one that fails twice until its kernel is another.
 //!
-//! **What a guest can send** is the link's own frames from its own address ([`gate`]), for half of
-//! the air's time at most. What it hears is the link's own frames: the kernel's filter passes
+//! **What a guest can send** is the link's own frames from its own address ([`gate`]), to no access
+//! point, for half of the air's time at most, every time that the card sends one counted. What it hears is the link's own frames: the kernel's filter passes
 //! nothing else up.
 //!
 //! The service runs with CAP_NET_ADMIN and CAP_NET_RAW, and needs no other right. What there is on
