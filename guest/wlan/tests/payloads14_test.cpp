@@ -172,6 +172,20 @@ void a_failed_join_says_how()
 	      "every other failure, and never a wrong password");
 }
 
+// macOS takes the first byte for "down": the other way round it left each network it had joined.
+void a_link_that_is_up_is_not_down()
+{
+	uint8_t data[kRwlnLinkChangeSize];
+	rwlnPutLinkChange(data, true, -50, false);
+	check(data[0] == 0 && data[0x10] == 0 && rwlnGet<int32_t>(data, 4) == -50, "a link that came up");
+	rwlnPutLinkChange(data, false, -50, true);
+	check(data[0] == 1 && data[0x10] == 0 && rwlnGet<int32_t>(data, 4) == 0, "one macOS left");
+	rwlnPutLinkChange(data, false, -50, false);
+	check(data[0] == 1 && data[0x10] == 1, "one that broke");
+	for (size_t i = 8; i < sizeof(data); i++)
+		check(data[i] == 0 || i == 0x10, "and nothing else is said");
+}
+
 } // namespace
 #endif
 
@@ -183,6 +197,7 @@ int main()
 	ends();
 	a_join_that_runs_has_no_end_yet();
 	a_failed_join_says_how();
+	a_link_that_is_up_is_not_down();
 #else
 	check(kRwlnScanDone == 0xed, "the later releases have their own");
 #endif

@@ -926,6 +926,9 @@ void ReimsWlanInterface::onLink(const RwlHeader &header, uint32_t length)
 			counters.moves++;
 		memcpy(now.bssid, network.bssid, 6);
 	} else if (hostLink.told) {
+#if RWLN_MACOS < 15
+		hostLink.parted |= answers; // macOS left it by joining another
+#endif
 		withdraw();
 	}
 	IOLockLock(linkLock);
@@ -1063,7 +1066,7 @@ inline void ReimsWlanInterface::setState(bool up)
 #elif RWLN_SKYWALK
 	setLinkState(state, 0, false, 0);
 #else
-	setLinkState(state, 0);
+	setLinkState(state, !up && hostLink.parted ? kRwlnStationLeaves : 0);
 #endif
 }
 

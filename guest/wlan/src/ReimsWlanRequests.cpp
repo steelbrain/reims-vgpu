@@ -358,9 +358,7 @@ IOReturn ReimsWlanInterface::getASSOCIATION_STATUS(apple80211_assoc_status_data 
 IOReturn ReimsWlanInterface::getLINK_CHANGED_EVENT_DATA(apple80211_link_changed_event_data *data)
 {
 	RWLN_TAKE(getLINK_CHANGED_EVENT_DATA);
-	bzero(data, 0x20);
-	rwlnPut<uint8_t>(data, 0, hostLink.told ? 1 : 0);
-	rwlnPut<int32_t>(data, 4, hostLink.told ? quality.signal : 0);
+	rwlnPutLinkChange(data, hostLink.told, quality.signal, hostLink.parted);
 	return kIOReturnSuccess;
 }
 

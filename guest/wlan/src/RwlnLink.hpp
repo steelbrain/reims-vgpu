@@ -20,6 +20,8 @@
 
 #include <stdint.h>
 
+#include "abi/Release.h"
+
 struct RwlnLink {
 	// How long after a link of the host's is due macOS is made to ask for it, in ms: the first time,
 	// and longer after each leave that came before the last link had stood for kStoodMs. A leave
@@ -44,6 +46,10 @@ struct RwlnLink {
 	uint32_t inARow; // how many leaves in a row were answered with the link
 	uint32_t spared; // and how many in all
 	uint64_t since;  // when macOS was told of the link
+#if RWLN_MACOS < 15
+	// macOS left the link it was last told of, for whatever cause, so its end is no surprise to it.
+	bool parted;
+#endif
 
 	// The device has a link, the answer to a join or not. One told again is as it was.
 	void came(bool joined)
@@ -84,6 +90,9 @@ struct RwlnLink {
 	{
 		told = true;
 		since = now;
+#if RWLN_MACOS < 15
+		parted = false;
+#endif
 	}
 	// macOS was told of its end.
 	void ended() { told = shown = leaving = false; }
@@ -94,6 +103,9 @@ struct RwlnLink {
 	bool leave(bool joining, uint64_t now)
 	{
 		leaving = told;
+#if RWLN_MACOS < 15
+		parted = true;
+#endif
 		if (told && fromHost) {
 			if (now - since >= kStoodMs)
 				inARow = 0;

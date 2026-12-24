@@ -63,6 +63,21 @@ inline void rwlnPutScanResult(void *data, const RwlNetwork &network, const uint8
 #endif
 }
 
+// What a change of the link was, which the family asks for in the middle of it and passes on to
+// airportd (LINK_CHANGED_EVENT_DATA): whether the link is DOWN, the signal where it is not, and
+// whether it ended without macOS having left. Told that it was down after a join that had worked,
+// macOS 13 left the new network at once and went back to the one before.
+static constexpr size_t kRwlnLinkChangeSize = 0x20;
+inline void rwlnPutLinkChange(void *data, bool up, int32_t signal, bool parted)
+{
+	memset(data, 0, kRwlnLinkChangeSize);
+	rwlnPut<uint8_t>(data, 0x00, up ? 0 : 1);
+	rwlnPut<int32_t>(data, 0x04, up ? signal : 0);
+	rwlnPut<uint8_t>(data, 0x10, up || parted ? 0 : 1);
+}
+// 802.11's reason for the end of a link macOS left, "the station leaves". 0 is any other.
+static constexpr uint32_t kRwlnStationLeaves = 8;
+
 // The security element of the network joined, whole (RSN_IE); false where it has none.
 static constexpr size_t kRwlnSecuritySize = 0x108;
 inline bool rwlnPutSecurity(void *data, const RwlNetwork &network, const uint8_t *elements)

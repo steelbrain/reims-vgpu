@@ -320,6 +320,24 @@ void the_host_moves_between_access_points()
 	check(d.back() >= RwlnLink::kBackAfter[4], "the wait is the row's");
 }
 
+#if RWLN_MACOS < 15
+void macos_knows_the_end_of_what_it_left()
+{
+	Driver d = on_the_hosts();
+	d.goes();
+	check(!d.link.parted, "a link of the host's that broke was not left");
+	d.comes(false);
+	d.back();
+	d.leave();
+	check(!d.there() && d.link.parted, "one that macOS left was");
+	d.joins();
+	d.comes(true); // as macOS moves to another network: a leave, a join, its answer
+	check(d.there() && !d.link.parted, "and the network joined after it is not");
+	d.goes();
+	check(!d.link.parted, "nor is that one as it breaks");
+}
+#endif
+
 } // namespace
 
 int main()
@@ -331,6 +349,9 @@ int main()
 	another_network_that_is_picked_is_the_guests();
 	a_leave_of_a_network_the_guest_joined_is_obeyed();
 	the_host_moves_between_access_points();
+#if RWLN_MACOS < 15
+	macos_knows_the_end_of_what_it_left();
+#endif
 	std::printf("link_test: OK (%d checks)\n", checks);
 	return 0;
 }
