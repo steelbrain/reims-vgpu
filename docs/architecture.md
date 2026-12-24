@@ -598,8 +598,8 @@ messages an adapter's firmware causes.
   host moves to another access point of the same network, the link stays: to macOS the access point
   it joined is on another channel now (**measured** on made-up networks alone). A person's
   disconnect takes it out of the guest; the family's own leave does not, nor does any that macOS
-  makes while the machine sleeps, the first one after a login, or one within 30 s of a wake or of
-  another such leave, for two minutes at the most.
+  makes while the machine sleeps, the first one after a login, which is waited for 10 minutes, or one
+  within 30 s of a wake or of another such leave, for two minutes at the most.
 - **`RWL_REG_LINK`** says whether macOS has the link. QEMU keeps the wired card's link down only
   while it is 1, so a guest whose Wi-Fi does not start keeps its wired network.
 - **What it counts** is in the registry, on `ReimsWlanInterface`: states, counts and the last event

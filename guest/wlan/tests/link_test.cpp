@@ -208,22 +208,30 @@ void a_slow_machine_gets_the_time_it_needs()
 		check(d.leaves == 0 && d.link.told, "each leave of macOS's own gives the next one its time");
 	}
 
-	// The first leave of a login on a machine short of memory, as a guest had it.
-	d.link.consoleIs(2 * 260 + 1, d.now += 3600000);
-	leaves_after(43388);
-	check(d.leaves == 0 && d.link.told, "the first leave after a login is macOS's own, late as it is");
+	// The first leave of a login on a machine short of memory, as guests had it, and later still.
+	uint32_t user = 260;
+	constexpr uint64_t kLate[] = {43388, 64764, RwlnLink::kFirstMs - 1};
+	for (const uint64_t late : kLate) {
+		d.link.consoleIs(2 * user++ + 1, d.now += 3600000);
+		leaves_after(late);
+		check(d.leaves == 0 && d.link.told, "the first leave after a login is macOS's own, however late");
+		for (const uint64_t ms : kSlow)
+			leaves_after(ms);
+		check(d.leaves == 0 && d.link.told, "and those after it have their time from there");
+	}
 	leaves_after(RwlnLink::kSettleMs);
-	check(d.leaves == 1 && !d.link.told, "the next has the usual time after it");
+	check(d.leaves == 1 && !d.link.told, "one long after them is a person's");
 	d.comes(false);
 	d.link.taken();
-	d.link.consoleIs(2 * 261 + 1, d.now += 3600000);
-	leaves_after(RwlnLink::kSettledMs);
-	check(d.leaves == 2 && !d.link.told, "a first leave long after the login is a person's");
+	d.link.consoleIs(2 * user + 1, d.now += 3600000);
+	leaves_after(RwlnLink::kFirstMs);
+	check(d.leaves == 2 && !d.link.told, "and so is a first one that comes long after the login");
 	d.leaves = 0;
 	d.comes(false);
 	d.link.taken();
 
 	d.link.consoleIs(2 * 259 + 1, d.now += 3600000);
+	leaves_after(20000); // the first, from which the time counts
 	for (uint64_t at = 20000; at < RwlnLink::kSettledMs; at += 20000) {
 		leaves_after(20000);
 		check(d.leaves == 0 && d.link.told, "a macOS that leaves time and again is offered the link");
