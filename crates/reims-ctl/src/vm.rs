@@ -1152,32 +1152,66 @@ fn serial_in(args: &[String]) -> Option<&str> {
 }
 
 /// An ECID in settings: written as `"0x…"`, and read from that, from decimal text, or from an
-/// integer, as settings of an earlier reims-ctl hold it.
+/// integer, as settings of an earlier reims-ctl hold it, or settings written by hand: one past
+/// 2^63 too, which TOML need not hold and the toml crate reads.
 mod ecid {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error, de::Unexpected, de::Visitor};
 
     pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&format!("{v:#018x}"))
+        s.serialize_str(&text(*v))
+    }
+
+    fn text(ecid: u64) -> String {
+        format!("{ecid:#018x}")
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Ecid {
-            Int(i64),
-            Text(String),
-        }
-        match Ecid::deserialize(d)? {
-            Ecid::Int(i) => u64::try_from(i).map_err(D::Error::custom),
-            Ecid::Text(t) => {
+        struct Ecid;
+        impl Visitor<'_> for Ecid {
+            type Value = u64;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an ECID, a number from 0 to 2^64 - 1, as \"0xc208f7eafebdc581\"")
+            }
+
+            fn visit_u64<E: Error>(self, v: u64) -> Result<u64, E> {
+                Ok(v)
+            }
+
+            fn visit_i64<E: Error>(self, v: i64) -> Result<u64, E> {
+                u64::try_from(v).map_err(|_| E::invalid_value(Unexpected::Signed(v), &self))
+            }
+
+            fn visit_str<E: Error>(self, t: &str) -> Result<u64, E> {
                 let t = t.trim();
                 match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
                     Some(hex) => u64::from_str_radix(hex, 16),
                     None => t.parse(),
                 }
-                .map_err(|e| D::Error::custom(format!("ecid {t:?}: {e}")))
+                .map_err(|e| E::custom(format!("ecid {t:?}: {e}")))
             }
         }
+        d.deserialize_any(Ecid)
+    }
+
+    /// `settings`, the text of a VM's `vm.toml`, with an ECID that is an integer past 2^63 as the
+    /// text [`serialize`] writes: a save edits the file with toml_edit, whose integers end there.
+    pub fn as_text(mut settings: String) -> String {
+        #[derive(Deserialize)]
+        struct Settings {
+            vmapple: Vmapple,
+        }
+        #[derive(Deserialize)]
+        struct Vmapple {
+            ecid: toml::Spanned<u64>,
+        }
+        if let Ok(s) = toml::from_str::<Settings>(&settings)
+            && i64::try_from(*s.vmapple.ecid.get_ref()).is_err()
+        {
+            let ecid = s.vmapple.ecid;
+            settings.replace_range(ecid.span(), &format!("\"{}\"", text(*ecid.get_ref())));
+        }
+        settings
     }
 }
 
@@ -1634,7 +1668,8 @@ impl Vm {
     /// Writes the settings into `vm.toml`, over the file as it is: what another build of
     /// reims-ctl wrote there and this one does not know stays in its place and form, and the
     /// keys an older build wrote that this one retired ([`RETIRED`]) go
-    /// ([`crate::record::text_over`]). Refused, with the file left as it is, where this build
+    /// ([`crate::record::text_over`]). An ECID that is an integer past 2^63 becomes text
+    /// (`ecid::as_text`). Refused, with the file left as it is, where this build
     /// can't read it, or can't keep what it holds through the save ([`crate::record::Refused`]);
     /// and while the VM is suspended ([`crate::suspend`]), as it comes back with those it had, or
     /// held by another command ([`crate::hold`]), as a start is by one that saves them too.
@@ -1643,7 +1678,10 @@ impl Vm {
         crate::suspend::refuse_saved(self, "its settings can't change")?;
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
-        crate::record::save(&self.config, &file, &RETIRED)
+        let old = crate::record::old_text(&file)?.map(ecid::as_text);
+        let text = crate::record::text_over(&self.config, &file, old.as_deref(), &RETIRED)?;
+        crate::record::replace(&file, text.as_bytes())
+            .with_context(|| format!("write {}", file.display()))
     }
 
     /// Changes the settings of the VM in `dir` by `change` and saves them ([`Vm::save`]): on the
@@ -3983,6 +4021,58 @@ pub(crate) mod tests {
             toml::from_str("aux = \"aux.img\"\necid = 7075345111536996972").unwrap();
         assert_eq!(small.ecid, 7_075_345_111_536_996_972);
         assert!(toml::from_str::<Vmapple>("aux = \"a\"\necid = \"0xzz\"").is_err());
+        for no_ecid in ["-1", "18446744073709551616", "true"] {
+            let e = toml::from_str::<Vmapple>(&format!("aux = \"a\"\necid = {no_ecid}"));
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("an ECID, a number from 0"), "{no_ecid}: {e}");
+        }
+    }
+
+    /// Settings written by hand with the ECID as an integer past 2^63, in any of TOML's forms,
+    /// open, as they did in the first arm64 VMs' reims-ctl. A save writes that integer as text in
+    /// its place, and leaves the rest of the file, the line's comment among it, as it was.
+    #[test]
+    fn an_ecid_that_is_an_integer_past_tomls_opens_and_saves() {
+        let env = crate::testenv::Env::new("ecid-integer");
+        let dir = env.root.join("t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CONFIG_FILE);
+        let mut config = x86_64_config();
+        config.profile = Profile::VmappleArm64;
+        config.q35 = None;
+        config.vmapple = Some(Vmapple {
+            aux: "aux.img".into(),
+            ecid: 0xc208_f7ea_febd_c581,
+            serial: None,
+        });
+        let vm = Vm {
+            dir: dir.clone(),
+            config,
+        };
+        vm.save().unwrap();
+        let ours = std::fs::read_to_string(&file).unwrap();
+        let text = "ecid = \"0xc208f7eafebdc581\"";
+        assert_eq!(ours.matches(text).count(), 1, "{ours}");
+        for integer in [
+            "13981697631839962497",
+            "13_981_697_631_839_962_497",
+            "0xC208_F7EA_FEBD_C581",
+        ] {
+            let hand = ours.replace(text, &format!("ecid = {integer} # this Mac's"));
+            std::fs::write(&file, &hand).unwrap();
+            let mut read = Vm::load(&dir).unwrap_or_else(|e| panic!("{integer}: {e:#}"));
+            assert_eq!(read.config, vm.config, "{integer}");
+            read.config.cpus += 1;
+            read.save().unwrap_or_else(|e| panic!("{integer}: {e:#}"));
+            assert_eq!(Vm::load(&dir).unwrap().config, read.config, "{integer}");
+            let cpus = |n: u32| format!("\ncpus = {n}\n");
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                ours.replace(text, &format!("{text} # this Mac's"))
+                    .replace(&cpus(vm.config.cpus), &cpus(read.config.cpus)),
+                "{integer}"
+            );
+        }
     }
 
     /// A random serial number is `REIMS` and ten letters and digits, another each time, longer
