@@ -1,5 +1,5 @@
 use super::{ENDED_FULL, EXT_CREATE_FAILED, HELD_FULL};
-use crate::adv::LEGACY;
+use crate::adv::{LEGACY, UNKNOWN_SET};
 use crate::arbiter::{
     Config, End, NO_GUEST_BUFFERS, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack,
 };
@@ -351,6 +351,65 @@ fn r12_the_guests_links_alone_go_under_rs_public_address() {
     ];
     assert_eq!(rig.r.air.log, log);
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// macOS names its random address once, by LE Set Random Address, and gives its advertising
+/// sets none. Its set goes on the air under that address all the same: this is AirDrop's round
+/// as macOS sends it, data for a set it never made among it, answered as a radio answers it.
+#[test]
+fn a_guests_set_without_an_address_goes_under_the_guests_random_one() {
+    let mut rig = rig(Caps::default());
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+    let params = [
+        0x02, 0x10, 0, 0x30, 0, 0, 0x30, 0, 0, 0x07, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0x7f, 1, 0, 2,
+        2, 0,
+    ];
+    let mut data = vec![0x02, 0x03, 0x01, 0x1b, 0x02, 0x01, 0x1a, 0x17, 0xff];
+    data.resize(4 + 0x1b, 0);
+    let on = [1, 1, 2, 0, 0, 0];
+    let advert = Frame::Advert {
+        set: Some(0),
+        address: GUEST_RANDOM,
+    };
+    for round in 1..=2 {
+        assert_eq!(rig.send(Stack::Guest, 0x2036, &params), vec![0, 0]);
+        assert_eq!(rig.send(Stack::Guest, 0x2037, &data), vec![0]);
+        assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0]);
+        assert_eq!(rig.r.air.log, vec![advert.clone(); round]);
+        assert_eq!(rig.send(Stack::Guest, 0x2039, &[0, 0]), vec![0]);
+        let unmade = [0, 3, 1, 3, 2, 0x0a, 0];
+        assert_eq!(rig.send(Stack::Guest, 0x2037, &unmade), vec![UNKNOWN_SET]);
+    }
+    assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+}
+
+/// A set the guest gave an address keeps it; one with neither that nor the guest's random
+/// address is refused by R, as a guest's own radio refuses it; and one that went under the
+/// guest's identity takes the guest's random address with a random own address type.
+#[test]
+fn a_guests_set_keeps_the_address_the_guest_gave_it() {
+    let mut rig = rig(Caps::default());
+    let on = [1, 1, 1, 0, 0, 0];
+    let random = set_params(1, 0x0010, 1);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &random), vec![0, 0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0x12]);
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+    let mut own = vec![1];
+    own.extend_from_slice(&PHONE);
+    assert_eq!(rig.send(Stack::Guest, 0x2035, &own), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &[0, 0]), vec![0]);
+    for own_type in [0, 1] {
+        let params = set_params(1, 0x0010, own_type);
+        assert_eq!(rig.send(Stack::Guest, 0x2036, &params), vec![0, 0]);
+        assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0]);
+        assert_eq!(rig.send(Stack::Guest, 0x2039, &[0, 0]), vec![0]);
+    }
+    let sent = [PHONE, GUEST, GUEST_RANDOM].map(|address| Frame::Advert {
+        set: Some(0),
+        address,
+    });
+    assert_eq!(rig.r.air.log, sent.to_vec());
 }
 
 /// An LE pairing's check values are made from the central's address as its own host knows it.

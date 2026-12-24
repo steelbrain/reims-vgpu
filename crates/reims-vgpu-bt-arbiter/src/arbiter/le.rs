@@ -48,7 +48,7 @@ use super::{
     ADVERTISING_WITHOUT_EXTENDED, Arbiter, Creating, HOLD_CREATE, NO_GUEST_SET, NO_IDENTITY,
     PREEMPTED, PUBLIC_ADDRESS, Stack, Step, Sync, Then, Use,
 };
-use crate::adv::{self, FILTER_AT, LEGACY, OWN_AT, Onto};
+use crate::adv::{self, Address, FILTER_AT, LEGACY, OWN_AT, Onto};
 use crate::claims::{self, take};
 use crate::conn::{self, CREATE, EXT_CREATE, SET_AT};
 use crate::hci::{self, Command, handle_at, u8_at, u16_at};
@@ -188,6 +188,15 @@ fn set_address(r: u8, address: [u8; 6]) -> Command {
     let mut params = vec![r];
     params.extend_from_slice(&address);
     command(SET_ADDRESS, params)
+}
+
+/// Whether LE Set Extended Advertising Enable's parameters `p` turn R's set `r` on.
+fn enables(p: &[u8], r: u8) -> bool {
+    let named = p.get(2..).unwrap_or(&[]).chunks(4);
+    u8_at(p, 0) != 0
+        && named
+            .take(usize::from(u8_at(p, 1)))
+            .any(|s| u8_at(s, 0) == r)
 }
 
 impl Arbiter {
@@ -499,7 +508,10 @@ impl Arbiter {
         }
     }
 
-    /// A stack's extended advertising command, on R with it: onto R's handles.
+    /// A stack's extended advertising command, on R with it: onto R's handles. A set of the
+    /// guest's with a random own address, which the guest gave none by LE Set Advertising Set
+    /// Random Address, is enabled under the address its LE Set Random Address named: macOS sends
+    /// the latter alone, and R refuses to enable a set without an address.
     fn extended(&mut self, stack: Stack, c: &Command, share: u8, public: [u8; 6]) {
         let op = c.opcode;
         let guest = stack == Stack::Guest;
@@ -519,8 +531,12 @@ impl Arbiter {
         };
         let made = new.then_some((stack, handle));
         let r = u8_at(&command.params, 0);
+        let own = u8_at(&command.params, OWN_AT);
         let mut after = None;
-        if guest && op == SET_PARAMS && u8_at(&command.params, OWN_AT) != RANDOM {
+        if guest && op == SET_PARAMS && own == RANDOM && self.sets.address(r) == Address::Identity {
+            self.sets.set_address(r, Address::Unset);
+        }
+        if guest && op == SET_PARAMS && own != RANDOM {
             let Some(identity) = self.identity() else {
                 if let Some((s, h)) = made {
                     self.sets.remove(s, h);
@@ -531,10 +547,21 @@ impl Arbiter {
             if let Some(own) = command.params.get_mut(OWN_AT) {
                 *own = RANDOM;
             }
+            self.sets.set_address(r, Address::Identity);
             let then = Then::Quiet(IDENTITY_REFUSED);
             after = Some(Step::new(set_address(r, identity), then));
         }
-        let mut steps = vec![Step::new(command, Then::Answer(stack)).made(made)];
+        let mut steps = Vec::new();
+        if let Some(address) = self.guest_random.filter(|_| guest && op == SET_ENABLE) {
+            for (_, r) in self.sets.of(stack) {
+                let unset = self.sets.address(r) == Address::Unset && !self.sets.enabled(r);
+                if unset && enables(&command.params, r) {
+                    let quiet = Then::Quiet(IDENTITY_REFUSED);
+                    steps.push(Step::new(set_address(r, address), quiet));
+                }
+            }
+        }
+        steps.push(Step::new(command, Then::Answer(stack)).made(made));
         steps.extend(after);
         self.steps(stack, op, steps);
     }
@@ -660,6 +687,9 @@ impl Arbiter {
                 }
             }
             SET_PARAMS => self.sets.set_filter(u8_at(p, 0), u8_at(p, FILTER_AT)),
+            SET_ADDRESS if !failed && step.then == Then::Answer(Stack::Guest) => {
+                self.sets.set_address(u8_at(p, 0), Address::Given);
+            }
             SET_REMOVE if !failed => {
                 if let Some((s, h)) = self.sets.owner(u8_at(p, 0)) {
                     self.sets.remove(s, h);

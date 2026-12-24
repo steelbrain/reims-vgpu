@@ -48,6 +48,20 @@ struct Set {
     /// again with after a pause.
     duration: u16,
     events: u8,
+    /// The random address it has on R.
+    address: Address,
+}
+
+/// The random address one of R's sets has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Address {
+    /// None its stack gave it: its stack's LE random address goes on it as it is enabled.
+    #[default]
+    Unset,
+    /// The guest's identity, for an own address type that names the public address.
+    Identity,
+    /// Its stack's, by LE Set Advertising Set Random Address.
+    Given,
 }
 
 /// Each stack's sets, by its own handle, onto R's, with whether R advertises on each.
@@ -156,6 +170,19 @@ impl Sets {
         if let Some(s) = self.by_r(r) {
             s.duration = duration;
             s.events = events;
+        }
+    }
+
+    /// The address R's set `r` has.
+    pub fn address(&self, r: u8) -> Address {
+        let set = self.map.iter().find(|(_, s)| s.r == r);
+        set.map(|(_, s)| s.address).unwrap_or_default()
+    }
+
+    /// R's set `r` has `address`.
+    pub fn set_address(&mut self, r: u8, address: Address) {
+        if let Some(s) = self.by_r(r) {
+            s.address = address;
         }
     }
 
