@@ -193,6 +193,9 @@ pub struct Sought<'a> {
     pub gone: bool,
 }
 
+/// Which of the pieces sought came true, and its places, or none.
+pub type Came = Option<(usize, Vec<Area>)>;
+
 /// Watches the pictures `look` takes of a display, for at most `limit`, for the first of `sought`
 /// to come true: the last picture, and which it is with the piece's places in it. Each has to be
 /// so in two pictures, a piece in the same places, so that one that moves has stopped; at the
@@ -202,7 +205,7 @@ pub fn first(
     limit: Duration,
     cut: &dyn Fn() -> bool,
     mut look: impl FnMut() -> Result<Picture>,
-) -> Result<(Picture, Option<(usize, Vec<Area>)>)> {
+) -> Result<(Picture, Came)> {
     let began = Instant::now();
     let mut last = vec![None; sought.len()];
     loop {
