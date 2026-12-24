@@ -336,7 +336,13 @@ fn unkept(error: rt::Error) -> String {
 
 /// Whether `state` is the state `live`, which the guest holds under the id both are tagged with:
 /// rt's clones of one state share its tag, and another state, one the guest held under the same id
-/// before, has its own. `live` has its tag back after; only a fault's report reads it meanwhile.
+/// before, has its own. rt has no public way to ask, so `live`'s tag is another for a moment and
+/// `state` is asked for it; `live` has its own back after.
+///
+/// Nothing else sets or reads the tag in that moment. A decoder's table sets it as it stores a
+/// state, and an encoder that sets the state reads it, for a lost device's report; a save runs with
+/// the guest's rings stopped, its compiles ended and its GPU work done, and the host's own encoders
+/// set none of the guest's states.
 fn is_live(live: &rt::RenderPipelineState, state: &rt::RenderPipelineState) -> bool {
     let id = live.tag();
     live.set_tag(!id);

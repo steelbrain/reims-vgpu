@@ -6543,6 +6543,23 @@ mod tests {
         assert!(live(&[(7, every)]).is_err(), "the guest let go of `blues`");
         assert!(live(&[(7, every), (7, blues)]).is_err(), "one id, two states");
 
+        // An id the guest gave to one state and, once it let go of it, to another: both are tagged
+        // with it alike, and a command that draws with one is saved while the guest holds that one
+        // and refused while it holds the other. Each state has its tag back after.
+        for (drawn_with, other) in [(every, blues), (blues, every)] {
+            let one = &make(&own);
+            encoded_by_cpu(one, 0, [of(drawn_with)]);
+            for state in [every, blues] {
+                crate::rt_platform::fault::name_render_pipeline(state, 9);
+            }
+            let holding = |held: &RtObj<RtRenderPipeline>| {
+                device.kept_commands(one, &|id| (id == 9).then(|| held.clone_ref()))
+            };
+            assert_eq!(holding(drawn_with), Ok(vec![of_state(0, 9)]));
+            assert!(holding(other).is_err(), "the other state of the id");
+            assert_eq!([every, blues].map(|state| state.rt().tag()), [9; 2]);
+        }
+
         // A copy of commands 0 and 1 over 1 and 2 of the other buffer; one into the inheriting
         // buffer, whose command draws as before.
         let copy = |destination| {
