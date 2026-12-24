@@ -1813,6 +1813,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// install.ps1 started in an MSYS2 or Git Bash shell gives the installer's bash PWD in
+    /// Windows' form (P:/reims-vgpu), which bash keeps: the installer finds its checkout as it
+    /// does without one, and does not refuse it for a colon.
+    #[cfg(windows)]
+    #[test]
+    fn the_installer_finds_its_checkout_where_pwd_has_windows_form() {
+        let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&manifest).join("../../scripts/install-ctl.sh"))
+                .unwrap();
+        let start = text.find("\nset -euo pipefail\n").expect("its options") + 1;
+        let root = start + text[start..].find("\nROOT=").expect("its checkout") + 1;
+        let end = root + text[root..].find('\n').expect("the line's end") + 1;
+        let d = std::env::temp_dir().join(format!("reims-ctl-pwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("scripts")).unwrap();
+        std::fs::write(
+            d.join("scripts/root.sh"),
+            format!("{}printf %s \"$ROOT\"\n", &text[start..end]),
+        )
+        .unwrap();
+        let root = |pwd: Option<String>| {
+            let mut bash = bash();
+            bash.args(["-lc", "bash scripts/root.sh"])
+                .current_dir(&d)
+                .env("MSYSTEM", "CLANG64")
+                .env("CHERE_INVOKING", "1");
+            match pwd {
+                Some(pwd) => bash.env("PWD", pwd),
+                None => bash.env_remove("PWD"),
+            };
+            let out = bash.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let want = root(None);
+        assert!(want.starts_with('/') && !want.contains(':'), "{want}");
+        let windows = d.to_str().unwrap();
+        assert_eq!(root(Some(windows.to_owned())), want);
+        assert_eq!(root(Some(windows.replace('\\', "/"))), want);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Windows refuses to replace a running program's file on NTFS, as cargo install renames its
     /// new build over it ("Access is denied"; a ReFS Dev Drive allows it), and lets the
     /// installer's set-aside rename it: the install then replaces the copy, the running program

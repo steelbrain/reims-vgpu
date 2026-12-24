@@ -88,6 +88,10 @@
 # QEMU. reims-ctl doctor checks the host whenever you run it.
 set -euo pipefail
 
+# A Windows program started in an MSYS2 or Git Bash shell, as PowerShell with install.ps1 can be,
+# hands PWD on in Windows' form (P:/reims-vgpu), and a bash it starts keeps that form: with its
+# colon the checkout below would be refused.
+[[ $PWD != ?:* ]] || cd "$(cygpath -u "$PWD")"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The PATH this ran with, which the user's shell has; the build's own puts rustup's first.
 START_PATH="$PATH"
