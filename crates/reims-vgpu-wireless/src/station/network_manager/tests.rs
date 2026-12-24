@@ -645,7 +645,10 @@ fn a_key_is_given_as_its_network_takes_it() {
     let both = joined(BOTH, Security::Wpa3, password("correct horse"));
     assert!(both == (psk.clone(), long, None), "as the radio can");
     let short = joined(BOTH, Security::Wpa3, password("horse"));
-    assert!(short == (sae, Some("horse".into()), None), "too short for WPA2");
+    assert!(
+        short == (sae, Some("horse".into()), None),
+        "too short for WPA2"
+    );
     let hex = Some("01".repeat(32));
     let key = || Key::Pmk(Secret::new(&[1; 32]));
     assert!(joined(WPA2, Security::Wpa2, key()) == (psk.clone(), hex.clone(), None));
