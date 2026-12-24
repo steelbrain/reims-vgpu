@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check the layouts Graft recorded of the built kext's Apple classes (`make test` runs it).
 
-    python3 -I -B tests/layouts_check.py RELEASE ARCH LAYOUTS
+    python3 -I -B tests/layouts_check.py RELEASE ARCH LAYOUTS [awdl]
 
-RELEASE is the macOS the kext is for, 26 or 15 to 11; LAYOUTS is the layouts.json of its ARCH build.
+RELEASE is the macOS the kext is for, 26 or 15 to 11; LAYOUTS is the layouts.json of its ARCH build,
+and `awdl` says that it is the kext with AWDL.
 Graft refuses a guest whose classes have other sizes or slot counts than these, and calls none by
 name, so a wrong declaration would show only in a guest. The numbers here are the test's own, as read
 of macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 for x86-64, with slots counted from a
@@ -44,7 +45,7 @@ EXPECTED = {
             467: INFRA + "13createLQMDataEv",
             468: PURE,
         }),
-        # x86-64's alone: the arm64e kext has no AWDL.
+        # Of the kext with AWDL alone.
         "IO80211AWDLProtocol": (0x130, 568, {
             206: VIRTUAL + "6attachEP9IOService",
             353: VIRTUAL + "17createPeerManagerEv",
@@ -162,10 +163,10 @@ def on_arm64(slot):
 
 
 def main(argv):
-    if len(argv) != 4 or argv[1] not in EXPECTED or argv[2] not in ("x86_64", "arm64e"):
+    if argv[4:] not in ([], ["awdl"]) or len(argv) < 4 or argv[1] not in EXPECTED or argv[2] not in ("x86_64", "arm64e"):
         raise SystemExit(__doc__)
     release = argv[1]
-    expected = {n: e for n, e in EXPECTED[release].items() if n != AWDL or argv[2] == "x86_64"}
+    expected = {n: e for n, e in EXPECTED[release].items() if n != AWDL or argv[4:]}
     here = on_arm64 if argv[2] == "arm64e" else lambda slot: slot
     with open(argv[3], encoding="utf-8") as file:
         recorded = json.load(file)

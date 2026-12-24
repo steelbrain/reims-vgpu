@@ -5,7 +5,7 @@
 # built kext's classes.
 
 TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' \
-	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE)
+	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE)
 TEST_DEPS = $(HEADERS) $(WIRE)/reims_wlan_wire_sizes.h src/Info.plist tests/check.hpp Makefile \
 	tests.mk
 TESTS = $(patsubst tests/%.cpp,$(BUILD)/tests/%,$(wildcard tests/*_test.cpp))
@@ -25,7 +25,7 @@ $(BUILD)/tests/wire_test: tests/wire_test.cpp $(TEST_DEPS)
 test: $(TESTS) $(BINARY) signing-test
 	@! nm -u $(BINARY) | grep -E 'IO80211|IOSkywalk' || { echo 'linked past Graft'; exit 1; }
 	@for t in $(TESTS); do $$t || exit 1; done
-	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(ARCH_NAME) $(BUILD)/graft/layouts.json
+	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(ARCH_NAME) $(BUILD)/graft/layouts.json $(if $(AWDL),awdl)
 
 # The check of an arm64e kext's signed slots (../tools/kc-signing.py), on two small kexts of its own.
 signing-test: $(GRAFT_TOOL)

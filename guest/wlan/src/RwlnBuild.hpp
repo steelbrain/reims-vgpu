@@ -18,10 +18,12 @@
 // A kernel joins the list once a guest has run on it, which also shows what no declaration says:
 // the order in which the family takes an adapter's messages, and where it panics.
 // An arm64 kernel has the version text of the x86-64 one of its build, up to the architecture's
-// name, so each architecture has a list of its own.
+// name, so each architecture has a list of its own, and so has the kext with AWDL.
 static constexpr const char *kRwlnKernels[] = {
 #if defined(__arm64e__) || defined(RWLN_TEST_ARM64E)
     "xnu-12377.161.14~5", // macOS 26.6.2 (25G83)
+#elif RWLN_AWDL
+    "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
 #elif RWLN_MACOS >= 26
     "xnu-12377.161.13~4",        // macOS 26.6.1 (25G76)
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)

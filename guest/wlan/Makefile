@@ -11,6 +11,8 @@
 #               macOS 26's alone, for an arm64 guest, in a build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
+#   make all-awdl, make test-awdl
+#               build/awdl/ReimsWlanAwdl.kext, macOS 26's with AWDL (AWDL below), and its tests
 #   make test-15  one release's alone
 #   make clean  remove build/
 #
@@ -27,13 +29,17 @@
 NAME     = ReimsWlan
 VERSION  = 1.0.0
 RWLN_MACOS = 26
+# 1: the kext for macOS 26 on x86-64 that has AWDL too, for a VM whose host offers it. It stands in
+# the VM's OpenCore image before the one that has not. Both match the device, and it comes first; where
+# Graft refuses it, for want of a class of AWDL's as it is declared here, the other takes the device.
+AWDL =
 # The releases whose controller, and its interface's data path, are of the older kind.
 ETHERNET = 11 12 13
 SDK     ?= $(shell xcrun --sdk macosx --show-sdk-path)
 KERNEL   = $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
 
 BUILD   ?= build
-BUNDLE   = $(NAME)$(filter-out 26,$(RWLN_MACOS))
+BUNDLE   = $(NAME)$(filter-out 26,$(RWLN_MACOS))$(if $(AWDL),Awdl)
 KEXT     = $(BUILD)/$(BUNDLE).kext
 BINARY   = $(KEXT)/Contents/MacOS/$(NAME)
 NOTICE   = $(KEXT)/Contents/Resources/NOTICE
@@ -49,7 +55,7 @@ WIRE = ../../crates/reims-vgpu-wireless/include
 # both, as the slots do.
 FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) \
 	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' -DBUNDLE_ID=ai.aneesiqbal.$(BUNDLE) \
-	-DRWLN_MACOS=$(RWLN_MACOS) \
+	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) \
 	-Os -Wall -Wextra -Wshadow-all -Werror -Wno-unused-parameter \
 	-Wno-overloaded-virtual -Wno-deprecated-declarations
 
@@ -65,8 +71,7 @@ all: $(BINARY) $(NOTICE)
 
 # macOS 14 lacks a class of the family that the kext makes on the later releases, and 13 and older
 # have another kind of adapter, on 13 and 12 in a family with an ID of its own.
-# On macOS 26 for x86-64 it makes one more, for AWDL (RWLN_AWDL in src/abi/Release.h).
-AWDL = $(filter 26-x86_64,$(RWLN_MACOS)-$(ARCH_NAME))
+# With AWDL it makes one more.
 GRAFT_DECL = src/graft$(if $(AWDL),-awdl,$(if $(filter 12 13,$(RWLN_MACOS)),13,$(filter 11 14,$(RWLN_MACOS)))).json
 
 # The kext for these is linked against that family, and against neither Skywalk nor the capture of
@@ -81,6 +86,7 @@ GRAFT_INFO_PLIST = $(BUILD)/Info.plist
 $(GRAFT_INFO_PLIST): src/Info.plist Makefile
 	@mkdir -p $(@D)
 	sed -e 's/@BUNDLE_ID@/ai.aneesiqbal.$(BUNDLE)/' -e 's/@MACOS@/$(RWLN_MACOS)/' \
+		-e 's/@CLASS@/$(if $(AWDL),ReimsWlanDirect,ReimsWlan)/' -e 's/@SCORE@/$(if $(AWDL),31000,30000)/' \
 		$(if $(filter $(ETHERNET),$(RWLN_MACOS)),$(ETHERNET_LIBRARIES)) $< > $@
 
 $(BUILD)/obj/%.o: src/%.cpp $(HEADERS) Makefile
@@ -111,17 +117,21 @@ FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
+FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
+
+# The set has these; AWDL's kext is not in it yet.
 OLDER = 15 14 13 12 11
 all: $(OLDER:%=all-%)
-$(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
+$(OLDER:%=all-%) all-awdl: all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all
 
-test: $(OLDER:%=test-%)
-$(OLDER:%=test-%): test-%: all-%
+test: $(OLDER:%=test-%) test-awdl
+$(OLDER:%=test-%) test-awdl: test-%: all-%
 	$(MAKE) $(FOR_$*) test
 endif
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all all-11 all-12 all-13 all-14 all-15 test-11 test-12 test-13 test-14 test-15 clean
+.PHONY: all all-11 all-12 all-13 all-14 all-15 all-awdl test-11 test-12 test-13 test-14 test-15 \
+	test-awdl clean

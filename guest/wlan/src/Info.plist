@@ -29,11 +29,11 @@
 			<key>CFBundleIdentifier</key>
 			<string>@BUNDLE_ID@</string>
 			<key>IOClass</key>
-			<string>ReimsWlan</string>
+			<string>@CLASS@</string>
 			<key>IOPCIPrimaryMatch</key>
 			<string>0x52481234</string>
 			<key>IOProbeScore</key>
-			<integer>30000</integer>
+			<integer>@SCORE@</integer>
 			<key>IOProviderClass</key>
 			<string>IOPCIDevice</string>
 		</dict>

@@ -71,12 +71,12 @@
   ],
   "consumers": [
     {
-      "name": "ReimsWlan",
+      "name": "ReimsWlanDirect",
       "header": "ReimsWlan.hpp",
       "parent": 0
     },
     {
-      "name": "ReimsWlanInterface",
+      "name": "ReimsWlanDirectInterface",
       "header": "ReimsWlanInterface.hpp",
       "parent": 1
     },
