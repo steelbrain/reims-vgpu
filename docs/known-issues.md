@@ -548,9 +548,15 @@ VM](wireless.md)):
   VM's Bluetooth finds no devices until that adapter is back, which can take 6 minutes to show. To
   use the other adapter, shut the VM down and start it again: macOS then forgets the devices you
   paired in the VM.
-- AirDrop works only in macOS 26.7.2 on Intel Mac guests, on Linux hosts whose Wi-Fi card can do it,
-  and for one VM at a time ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
-  it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
+- AirDrop works only on Intel Mac guests, on Linux hosts whose Wi-Fi card can do it, and for one VM
+  at a time. In macOS 12.7.6, 13.7.8 and 14.8.9, a VM received files from a macOS 26 VM, but
+  couldn't send it any ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has it.
+  The guest has to be discoverable by Everyone, unless it has an Apple Account.
+- In macOS 14, another device can appear in the VM's AirDrop right after it sent the VM a file. If
+  you send a file to it then, macOS shows no error, but nothing arrives. To get a file out of such a
+  VM, run `reims-ctl receive mac ~/from-mac`: macOS gets an empty disk named OUTBOX. Copy the file to
+  it, eject it and run the command again, which saves the file on your computer. From there you can
+  send it to the other device.
 
 ## Some disk files don't get smaller when you delete files in macOS
 

@@ -102,9 +102,17 @@ On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your co
 can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
 the VM has it, and if not, why.
 
-It works in macOS 26.7.2 for now. In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder
-choose AirDrop, and Everyone under "Allow me to be discovered by". Contacts Only needs an Apple
-Account in the guest.
+In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
+"Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
+
+We've tried AirDrop between a macOS 26.7.2 VM and one of each of these, over simulated Wi-Fi:
+
+| macOS | receives files | sends files |
+|---|---|---|
+| 26.7.2 | yes | yes |
+| 14.8.9 | yes | no: the other VM appeared in the share sheet only right after it had sent a file, and sending to it failed |
+| 13.7.8, 12.7.6 | yes | no: the other VM didn't appear in the share sheet |
+| 11.7.11 | yes | yes |
 
 AirDrop sends files straight from one device to another, over a second link that your Wi-Fi card
 keeps beside its own connection. A second small system service sets that link up, and `reims-ctl`
@@ -116,7 +124,8 @@ Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's.
 - If your computer's own Wi-Fi hangs while a VM uses the link, the service turns AirDrop off for
   that card for good. To try the card again, remove the services and install them again.
 - One VM can use AirDrop at a time, so two VMs on one computer can't send to each other.
-- Other devices find a VM by what it announces over Bluetooth LE. An Intel Mac VM does that in macOS
+- A device that looks for others to send to announces itself over Bluetooth LE. A VM that hears this
+  shows itself over the second link, so it can receive. An Intel Mac VM announces itself in macOS
   15.7, 15.8 and 26, where your computer's adapter has Bluetooth 5's extended advertising. It begins
   at the second VM start after you install the Bluetooth service. In a VM you install one of these
   in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
