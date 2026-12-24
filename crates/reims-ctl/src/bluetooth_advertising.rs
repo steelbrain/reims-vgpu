@@ -21,7 +21,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-/// The macOS releases that take the argument, by their first number: one is added once a VM with it
+/// The macOS releases that take the argument, by their first numbers: one is added once a VM with it
 /// has advertised so.
 const RELEASES: [&str; 1] = ["26"];
 
@@ -35,20 +35,8 @@ const LIMIT: Duration = Duration::from_secs(2);
 /// Whether macOS in `vm`, which has a Bluetooth adapter, is to use its sets.
 pub fn uses_sets(vm: &Vm) -> bool {
     let files = crate::bluetooth_sharing::Files::host();
-    files.leaves_sets(&crate::bluetooth_address::of_controller, &bluez) && takes_argument(vm)
-}
-
-/// Whether each macOS on `vm`'s disk is of [`RELEASES`], and there is one.
-fn takes_argument(vm: &Vm) -> bool {
-    let held = crate::macos::on_disk(&vm.disk(), vm.config.disk_format).unwrap_or_default();
-    let versions: Vec<&str> = held.iter().map(|m| m.version.as_str()).collect();
-    all_take(&versions)
-}
-
-/// [`takes_argument`] of a disk that holds `versions`.
-fn all_take(versions: &[&str]) -> bool {
-    let takes = |v: &&str| v.split('.').next().is_some_and(|v| RELEASES.contains(&v));
-    !versions.is_empty() && versions.iter().all(takes)
+    files.leaves_sets(&crate::bluetooth_address::of_controller, &bluez)
+        && crate::macos::holds_only(vm, &RELEASES)
 }
 
 /// How many sets a guest gets on the adapter with `address`, as the service wrote down in `file`;
@@ -91,23 +79,6 @@ fn has_two_sets(said: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Every macOS on the disk is to take the argument, which the one image gives them all.
-    #[test]
-    fn each_macos_on_the_disk_takes_the_argument() {
-        assert!(all_take(&["26.7.2"]));
-        assert!(all_take(&["26.0", "26.7.5"]));
-        for no in [
-            &[][..],
-            &["15.8.2"],
-            &["27.0.1"],
-            &["26.7.2", "15.8.2"],
-            &["2.6"],
-            &["260.1"],
-        ] {
-            assert!(!all_take(no), "{no:?}");
-        }
-    }
 
     /// The service's word is of its adapter alone, and whole.
     #[test]

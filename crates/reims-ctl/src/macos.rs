@@ -1,6 +1,6 @@
 //! What reims-ctl reads of the macOS on an x86-64 VM's disk: AppleGVA's setting that
 //! reims-vgpu's kexts leave in the guest ([`gva_note`]), and which macOS the disk holds
-//! ([`on_disk`]), for a report.
+//! ([`on_disk`]), for a report and for what only some releases can have ([`holds_only`]).
 //!
 //! The disk tells its macOS through its APFS container's Preboot volume, which holds for each
 //! install, in a directory named by its volume group's UUID (before volume groups, by its system
@@ -37,6 +37,23 @@ impl Macos {
             None => self.version.clone(),
         }
     }
+}
+
+/// Whether `vm`'s disk holds a macOS, and none but of `releases`, each a version or the first
+/// numbers of one: "26" is 26.7.2 too. Not where its disk can't be read.
+pub fn holds_only(vm: &Vm, releases: &[&str]) -> bool {
+    on_disk(&vm.disk(), vm.config.disk_format).is_ok_and(|held| are_only(&held, releases))
+}
+
+/// [`holds_only`] of the macOS releases `held`.
+fn are_only(held: &[Macos], releases: &[&str]) -> bool {
+    let is_of = |m: &Macos| {
+        releases.iter().any(|r| {
+            let rest = m.version.strip_prefix(r);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    };
+    !held.is_empty() && held.iter().all(is_of)
 }
 
 /// Each macOS the disk image at `path` holds: none where it has no GPT, no APFS container, or no
@@ -358,6 +375,35 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(with(Vec::new()), None);
+    }
+
+    /// Every macOS on the disk is to be of the releases, by whole numbers, and there is one.
+    #[test]
+    fn a_release_is_told_by_whole_numbers() {
+        let only = |held: &[&str], releases: &[&str]| {
+            let held: Vec<Macos> = held
+                .iter()
+                .map(|v| Macos {
+                    version: v.to_string(),
+                    build: None,
+                })
+                .collect();
+            are_only(&held, releases)
+        };
+        assert!(only(&["26.7.2"], &["26"]) && only(&["26"], &["26"]));
+        assert!(only(&["15.8.2", "26.7.2"], &["15", "26"]));
+        assert!(only(&["26.6.2"], &["26.6.2"]));
+        for (held, releases) in [
+            (&[][..], &["26"][..]),
+            (&["15.8.2"], &["26"]),
+            (&["26.7.2", "15.8.2"], &["26"]),
+            (&["2.6"], &["26"]),
+            (&["260.1"], &["26"]),
+            (&["26.6.20"], &["26.6.2"]),
+            (&["26.6"], &["26.6.2"]),
+        ] {
+            assert!(!only(held, releases), "{held:?} {releases:?}");
+        }
     }
 
     /// Where an install whose volume is no longer in the container left its SystemVersion.plist.
