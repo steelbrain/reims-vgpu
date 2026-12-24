@@ -9,9 +9,9 @@ reims-ctl set mac --wireless      # or create mac --wireless; it applies at the 
 ```
 
 Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on
-an Intel Mac VM, and in macOS 14.6.1 and 26.6.2 on an Apple silicon VM. In any other macOS, the VM
-shows no Wi-Fi, and stays online over its wired network. That's also so after you update macOS to a
-release this reims-vgpu doesn't know yet, until you update reims-vgpu.
+an Intel Mac VM, and in macOS 14.6.1, 15.6.1 and 26.6.2 on an Apple silicon VM. In any other macOS,
+the VM shows no Wi-Fi, and stays online over its wired network. That's also so after you update
+macOS to a release this reims-vgpu doesn't know yet, until you update reims-vgpu.
 
 An Apple silicon VM has these limits for now:
 
@@ -19,7 +19,6 @@ An Apple silicon VM has these limits for now:
   refuses `--wireless` for it, as nobody has tried it there yet.
 - macOS 27 shows no Wi-Fi. Its Wi-Fi system differs from macOS 26's, and we have no driver for it
   yet. If you let `reims-ctl` pick the newest macOS for the VM, you get 27.
-- macOS 15 shows no Wi-Fi, as we haven't tried our driver for it on an Apple silicon VM yet.
 - It has no Bluetooth.
 - macOS doesn't show the Wi-Fi icon in the menu bar at first. To see it, open System Settings > Menu
   Bar and tick Wi-Fi. You can also choose a network in System Settings > Wi-Fi.

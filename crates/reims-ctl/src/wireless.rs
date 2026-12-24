@@ -672,8 +672,8 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
 
 /// What an arm64 VM with the Wi-Fi card is told of the macOS it needs, as reims-ctl does not know
 /// which one the VM has now: the ones its drivers start on (guest/wlan/src/RwlnBuild.hpp).
-const ARM64_MACOS: &str = "Its Wi-Fi card works in macOS 26.6.2 and 14.6.1 only. macOS 27 and \
-                           the others have no driver for it yet: they show no Wi-Fi and stay \
+const ARM64_MACOS: &str = "Its Wi-Fi card works in macOS 26.6.2, 15.6.1 and 14.6.1 only. macOS 27 \
+                           and the others have no driver for it yet: they show no Wi-Fi and stay \
                            on the wired network";
 
 /// The halves a VM does without, a sentence each, but for the Bluetooth no VM has on Windows, which

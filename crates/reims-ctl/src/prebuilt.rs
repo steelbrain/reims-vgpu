@@ -143,12 +143,12 @@ const AMBROSIA_KEXTS: [(&str, &str); 3] = [
     ("ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ];
-/// The drivers of QEMU's Wi-Fi card, for macOS 26 and 14, which come after them in the bundle of a
-/// VM with wireless on alone. Ambrosia places both on any macOS, and Graft and the kexts themselves
-/// keep each from starting on one it does not know. The set's `ReimsWlan15.kext` has not run in an
-/// arm64 guest yet, so no VM is given it: a macOS 15 guest shows no Wi-Fi.
-const AMBROSIA_WIFI: [(&str, &str); 2] = [
+/// The drivers of QEMU's Wi-Fi card, for macOS 26, 15 and 14, which come after them in the bundle
+/// of a VM with wireless on alone: stage-config.py's `WLAN`. Ambrosia places all on any macOS, and Graft
+/// and the kexts themselves keep each from starting on one it does not know.
+const AMBROSIA_WIFI: [(&str, &str); 3] = [
     ("ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan"),
+    ("ReimsWlan15.kext", "ai.aneesiqbal.ReimsWlan15"),
     ("ReimsWlan14.kext", "ai.aneesiqbal.ReimsWlan14"),
 ];
 
@@ -1169,7 +1169,9 @@ mod tests {
                 "Kexts/ReimsWlan.kext/Contents/Info.plist",
                 "Kexts/ReimsWlan.kext/Contents/MacOS/ReimsWlan",
                 "Kexts/ReimsWlan14.kext/Contents/Info.plist",
-                "Kexts/ReimsWlan14.kext/Contents/MacOS/ReimsWlan"
+                "Kexts/ReimsWlan14.kext/Contents/MacOS/ReimsWlan",
+                "Kexts/ReimsWlan15.kext/Contents/Info.plist",
+                "Kexts/ReimsWlan15.kext/Contents/MacOS/ReimsWlan"
             ]
         );
         assert_eq!(rest[1..], without[1..]);
@@ -1180,7 +1182,7 @@ mod tests {
             add.as_array().unwrap().clone()
         };
         let (mut before, after) = (add(&without), add(&with));
-        for name in ["ReimsWlan.kext", "ReimsWlan14.kext"] {
+        for name in ["ReimsWlan.kext", "ReimsWlan15.kext", "ReimsWlan14.kext"] {
             let mut last = plist::Dictionary::new();
             last.insert("BundlePath".into(), format!("Kexts/{name}").into());
             before.push(plist::Value::Dictionary(last));

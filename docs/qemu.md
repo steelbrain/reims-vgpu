@@ -3411,7 +3411,8 @@ kexts' arm64e builds, and `check-boot.sh` checks one boot of it:
 ```sh
 make -C firmware/ambrosia config-bundle GRAFT=<Graft.kext> \
   REIMS_GRAPHICS=<ReimsGraphics.kext> RGFXGATE=<RgfxGate.kext> \
-  [REIMS_WLAN=<ReimsWlan.kext> REIMS_WLAN14=<ReimsWlan14.kext>]   # for a guest with a reims-wlan card
+  [REIMS_WLAN=<ReimsWlan.kext> \
+   REIMS_WLAN15=<ReimsWlan15.kext> REIMS_WLAN14=<ReimsWlan14.kext>]   # for a guest with a reims-wlan card
 make -C firmware/ambrosia guest-tools          # on a Mac: the guest probes for arm64
 firmware/ambrosia/check-boot.sh -f <Ambrosia>/target/ambrosia.bin \
   -q <qemu-system-aarch64 with the device> ~/.local/share/reims-ctl/vms/macos-26

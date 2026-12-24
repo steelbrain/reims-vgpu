@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage our configuration's bundle for Ambrosia, which the Makefile's config-bundle target packs.
 
-    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [WLAN WLAN14]
+    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [WLAN WLAN15 WLAN14]
     stage-config.py --identifiers
 
 OUT is written afresh: CONFIG, the config.plist that names the module, with a Kernel > Add entry
@@ -39,12 +39,11 @@ KEXTS = [
     ("REIMS_GRAPHICS", "ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RGFXGATE", "RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ]
-# The Wi-Fi card's drivers, for macOS 26 and 14, which only a guest that has the card is given. It is
-# given both, as nothing here knows its macOS: each starts on its own alone. The arm64e set's
-# ReimsWlan15.kext has not run in an arm64 guest yet, so no guest is given it: a macOS 15 guest shows
-# no Wi-Fi.
+# The Wi-Fi card's drivers, for macOS 26, 15 and 14, which only a guest that has the card is given. It
+# is given them all, as nothing here knows its macOS: each starts on its own alone.
 WLAN = [
     ("REIMS_WLAN", "ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan"),
+    ("REIMS_WLAN15", "ReimsWlan15.kext", "ai.aneesiqbal.ReimsWlan15"),
     ("REIMS_WLAN14", "ReimsWlan14.kext", "ai.aneesiqbal.ReimsWlan14"),
 ]
 
