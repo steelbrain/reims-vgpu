@@ -85,6 +85,11 @@ const STEPS: [&str; 7] = [
     "wait",
 ];
 
+/// What the answer adds to a picture of a whole display that is black, as macOS leaves it where it
+/// has turned the display off.
+const ALL_BLACK: &str = ". It is black all over: macOS may have turned the display off, which \
+                         pressing shift ends, or may still be starting";
+
 /// How long the guest has to show what an action did, before its picture.
 const TO_SHOW: Duration = Duration::from_millis(400);
 
@@ -1584,6 +1589,8 @@ impl Server {
         let a = p.area;
         if (a.w, a.h) != p.of {
             said.push_str(&format!(", its area {},{} {}x{}", a.x, a.y, a.w, a.h));
+        } else if p.rgb.iter().all(|b| *b == 0) {
+            said.push_str(ALL_BLACK);
         }
         self.views.push_back(view);
         if self.views.len() > KEPT_VIEWS {
@@ -2310,6 +2317,36 @@ mod tests {
         assert!(sent(&own) < 1 << 20);
         let shown = server.views[1].size;
         assert!(shown.0 < w && shown.0 > 300, "{shown:?}");
+    }
+
+    /// A display that is black all over, as one macOS has turned off is, is said to be, and what to
+    /// do. A black part of one, and a display with one lit pixel, are not.
+    #[test]
+    fn a_black_display_is_said_to_be_off() {
+        let env = Env::new("mcp-black");
+        let mut server = server(&[]);
+        let vm = Vm {
+            dir: env.root.clone(),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        let mut told = |lit: u8, of: (u32, u32)| {
+            let mut rgb = vec![0; 8 * 4 * 3];
+            rgb[7] = lit;
+            let (w, h) = (8, 4);
+            let area = Area { x: 0, y: 0, w, h };
+            let p = Picture {
+                w,
+                h,
+                rgb,
+                area,
+                of,
+            };
+            let c = server.show(&vm, 0, &p, (None, None), true).unwrap();
+            c[1]["text"].as_str().unwrap().contains("pressing shift")
+        };
+        assert!(told(0, (8, 4)));
+        assert!(!told(1, (8, 4)));
+        assert!(!told(0, (16, 4)));
     }
 
     /// While a call runs a ping is answered; the call, cancelled, ends without an answer, and the
