@@ -19,8 +19,14 @@ $(BUILD)/tests/wire_test: tests/wire_test.cpp $(TEST_DEPS)
 	$(TEST_CXX) -fsyntax-only -arch x86_64 -mmacosx-version-min=11.0 $<
 	$(TEST_CXX) $< -o $@
 
-test: $(TESTS) $(BINARY)
+test: $(TESTS) $(BINARY) signing-test
 	@for t in $(TESTS); do $$t || exit 1; done
 	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(BUILD)/graft/layouts.json
 
-.PHONY: test
+# The check of an arm64e kext's signed slots (../tools/kc-signing.py), on two small kexts of its own.
+signing-test: $(GRAFT_TOOL)
+	$(MAKE) -C tests/signing BUILD=$(abspath $(BUILD))/signing/right GRAFT_KEXT=$(abspath $(GRAFT_TOOL))
+	$(MAKE) -C tests/signing BUILD=$(abspath $(BUILD))/signing/wrong GRAFT_KEXT=$(abspath $(GRAFT_TOOL)) DECLARED=wrong
+	python3 -I -B tests/signing/signing_test.py $(BUILD)/signing/right/SignChild.kext $(BUILD)/signing/wrong/SignChild.kext
+
+.PHONY: test signing-test

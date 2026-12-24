@@ -1,0 +1,5 @@
+{
+  "libraries": [{"id": "ai.aneesiqbal.SignFamily"}],
+  "classes": [{"name": "SignParent", "header": "SignFamily.hpp", "library": 0, "required": []}],
+  "consumers": [{"name": "SignChild", "header": "SignChild.hpp", "parent": 0}]
+}
