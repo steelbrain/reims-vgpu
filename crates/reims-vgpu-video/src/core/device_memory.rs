@@ -432,8 +432,8 @@ impl<'a> GuestTarget<'a> {
     /// The same target, the bytes of each row past its samples, up to its pitch, the host's and
     /// read by no one, so that a device may write them, as a driver that writes rows out to whole
     /// alignments writes them (the VA crate's `ImportWrite::whole_rows`). A guest's buffer never
-    /// says so, its padding the guest's to read; a scratch of the host's that is read nowhere but
-    /// inside its samples' rows does.
+    /// says so, its padding the guest's to read; a scratch of the host's, or the memory of a
+    /// surface's images, read nowhere but inside its samples' rows, does.
     pub fn with_padding_unobserved(self) -> Self {
         Self {
             padding_unobserved: true,

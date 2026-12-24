@@ -507,7 +507,9 @@ answers for the device (`rt_platform::HostGpu`). The arm
      on iHD, whose decodes write their render target Y-tiled
      ([bugs.md](bugs.md), U30), or its planes do not lie as a target's
      must. iHD's run writes a cache's surface, whose luma plane lies at its
-     memory's first byte and its chroma plane whole rows after it, and
+     memory's first byte and its chroma plane whole rows after it, a
+     picture whose rows are not whole 64 bytes (1080 wide) out to the next
+     64, over padding that is no texel of the planes' images, and
      declines a cache's buffer, whose luma plane lies off its dma-buf's
      first byte (U26);
   2. by the device's GPU, into the buffer each plane lies in, at the

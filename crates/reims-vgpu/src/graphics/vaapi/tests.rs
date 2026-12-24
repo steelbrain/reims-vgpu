@@ -619,6 +619,48 @@ fn an_in_place_layout_holds_the_crop_s_even_rows_and_columns() {
     assert!(in_place_layout(luma, chroma, 12).is_err());
 }
 
+/// A 1080x1920 picture's surface, whose rows of 1080 bytes a driver may write out to 1088, is
+/// lent to it only where its memory holds each plane's last row to its pitch. One that ends
+/// inside the last row's padding is refused, and so the picture lands by the CPU's copy, which
+/// writes the row's 1080 bytes alone. A guest's memory of the same layout keeps its padding.
+#[test]
+fn an_upright_surface_is_lent_to_the_driver_only_where_it_holds_its_last_rows_padding() {
+    struct Bytes(MemoryLife, usize);
+    impl DeviceMemory for Bytes {
+        fn identity(&self) -> MemoryIdentity {
+            self.0.identity()
+        }
+        fn length(&self) -> usize {
+            self.1
+        }
+    }
+    const PITCH: u64 = 1280;
+    let place = |offset, width, height| Place {
+        offset,
+        bytes_per_row: PITCH,
+        row_bytes: 1080,
+        width,
+        height,
+        rows_held: height,
+    };
+    let luma = place(0, 1080, 1920);
+    let layout = in_place_layout(luma, place(PITCH * 1920, 540, 960), 8).expect("a layout");
+    let whole = usize_of(PITCH * (1920 + 960));
+
+    let memory = Bytes(MemoryLife::new(), whole);
+    let of_ours = lent_to_the_driver(&layout, &memory, true).expect("a target");
+    assert!(of_ours.padding_unobserved());
+    let of_the_guests = lent_to_the_driver(&layout, &memory, false).expect("a target");
+    assert!(!of_the_guests.padding_unobserved());
+
+    // Its last row's samples lie in it, and all but the last byte of what follows them.
+    for length in [whole - usize_of(PITCH) + 1080, whole - 1] {
+        let short = Bytes(MemoryLife::new(), length);
+        let refused = lent_to_the_driver(&layout, &short, true).expect_err("no target");
+        assert!(refused.contains("past the surface's"), "{refused}");
+    }
+}
+
 /// A picture whose crop fills its planes lands in place with the coded rows the planes hold
 /// below the crop too ([`Place::coded`]): 1080p NV12 in a surface holding the coded 1088 rows
 /// (544 chroma) is laid out 1088 rows tall, which the video processing writes as far as the
@@ -1296,11 +1338,14 @@ fn a_picture_in_a_bottom_row_tile_right_of_the_first_column_lands_in_place_in_a_
 /// The first [`PICTURES`] pictures of each H.264 and HEVC stream in `RVG_VA_STREAMS`'s
 /// directories, 8 and 10 bits. The surface's luma plane lies at its memory's first byte and its
 /// chroma plane whole rows after it, as a driver whose video processing writes whole rows alone
-/// (iHD's, U26) takes them; a picture the driver's video processing declines is counted and
+/// (iHD's, U26) takes them, and no picture is declined for rows that are not whole alignments
+/// (1366 wide), whose padding is the surface's own; another the driver declines is counted and
 /// named, and a stream the decoder refuses is left at its refusal.
 #[test]
 #[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
 fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cpus_copy() {
+    use std::io::Seek as _;
+
     use reims_vgpu_video::core::device_memory::MemoryLife;
     use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
@@ -1396,7 +1441,17 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
                 frame.bit_depth(),
             )
             .expect("a layout");
-            let target = GuestTarget::new(&layout, &cache).expect("a target");
+            // Each row to its pitch, the last ones too, is the surface's own: before the next
+            // plane, and inside the dma-buf as the kernel answers its size.
+            let held = std::fs::File::from(cache.memory.dma_buf.try_clone().expect("a descriptor"))
+                .seek(std::io::SeekFrom::End(0))
+                .expect("the dma-buf's size");
+            let ends = [0, 1].map(|n| laid[n].offset + laid[n].row_pitch * sizes[n].1);
+            assert!(
+                ends[0] <= laid[1].offset && ends[1] <= held.min(cache.memory.size),
+                "{width}x{height}: planes at {laid:?} to {ends:?}, in {held} bytes"
+            );
+            let target = lent_to_the_driver(&layout, &cache, true).expect("a target");
             match frame.write_to_guest(&target, &writes).expect("the write") {
                 DeviceWrite::Written => {}
                 DeviceWrite::Declined(why) => {
@@ -1470,6 +1525,10 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
             streams.len()
         );
         assert!(pictures > 0, "no picture written: {declined:?}");
+        assert!(
+            !declined.iter().any(|why| why.contains("rows of whole")),
+            "a picture declined for its rows, whose padding is the surface's: {declined:?}"
+        );
     });
 }
 

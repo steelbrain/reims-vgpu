@@ -60,7 +60,9 @@
 //!      first byte and its chroma plane only whole rows after it (`docs/video/bugs.md`, U26). A
 //!      cache's surface, where the guest's textures show its planes whole (the decode's, as the
 //!      guest's video driver makes them), lays its luma plane at its memory's first byte and its
-//!      chroma plane whole rows of a pitch on 256 bytes after it, which iHD writes; a cache's
+//!      chroma plane whole rows of a pitch on 256 bytes after it, which iHD writes, a picture whose
+//!      rows are not whole 64 bytes (a 1080-wide one's) with the rest of its last 64 zeroed: those
+//!      bytes are no texel of a plane's image, and nothing reads them. A cache's
 //!      buffer keeps CoreVideo's layout, its luma plane off its dma-buf's first byte, which iHD's
 //!      run declines.
 //!   2. **By the device's GPU** ([`GpuCopies`]): each plane copied into the plane's buffer at its
@@ -1862,19 +1864,39 @@ struct VaPicture<P: Platform> {
 /// A session's GPU copier, its pictures' to share, or why it has none.
 type SessionCopier<P> = Result<Arc<Mutex<Box<dyn GpuCopier<P>>>>, String>;
 
+/// `memory` laid out as `layout`, for the driver's video processing to write: each row to its
+/// pitch lies in the memory, the last row of each plane too, and before the next plane. Where
+/// `padding_unobserved`, no one reads what lies past a row's samples in its pitch, and a driver
+/// that writes rows out to whole alignments may write it
+/// ([`GuestTarget::with_padding_unobserved`]). `Err` says why the driver writes none of it, a
+/// memory that ends inside a last row's padding among them.
+fn lent_to_the_driver<'a>(
+    layout: &SurfaceLayout,
+    memory: &'a dyn DeviceMemory,
+    padding_unobserved: bool,
+) -> Result<GuestTarget<'a>, String> {
+    let target = GuestTarget::new(layout, memory)?;
+    Ok(match padding_unobserved {
+        true => target.with_padding_unobserved(),
+        false => target,
+    })
+}
+
 impl<P: Platform> VaPicture<P> {
     /// Writes the picture by the driver's video processing into `memory`, laid out as `layout`
-    /// (the VA crate's `Frame::write_to_guest_telling`), calling `decoded` once the decode is
-    /// done and the runs are issued behind it: `None` once it is there, or why it was not
-    /// written, nothing written. `Err` where the decode or a run failed or ran past its deadline
+    /// (the VA crate's `Frame::write_to_guest_telling`), over its rows' padding too where
+    /// `padding_unobserved` ([`lent_to_the_driver`]), calling `decoded` once the decode is done
+    /// and the runs are issued behind it: `None` once it is there, or why it was not written,
+    /// nothing written. `Err` where the decode or a run failed or ran past its deadline
     /// (`work_ended` says which): no copy may race the GPU's write, so the picture fails.
     fn write_in_place(
         &self,
         layout: &SurfaceLayout,
         memory: &dyn DeviceMemory,
+        padding_unobserved: bool,
         decoded: &mut dyn FnMut(),
     ) -> Result<Option<String>, reims_vgpu_video::vaapi::Error> {
-        let target = match GuestTarget::new(layout, memory) {
+        let target = match lent_to_the_driver(layout, memory, padding_unobserved) {
             Ok(target) => target,
             Err(why) => return Ok(Some(why)),
         };
@@ -1951,7 +1973,11 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
                     Ok((layout, bytes)) => {
                         to.writes_only(processed(&self.frame, &layout, bit_depth))?;
                         let since = KeptMark::here();
-                        match self.write_in_place(&layout, &bytes, &mut || to.decode_done()) {
+                        // A surface's rows end with their images' texels: what lies past them
+                        // in the pitch is copied to nowhere (`surface_cache::shapes`).
+                        let ours = to.luma.in_surface() && to.chroma.in_surface();
+                        let decoded = &mut || to.decode_done();
+                        match self.write_in_place(&layout, &bytes, ours, decoded) {
                             Ok(None) => {
                                 to.luma.external_write_done()?;
                                 return Ok(());
@@ -1969,7 +1995,7 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
             _ => match in_place(to.luma, to.chroma, bit_depth, coded) {
                 Ok((layout, pages)) => {
                     to.writes_only(processed(&self.frame, &layout, bit_depth))?;
-                    match self.write_in_place(&layout, &*pages.memory, &mut || {})? {
+                    match self.write_in_place(&layout, &*pages.memory, false, &mut || {})? {
                         None => return Ok(()),
                         Some(why) => why,
                     }
