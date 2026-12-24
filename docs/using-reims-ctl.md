@@ -107,8 +107,8 @@ unplugged it records silence and starts recording that device again once it is b
 or ALSA, a microphone whose device is absent when the VM starts stays silent until the VM's next
 start. A pinned speaker whose device is away uses your computer's default instead, as your desktop
 does. (A reims-ctl older than this one reads a VM set up here but ignores an `off` microphone and
-records the default, so change the setting from this version or newer.) One caveat, as with webcams:
-where you have two
+records the default, so don't start the VM with an older reims-ctl if its microphone is to stay
+off.) One caveat, as with webcams: where you have two
 microphones of the same model, the host can swap their names when you unplug and replug one or
 restart the computer, so a pinned name may come to mean the other; set it again from `reims-ctl
 audio-devices` if that happens.

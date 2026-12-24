@@ -3834,6 +3834,19 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_silent_or_serverless_backend_gives_no_pin_fall_back_warning() {
+        use crate::vm::AudioStream::Device;
+        let pin = Device("some-device".into());
+        // Backend "none" is a VM set silent, or a host with no sound server: nothing records or
+        // plays, so there is nothing to fall back from and no warning -- least of all that a Linux
+        // host is needed, which this may be.
+        assert!(stream_fallback("microphone", crate::vm::SILENT, &pin).is_none());
+        assert!(stream_fallback("speaker", crate::vm::SILENT, &pin).is_none());
+        // A backend that genuinely can't pin (macOS coreaudio) still warns.
+        assert!(stream_fallback("microphone", "coreaudio", &pin).is_some());
+    }
+
     /// A pinned microphone or speaker whose host device is gone when the VM starts: reims-ctl sees
     /// it before QEMU does. On PipeWire QEMU holds the microphone pin itself (it records silence
     /// until the device appears, then records it, never another), so the pin is kept as given; on

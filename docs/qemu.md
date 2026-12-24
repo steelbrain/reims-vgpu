@@ -2208,12 +2208,15 @@ never another microphone (`mic_held` in `crates/reims-ctl/src/qemu.rs`). On
 (`coreaudio`, `dsound`), reims-ctl starts that microphone **off** (the guest
 records silence), not moved to the system default. The speaker, on every
 backend, falls back to the host's default when its device is away, as a desktop
-does. Each is said in one line (`stream_fallback` in `qemu.rs`).
+does. Each is said in one line (`stream_fallback`, and `absent_pin_note` for the
+device that is gone, in `qemu.rs`).
 
 When a pinned device is unplugged while the VM runs, the backend decides whether
-the stream moves. PulseAudio pins with `PA_STREAM_DONT_MOVE`, so its stream
-never moves to another device; ALSA opens a fixed PCM and does not reroute; both
-are safe. PipeWire connects with `PW_STREAM_FLAG_AUTOCONNECT` and a
+the stream moves. **Read from the backends' code** (vendor/qemu's `audio/*.c`;
+the pinned-microphone rig drives these flags but no host device has been
+physically unplugged in a test): PulseAudio pins with `PA_STREAM_DONT_MOVE`, so
+its stream never moves to another device; ALSA opens a fixed PCM and does not
+reroute; both are safe. PipeWire connects with `PW_STREAM_FLAG_AUTOCONNECT` and a
 `PW_KEY_TARGET_OBJECT`, which WirePlumber would otherwise move to the default
 source when the target is gone; QEMU's PipeWire backend now also sets
 `PW_KEY_NODE_DONT_RECONNECT` and declines to fall back when the target is absent

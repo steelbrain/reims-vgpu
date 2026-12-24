@@ -3325,6 +3325,14 @@ fn resolve_audio_stream(
              audio-devices lists the devices to pin."
         );
     }
+    // A VM set silent has backend "none", which can't pin; but the pin is for when it is heard, so
+    // resolve it against the backend the VM would have once On (its own, or the host's default),
+    // as the settings form does. Only a host that truly can't pin (macOS, Windows) is refused.
+    const HOST_DEFAULT: Option<String> = None;
+    let backend = match backend.as_deref() {
+        Some(crate::vm::SILENT) => &HOST_DEFAULT,
+        _ => backend,
+    };
     if !crate::qemu::host_can_pin(backend, host) {
         bail!(
             "this host's audio backend can't pin a device, so {flag} {value:?} is refused: set it \

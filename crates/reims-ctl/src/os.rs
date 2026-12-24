@@ -250,18 +250,27 @@ fn sound_tool(program: &str) -> std::process::Command {
 /// result names it so a pipewire/PulseAudio host without pipewire-pulse is not mistaken for one
 /// with no devices.
 fn pactl_devices() -> PinnableDevices {
-    let sinks = tool_output(sound_tool("pactl").args(["list", "sinks"]));
-    let sources = tool_output(sound_tool("pactl").args(["list", "sources"]));
+    pactl_from(
+        tool_output(sound_tool("pactl").args(["list", "sinks"])),
+        tool_output(sound_tool("pactl").args(["list", "sources"])),
+    )
+}
+
+/// The [`PinnableDevices`] from `pactl list sinks` and `pactl list sources` output (each the
+/// [`tool_output`] result). pactl missing, OR present but not running (a pipewire/PulseAudio host
+/// without pipewire-pulse: `pactl list` exits non-zero), both mean the host's devices could not be
+/// listed -- which a caller keeps apart from a host that genuinely has none (both `Ok`, empty), and
+/// treats the same as a missing tool: a pin is trusted as given, not dropped as "no such device".
+fn pactl_from(
+    sinks: std::result::Result<String, bool>,
+    sources: std::result::Result<String, bool>,
+) -> PinnableDevices {
     let outputs = sinks.as_deref().map(parse_pactl_list).unwrap_or_default();
     let mut inputs = sources.as_deref().map(parse_pactl_list).unwrap_or_default();
     inputs.retain(|d| !d.name.ends_with(".monitor"));
     PinnableDevices {
         outputs,
         inputs,
-        // pactl missing, OR present but not running (a pipewire/PulseAudio host without
-        // pipewire-pulse: `pactl list` exits non-zero), both mean the host's devices could not be
-        // listed -- which a caller keeps apart from a host that genuinely has none, and treats the
-        // same as a missing tool: a pin is trusted as given, not dropped as "no such device".
         missing_tool: (sinks.is_err() || sources.is_err()).then_some("pactl"),
     }
 }
@@ -327,7 +336,7 @@ fn parse_alsa_pcms(text: &str) -> Vec<PinnableDevice> {
 
 #[cfg(test)]
 mod sound_device_tests {
-    use super::{PinnableDevice, parse_alsa_pcms, parse_pactl_list, sound_tool};
+    use super::{PinnableDevice, pactl_from, parse_alsa_pcms, parse_pactl_list, sound_tool};
 
     #[test]
     fn a_sound_tool_is_asked_in_a_fixed_locale() {
@@ -387,6 +396,31 @@ mod sound_device_tests {
         let devices = parse_pactl_list(text);
         assert_eq!(devices, [device("bare_sink", "")]);
         assert_eq!(devices[0].label(), "bare_sink");
+    }
+
+    #[test]
+    fn pactl_that_could_not_list_is_kept_apart_from_a_host_with_no_devices() {
+        let sink = "Sink #1\n\tName: spk\n\tDescription: Speaker\n";
+        let src = "Source #1\n\tName: mic\n\tDescription: Mic\n";
+        // Both ran and found none: a host that genuinely has no pinnable devices, not a failure.
+        let none = pactl_from(Ok(String::new()), Ok(String::new()));
+        assert!(none.outputs.is_empty() && none.inputs.is_empty());
+        assert_eq!(none.missing_tool, None);
+        // Both could not be run (missing, or present but exiting non-zero): could not be listed.
+        assert_eq!(
+            pactl_from(Err(true), Err(false)).missing_tool,
+            Some("pactl")
+        );
+        // Only sources failed: still "could not be listed", though the sinks parsed.
+        let half = pactl_from(Ok(sink.into()), Err(false));
+        assert_eq!(half.missing_tool, Some("pactl"));
+        assert_eq!(half.outputs.len(), 1);
+        assert!(half.inputs.is_empty());
+        // Both ran: the devices, no missing_tool.
+        let ok = pactl_from(Ok(sink.into()), Ok(src.into()));
+        assert_eq!(ok.missing_tool, None);
+        assert_eq!(ok.outputs.len(), 1);
+        assert_eq!(ok.inputs.len(), 1);
     }
 
     #[test]
