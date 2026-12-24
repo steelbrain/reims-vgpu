@@ -597,9 +597,11 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 		if (!surfaceId)
 			surfaceId = c->surfaceId;
 	}
+	RgfxCacheMet met;
 	while (!gaveUp) {
 		uint64_t offset = 0, mark = 0, made = 0;
-		RgfxCacheStep step = rgfxCacheNext(state.caches, key, &offset, &mark, a == 0, &made);
+		RgfxCacheStep step =
+		    rgfxCacheNext(state.caches, key, &offset, &mark, a == 0, &made, &met);
 		if (step == kRgfxCacheGoOn)
 			break;
 		if (step == kRgfxCacheAttach) {

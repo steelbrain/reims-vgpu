@@ -1259,9 +1259,56 @@ void releaseLockWaits()
 	check(since != 0, "a wait that starts at time 0 is still a wait");
 }
 
+// A lock's download is in flight as the next write is named, its buffer still to run: the lock goes
+// on once its own is answered, asking none for the later write and counting it not copied, and the
+// next lock asks its download. A lock that counted the later write copied would leave the pages
+// the picture before for every lock after it.
+static void laterWrites()
+{
+	RgfxCachedSurface entries[2] = {};
+	RgfxCacheTable t = {entries, 0, 2};
+	uint64_t offset = 0, mark = 0, made = 0;
+	rgfxCacheAdd(t, kSurface, kBlock, kId);
+	rgfxCacheNoteWrite(t, kSurface);
+	RgfxCacheMet first;
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &first) == kRgfxCacheDownload &&
+	          mark == 1,
+	      "a lock asks the download of the write it waited for");
+	rgfxCacheNoteWrite(t, kSurface);
+	RgfxCacheMet second;
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheWait &&
+	          second.writes == 2,
+	      "a lock that waited for both writes waits for the first's answer");
+	rgfxCacheDownloaded(t, kSurface, made, 1, true);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &first) == kRgfxCacheGoOn &&
+	          rgfxCacheFind(t, kSurface)->copied == 1,
+	      "the first lock goes on, the later write not counted copied");
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheDownload &&
+	          mark == 2,
+	      "the lock that waited for the later write asks its download");
+	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheGoOn,
+	      "and goes on");
+
+	// The block goes and the surface takes another while a lock waits: what was named of the new
+	// one came after the lock's wait.
+	rgfxCacheNoteWrite(t, kSurface);
+	RgfxCacheMet across;
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &across) == kRgfxCacheDownload,
+	      "a third write's download");
+	void *map = nullptr, *wire = nullptr;
+	rgfxCacheRemove(t, rgfxCacheAtBlock(t, kBlock), &map, &wire);
+	rgfxCacheAdd(t, kSurface, kOtherBlock, kId);
+	rgfxCacheNoteWrite(t, kSurface);
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &across) == kRgfxCacheGoOn &&
+	          rgfxCacheFind(t, kSurface)->copied == 0,
+	      "a lock goes on at the surface's next block, its write left to the next lock");
+}
+
 int main()
 {
 	releaseLockWaits();
+	laterWrites();
 	askNaming();
 	unheldReleases();
 	growth();

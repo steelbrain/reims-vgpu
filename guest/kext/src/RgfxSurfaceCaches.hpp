@@ -511,31 +511,49 @@ enum RgfxCacheStep {
 	kRgfxCacheAttach,
 };
 
-// A lock, read-write where `readWrite`.
+// The writes a lock owes the pages: those named of the entry `made` as rgfxCacheNext first looks
+// for the lock, each done, as the lock waited for them. A write named while the lock waits for the
+// host's answer is not among them: its buffer may not have run, or not have reached the host, whose
+// download then copies none of it, so the lock doesn't count it copied, and the next lock, which
+// waits for the write, asks its download.
+struct RgfxCacheMet {
+	uint64_t made = 0;
+	uint64_t writes = 0;
+};
+
+// A lock, read-write where `readWrite`; `met` what it met at its first look, kept from one look to
+// the next (null: every write named so far).
 inline RgfxCacheStep rgfxCacheNext(RgfxCacheTable &t, uint64_t key, uint64_t *offset,
                                    uint64_t *mark, bool readWrite = false,
-                                   uint64_t *made = nullptr)
+                                   uint64_t *made = nullptr, RgfxCacheMet *met = nullptr)
 {
 	RgfxCachedSurface *c = rgfxCacheFind(t, key);
 	if (c == nullptr)
 		return kRgfxCacheGoOn;
+	if (met != nullptr && met->made != c->made) {
+		// Another entry than it met first is the surface's next block: every write named of it
+		// came since.
+		met->writes = met->made == 0 ? c->writes : 0;
+		met->made = c->made;
+	}
+	const uint64_t writes = met != nullptr ? met->writes : c->writes;
 	if (c->releasing)
 		rgfxCacheRetaken(*c);
 	if (c->downloading || c->releasing || c->deferral == kRgfxCacheDeferring ||
 	    c->deferral == kRgfxCacheAttaching)
 		return kRgfxCacheWait;
 	if (c->deferral == kRgfxCacheDeferred) {
-		if (!readWrite && c->writes == c->copied)
+		if (!readWrite && c->copied >= writes)
 			return kRgfxCacheGoOn;
 		c->deferral = kRgfxCacheAttaching;
 		*offset = c->offset;
 		return kRgfxCacheAttach;
 	}
-	if (c->writes == c->copied)
+	if (c->copied >= writes)
 		return kRgfxCacheGoOn;
 	c->downloading = true;
 	*offset = c->offset;
-	*mark = c->writes;
+	*mark = writes;
 	if (made)
 		*made = c->made;
 	return kRgfxCacheDownload;
