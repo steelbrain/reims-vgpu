@@ -41,12 +41,18 @@ enum Request : uint32_t {
 		counted(kRequest_##method);                                                                \
 		return kIOReturnUnsupported;                                                               \
 	}
+#if RWLN_AWDL
+#define RWLN_BODY_DIRECT(method, argument) RWLN_BODY_ANSWER(method, argument)
+#else
+#define RWLN_BODY_DIRECT(method, argument) RWLN_BODY_REFUSE(method, argument)
+#endif
 #define RWLN_BODY(kind, method, argument) RWLN_BODY_##kind(method, argument)
 RWLN_REQUESTS(RWLN_BODY)
 #undef RWLN_BODY
 #undef RWLN_BODY_ANSWER
 #undef RWLN_BODY_ACCEPT
 #undef RWLN_BODY_REFUSE
+#undef RWLN_BODY_DIRECT
 
 // The start of each method of its own: it is counted, and refused without its argument.
 #define RWLN_TAKE(method)                                                                          \
@@ -94,6 +100,29 @@ IOReturn ReimsWlanInterface::getCHANNELS_INFO(apple80211_channels_info *data)
 	}
 #endif
 	return kIOReturnUnsupported;
+}
+#endif
+
+#if RWLN_AWDL
+// What AWDL's frames say of the link. Asked for only where the host tells it, as the above.
+IOReturn ReimsWlanInterface::getHT_CAPABILITY(apple80211_ht_capability *data)
+{
+	RWLN_TAKE(getHT_CAPABILITY);
+	const RwlnAbilities can = device->awdlAbilities();
+	if (!can.ht())
+		return kIOReturnUnsupported;
+	rwlnPutHtCapability(data, can);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getVHT_CAPABILITY(apple80211_vht_capability *data)
+{
+	RWLN_TAKE(getVHT_CAPABILITY);
+	const RwlnAbilities can = device->awdlAbilities();
+	if (!can.vht())
+		return kIOReturnUnsupported;
+	rwlnPutVhtCapability(data, can);
+	return kIOReturnSuccess;
 }
 #endif
 

@@ -206,6 +206,48 @@ inline uint32_t rwlnPutChannelsInfo(void *data, uint32_t awdl)
 	return n;
 }
 
+// What the device tells of AWDL's link, each register's four bytes as they stand in the element.
+static constexpr uint32_t kRwlnHtWords = 7, kRwlnVhtWords = 3;
+static constexpr uint32_t kRwlnHtBody = 26, kRwlnVhtBody = 12;
+struct RwlnAbilities {
+	uint32_t words[kRwlnHtWords + kRwlnVhtWords];
+
+	const uint8_t *htBody() const { return reinterpret_cast<const uint8_t *>(words); }
+	const uint8_t *vhtBody() const { return reinterpret_cast<const uint8_t *>(words + kRwlnHtWords); }
+	// Whether the host names them. macOS wants no HT element with its last two bytes in use.
+	bool ht() const { return any(htBody(), kRwlnHtBody - 2); }
+	bool vht() const { return any(vhtBody(), kRwlnVhtBody); }
+
+private:
+	static bool any(const uint8_t *body, uint32_t size)
+	{
+		uint8_t all = 0;
+		for (uint32_t i = 0; i < size; i++)
+			all |= body[i];
+		return all != 0;
+	}
+};
+
+// The two elements as macOS 26 asks for them: a version, then the element, its number, its length
+// and its body.
+static constexpr size_t kRwlnHtCapabilitySize = 0x20, kRwlnVhtCapabilitySize = 0x14;
+inline void rwlnPutHtCapability(void *data, const RwlnAbilities &can)
+{
+	memset(data, 0, kRwlnHtCapabilitySize);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint8_t>(data, 4, 45);
+	rwlnPut<uint8_t>(data, 5, kRwlnHtBody);
+	memcpy(static_cast<uint8_t *>(data) + 6, can.htBody(), kRwlnHtBody - 2);
+}
+inline void rwlnPutVhtCapability(void *data, const RwlnAbilities &can)
+{
+	memset(data, 0, kRwlnVhtCapabilitySize);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint8_t>(data, 4, 191);
+	rwlnPut<uint8_t>(data, 5, kRwlnVhtBody);
+	memcpy(static_cast<uint8_t *>(data) + 6, can.vhtBody(), kRwlnVhtBody);
+}
+
 // --- Networks -----------------------------------------------------------------------------------
 
 // Why the kext cannot go by a network the device names, null where it can: a name and elements no

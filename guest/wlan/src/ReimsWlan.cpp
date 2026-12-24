@@ -475,6 +475,10 @@ int ReimsWlan::isCommandProhibited(int command)
 		return 0;
 	if (command == 0xcf && rwlnAwdlTwoBands(device.awdlChannels())) // CHANNELS_INFO, of the station
 		return 0;
+	if (command == 0x9a && device.awdlAbilities().ht()) // HT_CAPABILITY, of the station
+		return 0;
+	if (command == 0xd6 && device.awdlAbilities().vht()) // VHT_CAPABILITY, of the station
+		return 0;
 #endif
 	if (command >= 0 && command < static_cast<int>(kCommands)) {
 		if (refused[command] != UINT16_MAX)

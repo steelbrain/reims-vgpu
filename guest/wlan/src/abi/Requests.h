@@ -9,7 +9,8 @@
 //
 // RWLN_REQUESTS lists them once. What ReimsWlanInterface does with each is its first word:
 // ANSWER, a method of its own; ACCEPT, taken with success, where macOS configures what the host's
-// radio does by itself; REFUSE, not supported, which macOS carries on from.
+// radio does by itself; REFUSE, not supported, which macOS carries on from; DIRECT, ANSWER in the
+// kext with AWDL and REFUSE in the others.
 //
 // Nothing here needs the kernel, so the native tests read it (../../tests/requests_test.cpp).
 
@@ -39,10 +40,10 @@ using RwlnAbortJoin = void;
 	X(ANSWER, getGUARD_INTERVAL, apple80211_guard_interval_data *) /* 478 */ \
 	X(ANSWER, getMCS, apple80211_mcs_data *) /* 479 */ \
 	X(REFUSE, getPOWER_DEBUG_INFO, apple80211_power_debug_info *) /* 480 */ \
-	X(REFUSE, getHT_CAPABILITY, apple80211_ht_capability *) /* 481 */ \
+	X(DIRECT, getHT_CAPABILITY, apple80211_ht_capability *) /* 481 */ \
 	X(ANSWER, getMCS_VHT, apple80211_mcs_vht_data *) /* 482 */ \
 	X(ANSWER, getCHANNELS_INFO, apple80211_channels_info *) /* 483 */ \
-	X(REFUSE, getVHT_CAPABILITY, apple80211_vht_capability *) /* 484 */ \
+	X(DIRECT, getVHT_CAPABILITY, apple80211_vht_capability *) /* 484 */ \
 	X(REFUSE, getROAM_PROFILE, apple80211_roam_profile_all_bands *) /* 485 */ \
 	X(REFUSE, getCHIP_COUNTER_STATS, apple80211_chip_stats *) /* 486 */ \
 	X(REFUSE, getDBG_GUARD_TIME_PARAMS, apple80211_dbg_guard_time_params *) /* 487 */ \

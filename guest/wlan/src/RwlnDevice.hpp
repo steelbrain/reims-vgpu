@@ -13,6 +13,9 @@
 
 #include "RwlnRing.hpp"
 #include "abi/Release.h"
+#if RWLN_AWDL
+#include "RwlnPayloads.hpp"
+#endif
 
 // Memory the device reads and writes, and its addresses as the device sees them.
 class RwlnMemory {
@@ -118,6 +121,18 @@ public:
 	bool awdlOffered() const { return registers && (read(RWL_REG_FEATURES) & RWL_FEATURE_AWDL); }
 	// Where it may, beside channel 6 (RWL_AWDL_CHANNEL_*).
 	uint32_t awdlChannels() const { return awdlOffered() ? read(RWL_REG_AWDL_CHANNELS) : 0; }
+	// What its link does, as the frames of AWDL tell it.
+	RwlnAbilities awdlAbilities() const
+	{
+		RwlnAbilities can = {};
+		if (!awdlOffered())
+			return can;
+		for (uint32_t i = 0; i < kRwlnHtWords; i++)
+			can.words[i] = read(RWL_REG_AWDL_HT + 4 * i);
+		for (uint32_t i = 0; i < kRwlnVhtWords; i++)
+			can.words[kRwlnHtWords + i] = read(RWL_REG_AWDL_VHT + 4 * i);
+		return can;
+	}
 	// Its side, with its memory once there is an interface for it.
 	bool makeAwdl();
 	RwlnSide awdl;

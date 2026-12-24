@@ -100,6 +100,33 @@ void channels()
 	      "and no 149 where the host does not go there");
 }
 
+// What AWDL's link does, from the device's registers to the elements macOS asks for.
+void abilities()
+{
+	RwlnAbilities can = {};
+	check(!can.ht() && !can.vht(), "a host that names neither");
+	can.words[0] = 0xff03006f; // 20 and 40 MHz, the first eight rates
+	can.words[6] = 0x0000ffff; // the body's last two bytes, which macOS takes no element with
+	can.words[7] = 0x03800032;
+	can.words[9] = 0xeeddccbb;
+	check(can.ht() && can.vht(), "a host that names both");
+	std::vector<uint8_t> ht(kRwlnHtCapabilitySize + 1, 0xa5), vht(kRwlnVhtCapabilitySize + 1, 0xa5);
+	rwlnPutHtCapability(ht.data(), can);
+	const uint8_t htStart[] = {1, 0, 0, 0, 45, 26, 0x6f, 0x00, 0x03, 0xff, 0};
+	check(std::memcmp(ht.data(), htStart, sizeof(htStart)) == 0 && ht[0x1e] == 0 &&
+	          ht[0x1f] == 0 && ht[0x20] == 0xa5,
+	      "the HT element");
+	rwlnPutVhtCapability(vht.data(), can);
+	const uint8_t vhtStart[] = {1, 0, 0, 0, 191, 12, 0x32, 0x00, 0x80, 0x03, 0, 0, 0, 0};
+	const uint8_t vhtEnd[] = {0xbb, 0xcc, 0xdd, 0xee, 0, 0, 0xa5};
+	check(std::memcmp(vht.data(), vhtStart, sizeof(vhtStart)) == 0 &&
+	          std::memcmp(vht.data() + 14, vhtEnd, sizeof(vhtEnd)) == 0,
+	      "the VHT element, with nothing after its body");
+	can = {};
+	can.words[6] = 0x00000100;
+	check(!can.ht(), "nor one that says a thing in those two bytes alone");
+}
+
 // Whether `fault` is there and names `what`.
 bool says(const char *fault, const char *what) { return fault && std::strcmp(fault, what) == 0; }
 
@@ -429,6 +456,7 @@ void link()
 int main()
 {
 	channels();
+	abilities();
 	networks();
 	frame();
 	extended();
