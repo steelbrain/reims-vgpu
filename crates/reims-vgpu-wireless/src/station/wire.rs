@@ -283,7 +283,7 @@ pub const RWL_AWDL_SLAVE: u32 = 2;
 pub const RWL_AWDL_SEND_NOW: u8 = 0;
 /// Send it in the window [`RwlAwdlSend`] names.
 pub const RWL_AWDL_SEND_WINDOW: u8 = 1;
-/// Send it when the peer it is for is next where the host is.
+/// Send it when the peer it is for is next where the host is, which waits for a peer not heard yet.
 pub const RWL_AWDL_SEND_PEER: u8 = 2;
 
 /// It left, and the peer acknowledged it, if it was for one.
@@ -544,8 +544,8 @@ pub struct RwlAwdlPower {
 }
 
 /// [`RWL_AWDL_REQUEST_TEMPLATE`]. As it sends the frame, the host puts the 802.11 and action headers
-/// before the guest's records, and the synchronisation record where they have none. In that record it
-/// writes the time and the windows it really serves; every other byte stays the guest's.
+/// before the guest's records, and a synchronisation record of its own where they have none. In that
+/// record it writes the time and the windows it really serves; every other byte stays the guest's.
 #[repr(C)]
 pub struct RwlAwdlTemplate {
     /// The header.
@@ -565,7 +565,7 @@ pub struct RwlAwdlRepeat {
     pub windows: u32,
 }
 
-/// [`RWL_AWDL_REQUEST_SEND`], whose `id` the guest gives.
+/// [`RWL_AWDL_REQUEST_SEND`], whose `id` the guest gives. The host adds no record to the guest's.
 #[repr(C)]
 pub struct RwlAwdlSend {
     /// The header.
@@ -580,7 +580,7 @@ pub struct RwlAwdlSend {
     pub window: u32,
     /// With [`RWL_AWDL_SEND_WINDOW`], how long after its start, in microseconds.
     pub offset: u32,
-    /// After how many microseconds it is worth nothing any more; 0: never.
+    /// After how many microseconds it is worth nothing any more; 0: the host's own limit.
     pub within: u32,
 }
 
@@ -608,8 +608,8 @@ pub struct RwlAwdlChannel {
     pub width: u16,
 }
 
-/// [`RWL_AWDL_REQUEST_SEQUENCE`]. The host's radio may stay on one channel, and is then there in the
-/// windows that name it alone. [`RwlAwdlClock`] says where it really is.
+/// [`RWL_AWDL_REQUEST_SEQUENCE`]. The host may be on one channel, in more or fewer windows than
+/// asked: [`RwlAwdlClock`] says where.
 #[repr(C)]
 pub struct RwlAwdlSequence {
     /// The header.
@@ -660,8 +660,8 @@ pub struct RwlAwdlClock {
     pub now: u64,
     /// When window `window` starts or started, on the same clock.
     pub start: u64,
-    /// That window's number, whose low four bits are its place in the round. The number macOS
-    /// counts by is four times this one.
+    /// That window's number, whose low four bits are its place in the round. The number macOS and
+    /// the frames count by is four times this one in 16 bits, so it wraps at 16384.
     pub window: u32,
     /// Whose clock this is.
     pub master: [u8; 6],
