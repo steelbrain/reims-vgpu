@@ -1158,11 +1158,11 @@ fn scheduled_record(cb_obj_id: u64, seqno: u64) -> RgfxCbScheduled {
     }
 }
 
-/// Commits `cb`, which holds its queue where it is `held` (counted since its begin), letting the
-/// queue go where the commit fails.
-fn commit_holding<C: CommandBuffer<P>, P: Platform>(
-    cb: &C,
+/// Commits a command buffer with `commit`, which holds its queue where it is `held` (counted since
+/// its begin), letting the queue go where the commit fails.
+fn commit_holding(
     held: Option<&Held>,
+    commit: impl FnOnce() -> RaiseResult<()>,
 ) -> RaiseResult<()> {
     // The trip's stamps of a buffer this thread carries out ([`trip::set_job`]): its walk, and
     // the commit to rt's, with rt's call; and its way up, for its record on the card.
@@ -1178,7 +1178,7 @@ fn commit_holding<C: CommandBuffer<P>, P: Platform>(
         };
         reims_vgpu_vulkan::core::trip::set_chain(Some(chain));
     }
-    let committed = cb.commit();
+    let committed = commit();
     if before != 0 {
         reims_vgpu_vulkan::core::trip::set_chain(None);
     }
@@ -2680,7 +2680,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             if let Some(order_hold) = &order_hold {
                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
             }
-            let committed = commit_holding(&cb, held.as_deref());
+            let committed = commit_holding(held.as_deref(), || cb.commit());
             if committed.is_err()
                 && let Some(order_hold) = &order_hold
             {
@@ -2813,12 +2813,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// posts the failure at once, once the work handed off is done
     /// ([`GraphicsDecoder::wait_for_hand_offs`]): a message too short to name its queue, and a
     /// queue the process does not hold or that makes no command buffer. Where the platform refuses
-    /// the stand-in before its commit (a raise, or a death in its refusal scope, at its make, an
-    /// op's encode, its signal, a handler's add or its commit), its raise is answered, and the
-    /// caller posts the failure at once as where there is none; what a buffer of another queue may
-    /// wait for of it on the GPU is signalled all the same, as for a buffer with no stand-in
-    /// ([`Self::order_release`]): else that wait would last until a later buffer of the queue
-    /// signals, the queue ends or the device resets.
+    /// the stand-in's commit, as where memory runs out for the buffer and then for it, it ends in
+    /// error in its place, its signals made and its completion posting them and the failure
+    /// ([`CommandBuffer::commit_or_end`]); one that waits for work handed off is made again
+    /// without that wait once the work is done. Where the platform refuses the stand-in before its
+    /// commit (a raise at an op's encode or its signal), or it dies in its refusal scope, at its
+    /// commit too, its raise is answered, and the caller posts the failure at once as where there
+    /// is none; what a buffer of another queue may wait for of it on the GPU is signalled all the
+    /// same, as for a buffer with no stand-in ([`Self::order_release`]): else that wait would last
+    /// until a later buffer of the queue signals, the queue ends or the device resets.
     pub(crate) fn stand_in_for_failed(
         &self,
         device: &P::Device,
@@ -2844,7 +2847,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(counts) = self.queue_counts(queue_obj_id) else {
             return Ok(false);
         };
-        let stood_in = refusing(|| self.stand_in(device, &m, ops, names, (queue, counts, drain)));
+        let stand_in = || {
+            let drain = drain.clone();
+            refusing(|| self.stand_in(device, &m, ops, names, (queue, counts, drain)))
+        };
+        let mut stood_in = stand_in();
+        if stood_in.is_err() && !self.handed_off.borrow().is_empty() {
+            self.wait_for_hand_offs();
+            stood_in = stand_in();
+        }
         if stood_in.is_err() {
             // In its turn, as its own signal would have been decided: a signal the stand-in
             // encoded is decided again, as it was never committed ([`Marks::quiet`]).
@@ -2964,7 +2975,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         // In the commit order where the buffer was, after its context's range messages before it
         // ([`Self::wait_to_commit`]).
         self.wait_to_commit();
-        commit_holding(&cb, held.as_deref())?;
+        if self.handed_off.borrow().is_empty() {
+            // Its signals are made and its handler runs where the platform refuses it too.
+            let ended = || cb.commit_or_end().map_or(Ok(()), Err);
+            if let Err(raise) = commit_holding(held.as_deref(), ended) {
+                log::warn!(
+                    kind:% = raise;
+                    "the platform refused the stand-in for queue {queue_obj_id:#x}'s buffer at \
+                     seqno {seqno}, and ends it in error: {raise}"
+                );
+            }
+        } else {
+            // Ended in error, it would not wait for the work handed off.
+            commit_holding(held.as_deref(), || cb.commit())?;
+        }
         if let Some(signal) = &signal_committed {
             signal.note();
         }
@@ -5524,7 +5548,7 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::HeldCall;
     use reims_vgpu_vulkan::core::testkit::Step;
     use reims_vgpu_vulkan::core::testkit::calllog::Arg;
-    use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
+    use reims_vgpu_vulkan::core::testkit::objects::{CompleteOn, event_value};
     use zerocopy::IntoBytes;
 
     use super::super::split::SPLIT_AFTER;
@@ -14011,6 +14035,76 @@ mod tests {
                 *posted.lock(),
                 [(RGFX_EVT_CB_COMPLETE, 161, u64::from(RGFX_CB_OK))]
             );
+        }
+    }
+
+    /// A stand-in whose own commit the platform refuses, as where memory runs out for the buffer
+    /// and for its stand-in, ends in error in its place: its signals are made and go to the guest
+    /// ahead of the buffer's failure, so nothing waits for one for good. One that waits for a
+    /// decode its walk handed off is made again once the decode is done.
+    #[test]
+    fn a_stand_in_whose_commit_is_refused_makes_its_signals() {
+        for handed_off in [false, true] {
+            let (p, mut dec) = setup();
+            let device = p.device();
+            let decodes = handed_off.then(|| decode_setup(&p, &mut dec));
+            let event = RgfxObjectCreate {
+                header: RgfxMsgHeader::of(RGFX_CMD_EVENT_CREATE, size_of::<RgfxObjectCreate>(), 0),
+                obj_id: 70,
+            };
+            assert_eq!(dec.decode(&device, event.as_bytes()).unwrap(), Ok(()));
+            let shared = RgfxSharedEventCreate {
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_SHARED_EVENT_CREATE,
+                    size_of::<RgfxSharedEventCreate>(),
+                    0,
+                ),
+                obj_id: 71,
+                initial_value: 0,
+            };
+            assert_eq!(dec.decode(&device, shared.as_bytes()).unwrap(), Ok(()));
+            let posted = Arc::new(Mutex::new(Vec::<(u32, u64, u64)>::new()));
+            let signals = Arc::clone(&posted);
+            dec.set_signal_sink(Arc::new(move |m| {
+                signals.lock().push((m.header.r#type, m.obj_id, m.value));
+            }));
+            let completions = Arc::clone(&posted);
+            dec.set_completion_sink(Arc::new(move |m| {
+                completions
+                    .lock()
+                    .push((m.header.r#type, m.cb_obj_id, u64::from(m.status)));
+            }));
+            // Signals of the plain event 70 and of the shared event 71, around the decode, and a
+            // wait for event 99, which the process does not hold: the walk faults there.
+            let mut ops = event_op(RGFX_OP_SIGNAL_EVENT, 70, 3);
+            if handed_off {
+                ops.extend(decode_ops());
+            }
+            ops.extend(event_op(RGFX_OP_SIGNAL_EVENT, 71, 4));
+            ops.extend(event_op(RGFX_OP_WAIT_EVENT, 99, 1));
+            let message = command_buffer_message(170, 95, &ops);
+            let outcome = dec.decode(&device, &message);
+            assert!(outcome.is_err());
+            if let Some(decodes) = &decodes {
+                // The decode done, so the wait for it on the CPU ends at once.
+                decodes.events.lock()[0].set_signaled_value(1);
+            }
+            p.script().push("commit", Step::RaiseMemory);
+            assert!(dec.stand_in_or_wait(&device, &message, &outcome, true));
+            dec.end_message();
+            p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(
+                *posted.lock(),
+                [
+                    (RGFX_EVT_EVENT_SIGNALLED, 71, 4),
+                    (RGFX_EVT_CB_COMPLETE, 170, u64::from(RGFX_CB_INTERNAL)),
+                ],
+                "handed off: {handed_off}"
+            );
+            let Some(ObjHandle::Event(plain)) = dec.object(70) else {
+                panic!("no event 70");
+            };
+            assert_eq!(event_value(plain.obj()), 3, "handed off: {handed_off}");
         }
     }
 
