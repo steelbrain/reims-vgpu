@@ -40,12 +40,13 @@
 #   splash is Reims OS's (reimsos-splash);
 # - /etc/sway/config.d/60-reimsos.conf, the sway session: its background, that mark, centred on
 #   black, which sway draws through swaybg (the installer installs it with the session); each
-#   window at the whole screen's size, with a tab for each; the terminal it starts in, which runs
-#   /usr/lib/reimsos/reimsos-terminal: reims-ctl, then a shell; the notice of a migration that
-#   failed, /usr/lib/reimsos/reimsos-notice; the bar, /usr/lib/reimsos/reimsos-bar with
-#   waybar.json and waybar.css, which has a button for a terminal and names the keys; the list of apps, in which
-#   /usr/share/applications/reims-ctl.desktop puts reims-ctl; and /usr/lib/reimsos/reimsos-leave,
-#   the question that logs out, restarts or shuts down, and names the VMs macOS runs in.
+#   window at the whole screen's size, with a tab for each; reims-ctl's window, reims-ctl-gui,
+#   which it starts with; the notice of a migration that failed, /usr/lib/reimsos/reimsos-notice;
+#   the bar, /usr/lib/reimsos/reimsos-bar with waybar.json and waybar.css, which has a button for
+#   that window and one for a terminal, and names the keys; the list of apps, in which
+#   /usr/share/applications/reims-ctl-gui.desktop puts reims-ctl; and
+#   /usr/lib/reimsos/reimsos-leave, the question that logs out, restarts or shuts down, and names
+#   the VMs macOS runs in.
 # - /usr/lib/reimsos/reimsos-no-password, which sets a system up to ask for no password. The
 #   installer runs it; nothing in this package does.
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
@@ -110,8 +111,7 @@ package() {
     install -m644 "$here/waybar.json" "$here/waybar.css" "$lib/reimsos/"
     install -Dm755 "$here/reimsos-no-password" "$lib/reimsos/reimsos-no-password"
     install -Dm755 "$here/reimsos-notice" "$lib/reimsos/reimsos-notice"
-    install -Dm755 "$here/reimsos-terminal" "$lib/reimsos/reimsos-terminal"
     install -Dm755 "$here/reimsos-leave" "$lib/reimsos/reimsos-leave"
-    install -Dm644 "$here/reims-ctl.desktop" "$pkgdir/usr/share/applications/reims-ctl.desktop"
+    install -Dm644 "$here/reims-ctl-gui.desktop" "$pkgdir/usr/share/applications/reims-ctl-gui.desktop"
     install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
 }

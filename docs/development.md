@@ -505,14 +505,13 @@ An installed Reims OS starts into its user's session, which ly logs in on the se
 with Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-settings'
 `/etc/sway/config.d/60-reimsos.conf` last. That file sets:
 
-- the start: a terminal (foot) that runs `/usr/lib/reimsos/reimsos-terminal`, which is
-  reims-ctl's interface and, once that is left, the person's shell in the same terminal. sway
-  opens it as the session starts and not at a reload of its configuration;
+- the start: reims-ctl's window, `reims-ctl-gui`. sway opens it as the session starts and not at
+  a reload of its configuration;
 - a bar at the top (`/usr/lib/reimsos/reimsos-notice`, in swaynag) where a migration of the last
   update failed, which names it, with buttons for its log and for a restart, which runs it again;
 - the layout: each window takes the whole screen under the bar, in front of the others, with a
-  tab above it for each window. A VM's window so opens in front of the terminal at full size, and
-  the terminal shows again once it closes. The terminal's end stops no VM: each runs in a systemd
+  tab above it for each window. A VM's window so opens in front of reims-ctl's at full size, and
+  that one shows again once it closes. Closing reims-ctl's window stops no VM: each runs in a systemd
   scope of its own, for which the session has the user's systemd manager outlast the login
   (`loginctl enable-linger`), as sway runs outside it;
 - the keyboard's layout, from `/etc/profile.d/reimsos-session.sh`: the installer writes it to
@@ -520,11 +519,13 @@ with Arch Linux's configuration, `/etc/sway/config`, which reads reimsos-setting
   LAYOUT` changes it, from the next login. The live session's `reimsos-live-keyboard` gives sway
   the installer's choice as it is made;
 - the background, which shows while no window is open: reims-vgpu's mark on black;
-- the bar (waybar, with reimsos-settings' `waybar.json` and `waybar.css`), whose Terminal button
-  opens a terminal (foot), and which names the keys to open a terminal, open an app, close a
-  window, and log out or shut down, and shows the network, the sound, a laptop's battery and the
-  time. A click on the network opens the list of networks (nmtui), and on the sound pavucontrol. The keys are Arch Linux's. While a VM's window has the
-  keyboard they go to macOS, until Ctrl+Alt+Super, which the window's title and tab name;
+- the bar (waybar, with reimsos-settings' `waybar.json` and `waybar.css`), whose reims-ctl button
+  brings reims-ctl's window to the front, or opens it again, and whose Terminal button opens a
+  terminal (foot). It names the keys to open a terminal, open an app, close a window, and log out
+  or shut down, and shows the network, the sound, a laptop's battery and the time. A click on the
+  network opens the list of networks (nmtui), and on the sound pavucontrol. The keys are Arch
+  Linux's. While a VM's window has the keyboard they go to macOS, until Ctrl+Alt+Super, which the
+  window's title and tab name;
 - Windows+D, which lists the installed apps (wofi), reims-ctl among them, where Arch Linux's
   configuration lists every command;
 - Windows+Shift+E, which asks whether to log out, restart or shut down

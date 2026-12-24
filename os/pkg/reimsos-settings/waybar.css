@@ -22,14 +22,16 @@ window#waybar {
     color: #ffffff;
 }
 
-/* A button: it stands out from the text beside it, and shows that it takes a click. */
+/* The buttons: each stands out from the text beside it, and shows that it takes a click. */
+#custom-reims-ctl,
 #custom-terminal {
-    margin: 3px 6px;
+    margin: 3px 0 3px 6px;
     padding: 1px 10px;
     border-radius: 4px;
     background: #4a4a4a;
 }
 
+#custom-reims-ctl:hover,
 #custom-terminal:hover {
     background: #285577;
 }

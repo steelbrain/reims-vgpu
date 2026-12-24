@@ -81,7 +81,8 @@ windows() {
         [.app_id, .focused, .visible, .rect.width, .rect.height, .name] | @tsv'
 }
 count() { [[ $(windows | grep -c .) == "$1" ]]; }
-ctls() { [[ $(pgrep -c -u check -x reims-ctl) == "$1" ]]; }
+# How many reims-ctl windows there are.
+guis() { [[ $(windows | cut -f 1 | grep -cx reims-ctl-gui) == "$1" ]]; }
 exists() { [[ -e $1 ]]; }
 quiet() { ! pgrep -u check -x swaynag > /dev/null; }
 # Whether the window with app_id $1 has the focus, the whole width of the screen, and its height
@@ -135,37 +136,35 @@ check "sway has the installer's keyboard layout" test \
     "$(as cat "/proc/$(pgrep -u check -x sway)/environ" | tr '\0' '\n' | grep '^XKB_DEFAULT_' | sort | paste -sd ' ')" == \
     'XKB_DEFAULT_LAYOUT=ch XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_OPTIONS=terminate:ctrl_alt_bksp XKB_DEFAULT_VARIANT=fr'
 check "and its configuration names no other" bash -c "! grep -rE '^[^#]*xkb_' /etc/sway"
-check "the session starts reims-ctl in a terminal" soon ctls 1
-check "the terminal fills the screen and has the keyboard" soon in_front foot
+check "the session starts in reims-ctl's window, which fills the screen and has the keyboard" \
+    soon in_front reims-ctl-gui
 check "it is the one window" count 1
 check "and nothing tells of a failed migration" quiet
 picture 1-start
 
 as swaymsg reload > /dev/null
 sleep 3
-check "a reload of sway's configuration starts no second one" ctls 1
-check "nor another window" count 1
+check "a reload of sway's configuration opens no second one" count 1
 
 # A window as a VM's: its app_id, resizable.
 as foot --app-id reims-vgpu --title 'A VM' sleep 1000 > /dev/null 2>&1 &
 vm=$!
 check "a VM's window opens in front at full size" soon in_front reims-vgpu
-check "the terminal is behind it" count 2
+check "reims-ctl's is behind it" count 2
 picture 2-vm
 pkill -u check -f '^sleep 1000$' || true
 wait "$vm" || true
-check "once it closes the terminal is in front" soon in_front foot
+check "once it closes reims-ctl's is in front" soon in_front reims-ctl-gui
 
-keys q
-check "q leaves reims-ctl" soon ctls 0
-sleep 1
-keys 'touch shell-works' -k Return
-check "its terminal is then a shell" soon exists /home/check/shell-works
-picture 3-shell
-
-keys exit -k Return
-check "the shell's end closes the terminal" soon count 0
-picture 4-background
+# An idle window costs no CPU time: its process's, in hundredths of a second, over 20 s.
+gui=$(pgrep -o -u check -x reims-ctl-gui)
+cpu() { awk '{ print $14 + $15 }' "/proc/$gui/stat"; }
+sleep 5
+before=$(cpu)
+sleep 20
+used=$(($(cpu) - before))
+echo "      reims-ctl-gui used $used hundredths of a second of CPU time in 20 s"
+check "reims-ctl's window idles" test "$used" -le 2
 
 # The bar's buttons, found by their background on a picture of the bar.
 color=$(sed -n '/#custom-terminal {/,/}/s/^ *background: #\([0-9a-f]\{6\}\);$/\1/p' /usr/lib/reimsos/waybar.css)
@@ -178,12 +177,27 @@ press() {
     read -r x y < <(buttons | sed -n "$1p") || { echo "      the bar shows no button $1"; return 1; }
     as python3 -I - click "$x" "$y" "$width" "$height" < "$here/check-session-bar.py"
 }
-check "the bar shows its Terminal button" soon shows 1
-check "a click on it is made" press 1
+check "the bar shows its reims-ctl and Terminal buttons" soon shows 2
+check "a click on the second is made" press 2
 check "it opens a terminal" soon in_front foot
-picture 4-bar-terminal
+picture 3-bar-terminal
+check "a click on the first is made" press 1
+check "it brings reims-ctl's window to the front" soon in_front reims-ctl-gui
+check "and opens no second one" guis 1
+
+keys -M logo -M shift -k q -m shift -m logo
+check "Windows+Shift+Q closes reims-ctl's window" soon guis 0
+check "the terminal is in front" soon in_front foot
+check "another click on the first is made" press 1
+check "it opens reims-ctl again" soon in_front reims-ctl-gui
+keys -M logo -M shift -k q -m shift -m logo
+check "which closes again" soon guis 0
+keys 'touch shell-works' -k Return
+check "the terminal has a shell" soon exists /home/check/shell-works
+picture 4-shell
 keys exit -k Return
-check "which closes" soon count 0
+check "whose end closes it" soon count 0
+picture 4-background
 
 keys -M logo -k Return -m logo
 check "Windows+Enter opens a terminal" soon in_front foot
@@ -193,11 +207,9 @@ check "Windows+D opens the list of apps" soon pgrep -u check -x wofi
 picture 5-apps
 # wofi narrows its list a moment after the last letter.
 keys reims-ctl -s 1000 -k Return
-check "which has reims-ctl" soon ctls 1
+check "which has reims-ctl" soon in_front reims-ctl-gui
 picture 5-apps-reims-ctl
-keys q
-check "reims-ctl from the list leaves a shell too" soon ctls 0
-keys exit -k Return
+keys -M logo -M shift -k q -m shift -m logo
 check "and closes" soon count 1
 
 keys -M logo -M shift -k q -m shift -m logo

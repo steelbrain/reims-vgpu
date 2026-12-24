@@ -2,8 +2,13 @@
     "layer": "bottom",
     "position": "top",
     "spacing": 0,
-    "modules-left": ["sway/workspaces", "custom/terminal", "sway/mode", "custom/keys"],
+    "modules-left": ["sway/workspaces", "custom/reims-ctl", "custom/terminal", "sway/mode", "custom/keys"],
     "modules-right": ["network", "pulseaudio", "battery", "clock"],
+    "custom/reims-ctl": {
+        "format": "reims-ctl",
+        "tooltip": false,
+        "on-click": "swaymsg '[app_id=\"reims-ctl-gui\"] focus' || exec reims-ctl-gui"
+    },
     "custom/terminal": {
         "format": ">_ Terminal",
         "tooltip": false,

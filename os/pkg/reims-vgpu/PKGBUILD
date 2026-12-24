@@ -2,7 +2,7 @@
 # reims-util, built by scripts/install-ctl.sh as a user's install builds them, and laid out as
 # the release archive (.github/release.sh `package`): /opt/reims-vgpu/bin/reims-ctl beside
 # /opt/reims-vgpu/qemu, whose QEMU reims-ctl runs (crates/reims-ctl/src/install.rs,
-# packed_qemu). /usr/bin/reims-ctl links to it.
+# packed_qemu). /usr/bin/reims-ctl links to it, and /usr/bin/reims-ctl-gui to its window's program.
 #
 # /opt/reims-vgpu/packaged.toml names the command that updates the system, and reimsos-settings'
 # reimsos-channel, by which `reims-ctl update` updates the system to the newest release
@@ -51,6 +51,8 @@ depends=(
     vulkan-icd-loader vulkan-tools
     libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon
     wayland libdecor mesa libdrm dbus systemd-libs gtk3
+    # The dialog in which reims-ctl-gui has a file chosen.
+    xdg-desktop-portal-gtk
 )
 # The rest of install-ctl.sh's list for Arch Linux, and rustup, whose toolchain the build runs
 # (rust-toolchain.toml).
@@ -86,7 +88,7 @@ package() {
         'update = "sudo pacman -Syu"' '# Has pacman follow the weekly or the nightly releases (reimsos-settings).' \
         'channels = "/usr/lib/reimsos/reimsos-channel"' > "$pkgdir/opt/reims-vgpu/packaged.toml"
     chmod 644 "$pkgdir/opt/reims-vgpu/packaged.toml"
-    ln -s /opt/reims-vgpu/bin/reims-ctl "$pkgdir/usr/bin/reims-ctl"
+    ln -s /opt/reims-vgpu/bin/reims-ctl /opt/reims-vgpu/bin/reims-ctl-gui "$pkgdir/usr/bin/"
     local programs lib glibc needs=()
     programs=$(find "$tree/bin" "$tree/qemu/bin" -type f -exec sh -c 'head -c 4 "$1" | grep -q ELF' _ {} \; -print)
     while read -r lib; do

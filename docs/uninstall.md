@@ -35,8 +35,8 @@ Delete `/etc/tmpfiles.d/reims-ctl-min-ttl.conf` if you added it. On Windows, `~`
 folder. The packages the install added, Rust and the Windows Hypervisor Platform stay, as other
 programs may use them.
 
-On Reims OS, `reims-ctl` and its QEMU are part of the system, in `/opt/reims-vgpu`, and the system's
-own terminal opens `reims-ctl`. To get your disk space back, delete your VMs and installers. To be
+On Reims OS, `reims-ctl` and its QEMU are part of the system, in `/opt/reims-vgpu`, and the system
+starts in its window. To get your disk space back, delete your VMs and installers. To be
 rid of the rest, install another system in place of Reims OS.
 
 ## Going back to an older version

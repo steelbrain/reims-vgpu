@@ -2,7 +2,8 @@
 Type=Application
 Name=reims-ctl
 Comment=Create and start macOS VMs
-Exec=foot --title reims-ctl /usr/lib/reimsos/reimsos-terminal
+Exec=reims-ctl-gui
 Icon=/usr/share/plymouth/themes/reimsos/reims-vgpu-mark-512.png
 Terminal=false
 Categories=System;
+StartupWMClass=reims-ctl-gui
