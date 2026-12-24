@@ -667,6 +667,22 @@ it's still slow or wrong with such a build, please tell us, with the log.
 A game that uses a tessellation shader and a geometry shader together still has its shapes worked
 out on the processor. macOS does that on a real Mac too.
 
+## LuxMark's heaviest scenes stop with an error
+
+LuxMark renders 3D scenes with very large OpenCL programs. Builds from December 25 on run the
+programs of most of its scenes, which older builds refused. We tried the scenes in macOS 26.7.2, on
+a Radeon 780M and an RTX 2080:
+
+- **LuxMark 3.1:** LuxBall HDR and Neumann TLM-102 SE run on both, and pass LuxMark's own check of
+  the picture. Hotel lobby runs on the 780M, but not on the RTX 2080: NVIDIA's driver needs more
+  memory to compile one of its programs than the 3 GB we let a compile take.
+- **LuxMark 4.0 alpha 0:** Wallpaper runs on the 780M. Hall Bench and Food stop on every GPU, as
+  translating their programs for your GPU takes more memory than we allow for one program.
+
+Where a scene can't run, LuxMark says `OpenCL ERROR: clCreateKernel(-48)`. The VM and your other
+apps keep running. We're working on making these programs smaller. Until then, use the scenes that
+run.
+
 ## Ray tracing and Apple GPU features are off in a VM
 
 Programs in a VM can't use Metal's ray tracing, or the features Metal has only on Apple's own GPUs,
