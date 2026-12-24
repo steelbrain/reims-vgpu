@@ -3111,8 +3111,8 @@ mod tests {
         };
         let moved = run(&[50], u32::MAX);
         let two = run(&[5, 50], u32::MAX);
-        // The find takes two pictures alike, and the click looks once more.
-        let went = run(&[50], 2);
+        // The steps begin with a picture, the find takes two alike, and the click looks once more.
+        let went = run(&[50], 3);
         let _ = qemu.kill();
         let _ = qemu.wait();
         let _ = std::fs::remove_file(&socket);
