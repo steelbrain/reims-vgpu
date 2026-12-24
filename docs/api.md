@@ -356,6 +356,10 @@ only while the VM runs. A VM that was paused at that time gets the 2 s again onc
 10 s after a guest took no event for 30 s, as one that was paused, a leave only takes the connection
 out of its sight: macOS leaves a network by itself where it heard nothing of the link for 60 s.
 
+The guest's driver says once a boot whether it knows the guest's macOS and has started
+(`RWL_REG_DRIVER`), and QEMU passes that on with `rvg_station_driver`. It is a line in the log, by
+which reims-ctl says why a VM has no Wi-Fi, and changes nothing else.
+
 ### The guest's Shared pool
 
 The header's `pool_physical_address`, `pool_host_memory`, `pool_add` and `pool_remove` say how a

@@ -84,6 +84,13 @@ pub const RWL_REG_AWDL_CHANNELS: u32 = 0x54;
 pub const RWL_REG_AWDL_HT: u32 = 0x58;
 /// The first of three registers that read the 12 bytes of a VHT Capabilities element, as those above.
 pub const RWL_REG_AWDL_VHT: u32 = 0x74;
+/// Written, says once a boot how the guest's driver stands with its macOS, one of `RWL_DRIVER_*`,
+/// for the host to tell its user and for nothing else: a word it does not know is told as such. A
+/// driver that does not start writes it too, with the device stopped. Reads what was written, 0
+/// until then and after a reset; a second word before one counts for nothing. A device that has no
+/// such register drops the word, and a driver that never writes it is one from before there was the
+/// register.
+pub const RWL_REG_DRIVER: u32 = 0x80;
 
 /// A bit of [`RWL_REG_FEATURES`]: the host's radio can do AWDL, and the `RWL_REG_AWDL_*` are there.
 pub const RWL_FEATURE_AWDL: u32 = 1;
@@ -92,6 +99,16 @@ pub const RWL_FEATURE_AWDL: u32 = 1;
 pub const RWL_AWDL_CHANNEL_44: u32 = 1;
 /// A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 149.
 pub const RWL_AWDL_CHANNEL_149: u32 = 2;
+
+/// The driver knows this macOS's build and has started.
+pub const RWL_DRIVER_STARTS: u32 = 1;
+/// The driver does not know the build, and does not start. Apple's Wi-Fi is built of the types of
+/// one it knows.
+pub const RWL_DRIVER_SAME_TYPES: u32 = 2;
+/// The same, but a type of Apple's Wi-Fi is another, gone or new.
+pub const RWL_DRIVER_OTHER_TYPES: u32 = 3;
+/// The same, and the types could not be compared.
+pub const RWL_DRIVER_NO_TYPES: u32 = 4;
 
 /// What [`RWL_REG_MAGIC`] reads: "RWLN".
 pub const RWL_MAGIC: u32 = 0x4e4c_5752;

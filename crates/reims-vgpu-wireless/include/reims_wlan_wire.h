@@ -113,6 +113,14 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // The first of three registers that read the 12 bytes of a VHT Capabilities element, as those above.
 #define RWL_REG_AWDL_VHT 116
 
+// Written, says once a boot how the guest's driver stands with its macOS, one of `RWL_DRIVER_*`,
+// for the host to tell its user and for nothing else: a word it does not know is told as such. A
+// driver that does not start writes it too, with the device stopped. Reads what was written, 0
+// until then and after a reset; a second word before one counts for nothing. A device that has no
+// such register drops the word, and a driver that never writes it is one from before there was the
+// register.
+#define RWL_REG_DRIVER 128
+
 // A bit of [`RWL_REG_FEATURES`]: the host's radio can do AWDL, and the `RWL_REG_AWDL_*` are there.
 #define RWL_FEATURE_AWDL 1
 
@@ -121,6 +129,19 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 
 // A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 149.
 #define RWL_AWDL_CHANNEL_149 2
+
+// The driver knows this macOS's build and has started.
+#define RWL_DRIVER_STARTS 1
+
+// The driver does not know the build, and does not start. Apple's Wi-Fi is built of the types of
+// one it knows.
+#define RWL_DRIVER_SAME_TYPES 2
+
+// The same, but a type of Apple's Wi-Fi is another, gone or new.
+#define RWL_DRIVER_OTHER_TYPES 3
+
+// The same, and the types could not be compared.
+#define RWL_DRIVER_NO_TYPES 4
 
 // What [`RWL_REG_MAGIC`] reads: "RWLN".
 #define RWL_MAGIC 1313625938

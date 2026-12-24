@@ -205,6 +205,22 @@ pub unsafe extern "C" fn rvg_station_reset(station: *mut RvgStation) {
     })
 }
 
+/// Takes the word the guest's driver wrote to `RWL_REG_DRIVER`, for the log alone: whether it
+/// knows the guest's macOS and has started. Nothing else goes by it, and any value is taken. The
+/// host passes on one for each boot of the guest. On any thread. Calls back: never.
+///
+/// # Safety
+/// `station` is a live station handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_station_driver(station: *mut RvgStation, word: u32) {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        unsafe { live(station, "rvg_station_driver") }
+            .wifi
+            .driver(word);
+    })
+}
+
 /// Takes one record of the guest's request ring, `len` bytes at `record` as the guest wrote
 /// them: the library checks every field, and drops a malformed one. The host passes on a copy
 /// the guest cannot write to. On any thread. Calls back: wake.
@@ -357,6 +373,8 @@ mod tests {
                 rvg_station_command(s, std::ptr::null()),
                 RVG_ERR_INVALID_ARGUMENT
             );
+            rvg_station_driver(s, RWL_DRIVER_SAME_TYPES);
+            rvg_station_driver(s, u32::MAX);
             rvg_station_reset(s);
             rvg_station_release(s);
             rvg_station_release(std::ptr::null_mut());

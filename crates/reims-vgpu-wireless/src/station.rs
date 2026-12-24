@@ -578,6 +578,26 @@ impl Station {
         }
     }
 
+    /// Takes the word of the guest's driver on how it stands with its macOS (`RWL_DRIVER_*`), for
+    /// the log alone: a report has it from there. None of these lines says that the driver used the
+    /// card.
+    pub fn driver(&self, word: u32) {
+        let said = match word {
+            RWL_DRIVER_STARTS => "it knows this macOS, and has started",
+            RWL_DRIVER_SAME_TYPES => {
+                "it does not know this macOS, whose Wi-Fi types it knows, and does not start"
+            }
+            RWL_DRIVER_OTHER_TYPES => {
+                "it does not know this macOS, which has other Wi-Fi types, and does not start"
+            }
+            RWL_DRIVER_NO_TYPES => {
+                "it does not know this macOS, could not compare its Wi-Fi types, and does not start"
+            }
+            _ => "a word this reims-vgpu does not know",
+        };
+        log::info!(target: "reims_vgpu::station", "station: the driver of the card says: {said}");
+    }
+
     /// The next event for the guest, a record of the wire, where one waits that is no longer
     /// than `room`.
     pub fn next_event(&self, room: usize) -> Option<Vec<u8>> {

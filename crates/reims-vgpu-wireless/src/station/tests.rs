@@ -1912,6 +1912,42 @@ fn what_the_made_up_host_s_user_does_stands() {
     assert_eq!(a.event(), Seen::Up { id: 6, channel: 6 });
 }
 
+/// Each word of the guest's driver is a line of its own, and any other is told as unknown;
+/// reims-ctl reads the lines, and by none of them takes the card for used
+/// (crates/reims-ctl/src/logs/wireless/glance.rs).
+#[test]
+fn the_drivers_word_is_told_in_a_line() {
+    let a = Aired::new("");
+    crate::test_log::start();
+    let words = [
+        RWL_DRIVER_STARTS,
+        RWL_DRIVER_SAME_TYPES,
+        RWL_DRIVER_OTHER_TYPES,
+        RWL_DRIVER_NO_TYPES,
+        5,
+        u32::MAX,
+    ];
+    for word in words {
+        a.station.driver(word);
+    }
+    let lines: Vec<String> = crate::test_log::lines()
+        .iter()
+        .filter_map(|l| l.strip_prefix("station: the driver of the card says: "))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "it knows this macOS, and has started",
+            "it does not know this macOS, whose Wi-Fi types it knows, and does not start",
+            "it does not know this macOS, which has other Wi-Fi types, and does not start",
+            "it does not know this macOS, could not compare its Wi-Fi types, and does not start",
+            "a word this reims-vgpu does not know",
+            "a word this reims-vgpu does not know",
+        ]
+    );
+}
+
 #[test]
 fn a_command_that_is_none_changes_nothing() {
     let a = Aired::new("");
