@@ -569,12 +569,14 @@ It was built in stages, which the sections are named after:
         contract, kept exactly;
       - a pending buffer that only reads the surface holds no lock on the
         AMD and the Intel, and an x86-64 guest does the same. The M3 Max's
-        read-write lock waits for it, and so does an arm64 guest's: the
-        arm64e kext takes the readers the surface's block names once the
-        writes are done, and waits until the device has completed them, for
-        250 ms at most, as a buffer may wait for an event the locking
-        thread is to signal. A read waited for so long holds no later lock
-        (`guest/kext/src/RgfxSurfaceReads.hpp`). A buffer
+        read-write lock waits for it, an AvoidSync one too, and so does an
+        arm64 guest's: the arm64e kext takes the readers the surface's block
+        names once the writes are done, and waits until the device has
+        completed them. A buffer behind an event not signalled yet holds no
+        lock on the M3 Max, and the bundle names one only once it is
+        scheduled. The wait ends after 250 ms at most, in case a read waits
+        for the locking thread all the same, and that read holds no later
+        lock (`guest/kext/src/RgfxSurfaceReads.hpp`). A buffer
         writes a surface it draws to, a blit writes to, it uses with Write
         usage, or binds where a draw's or dispatch's function declares a
         `write` or `read_write` texture: the bundle reads each entry point's

@@ -4,8 +4,8 @@
 // On an Apple GPU a read-write lock waits for the command buffers that read the surface, not only
 // for those that write it (RgfxSurfaceLocks.hpp), so an app that locks a surface and draws over it
 // changes no picture the GPU is still reading (measured on an M3 Max under macOS 27,
-// guest/bundle/tools/lock_probe.m). The Macs an x86-64 guest follows hold no lock for a read, so
-// only the arm64e kext waits.
+// guest/bundle/tools/lock_probe.m; an AvoidSync read-write lock waits for them too). The Macs an
+// x86-64 guest follows hold no lock for a read, so only the arm64e kext waits.
 //
 // The reads are in the surface's block already: each process names a committed buffer that only
 // reads the surface among its readers, or, where no reader slot is left, among its writers
@@ -14,10 +14,13 @@
 // longer, and a read ends as the device completes its queue up to its seqno, which no thread of
 // the guest has to take.
 //
-// One read may never end while the lock waits: a buffer that waits for an event the locking thread
-// is to signal. So a lock waits kRgfxReadWaitMs at most, then goes on as if no read were pending,
-// and the reads it waited for in vain hold no later lock of any surface (RgfxReadsPassed). The
-// slots are the processes' to write, and a seqno no buffer has costs a lock that wait and no more.
+// A buffer behind an event not signalled yet holds no lock on the M3 Max, however long it waits,
+// and none here: the bundle names a buffer whose waits are not met only once it is scheduled
+// (rgfxNameAccesses). A read may still wait for the locking thread where its process did not know
+// that a wait was unmet. So a lock waits kRgfxReadWaitMs at most, then goes on as if no read were
+// pending, and the reads it waited for in vain hold no later lock of any surface
+// (RgfxReadsPassed). The slots are the processes' to write, and a seqno no buffer has costs a lock
+// that wait and no more.
 //
 // Header-only and free of the kernel's headers, so its native test (tests/surface_reads_test.cpp)
 // builds it as the kext does. The caller holds one lock around every call.
