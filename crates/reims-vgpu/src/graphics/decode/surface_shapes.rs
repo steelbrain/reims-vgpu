@@ -8577,6 +8577,396 @@ mod tests {
         own
     }
 
+    /// The first download of a fresh deferred surface, its pages named at the lock that asks it,
+    /// copies the shape the GPU wrote straight into a staging piece and its rows alone into the
+    /// pages, as any later one does: nothing goes through the cache's buffer, which read zero as
+    /// the pages did and is never made (`SurfaceCaches::make_deferred`). A byte a writer that
+    /// takes no lock put beside the rows before the download stays
+    #[test]
+    fn a_fresh_surfaces_first_download_goes_straight_into_its_pages() {
+        let mut r = shaped_staged_deferred();
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let own = writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        attach_pages(&mut r);
+        let before = ram_bytes(&r, 1, length, Some(0x5a));
+
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
+        let back = written_back(&calls);
+        assert_eq!(back.len(), 1, "{back:?}");
+        let (image, piece, at) = back[0];
+        assert_eq!((image, at), (own, 0), "the shape at its place in the piece");
+        assert_ne!(piece, cache, "into a piece, not the buffer");
+        buffer_bytes(&r, piece, Some(0xc3));
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let pages = ram_bytes(&r, 1, length, None);
+        assert!(pages[..1024].iter().all(|&b| b == 0xc3), "the shape's rows");
+        assert_eq!(pages[1024..], before[1024..], "the rest as it was");
+        assert!(
+            !r.dec.caches().buffer(BLOCK).unwrap().memory_made(),
+            "no memory made for the buffer"
+        );
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
+    }
+
+    /// Where the guest's CPU wrote a fresh deferred surface under a read-write lock between its
+    /// pages' naming and its first download, which moved the CPU's generation past the cache's,
+    /// the pages are the newer: the download copies nothing over them, and the next use of the
+    /// surface fills its shape from them
+    #[test]
+    fn a_fresh_surfaces_first_download_copies_nothing_over_a_newer_cpu_write() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        let mut r = shaped_staged_deferred();
+        let length = 2 * r.page;
+        let own = writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        attach_pages(&mut r);
+        let written = ram_bytes(&r, 1, length, Some(0x5a));
+        assert!(
+            r.dec
+                .region
+                .write(BLOCK + CPU_GEN_OFFSET, &1u64.to_le_bytes())
+        );
+
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let calls = r.p.call_log().since(mark);
+        assert!(written_back(&calls).is_empty(), "no shape copied");
+        assert_eq!(ram_bytes(&r, 1, length, None), written, "the CPU's bytes");
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
+        let filled = fills(&r.p.call_log().since(mark));
+        assert_eq!(filled.len(), 1, "{filled:?}");
+        let (piece, at, image) = filled[0];
+        assert_eq!((at, image), (0, own), "the shape, from its rows' first byte");
+        let bytes = buffer_bytes(&r, piece, None);
+        assert_eq!(bytes[..1024], written[..1024], "the CPU's write");
+        complete_staged(&r);
+    }
+
+    /// The Vulkan platform's decoder over the test's own RAM, whose surfaces' shapes are the
+    /// platform's images, as the device's are, with deferred blocks and queue 1, and what keeps
+    /// the RAM's map.
+    struct FreshOnVulkan {
+        device: <reims_vgpu_vulkan::RtPlatform as Platform>::Device,
+        ram: super::super::surface_pages::guest_ram::Ram,
+        dec: GraphicsDecoder<reims_vgpu_vulkan::RtPlatform>,
+        page: u64,
+        _lease: Box<dyn std::any::Any + Send + Sync>,
+    }
+
+    /// A surface of one plane over a [`FreshOnVulkan`]'s: its Metal pixel format and that
+    /// format's bytes a texel, its size in texels and its bytes a row.
+    #[derive(Clone, Copy, Debug)]
+    struct Plane {
+        format: u32,
+        texel: u64,
+        size: (u32, u32),
+        pitch: u64,
+    }
+
+    impl Plane {
+        fn row(self) -> u64 {
+            u64::from(self.size.0) * self.texel
+        }
+
+        fn rows(self) -> u64 {
+            u64::from(self.size.1)
+        }
+
+        /// The byte the test writes at byte `at` of the plane's texels, laid out with no gap:
+        /// never 0, and other than its neighbours'.
+        fn byte(at: u64) -> u8 {
+            1 + (at % 251) as u8
+        }
+    }
+
+    impl FreshOnVulkan {
+        /// One whose RAM holds `bytes` and no fewer.
+        fn of_bytes(bytes: u64) -> Self {
+            use reims_vgpu_graphics::wire::{RGFX_CMD_QUEUE_CREATE, RgfxMsgHeader, RgfxQueueCreate};
+            use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
+            use zerocopy::IntoBytes as _;
+
+            use super::super::surface_pages::tests::rt_pages_rig;
+            let host = reims_vgpu_vulkan::RtPlatform::process().vm().page_size();
+            let (platform, device, ram, lease, mut dec, page) = rt_pages_rig(bytes.div_ceil(host));
+            dec.set_deferred_budget(bytes * 2);
+            let images = platform;
+            dec.set_surface_shapes(
+                Arc::new(
+                    move |device: &<reims_vgpu_vulkan::RtPlatform as Platform>::Device,
+                          desc: &TextureDesc,
+                          placed: bool| match placed {
+                        true => images.placed_shape_image(device, desc),
+                        false => images.shape_image(device, desc),
+                    },
+                ),
+                reims_vgpu_vulkan::RtPlatform::PLACED_SHAPE_IMAGES,
+            );
+            dec.make_staging_pieces_ahead();
+            dec.hold_resource_ids(0, 1);
+            let queue = RgfxQueueCreate {
+                header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
+                obj_id: 1,
+                ..RgfxQueueCreate::default()
+            };
+            assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+            Self {
+                device,
+                ram,
+                dec,
+                page,
+                _lease: lease,
+            }
+        }
+
+        /// The bytes of the surface's pages for `plane`.
+        fn length(&self, plane: Plane) -> u64 {
+            (plane.pitch * plane.rows()).next_multiple_of(self.page)
+        }
+
+        /// The surface's `SURFACE_PAGES` at `block`: deferred, with no page named, or, at its
+        /// first lock, its pages from byte `first` of the RAM.
+        fn pages(&self, block: u64, plane: Plane, first: Option<u64>) {
+            use reims_vgpu_graphics::wire::{
+                RGFX_CMD_SURFACE_PAGES, RGFX_STATUS_OK, RGFX_SURFACE_PAGES_ATTACH,
+                RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED, RgfxMsgHeader, RgfxPageRun,
+                RgfxSurfacePages,
+            };
+
+            use super::super::surface_pages::guest_ram::RAM;
+            let length = self.length(plane);
+            let runs: Vec<RgfxPageRun> = (first.into_iter())
+                .map(|at| RgfxPageRun {
+                    address: RAM + at,
+                    length,
+                })
+                .collect();
+            let m = RgfxSurfacePages {
+                header: RgfxMsgHeader::of(RGFX_CMD_SURFACE_PAGES, size_of::<RgfxSurfacePages>(), 0),
+                context: 0,
+                run_count: runs.len() as u32,
+                block_offset: block,
+                block_size: 0x2000,
+                runs_offset: block + 0x1000,
+                length,
+            };
+            let naming = match first {
+                Some(_) => RGFX_SURFACE_PAGES_ATTACH,
+                None => RGFX_SURFACE_PAGES_DEFERRED,
+            };
+            let flags = RGFX_SURFACE_PAGES_CACHED | naming;
+            let status = self.dec.surface_pages(&self.device, &m, &runs, flags);
+            assert_eq!(status, RGFX_STATUS_OK, "{plane:?}");
+        }
+
+        /// A fresh deferred surface at `block`, its texture written whole by a blit whose bytes
+        /// are [`Plane::byte`]'s, then its pages named from byte `first` of the RAM; objects
+        /// `id`, `id + 1` and `id + 2` its buffer, its texture and the blit's source.
+        fn written(&mut self, block: u64, plane: Plane, first: u64, id: u64) {
+            use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_BEGIN_BLIT;
+            use reims_vgpu_graphics::ops::blit::{
+                RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE, RgfxBlitOpCopyBufferToTexture,
+            };
+            use reims_vgpu_graphics::wire::{
+                RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RgfxBufferCreate,
+                RgfxBufferOverSurfacePages, RgfxMsgHeader, RgfxTextureFromIOSurface,
+            };
+            use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+            use zerocopy::{FromBytes as _, IntoBytes as _};
+
+            use super::super::surface_cache::tests::encoder_begin_on;
+            self.pages(block, plane, None);
+            let over = RgfxBufferOverSurfacePages {
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
+                    size_of::<RgfxBufferOverSurfacePages>(),
+                    0,
+                ),
+                obj_id: id,
+                block_offset: block,
+                block_size: 0x1000,
+                length: self.length(plane),
+                options: 0,
+                reserved_34: 0,
+            };
+            let texture = surface_texture_as(id + 1, id, plane.format, plane.size, (0x1, 0));
+            let mut texture = RgfxTextureFromIOSurface::read_from_bytes(&texture).unwrap();
+            texture.bytes_per_row = plane.pitch;
+            let packed = plane.row() * plane.rows();
+            let source = RgfxBufferCreate {
+                header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
+                obj_id: id + 2,
+                length: packed,
+                ..RgfxBufferCreate::default()
+            };
+            for message in [over.as_bytes(), texture.as_bytes(), source.as_bytes()] {
+                assert_eq!(self.dec.decode(&self.device, message).unwrap(), Ok(()));
+            }
+            let Some(ObjHandle::Buffer(buffer)) = self.dec.object(id + 2) else {
+                panic!("the blit's source");
+            };
+            let bytes: Vec<u8> = (0..packed).map(Plane::byte).collect();
+            let into = buffer.contents().as_ptr::<u8>();
+            // SAFETY: the Shared buffer holds `packed` bytes, and no command uses it yet.
+            unsafe { into.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+            let copy = RgfxBlitOpCopyBufferToTexture {
+                source_buffer_obj_id: id + 2,
+                destination_texture_obj_id: id + 1,
+                source_bytes_per_row: plane.row(),
+                source_bytes_per_image: packed,
+                source_size_width: u64::from(plane.size.0),
+                source_size_height: plane.rows(),
+                source_size_depth: 1,
+                ..RgfxBlitOpCopyBufferToTexture::default()
+            };
+            let copy = (
+                RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE,
+                copy.as_bytes().to_vec(),
+            );
+            let begin = (RGFX_OP_ENCODER_BEGIN_BLIT, &[][..]);
+            let message = encoder_begin_on(block, 0x100 + id, true, begin, &[copy]);
+            assert_eq!(self.dec.decode(&self.device, &message).unwrap(), Ok(()));
+            self.dec.end_message();
+            self.pages(block, plane, Some(first));
+        }
+
+        /// The `SURFACE_DOWNLOAD` of the block at `block`, waited for: the time to its answer.
+        fn downloaded(&self, block: u64) -> std::time::Duration {
+            let (answer, answered) = std::sync::mpsc::channel();
+            let refused = answer.clone();
+            let begun = std::time::Instant::now();
+            self.dec.surface_download(
+                &self.device,
+                block,
+                Box::new(move || answer.send(true).expect("waited for")),
+                Box::new(move |_| refused.send(false).expect("waited for")),
+            );
+            let done = answered.recv_timeout(std::time::Duration::from_secs(20));
+            assert_eq!(done, Ok(true), "answered done");
+            begun.elapsed()
+        }
+
+        /// The RAM's bytes from byte `first`, `length` of them.
+        fn bytes(&mut self, first: u64, length: u64) -> &mut [u8] {
+            use reims_vgpu_vulkan::core::num::ToUsize as _;
+            let at = self.ram.at.wrapping_add(first.to_usize());
+            // SAFETY: bytes of the test's own RAM, mapped while it lives, which no copy moves
+            // while the test reads or writes them: each download was waited for.
+            unsafe { std::slice::from_raw_parts_mut(at, length.to_usize()) }
+        }
+    }
+
+    /// On the Vulkan platform the first download of a fresh deferred surface gives its pages the
+    /// texels the GPU wrote, every row at its pitch, for rows narrower than the pitch and for
+    /// whole ones, of 4 and of 8 bytes a texel, and leaves as it was each byte between the rows
+    /// and past the last, those a writer that takes no lock put there; no memory is made for the
+    /// cache's buffer. As through the buffer, which every texel's bytes are the same as
+    #[test]
+    fn on_vulkan_a_fresh_surfaces_first_download_writes_its_rows_alone() {
+        let plane = |format, texel, size, pitch| Plane {
+            format,
+            texel,
+            size,
+            pitch,
+        };
+        let planes = [
+            plane(80, 4, (30, 9), 256),
+            plane(80, 4, (1920, 1080), 7680),
+            plane(115, 8, (500, 301), 4096),
+        ];
+        for plane in planes {
+            for straight in [true, false] {
+                let mut v = FreshOnVulkan::of_bytes(16 << 20);
+                if !straight {
+                    v.dec.surface_caches.set_no_straight_downloads();
+                }
+                let length = v.length(plane);
+                v.written(BLOCK, plane, v.page, 10);
+                if straight {
+                    v.bytes(v.page, length).fill(0xfe);
+                }
+                v.downloaded(BLOCK);
+                let made = v.dec.caches().buffer(BLOCK).unwrap().memory_made();
+                assert_eq!(made, !straight, "{plane:?}: the buffer's memory");
+                let pages = v.bytes(v.page, length).to_vec();
+                let mut wrong = 0;
+                for (at, &byte) in (0..).zip(&pages) {
+                    let (row, x) = (at / plane.pitch, at % plane.pitch);
+                    let expected = match row < plane.rows() && x < plane.row() {
+                        true => Plane::byte(row * plane.row() + x),
+                        false if straight => 0xfe,
+                        false => 0,
+                    };
+                    wrong += u64::from(byte != expected);
+                }
+                assert_eq!(wrong, 0, "{plane:?}, straight {straight}: bytes");
+            }
+        }
+    }
+
+    /// What a fresh deferred surface's first download costs the lock that waits for it, straight
+    /// into its pages against through its cache's buffer, whose memory it makes: the median and
+    /// longest of eight, each of a surface of its own, taken in turn, after two of each for
+    /// warmth. A 1920 x 1080 BGRA surface, and the 3840 x 2160 one of half floats the guest's
+    /// video service converts a frame into
+    #[test]
+    #[ignore = "a measurement"]
+    fn a_fresh_surfaces_first_download_costs_on_vulkan() {
+        for (format, texel, size) in [(80, 4, (1920, 1080)), (115, 8, (3840, 2160))] {
+            let plane = Plane {
+                format,
+                texel,
+                size,
+                pitch: u64::from(size.0) * texel,
+            };
+            let mut taken = [Vec::new(), Vec::new()];
+            for round in 0..20u64 {
+                let straight = round % 2 == 0;
+                let mut v = FreshOnVulkan::of_bytes(plane.pitch * plane.rows() + (1 << 20));
+                if !straight {
+                    v.dec.surface_caches.set_no_straight_downloads();
+                }
+                let length = v.length(plane);
+                // The guest's kernel zeroed the pages at their first touch.
+                v.bytes(v.page, length).fill(0);
+                v.written(BLOCK, plane, v.page, 10);
+                // The write ends and the pieces are made before the lock.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let time = v.downloaded(BLOCK);
+                let made = v.dec.caches().buffer(BLOCK).unwrap().memory_made();
+                if round >= 4 {
+                    taken[usize::from(!straight)].push((time, made));
+                }
+            }
+            for (way, mut times) in ["straight", "through the buffer"].iter().zip(taken) {
+                times.sort_unstable();
+                let made = times.iter().filter(|t| t.1).count();
+                println!(
+                    "{plane:?}: {way}: median {:?}, longest {:?}, memory made {made} of {}",
+                    times[times.len() / 2].0,
+                    times[times.len() - 1].0,
+                    times.len()
+                );
+            }
+        }
+    }
+
     /// A deferred surface's shape made before the CPU's first lock named its pages takes the
     /// platform's own image, refused in place as `no-pages`. Once the pages are named and its
     /// write is downloaded into them, the next begin of a command buffer that uses the surface

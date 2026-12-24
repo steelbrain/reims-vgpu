@@ -6892,7 +6892,7 @@ pub(super) mod tests {
 
     /// [`rt_pages_rig`]'s rig: the platform, its device, the test's RAM, what keeps the RAM's map,
     /// the decoder, and the host page's size.
-    type RtPagesRig = (
+    pub(crate) type RtPagesRig = (
         Arc<reims_vgpu_vulkan::RtPlatform>,
         <reims_vgpu_vulkan::RtPlatform as Platform>::Device,
         super::guest_ram::Ram,
@@ -6903,7 +6903,7 @@ pub(super) mod tests {
 
     /// The rt platform's decoder over `pages` host pages of the test's own RAM, with its view
     /// imports, for the tests of a pages block's view kept in the cache.
-    fn rt_pages_rig(pages: u64) -> RtPagesRig {
+    pub(crate) fn rt_pages_rig(pages: u64) -> RtPagesRig {
         use reims_vgpu_vulkan::RtPlatform;
         use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
         use reims_vgpu_vulkan::core::num::ToUsize as _;

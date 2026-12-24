@@ -317,8 +317,10 @@
 //!   it, which goes through the buffer ([`shapes::copy_overlaps`]), its source's extent. A copy
 //!   encoded between the cache and its named pages, either way, empties the record. The record is
 //!   whole, and the copy moves every texel as before, wherever the host cannot name the bytes:
-//!   from the cache's make to its first copy with its pages named (its make's zeros, or what it
-//!   carried); after a lost device's recovery, a refill kept from the CPU's write, the host's
+//!   from the cache's make to its first copy with its pages named, where its pages may hold a
+//!   byte of the guest's then (every cache's but a fresh deferred block's, whose pages read zero
+//!   as its buffer does, so its record starts empty, [`SurfaceCaches::make_deferred`]); after a
+//!   lost device's recovery, a refill kept from the CPU's write, the host's
 //!   video decodes into the buffer, and a fill that copied nothing; and after a command buffer
 //!   that may write the block and whose walk named an object over the buffer itself, not
 //!   through a shape's image (the buffer over the surface's pages, a texture or view made over
@@ -4398,7 +4400,8 @@ impl<P: Platform> SurfaceCaches<P> {
             layout,
             generation: None,
             written: false,
-            // Its make's zeros, until its first fill, or its first copy with its pages named.
+            // Its make's zeros, until its first fill, or its first copy with its pages named; a
+            // fresh deferred block's are its pages' too ([`Self::make_deferred`]).
             changed: Changed::All,
             staged: false,
             filled_at,
@@ -4724,6 +4727,19 @@ impl<P: Platform> SurfaceCaches<P> {
             generation: (!carries).then_some(0),
             first_fill: carries.then_some(0),
             deferred: Some(block_size),
+            // A fresh surface's pages read zero, and so does its cache's buffer until a copy of
+            // the host's or a command writes it, which the record takes from here on, the pages'
+            // naming among it ([`Self::attach`]): the first download then moves the writes alone.
+            // Both by contract, whatever the driver does: the kext defers with nothing carried
+            // only a surface none of whose pages were ever touched, which the guest's kernel
+            // zero-fills at their first (`RgfxSurfaceCaches.hpp`'s `rgfxSurfaceHoldsOnlyResident`),
+            // and the platform makes the buffer's memory as zeros, writing them itself
+            // (`GpuDevice::new_deferred_buffer_of_length`). A carried page's bytes are the guest's,
+            // so that cache's record is whole.
+            changed: match carries {
+                true => Changed::All,
+                false => Changed::none(),
+            },
             ..made
         };
         let held = made.buffer_held();
@@ -4812,7 +4828,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// The pages of the deferred block at `block`, named by their `runs`, which `unmade` holds
     /// ([`Caches::make`]), whose host
     /// addresses in the guest's RAM are `host_pages`, taken for its cache, which
-    /// keeps its bytes, its generation and whether a buffer wrote it: `Some(true)`; `Some(false)`
+    /// keeps its bytes, its generation, whether a buffer wrote it, and the record of the bytes
+    /// that may differ from the pages, kept since its make ([`Self::make_deferred`]):
+    /// `Some(true)`; `Some(false)`
     /// where they are fewer than the cache's bytes, the block keeping none; `None` where the block
     /// has no deferred cache whose pages are not named.
     pub(crate) fn attach(
@@ -4828,7 +4846,6 @@ impl<P: Platform> SurfaceCaches<P> {
         if let Some(cache) = self.by_block.get_mut(&block) {
             cache.pages = Some(Arc::new(copied));
             cache.carried = None;
-            cache.changed = Changed::All;
             // What a shape's image in place over the pages is made over ([`shapes`]' "In place").
             cache.in_place.unmade = Some(unmade);
         }
@@ -19194,6 +19211,17 @@ pub(super) mod tests {
     pub(crate) fn encoder_begin(
         cb_obj_id: u64,
         writes: bool,
+        begin: (u16, &[u8]),
+        ops: &[(u16, Vec<u8>)],
+    ) -> Vec<u8> {
+        encoder_begin_on(BLOCK, cb_obj_id, writes, begin, ops)
+    }
+
+    /// [`encoder_begin`] whose command buffer uses the block at `block`.
+    pub(crate) fn encoder_begin_on(
+        block: u64,
+        cb_obj_id: u64,
+        writes: bool,
         (begin, body): (u16, &[u8]),
         ops: &[(u16, Vec<u8>)],
     ) -> Vec<u8> {
@@ -19210,7 +19238,7 @@ pub(super) mod tests {
             v.extend_from_slice(body);
             v
         };
-        let mut message = surfaces_message(1, cb_obj_id, &[(BLOCK, 0, writes)], false);
+        let mut message = surfaces_message(1, cb_obj_id, &[(block, 0, writes)], false);
         let mut encoded = op_of(begin, body);
         for (tag, body) in ops {
             encoded.extend(op_of(*tag, body.as_slice()));
@@ -20516,6 +20544,45 @@ pub(super) mod tests {
             (0, cache, 0, 2 * page),
             "the whole surface, from its pages"
         );
+    }
+
+    /// The first download of a deferral that carried pages, written before its pages are named,
+    /// copies the cache whole: its zeros and the bytes it carried are all the surface's pages may
+    /// lack. That of one that carried none, whose pages read zero as its buffer does, moves the
+    /// writes alone, here none ([`SurfaceCaches::make_deferred`])
+    #[test]
+    fn a_carrying_deferrals_first_download_copies_it_whole() {
+        for carried in [&[(0, 1)][..], &[]] {
+            let mut r = deferring_carrying(8);
+            r.over_buffers(false);
+            let page = r.page;
+            let made = match carried {
+                [] => {
+                    let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED;
+                    r.pages_flagged(BLOCK, 0, &[], 2 * page, flags)
+                }
+                _ => defer_carrying(&mut r, BLOCK, 2, carried, None),
+            };
+            assert_eq!(made, RGFX_STATUS_OK);
+            let cache = cache_id(&r);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
+            complete_staged(&r);
+            assert_eq!(
+                attach(&mut r, BLOCK, 0, &[(1, 2)], 2 * page),
+                RGFX_STATUS_OK
+            );
+            let mark = r.p.call_log().mark();
+            let done = download(&r, BLOCK);
+            let out: u64 = copies_at(&r.p.call_log().since(mark))
+                .iter()
+                .filter(|&&(from, ..)| from == cache)
+                .map(|&(.., size)| size)
+                .sum();
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst), "answered");
+            let whole = if carried.is_empty() { 0 } else { 2 * page };
+            assert_eq!(out, whole, "carried {carried:?}");
+        }
     }
 
     /// A carrying deferral whose runs are not whole guest pages summing to its surface's bytes,
