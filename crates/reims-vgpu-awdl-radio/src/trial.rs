@@ -108,27 +108,29 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
     }
 }
 
-/// What the card sent for in the same time with nothing to send, with frames for all, and with
-/// frames for one node, in milliseconds.
-#[derive(Default)]
+/// What the card sent for in the same time with nothing to send, with action frames for all, with
+/// data for all, and with frames for one node, in milliseconds.
+#[derive(Debug, Default)]
 struct Sent {
     nothing: Vec<u64>,
-    /// Action frames, then data.
-    all: [Vec<u64>; 2],
+    action: Vec<u64>,
+    data: Vec<u64>,
     one: u64,
 }
 
 impl Sent {
-    /// Whether frames for all go out. None where nothing says so: a count that frames for one node
-    /// don't move says nothing of those for all.
-    fn goes_out(self) -> Option<bool> {
+    /// Whether the action frames for all go out, by which nodes find each other. None where nothing
+    /// says so: a count that frames for one node don't move says nothing of those for all. Data for
+    /// all is only told of, as a card may keep that back and be of use.
+    fn goes_out(&self) -> Option<bool> {
         // The one in the middle, as the host's own frames count too.
-        let middle = |mut of: Vec<u64>| {
+        let middle = |of: &[u64]| {
+            let mut of = of.to_vec();
             of.sort_unstable();
             of.get(of.len() / 2).copied().unwrap_or(0)
         };
-        let least = middle(self.nothing).saturating_add(LEAST);
-        if self.all.into_iter().all(|kind| middle(kind) >= least) {
+        let least = middle(&self.nothing).saturating_add(LEAST);
+        if middle(&self.action) >= least {
             return Some(true);
         }
         (self.one >= least).then_some(false)
@@ -159,12 +161,12 @@ fn time(radio: &mut Radio, packets: &Packets, nobody: Address) -> Option<Sent> {
     let mut sent = Sent::default();
     for _ in 0..3 {
         sent.nothing.push(window(None)?);
-        for (kind, frame) in sent.all.iter_mut().zip([&action, &data]) {
-            kind.push(window(Some(frame))?);
-        }
+        sent.action.push(window(Some(&action))?);
+        sent.data.push(window(Some(&data))?);
     }
     // Last, as a card tries each of these for long.
     sent.one = window(Some(&one))?;
+    log::info!("the Wi-Fi card sent for, in ms in {WINDOW:?} each: {sent:?}");
     Some(sent)
 }
 
@@ -198,8 +200,8 @@ fn frames(place: Place, packets: &Packets) -> io::Result<Found> {
     }
     let stood = serve::after(STANDS);
     // Asked twice before it is no: the host may have sent much just then.
-    let mut dropped = || time(&mut radio, packets, nobody)?.goes_out().map(|goes| !goes);
-    let unheard = came && dropped() == Some(true) && dropped() == Some(true);
+    let mut goes = || time(&mut radio, packets, nobody)?.goes_out();
+    let unheard = came && goes() == Some(false) && goes() == Some(false);
     if came && beside {
         sleep(stood.saturating_duration_since(now()));
     }
@@ -259,22 +261,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frames_for_all_that_take_no_time_do_not_go_out() {
-        let goes = |nothing: [u64; 3], action: [u64; 3], data: [u64; 3], one| {
-            let all = [action.into(), data.into()];
-            let nothing = nothing.into();
-            Sent { nothing, all, one }.goes_out()
+    fn action_frames_for_all_that_take_no_time_do_not_go_out() {
+        let goes = |nothing: [u64; 3], action: [u64; 3], one| {
+            let (nothing, action, data) = (nothing.into(), action.into(), Vec::new());
+            let sent = Sent {
+                nothing,
+                action,
+                data,
+                one,
+            };
+            sent.goes_out()
         };
         let (none, some) = ([0, 1, 0], [13, 14, 13]);
-        assert_eq!(goes(none, some, some, 90), Some(true));
-        assert_eq!(goes(none, none, none, 90), Some(false));
-        assert_eq!(goes(none, some, none, 90), Some(false), "data alone");
-        assert_eq!(goes(none, none, none, 1), None, "a count that stands");
+        assert_eq!(goes(none, some, 90), Some(true));
+        assert_eq!(goes(none, none, 90), Some(false));
+        assert_eq!(goes(none, none, 1), None, "a count that stands");
         // The host's own frames, all the while and for a moment.
-        assert_eq!(goes([80; 3], [94; 3], [93; 3], 170), Some(true));
-        assert_eq!(goes([80; 3], [80; 3], [81; 3], 170), Some(false));
-        assert_eq!(goes([0, 70, 0], [0, 0, 70], none, 90), Some(false));
-        assert_eq!(goes([0, 70, 0], some, some, 90), Some(true));
+        assert_eq!(goes([80; 3], [94; 3], 170), Some(true));
+        assert_eq!(goes([80; 3], [80; 3], 170), Some(false));
+        assert_eq!(goes([0, 70, 0], [0, 0, 70], 90), Some(false));
+        assert_eq!(goes([0, 70, 0], some, 90), Some(true));
     }
 
     #[test]

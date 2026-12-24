@@ -12,7 +12,8 @@ pub enum Found {
     Can,
     /// They did not.
     Cannot,
-    /// Those for one node did, and those for all did not: no other device would find the guest.
+    /// Those for one node did, and the action frames for all did not: no other device would find the
+    /// guest.
     Unheard,
     /// The host's connection, or its whole interface, was gone after it, and the card still
     /// worked. A network that went away by itself looks the same, so it takes two of these.

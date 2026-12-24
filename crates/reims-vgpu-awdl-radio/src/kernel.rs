@@ -366,7 +366,7 @@ mod tests {
         let time = |ms: u64| Attributes::default().with(8, &ms.to_le_bytes());
         let none = answer(Attributes::default().number(1, 2437));
         assert_eq!(sent_for(&[]), None);
-        assert_eq!(sent_for(&[none.clone()]), None);
+        assert_eq!(sent_for(std::slice::from_ref(&none)), None);
         assert_eq!(sent_for(&[answer(time(0))]), Some(0));
         assert_eq!(
             sent_for(&[answer(time(1 << 40)), none, answer(time(3))]),
