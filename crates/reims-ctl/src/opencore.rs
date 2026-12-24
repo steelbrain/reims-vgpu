@@ -6042,6 +6042,39 @@ pub(crate) mod tests {
         assert_eq!(with_start_trim(plist("").as_bytes()).unwrap(), None);
     }
 
+    /// A start changes that in the image of a stopped VM whose TRIMs reach the host. A suspended VM
+    /// comes back on its image as it was, and a disk whose TRIMs QEMU drops gives nothing back.
+    #[test]
+    fn a_start_changes_the_trim_only_where_the_host_gets_it() {
+        use crate::vm::DiskController::{Ahci, Nvme, Virtio};
+        let env = crate::testenv::Env::new("start-trim-where");
+        let kexts = enabled("A.kext") + &enabled("B.kext");
+        let config = with_trim_timeout(&plist(&kexts), "<integer>0</integer>");
+        let image = image_of_config(&config, carried_a(), &[]);
+        // A raw disk passes TRIMs on virtio, on every host.
+        for (controller, suspended, changes) in [
+            (Virtio, false, true),
+            (Virtio, true, false),
+            (Nvme, false, false),
+            (Ahci, false, false),
+        ] {
+            let at = format!("{controller:?}, suspended {suspended}");
+            let dir = env.root.join(&at);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+            v.config.q35.as_mut().unwrap().disk_controller = Some(controller);
+            if suspended {
+                std::fs::create_dir(dir.join("suspended")).unwrap();
+            }
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty(), "{at}: {warned:?}");
+            assert_eq!(said.len(), usize::from(changes), "{at}: {said:?}");
+            let now = std::fs::read(dir.join("opencore.img")).unwrap();
+            assert_eq!(now != image, changes, "{at}");
+        }
+    }
+
     /// A write stopped part way, killed after the copy took the value and before the rename,
     /// leaves the image as it was, byte for byte, and the VM's settings naming it; a copy an
     /// earlier write left beside it is no matter to the next, which writes the value.
