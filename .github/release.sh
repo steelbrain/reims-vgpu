@@ -91,14 +91,16 @@ VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
 GLIBC_FLOOR=2.41
 # The libraries a Linux archive's programs may name, which a user's distribution gives them: Debian
 # 13, Arch Linux and Fedora 44 each have every one, under this name (their package lists of
-# 2026-12-23). A name goes in only once all three are seen to have it: the archive's QEMU named
-# libbz2.so.1.0 until then, which Fedora calls libbz2.so.1, and did not start there.
+# 2026-12-23), and so does openSUSE (Tumbleweed and Leap 16.0, 2026-12-24). A name goes in only
+# once a program built on Debian 13 is seen to load it on all four. The archive's QEMU named
+# libbz2.so.1.0, which Fedora calls libbz2.so.1, and libncursesw.so.6, whose symbols have other
+# versions on openSUSE, and did not start there.
 LINUX_LIBRARIES=(ld-linux-x86-64.so.2 ld-linux-aarch64.so.1 libX11.so.6 libasound.so.2 libc.so.6
   libcairo.so.2 libepoxy.so.0 libfdt.so.1 libgbm.so.1 libgcc_s.so.1 libgdk-3.so.0
   libgdk_pixbuf-2.0.so.0 libgio-2.0.so.0 libglib-2.0.so.0 libgmodule-2.0.so.0 libgnutls.so.30
-  libgobject-2.0.so.0 libgtk-3.so.0 libm.so.6 libncursesw.so.6 libpipewire-0.3.so.0
+  libgobject-2.0.so.0 libgtk-3.so.0 libm.so.6 libpipewire-0.3.so.0
   libpixman-1.so.0 libpng16.so.16 libpulse.so.0 libseccomp.so.2 libslirp.so.0
-  libspice-server.so.1 libtinfo.so.6 libudev.so.1 libusb-1.0.so.0 libxkbcommon.so.0 libz.so.1
+  libspice-server.so.1 libudev.so.1 libusb-1.0.so.0 libxkbcommon.so.0 libz.so.1
   libzstd.so.1)
 # What an archive carries of the guest's side, at its path in the checkout: the kext sets
 # reims-ctl adds to an x86-64 VM's OpenCore image and to an arm64 VM's Ambrosia bundle, and the
@@ -559,7 +561,7 @@ known_libraries() {
       bad=1
     done < <(objdump -p "$f" 2>/dev/null | awk '$1 == "NEEDED" { print $2 }')
   done < <(elf_files "$root")
-  ((bad == 1)) || echo "check: every library the programs name is one of the ${#LINUX_LIBRARIES[@]} known to be in Debian, Arch Linux and Fedora"
+  ((bad == 1)) || echo "check: every library the programs name is one of the ${#LINUX_LIBRARIES[@]} known to be in Debian, Arch Linux, Fedora and openSUSE"
   return "$bad"
 }
 
