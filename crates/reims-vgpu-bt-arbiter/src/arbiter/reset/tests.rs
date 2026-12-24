@@ -531,7 +531,7 @@ fn call(handle: u16, peer: [u8; 6]) -> Vec<u8> {
 }
 
 /// [`raw`] over R with four SCO buffers, where the guest has a classic link to the headset on
-/// 0x0040 with a call on it on 0x0101, and the host a classic link to the speaker on 0x0041
+/// 0x0040, authenticated, with a call on it on 0x0101, and the host a classic link to the speaker on 0x0041
 /// with a call on it on 0x0102; every answer taken.
 fn both_calling() -> Arbiter {
     let mut a = raw();
@@ -541,6 +541,8 @@ fn both_calling() -> Arbiter {
     a.input(End::Guest, &command(0x0405, &create_connection(HEADSET)));
     answer_r(&mut a);
     a.input(End::Real, &connection_complete(0, 0x0040, HEADSET));
+    let authenticated = event(hci::AUTHENTICATION_COMPLETE, &[0, 0x40, 0]);
+    a.input(End::Real, &authenticated);
     a.input(End::Guest, &command(0x0428, &setup(0x0040)));
     answer_r(&mut a);
     a.input(End::Real, &call(0x0101, HEADSET));
