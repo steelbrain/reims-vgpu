@@ -309,14 +309,18 @@ jobs:
             fi
             for try in 1 2; do
               rc=0
-              timeout 900 "./tests/$t" --tap -k "${cases[@]}" > "$out" 2>&1 || rc=$?
+              # The longest takes 75 s, on KVM or without it.
+              timeout 300 "./tests/$t" --tap -k "${cases[@]}" > "$out" 2>&1 || rc=$?
               cat "$out"
               # The runner is a VM itself, and its KVM at times refuses to enter a guest's vCPU
-              # ("hardware error 0x7", 2026-12-23), which says nothing of QEMU. It can refuse the
-              # next try too (2026-12-24), so that one runs with KVM closed, on TCG. It leaves
-              # out the few cases that are KVM's alone.
-              [ "$rc" != 0 ] && [ "$try" = 1 ] && grep -q '^KVM: entry failed, hardware error' "$out" || break
-              echo "::warning::$t: the runner's KVM entered no guest; it runs again without KVM"
+              # ("hardware error 0x7", 2026-12-23), or a guest of 100 vCPUs stands still in it
+              # until the time is up (2026-12-24), which says nothing of QEMU. It can fail the next
+              # try too, so that one runs with KVM closed, on TCG. It leaves out the few cases that
+              # are KVM's alone.
+              [ "$rc" != 0 ] && [ "$try" = 1 ] || break
+              grep -q '^KVM: entry failed, hardware error' "$out" ||
+                { [ "$rc" = 124 ] && grep -q -e '-accel kvm' "$out"; } || break
+              echo "::warning::$t: the runner's KVM failed a guest; it runs again without KVM"
               sudo chmod o-rw /dev/kvm
             done
             # A program whose every case is skipped, or that has none, still ends with 0.
