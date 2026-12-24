@@ -230,14 +230,21 @@ pub(super) fn heard(point: &Point) -> Option<Heard> {
 }
 
 /// The network of a connection whose access point is not among those heard, from what Windows says
-/// of the connection itself: `number` is its channel's, by which a channel of 6 GHz cannot be told
-/// from one of the other bands.
+/// of the connection itself: `number` is its channel's. One that 6 GHz has in common with another
+/// band is told on that one.
 pub(super) fn unheard(link: &Link, number: u32) -> Option<Network> {
     let channel = u8::try_from(number).ok().filter(|number| *number != 0)?;
+    let band = match channel {
+        ..=14 => Band::Two,
+        149..=177 => Band::Five,
+        // Below those 5 GHz has every fourth from 36 on, and 6 GHz every fourth from 1 on.
+        _ if channel % 4 == 1 => Band::Six,
+        _ => Band::Five,
+    };
     Some(Network {
         name: Name::new(&link.name)?,
         bssid: link.bssid,
-        band: if channel <= 14 { Band::Two } else { Band::Five },
+        band,
         channel,
         center: channel,
         width: 20,
@@ -293,6 +300,7 @@ pub(super) fn quality(network: &Network, link: &Link) -> Quality {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::calls::Mode;
     use super::*;
 
     pub(crate) fn element(number: u8, held: &[u8]) -> Vec<u8> {
@@ -472,6 +480,33 @@ pub(super) mod tests {
         let mut nowhere = point("x", 1, false, &[]);
         nowhere.khz = 60_480_000;
         assert!(heard(&nowhere).is_none());
+    }
+
+    #[test]
+    fn the_band_of_a_channel_by_its_number() {
+        let link = Link {
+            mode: Mode::Auto,
+            profile: "x".into(),
+            name: b"x".to_vec(),
+            bssid: [2, 0, 0x5e, 0, 0, 1],
+            phy: PHY_HE,
+            auth: AUTH_WPA3,
+            signal: 80,
+            receive_kbps: 780_000,
+            transmit_kbps: 866_700,
+        };
+        for (band, numbers) in [
+            (Band::Two, &[1, 5, 14][..]),
+            (Band::Five, &[36, 64, 100, 144, 149, 165, 177]),
+            (Band::Six, &[17, 37, 69, 145, 181, 233]),
+        ] {
+            for number in numbers {
+                let network = unheard(&link, *number).unwrap();
+                assert!(network.band == band, "{number}");
+                assert_eq!(u32::from(network.channel), *number);
+            }
+        }
+        assert!(unheard(&link, 0).is_none() && unheard(&link, 300).is_none());
     }
 
     #[test]
