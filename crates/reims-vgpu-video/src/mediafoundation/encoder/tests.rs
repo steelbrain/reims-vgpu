@@ -234,7 +234,11 @@ fn two_layers_decode_without_every_other_picture() {
                     frames.extend(decoder.decode(unit, i as u64).expect("a decode"));
                 }
                 frames.extend(decoder.flush().expect("the flush"));
-                assert_eq!(frames.len(), units.len().div_ceil(step), "{profile:?} {size:?}");
+                assert_eq!(
+                    frames.len(),
+                    units.len().div_ceil(step),
+                    "{profile:?} {size:?}"
+                );
                 for (n, frame) in frames.iter().enumerate() {
                     source.draw(n * step);
                     let error = mean_error(frame, &source);
