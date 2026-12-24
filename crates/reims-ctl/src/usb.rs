@@ -1032,7 +1032,7 @@ pub fn let_go(ended: &[UsbDevice]) {
 
 /// Has the host's drivers take the USB devices of this user's VMs that no longer run, where
 /// their QEMU ended without giving them back, as in a crash or a kill: on a Linux host, a device
-/// whose interfaces all have no driver ([`undriven`]), and which no running VM has. Asked at each
+/// whose interfaces all have no driver (`undriven`), and which no running VM has. Asked at each
 /// run of reims-ctl and as a VM is seen to have ended, it finds nothing to do after a QEMU that
 /// ended by itself. A device no driver of the host's wants stays as it is.
 fn give_back() {

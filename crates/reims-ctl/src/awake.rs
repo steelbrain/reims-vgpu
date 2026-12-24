@@ -10,7 +10,7 @@
 //!
 //! - **macOS**: `caffeinate -i -w <this process>`, which also ends with this process.
 //! - **Windows**: `SetThreadExecutionState`, the thread's own, so its end takes it back.
-//! - **Linux**: the desktop's program that holds such a lock while a command runs ([`inhibit`]),
+//! - **Linux**: the desktop's program that holds such a lock while a command runs (`inhibit`),
 //!   the command being a `cat` that waits for input which never comes. Each desktop puts the
 //!   computer to sleep itself, and by its own rule (read from their code, 2026-12-23):
 //!   - GNOME asks its session alone, for a lock on `suspend` (gnome-settings-daemon,

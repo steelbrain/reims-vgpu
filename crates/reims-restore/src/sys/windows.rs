@@ -86,7 +86,7 @@ fn control<I, O>(f: &File, code: u32, input: Option<&I>, output: &mut [O]) -> io
 
 /// `dst`, made empty and sparse, so the blocks a full copy leaves unwritten are holes, and
 /// whether it is sparse: a plain file where its volume refuses FSCTL_SET_SPARSE and its flags
-/// say it keeps no sparse files ([`super::sparse_or_plain`]), as exFAT's and FAT32's do.
+/// say it keeps no sparse files (`super::sparse_or_plain`), as exFAT's and FAT32's do.
 pub fn create(_from: &File, dst: &Path) -> io::Result<(File, bool)> {
     let f = OpenOptions::new()
         .write(true)
