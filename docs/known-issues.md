@@ -272,19 +272,20 @@ When a picture sits only in the guest's memory, the host waits only for the earl
 queues that the guest says comes first. If the same app's earlier work on the same queue is still
 reading the picture, it can read part of the next one.
 
-## Sound comes after video on Windows
+## Sound comes after video
 
-On a Windows host, a VM's sound reaches your speakers about 0.07 s after the guest sends it, and
-macOS in the VM is told it plays within about 2 ms. So a video player in the guest shows each
-frame about 0.07 s before you hear the sound that goes with it. On a Linux host the same wait is
-about 0.03 s, and 0.06 s at most. We measured these on our Windows and Linux test hosts, and haven't measured
-other hosts yet. On a Windows host that is often late, with a game or a build beside the VM, the
-wait grows by up to 0.06 s until the sound stops breaking up, and stays so until the VM's next
+On a Linux host you hear a VM's sound about 0.12 s after the moment macOS in the VM says it plays,
+so a video player in the guest shows each frame about 0.12 s before its sound. That is 20 clicks
+measured in one VM on one host, before the delay of the host's own speakers or headset. On a Windows
+host it should be about 0.16 s: we haven't measured it whole, only that sound waits about 0.04 s
+longer in QEMU there. On a Windows host that is often late, with a game or a build beside the VM,
+the wait grows by up to 0.06 s until the sound stops breaking up, and stays so until the VM's next
 start.
 
-macOS gets that 2 ms from its own driver for the VM's sound device, which reports the same figure
-whatever the host does. Telling it the real delay needs a driver of ours in the guest, which we
-don't have yet. We don't know of a workaround.
+Most of the 0.12 s is macOS's own driver for the VM's sound device, which hands its sound over in
+blocks of 0.085 s. That driver tells macOS a delay of about 2 ms, whatever the host does. Telling
+macOS the real one needs a driver of ours in the guest, which we don't have yet. We don't know of a
+workaround.
 
 ## Windows can stop a prebuilt archive's programs
 

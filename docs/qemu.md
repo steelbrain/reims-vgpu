@@ -2049,10 +2049,16 @@ measured with the clocks apart. macOS refused to set the device to 44.1 kHz.
 What the guest's players are told of the wait is a constant: Apple's plug-in
 for the device gives a latency of 0 and a safety offset of 100 frames (2.08 ms),
 and virtio-snd's one figure, `latency_bytes`, is 0 for at least 99% of the
-periods. So a player shows each frame about 72 ms before its sound on a Windows
-host, and about 33 ms before it on a Linux host with PipeWire. Telling it the
-true figure needs a guest component of ours that reports it
-([known-issues.md](known-issues.md), "Sound comes after video on Windows").
+periods. The plug-in also holds a period of 85 ms until its last frame's moment
+has passed and posts it at its next tick, so the wait in QEMU (33 ms on a Linux
+host with PipeWire, 72 ms on a Windows host) is only the end of it. On a Linux
+host a click is heard 124 ms after the time macOS gives for it (**measured**
+2026-12-23, the median of 20 clicks, 108 to 126 ms, into a sink that plays
+nowhere, so without a card's or a headset's own delay, `job 116620`). On a
+Windows host it is about 40 ms more (**inferred** from the two waits in QEMU). A
+player shows each frame that much before its sound. Telling it the true figure
+needs a guest component of ours that reports it
+([known-issues.md](known-issues.md), "Sound comes after video").
 
 ### x86-64 macOS guests: the CPU model
 
