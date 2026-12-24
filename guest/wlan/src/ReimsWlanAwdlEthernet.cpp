@@ -279,10 +279,14 @@ IOReturn ReimsWlanAwdl::getVHT_CAPABILITY(apple80211_vht_capability *data)
 IOReturn ReimsWlanAwdl::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *data)
 {
 	const RwlnAwdlPeer peer = rwlnReadAwdlPeer(data);
-	return gated([this, &peer]() -> IOReturn {
+	const uint32_t what = rwlnGet<uint32_t>(data, 0x04);
+	return gated([this, &peer, what]() -> IOReturn {
 		reportSoon();
-		if (peer.done == 0)
+		if (peer.done == 0) {
+			unknownPeers++;
+			unknownWhat = what;
 			return kIOReturnBadArgument;
+		}
 		if (!peers.ask(peer))
 			return kIOReturnNoResources;
 		serviceSoon();
@@ -314,11 +318,12 @@ void ReimsWlanAwdl::refuse(int number, bool set)
 
 void ReimsWlanAwdl::reportRefused()
 {
-	char told[128];
+	char told[192];
 	snprintf(told, sizeof(told),
-	         "called %u asked %u nothing %u stalled %u full %u, peers asked %u added %u removed %u",
+	         "called %u asked %u nothing %u stalled %u full %u, peers asked %u added %u removed "
+	         "%u, of another kind %u (%u)",
 	         called, asked, nothing, stalled, isOutputFlowControlled(), peers.asked, peers.added,
-	         peers.removed);
+	         peers.removed, unknownPeers, unknownWhat);
 	setProperty("Queue", told);
 	if (!__atomic_exchange_n(&refusedChanged, false, __ATOMIC_RELAXED))
 		return;
