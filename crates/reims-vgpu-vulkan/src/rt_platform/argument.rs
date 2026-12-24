@@ -500,7 +500,10 @@ mod tests {
             }
         }
         eprintln!("compared {compared:?}");
-        assert!(wrong.is_empty(), "formats, and whether both IDs read the same: {wrong:?}");
+        assert!(
+            wrong.is_empty(),
+            "formats, and whether both IDs read the same: {wrong:?}"
+        );
         for raw in [1, 10, 30, 40, 70, 71, 80, 90, 92, 115, 125, 552, 554] {
             assert!(compared.contains(&raw), "{raw}: no texture of it");
         }
