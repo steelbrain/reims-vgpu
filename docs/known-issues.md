@@ -478,6 +478,9 @@ VM](wireless.md)):
   macOS, macOS 27 among them, the guest shows no Wi-Fi, and stays online over its wired network. If
   you update macOS to a release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you
   update reims-vgpu.
+- If you give an Intel Mac VM to someone else, the Wi-Fi networks it knows go with it. macOS keeps
+  them on the VM's disk and also in its firmware's variables, the file `OVMF_VARS.fd` in the VM's
+  folder. So a VM that gets a new disk can still know them, and join them by itself.
 - Apple silicon guests have no Bluetooth, for now. Their Wi-Fi has been tried on an emulated
   processor only, not yet on an arm64 computer.
 - The Bluetooth sharing service of an earlier reims-vgpu could leave your computer without its own
