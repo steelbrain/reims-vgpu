@@ -351,7 +351,8 @@
 //!   ([`Buffer::make_memory`]), a
 //!   download's, a release's and a write's copy into another shape's with the
 //!   caches' lock let go of ([`Caches::make_memory`]), as a cache's buffer is made
-//!   ([`CacheMaker`]); the others' on the thread of their use. Where the platform refuses the
+//!   ([`CacheMaker`]), a release's on the releases' pace's thread ([`Lacks`]), so ring 0 does not
+//!   wait for it; the others' on the thread of their use. Where the platform refuses the
 //!   memory, a copy of the caches' own is not made, as where the platform makes no command buffer
 //!   for it ("Refused copies"); a command of a guest's command buffer that names the buffer is
 //!   dropped, and the command buffer ends with Metal's `MTLCommandBufferErrorOutOfMemory`
@@ -2026,7 +2027,7 @@ pub(super) const AGE_SLACK: u64 = 1_000_000;
 const RELEASE_TURN_MOST: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The name of the releases' pace's thread ([`ReleasePace`]).
-const RELEASE_PACE_THREAD: &str = "reims-vgpu.graphics-release-pace";
+pub(super) const RELEASE_PACE_THREAD: &str = "reims-vgpu.graphics-release-pace";
 
 /// What a release carries out on the caches once its turn comes ([`Caches::release`]): with its
 /// turn, where it took one.
@@ -2034,11 +2035,12 @@ type PacedOp<P> = Box<dyn FnOnce(&mut SurfaceCaches<P>, Option<Turn<P>>) + Send>
 
 /// The turns of the releases' copies of their caches into their pages (the module doc,
 /// "Releases' pace"). A release whose cache may need copying ([`SurfaceCaches::release_may_copy`])
-/// takes a turn: at once where no release waits, no other's turn is out, and the last release's
-/// copy landed at least as long ago as it held the GPU ([`turn_at`]); else it waits, in the order
-/// asked, and a thread of the pace's own carries it out once its turn comes, or once it waited
-/// [`RELEASE_TURN_MOST`]. A turn is out from its take until its release's copy is committed
-/// ([`Turn::made`]), or the release made none. Times are the platform's monotonic clock's.
+/// takes a turn: at once where its copy lacks no memory ([`Lacks`]), no release waits, no other's
+/// turn is out, and the last release's copy landed at least as long ago as it held the GPU
+/// ([`turn_at`]); else it waits, in the order asked, and a thread of the pace's own carries it out
+/// once its turn comes, or once it waited [`RELEASE_TURN_MOST`], its memory made first. A turn is
+/// out from its take until its release's copy is committed ([`Turn::made`]), or the release made
+/// none. Times are the platform's monotonic clock's.
 struct ReleasePace<P: Platform> {
     state: Mutex<PaceState<P>>,
     moved: Condvar,
@@ -2069,14 +2071,36 @@ struct Paced<P: Platform> {
     op: PacedOp<P>,
     asked: MonoTime,
     now: Now,
-    /// The pieces its copy lacks, made before it is carried out ([`Reserve`]).
-    reserve: Option<Reserve<P>>,
+    /// The memory its copy lacks, made before it is carried out.
+    lacks: Lacks<P>,
+}
+
+/// The memory a release's copy lacks as it is asked, made on the pace's thread with no lock of
+/// the caches' held before the release is carried out, so neither ring 0 nor the caches' lock
+/// waits for its makes.
+struct Lacks<P: Platform> {
+    /// The cache's buffer, where its copy goes through it and its memory is not made (the module
+    /// doc, "Deferred memory").
+    buffer: Option<P::Buffer>,
+    pieces: Option<Reserve<P>>,
+}
+
+impl<P: Platform> Lacks<P> {
+    fn nothing(&self) -> bool {
+        self.buffer.is_none() && self.pieces.is_none()
+    }
+
+    /// Makes it on `device` for the release of the block at `block` in `caches`.
+    fn make(self, caches: &Caches<P>, device: &P::Device, block: u64) {
+        caches.make_memory(self.buffer.into_iter().collect(), MemoryFor::Release);
+        if let Some(pieces) = self.pieces {
+            pieces.make(caches, device, block);
+        }
+    }
 }
 
 /// The pieces a release's staged copy would make for want of a spare ([`SurfaceCaches::lacking`]),
-/// made on the pace's thread with no lock of the caches' held and reserved for the block
-/// ([`SurfaceCaches::reserved`]) before the release is carried out, so neither ring 0 nor the
-/// caches' lock waits for their makes.
+/// made ahead of it ([`Lacks`]) and reserved for the block ([`SurfaceCaches::reserved`]).
 struct Reserve<P: Platform> {
     spares: Arc<Spares<P>>,
     lens: Vec<u64>,
@@ -2170,7 +2194,7 @@ impl<P: Platform> ReleasePace<P> {
         block: u64,
         op: PacedOp<P>,
         now: Now,
-        reserve: Option<Reserve<P>>,
+        lacks: Lacks<P>,
     ) {
         let pace = &caches.pace;
         let mut state = pace.state.lock();
@@ -2180,7 +2204,7 @@ impl<P: Platform> ReleasePace<P> {
             op,
             asked: now(),
             now,
-            reserve,
+            lacks,
         });
         if state.draining {
             return;
@@ -2213,11 +2237,9 @@ impl<P: Platform> ReleasePace<P> {
                 op,
                 asked,
                 now,
-                reserve,
+                lacks,
             } = paced;
-            if let Some(reserve) = reserve {
-                reserve.make(caches, &device, block);
-            }
+            lacks.make(caches, &device, block);
             let turn = Turn {
                 pace: Arc::clone(pace),
                 waited: Some(now().saturating_duration_since(asked)),
@@ -2260,7 +2282,7 @@ impl<P: Platform> ReleasePace<P> {
                 op,
                 asked,
                 now,
-                reserve,
+                lacks,
             }) = paced
             else {
                 continue;
@@ -2271,9 +2293,7 @@ impl<P: Platform> ReleasePace<P> {
                 now,
             };
             crate::entry::run(|| {
-                if let Some(reserve) = reserve {
-                    reserve.make(caches, &device, block);
-                }
+                lacks.make(caches, &device, block);
                 caches.after_writers(&device, block, Box::new(move |state| op(state, Some(turn))));
             });
         }
@@ -12351,20 +12371,24 @@ impl<P: Platform> Caches<P> {
         // Its copy into the pages lands with its answer, which a `SURFACE_PAGES` over the same
         // pages waits for from here, while the copy waits for the buffers that write the cache,
         // and for its turn.
-        let (done, failed, may_copy, reserve, buffer) = {
+        let (done, failed, may_copy, lacks) = {
             let mut state = self.lock();
             let may_copy = state.release_may_copy(block, unheld);
             let (piece, on) = (state.spares.piece, state.straight);
             let buffer = state.deferred_buffer(block, MemoryFor::Release, |c| {
-                may_copy && !c.moves_none_out() && !(on && c.straight_out(piece).is_some())
+                may_copy
+                    && !c.device.memory_made()
+                    && !c.moves_none_out()
+                    && !(on && c.straight_out(piece).is_some())
             });
             let lacking = may_copy.then(|| state.lacking(block, Way::Out)).flatten();
-            let reserve = lacking.map(|(lens, first)| Reserve {
+            let pieces = lacking.map(|(lens, first)| Reserve {
                 spares: Arc::clone(&state.spares),
                 lens,
                 first,
                 timed: Arc::clone(&state.now),
             });
+            let lacks = Lacks { buffer, pieces };
             let runs = (state.by_block.contains_key(&block))
                 .then(|| state.pages_at.get(&block).cloned())
                 .flatten();
@@ -12381,12 +12405,11 @@ impl<P: Platform> Caches<P> {
                         landing.land();
                         failed(raise);
                     });
-                    (done, failed, may_copy, reserve, buffer)
+                    (done, failed, may_copy, lacks)
                 }
-                None => (done, failed, may_copy, reserve, buffer),
+                None => (done, failed, may_copy, lacks),
             }
         };
-        self.make_memory(buffer.into_iter().collect(), MemoryFor::Release);
         let op: PacedOp<P> = Box::new(move |state, turn| {
             ran();
             let device = on;
@@ -12411,16 +12434,16 @@ impl<P: Platform> Caches<P> {
             self.after_writers(device, block, Box::new(move |state| op(state, None)));
             return;
         }
-        // A copy that lacks pieces has them made on the pace's thread first.
-        let turn = reserve
-            .is_none()
+        // A copy that lacks memory has it made on the pace's thread first.
+        let turn = lacks
+            .nothing()
             .then(|| self.pace.turn_now(&now))
             .flatten();
         match turn {
             Some(turn) => {
                 self.after_writers(device, block, Box::new(move |state| op(state, Some(turn))));
             }
-            None => ReleasePace::wait_turn(self, device, block, op, now, reserve),
+            None => ReleasePace::wait_turn(self, device, block, op, now, lacks),
         }
     }
 

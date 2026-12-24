@@ -513,6 +513,7 @@ mod tests {
     use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::super::no_raise;
+    use super::super::surface_cache::RELEASE_PACE_THREAD;
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_generation, cache_id, complete_one,
         complete_round, complete_staged, copies, counted, download, download_answered,
@@ -3050,6 +3051,38 @@ mod tests {
         }));
         takes_first(&r.p.call_log().since(mark), ids);
         assert_eq!(r.dec.caches().counts().buffer_refills, 1);
+    }
+
+    /// A release whose copy goes through a buffer that holds no memory has it made on the
+    /// releases' pace's thread, once, so the ring-0 thread that asked it waits for no make, though
+    /// a kept piece is idle for the copy
+    #[test]
+    fn a_releases_buffer_memory_is_made_off_its_ring() {
+        use reims_vgpu_vulkan::core::testkit::impls::device::SCRATCH_BUFFER;
+        use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
+        let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
+        texture_image(&mut r, 21, 80, (32, 8));
+        write(&mut r, 0x100, 21, (32, 8));
+        complete_staged(&r);
+        assert_eq!(r.p.call_log().count(MAKE_MEMORY), 0, "filled straight");
+        let mark = r.p.call_log().mark();
+        let released = release(&r, BLOCK);
+        assert!(eventually(|| {
+            complete_staged(&r);
+            released.load(Ordering::SeqCst)
+        }));
+        let calls = r.p.call_log().since(mark);
+        let made_by = |sel| -> Vec<Option<&str>> {
+            (calls.iter().filter(|c| c.sel == sel))
+                .map(|c| c.thread.as_deref())
+                .collect()
+        };
+        assert_eq!(made_by(MAKE_MEMORY), [Some(RELEASE_PACE_THREAD)]);
+        assert!(
+            !made_by(SCRATCH_BUFFER).contains(&Some(RELEASE_PACE_THREAD)),
+            "no piece lacked"
+        );
     }
 
     /// A command that names a cache's buffer while it lacks the pages its shapes took, its
