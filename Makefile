@@ -20,8 +20,9 @@
 #               reims-ctl's checks (AGENTS.md, "Checking a change") in each
 #               of its two workspaces, crates/reims-ctl and crates/reims-restore
 #               (with reims-apfs), which cargo xtask check reaches neither of:
-#               rustfmt, clippy, clippy for x86-64 Windows and the tests; it
-#               stops where x86_64-w64-mingw32-gcc is not on the PATH
+#               rustfmt, clippy and rustdoc, both for x86-64 Windows too, and
+#               the tests; it stops where x86_64-w64-mingw32-gcc is not on the
+#               PATH
 #   make clean  remove build/, QEMU's build included
 #
 # QEMU_CONFIGURE adds options to QEMU's configure and runs it again.
@@ -142,10 +143,13 @@ vulkan-links:
 # stops, before any step runs. It adds the target to the toolchain, which
 # lists none (rust-toolchain.toml). On Windows, where reims-ctl builds for that
 # target natively (MSYS2's CLANG64), the host's clippy is that check, and it
-# says so in place of a second run.
+# says so in place of a second run. rustdoc runs for the same two targets, its
+# warnings denied, private items and every feature in: a link in a doc to an
+# item that only some hosts build breaks on the others alone.
 CTL_WORKSPACES := crates/reims-ctl crates/reims-restore
 CTL_WINDOWS := x86_64-pc-windows-gnullvm
 CTL_MINGW := x86_64-w64-mingw32
+CTL_DOC := --workspace --no-deps --document-private-items --all-features
 
 check-ctl:
 ifneq ($(OS),Windows_NT)
@@ -163,12 +167,23 @@ endif
 	done
 ifeq ($(OS),Windows_NT)
 	@echo "check-ctl: clippy for $(CTL_WINDOWS): the clippy above, this host's"
+	@for w in $(CTL_WORKSPACES); do \
+		echo "check-ctl: rustdoc in $$w"; \
+		RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) || exit 1; \
+	done
 else
 	rustup target add $(CTL_WINDOWS)
 	@for w in $(CTL_WORKSPACES); do \
 		echo "check-ctl: clippy for $(CTL_WINDOWS) in $$w"; \
 		CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar \
 			cargo clippy --manifest-path $$w/Cargo.toml --workspace --all-targets --target $(CTL_WINDOWS) -- -D warnings || exit 1; \
+	done
+	@for w in $(CTL_WORKSPACES); do \
+		echo "check-ctl: rustdoc in $$w"; \
+		RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) || exit 1; \
+		echo "check-ctl: rustdoc for $(CTL_WINDOWS) in $$w"; \
+		CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar RUSTDOCFLAGS="-D warnings" \
+			cargo doc --manifest-path $$w/Cargo.toml $(CTL_DOC) --target $(CTL_WINDOWS) || exit 1; \
 	done
 endif
 	@for w in $(CTL_WORKSPACES); do \

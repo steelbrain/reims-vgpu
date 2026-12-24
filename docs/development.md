@@ -100,10 +100,10 @@ commands, and `REIMS_CTL_QEMU` names that one the same way.
 - **`cargo xtask check`** runs the lints, rustfmt, clippy and every unit test. Run it once before a
   branch that changes code merges.
 - **`make check-ctl`** runs reims-ctl's checks, which `cargo xtask check` does not reach:
-  rustfmt, clippy, clippy for x86-64 Windows (`x86_64-pc-windows-gnullvm`) and the tests, in each
-  of reims-ctl's two workspaces, `crates/reims-ctl` and `crates/reims-restore` (with reims-apfs),
-  each by its own manifest, never through the library's workspace. The Windows clippy needs
-  MinGW's `x86_64-w64-mingw32-gcc` and `-ar` on the PATH (on a Mac, Homebrew's `mingw-w64`), for
+  rustfmt, clippy and rustdoc, both for x86-64 Windows (`x86_64-pc-windows-gnullvm`) too, and the
+  tests, in each of reims-ctl's two workspaces, `crates/reims-ctl` and `crates/reims-restore` (with
+  reims-apfs), each by its own manifest, never through the library's workspace. The two for Windows
+  need MinGW's `x86_64-w64-mingw32-gcc` and `-ar` on the PATH (on a Mac, Homebrew's `mingw-w64`), for
   the C ring's build script compiles; where they are missing, the target says so and fails. Run it
   once before a branch that changes either workspace merges.
 - **Unit tests** sit beside the code. A test of the Vulkan platform runs on an rt device of the
