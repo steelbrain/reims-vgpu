@@ -935,9 +935,9 @@ While the VM runs, the webcam is the guest's alone: this host's own apps don't h
 VM stops or you turn it off. A webcam with a microphone brings it along, whatever the VM's audio \
 settings say. A change applies at once, to a running VM too.
 
-Tried with macOS 26 guests on Linux hosts, x86-64 and arm64, for live pictures. Other macOS \
-releases, Windows hosts, recording a video from a webcam and pulling one out of a running VM have \
-not been tried.
+Tried with macOS 26 guests on Linux hosts: live pictures on x86-64 and arm64, and recording a \
+video on x86-64, which fails in some apps (docs/known-issues.md says why). Other macOS releases, \
+Windows hosts and pulling a webcam out of a running VM have not been tried.
 
 Only USB webcams are listed. How this host lets a VM have one is what reims-ctl usb --help says of \
 any USB device.";
