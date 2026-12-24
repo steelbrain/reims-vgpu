@@ -488,6 +488,11 @@ impl Virt {
             .map(|(h, _)| *h)
     }
 
+    /// Whether an inquiry runs.
+    pub fn inquires(&self) -> bool {
+        self.bredr.inquiry.is_some()
+    }
+
     /// Whether `handle` is a classic link's.
     pub fn is_classic(&self, handle: u16) -> bool {
         self.bredr.has(handle) && self.links.contains_key(&handle)

@@ -1,4 +1,4 @@
-use super::{CANCEL_REFUSED, INQUIRY_REFUSED, NAMES_MOST, guest_may};
+use super::{CANCEL_REFUSED, INQUIRY_REFUSED, NAMES_MOST, PAIRING_MS, guest_may};
 use crate::arbiter::{Arbiter, End, Stack};
 use crate::claims::GUEST_INQUIRY;
 use crate::hci;
@@ -379,9 +379,10 @@ fn a_create_pauses_rs_inquiry_and_it_runs_again_after() {
         a.next_packet(End::Real).is_none(),
         "paused while the create runs"
     );
-    let link = connection_complete(0, 0x0041, PEER);
-    a.input(End::Real, &link);
-    assert_eq!(drain(&mut a, End::Guest), vec![link]);
+    // Page Timeout.
+    let failed = connection_complete(0x04, 0, PEER);
+    a.input(End::Real, &failed);
+    assert_eq!(drain(&mut a, End::Guest), vec![failed]);
     assert_eq!(
         answer_r(&mut a),
         vec![command(INQUIRY, &inquiry(GIAC, 7, 0))]
@@ -389,6 +390,75 @@ fn a_create_pauses_rs_inquiry_and_it_runs_again_after() {
     a.at(t0 + 8 * UNIT);
     assert_eq!(drain(&mut a, End::Host), vec![inquiry_complete(0)]);
     assert_eq!(a.count(INQUIRY_REFUSED), 0);
+}
+
+/// The host's search waits from the guest's create until its pairing ended, one the host starts
+/// meanwhile too: the adapter does not search while a guest pairs a headset, and searches again
+/// after, the host told nothing of it.
+#[test]
+fn a_search_waits_until_the_guests_pairing_ended() {
+    let mut rig = Rig::new(Caps::default());
+    let mut headset = Classic::sink(PEER);
+    headset.pairing_mode();
+    rig.r.air.classic = vec![headset];
+    rig.settle();
+    assert_eq!(rig.send(Stack::Guest, 0x0c56, &[1]), [0]);
+    let create = create_connection(PEER);
+    assert_eq!(rig.send(Stack::Guest, 0x0405, &create), [0]);
+    assert_eq!(rig.host(INQUIRY, &inquiry(GIAC, 8, 0)), [0]);
+    assert!(!rig.r.inquires(), "the create runs");
+    let heard = |rig: &mut Rig| -> Vec<u8> {
+        rig.tick();
+        rig.events(Stack::Guest).iter().map(|e| e.code).collect()
+    };
+    assert_eq!(heard(&mut rig), [hci::CONNECTION_COMPLETE]);
+    let [lo, hi] = rig.r.classic_link(PEER).unwrap().to_le_bytes();
+    let peer_and = |more: &[u8]| [&PEER[..], more].concat();
+    let steps = [
+        (0x0411, vec![lo, hi], hci::LINK_KEY_REQUEST),
+        (0x040c, peer_and(&[]), hci::IO_CAPABILITY_REQUEST),
+        (0x042b, peer_and(&[1, 0, 3]), hci::USER_CONFIRMATION_REQUEST),
+        (0x042c, peer_and(&[]), hci::AUTHENTICATION_COMPLETE),
+    ];
+    for (opcode, params, brings) in steps {
+        assert!(!rig.r.inquires(), "before {opcode:#06x}");
+        assert_eq!(rig.send(Stack::Guest, opcode, &params)[0], 0);
+        assert_eq!(heard(&mut rig).last(), Some(&brings), "{opcode:#06x}");
+    }
+    assert!(rig.r.inquires(), "the pairing ended");
+    assert!(rig.events(Stack::Host).is_empty());
+    rig.tick();
+    let found = rig.events(Stack::Host);
+    assert_eq!(hci::peer_at(&found[0].params, 1), PEER);
+}
+
+/// The guest's link holds the host's search back no longer than its pairing may take: it goes on
+/// where the link ends, and at the latest once the time for a pairing is over.
+#[test]
+fn a_pairing_that_never_ends_holds_no_search_for_good() {
+    for ends in [true, false] {
+        let mut a = host_inquiring(48);
+        let t0 = a.now;
+        let create = command(0x0405, &create_connection(PEER));
+        a.input(End::Guest, &create);
+        assert_eq!(answer_r(&mut a), [command(INQUIRY_CANCEL, &[]), create]);
+        a.input(End::Real, &connection_complete(0, 0x0041, PEER));
+        a.at(t0 + PAIRING_MS - 1);
+        assert!(a.next_packet(End::Real).is_none(), "the guest may pair");
+        if ends {
+            a.input(
+                End::Real,
+                &event(hci::DISCONNECTION_COMPLETE, &[0, 0x41, 0, 0x13]),
+            );
+        } else {
+            assert_eq!(a.deadline(), Some(t0 + PAIRING_MS));
+            a.at(t0 + PAIRING_MS);
+        }
+        // 61.44 s less 30 s, in whole units.
+        let left = command(INQUIRY, &inquiry(GIAC, 25, 0));
+        assert_eq!(answer_r(&mut a), [left]);
+        assert_eq!(drain(&mut a, End::Host), Vec::<Vec<u8>>::new());
+    }
 }
 
 /// Periodic Inquiry Mode is answered here and carried as timed inquiries, one each

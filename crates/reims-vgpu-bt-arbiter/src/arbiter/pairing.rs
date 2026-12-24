@@ -540,7 +540,8 @@ impl Arbiter {
     /// Notification, or an Authentication Complete of success, updates the records; and the
     /// bridge hears a guest's Link Key Notification, Authentication Complete and Encryption
     /// Change first, and the host's Authentication Complete and Encryption Change
-    /// ([`super::bridge`]). True where the event was taken, going to no stack.
+    /// ([`super::bridge`]). The guest's Authentication Complete and Encryption Change end what its
+    /// pairing pauses ([`super::inquiry`]). True where the event was taken, going to no stack.
     pub(super) fn pairing_event(
         &mut self,
         event: &Event,
@@ -584,10 +585,12 @@ impl Arbiter {
                     return true;
                 }
                 self.authenticated(event, handle);
+                self.inquiry_pairing_ended(handle);
                 false
             }
             hci::ENCRYPTION_CHANGE | hci::ENCRYPTION_CHANGE_V2 if guests => {
                 self.bridge_encrypted(event, handle);
+                self.inquiry_pairing_ended(handle);
                 false
             }
             hci::AUTHENTICATION_COMPLETE if hosts => self.given_authenticated(event, handle),

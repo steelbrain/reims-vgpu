@@ -28,8 +28,12 @@
 //!   one running with no Inquiry Complete.
 //! - **A create pauses R's inquiry.** Ahead of a classic Create Connection, R's inquiry is
 //!   cancelled, as the Linux host stack cancels its own inquiry before each create, since many
-//!   controllers refuse a create while they inquire (net/bluetooth/hci_sync.c); it runs again
-//!   for the time left once the create ends. Neither stack is told.
+//!   controllers refuse a create while they inquire (net/bluetooth/hci_sync.c), and one a stack
+//!   asks for while the create runs waits; it runs again for the time left once the create ends.
+//!   Where the guest's create made a link, the pause goes on over the guest's pairing on it, as
+//!   BlueZ keeps its searches off until a pairing of its own ends (src/adapter.c): until R's
+//!   Authentication Complete or Encryption Change for the link goes to the guest, the link ends,
+//!   or [`PAIRING_MS`] pass. Neither stack is told.
 //! - **Remote names.** A stack's Remote Name Request (7.1.19) goes to R where R reads no name of
 //!   that peer; where it does, the stack is answered here with Command Status of success. R's
 //!   Remote Name Request Complete goes to each stack that asked, as do the remote host's
@@ -110,6 +114,11 @@ pub(super) const NAMES_FULL: &str = "a remote name request past the ones kept, r
 /// The kind counted for each create past the ones kept that pause R's inquiry: R's inquiry may
 /// start again before it ends.
 pub(super) const PAUSES_FULL: &str = "a create past the ones pausing R's inquiry, not kept";
+
+/// How long the guest's new link pauses R's inquiry at most, where nothing ends its pairing: 30 s,
+/// in which a person compares and confirms a number (INFERRED: the time a link's two ends give
+/// each other for an answer in a pairing, the LMP response timeout).
+pub(super) const PAIRING_MS: u64 = 30_000;
 
 /// The stacks, in the order the module serves them.
 const STACKS: [Stack; 2] = [Stack::Host, Stack::Guest];
@@ -247,6 +256,16 @@ struct Name {
     asked: PerStack<bool>,
 }
 
+/// A create, or the guest's pairing on the link it made, that pauses R's inquiry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pause {
+    /// The create's peer.
+    peer: [u8; 6],
+    /// The link the guest's create made and when its pause ends at the latest; none while the
+    /// create runs.
+    pairing: Option<(u16, u64)>,
+}
+
 /// What the module keeps of the stacks' inquiries and name requests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Inquiry {
@@ -261,8 +280,8 @@ pub(super) struct Inquiry {
     heard: Vec<(u8, Vec<u8>)>,
     /// The earliest R is asked for an inquiry of the arbiter's own again, after it refused one.
     retry_at: u64,
-    /// The peers of the creates that pause R's inquiry.
-    pauses: Vec<[u8; 6]>,
+    /// What pauses R's inquiry, at most [`PAUSES_MOST`].
+    pauses: Vec<Pause>,
     /// The peers whose names R reads.
     names: Vec<Name>,
 }
@@ -282,8 +301,8 @@ impl Default for Inquiry {
 }
 
 impl Inquiry {
-    /// When the module next needs the time: a stack's inquiry ending here, or its periodic
-    /// inquiry's next start.
+    /// When the module next needs the time: a stack's inquiry ending here, its periodic
+    /// inquiry's next start, or a pause's end while a stack inquires.
     fn deadline(&self) -> Option<u64> {
         let ends = STACKS.iter().filter_map(|&s| {
             let a = self.asks.get(s).as_ref()?;
@@ -293,7 +312,9 @@ impl Inquiry {
             let p = self.periodic.get(s).as_ref()?;
             self.asks.get(s).is_none().then_some(p.next)
         });
-        ends.chain(starts).min()
+        let pauses = self.pauses.iter().filter(|_| self.live());
+        let resumes = pauses.filter_map(|p| p.pairing.map(|(_, until)| until));
+        ends.chain(starts).chain(resumes).min()
     }
 
     /// Whether either stack's inquiry lasts.
@@ -824,6 +845,8 @@ impl Arbiter {
     /// where it serves no stack, or scans a narrower access code than the stacks ask for.
     pub(super) fn inquiry_timers(&mut self) -> bool {
         let now = self.now;
+        let pauses = &mut self.inquiry.pauses;
+        pauses.retain(|p| p.pairing.is_none_or(|(_, until)| now < until));
         for s in STACKS {
             if let Some(a) = *self.inquiry.asks.get(s)
                 && !a.r_ends
@@ -904,20 +927,20 @@ impl Arbiter {
     }
 
     /// The steps that go onto R ahead of `stack`'s classic create or accept, `opcode`, toward
-    /// `peer`: ahead of a create, while a stack inquires, R's inquiry is paused until the create
-    /// ends ([`Arbiter::inquiry_link_completed`]), cancelled where R runs it.
+    /// `peer`: from ahead of a create on, R's inquiry is paused, cancelled where R runs it, until
+    /// the create ends, or the guest's pairing on its link ([`Arbiter::inquiry_link_completed`]).
     pub(super) fn inquiry_before_link(
         &mut self,
         _stack: Stack,
         opcode: u16,
         peer: [u8; 6],
     ) -> Vec<Step> {
-        let inquiring = self.inquiry.live() || self.inquiry.r.is_some();
-        if opcode != CREATE_CONNECTION || !inquiring {
+        if opcode != CREATE_CONNECTION {
             return Vec::new();
         }
         if self.inquiry.pauses.len() < PAUSES_MOST {
-            self.inquiry.pauses.push(peer);
+            let pairing = None;
+            self.inquiry.pauses.push(Pause { peer, pairing });
         } else {
             self.counts.note(PAUSES_FULL);
         }
@@ -940,22 +963,40 @@ impl Arbiter {
     }
 
     /// A classic create or accept toward `peer` ended: with a link on `handle` where R made
-    /// one, of `stack`, or of neither stack where its stack's Reset ended it. A create that
-    /// paused R's inquiry no longer does.
+    /// one, of `stack`, or of neither stack where its stack's Reset ended it. The pause of the
+    /// guest's create goes on over the guest's pairing on its link; any other's ends.
     pub(super) fn inquiry_link_completed(
         &mut self,
-        _stack: Option<Stack>,
+        stack: Option<Stack>,
         peer: [u8; 6],
-        _handle: Option<u16>,
+        handle: Option<u16>,
     ) {
-        if let Some(i) = self.inquiry.pauses.iter().position(|p| *p == peer) {
-            self.inquiry.pauses.swap_remove(i);
+        let until = self.now.saturating_add(PAIRING_MS);
+        let pauses = &mut self.inquiry.pauses;
+        let creates = |p: &Pause| p.peer == peer && p.pairing.is_none();
+        let Some(i) = pauses.iter().position(creates) else {
+            return;
+        };
+        let link = handle.filter(|_| stack == Some(Stack::Guest));
+        if let Some(handle) = link {
+            let pairing = Some((handle, until));
+            pauses.push(Pause { peer, pairing });
         }
+        pauses.swap_remove(i);
+    }
+
+    /// The guest's pairing on the link `handle` ended, well or not, for the guest: it pauses R's
+    /// inquiry no longer.
+    pub(super) fn inquiry_pairing_ended(&mut self, handle: Option<u16>) {
+        let of = |p: &Pause| p.pairing.is_some_and(|(h, _)| Some(h) == handle);
+        self.inquiry.pauses.retain(|p| !of(p));
     }
 
     /// R's link on `handle` ended (its Disconnection Complete of success), whichever kind it
     /// was.
-    pub(super) fn inquiry_link_closed(&mut self, _handle: u16) {}
+    pub(super) fn inquiry_link_closed(&mut self, handle: u16) {
+        self.inquiry_pairing_ended(Some(handle));
+    }
 
     /// `stack`'s Reset, as it starts: its inquiry, periodic inquiry and name requests end,
     /// unheard. R's inquiry, where it ran for the guest as the guest sent it, now ends here;
