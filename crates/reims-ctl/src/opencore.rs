@@ -784,7 +784,9 @@ pub fn holds_guest_kexts_once_prepared(vm: &Vm) -> bool {
 /// own kexts, without some of this set's, as an image made before Graft (11-08) has
 /// ([`OlderKexts::Set`]); or, for a VM with wireless on, all but the Wi-Fi card's drivers, as one
 /// made while it was off has ([`OlderKexts::NoWifi`]), or, for one that has AirDrop, all but its
-/// driver ([`OlderKexts::NoAwdl`]). None for any other image, or one that cannot be read.
+/// driver ([`OlderKexts::NoAwdl`]). None for any other image, or one that cannot be read: one that
+/// has AirDrop's driver keeps it once the VM has no AirDrop, as that driver runs the card's Wi-Fi
+/// without it too.
 pub fn older_guest_kexts(vm: &Vm) -> Option<OlderKexts> {
     let has_airdrop =
         || crate::wireless::drivers(vm, crate::host::Host::current()) == WifiDrivers::WithAwdl;

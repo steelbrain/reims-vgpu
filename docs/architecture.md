@@ -585,9 +585,12 @@ messages an adapter's firmware causes.
   to anyone near until the driver has said that it is on its list. The device says whether the host
   has AWDL and on which channels; where it has none, macOS is told of none. Graft binds a kext as a
   whole, so what only AWDL takes from macOS is in these: where Graft refuses one, the plain kext of
-  that macOS, which comes after it with a lower score, takes the device. The arm64e set has one, for
-  macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl does not give it to an
-  arm64 VM yet.
+  that macOS, which comes after it with a lower score, takes the device. reims-ctl
+  puts them in a VM's OpenCore image at the first start that gives the VM AirDrop, and leaves them
+  there once the host has no AirDrop for it, so that an image is not made again each time a card or
+  the service comes or goes: the kext then drives the card for Wi-Fi alone, with no `awdl0`. The
+  arm64e set has one, for macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl
+  does not give it to an arm64 VM yet.
 - **macOS 14 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
   answers what network is joined and how a join ended, and tells of its end itself
   (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio
