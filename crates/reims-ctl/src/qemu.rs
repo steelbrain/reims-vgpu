@@ -48,7 +48,7 @@
 //! settings give it beside them ([`crate::usb`]); the host's whole disks its settings give it, on
 //! the free AHCI ports ([`crate::disks`]); Q35's built-in unused SATA controller disabled
 //! (`sata=off`) and fixed PCI addresses (an `ich9-ahci` controller at slot 2 when SATA is needed
-//! by OpenCore, the installer, an AHCI/virtio system disk, or host disks — omitted on pure-NVMe
+//! by OpenCore, the installer, an AHCI/virtio system disk, or host disks, and omitted on pure-NVMe
 //! VMs without installer or host disks, where OpenCore attaches over NVMe at slot 11; on NVMe, the
 //! system disk's controller at slot 10, and on virtio, its virtio-blk device at slot 6,
 //! [`DiskController`]); `isa-applesmc` with Apple's SMC

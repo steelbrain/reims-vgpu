@@ -1282,12 +1282,12 @@ fn sha256_of(p: &Path) -> Result<String> {
 /// The guest's kexts this reims-ctl carries for the VM ([`Kext::is_for`]), where `old`'s image can
 /// take them without being made again: a raw image whose config loads each of them, in the set's
 /// order, and names each's executable at the path the set gives, with every file the set writes
-/// already on its EFI system partition. Then everything else the image holds — the support kexts,
-/// drivers and patches of an image of the user's own — stays as it is. None where the image is qcow2, whose
-/// unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those: it is made
-/// again, the old one kept ([`old_image`]). Every image reims-ctl makes is qcow2 (reims-util's
-/// and [`renew`]'s), so an image of reims-ctl's own is made new, as before merges, and so is a
-/// qcow2 image the user gave: create --opencore copies an image in its own format.
+/// already on its EFI system partition. Then everything else the image holds, as the support kexts,
+/// drivers and patches of an image of the user's own, stays as it is. None where the image is
+/// qcow2, whose unallocated clusters no write can take ([`Qcow2::write`]), or lacks one of those:
+/// it is made again, the old one kept ([`old_image`]). Every image reims-ctl makes is qcow2
+/// (reims-util's and [`renew`]'s), so an image of reims-ctl's own is made new, as before merges,
+/// and so is a qcow2 image the user gave: create --opencore copies an image in its own format.
 /// An image that loads the set out of its order, which holds it as an older image does
 /// ([`guest_kexts`]), is made again: a merge keeps its config, which would leave it so, merged
 /// again at every start. So is one whose first enabled entry for a kext of the set loads it
