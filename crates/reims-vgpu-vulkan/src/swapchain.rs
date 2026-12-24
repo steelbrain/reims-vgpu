@@ -108,19 +108,19 @@
 //! (`crate::os`'s `SHORT_WAITS`), and passes the old one as
 //! `oldSwapchain` and retires it (below), whether or not the create makes the new one: Vulkan
 //! retires it either way. A driver may wait for the old frames itself: on one Intel driver for
-//! Windows the new size's image came only once the old frame had ended (measured). A make refused before the create (the surface has no pixels for now,
-//! as a minimized window's may, or refuses its capabilities) hands Vulkan nothing, so the old
-//! one stays the current one, stale, and the next draw hands it over. With none to hand over
-//! (the first make, or the one after a refused create), the retired swapchains are destroyed
-//! first, waited for as at the swapchain's end (below): Vulkan refuses a create with no
-//! `oldSwapchain` while the window has a swapchain, and a retired one is the window's until it
-//! is destroyed (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`, read from the specification of
-//! `vkCreateSwapchainKHR` and `VkSwapchainCreateInfoKHR`). A swapchain the surface refuses for
-//! now is tried again at the next draw ([`remake`]), and one with pixels that is refused for a
-//! second is said to be ([`Acquired::Refused`]); only a lost surface ends the swapchain's draws
-//! ([`Acquired::Failed`]), or a lost device, which ends every Vulkan call of the swapchain's
-//! on it but its end's destroys ([`Acquired::Lost`], the rt platform's swapchain's module doc, "A
-//! lost device").
+//! Windows the new size's image came only once the old frame had ended (measured). A make refused
+//! before the create (the surface has no pixels for now, as a minimized window's may, or refuses
+//! its capabilities) hands Vulkan nothing, so the old one stays the current one, stale, and the
+//! next draw hands it over. With none to hand over (the first make, or the one after a refused
+//! create), the retired swapchains are destroyed first, waited for as at the swapchain's end
+//! (below): Vulkan refuses a create with no `oldSwapchain` while the window has a swapchain, and a
+//! retired one is the window's until it is destroyed (`VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`, read
+//! from the specification of `vkCreateSwapchainKHR` and `VkSwapchainCreateInfoKHR`). A swapchain
+//! the surface refuses for now is tried again at the next draw ([`remake`]), and one with pixels
+//! that is refused for a second is said to be ([`Acquired::Refused`]); only a lost surface ends the
+//! swapchain's draws ([`Acquired::Failed`]), or a lost device, which ends every Vulkan call of the
+//! swapchain's on it but its end's destroys ([`Acquired::Lost`], the rt platform's swapchain's
+//! module doc, "A lost device").
 //!
 //! **Retiring one, with no wait on the queue.** A retired swapchain, its images' textures and
 //! their semaphores are destroyed once nothing uses them: its frames' command buffers have
