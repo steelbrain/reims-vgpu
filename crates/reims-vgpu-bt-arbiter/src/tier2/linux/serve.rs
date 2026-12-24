@@ -3,10 +3,16 @@
 //!
 //! The socket unit and the service are transient ones, which systemd keeps in /run alone, with
 //! the properties of the installed units but three: the program is a copy in /run, its state is
-//! in a runtime directory, and nothing is enabled. The virtual machine's first packet starts the
-//! service; the role then has the host's stack take the virtual adapter up and link to the host's
-//! device, as a host's Bluetooth service does with a device it knows, and counts its reports until
-//! the job makes the file `done`.
+//! in a runtime directory that outlives it, and nothing is enabled. The virtual machine's first
+//! packet starts the service; the role then has the host's stack take the virtual adapter up and
+//! link to the host's device, as a host's Bluetooth service does with a device it knows, and
+//! counts its reports until the job makes the file `done`.
+//!
+//! The job has it do more by other files in the same directory, each once and in this order:
+//! - `away`: the units are stopped and removed, their state apart, so the guest has no service;
+//! - `back`: they are made again;
+//! - `idle`: the virtual machine has ended. The host lets its device go, and the service is to end
+//!   by itself after [`service::IDLE_MS`], and the adapter to be the host's again.
 //!
 //! The units and their files are the state's holder's to remove ([`clear`]), however the role
 //! ended.
@@ -22,9 +28,9 @@ use std::time::Duration;
 use super::control::{ANSWER_MS, Control};
 use super::real::{Args, SECOND, listen, read_info, say, text};
 use super::sys;
-use crate::ends;
 use crate::tier2::air;
 use crate::tier2::mgmt::{self, Event, Op};
+use crate::{ends, service};
 
 /// The units' name, the installed ones'.
 const NAME: &str = "reims-vgpu-bt-arbiter";
@@ -37,14 +43,18 @@ const PROGRAM_DIR: &str = "/run/rvg-bt-h2";
 const STATE: &str = "rvg-bt-h2-state";
 /// The time between two lines on the host's device.
 const LINE_NS: u64 = 20 * SECOND;
+/// How much later than [`service::IDLE_MS`] the service may end: its links' end, and the time the
+/// host's device takes to be let go.
+const IDLE_LATE_S: u64 = 30;
 
 /// The service's properties, as the installed unit has them, its state's directory apart.
-const PROPERTIES: [&str; 15] = [
+const PROPERTIES: [&str; 16] = [
     "StartLimitIntervalSec=60",
     "StartLimitBurst=5",
     "Type=notify",
     "RuntimeDirectory=rvg-bt-h2-state",
     "RuntimeDirectoryMode=0700",
+    "RuntimeDirectoryPreserve=yes",
     "CapabilityBoundingSet=CAP_NET_ADMIN",
     "NoNewPrivileges=yes",
     "DevicePolicy=closed",
@@ -91,14 +101,19 @@ pub(super) fn there() -> Vec<String> {
     found
 }
 
-/// Stops the units and removes every file of theirs: whether none is left.
-pub(super) fn clear() -> bool {
+/// Stops the units and removes them, the service's state apart.
+fn stop() {
     let (socket, service) = (format!("{NAME}.socket"), format!("{NAME}.service"));
     systemctl(&["stop", &socket, &service]);
     systemctl(&["reset-failed", &socket, &service]);
     let _ = fs::remove_file(SOCKET);
     let _ = fs::remove_dir(SOCKET_DIR);
     let _ = fs::remove_dir_all(PROGRAM_DIR);
+}
+
+/// Stops the units and removes every file of theirs: whether none is left.
+pub(super) fn clear() -> bool {
+    stop();
     let _ = fs::remove_dir_all(format!("/run/{STATE}"));
     let left = there();
     say(if left.is_empty() {
@@ -158,6 +173,82 @@ struct Host {
     links: u32,
     /// When the device was linked first.
     since: Option<u64>,
+    /// Whether it is let go for good.
+    quiet: bool,
+}
+
+/// What the job had the role do so far, by its files.
+#[derive(Debug, Default)]
+struct Steps {
+    /// Whether the units were taken away, and made again.
+    away: bool,
+    back: bool,
+    /// When the virtual machine had ended, and when the virtual adapter went after it.
+    idle: Option<u64>,
+    ended: Option<u64>,
+}
+
+impl Steps {
+    /// Does what the job's files ask that is not done yet.
+    fn take(&mut self, args: &Args, user: u32, host: &mut Host) -> Result<(), String> {
+        let asked = |name: &str| args.dir.join(name).exists();
+        if !self.away && asked("away") {
+            self.away = true;
+            stop();
+            say("AWAY the service and its socket are gone");
+        }
+        if self.away && !self.back && asked("back") {
+            self.back = true;
+            make(&args.arbiter, user)?;
+            say("AWAY the socket is there again");
+        }
+        if self.idle.is_none() && asked("idle") {
+            self.idle = Some(sys::now());
+            host.quiet = true;
+            host.reports = None;
+            say("IDLE the virtual machine has ended, and the host lets its device go");
+        }
+        Ok(())
+    }
+
+    /// Judges the service's own end, once it was asked for: the time it took, and whether the
+    /// adapter `r`, whose address was `told`, is one the host can use again.
+    fn judge(
+        &self,
+        control: &mut Control,
+        r: u16,
+        told: Option<[u8; 6]>,
+    ) -> Result<String, String> {
+        let Some(idle) = self.idle else {
+            return Ok(String::new());
+        };
+        let Some(ended) = self.ended else {
+            return Err("; the service did not end by itself".into());
+        };
+        let after = seconds(idle, ended);
+        let least = service::IDLE_MS.checked_div(1000).unwrap_or(0);
+        let info = read_info(control, r)?;
+        let same = told == Some(info.address);
+        let powers = control.call(Op::SetPowered, r, &[1], 30_000).is_ok();
+        let line = format!(
+            "; the service ended by itself {after} s after the machine; hci{r} is the host's \
+             again, its address {}, it {}",
+            if same { "the same" } else { "ANOTHER" },
+            if powers {
+                "powers on"
+            } else {
+                "does NOT power on"
+            }
+        );
+        // The guest may have left up to a few seconds before the job said so.
+        let in_time =
+            after.saturating_add(10) >= least && after <= least.saturating_add(IDLE_LATE_S);
+        if in_time && same && powers {
+            Ok(line)
+        } else {
+            Err(line)
+        }
+    }
 }
 
 /// The role: see the module's documentation.
@@ -173,8 +264,10 @@ pub(super) fn run(args: &Args, r: u16) -> Result<String, String> {
     say("SOCKET ready");
     let done = args.dir.join("done");
     let mut host = Host::default();
+    let mut steps = Steps::default();
     let mut line_due = began.saturating_add(LINE_NS);
     while !done.exists() {
+        steps.take(args, user, &mut host)?;
         let news: Vec<(u16, Event)> = control
             .since(seen)
             .iter()
@@ -209,6 +302,10 @@ pub(super) fn run(args: &Args, r: u16) -> Result<String, String> {
             {
                 host.adapter = None;
                 say(format!("SERVICE the virtual adapter hci{index} went"));
+                if steps.idle.is_some() {
+                    steps.ended.get_or_insert(sys::now());
+                    say("IDLE the service has ended by itself");
+                }
             }
         }
         host.listen(token)?;
@@ -228,10 +325,13 @@ pub(super) fn run(args: &Args, r: u16) -> Result<String, String> {
     }
     let whole = air::reports(&host.got, host.since.unwrap_or(ended), ended);
     let told = format!("the service started {starts} times; {line}");
-    if starts == 1 && host.links == 1 && whole.lost == 0 && whole.came > 0 {
-        Ok(told)
-    } else {
-        Err(told)
+    // The host's device is linked anew by each service, and what it sent in between is lost.
+    let services = if steps.back { 2 } else { 1 };
+    let links = u32::try_from(starts).is_ok_and(|n| n == services) && host.links == services;
+    let kept = whole.came > 0 && (whole.lost == 0 || steps.away);
+    match steps.judge(&mut control, r, told_before) {
+        Ok(idle) if links && kept => Ok(told + &idle),
+        Ok(idle) | Err(idle) => Err(told + &idle),
     }
 }
 
@@ -249,7 +349,7 @@ impl Host {
                 }
             }
         }
-        let Some((_, address)) = self.adapter else {
+        let Some((_, address)) = self.adapter.filter(|_| !self.quiet) else {
             return Ok(());
         };
         match sys::att(address, token.address(), mgmt::LE_RANDOM) {

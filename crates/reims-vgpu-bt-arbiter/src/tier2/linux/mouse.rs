@@ -31,8 +31,9 @@ const REPORTS_MOST: u16 = 2;
 const TURN_NS: u64 = SECOND;
 /// How long nothing is advertised between two turns.
 const QUIET_NS: u64 = 50_000_000;
-/// How long it waits with no link, once the guest has had one, before it is done.
-const DONE_NS: u64 = 45 * SECOND;
+/// How long it waits with no link, once the guest has had one, before it is done: longer than the
+/// service is away for in a run ([`super::serve`]).
+const DONE_NS: u64 = 120 * SECOND;
 
 /// The adapter's setup: its reset, every event, and LE's connections, their updates and the
 /// requests for a key, none of them in a later form.
