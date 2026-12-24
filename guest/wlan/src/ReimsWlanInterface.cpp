@@ -880,7 +880,7 @@ void ReimsWlanInterface::onJoinFailed(uint32_t reason)
 	joinTimer->cancelTimeout();
 	counters.joinsFailed++;
 #if RWLN_MACOS < 15
-	joinStatus = rwlnJoinFailure(reason).status;
+	joinStatus = rwlnJoinStatus(reason);
 #endif
 	rwlnTellJoinFailed(joinAt, reason, [this](uint32_t code, void *data, size_t length) {
 		tell(code, data, length);

@@ -155,11 +155,21 @@ void ends()
 // given the first one's, and left.
 void a_join_that_runs_has_no_end_yet()
 {
-	const uint32_t refused = rwlnJoinFailure(RWL_JOIN_FAILED_KEY).status;
+	const uint32_t refused = rwlnJoinStatus(RWL_JOIN_FAILED_KEY);
 	check(refused != 0 && rwlnJoinStands(false, refused) == refused, "a join that was refused");
 	check(rwlnJoinStands(true, refused) == 0xffff, "the next one is not, while it runs");
 	check(rwlnJoinStands(true, 0) == 0xffff, "nor has it worked yet");
 	check(rwlnJoinStands(false, 0) == 0, "until it has");
+}
+
+// macOS 13 and 11 make "incorrect password" of 15 alone, and give up at once; at 1 they try again.
+void a_failed_join_says_how()
+{
+	check(rwlnJoinStatus(RWL_JOIN_FAILED_KEY) == 15, "a wrong password");
+	check(rwlnJoinStatus(RWL_JOIN_FAILED_TIMEOUT) == 16, "a join out of time");
+	check(rwlnJoinStatus(RWL_JOIN_FAILED_NOT_FOUND) == 16, "a network that is not there");
+	check(rwlnJoinStatus(RWL_JOIN_FAILED_SECURITY) == 1 && rwlnJoinStatus(~0u) == 1,
+	      "every other failure, and never a wrong password");
 }
 
 } // namespace
@@ -172,6 +182,7 @@ int main()
 	joined();
 	ends();
 	a_join_that_runs_has_no_end_yet();
+	a_failed_join_says_how();
 #else
 	check(kRwlnScanDone == 0xed, "the later releases have their own");
 #endif

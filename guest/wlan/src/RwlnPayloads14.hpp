@@ -160,6 +160,23 @@ inline void rwlnPutJoinEnd(void *data, const uint8_t bssid[6], const RwlnOutcome
 static constexpr uint32_t kRwlnJoinRuns = 0xffff;
 inline uint32_t rwlnJoinStands(bool runs, uint32_t ended) { return runs ? kRwlnJoinRuns : ended; }
 
+// The status of a join that failed, by the device's reason. It is 802.11's own, and macOS makes its
+// error of it: 15 is a wrong password, which it asks for again without trying a second time, 16 a
+// join out of time, and 1 any other failure, tried once more. It has none for a network that is not
+// found, which without an answer would run out of time.
+inline uint32_t rwlnJoinStatus(uint32_t reason)
+{
+	switch (reason) {
+	case RWL_JOIN_FAILED_KEY:
+		return 15;
+	case RWL_JOIN_FAILED_TIMEOUT:
+	case RWL_JOIN_FAILED_NOT_FOUND:
+		return 16;
+	default:
+		return 1;
+	}
+}
+
 // What a join that worked is told by, beside the link itself (ReimsWlanInterface::announce).
 template <typename Tell>
 inline void rwlnTellJoined(void *, const RwlNetwork &network, const void *, Tell tell)
