@@ -434,7 +434,13 @@ fn create_until(
     if let Some(n) = old_kernel_note(&spec.name, host, graphics, crate::runtime::host_kernel()) {
         progress(&n);
     }
-    // So is a host with no GPU a VM can run on.
+    // So is a QEMU that can't start, as a release archive's on a system that lacks a library of its.
+    if let Ok(qemu) = install::qemu_binary(profile)
+        && let Err(why) = install::qemu_version(&qemu)
+    {
+        progress(&format!("{} won't start here yet: {why:#}", spec.name));
+    }
+    // And a host with no GPU a VM can run on.
     if graphics == Graphics::ReimsVgpu
         && let Some(devices) = gpu::checked(&install::qemu_binary_or_default(profile))
         && let Some(n) = gpu::no_gpu_note(&spec.name, &devices, crate::runtime::closed_render_node)
@@ -3441,6 +3447,29 @@ esac
         let arm64_on_tcg = Profile::VmappleArm64;
         let none = with_no_kvm(ErrorKind::NotFound, || arm64_on_tcg.kvm_problem(linux));
         assert_eq!(none, None);
+    }
+
+    /// A create with a QEMU that can't start says so before anything is asked for or made, with what
+    /// mends it, as doctor does; the VM is made all the same.
+    #[test]
+    fn a_create_says_that_qemu_can_t_start_before_the_download() {
+        let env = crate::testenv::Env::new("create-dead-qemu");
+        env.set("REIMS_CTL_UTIL", env.root.join("none").join("reims-util"));
+        let bin = env.root.join("qemu/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = "#!/bin/sh\necho \"$0: error while loading shared libraries: libfdt.so.1: \
+                      cannot open shared object file\" >&2\nexit 127\n";
+        let at = bin.join(Profile::Q35X86_64.qemu_binary());
+        env.set("REIMS_CTL_QEMU", crate::testenv::program(&at, script));
+        let mut said = Vec::new();
+        let mut spec = Spec::new("mac");
+        spec.profile = Some(Profile::Q35X86_64);
+        spec.disk = Some(DiskSource::New { size_mib: 1024 });
+        spec.installer = Some(env.root.join("none.dmg"));
+        let r = create(spec, linux_x86_64(), &mut |s: &str| said.push(s.to_string()));
+        assert!(format!("{:#}", r.unwrap_err()).contains("none.dmg does not exist"));
+        let way = "mac won't start here yet: A library that reims-vgpu's QEMU loads is gone";
+        assert!(said.iter().any(|s| s.starts_with(way)), "{said:?}");
     }
 
     /// A create of a new disk says where there is little room for macOS, and, on the same file

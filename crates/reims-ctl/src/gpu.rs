@@ -448,9 +448,11 @@ pub fn no_usable_gpu(
         .collect();
     let why = if lacking.is_empty() {
         closed().unwrap_or_else(|| {
-            "no GPU with a Vulkan driver was found. Install your GPU's own driver, or restart if \
-             you have just updated it"
-                .to_string()
+            format!(
+                "no GPU with a Vulkan driver was found. Install your GPU's own driver{}, or restart \
+                 if you have just updated it",
+                crate::install::vulkan_driver_note()
+            )
         })
     } else {
         format!("{}. A newer driver may have it", lacking.join("; "))

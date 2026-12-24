@@ -1154,6 +1154,20 @@ impl Drop for AtInterrupt {
     }
 }
 
+/// The version of glibc this system has; None on a system without one.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn glibc() -> Option<(u32, u32)> {
+    // SAFETY: takes nothing, and gives a NUL-terminated string that lives as long as glibc.
+    let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+    crate::install::version(version.to_str().ok()?)
+}
+
+/// The version of glibc this system has: it has none.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn glibc() -> Option<(u32, u32)> {
+    None
+}
+
 /// The Windows Hypervisor Platform's answer: none, as no other OS has it.
 pub fn whpx_present() -> Option<bool> {
     None

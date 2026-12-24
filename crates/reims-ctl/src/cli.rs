@@ -3217,15 +3217,12 @@ fn gpus(host: Host) {
     }
     let list = gpu::list();
     if list.is_empty() {
-        let loader = if cfg!(windows) {
-            "vulkan-1.dll"
+        let what = if cfg!(windows) {
+            "install your GPU's own driver, or restart if you have just updated it".into()
         } else {
-            "libvulkan.so.1"
+            no_linux_gpu()
         };
-        println!(
-            "No Vulkan GPU found (is the Vulkan loader, {loader}, installed with your GPU's driver?)"
-        );
-        return;
+        return println!("No GPU found: {what}");
     }
     println!(
         "By default a VM gets the only GPU, or, of several, a discrete GPU before an integrated \
@@ -3782,7 +3779,7 @@ fn doctor_on(
             let (ok, detail) = vulkan_line(
                 &gpus(),
                 checked(),
-                NO_LINUX_GPU,
+                &no_linux_gpu(),
                 runtime::closed_render_node,
             );
             line(ok, "vulkan", detail);
@@ -3823,7 +3820,7 @@ fn doctor_on(
             let (ok, detail) = vulkan_line(
                 &gpus(),
                 checked(),
-                NO_LINUX_GPU,
+                &no_linux_gpu(),
                 runtime::closed_render_node,
             );
             line(ok, "vulkan", detail);
@@ -3919,8 +3916,13 @@ fn vulkan_line(
 }
 
 /// What doctor says to do on Linux where no GPU is found.
-const NO_LINUX_GPU: &str = "install your GPU's Vulkan driver and the Vulkan loader, \
-                            libvulkan.so.1, or restart if you have just updated them";
+fn no_linux_gpu() -> String {
+    format!(
+        "install your GPU's Vulkan driver and the Vulkan loader, libvulkan.so.1{}, or restart if \
+         you have just updated them",
+        install::vulkan_driver_note()
+    )
+}
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
 fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {

@@ -777,6 +777,11 @@ pub fn install_script(shell: &Path, script: &Path) -> Result<Command> {
     Ok(c)
 }
 
+/// Windows has no glibc.
+pub fn glibc() -> Option<(u32, u32)> {
+    None
+}
+
 /// Whether the Windows Hypervisor Platform answers that a hypervisor runs, as QEMU's WHPX asks it
 /// (`WHvGetCapability`, `WHvCapabilityCodeHypervisorPresent`); None where the platform's DLL,
 /// WinHvPlatform.dll, is missing, as it is until the feature is turned on. The DLL is loaded

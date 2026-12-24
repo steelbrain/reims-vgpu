@@ -376,9 +376,11 @@ fn backends(qemu: &Path, option: &str) -> Vec<String> {
 }
 
 /// Whether `qemu` was built with the device `name` (`-device NAME,help` lists its properties,
-/// and fails for a device it does not have); None where it does not run.
+/// and fails for a device it does not have); None where it does not run, as where a library it
+/// loads isn't there.
 pub fn has_device(qemu: &Path, name: &str) -> Option<bool> {
-    asked(qemu, &["-device", &format!("{name},help")]).map(|(ok, _)| ok)
+    let (has, _) = asked(qemu, &["-device", &format!("{name},help")])?;
+    (has || asked(qemu, &["--version"])?.0).then_some(has)
 }
 
 /// Whether `qemu` has the device `typename` with the property `name`; None where QEMU does not run
@@ -590,13 +592,13 @@ pub fn says_version(p: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `qemu --version`'s first line; an error with what it says where it fails, and the way on where
-/// a library it loads isn't there ([`library_note`]).
+/// `qemu --version`'s first line; an error with what it says where it fails, or, where that is for
+/// a library it loads, with the way on alone ([`library_note`]), which names it.
 pub fn qemu_version(qemu: &Path) -> Result<String> {
     let said = says_version(qemu).map_err(|why| {
         let why = format!("{why:#}");
         match library_note(qemu, &why) {
-            Some(note) => anyhow::anyhow!("{why}. {note}"),
+            Some(note) => anyhow::anyhow!(note),
             None => anyhow::anyhow!(why),
         }
     })?;
@@ -613,26 +615,127 @@ fn missing_library(said: &str) -> Option<&str> {
     after("Library not loaded:")?.split_whitespace().next()
 }
 
-/// The way on where `said`, `qemu`'s last words, says that a library it loads isn't there: the
-/// packages to install where it is a release archive's, whose programs load the system's
-/// libraries, and the update that builds one for the libraries here where it was built here.
+/// The way on where `said`, `qemu`'s last words, says that a library it loads isn't there or lacks
+/// something QEMU takes from it: for a release archive's, whose programs load the system's
+/// libraries, the packages to install, or what a system older than the archive needs; and the
+/// update that builds a QEMU for the libraries here where it was built here.
 pub fn library_note(qemu: &Path, said: &str) -> Option<String> {
-    let named = missing_library(said)?;
+    let named = missing_library(said);
+    let lacking = lacking_symbol(qemu, said);
+    let short_of = named.or(lacking)?;
     // `qemu/bin` and an update's `qemu-<version>/bin` lie in the archive's root.
     let list = qemu.ancestors().nth(3).map(|r| r.join("THIRD-PARTY.txt"));
     let Some(list) = list.and_then(|l| std::fs::read_to_string(l).ok()) else {
         return Some(
-            "A library that reims-vgpu's QEMU loads is gone, as after an update of this system. \
-             Run reims-ctl update to get a QEMU that runs here"
+            "A library that reims-vgpu's QEMU loads is gone or changed, as after an update of this \
+             system. Run reims-ctl update to get a QEMU that runs here"
                 .into(),
         );
+    };
+    if let Some(note) = older_note(&list, crate::os::glibc()) {
+        return Some(note);
+    }
+    let Some(named) = named else {
+        return Some(format!(
+            "A library of this system's is older than the one this archive's QEMU was built with, and \
+             lacks {short_of}. Update this system. If that doesn't help, {FROM_SOURCE}"
+        ));
     };
     let mut libraries = libraries_not_found(qemu);
     if !libraries.iter().any(|l| l == named) {
         libraries.insert(0, named.to_string());
     }
-    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-    Some(packages_note(&libraries, &list, &os_release))
+    Some(packages_note(&libraries, &list, &os_release()))
+}
+
+/// The way on where no archive's QEMU runs.
+const FROM_SOURCE: &str = "build reims-vgpu here from its source: git clone \
+                           https://github.com/steelbrain/reims-vgpu, then run \
+                           scripts/install-ctl.sh in that folder";
+
+/// What a system whose glibc, `here`, is older than a release archive takes is told: its other
+/// libraries are older too, and its packages have other names than the archive's `list`, its
+/// THIRD-PARTY.txt, which says the glibc ("- glibc 2.39 or later"). None where it is new enough, or
+/// where either is not known.
+fn older_note(list: &str, here: Option<(u32, u32)>) -> Option<String> {
+    let needs = |l: &str| version(l.trim().strip_prefix("- glibc ")?.split_whitespace().next()?);
+    let needs = list.lines().find_map(needs)?;
+    let here = here.filter(|&h| h < needs)?;
+    Some(format!(
+        "This system is too old for this archive, which needs glibc {}.{} or later: it has {}.{}. \
+         Upgrade it, or {FROM_SOURCE}",
+        needs.0, needs.1, here.0, here.1
+    ))
+}
+
+/// The first two numbers of `text`, a version.
+pub fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// What `said`, `qemu`'s last words, says that a library here lacks: Linux's dynamic loader names a
+/// symbol so, or a version of a library's symbols. Of QEMU itself alone: a driver or a module that
+/// it loads as it runs can say the same of another program's, and QEMU go on.
+fn lacking_symbol<'a>(qemu: &Path, said: &'a str) -> Option<&'a str> {
+    let program = qemu.file_name()?.to_str()?;
+    said.lines().find_map(|l| {
+        if let Some((_, rest)) = l.split_once(": symbol lookup error: ") {
+            let (object, symbol) = rest.split_once(": undefined symbol: ")?;
+            let symbol = symbol.split([',', ' ']).next()?;
+            return object.ends_with(program).then_some(symbol);
+        }
+        let (version, by) = (l.split_once(": version `")?.1).split_once("' not found (required by ")?;
+        by.trim_end_matches(')').ends_with(program).then_some(version)
+    })
+}
+
+/// This system's /etc/os-release, which names its distribution; empty where it has none.
+fn os_release() -> String {
+    std::fs::read_to_string("/etc/os-release").unwrap_or_default()
+}
+
+/// Whether the distribution `os_release` names, an /etc/os-release, is one of `names` or like one.
+fn distribution_of(os_release: &str, names: &[&str]) -> bool {
+    let field = |name| crate::runtime::os_release_field(os_release, name).unwrap_or_default();
+    let ids = format!("{} {}", field("ID"), field("ID_LIKE"));
+    ids.split_whitespace().any(|i| names.contains(&i))
+}
+
+/// How to install a GPU's own Vulkan driver, in brackets after a space: the commands of this
+/// system's distribution; empty where reims-ctl knows none, and in a test, which must not hang on
+/// the machine's.
+pub fn vulkan_driver_note() -> String {
+    if cfg!(test) {
+        return String::new();
+    }
+    vulkan_packages(&os_release()).unwrap_or_default()
+}
+
+/// [`vulkan_driver_note`] on the distribution `os_release` names, by its package list of
+/// 2026-12-24. Each command installs the Vulkan loader too. NVIDIA's driver is the user's to
+/// choose: the distributions have it under names that change with its release, or not at all.
+fn vulkan_packages(os_release: &str) -> Option<String> {
+    let of = |names: &[&str]| distribution_of(os_release, names);
+    let each = |install: &str, amd: &str, intel: &str| {
+        format!(" (AMD: {install} {amd}; Intel: {install} {intel}; NVIDIA: NVIDIA's own driver)")
+    };
+    let both = |install: &str| {
+        format!(" (AMD and Intel: {install} mesa-vulkan-drivers; NVIDIA: NVIDIA's own driver)")
+    };
+    if of(&["fedora", "rhel"]) {
+        Some(both("sudo dnf install vulkan-loader"))
+    } else if of(&["suse", "opensuse"]) {
+        let install = "sudo zypper install libvulkan1";
+        Some(each(install, "libvulkan_radeon", "libvulkan_intel"))
+    } else if of(&["debian", "ubuntu"]) {
+        Some(both("sudo apt install"))
+    } else if of(&["arch"]) {
+        let install = "sudo pacman -S --needed vulkan-icd-loader";
+        Some(each(install, "vulkan-radeon", "vulkan-intel"))
+    } else {
+        None
+    }
 }
 
 /// Every library `program` loads that Linux's dynamic loader does not find, where the loader's own
@@ -652,6 +755,25 @@ fn not_found(trace: &str) -> Vec<String> {
     trace.lines().filter_map(name).collect()
 }
 
+/// Arch Linux's packages of the libraries a release archive's programs load, by its package lists
+/// of 2026-12-24.
+const ARCH_PACKAGES: [(&str, &[&str]); 14] = [
+    ("dtc", &["libfdt.so.1"]),
+    ("libslirp", &["libslirp.so.0"]),
+    ("spice", &["libspice-server.so.1"]),
+    ("libpng", &["libpng16.so.16"]),
+    ("pixman", &["libpixman-1.so.0"]),
+    ("libepoxy", &["libepoxy.so.0"]),
+    ("mesa", &["libgbm.so.1"]),
+    ("gtk3", &["libgtk-3.so.0", "libgdk-3.so.0"]),
+    ("cairo", &["libcairo.so.2"]),
+    ("gdk-pixbuf2", &["libgdk_pixbuf-2.0.so.0"]),
+    ("libx11", &["libX11.so.6"]),
+    ("alsa-lib", &["libasound.so.2"]),
+    ("libpulse", &["libpulse.so.0"]),
+    ("libpipewire", &["libpipewire-0.3.so.0"]),
+];
+
 /// How to install `libraries`, which a release archive's QEMU loads and this system lacks: by
 /// `list`, the archive's THIRD-PARTY.txt, which names Debian's package of each, on the
 /// distribution `os_release` names, an /etc/os-release, and by Homebrew's path of each on macOS.
@@ -660,9 +782,7 @@ fn packages_note(libraries: &[String], list: &str, os_release: &str) -> String {
         1 => ("a library", "it", "the package that has it"),
         _ => ("libraries", "them", "the packages that have them"),
     };
-    let field = |name| crate::runtime::os_release_field(os_release, name).unwrap_or_default();
-    let ids = format!("{} {}", field("ID"), field("ID_LIKE"));
-    let of = |names: &[&str]| ids.split_whitespace().any(|i| names.contains(&i));
+    let of = |names: &[&str]| distribution_of(os_release, names);
     // A library's package in what `package` gives, each once; None where one has none.
     let named = |package: &dyn Fn(&str) -> Option<String>| {
         let mut all = Vec::new();
@@ -691,10 +811,17 @@ fn packages_note(libraries: &[String], list: &str, os_release: &str) -> String {
     } else if of(&["debian", "ubuntu"]) {
         named(&debian).map(|p| format!(": sudo apt install {p}"))
     } else if of(&["arch"]) {
-        let all = libraries.join(" ");
-        Some(format!(
-            ", which pacman -F {all} names after sudo pacman -Fy"
-        ))
+        let arch = |l: &str| {
+            let (package, _) = ARCH_PACKAGES.iter().find(|(_, has)| has.contains(&l))?;
+            Some(package.to_string())
+        };
+        Some(match named(&arch) {
+            Some(p) => format!(": sudo pacman -S --needed {p}"),
+            None => {
+                let all = libraries.join(" ");
+                format!(", which pacman -F {all} names after sudo pacman -Fy")
+            }
+        })
     } else {
         named(&formula).map(|p| format!(": brew install {p}"))
     };
@@ -735,7 +862,7 @@ mod tests {
             ),
             (
                 "ID=cachyos\nID_LIKE=arch\n",
-                ", which pacman -F libepoxy.so.0 names after sudo pacman -Fy",
+                ": sudo pacman -S --needed libepoxy",
             ),
             (
                 "ID=ubuntu\nID_LIKE=debian\n",
@@ -754,8 +881,118 @@ mod tests {
              libgdk-3.so.0. To get them, install the packages that have them: sudo apt install \
              libepoxy0 libgtk-3-0t64"
         );
+        // Arch Linux's packages, one that has two of them named once; and where reims-ctl knows no
+        // package of a library's, the command that finds each.
+        let arch = |libraries: &[&str]| {
+            let libraries: Vec<String> = libraries.iter().map(|l| l.to_string()).collect();
+            install(&libraries, "ID=arch\n")
+        };
+        assert_eq!(
+            arch(&["libfdt.so.1", "libgtk-3.so.0", "libgdk-3.so.0"]),
+            "s that have them: sudo pacman -S --needed dtc gtk3"
+        );
+        assert_eq!(
+            arch(&["libfdt.so.1", "libnew.so.1"]),
+            "s that have them, which pacman -F libfdt.so.1 libnew.so.1 names after sudo pacman -Fy"
+        );
         let mac = ["/opt/homebrew/opt/dtc/lib/libfdt.1.dylib".to_string()];
         assert_eq!(install(&mac, ""), " that has it: brew install dtc");
+    }
+
+    /// Where no GPU's Vulkan driver is found, the message gives the packages by the distribution, and
+    /// nothing of one it doesn't know.
+    #[test]
+    fn a_missing_vulkan_driver_names_the_distributions_packages() {
+        for (os_release, how) in [
+            (
+                "ID=ubuntu\nID_LIKE=debian\n",
+                " (AMD and Intel: sudo apt install mesa-vulkan-drivers; NVIDIA: NVIDIA's own driver)",
+            ),
+            (
+                "ID=fedora\n",
+                " (AMD and Intel: sudo dnf install vulkan-loader mesa-vulkan-drivers; NVIDIA: \
+                 NVIDIA's own driver)",
+            ),
+            (
+                "ID=arch\n",
+                " (AMD: sudo pacman -S --needed vulkan-icd-loader vulkan-radeon; Intel: sudo pacman \
+                 -S --needed vulkan-icd-loader vulkan-intel; NVIDIA: NVIDIA's own driver)",
+            ),
+            (
+                "ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n",
+                " (AMD: sudo zypper install libvulkan1 libvulkan_radeon; Intel: sudo zypper install \
+                 libvulkan1 libvulkan_intel; NVIDIA: NVIDIA's own driver)",
+            ),
+        ] {
+            assert_eq!(vulkan_packages(os_release).as_deref(), Some(how));
+        }
+        assert_eq!(vulkan_packages("ID=other\n"), None);
+    }
+
+    /// An archive's QEMU on a system older than the archive takes names no package, as that
+    /// system's have other names and are as old: it says to upgrade or to build from source.
+    #[test]
+    fn an_archive_on_a_system_too_old_for_it_says_so() {
+        let list = "  - libfdt.so.1 [libfdt1]\n- glibc 2.39 or later, Ubuntu 24.04's. The programs\n";
+        let said = older_note(list, Some((2, 36))).unwrap();
+        assert!(
+            said.contains("needs glibc 2.39 or later: it has 2.36.")
+                && said.ends_with("then run scripts/install-ctl.sh in that folder"),
+            "{said}"
+        );
+        for (list, here) in [
+            (list, Some((2, 39))),
+            (list, Some((2, 41))),
+            (list, None),
+            ("", Some((2, 36))),
+        ] {
+            assert_eq!(older_note(list, here), None, "{here:?}");
+        }
+    }
+
+    /// Where a library is there but lacks what QEMU takes from it, the loader names a symbol or a
+    /// version of the library's symbols: an archive's QEMU says so, and one built here names the
+    /// update. What a driver that QEMU loads lacks is no reason of QEMU's.
+    #[test]
+    fn a_library_that_lacks_what_qemu_takes_is_told_of() {
+        let env = crate::testenv::Env::new("lacking-symbol");
+        let qemu = env.root.join("qemu/bin/qemu-system-x86_64");
+        let q = qemu.display();
+        let symbol = format!("{q}: symbol lookup error: {q}: undefined symbol: g_new_function");
+        let version = format!(
+            "qemu-system-x86_64: exit status: 1: {q}: /lib64/libncursesw.so.6: version \
+             `NCURSESW6_5.3' not found (required by {q})"
+        );
+        for said in [&symbol, &version] {
+            let note = library_note(&qemu, said).unwrap();
+            assert!(note.contains("Run reims-ctl update"), "{note}");
+        }
+        std::fs::write(env.root.join("THIRD-PARTY.txt"), "").unwrap();
+        for (said, lacks) in [(&symbol, "g_new_function"), (&version, "NCURSESW6_5.3")] {
+            let note = library_note(&qemu, said).unwrap();
+            assert!(note.contains(&format!("lacks {lacks}. Update")), "{note}");
+        }
+        for said in [
+            format!("{q}: symbol lookup error: /usr/lib/libdriver.so: undefined symbol: f"),
+            "ERROR: /lib/libc.so.6: version `GLIBC_2.44' not found (required by /usr/lib/x.so)"
+                .to_string(),
+        ] {
+            assert_eq!(library_note(&qemu, &said), None, "{said}");
+        }
+    }
+
+    /// A QEMU that can't start is asked nothing of its devices: one that lacks a library was said
+    /// to have no usb-host, which another download of the archive would bring.
+    #[test]
+    fn a_qemu_that_cannot_start_is_not_said_to_lack_a_device() {
+        let env = crate::testenv::Env::new("has-device");
+        let qemu = |name: &str, script: &str| crate::testenv::program(&env.root.join(name), script);
+        let dead = qemu("dead", "#!/bin/sh\nexit 127\n");
+        assert_eq!(has_device(&dead, "usb-host"), None);
+        let without = qemu("without", "#!/bin/sh\n[ \"$1\" = --version ]\n");
+        assert_eq!(has_device(&without, "usb-host"), Some(false));
+        let with = qemu("with", "#!/bin/sh\nexit 0\n");
+        assert_eq!(has_device(&with, "usb-host"), Some(true));
     }
 
     /// The loader's trace gives every library that isn't there, where its error names one.
