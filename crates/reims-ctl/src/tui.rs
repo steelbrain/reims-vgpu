@@ -2569,8 +2569,8 @@ impl App {
             .placeholder("optional")
             .show_if("network", &["yes"]),
         ]);
-        if self.host.os == Os::Linux {
-            fields.push(wireless_field(false));
+        if crate::wireless::gives_wireless(profile, self.host.os) {
+            fields.push(wireless_field(false, self.host.os));
         }
         let form = Form::new("New VM", "create", fields);
         self.overlay = Some(Overlay::Form(FormKind::Create(profile), form));
@@ -2690,8 +2690,8 @@ impl App {
                 .placeholder(crate::vm::QEMU_SERIAL),
             );
         }
-        if self.host.os == Os::Linux || c.wireless {
-            fields.push(wireless_field(c.wireless));
+        if crate::wireless::gives_wireless(c.profile, self.host.os) || c.wireless {
+            fields.push(wireless_field(c.wireless, self.host.os));
         }
         if let Some(q) = &c.q35 {
             let options =
@@ -3570,15 +3570,20 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
      each display's mode.";
 
 /// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
-fn wireless_field(on: bool) -> Field {
-    Field::toggle(
-        "wireless",
-        "Wireless",
-        on,
-        "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and 26, or \
-         an arm64 VM's 26.6.2, where NetworkManager runs it, and in x86-64 VMs Bluetooth through a \
-         sharing service, which reims-ctl offers to install where it is missing.",
-    )
+fn wireless_field(on: bool, os: Os) -> Field {
+    let help = match os {
+        Os::Windows => {
+            "This host's Wi-Fi, which the host goes on using, in macOS 26. Windows may ask whether \
+             QEMU, which runs the VM, may use your location: without a yes, macOS finds no networks. \
+             Bluetooth stays the host's own."
+        }
+        _ => {
+            "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and \
+             26, or an arm64 VM's 26.6.2, where NetworkManager runs it, and in x86-64 VMs Bluetooth \
+             through a sharing service, which reims-ctl offers to install where it is missing."
+        }
+    };
+    Field::toggle("wireless", "Wireless", on, help)
 }
 
 const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.94, that each \
@@ -6025,21 +6030,22 @@ mod tests {
         assert!(draw_lacks(&mut terminal, &mut app, true).0);
     }
 
-    /// The forms offer wireless on a Linux host alone, but for a VM that has it on, as one brought
-    /// from there: its edit form can turn it off.
+    /// The forms offer wireless on Linux and Windows hosts alone, but for a VM that has it on, as
+    /// one brought from there: its edit form can turn it off.
     #[test]
-    fn the_forms_offer_wireless_on_linux() {
+    fn the_forms_offer_wireless_where_hosts_give_it() {
         for (os, on) in [
             (Os::Linux, false),
             (Os::Windows, false),
-            (Os::Windows, true),
+            (Os::Mac, false),
+            (Os::Mac, true),
         ] {
             let mut row = vm_row("t");
             row.vm.as_mut().unwrap().config.wireless = on;
             let mut app = test_app(vec![row]);
             app.host.os = os;
             app.open_edit();
-            let shown = os == Os::Linux || on;
+            let shown = os != Os::Mac || on;
             assert_eq!(form(&app).is_shown("wireless"), shown, "{os:?}, {on}");
             if !shown {
                 continue;
@@ -6143,7 +6149,7 @@ mod tests {
         let env = crate::testenv::Env::new("tui-sharing-create");
         for on in [true, false] {
             let mut app = app_without_sharing(&env, true);
-            let mut f = Form::new("t", "create", vec![wireless_field(on)]);
+            let mut f = Form::new("t", "create", vec![wireless_field(on, Os::Linux)]);
             f.busy = Some((1, "creating".into()));
             app.overlay = Some(Overlay::Form(FormKind::Create(Profile::Q35X86_64), f));
             press(&mut app, [KeyCode::Esc, KeyCode::Char('?')]);

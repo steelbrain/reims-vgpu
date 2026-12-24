@@ -711,7 +711,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("virtio-net-pci,netdev={card},id=net0,mac={mac},addr=0x3"),
         ]);
         if ctx.wireless.wifi {
-            push(&["-device", &format!("{},addr=0x1c", wifi_arg(mac))]);
+            push(&[
+                "-device",
+                &format!("{},addr=0x1c", wifi_arg(mac, ctx.host.os)),
+            ]);
         }
     }
     push(&["-vga", "none"]);
@@ -900,7 +903,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     // After the other PCI devices, so that each keeps the slot it has without it.
     if c.network.enabled && ctx.wireless.wifi {
-        push(&["-device", &wifi_arg(&c.network.mac)]);
+        push(&["-device", &wifi_arg(&c.network.mac, ctx.host.os)]);
     }
     push(&[
         "-device",
@@ -956,14 +959,16 @@ fn shared_netdevs() -> [String; 3] {
     ]
 }
 
-/// The guest's Wi-Fi card on the host's radio ([`crate::wireless`]), beside the network card of MAC
-/// `mac`, whose link it takes down while the guest is joined to a Wi-Fi network (`wired`). On q35
-/// its slot is 28, that of ICH9's root ports, which QEMU's q35 leaves out: every slot below ICH9's
-/// own is another device's, or a USB controller's ([`crate::usb::MORE_XHCI_SLOTS`]).
-fn wifi_arg(mac: &str) -> String {
+/// The guest's Wi-Fi card on the radio of a host of `os` ([`crate::wireless`]), beside the network
+/// card of MAC `mac`, whose link it takes down while the guest is joined to a Wi-Fi network
+/// (`wired`). On q35 its slot is 28, that of ICH9's root ports, which QEMU's q35 leaves out: every
+/// slot below ICH9's own is another device's, or a USB controller's
+/// ([`crate::usb::MORE_XHCI_SLOTS`]).
+fn wifi_arg(mac: &str, os: Os) -> String {
     format!(
-        "{},id=wlan,netdev=wifi0,wired={WIRED},radio=network-manager,mac={}",
+        "{},id=wlan,netdev=wifi0,wired={WIRED},radio={},mac={}",
         crate::wireless::WIFI_DEVICE,
+        crate::wireless::radio_of(os),
         crate::wireless::address(mac, 1)
     )
 }
@@ -2572,6 +2577,11 @@ pub(crate) mod tests {
             "usb-reims-bt,id=bt,bus=btusb.0,address=52:54:00:aa:bb:ce",
         ];
         assert_eq!(of(&args(&vm, true, false)), wifi);
+        // A Windows host's has that host's radio, and nothing else of its own.
+        let card = |os| wifi_arg("52:54:00:aa:bb:cc", os);
+        assert_eq!(card(Os::Linux), wifi[4]);
+        let windows = wifi[4].replace("radio=network-manager", "radio=native-wifi");
+        assert_eq!(card(Os::Windows), windows);
         assert_eq!(of(&args(&vm, false, true)), bluetooth);
         assert_eq!(
             of(&args(&vm, true, true)),

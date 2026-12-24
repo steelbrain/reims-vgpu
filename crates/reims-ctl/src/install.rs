@@ -390,6 +390,20 @@ pub fn device_has_property(qemu: &Path, typename: &str, name: &str) -> Option<bo
     help_lists(qemu, "-device", typename, name)
 }
 
+/// Whether `qemu`'s device `typename` names `word` in what `-device TYPE,help` says of its property
+/// `name`, as its Wi-Fi card names the radios it takes; None where QEMU does not run.
+pub fn device_property_says(qemu: &Path, typename: &str, name: &str, word: &str) -> Option<bool> {
+    let (_, text) = asked(qemu, &["-device", &format!("{typename},help")])?;
+    Some(property_says(&text, name, word))
+}
+
+/// Whether `-device TYPE,help`'s output names `word` on the line of the property `name`, whose
+/// description QEMU prints after its type.
+fn property_says(out: &str, name: &str, word: &str) -> bool {
+    let line = out.lines().find(|l| lists_property(l, name));
+    line.is_some_and(|l| l.contains(word))
+}
+
 /// Whether `qemu`'s x86-64 CPUs have the property `name`, which `-device qemu64-x86_64-cpu,help`
 /// lists (every x86-64 CPU model has the same properties); None where QEMU does not run. A QEMU
 /// ends at its start on a `-cpu` property it does not know.
@@ -935,6 +949,25 @@ mod tests {
         assert!(!lists_property(out, "nested"));
         assert!(!lists_property(out, "virt"));
         assert!(!lists_property(out, "ssd-off"));
+    }
+
+    /// The radios a Wi-Fi card takes are the words of its `radio` property's description. A card
+    /// from before that says none, and another property's line does not count.
+    #[test]
+    fn a_property_says_what_it_takes() {
+        let help = |radio: &str| {
+            format!(
+                "reims-wlan options:\n  mac=<str>              - not native-wifi\n  \
+                 radio=<str>{radio}\n  wired=<str>\n"
+            )
+        };
+        let windows = help("            - native-wifi");
+        assert!(property_says(&windows, "radio", "native-wifi"));
+        assert!(!property_says(&windows, "radio", "network-manager"));
+        for older in ["", "            - network-manager"] {
+            assert!(!property_says(&help(older), "radio", "native-wifi"));
+        }
+        assert!(!property_says("", "radio", "native-wifi"));
     }
 
     /// A QEMU that does not run, or that refuses the probe's options, has neither a CPU property

@@ -7,6 +7,11 @@ const LINUX: Host = Host {
     arch: Arch::X86_64,
 };
 
+const WINDOWS: Host = Host {
+    os: Os::Windows,
+    arch: Arch::X86_64,
+};
+
 const RUNNING: &str = "running\n";
 const DEVICES: &str = "ethernet:connected\nwifi:disconnected\nwifi-p2p:disconnected\n\
                        loopback:connected (externally)\n";
@@ -33,9 +38,11 @@ fn wifi(general: Answer, device: Answer, permissions: Answer) -> (Result<(), NoW
     };
     let asks = Asks {
         nmcli: &nmcli,
+        adapters: &|| panic!("Windows' adapters"),
         adapter: &|| false,
         sharing: &|| State::NotInstalled,
         qemu_has: &|_, _| true,
+        takes_radio: &|_| panic!("the card's radio"),
     };
     let halves = halves_with(Profile::Q35X86_64, Graphics::ReimsVgpu, true, LINUX, &asks).unwrap();
     (halves.wifi, asked.into_inner())
@@ -110,9 +117,11 @@ fn each_half_is_told_apart_from_the_other() {
     let halves = |network, adapter, sharing, qemu: bool| {
         let asks = Asks {
             nmcli: &nmcli,
+            adapters: &|| panic!("Windows' adapters"),
             adapter: &|| adapter,
             sharing: &|| sharing,
             qemu_has: &|_, _| qemu,
+            takes_radio: &|_| panic!("the card's radio"),
         };
         let graphics = Graphics::ReimsVgpu;
         let halves = halves_with(Profile::Q35X86_64, graphics, network, LINUX, &asks).unwrap();
@@ -141,19 +150,27 @@ fn vms_that_cannot_have_it_are_refused() {
     let nmcli = |args: &[&str]| -> Answer { panic!("{args:?}") };
     let asks = Asks {
         nmcli: &nmcli,
+        adapters: &|| panic!("Windows' adapters"),
         adapter: &|| panic!("the adapter"),
         sharing: &|| panic!("the service"),
         qemu_has: &|_, _| panic!("QEMU"),
+        takes_radio: &|_| panic!("the card's radio"),
     };
-    for os in [Os::Mac, Os::Windows, Os::Other] {
+    for os in [Os::Mac, Os::Other] {
         let host = Host { os, ..LINUX };
         for profile in [Profile::Q35X86_64, Profile::VmappleArm64] {
             let refused = halves_with(profile, Graphics::ReimsVgpu, true, host, &asks);
-            assert_eq!(refused, Err(Refusal::NotLinux));
+            assert_eq!(refused, Err(Refusal::OtherHost));
         }
     }
-    let svga = halves_with(Profile::Q35X86_64, Graphics::VmwareSvga, true, LINUX, &asks);
-    assert_eq!(svga, Err(Refusal::VmwareSvga));
+    for host in [LINUX, WINDOWS] {
+        let graphics = Graphics::VmwareSvga;
+        let svga = halves_with(Profile::Q35X86_64, graphics, true, host, &asks);
+        assert_eq!(svga, Err(Refusal::VmwareSvga));
+    }
+    let (arm64, graphics) = (Profile::VmappleArm64, Graphics::ReimsVgpu);
+    let on_windows = halves_with(arm64, graphics, true, WINDOWS, &asks);
+    assert_eq!(on_windows, Err(Refusal::Arm64));
     assert_eq!(
         Refusal::VmwareSvga.to_string(),
         "wireless gives a VM this host's Wi-Fi and Bluetooth through reims-vgpu's macOS drivers, \
@@ -173,9 +190,11 @@ fn an_arm64_vm_has_the_wifi_alone() {
         };
         let asks = Asks {
             nmcli: &nmcli,
+            adapters: &|| panic!("Windows' adapters"),
             adapter: &|| panic!("the adapter"),
             sharing: &|| panic!("the service"),
             qemu_has: &|device, _| device == WIFI_DEVICE,
+            takes_radio: &|_| panic!("the card's radio"),
         };
         let arm64 = Profile::VmappleArm64;
         let halves = halves_with(arm64, Graphics::ReimsVgpu, true, LINUX, &asks).unwrap();
@@ -241,6 +260,122 @@ fn a_missing_half_is_one_sentence() {
           reims-ctl bluetooth-sharing install installs it"
         ]
     );
+}
+
+/// What a VM gets of a Windows host whose Wi-Fi service answers `adapters`, its network on where
+/// `network`, on a QEMU whose card takes that host's radio where `takes`. Nothing of Linux's is
+/// asked.
+fn on_windows(adapters: Result<u32, u32>, network: bool, takes: bool) -> Halves {
+    let asks = Asks {
+        nmcli: &|args| panic!("{args:?}"),
+        adapters: &|| adapters,
+        adapter: &|| panic!("the adapter"),
+        sharing: &|| panic!("the service"),
+        qemu_has: &|_, _| panic!("Linux's card"),
+        takes_radio: &|radio| {
+            assert_eq!(radio, "native-wifi");
+            takes
+        },
+    };
+    let graphics = Graphics::ReimsVgpu;
+    halves_with(Profile::Q35X86_64, graphics, network, WINDOWS, &asks).unwrap()
+}
+
+/// A Windows host whose service lists an adapter gives its Wi-Fi alone; that there is no Bluetooth
+/// is not said of every start, but as wireless is turned on. Each thing in the way of the Wi-Fi
+/// keeps the toggle from being turned on, with what to do.
+#[test]
+fn a_windows_host_gives_its_wifi_alone() {
+    let given = on_windows(Ok(1), true, true);
+    assert_eq!(given.wifi, Ok(()));
+    assert_eq!(given.bluetooth, Err(NoBluetooth::Windows));
+    assert_eq!(refused(given), Ok(()));
+    assert!(missing(given).is_empty());
+
+    let not_running = "Windows' Wi-Fi service, WLAN AutoConfig, doesn't run: start it in Windows' \
+                       Services";
+    for (halves, no, why) in [
+        (
+            on_windows(Ok(0), true, true),
+            NoWifi::NoAdapter,
+            "Windows lists no Wi-Fi adapter on this PC: plug one in, or turn it on in Windows' \
+             Device Manager",
+        ),
+        // ERROR_SERVICE_NOT_ACTIVE, and RPC_S_SERVER_UNAVAILABLE.
+        (
+            on_windows(Err(1062), true, true),
+            NoWifi::ServiceOff,
+            not_running,
+        ),
+        (
+            on_windows(Err(1722), true, true),
+            NoWifi::ServiceOff,
+            not_running,
+        ),
+        (
+            on_windows(Err(126), true, true),
+            NoWifi::NoService,
+            "this Windows has no Wi-Fi service: a Windows Server has it once its Wireless LAN \
+             Service feature is added",
+        ),
+        (
+            on_windows(Ok(1), false, true),
+            NoWifi::NetworkOff,
+            "the VM's network is off, which its Wi-Fi uses too",
+        ),
+    ] {
+        assert_eq!(halves.wifi, Err(no));
+        assert_eq!(missing(halves), [format!("No Wi-Fi: {why}")]);
+        let refusal = refused(halves).unwrap_err();
+        assert_eq!(refusal, Refusal::NoWifi(no));
+        assert_eq!(
+            refusal.to_string(),
+            format!("wireless gives a VM this host's Wi-Fi, which can't be had here: {why}")
+        );
+    }
+    let old = on_windows(Ok(1), true, false);
+    assert_eq!(old.wifi, Err(NoWifi::OldQemu));
+}
+
+/// What is told as wireless is turned on: nothing on Linux; on Windows that it is Wi-Fi alone, and
+/// that Windows may ask for the location, where it asks for one and has it on.
+#[test]
+fn windows_own_ways_are_told_once() {
+    assert!(told_once_with(LINUX, None).is_empty());
+    let bluetooth = "No Bluetooth: on a Windows host, wireless gives a VM Wi-Fi only";
+    for location in [None, Some(false)] {
+        assert_eq!(told_once_with(WINDOWS, location), [bluetooth]);
+    }
+    assert_eq!(
+        told_once_with(WINDOWS, Some(true)),
+        [
+            bluetooth,
+            "Windows may ask whether QEMU, which runs the VM, may use your location, as Wi-Fi \
+             networks tell where a PC is: without a yes, macOS finds no networks"
+        ]
+    );
+}
+
+/// Where Windows' location is off, or Windows kept the networks from the VM's last run, a warning
+/// says where to look. The VM keeps its card, so it is no missing half.
+#[test]
+fn a_location_that_is_off_is_told() {
+    for location in [None, Some(true)] {
+        assert_eq!(no_networks(location, false), None);
+        assert_eq!(
+            no_networks(location, true).unwrap(),
+            "Windows showed the VM no Wi-Fi networks in its last run: check in Windows' Settings, \
+             under Privacy & security > Location, that location is on, for desktop apps and for QEMU"
+        );
+    }
+    for refused in [false, true] {
+        assert_eq!(
+            no_networks(Some(false), refused).unwrap(),
+            "Windows' location is off, and without it Windows may show macOS no Wi-Fi networks: \
+             turn it on in Windows' Settings, under Privacy & security > Location, for desktop apps \
+             too"
+        );
+    }
 }
 
 /// The two addresses follow the network card's in its last byte, past its end too, in QEMU's

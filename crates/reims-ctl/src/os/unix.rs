@@ -1159,6 +1159,17 @@ pub fn whpx_present() -> Option<bool> {
     None
 }
 
+/// The Wi-Fi adapters Windows' Wi-Fi service lists: none, as no other OS has it.
+pub fn wifi_adapters() -> Result<u32, u32> {
+    Ok(0)
+}
+
+/// Whether Windows' location is on, without which it shows programs no Wi-Fi networks: no other OS
+/// asks for it.
+pub fn wifi_location() -> Option<bool> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

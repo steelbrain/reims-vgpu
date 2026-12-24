@@ -1,11 +1,13 @@
 //! Wireless, `create|set --wireless`, off unless given: a VM on a Linux host gets the host's Wi-Fi
-//! and, an x86-64 one, its Bluetooth, which the host goes on using.
+//! and, an x86-64 one, its Bluetooth, which the host goes on using. An x86-64 VM on a Windows host
+//! gets its Wi-Fi.
 //!
 //! - **Wi-Fi** is QEMU's `reims-wlan`, the guest's Wi-Fi card, which scans and joins with the
-//!   host's radio through NetworkManager. The VM's network card stays, in its slot and with its
-//!   MAC, on the same user networking, which both cards share ([`crate::qemu`]): QEMU takes the
-//!   network card's link down while the guest is joined to a Wi-Fi network and gives it back 5 s
-//!   after that ends, so a guest on no Wi-Fi network has its wired one.
+//!   host's radio, on Linux through NetworkManager and on Windows through its own Wi-Fi service
+//!   ([`radio_of`]). The VM's network card stays, in its slot and with its MAC, on the same user
+//!   networking, which both cards share ([`crate::qemu`]): QEMU takes the network card's link down
+//!   while the guest is joined to a Wi-Fi network and gives it back 5 s after that ends, so a guest
+//!   on no Wi-Fi network has its wired one.
 //! - **Bluetooth** is QEMU's `usb-reims-bt`, a USB adapter whose radio is the host's, through the
 //!   host's sharing service ([`crate::bluetooth_sharing`]). macOS takes it for the Mac's own by
 //!   three names of its NVRAM, which each start writes ([`crate::opencore::match_bluetooth`]). Its
@@ -21,6 +23,13 @@
 //! (`reims_vgpu_wireless::station::network_manager`): a radio it manages, and polkit's plain yes
 //! for this session ([`NETWORK_CONTROL`], [`SCAN`]), which an active session at the host's seat
 //! has and one over SSH does not.
+//!
+//! Windows is asked whether its Wi-Fi service runs and lists an adapter
+//! ([`crate::os::wifi_adapters`]). From Windows 11 24H2 on it shows a program the networks near the
+//! PC only with the user's yes to its location, which it asks once for each program. So reims-ctl
+//! never looks for networks itself, which would have Windows ask about reims-ctl and not QEMU: it
+//! says beforehand that Windows may ask ([`told_once`]), and a VM without the yes keeps its card,
+//! whose every scan asks Windows again, with a sentence on where the switch is ([`no_networks`]).
 
 use crate::bluetooth_address::{self, Address};
 use crate::bluetooth_sharing::{self, State};
@@ -56,6 +65,12 @@ pub enum NoWifi {
     NoRadio,
     /// polkit does not give this session [`NETWORK_CONTROL`] and [`SCAN`] without a password.
     NotPermitted,
+    /// Windows has no Wi-Fi service, as a Windows Server without its feature.
+    NoService,
+    /// Windows' Wi-Fi service does not run, or does not answer.
+    ServiceOff,
+    /// Windows' Wi-Fi service lists no adapter.
+    NoAdapter,
     /// QEMU has no [`WIFI_DEVICE`] on the host's radio.
     OldQemu,
 }
@@ -75,6 +90,17 @@ impl std::fmt::Display for NoWifi {
                 "NetworkManager doesn't let this session change the host's networks without a \
                  password, as over SSH: start the VM from the host's own desktop"
             }
+            NoWifi::NoService => {
+                "this Windows has no Wi-Fi service: a Windows Server has it once its Wireless LAN \
+                 Service feature is added"
+            }
+            NoWifi::ServiceOff => {
+                "Windows' Wi-Fi service, WLAN AutoConfig, doesn't run: start it in Windows' Services"
+            }
+            NoWifi::NoAdapter => {
+                "Windows lists no Wi-Fi adapter on this PC: plug one in, or turn it on in Windows' \
+                 Device Manager"
+            }
             NoWifi::OldQemu => {
                 old = old_qemu();
                 &old
@@ -89,6 +115,8 @@ pub enum NoBluetooth {
     /// The VM is an arm64 one: the names by which macOS takes the adapter for the Mac's own are
     /// written to an OpenCore image, which it has none of, and no arm64 guest has used one.
     Arm64,
+    /// The host is Windows, which gives no program its adapter.
+    Windows,
     /// The host has no Bluetooth adapter.
     NoAdapter,
     /// The host's sharing service is not installed.
@@ -116,6 +144,9 @@ impl std::fmt::Display for NoBluetooth {
         let install = bluetooth_sharing::INSTALL;
         match self {
             NoBluetooth::Arm64 => f.write_str("arm64 VMs don't have it yet"),
+            NoBluetooth::Windows => {
+                f.write_str("on a Windows host, wireless gives a VM Wi-Fi only")
+            }
             NoBluetooth::NoAdapter => f.write_str("this host has no Bluetooth adapter"),
             NoBluetooth::NotInstalled => write!(
                 f,
@@ -144,25 +175,33 @@ fn old_qemu() -> String {
 /// Why a VM can't have wireless at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The host is not Linux.
-    NotLinux,
+    /// The host is neither Linux nor Windows.
+    OtherHost,
+    /// The VM is an arm64 one on a Windows host, where none has run with it.
+    Arm64,
     /// The VM is on VMware SVGA, whose OpenCore image has none of reims-vgpu's macOS drivers: the
     /// Wi-Fi card's is one of them, and RgfxGate, another, is what has macOS take the Bluetooth
     /// adapter as it is.
     VmwareSvga,
     /// Neither half can be had.
     Neither(NoWifi, NoBluetooth),
+    /// The host is Windows, and its Wi-Fi, the one half it gives, can't be had.
+    NoWifi(NoWifi),
 }
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const GIVES: &str = "wireless gives a VM this host's Wi-Fi and Bluetooth";
         match self {
-            Refusal::NotLinux => write!(
-                f,
-                "{GIVES}, and only Linux hosts have it yet, as it goes through Linux's \
-                 NetworkManager and Bluetooth"
-            ),
+            Refusal::OtherHost => {
+                write!(f, "{GIVES}, and only Linux and Windows hosts have it yet")
+            }
+            Refusal::Arm64 => {
+                write!(
+                    f,
+                    "{GIVES}, and on a Windows host only x86-64 VMs have it yet"
+                )
+            }
             Refusal::VmwareSvga => write!(
                 f,
                 "{GIVES} through reims-vgpu's macOS drivers, which a VM on VMware SVGA doesn't \
@@ -171,6 +210,10 @@ impl std::fmt::Display for Refusal {
             Refusal::Neither(wifi, bluetooth) => write!(
                 f,
                 "{GIVES}, and neither can be had here. Wi-Fi: {wifi}. Bluetooth: {bluetooth}"
+            ),
+            Refusal::NoWifi(wifi) => write!(
+                f,
+                "wireless gives a VM this host's Wi-Fi, which can't be had here: {wifi}"
             ),
         }
     }
@@ -245,12 +288,16 @@ fn answer(command: &mut Command, wait: Duration) -> Answer {
 /// How the host answers what [`halves_with`] asks of it.
 struct Asks<'a> {
     nmcli: &'a dyn Fn(&[&str]) -> Answer,
+    /// How many Wi-Fi adapters Windows lists, or its error ([`crate::os::wifi_adapters`]).
+    adapters: &'a dyn Fn() -> Result<u32, u32>,
     /// Whether it has a Bluetooth adapter.
     adapter: &'a dyn Fn() -> bool,
     /// How its sharing service stands.
     sharing: &'a dyn Fn() -> State,
     /// Whether the VM's QEMU has a device with a property of these names.
     qemu_has: &'a dyn Fn(&str, &str) -> bool,
+    /// Whether the VM's QEMU has a [`WIFI_DEVICE`] that takes this radio.
+    takes_radio: &'a dyn Fn(&str) -> bool,
 }
 
 /// What a VM of `profile` on `graphics` on `host`, whose network is on where `network_on`, would
@@ -265,12 +312,18 @@ fn halves(
     let qemu = crate::install::qemu_binary(profile).ok();
     let asks = Asks {
         nmcli: &nmcli,
+        adapters: &crate::os::wifi_adapters,
         adapter: &|| files.has_adapter(),
         sharing: &|| files.state(),
         // Without a QEMU the start fails on that.
         qemu_has: &|device, property| {
             qemu.as_ref().is_none_or(|q| {
                 crate::install::device_has_property(q, device, property) == Some(true)
+            })
+        },
+        takes_radio: &|radio| {
+            qemu.as_ref().is_none_or(|q| {
+                crate::install::device_property_says(q, WIFI_DEVICE, "radio", radio) == Some(true)
             })
         },
     };
@@ -285,8 +338,12 @@ fn halves_with(
     host: Host,
     asks: &Asks,
 ) -> Result<Halves, Refusal> {
-    if host.os != Os::Linux {
-        return Err(Refusal::NotLinux);
+    let windows = host.os == Os::Windows;
+    if !gives_wireless(profile, host.os) {
+        return Err(match windows {
+            true => Refusal::Arm64,
+            false => Refusal::OtherHost,
+        });
     }
     if graphics != Graphics::ReimsVgpu {
         return Err(Refusal::VmwareSvga);
@@ -294,6 +351,12 @@ fn halves_with(
     let wifi = || {
         if !network_on {
             return Err(NoWifi::NetworkOff);
+        }
+        if windows {
+            if !(asks.takes_radio)(radio_of(host.os)) {
+                return Err(NoWifi::OldQemu);
+            }
+            return windows_radio((asks.adapters)());
         }
         if !(asks.qemu_has)(WIFI_DEVICE, "wired") {
             return Err(NoWifi::OldQemu);
@@ -303,6 +366,9 @@ fn halves_with(
     let bluetooth = || {
         if profile == Profile::VmappleArm64 {
             return Err(NoBluetooth::Arm64);
+        }
+        if windows {
+            return Err(NoBluetooth::Windows);
         }
         if !(asks.adapter)() {
             return Err(NoBluetooth::NoAdapter);
@@ -321,6 +387,45 @@ fn halves_with(
         wifi: wifi(),
         bluetooth: bluetooth(),
     })
+}
+
+/// Whether a host of `os` gives a VM of `profile` any of its wireless.
+pub fn gives_wireless(profile: Profile, os: Os) -> bool {
+    match os {
+        Os::Linux => true,
+        Os::Windows => profile == Profile::Q35X86_64,
+        Os::Mac | Os::Other => false,
+    }
+}
+
+/// What a VM of `profile` with wireless on has of a host of `os`, as its summary says it.
+pub fn gives(profile: Profile, os: Os) -> &'static str {
+    match (profile, os) {
+        (Profile::VmappleArm64, _) | (_, Os::Windows) => "this host's Wi-Fi",
+        _ => "this host's Wi-Fi and Bluetooth",
+    }
+}
+
+/// The `radio` that has QEMU's [`WIFI_DEVICE`] use the Wi-Fi of a host of `os`.
+pub fn radio_of(os: Os) -> &'static str {
+    match os {
+        Os::Windows => "native-wifi",
+        _ => "network-manager",
+    }
+}
+
+/// Whether Windows has a radio for a VM, by how many adapters its Wi-Fi service lists or the error
+/// it gave ([`crate::os::wifi_adapters`]). One that is switched off is listed too: the guest has
+/// networks once it is on again.
+fn windows_radio(adapters: Result<u32, u32>) -> Result<(), NoWifi> {
+    /// ERROR_MOD_NOT_FOUND.
+    const NO_SERVICE: u32 = 126;
+    match adapters {
+        Ok(0) => Err(NoWifi::NoAdapter),
+        Ok(_) => Ok(()),
+        Err(NO_SERVICE) => Err(NoWifi::NoService),
+        Err(_) => Err(NoWifi::ServiceOff),
+    }
 }
 
 /// Whether the host's NetworkManager gives this session a radio: whether it runs, then whether it
@@ -393,6 +498,7 @@ pub fn check_vm(vm: &Vm, host: Host) -> Result<(), Refusal> {
 /// [`check`]'s refusal of what the host answered.
 fn refused(halves: Halves) -> Result<(), Refusal> {
     match (halves.wifi, halves.bluetooth) {
+        (Err(wifi), Err(NoBluetooth::Windows)) => Err(Refusal::NoWifi(wifi)),
         (Err(wifi), Err(bluetooth)) if !bluetooth.is_the_services() => {
             Err(Refusal::Neither(wifi, bluetooth))
         }
@@ -481,6 +587,11 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             let mut said = missing(halves);
             said.extend(arm64_macos(vm.config.profile, halves));
             said.extend(renewal.flatten());
+            if halves.wifi.is_ok() && host.os == Os::Windows {
+                let log = crate::runtime::run_log(&vm.qemu_log());
+                let refused = crate::runtime::last_run_has(&log, REFUSED);
+                said.extend(no_networks(crate::os::wifi_location(), refused));
+            }
             said
         }
         Some(Err(refusal)) => vec![format!("No Wi-Fi or Bluetooth of this host's: {refusal}")],
@@ -495,16 +606,66 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
 const ARM64_MACOS: &str = "Its Wi-Fi card works in macOS 26.6.2 only. macOS 27 and the others have \
                            no driver for it yet: they show no Wi-Fi and stay on the wired network";
 
-/// The halves a VM does without, a sentence each.
+/// The halves a VM does without, a sentence each, but for the Bluetooth no VM has on Windows, which
+/// is told as wireless is turned on ([`told_once`]).
 fn missing(halves: Halves) -> Vec<String> {
     let wifi = halves.wifi.err().map(|no| format!("No Wi-Fi: {no}"));
-    let bluetooth = (halves.bluetooth.err()).map(|no| format!("No Bluetooth: {no}"));
+    let bluetooth = halves
+        .bluetooth
+        .err()
+        .filter(|&no| no != NoBluetooth::Windows);
+    let bluetooth = bluetooth.map(|no| format!("No Bluetooth: {no}"));
     wifi.into_iter().chain(bluetooth).collect()
 }
 
 /// [`ARM64_MACOS`], for a VM of `profile` that has the card.
 fn arm64_macos(profile: Profile, halves: Halves) -> Option<String> {
     (profile == Profile::VmappleArm64 && halves.wifi.is_ok()).then(|| ARM64_MACOS.into())
+}
+
+/// What QEMU's log has, from the library, once Windows has refused it the networks.
+const REFUSED: &str = "Windows doesn't let this process see Wi-Fi networks";
+
+/// Where the user looks for Windows' location switches.
+const LOCATION: &str = "in Windows' Settings, under Privacy & security > Location";
+
+/// Why macOS may find no networks with a Windows host's Wi-Fi there, and what to look at: Windows
+/// `refused` them to the VM's last run, or its `location` is off ([`crate::os::wifi_location`]).
+fn no_networks(location: Option<bool>, refused: bool) -> Option<String> {
+    if location == Some(false) {
+        return Some(format!(
+            "Windows' location is off, and without it Windows may show macOS no Wi-Fi networks: \
+             turn it on {LOCATION}, for desktop apps too"
+        ));
+    }
+    refused.then(|| {
+        format!(
+            "Windows showed the VM no Wi-Fi networks in its last run: check {LOCATION}, that \
+             location is on, for desktop apps and for QEMU"
+        )
+    })
+}
+
+/// What to tell once, as wireless is turned on for `vm`, of a host's own ways with it: on Windows,
+/// that it is Wi-Fi alone, and that Windows may ask for the user's location.
+pub fn told_once(host: Host) -> Vec<String> {
+    told_once_with(host, crate::os::wifi_location())
+}
+
+/// [`told_once`], where Windows' location is `location`.
+fn told_once_with(host: Host, location: Option<bool>) -> Vec<String> {
+    if host.os != Os::Windows {
+        return Vec::new();
+    }
+    let mut said = vec![format!("No Bluetooth: {}", NoBluetooth::Windows)];
+    if location == Some(true) {
+        said.push(
+            "Windows may ask whether QEMU, which runs the VM, may use your location, as Wi-Fi \
+             networks tell where a PC is: without a yes, macOS finds no networks"
+                .into(),
+        );
+    }
+    said
 }
 
 /// The address `n` after the VM's network card's `mac`, in its last byte alone, as a Mac's Wi-Fi

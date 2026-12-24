@@ -1284,7 +1284,8 @@ pub struct Settings {
     pub network: Option<bool>,
     /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). Linux hosts:
     /// Wi-Fi in macOS 15 and 26, or an arm64 VM's 26.6.2, where NetworkManager runs it; Bluetooth
-    /// in x86-64 VMs, once the sharing service is installed (reims-ctl bluetooth-sharing install)
+    /// in x86-64 VMs, once the sharing service is installed (reims-ctl bluetooth-sharing install).
+    /// Windows hosts: x86-64 VMs only, Wi-Fi only, in macOS 26
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub wireless: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
@@ -2356,6 +2357,9 @@ fn set_up_wireless(vm: &Vm, host: Host) {
             Err(e) => eprintln!("warning: {e:#}"),
         }
     }
+    for w in crate::wireless::told_once(host) {
+        println!("{}: {w}", vm.name());
+    }
     tell_left_out(vm, host);
 }
 
@@ -2719,11 +2723,10 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     );
     // What of it the host lacks is among the VM's warnings (runtime::warnings).
     if c.wireless {
-        let what = match c.profile {
-            Profile::VmappleArm64 => "this host's Wi-Fi",
-            _ => "this host's Wi-Fi and Bluetooth",
-        };
-        add("wireless", what.into());
+        add(
+            "wireless",
+            crate::wireless::gives(c.profile, host.os).into(),
+        );
     }
     let named = |name: &str, id: String| match name {
         "" => id,
@@ -5413,7 +5416,7 @@ mod tests {
         let saved = || std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         let before = saved();
         let refused = set_t("--wireless").unwrap_err();
-        assert_eq!(refused.downcast_ref(), Some(&Refusal::NotLinux));
+        assert_eq!(refused.downcast_ref(), Some(&Refusal::OtherHost));
         assert_eq!(saved(), before);
 
         std::fs::write(dir.join(vm::CONFIG_FILE), config("wireless = true")).unwrap();
@@ -5434,8 +5437,7 @@ mod tests {
             crate::wireless::left_out(&vm, mac),
             [
                 "No Wi-Fi or Bluetooth of this host's: wireless gives a VM this host's Wi-Fi and \
-              Bluetooth, and only Linux hosts have it yet, as it goes through Linux's \
-              NetworkManager and Bluetooth"
+              Bluetooth, and only Linux and Windows hosts have it yet"
             ]
         );
         assert_eq!(crate::wireless::given(&vm, mac), Default::default());

@@ -812,6 +812,103 @@ pub fn whpx_present() -> Option<bool> {
     Some(hr >= 0 && u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) != 0)
 }
 
+/// How many Wi-Fi adapters Windows' Wi-Fi service (WLAN AutoConfig) lists, one that is switched off
+/// among them; or Windows' error: ERROR_MOD_NOT_FOUND where Windows has no such service, as a Windows
+/// Server without its feature, and ERROR_SERVICE_NOT_ACTIVE where it does not run. The DLL is loaded
+/// here, not linked, as [`whpx_present`]'s is. Neither call is one Windows asks the user's location
+/// for, so it asks nothing about reims-ctl.
+pub fn wifi_adapters() -> Result<u32, u32> {
+    use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, HANDLE};
+    use windows_sys::Win32::NetworkManagement::WiFi::WLAN_INTERFACE_INFO_LIST;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::core::PCSTR;
+    type Void = core::ffi::c_void;
+    type Open = unsafe extern "system" fn(u32, *const Void, *mut u32, *mut HANDLE) -> u32;
+    type List =
+        unsafe extern "system" fn(HANDLE, *const Void, *mut *mut WLAN_INTERFACE_INFO_LIST) -> u32;
+    type Free = unsafe extern "system" fn(*const Void);
+    type Close = unsafe extern "system" fn(HANDLE, *const Void) -> u32;
+    let dll = wide("wlanapi.dll");
+    // SAFETY: a NUL-terminated name; the module stays loaded for the process's life.
+    let module = unsafe {
+        LoadLibraryExW(
+            dll.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(ERROR_MOD_NOT_FOUND);
+    }
+    let function = |name: &std::ffi::CStr| {
+        // SAFETY: a NUL-terminated name in a loaded module.
+        unsafe { GetProcAddress(module, name.as_ptr() as PCSTR) }.ok_or(ERROR_MOD_NOT_FOUND)
+    };
+    // SAFETY: wlanapi.h's signatures of the four.
+    let (open, list, free, close) = unsafe {
+        (
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Open>(function(
+                c"WlanOpenHandle",
+            )?),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, List>(function(
+                c"WlanEnumInterfaces",
+            )?),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Free>(function(
+                c"WlanFreeMemory",
+            )?),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Close>(function(
+                c"WlanCloseHandle",
+            )?),
+        )
+    };
+    let (mut version, mut client) = (0u32, std::ptr::null_mut());
+    // SAFETY: version 2 is Windows Vista's and later's; the call fills `version` and `client`.
+    let opened = unsafe { open(2, std::ptr::null(), &mut version, &mut client) };
+    if opened != 0 {
+        return Err(opened);
+    }
+    let mut adapters = std::ptr::null_mut();
+    // SAFETY: `client` is open; the list is the service's own until it is freed, and holds its
+    // count first.
+    unsafe {
+        let listed = list(client, std::ptr::null(), &mut adapters);
+        let count = if listed == 0 && !adapters.is_null() {
+            let count = (*adapters).dwNumberOfItems;
+            free(adapters.cast());
+            Ok(count)
+        } else {
+            Err(listed)
+        };
+        close(client, std::ptr::null());
+        count
+    }
+}
+
+/// Whether the switches of Windows' location that a program outside its Store is under are on, as
+/// far as they were ever set: the PC's ("Location services"), the user's for apps, and the user's for
+/// desktop apps. Without it Windows, from 11 24H2 on, shows a program no Wi-Fi networks. None on an
+/// older Windows, which asks for none. It only reads them; Windows may refuse a program all the same.
+pub fn wifi_location() -> Option<bool> {
+    const ASKS_FROM_BUILD: u32 = 26100;
+    const SWITCHES: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+    let windows = Key::local_machine(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")?;
+    let build = windows.strings("", "CurrentBuildNumber");
+    if build.first()?.parse::<u32>().ok()? < ASKS_FROM_BUILD {
+        return None;
+    }
+    let off = |key: Option<Key>, sub| {
+        key.is_some_and(|k| k.strings(sub, "Value").iter().any(|v| v == "Deny"))
+    };
+    Some(
+        !(off(Key::local_machine(SWITCHES), "")
+            || off(Key::current_user(SWITCHES), "")
+            || off(Key::current_user(SWITCHES), "NonPackaged")),
+    )
+}
+
 /// Whether Windows has a sound output device and a recording device, as waveOut and waveIn count
 /// them. QEMU's DirectSound opens the default of each as its voices start.
 pub fn sound_devices() -> super::SoundDevices {
@@ -996,11 +1093,26 @@ struct Key(windows_sys::Win32::System::Registry::HKEY);
 impl Key {
     /// `path` under `HKEY_LOCAL_MACHINE`.
     fn local_machine(path: &str) -> Option<Key> {
-        use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, KEY_READ, RegOpenKeyExW};
+        Key::open(
+            windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            path,
+        )
+    }
+
+    /// `path` under `HKEY_CURRENT_USER`.
+    fn current_user(path: &str) -> Option<Key> {
+        Key::open(
+            windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+            path,
+        )
+    }
+
+    fn open(root: windows_sys::Win32::System::Registry::HKEY, path: &str) -> Option<Key> {
+        use windows_sys::Win32::System::Registry::{KEY_READ, RegOpenKeyExW};
         let path = wide(path);
         let mut key = std::ptr::null_mut();
         // SAFETY: path is NUL-terminated, and the call fills `key`.
-        let r = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) };
+        let r = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ, &mut key) };
         (r == 0).then_some(Key(key))
     }
 
@@ -1463,6 +1575,14 @@ mod tests {
         let mut c = Command::new(cmd);
         c.args(["/c", &format!("ping -n {} 127.0.0.1", secs + 1)]);
         c
+    }
+
+    /// Windows' Wi-Fi service and its location switches are asked without a crash, whatever this
+    /// host has: an error of the service is one of Windows' numbers.
+    #[test]
+    fn the_wifi_questions_are_answered() {
+        assert!(wifi_adapters().map_or_else(|error| error != 0, |count| count < 100));
+        wifi_location();
     }
 
     /// The null device, as a detached process's log.
