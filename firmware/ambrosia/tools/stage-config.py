@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage our configuration's bundle for Ambrosia, which the Makefile's config-bundle target packs.
 
-    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [WLAN WLAN15 WLAN14]
+    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [[WLAN_AWDL] WLAN WLAN15 WLAN14]
     stage-config.py --identifiers
 
 OUT is written afresh: CONFIG, the config.plist that names the module, with a Kernel > Add entry
@@ -46,6 +46,9 @@ WLAN = [
     ("REIMS_WLAN15", "ReimsWlan15.kext", "ai.aneesiqbal.ReimsWlan15"),
     ("REIMS_WLAN14", "ReimsWlan14.kext", "ai.aneesiqbal.ReimsWlan14"),
 ]
+# The driver with AWDL, for macOS 26, which a guest whose card has that link is given right before
+# those: it takes the card on the release it knows.
+WLAN_AWDL = [("REIMS_WLAN_AWDL", "ReimsWlanAwdl.kext", "ai.aneesiqbal.ReimsWlanAwdl")]
 
 # The names of the displays' nodes under /arm-io, display i's the i-th, the ones ReimsGraphics looks
 # for (ReimsGraphicsMobile.cpp, attachMobileNode): one for each display a device can have
@@ -126,8 +129,9 @@ def main(argv):
     patches = None
     if argv[1:2] == ["--patches"] and len(argv) > 2:
         patches, argv = argv[2], argv[:1] + argv[3:]
-    kexts = KEXTS + (WLAN if len(argv) == 4 + len(KEXTS) + len(WLAN) else [])
-    if len(argv) != 4 + len(kexts):
+    sets = [KEXTS, KEXTS + WLAN, KEXTS + WLAN_AWDL + WLAN]
+    kexts = next((s for s in sets if len(argv) == 4 + len(s)), None)
+    if kexts is None:
         print("usage: " + __doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     out, config, module = argv[1:4]

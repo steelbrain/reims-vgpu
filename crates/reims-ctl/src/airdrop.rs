@@ -13,6 +13,10 @@
 //!
 //! macOS calls AirDrop ready only with Wi-Fi and Bluetooth both on, so a VM that gets one of the
 //! two has none. What is missing is looked for anew at each start ([`here`]).
+//!
+//! An arm64 VM is given the same link by the same rule, with its own driver
+//! ([`crate::prebuilt::ambrosia_bundle`]), and is told what [`ARM64`] says: no file has been sent
+//! to one or from one yet.
 
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
@@ -32,6 +36,9 @@ pub const PROPERTY: &str = "awdl";
 /// AirDrop's settings that needs no Apple Account.
 const WORKS_IN: &str = "It works in macOS 26.7.2 for now, with AirDrop set to Everyone.";
 
+/// What is said of an arm64 VM, whatever it is given.
+const ARM64: &str = "arm64 VMs don't have it yet";
+
 /// What the service's program says of this computer's Wi-Fi card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -44,8 +51,6 @@ pub struct Card {
 /// Why a VM has no AirDrop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
-    /// The VM is an arm64 one, for which there is no driver.
-    Arm64,
     /// The host's card can't, as its [`Card`] says.
     Card,
     /// The VM gets no Wi-Fi of the host's or no Bluetooth of its.
@@ -69,7 +74,6 @@ impl std::fmt::Display for No {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let install = bluetooth_sharing::INSTALL;
         match self {
-            No::Arm64 => f.write_str("arm64 VMs don't have it yet"),
             No::Card => f.write_str("this computer's Wi-Fi card can't do it"),
             No::NeedsBoth => f.write_str(
                 "it needs both this host's Wi-Fi and its Bluetooth, and the VM doesn't get both",
@@ -96,6 +100,8 @@ impl std::fmt::Display for No {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AirDrop {
     card: Card,
+    /// Whether the VM is an arm64 one.
+    arm64: bool,
     /// Whether the VM is given it.
     pub given: Result<(), No>,
 }
@@ -104,20 +110,25 @@ impl AirDrop {
     /// How it stands for a VM of `profile` that gets `halves` of a host with `card`, on which its
     /// service stands as `sharing` says. What can't be mended comes first.
     fn with(profile: Profile, halves: Halves, card: Card, sharing: &dyn Fn() -> State) -> AirDrop {
-        let given = if profile == Profile::VmappleArm64 {
-            Err(No::Arm64)
-        } else if !card.can {
+        let given = if !card.can {
             Err(No::Card)
         } else if halves.wifi.is_err() || halves.bluetooth.is_err() {
             Err(No::NeedsBoth)
         } else {
             served(sharing())
         };
-        AirDrop { card, given }
+        AirDrop {
+            card,
+            arm64: profile == Profile::VmappleArm64,
+            given,
+        }
     }
 
     /// Whether the VM has it, and why not, as `reims-ctl show` says it.
     pub fn says(&self) -> String {
+        if self.arm64 {
+            return ARM64.into();
+        }
         match self.given {
             Ok(()) => format!("{} {WORKS_IN}", self.card.says),
             Err(No::Card) => self.card.says.clone(),
@@ -155,8 +166,11 @@ pub fn here(profile: Profile, host: Host, qemu: &Path, halves: Halves) -> Option
 
 /// What keeps AirDrop from a VM as [`here`] says, where that is its service, which the user can
 /// have mended. The card is asked only where that service is not at hand, so this may be asked as
-/// often as an interface draws.
+/// often as an interface draws. Of an arm64 VM nothing is said ([`ARM64`]).
 pub fn lacks_the_service(profile: Profile, host: Host, qemu: &Path, halves: Halves) -> Option<No> {
+    if profile == Profile::VmappleArm64 {
+        return None;
+    }
     program(host, qemu)?;
     if bluetooth_sharing::Files::host().airdrop_state() == State::Ready {
         return None;

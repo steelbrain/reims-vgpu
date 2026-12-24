@@ -2792,6 +2792,16 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(devices[devices.len() - 2], wifi);
         assert!(devices[devices.len() - 1].starts_with("loader,"));
+        // With AirDrop's link the card names its service's socket, and nothing else changes.
+        let mut with_link = ctx(true);
+        with_link.wireless.airdrop = true;
+        let linked = invocation(&vm, &with_link).unwrap().args;
+        let new: Vec<_> = linked.iter().filter(|x| !both.contains(x)).collect();
+        assert_eq!(
+            new,
+            [&format!("{wifi},awdl=/run/reims-vgpu-awdl-radio/guests")]
+        );
+        assert_eq!(linked.len(), both.len());
         vm.config.network.enabled = false;
         assert_eq!(args(&vm, true), args(&vm, false));
     }

@@ -34,6 +34,7 @@
 use crate::host::{Host, Os, Profile};
 use crate::opencore::Named;
 use crate::paths::real;
+use crate::prebuilt::WifiDrivers;
 use crate::qemu::{self, Ctx, Invocation};
 use crate::qmp;
 use crate::vm::{DEFAULT_STOP_TIMEOUT, DiskController, Graphics, ImageFormat, Q35, Vm};
@@ -1810,26 +1811,30 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
         );
     }
     let kvm = vm.config.profile.accel(host) == "kvm";
+    let wireless = crate::wireless::given(vm, host);
     let bundle = match vm.config.profile {
-        Profile::VmappleArm64 => crate::prebuilt::ambrosia_bundle(vm, kvm)?,
+        Profile::VmappleArm64 => {
+            let drivers = WifiDrivers::of(vm.config.wireless, wireless.airdrop);
+            crate::prebuilt::ambrosia_bundle(vm, kvm, drivers)?
+        }
         Profile::Q35X86_64 => PathBuf::new(),
     };
     let rom = graphics_rom(vm)?;
-    Ok(context_of(vm, host, qemu, &backends, bundle, rom))
+    Ok(context_of(vm, host, qemu, &backends, wireless, bundle, rom))
 }
 
-/// [`context_but_gpu`] of a VM on `qemu`, built with the audio `backends`, with its arm64
-/// `bundle`, empty for an x86-64 VM, and its option `rom`.
+/// [`context_but_gpu`] of a VM on `qemu`, built with the audio `backends`, that is given `wireless`
+/// of the host's, with its arm64 `bundle`, empty for an x86-64 VM, and its option `rom`.
 fn context_of(
     vm: &Vm,
     host: Host,
     qemu: PathBuf,
     backends: &[String],
+    wireless: crate::wireless::Given,
     bundle: PathBuf,
     rom: PathBuf,
 ) -> Ctx {
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
-    let wireless = crate::wireless::given(vm, host);
     Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
@@ -2018,12 +2023,24 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
     let ctx = context_but_gpu(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let kvm = vm.config.profile.accel(host) == "kvm";
+        let wireless = crate::wireless::given(vm, host);
         let bundle = match vm.config.profile {
-            Profile::VmappleArm64 => crate::prebuilt::ambrosia_bundle_path(vm, kvm),
+            Profile::VmappleArm64 => {
+                let drivers = WifiDrivers::of(vm.config.wireless, wireless.airdrop);
+                crate::prebuilt::ambrosia_bundle_path(vm, kvm, drivers)
+            }
             Profile::Q35X86_64 => None,
         };
         let rom = graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path());
-        context_of(vm, host, qemu, &[], bundle.unwrap_or_default(), rom)
+        context_of(
+            vm,
+            host,
+            qemu,
+            &[],
+            wireless,
+            bundle.unwrap_or_default(),
+            rom,
+        )
     });
     // With the guest's kexts its OpenCore image holds once the start's prepare has renewed it.
     let held = || crate::opencore::holds_guest_kexts_once_prepared(vm);
@@ -4827,7 +4844,15 @@ mod tests {
                     })
                     .collect();
                 let none = PathBuf::new();
-                let mut ctx = context_of(&vm, host, qemu.clone(), &backends, none.clone(), none);
+                let mut ctx = context_of(
+                    &vm,
+                    host,
+                    qemu.clone(),
+                    &backends,
+                    Default::default(),
+                    none.clone(),
+                    none,
+                );
                 ctx.headless = true;
                 let mut run = qemu::invocation(&vm, &ctx).unwrap();
                 for a in &mut run.args {

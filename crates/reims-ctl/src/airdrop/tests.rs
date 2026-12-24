@@ -37,11 +37,6 @@ fn each_thing_in_the_way_is_told_as_itself() {
     let install = "reims-ctl bluetooth-sharing install";
     for (airdrop, no, says) in [
         (
-            of(Profile::VmappleArm64, no_bluetooth, true, State::Ready),
-            No::Arm64,
-            "arm64 VMs don't have it yet".into(),
-        ),
-        (
             of(x86, no_bluetooth, false, State::NotInstalled),
             No::Card,
             card(false).says,
@@ -84,6 +79,31 @@ fn each_thing_in_the_way_is_told_as_itself() {
         assert_eq!(airdrop.says(), says);
         let services = says.contains(install);
         assert_eq!(no.is_the_services(), services, "{no:?}");
+    }
+}
+
+/// An arm64 VM is given the link where an x86-64 one is, and only there. It is told of no AirDrop
+/// either way, nor of what an installed service would give it.
+#[test]
+fn an_arm64_vm_has_the_link_by_the_same_rule_and_is_told_of_no_airdrop() {
+    let no_bluetooth = Halves {
+        bluetooth: Err(NoBluetooth::Arm64),
+        ..BOTH
+    };
+    for (halves, can, sharing) in [
+        (BOTH, true, State::Ready),
+        (no_bluetooth, true, State::Ready),
+        (BOTH, false, State::Ready),
+        (BOTH, true, State::NotInstalled),
+    ] {
+        let of = |profile| AirDrop::with(profile, halves, card(can), &|| sharing);
+        let arm64 = of(Profile::VmappleArm64);
+        assert_eq!(arm64.given, of(Profile::Q35X86_64).given);
+        assert_eq!(
+            arm64.given.is_ok(),
+            halves == BOTH && can && sharing == State::Ready
+        );
+        assert_eq!(arm64.says(), "arm64 VMs don't have it yet");
     }
 }
 
@@ -153,6 +173,8 @@ fn an_install_without_a_part_says_nothing_of_it() {
     assert_eq!(super::card(on(Os::Linux), &bin("older")), None);
     let x86 = Profile::Q35X86_64;
     let arm64 = here(Profile::VmappleArm64, on(Os::Linux), &bin("whole"), BOTH);
-    assert_eq!(arm64.unwrap().given, Err(No::Arm64));
+    assert_eq!(arm64.unwrap().says(), ARM64);
+    let lacks = |p| lacks_the_service(p, on(Os::Linux), &bin("whole"), BOTH);
+    assert_eq!(lacks(Profile::VmappleArm64), None);
     assert_eq!(here(x86, on(Os::Linux), &bin("older"), BOTH), None);
 }

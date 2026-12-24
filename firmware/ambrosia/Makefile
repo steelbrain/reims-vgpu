@@ -13,13 +13,14 @@
 #                config.plist first, as Ambrosia reads it
 #   make config-bundle GRAFT=<Graft.kext> REIMS_GRAPHICS=<ReimsGraphics.kext>
 #                      RGFXGATE=<RgfxGate.kext> \
-#                      [REIMS_WLAN=<ReimsWlan.kext> REIMS_WLAN15=<ReimsWlan15.kext>
+#                      [[REIMS_WLAN_AWDL=<ReimsWlanAwdl.kext>] \
+#                      REIMS_WLAN=<ReimsWlan.kext> REIMS_WLAN15=<ReimsWlan15.kext>
 #                      REIMS_WLAN14=<ReimsWlan14.kext>]
 #                build/Config.cpio, our configuration: the bundle's config.plist with a
 #                Kernel > Add entry for each kext, in that order, and the displays' nodes
 #                (Graphics > DisplayNode, a list of names, which Ambrosia takes from its
 #                interface's revision 2 on and refuses before), and the kexts under Kexts/
-#                (tools/stage-config.py). Each but the last three, for a guest with
+#                (tools/stage-config.py). Each but the Wi-Fi card's, for a guest with
 #                QEMU's Wi-Fi card, must be given, and each must be a kext bundle
 #                with the identifier its role expects and an arm64e executable; where one
 #                is not, the target names it and why, and writes no bundle. KVM=1 adds
@@ -71,7 +72,7 @@ config-bundle: $(BUILD)/ReimsGraphics.elf
 	rm -f $(BUILD)/Config.cpio
 	python3 -I -B tools/stage-config.py $(if $(filter 1,$(KVM)),--patches kvm.plist) \
 		$(BUILD)/config config.plist $(BUILD)/ReimsGraphics.elf \
-		"$(GRAFT)" "$(REIMS_GRAPHICS)" "$(RGFXGATE)" $(if $(REIMS_WLAN)$(REIMS_WLAN15)$(REIMS_WLAN14),"$(REIMS_WLAN)" "$(REIMS_WLAN15)" "$(REIMS_WLAN14)")
+		"$(GRAFT)" "$(REIMS_GRAPHICS)" "$(RGFXGATE)" $(if $(REIMS_WLAN_AWDL),"$(REIMS_WLAN_AWDL)") $(if $(REIMS_WLAN_AWDL)$(REIMS_WLAN)$(REIMS_WLAN15)$(REIMS_WLAN14),"$(REIMS_WLAN)" "$(REIMS_WLAN15)" "$(REIMS_WLAN14)")
 	cd $(BUILD)/config && { echo config.plist; echo Drivers/ReimsGraphics.elf; \
 		find Kexts -type f | LC_ALL=C sort; } | cpio -o -H newc > ../Config.cpio
 

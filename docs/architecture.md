@@ -589,8 +589,10 @@ messages an adapter's firmware causes.
   puts them in a VM's OpenCore image at the first start that gives the VM AirDrop, and leaves them
   there once the host has no AirDrop for it, so that an image is not made again each time a card or
   the service comes or goes: the kext then drives the card for Wi-Fi alone, with no `awdl0`. The
-  arm64e set has one, for macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl
-  does not give it to an arm64 VM yet.
+  arm64e set has one, for macOS 26.6, whose classes are x86-64's with other slot numbers. reims-ctl
+  makes an arm64 VM's bundle for each start, and places it there right before the plain ones where
+  the start gives the VM the link: with a card and a service that can do it, and with both the
+  host's Wi-Fi and its Bluetooth, which macOS wants for AirDrop.
 - **macOS 14 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
   answers what network is joined and how a join ended, and tells of its end itself
   (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio
