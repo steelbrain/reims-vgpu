@@ -60,6 +60,7 @@ mod bus;
 mod follow;
 mod networks;
 mod objects;
+mod strength;
 #[cfg(test)]
 mod tests;
 

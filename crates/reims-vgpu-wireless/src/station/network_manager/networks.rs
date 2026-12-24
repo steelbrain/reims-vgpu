@@ -1,6 +1,7 @@
 //! What macOS is told of an access point, from what NetworkManager says of it. NetworkManager
 //! passes no beacon on, so what it leaves out is worked out here, or set where nothing tells:
-//! - the signal: it gives percent, made from dBm by a formula of its own, which is turned round;
+//! - the signal: it gives percent, made from dBm by formulas of its own, which are turned round
+//!   ([`strength`]);
 //! - the noise: 0, "not said", for which the guest is told a usual one; the beacon interval: 100,
 //!   what access points come set to;
 //! - the middle of the width: 5 and 6 GHz have one block of each width a channel can lie in. On
@@ -16,15 +17,10 @@
 use super::super::host::{block, channel, coding};
 use super::super::{Band, Generation, Name, Network, Quality, Security};
 use super::objects::{ACCESS_POINT, Objects};
+use super::strength;
 
 /// NM80211Mode: a network with access points, which a station joins.
 pub(super) const MODE_STATION: i64 = 2;
-
-/// dBm from percent: NetworkManager makes percent so, -40 dBm and above being 100.
-fn signal(percent: i64) -> i16 {
-    let lost = 100 - percent.clamp(0, 100) as i16;
-    -40 - (lost * 3 + 4) / 5
-}
 
 /// How a network admits a station, by its NM80211ApFlags and NM80211ApSecurityFlags; None for
 /// one that macOS cannot ask the key of.
@@ -94,7 +90,7 @@ pub(super) fn heard(objects: &Objects, path: &str) -> Option<Heard> {
             channel,
             center,
             width,
-            signal: signal(number("Strength")),
+            signal: strength::heard(number("Strength")),
             noise: 0,
             beacon_interval: 100,
             security: security.unwrap_or(Security::Wpa2),
@@ -131,19 +127,6 @@ pub(super) fn quality(heard: &Heard, kbps: i64) -> Quality {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// NetworkManager's own formula, `nm_wifi_utils_level_to_quality` of its source, 1.58.1.
-    fn percent(dbm: i32) -> i64 {
-        let lost = (dbm.clamp(-100, -40) + 40).abs();
-        i64::from(100 - (100.0 * f64::from(lost) / 60.0) as i32)
-    }
-
-    #[test]
-    fn signal_is_the_dbm_percent_was_made_of() {
-        for dbm in -100..=-40 {
-            assert_eq!(i32::from(signal(percent(dbm))), dbm);
-        }
-    }
 
     #[test]
     fn security_by_its_flags() {

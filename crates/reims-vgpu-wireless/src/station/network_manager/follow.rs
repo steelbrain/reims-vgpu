@@ -15,7 +15,8 @@ use super::super::{
 use super::Refusal;
 use super::bus::{self, Arg, BUS, Head, Message, Value};
 use super::networks::{self, Heard, MODE_STATION};
-use super::objects::{ACTIVE, DEVICE, Objects, PROFILE, WIRELESS};
+use super::objects::{ACCESS_POINT, ACTIVE, DEVICE, Objects, PROFILE, WIRELESS};
+use super::strength::Strength;
 
 /// NetworkManager's name, and its main interface's.
 pub(super) const MANAGER: &str = "org.freedesktop.NetworkManager";
@@ -40,6 +41,10 @@ const JOIN_WITHIN: Duration = Duration::from_secs(28);
 /// matter of seconds, and no longer than the host has to be without.
 const REPLACE_WITHIN: Duration = Duration::from_secs(15);
 const QUALITY_EVERY: Duration = Duration::from_secs(5);
+/// The log is told of the link's signal where it has changed by this many dB, and not so soon after
+/// it was told last.
+const SAID_BY: u16 = 6;
+const SAID_APART: Duration = Duration::from_secs(60);
 
 /// While this many calls have no answer, nothing more is asked for the guest: NetworkManager and
 /// the bus, which has a bound of its own on them, are the host's too.
@@ -213,6 +218,12 @@ pub(super) struct Follower {
     quality: Option<Instant>,
     /// The host's Wi-Fi link is up ([`Follower::linked`]).
     link: bool,
+    /// The signal of that link, while the radio is connected.
+    strength: Option<Strength>,
+    /// NetworkManager's objects have just been read: a link among them is not new.
+    read: bool,
+    /// The signal the log has, and since when.
+    said: Option<(Instant, i16)>,
     scan: Option<Scan>,
     scans: Scans,
     kept: Kept,
@@ -251,6 +262,9 @@ impl Follower {
             addressless: Vec::new(),
             quality: None,
             link: false,
+            strength: None,
+            read: false,
+            said: None,
             scan: None,
             scans: Scans::default(),
             kept: Kept::default(),
@@ -486,6 +500,7 @@ impl Follower {
             Call::Objects => match answer.ok().and_then(|args| args.into_iter().next()) {
                 Some(objects) => {
                     self.objects = Objects::all(objects);
+                    self.read = true;
                     self.owner = message.head.sender.clone();
                 }
                 None => self.absent = true,
@@ -616,6 +631,12 @@ impl Follower {
                 // Before NetworkManager's first scan ever it says -1, and then the time the
                 // scan starts; each time after that is a scan's end.
                 let first = self.objects.number(path, WIRELESS, "LastScan") == Some(-1);
+                if of == ACCESS_POINT
+                    && values.at("Strength").is_some()
+                    && let Some(strength) = self.strength.as_mut().filter(|s| s.point == *path)
+                {
+                    strength.written();
+                }
                 self.objects.changed(path, &of, values);
                 if scanned {
                     self.scans.ended(now);
@@ -739,7 +760,7 @@ impl Follower {
             return Standing::Down;
         }
         let point = self.objects.object(radio, WIRELESS, "ActiveAccessPoint");
-        match point.and_then(|point| networks::heard(&self.objects, point)) {
+        match point.and_then(|point| self.point(point)) {
             Some(heard) if !heard.network.name.bytes().is_empty() => Standing::Up {
                 heard,
                 active: active.to_owned(),
@@ -774,6 +795,7 @@ impl Follower {
             return;
         }
         self.choose();
+        self.on(now);
         // A link its user ends, or that makes way for another, has the radio's state change first.
         let link = self.linked();
         let had = std::mem::replace(&mut self.link, link);
@@ -868,10 +890,55 @@ impl Follower {
         !self.linked() && self.device("State") == CONNECTED
     }
 
+    /// Goes by the access point the radio is on, once it is connected.
+    fn on(&mut self, now: Instant) {
+        let old = std::mem::take(&mut self.read);
+        let radio = self.radio.as_ref();
+        let point = radio
+            .filter(|_| self.device("State") == CONNECTED)
+            .and_then(|radio| self.objects.object(radio, WIRELESS, "ActiveAccessPoint"));
+        if point != self.strength.as_ref().map(|strength| &strength.point[..]) {
+            self.strength = point.map(|point| Strength::new(point, old, now));
+        }
+    }
+
+    fn percent(&self, point: &str) -> i64 {
+        let percent = self.objects.number(point, ACCESS_POINT, "Strength");
+        percent.unwrap_or(0)
+    }
+
+    /// The access point `path`, with the link's signal where the radio is on it.
+    fn point(&self, path: &str) -> Option<Heard> {
+        let mut heard = networks::heard(&self.objects, path)?;
+        if let Some(strength) = self.strength.as_ref().filter(|s| s.point == path) {
+            heard.network.signal = strength.signal(self.percent(path));
+        }
+        Some(heard)
+    }
+
+    /// Reads the link's signal, which the log is told of as it changes.
+    fn measure(&mut self, now: Instant) {
+        let Some(mut strength) = self.strength.take() else {
+            return;
+        };
+        let percent = self.percent(&strength.point);
+        strength.read(percent, now);
+        let signal = strength.signal(percent);
+        self.strength = Some(strength);
+        let known = self.said.is_some_and(|(then, said)| {
+            now.duration_since(then) < SAID_APART || said.abs_diff(signal) < SAID_BY
+        });
+        if !known {
+            self.said = Some((now, signal));
+            log::info!(target: "reims_vgpu::station",
+                "station: the signal of the host's Wi-Fi link is {signal} dBm");
+        }
+    }
+
     fn quality_now(&self) -> Option<Quality> {
         let radio = self.radio.as_ref()?;
         let point = self.objects.object(radio, WIRELESS, "ActiveAccessPoint")?;
-        let heard = networks::heard(&self.objects, point)?;
+        let heard = self.point(point)?;
         let rate = self.objects.number(radio, WIRELESS, "Bitrate").unwrap_or(0);
         Some(networks::quality(&heard, rate))
     }
@@ -959,7 +1026,7 @@ impl Follower {
             .iter()
             .filter_map(|point| {
                 let path = point.text()?;
-                Some((path, networks::heard(&self.objects, path)?))
+                Some((path, self.point(path)?))
             })
     }
 
@@ -1484,8 +1551,11 @@ impl Follower {
         }
         if self.quality.is_some_and(|due| due <= now) {
             self.quality = Some(now + QUALITY_EVERY);
-            if let Some(quality) = self.quality_now().filter(|_| self.linked()) {
-                (self.reports)(Report::Quality(quality));
+            if self.linked() {
+                self.measure(now);
+                if let Some(quality) = self.quality_now() {
+                    (self.reports)(Report::Quality(quality));
+                }
             }
         }
     }

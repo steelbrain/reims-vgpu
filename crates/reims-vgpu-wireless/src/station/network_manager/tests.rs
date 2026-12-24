@@ -1611,11 +1611,14 @@ fn a_connection_says_every_five_seconds_how_it_does() {
         Some(played.now + Duration::from_secs(5))
     );
     played.after(Duration::from_secs(5));
-    // 80 % is -52 dBm.
-    assert_eq!(played.reports(), ["quality -52 dBm 433300 kbit/s"]);
+    // 80 % of the link is -40 dBm.
+    assert_eq!(played.reports(), ["quality -40 dBm 433300 kbit/s"]);
     played.change(ATTIC, POINT, &[("Strength", Arg::Byte(50))]);
     played.change(RADIO, WIRELESS, &[("Bitrate", Arg::Word(0))]);
     assert_eq!(played.reports(), [""; 0]);
+    played.after(Duration::from_secs(5));
+    // One weak figure may be one weak frame.
+    assert_eq!(played.reports(), ["quality -40 dBm 866700 kbit/s"]);
     played.after(Duration::from_secs(5));
     assert_eq!(played.reports(), ["quality -70 dBm 866700 kbit/s"]);
 
@@ -1824,15 +1827,69 @@ fn macos_is_told_a_noise_under_every_signal() {
     // Loft is as weak as NetworkManager says it.
     objects[2].1[0].1[9].1 = Arg::Byte(0);
     played.answer_all(YES, &objects);
-    assert_eq!(noises(&station), [(-52, -95); 2], "the link");
+    assert_eq!(noises(&station), [(-40, -95); 2], "the link");
     station.request(&scan(1, ""));
     played.follower.scan(None, played.now);
     let calls = played.calls();
     played.answer(&calls, "RequestScan", &[]);
     played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
-    assert_eq!(noises(&station), [(-52, -95), (-100, -100)]);
+    assert_eq!(noises(&station), [(-40, -95), (-100, -100)]);
     played.after(Duration::from_secs(5));
-    assert_eq!(noises(&station), [(-52, -95)], "how the link does");
+    assert_eq!(noises(&station), [(-40, -95)], "how the link does");
+}
+
+/// NetworkManager's figure of the access point the host is on, which it makes of the link's last
+/// frame, and of others by what a scan heard.
+#[test]
+fn the_links_signal_is_told_in_every_place_and_one_weak_frame_in_none() {
+    crate::test_log::start();
+    let (station, reports) = reported();
+    let mut played = Played::telling(Some(reports));
+    played.answer_all(YES, &host(true));
+    let strength = |played: &mut Played, percent: u8| {
+        played.change(ATTIC, POINT, &[("Strength", Arg::Byte(percent))]);
+        played.after(Duration::from_secs(5));
+    };
+    for percent in [60, 35, 60, 60, 35, 60] {
+        strength(&mut played, percent);
+    }
+    let signals = |station: &Station| -> Vec<i16> {
+        let told = noises(station).into_iter();
+        told.map(|(signal, _)| signal).collect()
+    };
+    let link = [-40, -40];
+    assert_eq!(signals(&station), [&link[..], &[-60; 6]].concat());
+    // In the list of networks too, beside Loft's 80 %, which a scan heard.
+    strength(&mut played, 35);
+    station.request(&scan(1, ""));
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    assert_eq!(signals(&station), [-60, -60, -52]);
+    // The log has it once, and again as it has changed for good.
+    for _ in 0..12 {
+        strength(&mut played, 40);
+    }
+    assert_eq!(signals(&station).last(), Some(&-80));
+    let lines = crate::test_log::lines();
+    let said: Vec<&String> = lines.iter().filter(|l| l.contains("signal")).collect();
+    assert!(said[0].contains("is -60 dBm") && said[1].contains("is -80 dBm"));
+    assert_eq!(said.len(), 2);
+}
+
+/// A link's first figure is a scan's, until NetworkManager writes the link's.
+#[test]
+fn a_new_links_signal_is_what_a_scan_heard_of_it() {
+    let mut played = Played::on(false);
+    played.join_loft(&saved("Loft"));
+    played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
+    played.connects(JOINED, LOFT);
+    played.reports();
+    let signal = |played: &Played| played.follower.quality_now().unwrap().signal;
+    assert_eq!(signal(&played), -52, "80 % heard");
+    played.change(LOFT, POINT, &[("Strength", Arg::Byte(68))]);
+    assert_eq!(signal(&played), -52, "68 % of the link");
 }
 
 /// NetworkManager on 6 GHz, and what the station's guest is told: a link's join, channel and
