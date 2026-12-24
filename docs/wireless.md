@@ -8,10 +8,10 @@ Wi-Fi too, which we've tried less ([below](#on-a-windows-host)):
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-Wi-Fi works in macOS 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on an Intel Mac VM, and in macOS
-26.6.2 on an Apple silicon VM. In any other macOS the VM shows no Wi-Fi, and stays online over its
-wired network. That's also so after you update macOS to a release this reims-vgpu doesn't know yet,
-until you update reims-vgpu.
+Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on an Intel
+Mac VM, and in macOS 26.6.2 on an Apple silicon VM. In any other macOS, macOS 14 among them, the VM
+shows no Wi-Fi, and stays online over its wired network. That's also so after you update macOS to a
+release this reims-vgpu doesn't know yet, until you update reims-vgpu.
 
 An Apple silicon VM has these limits for now:
 

@@ -570,8 +570,22 @@ messages an adapter's firmware causes.
   has 190 requests for 26's 199, which a class derived from them has compiled in. `RWLN_MACOS`
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
-  to 24.99.99); no older release has a kext. An arm64 guest has macOS 26's alone, built for arm64e:
-  Ambrosia places it on any macOS, so it must link on each, and Graft keeps it off the others.
+  to 24.99.99). `ReimsWlan13.kext`, `ReimsWlan12.kext` and `ReimsWlan11.kext` are for macOS 13, 12
+  and 11, each from the Darwin of its release's last versions. The set has none for macOS 14. An
+  arm64 guest has macOS 26's alone, built for arm64e: Ambrosia places it on any macOS, so it must
+  link on each, and Graft keeps it off the others.
+- **macOS 13 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
+  answers what network is joined and how a join ended, and tells of its end itself
+  (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio
+  scans all of them once, and that scan answers the parts that follow within 5 s.
+- **They have another kind of driver**, a network driver as IOKit has them, with frames in mbufs
+  (`ReimsWlanEthernet.cpp`, an `IO80211Controller` and an `IO80211Interface`), in the family
+  `IO80211FamilyLegacy`, on macOS 11 the one family there is. Its requests come by number with a
+  block of the caller's, often on the caller's stack and shorter than a later release's. So the kext
+  answers in a block of its own and copies as much as `RwlnBlocks.hpp` has for the number, and
+  refuses every number that is not there. It tells macOS that the adapter is there once a second,
+  for a minute at most, until macOS has set its power. The family asks the driver whether it is to
+  do the WPA handshake itself; the kext says no, as the host's station does it.
 - **An arm64 kernel checks each call** through a class's table by a number made of the method's name
   and class, so a declaration with another name than the kernel's own panics at its first call, where
   an x86-64 guest runs. `make -C guest/wlan kernel-check` holds an arm64e build to a table of one
@@ -587,14 +601,14 @@ messages an adapter's firmware causes.
 - **It loads dormant**, for Graft to bind to the guest's Wi-Fi family with SIP on, and starts on the
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
-  wake; macOS 15.8.2 through the same, and 15.7.9 through a login, a join, and Wi-Fi off and on,
-  both on made-up networks and with no real radio; and arm64 macOS 26.6.2 through a login, joins, Wi-Fi off
-  and on, and a restart, on made-up networks too. On another one, Graft refuses it by name where a
-  class has another size or slot count, or its unanswered requests are in another order than in
-  Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of that is
-  the same the kext refuses by itself, as neither can tell that a request's data is laid out the
-  same: the kernel's version is then on the device in the registry, as `ReimsWlanUnknownKernel`. The
-  guest then has its wired card.
+  wake; macOS 15.8.2, 13.7.8, 12.7.6 and 11.7.11 through the same, and 15.7.9 through a login, a
+  join, and Wi-Fi off and on, all of these on made-up networks and with no real radio; and arm64
+  macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, on made-up networks too. On
+  another one, Graft refuses it by name where a class has another size or slot count, or its
+  unanswered requests are in another order than in Apple's own Wi-Fi driver, whose classes
+  `src/graft.json` names as siblings. Where all of that is the same the kext refuses by itself, as
+  neither can tell that a request's data is laid out the same: the kernel's version is then on the
+  device in the registry, as `ReimsWlanUnknownKernel`. The guest then has its wired card.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
@@ -602,11 +616,14 @@ messages an adapter's firmware causes.
   join's answer. One the host has by itself is told only once macOS has asked to join it, which the
   kext has it do through the family (`takeLink`), with no password asked and none saved. Where the
   host moves to another access point of the same network, the link stays: to macOS the access point
-  it joined is on another channel now (**measured** on made-up networks alone). No leave takes a
-  link of the host's own out of the guest, a person's disconnect among them, as nothing tells it from
-  macOS's own leaves: the link is back 0.5 s later, and later for each further leave in a row, up to
-  30 s, until one has stood for 30 s. Wi-Fi turned off in the guest keeps it away, and a join of
-  another network takes its place. A leave of a network the guest joined ends that one.
+  it joined is on another channel now (**measured** on made-up networks alone, macOS 15 and 26). No
+  leave takes a link of the host's own out of the guest, a person's disconnect among them, as
+  nothing tells it from macOS's own leaves: the link is back 0.5 s later, and later for each
+  further leave in a row, up to 30 s, until one has stood for 30 s. Wi-Fi turned off in the guest
+  keeps it away, and a join of another network takes its place. A leave of a network the guest
+  joined ends that one. An end macOS asked for is told with 802.11's reason 8 on macOS 14 and
+  older; with any other, airportd takes the link for lost and leaves whatever network it is on by
+  then (`rwlnLinkReason`).
 - **`RWL_REG_LINK`** says whether macOS has the link. QEMU keeps the wired card's link down only
   while it is 1, so a guest whose Wi-Fi does not start keeps its wired network.
 - **What it counts** is in the registry, on `ReimsWlanInterface`: states, counts and the last event

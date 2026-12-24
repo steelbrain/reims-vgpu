@@ -430,10 +430,10 @@ VM](wireless.md)):
   Wi-Fi card.
 - On a Windows host whose location setting is off, the guest finds no Wi-Fi networks and can't join
   one ([what to turn on](wireless.md#on-a-windows-host)).
-- Wi-Fi works in macOS 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on Intel Mac guests, and in macOS
-  26.6.2 on Apple silicon guests. In any other macOS, macOS 27 among them, the guest shows no Wi-Fi,
-  and stays online over its wired network. If you update macOS to a release this reims-vgpu doesn't
-  know yet, the guest has Wi-Fi again once you update reims-vgpu.
+- Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on Intel
+  Mac guests, and in macOS 26.6.2 on Apple silicon guests. In any other macOS, macOS 14 and 27 among
+  them, the guest shows no Wi-Fi, and stays online over its wired network. If you update macOS to a
+  release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you update reims-vgpu.
 - Apple silicon guests have no Bluetooth, for now. Their Wi-Fi has been tried on an emulated
   processor only, not yet on an arm64 computer.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
@@ -454,9 +454,10 @@ VM](wireless.md)):
 - Your computer saves a network you join in the guest, and may join it by itself later.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
   computer, and the guest uses it too.
-- In macOS 15 the guest can't join a network that uses WPA3 only. Networks that offer WPA2 and WPA3
-  work. Join a WPA3-only one on your computer instead, and the guest uses it too. The same goes for
-  networks on 6 GHz alone, which don't offer WPA2. macOS 15 shows them as 5 GHz ones.
+- In macOS 15 and older the guest can't join a network that uses WPA3 only. Networks that offer WPA2
+  and WPA3 work. Join a WPA3-only one on your computer instead, and the guest uses it too. The same
+  goes for networks on 6 GHz alone, which don't offer WPA2. These releases show them as 5 GHz ones.
+- In macOS 11, System Information doesn't show the network's name and channel.
 - On some Wi-Fi cards your computer's connection can drop for about 7 seconds when the guest looks
   for networks. We saw it on a computer with a MediaTek MT7921 card. While your computer is on
   Wi-Fi, the guest has it look once a minute at most, so a network that has just appeared can take a
@@ -466,9 +467,10 @@ VM](wireless.md)):
   5 seconds after the guest leaves Wi-Fi.
 - For about 5 seconds after your computer moves between access points of one network, the guest can't
   join a different network.
-- We've tried some things with simulated networks only, not with real ones: in macOS 26 joining a
-  WPA3-only network and one on 6 GHz, in macOS 15 using your computer's 6 GHz connection, and in both
-  staying connected while your computer moves between access points of one network.
+- We've tried Wi-Fi in macOS 11 to 13 with simulated networks only, not with real ones, and without
+  your computer's 6 GHz connection. The same goes for some things in the later releases: in macOS 26
+  joining a WPA3-only network and one on 6 GHz, in macOS 15 using your computer's 6 GHz connection,
+  and in both staying connected while your computer moves between access points of one network.
 - Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
   tried it in. We've paired devices only in macOS 26.7.2, and haven't tried a mouse or headset from a
   shop yet. A second Linux computer played a mouse over real Bluetooth: it moved the guest's pointer,
