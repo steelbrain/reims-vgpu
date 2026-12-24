@@ -2,6 +2,7 @@
 """Check that an arm64e kext signs its vtables' slots as a guest release's kernel calls them.
 
     python3 -I -B guest/tools/kc-signing.py TABLE KEXT
+    python3 -I -B guest/tools/kc-signing.py --sizes TABLE KEXT > SIZES
 
 On arm64e a vtable's slot holds a signed pointer. Its number, the discriminator, is a hash of
 the method's mangled name in the class that declared it first, and a caller authenticates the slot
@@ -19,7 +20,7 @@ Nor are the calls the kext makes to objects of Apple's, whose numbers are in its
 TABLE holds a kernel's numbers, words separated by single spaces, `#` starting a comment line:
 
     kernel VERSION_TEXT
-    class NAME PARENT COUNT                  PARENT is - for the root
+    class NAME PARENT COUNT [BYTES]          PARENT is - for the root, BYTES an object's size
     slot INDEX KEY ADDRESS NUMBER METHOD     COUNT of them, from 0, the first virtual method's
 
 KEY is ia, ib, da or db, or - for a slot that is not signed; ADDRESS is 1 where the slot's address
@@ -31,6 +32,11 @@ counts is that of the first class, from the root on, that has the slot.
 Prints a line for each vtable, and below it each slot that differs or that one side lacks, with
 the parent whose declaration of the method gives a number, where one is found. Exits 1 where there
 is such a slot, or where a file cannot be compared.
+
+With --sizes, prints a static_assert of the kernel's size for each class that a class of KEXT's
+derives from, to be compiled behind the kext's own headers (make -C guest/wlan kernel-check does
+both): a kext holds only its direct parents' sizes, and the compiler knows every one. A class whose
+size the table does not give, as OSMetaClassBase has none, is a comment there.
 """
 
 from dataclasses import dataclass, field
@@ -97,6 +103,7 @@ class Table:
     parent: str | None
     count: int
     slots: list = field(default_factory=list)
+    size: int | None = None
 
 
 def read_table(path):
@@ -115,11 +122,12 @@ def read_table(path):
             if kind != "kernel" or not rest:
                 bad("the first line names no kernel")
             version = rest
-        elif kind == "class" and len(words) == 3 and words[2].isdecimal():
-            name, parent, count = words
+        elif kind == "class" and len(words) in (3, 4) and all(word.isdecimal() for word in words[2:]):
+            name, parent, count, *size = words
             if name in classes:
                 bad(f"{name} is here twice")
             open_class = classes[name] = Table(None if parent == "-" else parent, int(count))
+            open_class.size = int(size[0]) if size else None
         elif kind == "slot" and len(words) == 5 and open_class:
             index, key, address, value, method = words
             if index != str(len(open_class.slots)) or len(open_class.slots) == open_class.count:
@@ -270,11 +278,28 @@ def compare(classes, kext, name, parent, count, address):
     return lines
 
 
+def sizes(classes, kext):
+    """The lines of --sizes, each class once, a parent before its children."""
+    names = dict.fromkeys(name for _, parent, _, _ in kext.vtables for name in chain(classes, parent))
+    if all(classes[name].size is None for name in names):
+        fail("the table gives no class's size")
+    lines = []
+    for name in names:
+        size = classes[name].size
+        lines.append(f"// {name}: no size in the table" if size is None else
+                     f'static_assert(sizeof({name}) == {size}, "the kernel\'s {name} has another size");')
+    return lines
+
+
 def main(argv):
-    if len(argv) != 3:
+    want_sizes = argv[1:2] == ["--sizes"]
+    if len(argv) != 3 + want_sizes:
         raise SystemExit(__doc__)
-    version, classes = read_table(argv[1])
-    kext, status = Kext(argv[2]), 0
+    version, classes = read_table(argv[-2])
+    kext, status = Kext(argv[-1]), 0
+    if want_sizes:
+        print(f"// {version}", *sizes(classes, kext), sep="\n")
+        return status
     print(f"kc-signing: {version}")
     for name, parent, count, address in kext.vtables:
         lines = compare(classes, kext, name, parent, count, address)

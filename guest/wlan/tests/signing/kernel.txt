@@ -1,22 +1,23 @@
 # The numbers of the classes in SignFamily.hpp as a kernel built from the right declarations has
 # them: clang's ptrauth_string_discriminator of the name each method has where it is declared first.
 # But for SignParent's own number of settle, slot 5: a kernel's class can give a slot it inherits a
-# number of its own, which no caller uses. The wrong declaration gives settle that one.
+# number of its own, which no caller uses. The wrong declaration gives settle that one. Their sizes
+# are the right declarations' too.
 kernel Sign Kernel Version 1.0.0
-class SignRoot - 5
+class SignRoot - 5 8
 slot 0 ia 1 e9bf __ZN8SignRootD1Ev
 slot 1 ia 1 7a18 __ZN8SignRootD0Ev
 slot 2 ia 1 ee4f __ZN8SignRoot4openEPS_
 slot 3 ia 1 d0c3 __ZNK8SignRoot5countEj
 slot 4 ia 1 debe __ZN8SignRoot4lateEv
-class SignMiddle SignRoot 6
+class SignMiddle SignRoot 6 16
 slot 0 ia 1 e9bf __ZN10SignMiddleD1Ev
 slot 1 ia 1 7a18 __ZN10SignMiddleD0Ev
 slot 2 ia 1 ee4f __ZN8SignRoot4openEPS_
 slot 3 ia 1 d0c3 __ZNK8SignRoot5countEj
 slot 4 ia 1 debe __ZN8SignRoot4lateEv
 slot 5 ia 1 05b9 __ZN10SignMiddle6settleEv
-class SignParent SignMiddle 7
+class SignParent SignMiddle 7 24
 slot 0 ia 1 e9bf __ZN10SignParentD1Ev
 slot 1 ia 1 7a18 __ZN10SignParentD0Ev
 slot 2 ia 1 ee4f __ZN8SignRoot4openEPS_
