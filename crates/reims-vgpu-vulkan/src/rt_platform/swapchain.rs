@@ -1750,67 +1750,6 @@ mod tests {
         Some(surface)
     }
 
-    /// Frame `n` of the test's, `swapchain`'s of `size` pixels: its image taken, its drawable
-    /// cleared to opaque red and copied out in a command buffer of `queue`'s that presents it; the
-    /// copy's bytes, four a pixel.
-    fn red_frame(
-        device: &RtObj<RtDevice>,
-        queue: &RtObj<super::super::queue::RtQueue>,
-        swapchain: &mut RtSwapchain,
-        size: (u32, u32),
-        n: usize,
-    ) -> Vec<u8> {
-        let (width, height) = size;
-        let size = (u64::from(width), u64::from(height));
-        let frame = take(swapchain, size);
-        assert_eq!(swapchain.extent(), Some(size), "frame {n}");
-        let texture = swapchain.texture(frame).expect("the frame's drawable");
-        let length = size.0 * size.1 * 4;
-        let buffer = device.new_buffer_of_length(length, 0);
-        let buffer = buffer.expect("a Shared buffer");
-        let made = queue.command_buffer();
-        let made = made.expect("a command buffer");
-        let mut pass = rt::RenderPassDescriptor::default();
-        let attachment = &mut pass.color_attachments[0];
-        attachment.texture = Some(texture.rt().clone());
-        attachment.load_action = rt::LoadAction::Clear;
-        attachment.clear_color = rt::ClearColor {
-            red: 1.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: 1.0,
-        };
-        let clear = made.rt().render_command_encoder(&pass);
-        clear.expect("a clear of the drawable").end_encoding();
-        let mut blit = made.rt().blit_command_encoder().expect("a blit encoder");
-        let layout = rt::BufferLayout {
-            offset: 0,
-            bytes_per_row: size.0 * 4,
-            bytes_per_image: length,
-        };
-        let from = rt::TexturePlace::default();
-        let copied = blit.copy_from_texture_to_buffer(
-            texture.rt(),
-            from,
-            [width, height, 1],
-            buffer.rt(),
-            layout,
-        );
-        copied.expect("a copy out of the drawable");
-        blit.end_encoding();
-        assert!(swapchain.encode_ready(frame, &made), "frame {n}");
-        assert_eq!(made.commit(), Ok(()));
-        assert_eq!(present_call::made_and_returned(), n > 0, "frame {n}");
-        assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
-        assert!(present_call::made_and_returned(), "frame {n}");
-        made.wait_until_completed();
-        assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
-        let at: HostPtr = buffer.contents();
-        let length = usize::try_from(length).expect("a small frame");
-        // SAFETY: a live Shared buffer's contents, `length` bytes long.
-        unsafe { std::slice::from_raw_parts(at.as_ptr::<u8>(), length) }.to_vec()
-    }
-
     /// A window's swapchain on rt's device over a headless surface (`VK_EXT_headless_surface`,
     /// where the device's driver presents to one): each frame takes an image, clears its
     /// drawable and copies it out in a command buffer that presents it, and the copy holds the
@@ -1834,8 +1773,54 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let sizes = [(64, 48), (64, 48), (64, 48), (80, 40), (80, 40)];
         for (n, (width, height)) in sizes.into_iter().enumerate() {
-            let size = (width, height);
-            let bytes = red_frame(&device, &queue, &mut swapchain, size, n);
+            let size = (u64::from(width), u64::from(height));
+            let frame = take(&mut swapchain, size);
+            assert_eq!(swapchain.extent(), Some(size), "frame {n}");
+            let texture = swapchain.texture(frame).expect("the frame's drawable");
+            let length = size.0 * size.1 * 4;
+            let buffer = device.new_buffer_of_length(length, 0);
+            let buffer = buffer.expect("a Shared buffer");
+            let made = queue.command_buffer();
+            let made = made.expect("a command buffer");
+            let mut pass = rt::RenderPassDescriptor::default();
+            let attachment = &mut pass.color_attachments[0];
+            attachment.texture = Some(texture.rt().clone());
+            attachment.load_action = rt::LoadAction::Clear;
+            attachment.clear_color = rt::ClearColor {
+                red: 1.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 1.0,
+            };
+            let clear = made.rt().render_command_encoder(&pass);
+            clear.expect("a clear of the drawable").end_encoding();
+            let mut blit = made.rt().blit_command_encoder().expect("a blit encoder");
+            let layout = rt::BufferLayout {
+                offset: 0,
+                bytes_per_row: size.0 * 4,
+                bytes_per_image: length,
+            };
+            let from = rt::TexturePlace::default();
+            let copied = blit.copy_from_texture_to_buffer(
+                texture.rt(),
+                from,
+                [width, height, 1],
+                buffer.rt(),
+                layout,
+            );
+            copied.expect("a copy out of the drawable");
+            blit.end_encoding();
+            assert!(swapchain.encode_ready(frame, &made), "frame {n}");
+            assert_eq!(made.commit(), Ok(()));
+            assert_eq!(present_call::made_and_returned(), n > 0, "frame {n}");
+            assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
+            assert!(present_call::made_and_returned(), "frame {n}");
+            made.wait_until_completed();
+            assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
+            let at: HostPtr = buffer.contents();
+            let length = usize::try_from(length).expect("a small frame");
+            // SAFETY: a live Shared buffer's contents, `length` bytes long.
+            let bytes = unsafe { std::slice::from_raw_parts(at.as_ptr::<u8>(), length) };
             // `BGRA8Unorm`: opaque red.
             assert!(bytes.chunks(4).all(|p| p == [0, 0, 255, 255]), "frame {n}");
         }
@@ -1861,55 +1846,68 @@ mod tests {
         assert_eq!(refusals(), before);
     }
 
-    /// A window whose surface offers 10 bits a channel and no `B8G8R8A8_UNORM`, as an X11 window's
-    /// of a screen of 30 bits does, is drawn into in that format: each frame clears its drawable
-    /// and copies it out, and the copy holds the clear in the format's bits. Over a headless
-    /// surface, whose list the test narrows to each such format it offers; none tested where it
-    /// offers none.
+    /// rt takes a swapchain's image of each format the display draws into as a drawable, those of
+    /// 10 bits a channel among them, which an X11 window's of a screen of 30 bits has: the
+    /// descriptor [`texture::drawable_descriptor`] makes names the pixel format rt holds in that
+    /// format, or rt refuses it. The images are the test's own, made as a swapchain's would be, so
+    /// that every device tests each format, whatever its surfaces offer; nothing draws into them.
     #[test]
-    fn a_window_of_10_bits_a_channel_presents_rt_drawables_on_vulkan() {
-        let Some((_platform, device, first)) = over_headless() else {
-            return;
+    fn rt_takes_a_drawable_of_each_format_a_window_has_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let raw = device.rt().raw();
+        let extent = vk::Extent2D {
+            width: 64,
+            height: 48,
         };
-        // SAFETY: the surface and the physical device are live, of one instance.
-        let offered = unsafe {
-            (first.surface_api).get_physical_device_surface_formats(first.physical, first.surface)
-        };
-        let offered = offered.expect("the surface's formats");
-        drop(first);
-        let queue = device.new_command_queue().expect("a command queue");
-        let mut tested = 0;
-        for (format, red) in [
-            (vk::Format::A2R10G10B10_UNORM_PACK32, 0xfff0_0000_u32),
-            (vk::Format::A2B10G10R10_UNORM_PACK32, 0xc000_03ff),
-        ] {
-            let narrowed: Vec<_> = (offered.iter().copied())
-                .filter(|o| o.format == format)
-                .collect();
-            let Some(format) = format_of(&narrowed) else {
-                eprintln!(
-                    "skipped: the headless surface offers no VkFormat {}",
-                    format.as_raw()
-                );
-                continue;
+        let usage = crate::swapchain::USAGE;
+        for format in crate::swapchain::FORMATS {
+            let image = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(extent.into())
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .usage(usage);
+            // SAFETY: a valid create info, on rt's live device.
+            let image = unsafe { raw.device.create_image(&image, None) }.expect("an image");
+            // SAFETY: the image is live.
+            let needs = unsafe { raw.device.get_image_memory_requirements(image) };
+            let memory = vk::MemoryAllocateInfo::default()
+                .allocation_size(needs.size)
+                .memory_type_index(needs.memory_type_bits.trailing_zeros());
+            // SAFETY: a valid allocation of a type the image takes, and the image is not bound.
+            let memory = unsafe {
+                let memory = raw.device.allocate_memory(&memory, None).expect("memory");
+                (raw.device.bind_image_memory(image, memory, 0)).expect("the image bound");
+                memory
             };
-            let surface = headless_surface(&device).expect("a second headless surface");
-            // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
-            let made = unsafe { RtSwapchain::new(&device, surface) };
-            let mut swapchain = made.expect("a swapchain over the headless surface");
-            swapchain.format = format;
-            for (n, size) in [(64, 48), (80, 40)].into_iter().enumerate() {
-                let bytes = red_frame(&device, &queue, &mut swapchain, size, 2 * tested + n);
-                assert!(
-                    bytes.chunks(4).all(|p| p == red.to_le_bytes()),
-                    "VkFormat {}, frame {n}: {:x?}",
-                    format.as_raw(),
-                    &bytes[..4]
-                );
+            let info = vk::SwapchainCreateInfoKHR::default()
+                .image_format(format)
+                .image_color_space(COLOR_SPACE)
+                .image_extent(extent)
+                .image_array_layers(1)
+                .image_usage(usage);
+            let descriptor = texture::drawable_descriptor(format, extent.width, extent.height);
+            let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
+            let index = device.index_for(NEXT_DRAWABLE, reached, 0);
+            let (index, own) = index.expect("an index for the drawable");
+            // SAFETY: the image is the device's, of `info`'s format, size and usage, in the
+            // undefined layout, with no other texture over it, and no command uses it.
+            let made =
+                unsafe { (device.rt()).new_drawable_texture(&descriptor, index, image, &info) };
+            let refused = made.map(drop).err();
+            if let Some(own) = own {
+                device.indices().give_back(own);
             }
-            tested += 1;
+            // SAFETY: nothing used the image, and its texture is gone.
+            unsafe {
+                raw.device.destroy_image(image, None);
+                raw.device.free_memory(memory, None);
+            }
+            assert!(refused.is_none(), "{format:?}: {refused:?}");
         }
-        eprintln!("10-bit formats tested: {tested}");
     }
 
     /// A traced frame of a window's swapchain over a headless surface, on the GPU the test holds:

@@ -949,7 +949,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
 - On an X11 screen of 30 bits (`DefaultDepth 30`) the window opens too, and is
   drawn at 10 bits a channel, the one format such a screen's window takes.
   `test: reims-vgpu-vulkan::swapchain::a_surface_of_10_bits_alone_is_drawn_into_at_10_bits`,
-  `test: reims-vgpu-vulkan::rt_platform::swapchain::a_window_of_10_bits_a_channel_presents_rt_drawables_on_vulkan`,
+  `test: reims-vgpu-vulkan::rt_platform::swapchain::rt_takes_a_drawable_of_each_format_a_window_has_on_vulkan`,
   `test: reims-vgpu::graphics::sink::on_vulkan_a_drawable_of_10_bits_a_channel_takes_the_frame_s_colours`
 - The title, the first size (a guest point per host point, shrunk to fit
   the screen less 48 points for the title bar and a panel, on whole pixels)
