@@ -959,8 +959,8 @@ disk, an install's too. Dropping an install's (`cache.no-flush=on`) made one
 of macOS 26.7.5 reach Setup Assistant in 955 s rather than 1,120 s, one run of
 each (2026-12-23, a two-minute build beside the slower run) on a bcachefs
 volume of an NVMe SSD and an iSCSI drive, where a flush waits for the network
-too: an SSD alone loses no more than that. A macOS that restarts keeps its QEMU, though, so the VM would drop them
-until its next start, days of work later perhaps, and a power cut or a host
+too; on an SSD alone it is not measured. A macOS that restarts keeps its QEMU,
+though, so the VM would drop them until its next start, days of work later perhaps, and a power cut or a host
 crash then can damage the disk. The disk is on NVMe for a VM reims-ctl makes. A VM whose settings name no controller, as those of a VM
 made before NVMe was the default do, has it on AHCI until a start with no
 installer attached moves it to NVMe and names NVMe in the settings; settings
