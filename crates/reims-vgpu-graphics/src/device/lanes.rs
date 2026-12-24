@@ -6,13 +6,15 @@
 //! `SURFACE_PAGES` and `SURFACE_DOWNLOAD` to the lane of the block it names, each other
 //! object-lifecycle message of a context's ([`backlog`](super::backlog)'s `Whose::Context`) to
 //! the context's lane, and each `PRESENT_SURFACE`, with the `DISPLAY_COLOR`s that stage its
-//! colour, to the presents' lane. A lane carries its jobs out one at a time, in the order they
-//! were handed, on one of ring 0's threads (below). The control thread carries the rest out
-//! itself: the display commands, and a message no lane is for, which the host refuses. It first
-//! offers the host a `SURFACE_DOWNLOAD` of a block whose lane has nothing left to carry out, which
-//! the host carries out there where it need wait for nothing (`Host::try_surface_download`): the
-//! download keeps its place behind the block's earlier messages, all carried out, and no thread is
-//! woken for it. One the host leaves goes to the block's lane.
+//! colour, to the lane of its display's presents: one display's present that waits, for a context
+//! behind a pipeline's compile say, holds up that display's later presents and no other's. A lane
+//! carries its jobs out one at a time, in the order they were handed, on one of ring 0's threads
+//! (below). The control thread carries the rest out itself: the display commands, and a message no
+//! lane is for, which the host refuses. It first offers the host a `SURFACE_DOWNLOAD` of a block
+//! whose lane has nothing left to carry out, which the host carries out there where it need wait
+//! for nothing (`Host::try_surface_download`): the download keeps its place behind the block's
+//! earlier messages, all carried out, and no thread is woken for it. One the host leaves goes to
+//! the block's lane.
 //!
 //! A block's lane keeps the messages that make and copy what the host holds of the block's pages
 //! (its view and device cache) in ring order, whichever process posted them and for whichever
@@ -171,9 +173,9 @@ pub(super) fn thread_name(index: usize) -> String {
 pub(super) enum Key {
     /// A context's: its object-lifecycle messages but those of a block's lane.
     Context(u32),
-    /// The presents': every `PRESENT_SURFACE`, and every `DISPLAY_COLOR`, which stages the
-    /// colour of the present after it, in ring order.
-    Presents,
+    /// The presents' of this display ([`display_of`]): each of its `PRESENT_SURFACE`s, and of its
+    /// `DISPLAY_COLOR`s, which stage the colour of its present after them, in ring order.
+    Presents(u32),
     /// The block's at this region offset: every `SURFACE_PAGES` and `SURFACE_DOWNLOAD` of it, in
     /// ring order, and its `BLOCK_RELEASE` where that waits for another context's lane
     /// ([`State::lane_for`]).
@@ -184,7 +186,7 @@ impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Key::Context(context) => write!(f, "context {context}'s lane"),
-            Key::Presents => write!(f, "the presents' lane"),
+            Key::Presents(display) => write!(f, "display {display}'s presents' lane"),
             Key::Block(block) => write!(f, "block {block:#x}'s lane"),
         }
     }
@@ -193,11 +195,13 @@ impl std::fmt::Display for Key {
 impl Key {
     /// The lane `message` is handed to, where one is: a block's for a `SURFACE_PAGES` or a
     /// `SURFACE_DOWNLOAD` long enough to name it, a context's for its other object-lifecycle
-    /// messages, the presents' for a `PRESENT_SURFACE` or a `DISPLAY_COLOR`; `None` for what the
-    /// control thread carries out itself.
+    /// messages, its display's presents' for a `PRESENT_SURFACE` or a `DISPLAY_COLOR`; `None` for
+    /// what the control thread carries out itself.
     pub(super) fn of(message: &Message) -> Option<Key> {
         match message.header.r#type {
-            RGFX_CMD_PRESENT_SURFACE | RGFX_CMD_DISPLAY_COLOR => return Some(Key::Presents),
+            RGFX_CMD_PRESENT_SURFACE | RGFX_CMD_DISPLAY_COLOR => {
+                return Some(Key::Presents(display_of(message)));
+            }
             RGFX_CMD_SURFACE_PAGES | RGFX_CMD_SURFACE_DOWNLOAD => {
                 if let Some(block) = block_of(message) {
                     return Some(Key::Block(block));
@@ -527,7 +531,7 @@ impl State {
     ) -> Vec<(Key, u64)> {
         let context = match key {
             Key::Context(context) => context,
-            Key::Presents => return self.present_edges(message, surface_textures),
+            Key::Presents(_) => return self.present_edges(message, surface_textures),
             Key::Block(block) => return self.block_edges(block, message, note, region),
         };
         let mut edges = Vec::new();
@@ -706,7 +710,7 @@ impl State {
         message: &Message,
         surface_textures: impl FnOnce(u32) -> Vec<u64>,
     ) -> Vec<(Key, u64)> {
-        // A `DISPLAY_COLOR` waits for nothing but the presents' lane's order.
+        // A `DISPLAY_COLOR` waits for nothing but its display's presents' order.
         if message.header.r#type != RGFX_CMD_PRESENT_SURFACE {
             return Vec::new();
         }
@@ -939,7 +943,7 @@ impl Lanes {
             let ran = (state.lanes.get_mut(&key)).and_then(|lane| lane.running.take());
             let context = match key {
                 Key::Context(context) => Some(context),
-                Key::Presents => None,
+                Key::Presents(_) => None,
                 Key::Block(block) => ran
                     .filter(|note| note.epoch == epoch)
                     .and_then(|note| note.context.map(|c| (c, note.through)))
@@ -1269,6 +1273,15 @@ fn field(message: &Message) -> Option<u64> {
     (message.bytes.get(16..24))
         .and_then(|bytes| bytes.try_into().ok())
         .map(u64::from_le_bytes)
+}
+
+/// The display a `PRESENT_SURFACE` or a `DISPLAY_COLOR` names, which both hold first after their
+/// header; [`RGFX_DISPLAYS_MAX`] for one past every device's, or too short to name one, each of
+/// which is refused, so the guest makes no more presents' lanes than that and one.
+fn display_of(message: &Message) -> u32 {
+    (message.bytes.get(size_of::<RgfxMsgHeader>()..))
+        .and_then(|bytes| u32::read_from_prefix(bytes).ok())
+        .map_or(RGFX_DISPLAYS_MAX, |(display, _)| display.min(RGFX_DISPLAYS_MAX))
 }
 
 /// The block `message` names by offset, for the kinds a block's lane orders (the module doc):

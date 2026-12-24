@@ -14,9 +14,9 @@
 //! no ring held, to the lane of the process's context (`lanes`): the context's lane carries its
 //! messages out in ring order, handing its creates and destroys to the host's decoder
 //! ([`Host::stage3_message`]), so one context's slow message holds up only its own later ones.
-//! The presents' lane carries the `PRESENT_SURFACE`s out, in ring order, and a block's lane the
-//! block's `SURFACE_PAGES` and `SURFACE_DOWNLOAD`s, whichever process posted them, but for a
-//! download the host carries out on the control thread, where the block's lane has nothing left
+//! Each display's presents' lane carries its `PRESENT_SURFACE`s out, in ring order, and a block's
+//! lane the block's `SURFACE_PAGES` and `SURFACE_DOWNLOAD`s, whichever process posted them, but for
+//! a download the host carries out on the control thread, where the block's lane has nothing left
 //! and the host need wait for nothing ([`Host::try_surface_download`]). Ring 0's threads,
 //! `reims-vgpu.graphics-ring0-*`, serve the lanes, each lane with a job on one of them.
 //! The replies (a pipeline's reflection, a `COMPLETE`) come back on the control completion ring.
@@ -891,10 +891,10 @@ pub trait Host: Send + Sync + 'static {
 
     /// The objects the host names IOSurface `iosurface_id` by: the live textures over its plane 0,
     /// one of which a `PRESENT_SURFACE` of it shows ([`Host::present_surface`]). Asked on the
-    /// control thread as it hands a present to the presents' lane, with the lanes' lock held, so
-    /// the present waits for the lanes whose messages before it change them (`device::lanes`):
-    /// it waits for nothing and calls nothing of the device's. The default names none, for a host
-    /// with no stage-3 decoder.
+    /// control thread as it hands a present to its display's presents' lane, with the lanes' lock
+    /// held, so the present waits for the lanes whose messages before it change them
+    /// (`device::lanes`): it waits for nothing and calls nothing of the device's. The default names
+    /// none, for a host with no stage-3 decoder.
     fn surface_textures(&self, iosurface_id: u32) -> Vec<u64> {
         let _ = iosurface_id;
         Vec::new()
@@ -935,9 +935,9 @@ pub trait Host: Send + Sync + 'static {
 
     /// Shows the IOSurface of global ID `iosurface_id` on display `display` (one the guest sees,
     /// below the device's count) in place of its scanout
-    /// (`PRESENT_SURFACE`; 0 shows the scanout again), on the presents' lane, in ring order, once
-    /// the lanes have carried out the messages before it that change the textures over the
-    /// surface ([`Host::surface_textures`]), and gives `answer`
+    /// (`PRESENT_SURFACE`; 0 shows the scanout again), on the display's presents' lane, in ring
+    /// order, once the lanes have carried out the messages before it that change the textures over
+    /// the surface ([`Host::surface_textures`]), and gives `answer`
     /// once the display shows it: [`RGFX_STATUS_OK`], or [`RGFX_STATUS_INVALID_ARGUMENT`], with
     /// nothing changed, where the host holds no texture over that surface. The guest's display
     /// pipe completes its transaction on that answer, so it is given when the surface is shown,
@@ -961,18 +961,18 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// A present that keeps what display `display` shows (`PRESENT_SURFACE` with
-    /// [`RGFX_PRESENT_KEEP`]), on the presents' lane, in ring order: the colour staged for it since
-    /// its last present ([`Host::display_color`]) applies as the display shows it, and `answer` is
-    /// given then, as [`Host::present_surface`] gives its. The default answers [`RGFX_STATUS_OK`]
-    /// at once.
+    /// [`RGFX_PRESENT_KEEP`]), on the display's presents' lane, in ring order: the colour staged
+    /// for it since its last present ([`Host::display_color`]) applies as the display shows it, and
+    /// `answer` is given then, as [`Host::present_surface`] gives its. The default answers
+    /// [`RGFX_STATUS_OK`] at once.
     fn present_keep(&self, display: u32, answer: PresentAnswer) {
         let _ = display;
         answer.answer(RGFX_STATUS_OK);
     }
 
     /// Part of one colour stage of display `color.display` (`DISPLAY_COLOR`, of a display the
-    /// guest sees), its fields and the entries it carries, on the presents' lane, in ring order
-    /// with the presents: the host stages it, and that display's next present
+    /// guest sees), its fields and the entries it carries, on the display's presents' lane, in ring
+    /// order with its presents: the host stages it, and that display's next present
     /// ([`Host::present_surface`], [`Host::present_keep`]) sets the stages staged whole, as the
     /// display shows that present. Not answered. The default drops it, for a host with no window.
     fn display_color(&self, color: &RgfxDisplayColor, entries: &[RgfxColorEntry]) {

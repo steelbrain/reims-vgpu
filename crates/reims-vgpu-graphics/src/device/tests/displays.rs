@@ -582,6 +582,48 @@ fn presents_and_colours_name_their_display_to_the_host() {
     );
 }
 
+/// A present of display 0 that waits for the context whose texture lies over its surface holds up
+/// display 0's presents after it, and none of display 1's: display 1's present and the colour
+/// before it are carried out while the context is behind a slow message.
+#[test]
+fn a_present_that_waits_holds_up_no_other_display() {
+    const A: u32 = 6;
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig_of_displays(2);
+    take_multi_display(&rig);
+    rig.start();
+    seen.hold(&mut rig, A);
+    rig.send(texture_from_iosurface(
+        (u64::from(A) << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1,
+        7,
+        0,
+    ));
+    let waits = rig.send(present_surface(0, 7));
+    let behind = rig.send(present_surface(0, 0));
+    rig.send(display_color(1, 2, 1, 0, 1));
+    let other = rig.send(present_surface(1, 0));
+    assert_eq!(rig.complete(), (other, RGFX_STATUS_OK));
+    settle();
+    assert_eq!(
+        seen.types(),
+        [RGFX_CMD_BUFFER_CREATE, RGFX_CMD_PRESENT_SURFACE],
+        "display 0's presents overtook the texture"
+    );
+    seen.release();
+    assert_eq!(rig.complete(), (waits, RGFX_STATUS_OK));
+    assert_eq!(rig.complete(), (behind, RGFX_STATUS_OK));
+    assert_eq!(
+        seen.types(),
+        [
+            RGFX_CMD_BUFFER_CREATE,
+            RGFX_CMD_PRESENT_SURFACE,
+            RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+            RGFX_CMD_PRESENT_SURFACE,
+            RGFX_CMD_PRESENT_SURFACE,
+        ]
+    );
+}
+
 /// A reset lets go of the take, so the next driver sees display 0 alone unless it takes the bit
 /// again, and leaves each display as display 0 is left: its scanout kept, its cursor image gone,
 /// its panel on, and no `VBLANK`

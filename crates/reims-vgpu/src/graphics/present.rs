@@ -33,8 +33,8 @@
 //! A present of a surface whose device cache holds an older CPU generation than the present's
 //! waits too for the fill the host commits for it on taking the present (`decode/surface_cache.rs`):
 //! it is shown once that fill has finished, which tells the queue ([`PresentQueue::filled`]), so
-//! the presents' lane that carries the present out (`reims-vgpu-graphics`' device) waits for nothing on
-//! the GPU.
+//! the display's presents' lane that carries the present out (`reims-vgpu-graphics`' device) waits
+//! for nothing on the GPU.
 //!
 //! **A present that waits long.** The display's picture stands still while its first present waits.
 //! Once that one has waited [`STANDS`] of the display's refreshes ([`PresentQueue::refreshed`]), the

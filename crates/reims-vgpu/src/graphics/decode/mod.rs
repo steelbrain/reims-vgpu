@@ -30,8 +30,8 @@
 //! on ([`refused`]).
 //!
 //! [`super::GraphicsControl`] drives it from the device's threads: ring 0's messages on their
-//! context's lane (the presents on the presents' lane, a block's pages and downloads on the
-//! block's), each
+//! context's lane (the presents on their display's presents' lane, a block's pages and downloads on
+//! the block's), each
 //! queue's command buffers on the queue's service thread (or a doorbell's),
 //! and the compiles' ends on the compile pool. Each message is carried out through a
 //! [`GraphicsDecoder`] of its own, a handle on the state the decoder keeps for every context

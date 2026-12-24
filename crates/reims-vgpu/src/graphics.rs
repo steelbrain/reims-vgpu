@@ -2828,7 +2828,7 @@ struct GraphicsControl<P: ApiPlatform> {
     /// close or the device's reset.
     queue_sinks: RwLock<HashMap<u64, (CompletionPoster, Sinks)>>,
     /// Each display colour's `DISPLAY_COLOR` parts staged since the display's last present, which
-    /// its next one takes (`color`): on the presents' lane, in ring order with the presents.
+    /// its next one takes (`color`): on the display's presents' lane, in ring order with them.
     /// Display `i`'s at index `i`.
     colors: Vec<Mutex<ColorStaging>>,
     /// The threads ring 0's pipeline and library creates compile on (`compile`, `make`).

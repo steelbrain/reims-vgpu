@@ -2487,7 +2487,8 @@ out only the display commands itself. It hands the rest, in ring order, to lanes
 that run at once, each carrying its messages out one at a time and posting their
 answers:
 - a context's messages to that context's lane;
-- every `PRESENT_SURFACE`, with its `DISPLAY_COLOR`, to the presents' lane;
+- every `PRESENT_SURFACE`, with its `DISPLAY_COLOR`, to its display's presents'
+  lane, so a present that waits holds up no other display's;
 - every `SURFACE_PAGES` and `SURFACE_DOWNLOAD` to the lane of the block it
   names, whichever process posted it, so a block's pages handed over from
   another process's CPU lock, and the download or release posted right after
@@ -3309,7 +3310,7 @@ several clients, and any may submit), and a transaction
 with no surface that sets a colour as a present that keeps the surface shown
 (`RGFX_PRESENT_KEEP`), which completes the transaction when the host answers
 it, at the refresh that shows the colour, as a surface's present does. The host
-stages the parts on the presents' lane and the present it accepts next applies
+stages the parts on the display's presents' lane and the present it accepts next applies
 them, with the frame it shows; each stage keeps its table until a transaction
 sets it again, and the device's reset turns them all off, though it keeps the
 scanout: kept, a reset in the middle of a fade would leave the window black,

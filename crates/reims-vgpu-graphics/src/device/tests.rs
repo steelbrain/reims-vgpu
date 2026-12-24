@@ -5668,6 +5668,13 @@ impl OrderSeen {
 
     /// A rig over an [`OrderHost`] of these, started.
     fn rig(&self) -> Rig {
+        let rig = self.rig_of_displays(1);
+        rig.start();
+        rig
+    }
+
+    /// [`Self::rig`], of a device of `count` displays, not started yet.
+    fn rig_of_displays(&self, count: usize) -> Rig {
         let host = OrderHost {
             order: Arc::clone(&self.order),
             gate: Arc::clone(&self.gate),
@@ -5679,9 +5686,8 @@ impl OrderSeen {
             at_doorbell: Arc::clone(&self.at_doorbell),
             hold_here: Arc::clone(&self.hold_here),
         };
-        let rig = Rig::with_host(Box::new(host));
+        let rig = Rig::with_displays(Box::new(host), Lanes::default(), count);
         let _ = self.region.set(Arc::clone(&rig.device.shared.region));
-        rig.start();
         rig
     }
 

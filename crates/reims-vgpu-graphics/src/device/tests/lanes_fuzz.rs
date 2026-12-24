@@ -1,7 +1,8 @@
 //! A fuzz of ring 0's lanes: random interleavings of several processes' messages, each carried out
 //! by a host that takes a random while over some of them, checked against an order worked out
 //! here from the messages alone, in ring order (`device::lanes`' module doc):
-//! - each context's messages are carried out in their ring order, and the presents in theirs;
+//! - each context's messages are carried out in their ring order, and each display's presents in
+//!   theirs;
 //! - a present of a surface comes after every message published before it that changes the live
 //!   textures over the surface's plane 0: one that makes one, destroys one, or closes a context
 //!   that holds one;
@@ -174,7 +175,7 @@ impl Host for FuzzHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lane {
     Context(u32),
-    Presents,
+    Presents(u32),
     Block(u64),
 }
 
@@ -196,13 +197,16 @@ struct Sent {
     what: u64,
     /// The block it names by offset, for the kinds a block's lane orders; 0 for none.
     block: u64,
-    /// A texture's plane.
+    /// A texture's plane, or a present's display.
     plane: u32,
     /// Whether the host carries it out where it records it.
     recorded: bool,
     /// Whether ring 0's completion ring gets its answer.
     answered: bool,
 }
+
+/// The displays the presents show on.
+const DISPLAYS: usize = 2;
 
 /// The blocks the messages share and release.
 const BLOCKS: [u64; 2] = [
@@ -294,14 +298,18 @@ fn case(rng: &mut Rng) -> Vec<Sent> {
             },
             52..66 => {
                 let surface = rng.below(3);
-                message(
-                    present(surface as u32),
-                    RGFX_CMD_PRESENT_SURFACE,
-                    0,
-                    surface,
-                    true,
-                    true,
-                )
+                let display = rng.below(DISPLAYS as u64) as u32;
+                Sent {
+                    plane: display,
+                    ..message(
+                        super::present_surface(display, surface as u32),
+                        RGFX_CMD_PRESENT_SURFACE,
+                        0,
+                        surface,
+                        true,
+                        true,
+                    )
+                }
             }
             66..74 => {
                 let chunk = 1 + rng.below(6);
@@ -517,7 +525,7 @@ impl Sent {
     /// The lane it is carried out on.
     fn lane(&self) -> Lane {
         match self.r#type {
-            RGFX_CMD_PRESENT_SURFACE => Lane::Presents,
+            RGFX_CMD_PRESENT_SURFACE => Lane::Presents(self.plane),
             RGFX_CMD_SURFACE_PAGES | RGFX_CMD_SURFACE_DOWNLOAD => Lane::Block(self.block),
             _ => Lane::Context(self.context),
         }
@@ -577,7 +585,11 @@ fn run_case(seed: u64, index: u64) -> Result<(), String> {
         seen: Arc::clone(&seen),
         slow: Arc::new(slow),
     };
-    let mut rig = Rig::with_host(Box::new(host));
+    let mut rig = Rig::with_displays(Box::new(host), Lanes::default(), DISPLAYS);
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_MULTI_DISPLAY >> 32) as u32,
+    );
     rig.start();
     let mut events = Vec::new();
     for message in &sent {

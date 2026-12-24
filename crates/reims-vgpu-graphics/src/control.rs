@@ -151,7 +151,7 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
 /// accelerator kext posts on ring 0 (every stage-3 type from `QUEUE_CREATE` below
 /// `COMMAND_BUFFER`), and `PRESENT_SURFACE`, which the host may answer at once, raising the
 /// interrupt, or carry out under locks of its own, with the `DISPLAY_COLOR`s that stage its
-/// colour, which ride the presents' lane with it.
+/// colour, which ride its display's presents' lane with it.
 pub(crate) fn is_unheld(message: &Message) -> bool {
     (RGFX_CMD_QUEUE_CREATE..RGFX_CMD_COMMAND_BUFFER).contains(&message.header.r#type)
         || message.header.r#type == RGFX_CMD_PRESENT_SURFACE
@@ -691,10 +691,10 @@ fn present(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> {
     Some(complete(seqno, status))
 }
 
-/// `DISPLAY_COLOR`, on the presents' lane: its fields and entries to the host, which stages them
-/// (`Host::display_color`). Not answered: one for a display the guest does not see, or shorter
-/// than the entries it names, or naming more than [`RGFX_COLOR_PART_ENTRIES`], is logged and
-/// dropped.
+/// `DISPLAY_COLOR`, on its display's presents' lane: its fields and entries to the host, which
+/// stages them (`Host::display_color`). Not answered: one for a display the guest does not see, or
+/// shorter than the entries it names, or naming more than [`RGFX_COLOR_PART_ENTRIES`], is logged
+/// and dropped.
 fn display_color(shared: &Shared, message: &Message) {
     let Some(color) = read::<RgfxDisplayColor>(message) else {
         log::warn!(
