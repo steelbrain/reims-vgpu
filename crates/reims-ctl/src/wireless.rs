@@ -852,9 +852,8 @@ fn last_said(log: impl BufRead) -> (bool, bool) {
         let line = String::from_utf8_lossy(&line);
         // The command's end: what follows is of a later run.
         let begins = line.trim() == "----";
-        let now = |was, starts, ends| {
-            line.contains(starts) || (was && !begins && !line.contains(ends))
-        };
+        let now =
+            |was, starts, ends| line.contains(starts) || (was && !begins && !line.contains(ends));
         (now(refused, REFUSED, SHOWN), now(deaf, DEAF, HEARS))
     })
 }
