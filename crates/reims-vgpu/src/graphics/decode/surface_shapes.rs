@@ -8702,6 +8702,9 @@ mod tests {
     }
 
     impl FreshOnVulkan {
+        /// The resource index of the surface's texture.
+        const INDEX: u64 = 0x4b;
+
         /// One whose RAM holds `bytes` and no fewer.
         fn of_bytes(bytes: u64) -> Self {
             use reims_vgpu_graphics::wire::{
@@ -8727,6 +8730,9 @@ mod tests {
             );
             dec.make_staging_pieces_ahead();
             dec.hold_resource_ids(0, 1);
+            // The texture's index, the guest's to place a texture at, as the host reserves them
+            // all.
+            device.reserve_resource_indices(0, &[Self::INDEX]);
             let queue = RgfxQueueCreate {
                 header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
                 obj_id: 1,
@@ -8815,6 +8821,7 @@ mod tests {
             let texture = surface_texture_as(id + 1, id, plane.format, plane.size, (0x1, 0));
             let mut texture = RgfxTextureFromIOSurface::read_from_bytes(&texture).unwrap();
             texture.bytes_per_row = plane.pitch;
+            texture.resource_id = Self::INDEX;
             let packed = plane.row() * plane.rows();
             let source = RgfxBufferCreate {
                 header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>(), 0),
