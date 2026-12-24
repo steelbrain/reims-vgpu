@@ -82,6 +82,11 @@ impl Guest for Fake<'_> {
         self.up = true;
         Ok(())
     }
+
+    fn let_go(&mut self, s: &Snapshot) -> Result<()> {
+        assert!(self.up, "before the VM runs");
+        super::super::delete(self.vm, &s.name, &mut |_| {}).map(drop)
+    }
 }
 
 /// No Ctrl-C.
@@ -132,7 +137,9 @@ fn a_vm_goes_back_to_what_was_open_then_and_forth_again() {
     let present = kept.iter().find(|n| *n != "one").unwrap();
     assert!(present.starts_with("before going back "), "{present}");
     assert!(
-        done.ends_with(&format!("kept as the snapshot {present:?}")),
+        done.ends_with(&format!(
+            "kept as the snapshot {present:?}, until you go back again"
+        )),
         "{done}"
     );
     assert!(
@@ -144,6 +151,36 @@ fn a_vm_goes_back_to_what_was_open_then_and_forth_again() {
     go_back(&vm, present, &mut guest, &mut |_| {}, &GO).unwrap();
     assert_eq!(guest.back, ["a letter", "a letter, longer"]);
     assert_eq!(disk(&vm), filled(b'b'));
+    assert_eq!(names(&vm).len(), 3, "the one it went back to stays");
+}
+
+/// Of the presents that ways back kept, the newest stays, and one that got a name of its own. The
+/// others go, as is told, and so does one that a failed way back put back.
+#[test]
+fn a_way_back_lets_go_of_what_an_earlier_one_kept() {
+    let env = Env::new("checkpoint-one-present");
+    let vm = x86_vm(&env, None);
+    one_then_more(&vm, "open");
+    take(&vm, Some("before going back"), &mut |_| {}, &GO).unwrap();
+    let mut guest = Fake::new(&vm, "open");
+    let mut back = || go_back(&vm, "one", &mut guest, &mut |_| {}, &GO).unwrap();
+    let kept = |ours: &[&str]| {
+        let all = list(&vm).unwrap().into_iter();
+        let all: Vec<_> = all.filter(|s| !ours.contains(&&*s.name)).collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert!(all[0].by_go_back);
+        all[0].name.clone()
+    };
+    let ours = ["one", "before going back"];
+    back();
+    let first = kept(&ours);
+    let said = back();
+    let gone = format!(". {first:?}, which the last way back kept, is gone: ");
+    assert!(said.contains(&gone), "{said}");
+    let second = kept(&ours);
+    super::super::rename(&vm, &second, "mine").unwrap();
+    assert!(!back().contains("is gone"));
+    kept(&["one", "before going back", "mine"]);
 }
 
 /// The snapshots to go back to are listed the newest first, each with its time and space. One

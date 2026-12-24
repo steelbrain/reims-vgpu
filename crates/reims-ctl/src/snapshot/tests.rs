@@ -1299,3 +1299,67 @@ fn a_snapshot_with_an_empty_file_is_refused_and_the_vm_stays_as_it_was() {
     restore(&vm, "whole", &mut |_| {}, &cancel).unwrap();
     assert_eq!(std::fs::read(vm.disk()).unwrap(), filled(b'a'));
 }
+
+/// A snapshot let go of under a running QEMU is off the list before the first disk lets go of it.
+/// Where a disk fails, or a disk has let go of it already, the rest goes later: not while the VM is
+/// suspended, whose disks stay as they are, but before its next start.
+#[test]
+fn a_snapshot_let_go_half_way_is_off_the_list_and_ends_later() {
+    use crate::testenv::fake_qmp;
+    let env = Env::new("snap-let-go");
+    let vm = x86_vm(&env, None);
+    take(&vm, Some("s"), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    let mut s = find(&vm, "s").unwrap();
+    let names = ["a.qcow2", "b.qcow2", "c.qcow2"];
+    s.disks = (names.iter())
+        .map(|n| Disk {
+            path: n.into(),
+            how: How::Internal,
+        })
+        .collect();
+    let drives = names.map(|n| {
+        let file = vm.dir.join(n);
+        std::fs::write(&file, "").unwrap();
+        // The first has let go of it before.
+        let tag = if n == "a.qcow2" {
+            "other".into()
+        } else {
+            tag(&s.id)
+        };
+        serde_json::json!({ "device": n, "inserted": { "image": {
+            "filename": file, "snapshots": [{ "name": tag }]
+        } } })
+    });
+    let socket = vm.qmp_socket_made();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&socket);
+    let dir = dir_of(&vm, &s.id);
+    let asked = fake_qmp(&socket, move |a| match a["execute"].as_str().unwrap() {
+        "query-block" => serde_json::json!({ "return": drives }),
+        "blockdev-snapshot-delete-internal-sync" => {
+            assert!(!dir.exists(), "it is on the list still");
+            match a["arguments"]["device"] == "b.qcow2" {
+                true => serde_json::json!({ "return": {} }),
+                false => serde_json::json!({ "error": { "desc": "No space" } }),
+            }
+        }
+        _ => serde_json::json!({ "return": {} }),
+    });
+    let e = let_go(&vm, &s).unwrap_err().to_string();
+    assert!(e.contains("No space"), "{e}");
+    let deletes = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.starts_with("blockdev"))
+        .count();
+    assert_eq!(deletes, 2);
+    assert!(list(&vm).unwrap().is_empty());
+    assert_eq!(leftovers(&vm).len(), 1);
+    crate::suspend::tests::leave_suspended(&vm);
+    finish_deletes(&vm, &mut |_| {});
+    assert_eq!(leftovers(&vm).len(), 1);
+    crate::suspend::discard(&vm).unwrap();
+    finish_deletes(&vm, &mut |_| {});
+    assert!(leftovers(&vm).is_empty());
+}

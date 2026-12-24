@@ -3253,6 +3253,7 @@ fn ready_to_run(
              unsaved in its open apps is lost",
         );
     }
+    crate::snapshot::finish_deletes(vm, progress);
     // Before the firmware reads them: its variables, where a kill cut off their rewriting.
     crate::firmware_vars::put_right(vm, progress)?;
     // Before QEMU opens the disk: give back the space its image holds that the guest no longer

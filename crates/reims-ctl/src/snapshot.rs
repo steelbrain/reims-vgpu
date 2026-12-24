@@ -138,6 +138,10 @@ pub struct Snapshot {
     /// rest back alone, as a VM whose power was cut then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub memory: bool,
+    /// Whether a way back kept the present in it by itself, and nobody named it since: a later way
+    /// back lets it go ([`checkpoint::go_back`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_go_back: bool,
     /// The small files it keeps, by their paths in the VM's directory.
     #[serde(default)]
     pub files: Vec<PathBuf>,
@@ -150,6 +154,9 @@ pub struct Snapshot {
     #[serde(default, rename = "left_out")]
     pub left_out: Vec<LeftOut>,
 }
+
+/// How the name ends of a snapshot's directory that is being deleted.
+const DELETING: &str = ".deleting";
 
 /// The internal snapshot of a qcow2 disk that keeps snapshot `id`.
 fn tag(id: &str) -> String {
@@ -970,6 +977,7 @@ fn take_into(
             .map_or(0, |d| d.as_millis() as u64),
         migrations: level,
         memory: p.memory,
+        by_go_back: false,
         files,
         absent,
         disks,
@@ -1008,8 +1016,16 @@ fn rename_record(vm: &Vm, s: &Snapshot, new: &str) -> Result<()> {
     let mut renamed = s.clone();
     renamed.id = String::new();
     renamed.name = new.to_string();
+    renamed.by_go_back = false;
     let text = crate::record::text_over(&renamed, &file, Some(&old), &[])?;
     write_whole(&file, &text)
+}
+
+/// Says in the record of `vm`'s new snapshot `s` that a way back made it.
+fn mark_by_go_back(vm: &Vm, s: &Snapshot) -> Result<()> {
+    let mut marked = s.clone();
+    marked.by_go_back = true;
+    write_record(&dir_of(vm, &s.id).join(RECORD), &marked)
 }
 
 /// The settings a restore writes, and what they read as: `then`, the text of `file`, a
@@ -1617,6 +1633,27 @@ pub fn rename(vm: &Vm, name: &str, new: &str) -> Result<String> {
     ))
 }
 
+/// Takes the snapshot `id` of `vm` off its list, for good, before the first of it goes: the
+/// directory that holds what is left of it. [`tidy`] finishes what is cut off from here.
+fn off_the_list(vm: &Vm, id: &str) -> Result<PathBuf> {
+    let root = vm.dir.join(DIR);
+    let going = root.join(format!(".{id}{DELETING}"));
+    crate::os::rename_held(&root.join(id), &going, crate::os::HELD_FOLDER)
+        .with_context(|| format!("move {}", root.join(id).display()))?;
+    let _ = crate::os::sync_dir(&root);
+    Ok(going)
+}
+
+/// Finishes the deletes of `vm`'s snapshots that were cut off, before it starts. One that is
+/// suspended waits: its disks have to stay as they are.
+pub fn finish_deletes(vm: &Vm, progress: &mut dyn FnMut(&str)) {
+    let there = std::fs::read_dir(vm.dir.join(DIR));
+    let left = |e: std::fs::DirEntry| e.file_name().to_string_lossy().ends_with(DELETING);
+    if there.is_ok_and(|mut d| d.any(|e| e.is_ok_and(left))) && !crate::suspend::saved(vm) {
+        tidy(vm, &parts(vm), progress);
+    }
+}
+
 /// Deletes the stopped `vm`'s snapshot `name`, freeing the space it held: its qcow2 disks'
 /// internal snapshots and its directory. What it did, to say.
 pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<String> {
@@ -1625,7 +1662,6 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
     stopped(vm, "delete the snapshot")?;
     let s = find(vm, name)?;
     let held = held(vm, &s);
-    let root = vm.dir.join(DIR);
     // Which disks hold it, read before anything goes: a disk that can't be read keeps the
     // snapshot whole, to be deleted once it can.
     let mut inside = Vec::new();
@@ -1634,9 +1670,7 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
             inside.push(f);
         }
     }
-    let going = root.join(format!(".{}.deleting", s.id));
-    crate::os::rename_held(&root.join(&s.id), &going, crate::os::HELD_FOLDER)
-        .with_context(|| format!("move {}", root.join(&s.id).display()))?;
+    let going = off_the_list(vm, &s.id)?;
     for f in &inside {
         qemu_img(vm.config.profile, "-d", &tag(&s.id), f)?;
     }
@@ -1652,6 +1686,40 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
         vm.name(),
         s.name
     ))
+}
+
+/// Lets go of the snapshot `s` of the running `vm`, whose QEMU takes it out of the disks. The
+/// guest's writes wait for that. An error leaves the snapshot whole, or off the list, and what is
+/// left of it goes with the next take or delete, or before the next start ([`tidy`]).
+///
+/// QEMU writes the disk's list without the snapshot first, and then who uses each cluster: a cut
+/// between the two loses space and nothing else.
+pub fn let_go(vm: &Vm, s: &Snapshot) -> Result<()> {
+    let _held = crate::hold::with_disk(vm, "deleting a snapshot of it")?;
+    let mut q = crate::qmp::Qmp::connect(&vm.qmp_socket(), crate::suspend::QMP_WAIT)?;
+    let drives = q.execute("query-block", None)?;
+    let tag = tag(&s.id);
+    let mut on = Vec::new();
+    for f in internal(vm, s) {
+        let of = |d: &&serde_json::Value| {
+            let image = d["inserted"]["image"]["filename"].as_str();
+            image.is_some_and(|i| paths::real(Path::new(i)) == paths::real(&f))
+        };
+        let drive = drives.as_array().into_iter().flatten().find(of);
+        let drive = drive.with_context(|| format!("its QEMU has no {}", paths::tilde(&f)))?;
+        let kept = &drive["inserted"]["image"]["snapshots"];
+        if (kept.as_array().into_iter().flatten()).any(|k| k["name"] == *tag) {
+            on.push(drive["device"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    let going = off_the_list(vm, &s.id)?;
+    for device in on {
+        q.execute(
+            "blockdev-snapshot-delete-internal-sync",
+            Some(serde_json::json!({ "device": device, "name": tag })),
+        )?;
+    }
+    std::fs::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))
 }
 
 #[cfg(test)]

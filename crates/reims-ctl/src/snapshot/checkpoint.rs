@@ -38,6 +38,8 @@ pub trait Guest {
     ) -> Result<bool>;
     /// Starts it, on its settings as they are then: one that is suspended goes on where it was.
     fn start(&mut self) -> Result<()>;
+    /// Lets go of its snapshot `s` as it runs.
+    fn let_go(&mut self, s: &Snapshot) -> Result<()>;
 }
 
 /// The refusal of a snapshot of the running `vm`, `why` it can't be taken as it runs.
@@ -120,7 +122,8 @@ pub fn take_running(
 
 /// Puts `vm` back as it was in its snapshot `name`, which keeps its memory, and starts it: it goes
 /// on from there. What it is now is kept first, in a snapshot of its own, which the answer names.
-/// Where that can't be, nothing is put back.
+/// Where that can't be, nothing is put back. Once the VM runs, those that earlier ways back kept of
+/// their presents go, but for the one this went back to.
 pub fn go_back(
     vm: &Vm,
     name: &str,
@@ -170,6 +173,8 @@ pub fn go_back(
             return Err(e.context(format!("{} did not go back to {name:?}", vm.name())));
         }
     };
+    // Where that can't be said it stays, as one a person took.
+    let _ = super::mark_by_go_back(vm, &present);
     let gone = suspend::discard(vm)
         .and_then(|_| restore(vm, name, progress, cancel))
         .and_then(|_| {
@@ -179,10 +184,11 @@ pub fn go_back(
     let Err(e) = gone else {
         return Ok(format!(
             "{} is back as it was at {}, in {name:?}. What it was until now is kept as the \
-             snapshot {:?}",
+             snapshot {:?}, until you go back again{}",
             vm.name(),
             s.taken,
-            present.name
+            present.name,
+            earlier_gone(vm, &[&s.id, &present.id], guest)
         ));
     };
     cancel.store(false, Ordering::SeqCst);
@@ -203,6 +209,27 @@ pub fn go_back(
             present.name
         ),
     }
+}
+
+/// Lets go of what earlier ways back kept of the running `vm`, but for `stay`, and says so.
+fn earlier_gone(vm: &Vm, stay: &[&str], guest: &mut dyn Guest) -> String {
+    let all = list(vm).unwrap_or_default().into_iter();
+    let earlier = all.filter(|s| s.by_go_back && !stay.contains(&&*s.id));
+    let said = earlier.map(|s| {
+        let held = super::held(vm, &s).describe();
+        match guest.let_go(&s) {
+            Ok(()) => format!(
+                ". {:?}, which the last way back kept, is gone: {held}",
+                s.name
+            ),
+            Err(e) => format!(
+                ". {:?}, which the last way back kept, is not gone yet ({e:#}), and the next one \
+                 ends that: {held}",
+                s.name
+            ),
+        }
+    });
+    said.collect()
 }
 
 /// A name of its own for the snapshot of `vm` as it is, with the time.

@@ -618,8 +618,10 @@ fn tools() -> Vec<Value> {
         tool(
             "go_back",
             false,
-            "Put a VM back to a checkpoint, with what was open then. What it is now is kept as a \
-             checkpoint of its own first, which the answer names. It answers with a picture",
+            "Put a VM back to a checkpoint, with what was open then. What it is now is kept first, \
+             as a checkpoint that the answer names. The next go_back deletes that one and keeps \
+             its own: to keep something for longer, take a checkpoint of it before you go back. \
+             It answers with a picture",
             json!({
                 "vm": vm,
                 "name": { "type": "string", "description": "The checkpoint's name" }
