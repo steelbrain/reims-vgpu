@@ -10023,13 +10023,13 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     guest.send(&device, present_surface(0x77));
     presents_waiting(&device, 1);
     present_call::say_returned(present_call::begin(false).end());
-    let began = std::time::Instant::now();
+    let began = reims_vgpu_graphics::trip::now_ns();
     let call = present_call::begin(false);
     std::thread::sleep(Duration::from_millis(1000));
     let early = said();
     // Where the host let the test stand meanwhile, a line by now is right.
     assert!(
-        early.is_empty() || began.elapsed() >= Duration::from_secs(2),
+        early.is_empty() || reims_vgpu_graphics::trip::now_ns() - began >= 2_000_000_000,
         "{early:?}"
     );
     assert!(eventually(|| !said().is_empty()), "said while it is held");
