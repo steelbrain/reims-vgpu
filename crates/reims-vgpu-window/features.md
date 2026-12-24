@@ -1217,7 +1217,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `REIMS_VGPU_WINDOW_HOST_DROP_TOKEN` as the post's bearer token. Each post
   carries the display dropped on, the drop's place over that window's image
   as fractions (clamped to it, with whether it fell on the image at all) and
-  the dropped paths. A failed post is logged with the endpoint's status or
+  the dropped paths. The place is the pointer's: where the host tells whole
+  pixels (Windows, X11), the centre of the pixel the files fell on. A failed post is logged with the endpoint's status or
   the I/O fault alone: never the token, never a path, and no debug print of
   the window's settings shows the token. One worker thread
   posts the drops in turn, each within 5 s, reading no more of an answer
@@ -1232,6 +1233,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   them, that takes the port before the intended one gets the same posts.
   `test: host_drop::with_no_endpoint_sdls_drop_events_are_left_alone`,
   `test: host_drop::a_completed_drop_carries_its_files_at_the_complete_point`,
+  `test: native::sdl_thread::sdl::dropped_files_land_on_the_guest_pixel_under_the_pointer`,
   `test: host_drop::only_a_literal_loopback_http_url_is_an_endpoint`,
   `test: host_drop::a_request_is_the_post_byte_for_byte`,
   `test: host_drop::a_post_is_sent_and_only_its_status_answered`,

@@ -68,7 +68,7 @@ use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Insets, Layout, Shape};
 use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
-use crate::host_drop::{DropBatch, DropPayload};
+use crate::host_drop::DropBatch;
 use crate::input::ToHost;
 use crate::keys::CAPS_LOCK;
 
@@ -543,7 +543,7 @@ impl Shell {
         let Some(url) = url.and_then(crate::host_drop::parse_host_drop_url) else {
             return;
         };
-        let payload = DropPayload::at(completed, &self.layout.image);
+        let payload = os::drop_at(self, completed);
         crate::host_drop::post(url, settings.host_drop_token.clone(), payload);
     }
 
