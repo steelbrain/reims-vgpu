@@ -1404,7 +1404,8 @@ pub fn apply(
     for u in new {
         let plugged = devices.iter().find(|d| d.is(u));
         // The guest's already, as its webcam followed by default.
-        if has.contains(&qemu_id(u)) {
+        let as_webcam = plugged.map(|d| qemu_id(&crate::webcam::at_its_port(d)));
+        if has.contains(&qemu_id(u)) || as_webcam.is_some_and(|id| has.contains(&id)) {
             said.push(format!("{name}: {} is the guest's", label(u)));
             continue;
         }

@@ -10,7 +10,10 @@
 //!   ([`first`]), looked for at each start ([`given`]). Where there is none, the VM starts
 //!   without one and says why ([`problems`]).
 //! - A camera pinned by its IDs that is not plugged in joins the guest when it is, as any of the
-//!   VM's USB devices does.
+//!   VM's USB devices does. No other takes its place: QEMU is told the port of the camera it is
+//!   given ([`at_its_port`]), so one of the same model at another port is not taken when it is
+//!   pulled out, and where two alike are plugged in and the settings don't say which, the guest
+//!   is given neither.
 //! - While the VM runs, a change of the setting changes the guest's camera at once ([`follow`]).
 //! - Only a USB camera is one here. A Mac's own camera is not, and no VM on a Mac is given a USB
 //!   device ([`available`]).
@@ -149,11 +152,36 @@ fn first<'a>(
     mine: &[String],
     usable: impl Fn(&HostDevice) -> bool,
 ) -> Option<&'a HostDevice> {
-    let ours = |d: &HostDevice| mine.contains(&usb::qemu_id(&usb::choice_of(d, devices)));
+    let ours = |d: &HostDevice| mine.contains(&usb::qemu_id(&at_its_port(d)));
     devices
         .iter()
         .filter(|d| is_camera(d) && !usb.iter().any(|u| d.is(u)))
         .find(|d| usable(d) && (!held(d) || ours(d)))
+}
+
+/// The device QEMU is given for `d`: by its port as well as its IDs. By its IDs alone, QEMU takes
+/// any device that has them, now or as `d` is pulled out.
+pub(crate) fn at_its_port(d: &HostDevice) -> UsbDevice {
+    UsbDevice {
+        port: Some(d.port.clone()),
+        ..usb::choice_of(d, std::slice::from_ref(d))
+    }
+}
+
+/// The one of `devices` a webcam pinned to `u` is: of several alike, where `u` has no port, the
+/// one the VM has already, among `mine`, and else none. Nothing where none is plugged in.
+fn pinned_to<'a>(
+    u: &UsbDevice,
+    devices: &'a [HostDevice],
+    mine: &[String],
+) -> Option<Result<&'a HostDevice, usize>> {
+    let alike: Vec<&HostDevice> = devices.iter().filter(|d| d.is(u)).collect();
+    let has = |d: &&&HostDevice| mine.contains(&usb::qemu_id(&at_its_port(d)));
+    match alike[..] {
+        [] => None,
+        [d] => Some(Ok(d)),
+        _ => Some(alike.iter().find(has).copied().ok_or(alike.len())),
+    }
 }
 
 /// The camera a VM of the settings `c` on `host` is given now, among `devices`, where its QEMU,
@@ -162,20 +190,22 @@ fn chosen(c: &VmConfig, host: Host, devices: &[HostDevice], mine: &[String]) -> 
     available(c.profile, host).ok()?;
     match &c.webcam {
         Webcam::Off => None,
-        Webcam::Device(u) => Some(u.clone()),
-        Webcam::Default => {
-            first(devices, &c.usb, mine, HostDevice::usable).map(|d| usb::choice_of(d, devices))
-        }
+        Webcam::Device(u) => match pinned_to(u, devices, mine) {
+            Some(d) => d.ok().map(at_its_port),
+            // QEMU gives it to the guest when it is plugged in.
+            None => Some(u.clone()),
+        },
+        Webcam::Default => first(devices, &c.usb, mine, HostDevice::usable).map(at_its_port),
     }
 }
 
 /// The camera a start of `vm` on `host` gives its guest.
 pub fn given(vm: &Vm, host: Host) -> Option<UsbDevice> {
-    match vm.config.webcam {
-        Webcam::Default => chosen(&vm.config, host, &usb::host_devices(), &[]),
-        // Asks nothing of the host.
-        _ => chosen(&vm.config, host, &[], &[]),
+    // Asks nothing of the host for a VM without one.
+    if vm.config.webcam.is_off() {
+        return None;
     }
+    chosen(&vm.config, host, &usb::host_devices(), &[])
 }
 
 /// The choice `--webcam ARG` makes among the host's `devices`: `off`, `default`, or the camera
@@ -246,12 +276,18 @@ fn said(
     let cams = cameras(devices);
     match &c.webcam {
         Webcam::Off => None,
-        Webcam::Device(u) => match devices.iter().find(|d| d.is(u)) {
+        Webcam::Device(u) => match pinned_to(u, devices, &[]) {
             None => Some(format!(
                 "The VM's webcam ({u}) isn't plugged in: the guest gets it when it is.",
                 u = c.webcam
             )),
-            Some(d) if !usable(d) => Some(format!("The guest has no webcam: {}.", why(d))),
+            Some(Ok(d)) if !usable(d) => Some(format!("The guest has no webcam: {}.", why(d))),
+            // A running VM keeps the one it has.
+            Some(Err(n)) if !running => Some(format!(
+                "The guest has no webcam: {n} webcams like its own ({}) are plugged in. Choose one \
+                 by its number (reims-ctl webcams).",
+                c.webcam
+            )),
             Some(_) => None,
         },
         Webcam::Default if cams.iter().any(|d| c.usb.iter().any(|u| d.is(u))) => None,
@@ -302,10 +338,16 @@ pub fn follow(vm: &Vm, host: Host) -> Result<Vec<String>> {
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), Duration::from_secs(5)).with_context(|| {
         format!("{name}: saved for its next start, but its QEMU did not answer")
     })?;
-    let named: Vec<String> = vm.config.usb.iter().map(usb::qemu_id).collect();
+    let devices = usb::host_devices();
+    // By name, a camera may be here as the webcam it was before it was given by name.
+    let of_name = |u: &UsbDevice| devices.iter().find(|d| d.is(u)).map(at_its_port);
+    let named: Vec<String> = (vm.config.usb.iter())
+        .flat_map(|u| [Some(u.clone()), of_name(u)])
+        .flatten()
+        .map(|u| usb::qemu_id(&u))
+        .collect();
     let mut had = usb::given(&mut q)?;
     had.retain(|id| !named.contains(id));
-    let devices = usb::host_devices();
     let new = chosen(&vm.config, host, &devices, &had);
     let new_id = new.as_ref().map(usb::qemu_id);
     if new_id.as_ref().is_some_and(|id| had.contains(id)) {
@@ -424,7 +466,7 @@ mod tests {
             ds[1].held = true;
             assert_eq!(first(&ds, &[], &[], all).unwrap().id(), "046d:0825");
             // The one its own QEMU has stays its own.
-            let mine = ["usb-5986-1193".to_string()];
+            let mine = ["usb-5986-1193-1-4".to_string()];
             assert_eq!(first(&ds, &[], &mine, all).unwrap().id(), "5986:1193");
         }
     }
@@ -478,6 +520,37 @@ mod tests {
         }
         c.webcam = Webcam::Off;
         assert_eq!(chosen(&c, LINUX, &devices(), &[]), None);
+    }
+
+    /// The guest's webcam is one camera: QEMU is told its port, so another of its model is not
+    /// taken in its place. Of two alike, one pinned by its IDs alone is the one the VM has, and
+    /// at a start neither.
+    #[test]
+    fn a_webcam_never_becomes_another_one_like_it() {
+        let mut ds = devices();
+        let mut c = q35_vm().config;
+        let id = |c: &VmConfig, ds: &[HostDevice], mine: &[String]| {
+            chosen(c, LINUX, ds, mine).map(|u| usb::qemu_id(&u))
+        };
+        c.webcam = choose("desk", &ds).unwrap();
+        assert_eq!(c.webcam.to_string(), "046d:0825");
+        let given = id(&c, &ds, &[]).unwrap();
+        assert_eq!(given, "usb-046d-0825-3-1");
+        let arg = usb::device_arg(&chosen(&c, LINUX, &ds, &[]).unwrap(), "xhci.0").unwrap();
+        assert!(arg.ends_with("hostbus=3,hostport=1"), "{arg}");
+        // Not plugged in, it is waited for.
+        assert_eq!(id(&c, &ds[..2], &[]).unwrap(), "usb-046d-0825");
+        ds.push(device("046d:0825", "3-2", "Desk Webcam", &["camera"]));
+        assert_eq!(id(&c, &ds, &[]), None);
+        assert_eq!(id(&c, &ds, std::slice::from_ref(&given)), Some(given));
+        let say = |c: &VmConfig, running| {
+            said(c, &ds, running, |_| true, |_| String::new()).unwrap_or_default()
+        };
+        assert!(say(&c, false).contains("2 webcams like its own (046d:0825)"));
+        assert_eq!(say(&c, true), "");
+        c.webcam = choose("3-2", &ds).unwrap();
+        assert_eq!(id(&c, &ds, &[]).unwrap(), "usb-046d-0825-3-2");
+        assert_eq!(say(&c, false), "");
     }
 
     /// Each reason the guest has no webcam is said, and nothing where it has one.

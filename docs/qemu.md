@@ -1923,6 +1923,13 @@ cameras as such a `usb-host` device, the last of the VM's
   open and no other VM or program has. Each start looks for it again. A camera
   plugged in after a start that found none is the guest's from the next one.
 - A camera pinned by its IDs that isn't plugged in joins the guest when it is.
+- No other camera takes its place. QEMU is told the camera's port as well as its
+  IDs, so where it is pulled out while the VM runs, another of the same model
+  at another port stays the host's, and plugged in again at its own port it is
+  the guest's again. Where two of the pinned model are plugged in at a start and
+  the setting has no port, the guest gets neither, and reims-ctl says so. One
+  that is the only one of its model plugged in is taken for the pinned one: IDs
+  don't tell two of a model apart.
 - On a running VM, a change of the setting takes the camera out or gives it at
   once (QMP's `device_del` and `device_add`).
 - `reims-ctl webcams` lists the host's USB cameras. One built into a laptop is
