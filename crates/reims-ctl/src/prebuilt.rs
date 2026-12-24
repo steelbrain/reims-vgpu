@@ -87,11 +87,10 @@ pub static AMBROSIA_CONFIG: &[u8] = include_bytes!("../../../firmware/ambrosia/c
 pub static AMBROSIA_KVM: &[u8] = include_bytes!("../../../firmware/ambrosia/kvm.plist");
 
 /// The kernel command line of an arm64 VM's first boot ([`crate::first_boot`]), its bundle's
-/// `BootArgs`: the kernel writes its console to the serial port. That boot's template migration
-/// refuses a Data volume whose root lists no entry yet, some 50 ms after its mount, and `fseventsd`
-/// makes the first entry at the same time; writing the console slows the check enough that
-/// `fseventsd` comes first (crates/reims-restore/docs/design.md, "The Data volume, by EACS", which
-/// has the rates). The port goes nowhere (crate::qemu). No later boot has it.
+/// `BootArgs`: the kernel writes its console to the serial port, which goes nowhere (crate::qemu).
+/// It lowers how often that boot's template migration fails by chance, and does not end it: the
+/// tries of reims-restore's finish stay needed (crates/reims-restore/docs/design.md, "The Data
+/// volume, by EACS", has the rates measured). No later boot has it.
 const FIRST_BOOT_ARGS: &str = "serial=3";
 
 /// Each kext of the arm64 guest's configuration, in `Kernel > Add` order, Graft before the two

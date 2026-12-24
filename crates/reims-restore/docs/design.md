@@ -421,6 +421,24 @@ Data out and has the first boot make it, by EACS:
   contents. Failed to get contents of target disk."; in one that passed, it came before that point
   **[measured, one boot of each]**. The check refuses a volume whose root lists no entry, and the
   first entry there is the directory `fseventsd` makes **[inferred]**.
+- What makes a VM's first start succeed is those tries. reims-ctl also gives that boot, and no
+  later one, the kernel argument `serial=3`, in the `BootArgs` of Ambrosia's configuration bundle
+  (`FIRST_BOOT_ARGS`, crates/reims-ctl/src/prebuilt.rs), and sends its serial port nowhere
+  (`-serial none`). That lowers the failures and does not end them. The same disk's first boots
+  that made the Data volume, each from a clone of it **[all measured, M3 Max under HVF]**:
+
+  | test | argument | serial port | made it |
+  |---|---|---|---|
+  | four settings in turn, 9 boots of each | none | a file | 3 of 9 |
+  | the same test | `serial=3` | a file | 9 of 9 |
+  | the port's target in turn, 20 boots of each | `serial=3` | a file | 19 of 20 |
+  | the same test | `serial=3` | nowhere | 12 of 20 |
+
+  Why the argument helps, and a file more, is not known. It is not a slower check alone: from the
+  last NVRAM write before the check to the first after it, the boot that failed with a file took
+  127 ms, and the 28 that passed with one 85 to 138 ms **[measured]**. reims-ctl does not use the
+  file, as nothing bounds its size, it would hold the guest's console, and it saves one failed boot
+  of about 16 s in some first starts.
 - From QEMU's start to the reset, the first boot took 95 s on 14.6.1, 105 s on 15.6.1 and 96 s
   on 26.6.2 and 27.2.1, on the M3 Max under HVF with Ambrosia 0.1.3; each VM then went through
   Setup Assistant, its first account and two restarts, and with FileVault turned on, restarted
