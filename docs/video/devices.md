@@ -312,9 +312,9 @@ or the largest frame the arm lists, or below the smallest: NVDEC's caps list one
 the RTX 3090), and VA-API's where the driver gives the AV1 decoder's surfaces a minimum size
 (16x16 on radeonsi, none on iHD; jobs 77432 and 77435) (`av1::declines`). The codec module refuses the same at a sequence header
 (`codec::av1::check_supported`), which covers a record that carries none, whose stream is
-known only at its first sample. The guest has nothing to fall back on:
-arm64 macOS decodes no AV1 in software, and with no decoder from the host a session that asks
-for AV1 fails −12906 (measured on an arm64 macOS 26.6.2 guest, 2026-11-27).
+known only at its first sample. The guest has nothing to fall back on: with no decoder from the
+host a session that asks for AV1 fails −12906 (measured on an arm64 macOS 26.6.2 guest,
+2026-11-27).
 
 A picture the hardware reports failed fails to the guest as a decode error, as an H.264 or
 HEVC picture does on this route: VideoToolbox's decoders copy no failed picture. NVDEC on the
