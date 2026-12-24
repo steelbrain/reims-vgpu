@@ -2,12 +2,13 @@
 # program a tests/*_test.cpp, with the release the kext is for in RWLN_MACOS, and RWLN_TEST_ARM64E
 # where it is for arm64. A test that reads the
 # kext's sources finds them at RWLN_SRC. tests/layouts_check.py reads what Graft recorded of the
-# built kext's classes.
+# built kext's classes, and tests/builds_check.py holds reims-ctl's list of builds to the kext's.
 
 TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' \
 	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE)
 TEST_DEPS = $(HEADERS) $(WIRE)/reims_wlan_wire_sizes.h src/Info.plist tests/check.hpp Makefile \
 	tests.mk
+REIMS_CTL = ../../crates/reims-ctl
 TESTS = $(patsubst tests/%.cpp,$(BUILD)/tests/%,$(wildcard tests/*_test.cpp))
 
 $(BUILD)/tests/%: tests/%.cpp $(TEST_DEPS)
@@ -28,6 +29,7 @@ test: $(TESTS) $(BINARY) signing-test
 	$(if $(filter x86_64,$(ARCH_NAME)),@! nm -u $(BINARY) | grep -E 'IO80211|IOSkywalk' || { echo 'linked past Graft'; exit 1; })
 	@for t in $(TESTS); do $$t || exit 1; done
 	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(ARCH_NAME) $(BUILD)/graft/layouts.json $(if $(AWDL),awdl)
+	@python3 -I -B tests/builds_check.py src/RwlnBuild.hpp $(REIMS_CTL)/src/wireless.rs
 
 # The check of an arm64e kext's signed slots (../tools/kc-signing.py), on two small kexts of its own.
 signing-test: $(GRAFT_TOOL)
