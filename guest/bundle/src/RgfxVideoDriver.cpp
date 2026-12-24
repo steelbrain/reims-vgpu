@@ -205,13 +205,14 @@ const RgfxVideoCodecCaps *hevcEncoder()
 }
 
 // The first Darwin release whose AppleGVA is offered the H.264 low-latency pair (kAnalyzeH264,
-// kInteractiveH264, kProcessH264): 22, macOS 13, the oldest whose final pass was measured to be
-// laid out as encodeInteractive reads it. A release is keyed as the kexts key one
+// kInteractiveH264, kProcessH264): 21, macOS 12, the oldest that makes such a session; its final
+// pass is laid out as encodeInteractive reads it. macOS 11.7.11 refuses the session itself, with
+// the pair offered (-12902), and asks for neither command. A release is keyed as the kexts key one
 // (rgfxVtServesRelease in guest/kext/src/RgfxVtRoutes.hpp): by its major, never by a build, and
 // each schedule checks the block's layout itself. x86-64 alone: an arm64 guest is never offered
 // the pair.
 #if defined(__x86_64__)
-constexpr int kInteractiveFirstDarwin = 22;
+constexpr int kInteractiveFirstDarwin = 21;
 
 // Whether Darwin release `darwinMajor` (kern.osrelease's major) is offered the low-latency pair.
 bool interactiveRelease(int darwinMajor) { return darwinMajor >= kInteractiveFirstDarwin; }
@@ -1998,17 +1999,17 @@ uint32_t interactiveAccessUnit(const uint8_t *in, size_t size, uint8_t *out, siz
 // The split H.264 encoder in the x86-64 25G342 guest consumes its final pass at
 // Schedule's return. There is no subsequent status query for that command.
 // The host does one encode, using the QP selected by the guest rate controller.
-// The final pass's block is laid out as measured on macOS 26.7.3 (25G342), and each block is taken
-// as that layout only where its own values agree with it, checked in an order that reads no
-// pointer of it before the block names one of this driver's own bitstream buffers: its pool and
-// index (+0x20, +0x24) one of the driver's buffers (bitstreamBuffer, which reads no pointer of
-// the block); +0x40 an IOSurface (CFGetTypeID) of a format and size the host encodes; a slice
-// table (+0x478) of at least one slice (+0x468), a length (+0x488); the NAL record (+0x470) a
-// coded slice's (nal_unit_type 1 or 5, nal_ref_idc 0 to 3); a QP of 0 to 51 (the first slice's
-// +0xdf4 over the PPS's pic_init_qp); and an SPS record (+0x458) that h264Sps reads as that
-// surface's picture, under the PPS (+0x460) it names, of a profile the host encodes. A block that
-// fails is refused, logged once, and nothing is written into it; one that passes has its length
-// written: the access unit's bytes, 0 where none is published.
+// The final pass's block is laid out as measured on macOS 26.7.3 (25G342) and found again on
+// 15.8.2, 14.8.9, 13.7.8 and 12.7.6, and each block is taken as that layout only where its own
+// values agree with it, checked in an order that reads no pointer of it before the block names one
+// of this driver's own bitstream buffers: its pool and index (+0x20, +0x24) one of the driver's
+// buffers (bitstreamBuffer, which reads no pointer of the block); +0x40 an IOSurface (CFGetTypeID)
+// of a format and size the host encodes; a slice table (+0x478) of at least one slice (+0x468), a
+// length (+0x488); the NAL record (+0x470) a coded slice's (nal_unit_type 1 or 5, nal_ref_idc 0 to
+// 3); a QP of 0 to 51 (the first slice's +0xdf4 over the PPS's pic_init_qp); and an SPS record
+// (+0x458) that h264Sps reads as that surface's picture, under the PPS (+0x460) it names, of a
+// profile the host encodes. A block that fails is refused, logged once, and nothing is written into
+// it; one that passes has its length written: the access unit's bytes, 0 where none is published.
 constexpr size_t kLivePool = 0x20, kLiveIndex = 0x24, kLiveSource = 0x40,
                  kLiveSps = 0x458, kLivePps = 0x460, kLiveCount = 0x468,
                  kLiveNal = 0x470, kLiveSlices = 0x478, kLiveLength = 0x488,
@@ -2054,8 +2055,8 @@ bool encodeInteractive(Context *context, const uint8_t *p)
 	    !h264Sps(context, sps, pps->seq_parameter_set_id, width, height, &parsed) ||
 	    !(caps->profiles & h264Profile(parsed.profile_idc))) {
 		static std::atomic<bool> said;
-		notSent(said, "its final pass is not of the layout measured on macOS 26.7.3: no slice, or a "
-		              "source, NAL record, QP or SPS of no picture the host encodes");
+		notSent(said, "its final pass is not of the layout measured on macOS 12 to 26: no slice, or "
+		              "a source, NAL record, QP or SPS of no picture the host encodes");
 		return false;
 	}
 	// The block is of the layout measured: its length is AppleGVA's, 0 until an access unit is
