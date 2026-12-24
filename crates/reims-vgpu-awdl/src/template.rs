@@ -2,8 +2,9 @@
 //! time: its front, its times and its channel sequence are the radio's to write, the rest stays
 //! the guest's.
 
-use crate::bytes::{Address, put};
+use crate::bytes::put;
 use crate::clock::{Clock, TIMERS_SEQUENCE};
+use crate::election::{STANDING, Standing};
 use crate::element;
 use crate::frame::{self, ELEMENTS_AT, Refused, SENT_AT};
 use crate::sequence::{Sequence, Slots};
@@ -22,8 +23,12 @@ pub struct Served {
 pub struct Template {
     /// The body, its sequences already the served ones.
     body: Vec<u8>,
-    /// Where the timers' value is in it.
+    /// Where the timers' value is in it, and how long it is.
     timers: Option<(usize, usize)>,
+    /// Whether the timers are the radio's own, whose master changes with the guest's.
+    ours: bool,
+    /// Where the radio's own word of the election is in it.
+    standing: Option<usize>,
     served: Served,
 }
 
@@ -60,34 +65,46 @@ impl Template {
         Ok(Template {
             body,
             timers,
+            ours: false,
+            standing: None,
             served,
         })
     }
 
-    /// As [`Template::new`], with timers of the radio's own before the guest's elements where
-    /// those have none: a frame sent again and again is what others take their time from.
-    pub fn timed(
-        kind: u8,
-        elements: &[u8],
-        served: Served,
-        master: Address,
-    ) -> Result<Template, Refused> {
-        if element::first(&element::walk(elements)?, element::TIMERS).is_some() {
-            return Template::new(kind, elements, served);
-        }
+    /// As [`Template::new`], for a frame sent again and again, which others take their time, their
+    /// master and this node's channels from: the timers, the election's older form and the
+    /// sequence are the radio's own, before the guest's elements, where those have none. macOS
+    /// leaves them to its card.
+    pub fn whole(kind: u8, elements: &[u8], served: Served) -> Result<Template, Refused> {
+        let walked = element::walk(elements)?;
+        let lacks = |kind| element::first(&walked, kind).is_none();
         let sequence = Sequence::one(served.channel, served.slots);
-        let mut all = Vec::with_capacity(elements.len().saturating_add(80));
-        element::add(
-            &mut all,
-            element::TIMERS,
-            &Clock::timers(master, served.channel, &sequence),
-        );
+        let mut all = Vec::with_capacity(elements.len().saturating_add(160));
+        let ours = lacks(element::TIMERS);
+        if ours {
+            let timers = Clock::timers(served.channel, &sequence);
+            element::add(&mut all, element::TIMERS, &timers);
+        }
+        let standing = lacks(element::ELECTION_1).then(|| {
+            element::add(&mut all, element::ELECTION_1, &[0; STANDING]);
+            ELEMENTS_AT.saturating_add(all.len().saturating_sub(STANDING))
+        });
+        if lacks(element::SEQUENCE) {
+            let mut value = sequence.bytes();
+            value.extend([0; 3]);
+            element::add(&mut all, element::SEQUENCE, &value);
+        }
         all.extend(elements);
-        Template::new(kind, &all, served)
+        let template = Template::new(kind, &all, served)?;
+        Ok(Template {
+            ours,
+            standing,
+            ..template
+        })
     }
 
-    /// The body as it is sent at `now`.
-    pub fn at(&self, now: u64, clock: &Clock) -> Vec<u8> {
+    /// The body as it is sent at `now` by a node that stands so in the election.
+    pub fn at(&self, now: u64, clock: &Clock, standing: &Standing) -> Vec<u8> {
         let mut body = self.body.clone();
         // Both times are this moment: what the frame waits for the air after it, no program on
         // the host sees. A receiver takes their difference off (the paper, section 6.2).
@@ -98,6 +115,12 @@ impl Template {
             && let Some(value) = body.get_mut(at..at.saturating_add(len))
         {
             clock.write(now, self.served.channel, value);
+            if self.ours {
+                Clock::write_master(standing.master, value);
+            }
+        }
+        if let Some(at) = self.standing {
+            put(&mut body, at, &standing.bytes());
         }
         body
     }
@@ -106,11 +129,22 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bytes::Address;
     use crate::clock::{SLOT, TU, Timers};
 
     const SERVED: Served = Served {
         channel: 6,
         slots: Slots(0b1_0000_0001),
+    };
+
+    const STANDS: Standing = Standing {
+        master: Address([2, 0, 0, 0, 0, 9]),
+        top: Address([2, 0, 0, 0, 0, 8]),
+        top_metric: 510,
+        metric: 505,
+        number: 0x102,
+        far: 2,
+        flags: 1,
     };
 
     /// A periodic frame's elements as a guest writes them: its timers zero, 44 and 6 in its
@@ -138,7 +172,7 @@ mod tests {
         let clock = Clock::new(0);
         let now = 5 * SLOT + 100;
         let sent = Template::new(frame::PERIODIC, &elements(), SERVED).unwrap();
-        let sent = sent.at(now, &clock);
+        let sent = sent.at(now, &clock, &STANDS);
         let a = read(&sent);
         assert_eq!((u64::from(a.sent), a.written), (now, a.sent));
         let timers = element::first(&a.elements, element::TIMERS).unwrap().value;
@@ -159,7 +193,7 @@ mod tests {
     fn a_follower_of_the_sent_frame_has_the_same_time() {
         let clock = Clock::new(777);
         let sent = Template::new(frame::PERIODIC, &elements(), SERVED).unwrap();
-        let sent = sent.at(900_000, &clock);
+        let sent = sent.at(900_000, &clock, &STANDS);
         let a = read(&sent);
         let value = element::first(&a.elements, element::TIMERS).unwrap().value;
         let mut c = Clock::new(0);
@@ -185,25 +219,47 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_frame_has_timers_though_the_guest_wrote_none() {
+    fn a_repeated_frame_has_what_macos_leaves_to_its_card() {
         let mut b = Vec::new();
         element::add(&mut b, element::VERSION, &[0x34, 1]);
         let clock = Clock::new(0);
-        let master = Address([2, 0, 0, 0, 0, 9]);
         let once = Template::new(frame::FULL, &b, SERVED).unwrap();
-        let sent = once.at(SLOT, &clock);
+        let sent = once.at(SLOT, &clock, &STANDS);
         assert_eq!(
             read(&sent).elements.len(),
             1,
             "a single one is sent as it is"
         );
-        let timed = Template::timed(frame::FULL, &b, SERVED, master).unwrap();
-        let sent = timed.at(SLOT, &clock);
+        let whole = Template::whole(frame::FULL, &b, SERVED).unwrap();
+        let sent = whole.at(SLOT, &clock, &STANDS);
         let a = read(&sent);
         let kinds: Vec<_> = a.elements.iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [element::TIMERS, element::VERSION]);
+        let ours = [element::TIMERS, element::ELECTION_1, element::SEQUENCE];
+        assert_eq!(kinds[..3], ours);
+        assert_eq!(kinds[3..], [element::VERSION]);
         let timers = Timers::read(a.elements[0].value).unwrap();
         assert_eq!((timers.window, timers.to_next), (4, 64));
-        assert_eq!(timers.master, master);
+        assert_eq!(timers.master, STANDS.master);
+        let word = [
+            1, 2, 1, 2, 0, 2, 0, 0, 0, 0, 8, 254, 1, 0, 0, 249, 1, 0, 0, 0, 0,
+        ];
+        assert_eq!(a.elements[1].value, word);
+        let sequence = Sequence::read(a.elements[2].value).unwrap();
+        assert_eq!(sequence.on(6), SERVED.slots);
+    }
+
+    #[test]
+    fn what_a_guest_wrote_itself_is_not_there_twice() {
+        let mut b = elements();
+        element::add(&mut b, element::ELECTION_1, &[7; STANDING]);
+        let whole = Template::whole(frame::PERIODIC, &b, SERVED).unwrap();
+        let sent = whole.at(SLOT, &Clock::new(0), &STANDS);
+        let a = read(&sent);
+        assert_eq!(a.elements.len(), 4);
+        let word = element::first(&a.elements, element::ELECTION_1).unwrap();
+        assert_eq!(word.value, [7; STANDING]);
+        let timers = element::first(&a.elements, element::TIMERS).unwrap();
+        let master = Timers::read(timers.value).unwrap().master;
+        assert_ne!(master, STANDS.master, "the guest's own timers keep theirs");
     }
 }

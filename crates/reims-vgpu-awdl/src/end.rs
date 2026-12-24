@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 
 use crate::bytes::Address;
 use crate::clock::{Clock, Followed, Moment, ROUND, SLOT, TU, Timers, WINDOWS};
+use crate::election::Standing;
 use crate::element;
 use crate::frame::{self, Is, Refused};
 use crate::peers::Peers;
@@ -212,8 +213,8 @@ pub struct End {
     address: Address,
     served: Served,
     clock: Clock,
-    /// Whose time the guest follows: its own address where it is the master.
-    master: Address,
+    /// How the guest stands in the election: whose time it follows, and what its frames say.
+    standing: Standing,
     peers: Peers,
     periodic: Option<Periodic>,
     repeated: Option<Repeated>,
@@ -238,7 +239,7 @@ impl End {
             address,
             served,
             clock: Clock::new(now),
-            master: address,
+            standing: Standing::alone(address),
             peers: Peers::new(served.channel),
             periodic: None,
             repeated: None,
@@ -263,14 +264,14 @@ impl End {
         self.counts
     }
 
-    /// Follows `master`'s time from now on: the guest's own address makes its time the group's,
-    /// going on from what it is.
-    pub fn follow(&mut self, master: Address) {
-        if self.master != master {
-            self.master = master;
+    /// Follows its `standing`'s master's time from now on, and says the rest of it in its frames.
+    /// The guest's own address as the master makes its time the group's, going on from what it is.
+    pub fn follow(&mut self, standing: Standing) {
+        if self.standing.master != standing.master {
             self.clock.follow_another();
             self.told = None;
         }
+        self.standing = standing;
     }
 
     /// Sends an action frame of `kind` with `elements` every `period` TU, or ends that where there
@@ -290,7 +291,7 @@ impl End {
         // A new one goes on in the old one's time: guests write it anew at each change.
         let next = self.periodic.as_ref().map_or(now, |p| p.next);
         self.periodic = Some(Periodic {
-            template: Template::timed(kind, elements, self.served, self.master)?,
+            template: Template::whole(kind, elements, self.served)?,
             every,
             next: next.min(now.saturating_add(every)),
         });
@@ -311,7 +312,7 @@ impl End {
             return Ok(());
         }
         self.repeated = Some(Repeated {
-            template: Template::timed(kind, elements, self.served, self.master)?,
+            template: Template::whole(kind, elements, self.served)?,
             offset: u64::from(offset),
             slots,
             last: self.repeated.as_ref().and_then(|r| r.last),
@@ -419,7 +420,7 @@ impl End {
                 if self.peers.twice(a.from, frame.number, frame.again) {
                     return;
                 }
-                if a.from == self.master
+                if a.from == self.standing.master
                     && let Some(e) = element::first(&a.elements, element::TIMERS)
                     && let Some(timers) = Timers::read(e.value)
                 {
@@ -544,7 +545,7 @@ impl End {
             && p.next <= now
         {
             p.next = now.saturating_add(p.every);
-            let body = p.template.at(now, &self.clock);
+            let body = p.template.at(now, &self.clock, &self.standing);
             return Some(self.give(Address::ALL, None, now, |from| {
                 frame::write_action(Address::ALL, from, &body)
             }));
@@ -553,7 +554,7 @@ impl End {
             let number = m.window / WINDOWS;
             let due = r.last != Some(number) && m.into_slot() >= r.offset;
             if on_channel && due && r.slots.has(m.slot()) && self.fits(m, 0) {
-                let body = r.template.at(now, &self.clock);
+                let body = r.template.at(now, &self.clock, &self.standing);
                 if let Some(r) = &mut self.repeated {
                     r.last = Some(number);
                 }
@@ -593,7 +594,7 @@ impl End {
                 })
             }
             What::Action(id, template) => {
-                let body = template.at(now, &self.clock);
+                let body = template.at(now, &self.clock, &self.standing);
                 self.give(w.to, Some(id), now, |from| {
                     frame::write_action(w.to, from, &body)
                 })
@@ -648,7 +649,7 @@ impl End {
             now,
             start: signed(now).saturating_sub(signed(m.into_slot())),
             slot: m.window / WINDOWS,
-            master: self.master,
+            master: self.standing.master,
             served: self.served,
         }
     }

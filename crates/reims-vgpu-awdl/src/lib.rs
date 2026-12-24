@@ -19,6 +19,10 @@
 //! frames, and [`air`] a made-up air between ends, so that the tests, and guests on one computer,
 //! need no radio.
 //!
+//! [`service`] is what an end's owner and the service that has the radio say to each other. The
+//! `testkit` feature's `hub` is such a service with the made-up air, and the program
+//! `reims-vgpu-awdl-air` runs it.
+//!
 //! A radio on a Linux host stays on one channel. So an end serves only the slots its radio is on
 //! that channel for, says so in every frame it sends, and tells the guest.
 //!
@@ -26,8 +30,8 @@
 //! crate panic, and every queue and table is bounded, each bound stated where it is kept. What is
 //! refused is counted by its cause ([`end::Counts`]).
 //!
-//! The crate is plain state over bytes: it reads nothing, writes nothing, starts no thread and
-//! keeps no clock of its own. A caller passes in the time, in microseconds of any counter that
+//! The crate, but for that feature, is plain state over bytes: it reads nothing, writes nothing, starts
+//! no thread and keeps no clock of its own. A caller passes in the time, in microseconds of any counter that
 //! never steps back.
 //!
 //! The formats are from public sources: M. Stute, D. Kreitschmann and M. Hollick, "One Billion
@@ -51,8 +55,11 @@ pub mod election;
 pub mod element;
 pub mod end;
 pub mod frame;
+#[cfg(all(unix, any(test, feature = "testkit")))]
+pub mod hub;
 pub mod peers;
 pub mod sequence;
+pub mod service;
 pub mod station;
 pub mod template;
 

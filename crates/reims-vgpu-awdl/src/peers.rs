@@ -137,7 +137,7 @@ mod tests {
     /// The elements of a node on channel 6 in `slots`, whose window 0 started at 0.
     fn elements(slots: Slots, now: u64) -> Vec<u8> {
         let sequence = Sequence::one(6, slots);
-        let mut timers = Clock::timers(node(1), 6, &sequence);
+        let mut timers = Clock::timers(6, &sequence);
         Clock::new(0).write(now, 6, &mut timers);
         let mut b = Vec::new();
         element::add(&mut b, element::TIMERS, &timers);

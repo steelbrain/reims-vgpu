@@ -7,7 +7,7 @@ use crate::election::{Election, Word};
 use crate::element;
 use crate::end::{End, Event};
 use crate::frame::{self, FULL, PERIODIC};
-use crate::sequence::{Sequence, Slots};
+use crate::sequence::Slots;
 use crate::template::Served;
 
 /// How often a node sends its periodic frame, in TU, as recent iPhones do (owly's captures).
@@ -80,13 +80,9 @@ impl Station {
     /// Follows the election's word and writes it into the node's frames.
     fn say(&mut self, word: &Word, now: u64) {
         let me = self.end.address();
-        self.end.follow(word.way.first().copied().unwrap_or(me));
-        let served = self.end.time(now).served;
+        self.end.follow(word.standing(me, self.election.metric));
         let mut elements = Vec::new();
         word.add(&mut elements, self.election.metric, self.election.counter);
-        let mut sequence = Sequence::one(served.channel, served.slots).bytes();
-        sequence.extend([0; 3]);
-        element::add(&mut elements, element::SEQUENCE, &sequence);
         element::add(&mut elements, element::SERVICES, &[0; 9]);
         // Its own address, and nothing about another connection.
         let mut path = vec![0x04, 0x00];

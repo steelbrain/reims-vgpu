@@ -18,8 +18,12 @@ fn peer_says(slots: Slots, zero: u64, now: u64) -> Vec<u8> {
         element::SEQUENCE,
         &Sequence::one(6, slots).bytes(),
     );
-    let t = Template::timed(PERIODIC, &elements, served, PEER).unwrap();
-    frame::write_action(Address::ALL, PEER, &t.at(now, &Clock::new(zero)))
+    let t = Template::whole(PERIODIC, &elements, served).unwrap();
+    frame::write_action(
+        Address::ALL,
+        PEER,
+        &t.at(now, &Clock::new(zero), &Standing::alone(PEER)),
+    )
 }
 
 fn events(end: &mut End, now: u64) -> Vec<Event> {
@@ -265,7 +269,7 @@ fn the_guest_is_told_the_time_once_a_second_and_when_it_changes() {
     assert_eq!((t.start, t.slot, t.master, t.served), (1_000, 0, ME, ALL));
     assert_eq!(end.next_event(500_000), None);
     assert!(matches!(end.next_event(1_001_000), Some(Event::Clock(_))));
-    end.follow(PEER);
+    end.follow(Standing::alone(PEER));
     let now = 1_100_000;
     end.heard(&peer_says(Slots::ALL, 7_000, now), now, true, None);
     let Some(Event::Clock(t)) = end.next_event(now) else {

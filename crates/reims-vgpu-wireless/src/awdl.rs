@@ -1,0 +1,621 @@
+//! The host side of the reims-wlan device's AWDL, Apple's direct Wi-Fi link, which AirDrop goes
+//! over. The guest's macOS runs the link, as it does over a Mac's Wi-Fi card, and its kext passes
+//! on what macOS asks of that card. Here that is carried out on a radio.
+//!
+//! Three things meet in an [`Awdl`]:
+//! - the guest's requests and the events for it, records of the device's wire
+//!   ([`crate::station::wire`], `RWL_AWDL_*`), and its Ethernet frames;
+//! - the radio's end of the link ([`reims_vgpu_awdl::end::End`]), from when the guest turns AWDL
+//!   on until it turns it off;
+//! - the service that has the radio, over a stream ([`reims_vgpu_awdl::service`]). It is asked for
+//!   the radio each time the guest turns AWDL on, and gives it up as the stream ends.
+//!
+//! One thread waits for the next frame's time, and one more reads the stream while there is one.
+
+mod records;
+#[cfg(unix)]
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
+use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::end::{Counts, End, Event};
+use reims_vgpu_awdl::frame::{IPV6, LONGEST_PACKET, Refused};
+use reims_vgpu_awdl::service::{Inbox, Order, Report};
+
+use records::{Asked, Request, State as Told};
+
+/// The most requests that wait for the radio's answer: what a kext sends as macOS turns AWDL on,
+/// many times over.
+const MOST_ASKED: usize = 64;
+/// The events and frames taken from the end ahead of the host: the end holds the rest, and counts
+/// what it has no room for.
+const MOST_READY: usize = 128;
+/// The longest the thread waits with nothing due: it wakes for no reason that often.
+const IDLE: Duration = Duration::from_secs(1);
+/// An Ethernet frame's bytes before its packet.
+const ETHERNET: usize = 14;
+/// The longest Ethernet frame [`Awdl::receive`] gives.
+pub const FRAME_MAX: usize = ETHERNET + LONGEST_PACKET;
+
+/// A stream to the service that has the radio.
+pub struct Link {
+    /// What the service says.
+    pub read: Box<dyn Read + Send>,
+    /// What it is told. A write that would wait for long fails.
+    pub write: Box<dyn Write + Send>,
+    /// Ends the stream, so that a read of it under way ends too.
+    pub close: Box<dyn Fn() + Send>,
+}
+
+/// The longest a write to the service waits: the service reads all the time, and the guest's
+/// frames are worth nothing later.
+#[cfg(unix)]
+const UNREAD: Duration = Duration::from_millis(100);
+
+/// Streams to the service that listens on the socket at `path`.
+#[cfg(unix)]
+pub fn service_at(path: &str) -> impl Fn() -> io::Result<Link> + Send + 'static {
+    let path = path.to_owned();
+    move || {
+        let stream = std::os::unix::net::UnixStream::connect(&path)?;
+        stream.set_write_timeout(Some(UNREAD))?;
+        let close = stream.try_clone()?;
+        Ok(Link {
+            read: Box::new(stream.try_clone()?),
+            write: Box::new(stream),
+            close: Box::new(move || drop(close.shutdown(std::net::Shutdown::Both))),
+        })
+    }
+}
+
+/// No service runs on this host.
+#[cfg(not(unix))]
+pub fn service_at(_: &str) -> impl Fn() -> io::Result<Link> + Send + 'static {
+    || Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Makes a stream to the service, or says why there is none.
+type Connect = Box<dyn Fn() -> io::Result<Link> + Send>;
+/// The host's own function that says events or frames wait.
+type Wake = Box<dyn Fn() + Send + Sync>;
+
+/// Where AWDL is, for the guest.
+enum Power {
+    /// The guest has it off, or the radio went away.
+    Off,
+    /// The guest turned it on, and the service has not answered yet.
+    Asked {
+        address: Address,
+        /// What the guest asked for since, in order.
+        since: Vec<Request>,
+    },
+    /// It is on.
+    On {
+        end: Box<End>,
+        /// When the guest's clock of microseconds started.
+        start: Instant,
+    },
+}
+
+struct State {
+    connect: Connect,
+    power: Power,
+    /// The stream while there is one, and its number, so that a word of an older one is told
+    /// apart.
+    write: Option<Link>,
+    stream: u64,
+    events: VecDeque<Vec<u8>>,
+    frames: VecDeque<Vec<u8>>,
+    /// What was left out as the log last said so.
+    said: Counts,
+    /// The device is gone, and the thread is to end.
+    over: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Told as the next frame may be due earlier than the thread knows.
+    sooner: Condvar,
+    /// Held while it is called, so that an [`Awdl`] that is dropped waits for a call under way.
+    wake: Mutex<Option<Wake>>,
+}
+
+/// The host side of one device's AWDL. Once it is dropped its `wake` is not called again, and no
+/// call of it runs.
+pub struct Awdl {
+    shared: Arc<Shared>,
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the link's own time, which the air keeps while a guest is paused"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// The microseconds from `start` until `at`.
+fn micros(start: Instant, at: Instant) -> u64 {
+    u64::try_from(at.saturating_duration_since(start).as_micros()).unwrap_or(u64::MAX)
+}
+
+#[allow(
+    clippy::disallowed_types,
+    reason = "the device's own threads, which call no driver"
+)]
+fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let thread = std::thread::Builder::new().name(name.into());
+    thread.spawn(body).map(drop)
+}
+
+impl Awdl {
+    /// AWDL the guest has not turned on yet. `connect` makes a stream to the service with the
+    /// radio each time the guest turns it on. `wake` is called, on any thread and under no lock of
+    /// this device's, as the first event or frame comes that waits to be taken.
+    ///
+    /// # Errors
+    /// The host's, where it starts no thread.
+    pub fn new(
+        wake: impl Fn() + Send + Sync + 'static,
+        connect: impl Fn() -> io::Result<Link> + Send + 'static,
+    ) -> io::Result<Awdl> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                connect: Box::new(connect),
+                power: Power::Off,
+                write: None,
+                stream: 0,
+                events: VecDeque::new(),
+                frames: VecDeque::new(),
+                said: Counts::default(),
+                over: false,
+            }),
+            sooner: Condvar::new(),
+            wake: Mutex::new(Some(Box::new(wake))),
+        });
+        let clock = Arc::clone(&shared);
+        thread("reims-vgpu.awdl", move || clock.keep_time())?;
+        Ok(Awdl { shared })
+    }
+
+    /// Takes one of the guest's requests, a record of the wire. A malformed one is dropped.
+    pub fn request(&self, record: &[u8]) {
+        let Some(request) = records::read(record) else {
+            log::warn!(target: "reims_vgpu::awdl", "awdl: a malformed request");
+            return;
+        };
+        self.shared
+            .with(|state, shared| state.request(request, shared));
+    }
+
+    /// Sends one of the guest's Ethernet frames. The link carries IPv6 from the guest's own
+    /// address, and nothing else: any other frame is dropped.
+    pub fn send(&self, frame: &[u8]) {
+        self.shared.with(|state, _| state.send(frame));
+    }
+
+    /// The next event for the guest, a record of the wire, where one waits that is no longer than
+    /// `room`.
+    pub fn next_event(&self, room: usize) -> Option<Vec<u8>> {
+        self.shared.take(room, |state| &mut state.events)
+    }
+
+    /// The next Ethernet frame for the guest, where one waits that is no longer than `room`.
+    pub fn receive(&self, room: usize) -> Option<Vec<u8>> {
+        self.shared.take(room, |state| &mut state.frames)
+    }
+
+    /// Forgets the guest, as the device stops: AWDL is off until it turns it on again.
+    pub fn reset(&self) {
+        self.shared.with(|state, _| {
+            state.off();
+            state.events.clear();
+            state.frames.clear();
+        });
+    }
+}
+
+impl Drop for Awdl {
+    fn drop(&mut self) {
+        *self.shared.wake.lock() = None;
+        let mut state = self.shared.state.lock();
+        state.off();
+        state.over = true;
+        drop(state);
+        self.shared.sooner.notify_all();
+    }
+}
+
+impl Shared {
+    /// Runs `body` on the state, sends what is due, and wakes the host where it left the first
+    /// event or frame that waits.
+    fn with(self: &Arc<Self>, body: impl FnOnce(&mut State, &Arc<Shared>)) {
+        let wake = {
+            let mut state = self.state.lock();
+            let waited = state.waits();
+            body(&mut state, self);
+            state.turn();
+            state.waits() && !waited
+        };
+        self.sooner.notify_one();
+        if wake {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = &*self.wake.lock() {
+            wake();
+        }
+    }
+
+    fn take(
+        &self,
+        room: usize,
+        of: impl Fn(&mut State) -> &mut VecDeque<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        let mut state = self.state.lock();
+        if of(&mut state).front()?.len() > room {
+            return None;
+        }
+        let taken = of(&mut state).pop_front();
+        // The end holds back what found no room here.
+        state.ready();
+        taken
+    }
+
+    /// The thread's work: each frame at its time.
+    fn keep_time(&self) {
+        let mut state = self.state.lock();
+        while !state.over {
+            let waited = state.waits();
+            let due = state.turn();
+            if state.waits() && !waited {
+                drop(state);
+                self.wake();
+                state = self.state.lock();
+                continue;
+            }
+            self.sooner.wait_until(&mut state, due);
+        }
+    }
+
+    /// Reads the stream numbered `stream` until it ends.
+    fn read(self: &Arc<Self>, stream: u64, mut read: Box<dyn Read + Send>) {
+        let mut inbox = Inbox::default();
+        let mut buffer = [0; 4096];
+        loop {
+            let len = match read.read(&mut buffer) {
+                Ok(len) if len > 0 => len,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                _ => break,
+            };
+            let at = now();
+            inbox.take(&buffer[..len]);
+            loop {
+                match inbox.message().map(|m| m.map(|m| Report::read(&m))) {
+                    Ok(None) => break,
+                    Ok(Some(Some(report))) => {
+                        self.with(|state, _| state.report(stream, report, at));
+                    }
+                    Ok(Some(None)) | Err(_) => {
+                        log::warn!(target: "reims_vgpu::awdl",
+                            "awdl: the radio's service sent what is no message");
+                        self.with(|state, _| state.ended(stream));
+                        return;
+                    }
+                }
+            }
+        }
+        self.with(|state, _| state.ended(stream));
+    }
+}
+
+impl State {
+    fn waits(&self) -> bool {
+        !self.events.is_empty() || !self.frames.is_empty()
+    }
+
+    /// Ends the link, and says nothing of it to the guest.
+    fn off(&mut self) {
+        self.log_counts();
+        self.said = Counts::default();
+        self.power = Power::Off;
+        if let Some(link) = self.write.take() {
+            (link.close)();
+        }
+    }
+
+    fn state(&mut self, told: Told, address: Address) {
+        self.events.push_back(records::state(told, address));
+    }
+
+    fn request(&mut self, request: Request, shared: &Arc<Shared>) {
+        match (request, &mut self.power) {
+            (Request::Power(on), _) => self.turn_on(on, shared),
+            (request, Power::Asked { since, .. }) => {
+                if since.len() < MOST_ASKED {
+                    since.push(request);
+                } else if let Request::Asked { id, .. } = request {
+                    self.events.push_back(records::refused(id));
+                }
+            }
+            (request, Power::On { .. }) => self.ask(request),
+            (Request::Asked { id, .. }, Power::Off) => {
+                self.events.push_back(records::refused(id));
+            }
+            (_, Power::Off) => {}
+        }
+    }
+
+    /// Turns AWDL on for a guest at the address given, or off.
+    fn turn_on(&mut self, on: Option<Address>, shared: &Arc<Shared>) {
+        let before = match &self.power {
+            Power::Off => None,
+            Power::Asked { address, .. } => Some(*address),
+            Power::On { end, .. } => Some(end.address()),
+        };
+        // Whatever the guest wants now, what it had ends: a new address is a new node.
+        self.off();
+        let Some(address) = on else {
+            if let Some(address) = before {
+                self.state(Told::Off, address);
+            }
+            return;
+        };
+        match self.connect(address, shared) {
+            Ok(()) => {
+                let since = Vec::new();
+                self.power = Power::Asked { address, since };
+            }
+            Err(error) => {
+                log::warn!(target: "reims_vgpu::awdl",
+                    "awdl: no radio for the guest's direct link: {error}");
+                self.off();
+                self.state(Told::Busy, address);
+            }
+        }
+    }
+
+    fn connect(&mut self, address: Address, shared: &Arc<Shared>) -> io::Result<()> {
+        let mut link = (self.connect)()?;
+        link.write.write_all(&Order::Join(address).bytes())?;
+        self.stream += 1;
+        let stream = self.stream;
+        let read = std::mem::replace(&mut link.read, Box::new(io::empty()));
+        self.write = Some(link);
+        let shared: Weak<Shared> = Arc::downgrade(shared);
+        thread("reims-vgpu.awdl-radio", move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.read(stream, read);
+            }
+        })
+    }
+
+    /// The stream numbered `stream` ended.
+    fn ended(&mut self, stream: u64) {
+        if stream != self.stream || self.write.is_none() {
+            return;
+        }
+        let address = match &self.power {
+            Power::Off => None,
+            Power::Asked { address, .. } => Some(*address),
+            Power::On { end, .. } => Some(end.address()),
+        };
+        self.off();
+        if let Some(address) = address {
+            self.state(Told::Busy, address);
+        }
+    }
+
+    /// The service's word, which came at `at`.
+    fn report(&mut self, stream: u64, report: Report, at: Instant) {
+        if stream != self.stream || self.write.is_none() {
+            return;
+        }
+        match (report, &mut self.power) {
+            (Report::Joined(served), Power::Asked { address, since }) => {
+                let (address, since) = (*address, std::mem::take(since));
+                self.power = Power::On {
+                    end: Box::new(End::new(address, served, 0)),
+                    start: at,
+                };
+                self.state(Told::On, address);
+                for request in since {
+                    self.ask(request);
+                }
+            }
+            (Report::Refused, Power::Asked { address, .. }) => {
+                let address = *address;
+                self.off();
+                self.state(Told::Refused, address);
+            }
+            (Report::Busy, Power::Asked { .. } | Power::On { .. }) => self.ended(stream),
+            (
+                Report::Heard {
+                    ago,
+                    exact,
+                    signal,
+                    bytes,
+                },
+                Power::On { end, start },
+            ) => {
+                let heard = micros(*start, at).saturating_sub(ago.into());
+                end.heard(&bytes, heard, exact, signal);
+            }
+            (Report::Sent { number, heard }, Power::On { end, .. }) => end.sent(number, heard),
+            // A word that fits no question.
+            _ => {}
+        }
+    }
+
+    /// One of the guest's requests to the end.
+    fn ask(&mut self, request: Request) {
+        let Power::On { end, start } = &mut self.power else {
+            return;
+        };
+        let at = micros(*start, now());
+        match request {
+            Request::Power(_) | Request::Wish => {}
+            Request::Role(standing) => end.follow(standing),
+            Request::Asked { id, asked } => {
+                let taken = match asked {
+                    Asked::Template { period, elements } => {
+                        end.periodic(reims_vgpu_awdl::frame::PERIODIC, &elements, period, at)
+                    }
+                    Asked::Repeat {
+                        offset,
+                        slots,
+                        elements,
+                    } => end.repeated(reims_vgpu_awdl::frame::FULL, &elements, offset, slots),
+                    Asked::Send {
+                        to,
+                        kind,
+                        when,
+                        within,
+                        elements,
+                    } => match end.action(id, to, kind, &elements, when, within, at) {
+                        Ok(Ok(())) => Ok(()),
+                        // No room is no fault of the frame's, but it won't go out.
+                        Ok(Err(_)) => Err(Refused::Long),
+                        Err(refused) => Err(refused),
+                    },
+                };
+                if taken.is_err() {
+                    self.events.push_back(records::refused(id));
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, frame: &[u8]) {
+        let Power::On { end, start } = &mut self.power else {
+            return;
+        };
+        let Some((head, packet)) = frame.split_first_chunk::<ETHERNET>() else {
+            return;
+        };
+        let [t0, t1, t2, t3, t4, t5, f0, f1, f2, f3, f4, f5, p0, p1] = *head;
+        let to = Address([t0, t1, t2, t3, t4, t5]);
+        let from = Address([f0, f1, f2, f3, f4, f5]);
+        if u16::from_be_bytes([p0, p1]) == IPV6 && from == end.address() {
+            end.packet(to, packet, micros(*start, now()));
+        }
+    }
+
+    /// Sends what is due, takes what is ready for the guest, and says when to do so again.
+    fn turn(&mut self) -> Instant {
+        let idle = now() + IDLE;
+        let mut failed = false;
+        if let Power::On { end, start } = &mut self.power {
+            while let Some(send) = end.next_frame(micros(*start, now())) {
+                let order = Order::Send {
+                    number: send.number,
+                    one: send.one.is_some(),
+                    bytes: send.bytes,
+                };
+                let write = self
+                    .write
+                    .as_mut()
+                    .map(|l| l.write.write_all(&order.bytes()));
+                if !matches!(write, Some(Ok(()))) {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            log::warn!(target: "reims_vgpu::awdl", "awdl: the radio's service takes no frames");
+            self.ended(self.stream);
+        }
+        self.log_counts();
+        self.ready();
+        match &self.power {
+            Power::On { end, start } => {
+                let at = micros(*start, now());
+                let next = Duration::from_micros(end.wakes_at(at));
+                start.checked_add(next).map_or(idle, |t| t.min(idle))
+            }
+            _ => idle,
+        }
+    }
+
+    /// Takes what the end has for the guest, as far as there is room.
+    fn ready(&mut self) {
+        let Power::On { end, start } = &mut self.power else {
+            return;
+        };
+        let at = micros(*start, now());
+        while self.events.len() < MOST_READY && self.frames.len() < MOST_READY {
+            match end.next_event(at) {
+                None => break,
+                Some(Event::Packet { to, from, packet }) => {
+                    let mut frame = Vec::with_capacity(ETHERNET + packet.len());
+                    frame.extend(to.0);
+                    frame.extend(from.0);
+                    frame.extend(IPV6.to_be_bytes());
+                    frame.extend(packet);
+                    self.frames.push_back(frame);
+                }
+                Some(Event::Action {
+                    at,
+                    exact,
+                    signal,
+                    from,
+                    again,
+                    body,
+                }) => {
+                    let channel = end.time(at).served.channel;
+                    let heard = records::Heard {
+                        at,
+                        exact,
+                        signal,
+                        channel,
+                        from,
+                        again,
+                    };
+                    self.events.push_back(records::frame(&heard, &body));
+                }
+                Some(Event::Clock(time)) => self.events.push_back(records::clock(&time)),
+                Some(Event::Sent(id, outcome)) => {
+                    self.events.push_back(records::sent(id, outcome));
+                }
+            }
+        }
+    }
+
+    /// Logs the first of each kind of thing left out since AWDL came on.
+    fn log_counts(&mut self) {
+        let Power::On { end, .. } = &self.power else {
+            return;
+        };
+        let (new, old) = (end.counts(), self.said);
+        let kinds = [
+            ("frames that don't add up", new.broken, old.broken),
+            ("data that isn't IPv6", new.protocol, old.protocol),
+            ("nodes past the most kept", new.crowded, old.crowded),
+            ("data from unknown nodes", new.strangers, old.strangers),
+            ("events the guest left", new.events, old.events),
+            ("the guest's packets past the queue", new.full, old.full),
+            (
+                "the guest's packets whose node didn't come",
+                new.late,
+                old.late,
+            ),
+            ("frames the radio lost", new.lost, old.lost),
+            ("times that jumped", new.time, old.time),
+        ];
+        for (what, now, before) in kinds {
+            if before == 0 && now > 0 {
+                log::warn!(target: "reims_vgpu::awdl", "awdl: left out: {what}");
+            }
+        }
+        self.said = new;
+    }
+}

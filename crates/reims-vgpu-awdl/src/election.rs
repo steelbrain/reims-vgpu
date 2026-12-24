@@ -19,6 +19,56 @@ pub const SILENT: u64 = 96 * crate::clock::WINDOW;
 /// The longest way to a master that a node takes.
 const LONGEST_WAY: usize = 10;
 
+/// What a node's frames say of the election in its older form, [`element::ELECTION_1`], whose
+/// numbers a guest's macOS leaves to its card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// The node whose time this one follows: itself where it is a master.
+    pub master: Address,
+    /// The master at the end of the way.
+    pub top: Address,
+    /// That one's metric.
+    pub top_metric: u32,
+    /// The node's own.
+    pub metric: u32,
+    /// The election's number.
+    pub number: u16,
+    /// How many nodes there are on the way to the top one, with it.
+    pub far: u8,
+    /// The element's flags.
+    pub flags: u8,
+}
+
+/// The bytes of [`element::ELECTION_1`]'s value.
+pub const STANDING: usize = 21;
+
+impl Standing {
+    /// A node that is its own master, and has just come.
+    pub fn alone(me: Address) -> Standing {
+        Standing {
+            master: me,
+            top: me,
+            top_metric: FIRST_METRIC,
+            metric: FIRST_METRIC,
+            number: 0,
+            far: 0,
+            flags: 0,
+        }
+    }
+
+    /// The value of the element.
+    pub fn bytes(&self) -> [u8; STANDING] {
+        let [n0, n1] = self.number.to_le_bytes();
+        let [a0, a1, a2, a3, a4, a5] = self.top.0;
+        let [t0, t1, t2, t3] = self.top_metric.to_le_bytes();
+        let [m0, m1, m2, m3] = self.metric.to_le_bytes();
+        [
+            self.flags, n0, n1, self.far, 0, a0, a1, a2, a3, a4, a5, t0, t1, t2, t3, m0, m1, m2,
+            m3, 0, 0,
+        ]
+    }
+}
+
 /// What a node says of the election: its master, and the way there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
@@ -53,16 +103,23 @@ impl Word {
         })
     }
 
-    /// Adds this word of `me`, whose own metric and counter are these, to a frame's elements: in
-    /// both of the election's forms, and with the way.
+    /// The older form of this word of `me`, whose own metric is this.
+    pub fn standing(&self, me: Address, own_metric: u32) -> Standing {
+        Standing {
+            master: self.way.first().copied().unwrap_or(me),
+            top: self.master,
+            top_metric: self.metric,
+            metric: own_metric,
+            number: 0,
+            far: u8::try_from(self.way.len()).unwrap_or(u8::MAX),
+            flags: 0,
+        }
+    }
+
+    /// Adds this word of a node, whose own metric and counter are these, to a frame's elements: in
+    /// the election's newer form, and with the way. The older form is the end's to write.
     pub fn add(&self, elements: &mut Vec<u8>, own_metric: u32, own_counter: u32) {
         let far = u8::try_from(self.way.len()).unwrap_or(u8::MAX);
-        let mut first = vec![0, 0, 0, far, 0];
-        first.extend(self.master.0);
-        first.extend(self.metric.to_le_bytes());
-        first.extend(own_metric.to_le_bytes());
-        first.extend([0, 0]);
-        element::add(elements, element::ELECTION_1, &first);
         let mut second = Vec::with_capacity(40);
         second.extend(self.master.0);
         second.extend(self.way.first().unwrap_or(&self.master).0);
@@ -199,9 +256,11 @@ mod tests {
         let mut b = Vec::new();
         word.add(&mut b, 60, 1);
         let e = element::walk(&b).unwrap();
-        assert_eq!(Word::read(&e), Some(word));
         let lens: Vec<_> = e.iter().map(|e| e.value.len()).collect();
-        assert_eq!(lens, [21, 40, 12], "as long as an iPhone's");
+        assert_eq!(lens, [40, 12], "as long as an iPhone's");
+        assert_eq!(Word::read(&e).as_ref(), Some(&word));
+        let old = word.standing(node(1), 60);
+        assert_eq!((old.master, old.top, old.far), (node(3), node(9), 2));
     }
 
     #[test]

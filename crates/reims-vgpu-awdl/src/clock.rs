@@ -48,6 +48,7 @@ mod place {
     pub const TO_NEXT: usize = 1;
     /// TU left of the present window, where it is a slot's first, and zero in the others.
     pub const LEFT: usize = 15;
+    pub const MASTER: usize = 21;
     pub const WINDOW: usize = 29;
     /// The element's own copy of the channel sequence.
     pub const SEQUENCE: usize = 33;
@@ -211,9 +212,9 @@ impl Clock {
     }
 
     /// The value of a timers element for a guest that wrote none, but for the time
-    /// ([`Clock::write`]): `master` as the group's, `channel` as its own, and in the rest what
-    /// recent iPhones send (owly's captures).
-    pub fn timers(master: Address, channel: u8, sequence: &Sequence) -> Vec<u8> {
+    /// ([`Clock::write`]) and the master ([`Clock::write_master`]): `channel` as its own, and in
+    /// the rest what recent iPhones send (owly's captures).
+    pub fn timers(channel: u8, sequence: &Sequence) -> Vec<u8> {
         let mut v = vec![channel, 0, 0, channel, 0];
         // The window's length, the time between two periodic frames, flags no source explains, and
         // a window's length again, extended and common, in TU.
@@ -223,13 +224,19 @@ impl Clock {
         // The windows a slot goes on for after its first, at least, and at most for frames to
         // groups, to one node, and action frames.
         v.extend([3; 4]);
-        v.extend(master.0);
+        v.extend([0; 6]);
         // Four windows to a slot, a zero, the window's number, and the time to an access point's
         // beacon.
         v.extend([4, 0, 0, 0, 0, 0]);
         v.extend(sequence.bytes());
         v.extend([0, 0]);
         v
+    }
+
+    /// Writes `master` over the group's in `value`, a timers element's value. False where it is
+    /// too short.
+    pub fn write_master(master: Address, value: &mut [u8]) -> bool {
+        put(value, place::MASTER, &master.0)
     }
 
     /// Writes this clock's time at `now` over the timers in `value`, their element's value, with
@@ -345,7 +352,8 @@ mod tests {
     #[test]
     fn timers_of_our_own_are_as_long_as_an_iphone_s_and_read_back() {
         let master = Address([2, 0, 0, 0, 0, 9]);
-        let v = Clock::timers(master, 6, &Sequence::one(6, crate::sequence::Slots::ALL));
+        let mut v = Clock::timers(6, &Sequence::one(6, crate::sequence::Slots::ALL));
+        assert!(Clock::write_master(master, &mut v));
         assert_eq!(v.len(), 73);
         assert_eq!(Timers::read(&v).unwrap().master, master);
         let sequence = Sequence::read(&v[TIMERS_SEQUENCE..]).unwrap();

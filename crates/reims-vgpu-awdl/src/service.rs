@@ -1,0 +1,295 @@
+//! What the owner of an end and the service that has the radio say to each other, over a stream:
+//! each message its length (4 bytes, little-endian), its kind (1 byte) and what it carries.
+//!
+//! The end stays with its guest's own process. The service alone may touch the radio, so it does
+//! as little as it can: it puts an interface at the guest's address on the air, sends the frames
+//! it is given, says what became of each, and hands up every frame of the link it hears.
+//!
+//! Either side is untrusted input to the other: a message longer than any, or one that can't be
+//! read, ends the stream.
+
+use crate::bytes::{Address, Reader};
+use crate::sequence::Slots;
+use crate::template::Served;
+
+/// The longest message after its length: the longest frame of the link, an action frame's head and
+/// body, with this message's own fields before it.
+pub const LONGEST: usize = crate::frame::LONGEST_BODY + 24 + 16;
+
+/// A message to the service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Order {
+    /// Put a radio on the air for a node at this address.
+    Join(Address),
+    /// Send this frame.
+    Send {
+        /// What its outcome is named by.
+        number: u64,
+        /// Whether it is for one node, whose acknowledgement counts.
+        one: bool,
+        /// The frame, from its frame control field on.
+        bytes: Vec<u8>,
+    },
+}
+
+/// A message from the service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Report {
+    /// The radio is on the air, and serves this.
+    Joined(Served),
+    /// It can't be now: the host's own connection needs the radio, or another guest has it.
+    Busy,
+    /// It can't be: the host has no radio for it, or none that can have the guest's address.
+    Refused,
+    /// A frame was heard.
+    Heard {
+        /// How long before this message, in microseconds.
+        ago: u32,
+        /// Whether the radio itself noted the time.
+        exact: bool,
+        /// Its signal in dBm, where the radio says.
+        signal: Option<i8>,
+        /// The frame.
+        bytes: Vec<u8>,
+    },
+    /// What became of a frame.
+    Sent {
+        /// The number it was given with.
+        number: u64,
+        /// Whether the node it was for acknowledged it, or, for a group's, whether it went out.
+        heard: bool,
+    },
+}
+
+/// A message with its length before it.
+fn message(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let len = parts.iter().fold(1_usize, |n, p| n.saturating_add(p.len()));
+    let mut b = Vec::with_capacity(len.saturating_add(4));
+    b.extend(u32::try_from(len).unwrap_or(u32::MAX).to_le_bytes());
+    b.push(kind);
+    for part in parts {
+        b.extend(*part);
+    }
+    b
+}
+
+fn flag(r: &mut Reader<'_>) -> Option<bool> {
+    match r.u8()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+impl Order {
+    /// The message's bytes.
+    pub fn bytes(&self) -> Vec<u8> {
+        match self {
+            Order::Join(address) => message(1, &[&address.0]),
+            Order::Send { number, one, bytes } => {
+                message(2, &[&number.to_le_bytes(), &[u8::from(*one)], bytes])
+            }
+        }
+    }
+
+    /// The message in `bytes`, which follow its length.
+    pub fn read(bytes: &[u8]) -> Option<Order> {
+        let mut r = Reader::new(bytes);
+        let order = match r.u8()? {
+            1 => Order::Join(r.address()?),
+            2 => {
+                return Some(Order::Send {
+                    number: r.array().map(u64::from_le_bytes)?,
+                    one: flag(&mut r)?,
+                    bytes: r.rest().to_vec(),
+                });
+            }
+            _ => return None,
+        };
+        r.is_empty().then_some(order)
+    }
+}
+
+impl Report {
+    /// The message's bytes.
+    pub fn bytes(&self) -> Vec<u8> {
+        match self {
+            Report::Joined(s) => message(1, &[&[s.channel], &s.slots.0.to_le_bytes()]),
+            Report::Busy => message(2, &[]),
+            Report::Refused => message(3, &[]),
+            Report::Heard {
+                ago,
+                exact,
+                signal,
+                bytes,
+            } => {
+                // 0 dBm is no signal a radio hears.
+                let signal = signal.unwrap_or(0).to_le_bytes();
+                let exact = [u8::from(*exact)];
+                message(4, &[&ago.to_le_bytes(), &exact, &signal, bytes])
+            }
+            Report::Sent { number, heard } => {
+                message(5, &[&number.to_le_bytes(), &[u8::from(*heard)]])
+            }
+        }
+    }
+
+    /// The message in `bytes`, which follow its length.
+    pub fn read(bytes: &[u8]) -> Option<Report> {
+        let mut r = Reader::new(bytes);
+        let report = match r.u8()? {
+            1 => Report::Joined(Served {
+                channel: r.u8()?,
+                slots: Slots(r.le16()?),
+            }),
+            2 => Report::Busy,
+            3 => Report::Refused,
+            4 => {
+                return Some(Report::Heard {
+                    ago: r.le32()?,
+                    exact: flag(&mut r)?,
+                    signal: r
+                        .array()
+                        .map(i8::from_le_bytes)
+                        .map(|s| (s != 0).then_some(s))?,
+                    bytes: r.rest().to_vec(),
+                });
+            }
+            5 => Report::Sent {
+                number: r.array().map(u64::from_le_bytes)?,
+                heard: flag(&mut r)?,
+            },
+            _ => return None,
+        };
+        r.is_empty().then_some(report)
+    }
+}
+
+/// The bytes of a stream that came and are not yet read as messages.
+#[derive(Clone, Debug, Default)]
+pub struct Inbox(Vec<u8>);
+
+/// The stream's other side sent what is no message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoMessage;
+
+impl Inbox {
+    /// Takes bytes as they came. The caller reads no more of the stream than one buffer before it
+    /// asks for the messages, which bounds what waits here.
+    pub fn take(&mut self, bytes: &[u8]) {
+        self.0.extend(bytes);
+    }
+
+    /// The next whole message's bytes, after its length.
+    pub fn message(&mut self) -> Result<Option<Vec<u8>>, NoMessage> {
+        let Some((len, rest)) = self.0.split_first_chunk() else {
+            return Ok(None);
+        };
+        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| NoMessage)?;
+        if len == 0 || len > LONGEST {
+            return Err(NoMessage);
+        }
+        let Some(message) = rest.get(..len).map(<[u8]>::to_vec) else {
+            return Ok(None);
+        };
+        self.0.drain(..len.saturating_add(4));
+        Ok(Some(message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn whole(bytes: &[u8]) -> Vec<u8> {
+        let mut inbox = Inbox::default();
+        inbox.take(bytes);
+        inbox.message().unwrap().unwrap()
+    }
+
+    #[test]
+    fn each_message_reads_back() {
+        let bytes = vec![0xd0; 30];
+        for order in [
+            Order::Join(Address([2, 0, 0, 0, 0, 1])),
+            Order::Send {
+                number: 1 << 40,
+                one: true,
+                bytes: bytes.clone(),
+            },
+        ] {
+            assert_eq!(Order::read(&whole(&order.bytes())), Some(order));
+        }
+        let served = Served {
+            channel: 149,
+            slots: Slots(0x8001),
+        };
+        for report in [
+            Report::Joined(served),
+            Report::Busy,
+            Report::Refused,
+            Report::Heard {
+                ago: 700,
+                exact: true,
+                signal: Some(-61),
+                bytes: bytes.clone(),
+            },
+            Report::Heard {
+                ago: 0,
+                exact: false,
+                signal: None,
+                bytes,
+            },
+            Report::Sent {
+                number: 7,
+                heard: false,
+            },
+        ] {
+            assert_eq!(Report::read(&whole(&report.bytes())), Some(report));
+        }
+    }
+
+    #[test]
+    fn messages_come_whole_however_the_stream_is_cut() {
+        let (a, b) = (Report::Busy, Report::Refused);
+        let stream = [a.bytes(), b.bytes()].concat();
+        let mut inbox = Inbox::default();
+        let mut got = Vec::new();
+        for byte in stream {
+            inbox.take(&[byte]);
+            while let Some(m) = inbox.message().unwrap() {
+                got.push(Report::read(&m).unwrap());
+            }
+        }
+        assert_eq!(got, [a, b]);
+    }
+
+    #[test]
+    fn what_is_no_message_is_refused() {
+        for len in [0, LONGEST as u32 + 1, u32::MAX] {
+            let mut inbox = Inbox::default();
+            inbox.take(&len.to_le_bytes());
+            assert_eq!(inbox.message(), Err(NoMessage));
+        }
+        for bytes in [
+            &[][..],
+            &[9],
+            &[1, 2, 3],
+            &[2, 0],
+            &[5, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+        ] {
+            assert_eq!(Order::read(bytes), None);
+            assert_eq!(Report::read(bytes), None);
+        }
+    }
+
+    #[test]
+    fn the_longest_frame_fits() {
+        let send = Order::Send {
+            number: 0,
+            one: false,
+            bytes: vec![0; crate::frame::LONGEST_BODY + 24],
+        };
+        assert_eq!(Order::read(&whole(&send.bytes())), Some(send));
+    }
+}

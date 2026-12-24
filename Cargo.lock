@@ -389,6 +389,9 @@ dependencies = [
 [[package]]
 name = "reims-vgpu-awdl"
 version = "0.1.0"
+dependencies = [
+ "parking_lot",
+]
 
 [[package]]
 name = "reims-vgpu-bt-arbiter"
@@ -493,6 +496,7 @@ dependencies = [
  "libc",
  "log",
  "parking_lot",
+ "reims-vgpu-awdl",
  "windows-sys",
 ]
 

@@ -31,6 +31,8 @@ reims-vgpu-graphics = { path = "crates/reims-vgpu-graphics" }
 # The host side of the guest's Wi-Fi and Bluetooth: the reims-wlan device's station, and the
 # controller of the USB Bluetooth adapter.
 reims-vgpu-wireless = { path = "crates/reims-vgpu-wireless" }
+# The radio's end of AWDL, Apple's direct Wi-Fi link, for the reims-wlan device.
+reims-vgpu-awdl = { path = "crates/reims-vgpu-awdl" }
 # The reims-graphics device's video on the host: its runtime and memory (`crate::video` of
 # `reims-vgpu`), and, on Linux, VA-API through libva and NVDEC through CUDA, their libraries
 # loaded at run time (`graphics::vaapi` and `graphics::nvidia` of `reims-vgpu`).
