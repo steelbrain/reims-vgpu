@@ -3683,7 +3683,6 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
      pixels either way is refused. On a headless start (reims-ctl start NAME --headless) it is \
      each display's mode.";
 
-/// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
 /// The webcam a VM has, of the host's `devices`: off, the first one free, or one of them, and the
 /// one it is pinned to where that is not plugged in.
 fn webcam_field(current: &Webcam, devices: &[usb::HostDevice]) -> Field {
@@ -3710,6 +3709,7 @@ fn webcam_field(current: &Webcam, devices: &[usb::HostDevice]) -> Field {
     )
 }
 
+/// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
 fn wireless_field(on: bool, os: Os) -> Field {
     let help = match os {
         Os::Windows => {
