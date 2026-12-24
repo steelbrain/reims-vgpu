@@ -207,6 +207,7 @@ public:
 
 	void dropAwdl();
 	void interrupted(); // the device interrupted, for either of its sides
+	uint32_t awdlChannels() const { return device.awdlChannels(); }
 	RwlnAbilities awdlAbilities() const { return device.awdlAbilities(); }
 #endif
 

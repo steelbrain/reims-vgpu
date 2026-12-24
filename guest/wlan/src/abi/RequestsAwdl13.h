@@ -32,6 +32,7 @@ struct apple80211_awdl_sync_frame_template;
 struct apple80211_awdl_sync_params;
 struct apple80211_awdl_sync_state;
 struct apple80211_channel_data;
+struct apple80211_channels_info;
 struct apple80211_ht_capability;
 struct apple80211_peer_cache_control;
 struct apple80211_ssid_data;
@@ -48,6 +49,7 @@ struct awdl_peer_advert_add;
 	E(X, ANSWER, getAWDL_SYNC_STATE, apple80211_awdl_sync_state *, 0x86, 0x18) \
 	E(X, ANSWER, getHT_CAPABILITY, apple80211_ht_capability *, 0x9a, 0x20) \
 	E(X, ANSWER, getAWDL_ELECTION_PARAMS, apple80211_awdl_election_params *, 0x9b, 0x24) \
+	E(X, ANSWER, getCHANNELS_INFO, apple80211_channels_info *, 0xcf, (RWLN_MACOS >= 13 ? 0x1a9c : 0x80c)) \
 	E(X, ANSWER, getVHT_CAPABILITY, apple80211_vht_capability *, 0xd6, 0x14) \
 	E(X, ACCEPT, setSSID, apple80211_ssid_data *, 0x01, 0) \
 	E(X, ACCEPT, setCHANNEL, apple80211_channel_data *, 0x04, 0) \

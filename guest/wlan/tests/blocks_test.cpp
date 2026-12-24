@@ -39,14 +39,16 @@ int main()
 	             {0x86, false, kRwlnAwdlSyncStateSize}, {0x86, true, kRwlnAwdlSyncStateSize},
 	             {0x9b, false, kRwlnAwdlElectionSize}, {0x9b, true, kRwlnAwdlElectionSize},
 	             {0x9a, false, kRwlnHtCapabilitySize}, {0xd6, false, kRwlnVhtCapabilitySize},
-	             {0x95, true, 0x38}, {0xe1, true, 0x38}, {0x97, true, 0x10}, {0x7e, true, 0x08}};
+	             {0x95, true, 0x38}, {0xe1, true, 0x38}, {0x97, true, 0x10}, {0x7e, true, 0x08},
+	             {0xcf, false, kRwlnChannelsInfoSize}};
 	for (const auto &one : kAwdl) {
 		const RwlnBlock *const block = rwlnAwdlBlock(one.number, one.set);
 		check(block && (one.set ? block->set : block->get) == one.size && !block->bare,
 		      "a request of AWDL's has the block its answer reads or writes");
 	}
 	for (const RwlnBlock &block : kRwlnAwdlBlocks)
-		check(block.get <= kRwlnBlockMax && block.set <= kRwlnBlockMax, "AWDL's fit the room too");
+		check(!RWLN_AWDL || (block.get <= kRwlnBlockMax && block.set <= kRwlnBlockMax),
+		      "AWDL's fit the room too");
 	check(rwlnAwdlBlock(0x04, true)->bare && !rwlnAwdlBlock(0x04, false),
 	      "a channel of awdl0's is taken unread, and none is told");
 	check(!rwlnAwdlBlock(0x14, true) && !rwlnAwdlBlock(0x5e, true), "nothing of the station's is awdl0's");

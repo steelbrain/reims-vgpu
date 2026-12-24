@@ -284,9 +284,7 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 		if (set)
 			break;
 #if RWLN_AWDL
-		// Without AWDL's channels: these releases ask for them in a form of their own, which the kext
-		// does not have, and keep AWDL to channel 6 where they are not told of two bands.
-		rwlnPutCapabilities(data, device.awdlOffered());
+		rwlnPutCapabilities(data, device.awdlOffered(), device.awdlChannels());
 #else
 		rwlnPutCapabilities(data);
 #endif

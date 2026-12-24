@@ -186,7 +186,17 @@ inline bool rwlnAwdlTwoBands(uint32_t awdl)
 // Them as macOS 26 asks for them where that is so, to plan AWDL by. The meeting channels the device
 // does not name are left out, and so is 6 GHz, where there is no AWDL. A channel is one place in
 // each of the block's arrays, and the caller has cleared the block: what is not written says no.
-static constexpr size_t kRwlnChannelsInfoSize = 0x2720;
+// After the head come the channels as the radio has them, two bytes each, then their numbers, and
+// more arrays of a byte a channel. macOS 13 and older ask for them of awdl0.
+static constexpr size_t kRwlnChannelsInfoSize = RWLN_MACOS >= 14   ? 0x2720
+                                                : RWLN_MACOS >= 13 ? 0x1a9c
+                                                                   : 0x80c;
+static constexpr size_t kRwlnChannelsInfoRoom = RWLN_MACOS >= 13 ? 400 : 128;
+static constexpr size_t kRwlnChannelsInfoHead = RWLN_MACOS >= 14 ? 0x0e : 0x0a;
+static constexpr size_t kRwlnChannelsInfoNumbers = kRwlnChannelsInfoHead + 2 * kRwlnChannelsInfoRoom;
+static constexpr size_t kRwlnChannelsInfoRadar = kRwlnChannelsInfoNumbers + 2 * kRwlnChannelsInfoRoom;
+static constexpr size_t kRwlnChannelsInfoTwo = kRwlnChannelsInfoNumbers + 4 * kRwlnChannelsInfoRoom;
+static constexpr size_t kRwlnChannelsInfoFive = kRwlnChannelsInfoNumbers + 5 * kRwlnChannelsInfoRoom;
 inline uint32_t rwlnPutChannelsInfo(void *data, uint32_t awdl)
 {
 	uint32_t n = 0;
@@ -195,14 +205,17 @@ inline uint32_t rwlnPutChannelsInfo(void *data, uint32_t awdl)
 		    (channel == 44 && !(awdl & RWL_AWDL_CHANNEL_44)) ||
 		    (channel == 149 && !(awdl & RWL_AWDL_CHANNEL_149)))
 			return;
-		rwlnPut<uint16_t>(data, 0x00e + 2 * n, rwlnChannelSpec(band, channel, channel, 20));
-		rwlnPut<uint8_t>(data, 0x32e + n, channel);
+		rwlnPut<uint16_t>(data, kRwlnChannelsInfoHead + 2 * n,
+		                  rwlnChannelSpec(band, channel, channel, 20));
+		rwlnPut<uint8_t>(data, kRwlnChannelsInfoNumbers + n, channel);
 		if (rwlnChannelFlags(band, channel, channel, 20) & kRwlnRadar)
-			rwlnPut<uint8_t>(data, 0x64e + n, 1);
-		rwlnPut<uint8_t>(data, (band == RWL_BAND_2 ? 0x96e : 0xafe) + n, 1);
+			rwlnPut<uint8_t>(data, kRwlnChannelsInfoRadar + n, 1);
+		rwlnPut<uint8_t>(data, (band == RWL_BAND_2 ? kRwlnChannelsInfoTwo : kRwlnChannelsInfoFive) + n, 1);
 		n++;
 	});
-	rwlnPut<uint16_t>(data, 0x00c, static_cast<uint16_t>(n));
+	rwlnPut<uint16_t>(data, kRwlnChannelsInfoHead - 2, static_cast<uint16_t>(n));
+	if (RWLN_MACOS < 14)
+		rwlnPut<uint32_t>(data, 0, 1); // the block is made anew, its version with it
 	return n;
 }
 

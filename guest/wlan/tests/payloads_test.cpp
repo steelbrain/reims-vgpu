@@ -85,11 +85,15 @@ void channels()
 	      "the last of them, and none after it");
 	std::vector<uint8_t> info(kRwlnChannelsInfoSize);
 	check(rwlnPutChannelsInfo(info.data(), RWL_AWDL_CHANNEL_44 | RWL_AWDL_CHANNEL_149) == 38 &&
-	          rwlnGet<uint16_t>(info.data(), 0x0c) == 38,
+	          rwlnGet<uint16_t>(info.data(), kRwlnChannelsInfoHead - 2) == 38,
 	      "AWDL's channels, on two bands");
 	auto is = [&](size_t at, uint16_t spec, uint8_t channel, uint8_t radar, uint8_t two, uint8_t five) {
-		return rwlnGet<uint16_t>(info.data(), 0x0e + 2 * at) == spec && info[0x32e + at] == channel &&
-		       info[0x64e + at] == radar && info[0x96e + at] == two && info[0xafe + at] == five;
+		static constexpr size_t kAt[][5] = {{0x0a, 0x10a, 0x20a, 0x30a, 0x38a},
+		                                    {0x0a, 0x32a, 0x64a, 0x96a, 0xafa},
+		                                    {0x0e, 0x32e, 0x64e, 0x96e, 0xafe}};
+		const auto &where = kAt[RWLN_MACOS >= 14 ? 2 : RWLN_MACOS >= 13 ? 1 : 0];
+		return rwlnGet<uint16_t>(info.data(), where[0] + 2 * at) == spec && info[where[1] + at] == channel &&
+		       info[where[2] + at] == radar && info[where[3] + at] == two && info[where[4] + at] == five;
 	};
 	check(is(5, 0x1006, 6, 0, 1, 0) && is(15, 0xd02c, 44, 0, 0, 1) && is(17, 0xd034, 52, 1, 0, 1) &&
 	          is(33, 0xd095, 149, 0, 0, 1) && is(38, 0, 0, 0, 0, 0),

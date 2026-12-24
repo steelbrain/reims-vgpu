@@ -246,6 +246,16 @@ IOReturn ReimsWlanAwdl::getSUPPORTED_CHANNELS(apple80211_sup_channel_data *data)
 	return kIOReturnSuccess;
 }
 
+// Asked for only where the adapter does AWDL on two bands.
+IOReturn ReimsWlanAwdl::getCHANNELS_INFO(apple80211_channels_info *data)
+{
+	const uint32_t awdl = controller->awdlChannels();
+	if (!rwlnAwdlTwoBands(awdl))
+		return kIOReturnUnsupported;
+	rwlnPutChannelsInfo(data, awdl);
+	return kIOReturnSuccess;
+}
+
 IOReturn ReimsWlanAwdl::getHT_CAPABILITY(apple80211_ht_capability *data)
 {
 	const RwlnAbilities can = controller->awdlAbilities();

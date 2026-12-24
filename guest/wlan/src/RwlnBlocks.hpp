@@ -72,7 +72,7 @@ static constexpr RwlnBlock kRwlnBlocks[] = {
 };
 
 // The room an answer is made in: more than any request here reads or writes.
-static constexpr size_t kRwlnBlockMax = 0x800;
+static constexpr size_t kRwlnBlockMax = RWLN_AWDL ? 0x1c00 : 0x800;
 
 // The request's entry, null where the kext does not take it.
 inline const RwlnBlock *rwlnBlock(int number, bool set)
