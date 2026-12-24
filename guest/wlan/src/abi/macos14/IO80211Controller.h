@@ -58,6 +58,7 @@ public:
 	const OSString *newModelString() const override; // 272
 	bool createWorkLoop() override; // 308
 	IOReturn getHardwareAddress(IOEthernetAddress *a1) override; // 358
+	IOReturn setHardwareAddress(const IOEthernetAddress *a1) override; // 359
 	IOReturn setMulticastMode(bool a1) override; // 360
 	IOReturn setPromiscuousMode(bool a1) override; // 362
 

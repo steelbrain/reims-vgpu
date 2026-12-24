@@ -48,12 +48,14 @@
     {
       "name": "IO80211Controller",
       "header": "abi/IO80211Controller.h",
-      "library": 0
+      "library": 0,
+      "sibling": "AppleBCMWLANCore"
     },
     {
       "name": "IO80211InfraProtocol",
       "header": "abi/IO80211InfraProtocol.h",
-      "library": 0
+      "library": 0,
+      "sibling": "AppleBCMWLANSkywalkInterface"
     }
   ],
   "consumers": [
