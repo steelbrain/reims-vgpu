@@ -194,10 +194,9 @@ mod tests {
             names(&lack(epoxy, id), &[command]);
         }
         names(&lack("libnew.so.1", "arch"), &["sudo pacman -Fy"]);
-        names(
-            &lack("/opt/homebrew/opt/dtc/lib/libfdt.1.dylib", ""),
-            &["brew install dtc"],
-        );
+        let list = "- Homebrew, at /opt/homebrew, with these:\n  - glib [2.90.2]\n  - pixman [0.46.4]\n";
+        let mac = install::homebrew_note(list, std::path::Path::new("/nowhere")).unwrap();
+        names(&mac, &["brew install glib pixman"]);
         #[cfg(unix)]
         {
             let nowhere = std::path::Path::new("/nowhere/qemu/bin/qemu-system-aarch64");

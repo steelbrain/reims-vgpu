@@ -4150,9 +4150,9 @@ pub fn mac_vulkan_check(qemu: &Path) -> (bool, String) {
     (
         false,
         format!(
-            "{}: run brew install mesa vulkan-loader (VMs run on mesa's KosmicKrisp Vulkan \
-             driver, which needs macOS 26 or later)",
-            broken.join("; ")
+            "{}: {} (VMs run on mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)",
+            broken.join("; "),
+            install::mac_vulkan_install()
         ),
     )
 }
@@ -4465,8 +4465,10 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
         };
-        let fix = "run brew install mesa vulkan-loader (VMs run on mesa's KosmicKrisp Vulkan \
-                   driver, which needs macOS 26 or later)";
+        let fix = format!(
+            "{} (VMs run on mesa's KosmicKrisp Vulkan driver, which needs macOS 26 or later)",
+            install::mac_vulkan_install()
+        );
         let missing = |link: &Path, file: &Path| {
             format!(
                 "{} links to {}, which is missing",
