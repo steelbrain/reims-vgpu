@@ -104,7 +104,8 @@
 //! (X11), the swapchain takes that one, and the window's size otherwise within the surface's
 //! limits ([`extent_for`]): during a resize the window's size can be a step behind the
 //! surface's. One the compositor reports out of date or suboptimal is made again at the next
-//! draw. Making a new one waits for none of the old one's frames, and passes the old one as
+//! draw. Making a new one waits for none of the old one's frames, but on macOS for all of them
+//! (`crate::os`'s `SHORT_WAITS`), and passes the old one as
 //! `oldSwapchain` and retires it (below), whether or not the create makes the new one: Vulkan
 //! retires it either way. A make refused before the create (the surface has no pixels for now,
 //! as a minimized window's may, or refuses its capabilities) hands Vulkan nothing, so the old
@@ -689,7 +690,7 @@ impl Turn {
 /// device that waits for a present to show or not (`waits`): with FIFO alone, and where the OS has
 /// its queue kept short.
 pub(crate) fn takes_turns(mode: vk::PresentModeKHR, waits: bool) -> bool {
-    mode == vk::PresentModeKHR::FIFO && waits && crate::os::SHORT_FIFO
+    mode == vk::PresentModeKHR::FIFO && waits && crate::os::SHORT_WAITS
 }
 
 /// The present mode of a swapchain over a surface offering `modes` (the module doc): MAILBOX

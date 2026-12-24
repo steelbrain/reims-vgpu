@@ -1185,11 +1185,15 @@ impl RtSwapchain {
         }
     }
 
-    /// Takes the swapchain out, its frames perhaps still running, once every image taken has its
-    /// move home run ([`RtSwapchain::settle_acquired`]), waiting on nothing else; its images'
-    /// textures and semaphores stay until [`RtSwapchain::destroy`].
+    /// Takes the swapchain out, its frames perhaps still running, but on macOS completed
+    /// (`crate::os`'s `SHORT_WAITS`), once every image taken has its move home run
+    /// ([`RtSwapchain::settle_acquired`]), waiting on nothing else; its images' textures and
+    /// semaphores stay until [`RtSwapchain::destroy`].
     fn retire(&mut self) -> Option<Chain> {
         let mut chain = self.chain.take()?;
+        if !crate::os::SHORT_WAITS {
+            chain.wait_frames();
+        }
         self.settle_acquired(&mut chain);
         if let Some(index) = self.settle_fence()
             && let Some(image) = usize::try_from(index)
@@ -2336,7 +2340,7 @@ mod tests {
         let fifo = !swapchain.is_mailbox();
         assert_eq!(
             swapchain.present_wait.is_some(),
-            fifo && device.has_present_wait() && crate::os::SHORT_FIFO
+            fifo && device.has_present_wait() && crate::os::SHORT_WAITS
         );
         if !device.has_present_wait() {
             eprintln!("skipped: the device waits for no present to show");
@@ -2369,6 +2373,10 @@ mod tests {
     /// old swapchain is kept until that frame has completed, its presents complete before it
     #[test]
     fn a_resize_waits_for_no_frame_of_the_old_size_on_vulkan() {
+        if !crate::os::SHORT_WAITS {
+            eprintln!("skipped: a window of a new size waits for its old frames on this OS");
+            return;
+        }
         let before = refusals();
         let Some((_platform, device, mut swapchain)) = over_headless() else {
             return;
