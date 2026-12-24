@@ -8914,9 +8914,10 @@ mod tests {
                 }
                 let length = v.length(plane);
                 v.written(BLOCK, plane, v.page, 10);
-                if straight {
-                    v.bytes(v.page, length).fill(0xfe);
-                }
+                // A fresh surface's pages read zero; the test's RAM does not. The copy through the
+                // buffer writes the bytes between the rows as zeros, none past the last.
+                v.bytes(v.page, length)
+                    .fill(if straight { 0xfe } else { 0 });
                 v.downloaded(BLOCK);
                 let made = v.dec.caches().buffer(BLOCK).unwrap().memory_made();
                 assert_eq!(made, !straight, "{plane:?}: the buffer's memory");
