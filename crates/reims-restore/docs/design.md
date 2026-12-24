@@ -197,11 +197,12 @@ zero byte) stitched to a manifest whose MANP holds, on a fresh VZ restore of 27.
 | `vuid` | the volume group's UUID, 16 bytes |
 | `kuid` | the KEK group's UUID, 16 zero bytes, from macOS 27.3 (27.2.1's restore writes none) |
 
-and an `lpol` object with the IM4P's SHA-384 (`DGST`) and `EKEY` true. The recoveryOS policy
-beside it has `rolp` true in place of `hrlp`, `spih` and `stng`. Each is named for its `lpnh` in
-upper-case hex. `kuid` is there because Apple's restore writes it: a 27.3.1 guest whose policies had
-none booted, and its users had their secure tokens and were volume owners **[measured]**. `bputil -d`
-can't decode the policies of any VM restored here, with `kuid` or without, 26.6.2's among them
+and an `lpol` object with the IM4P's SHA-384 (`DGST`) and `EKEY` true. The recoveryOS policy beside
+it has `rolp` true in place of `hrlp`, `spih` and `stng`. Each is named for its `lpnh` in upper-case
+hex. `kuid` is there because Apple's restore writes it: a 27.3.1 guest whose policies had none
+booted, and its users had their secure tokens and were volume owners **[measured]**: what an
+upgraded VM's users need for both is the Data volume's keybag ("Upgrading a VM"). `bputil -d` can't
+decode the policies of any VM restored here, with `kuid` or without, 26.6.2's among them
 **[measured]**; it may be that it checks them against Apple's own certificates, which are not the
 ones these are signed with **[inferred]**.
 

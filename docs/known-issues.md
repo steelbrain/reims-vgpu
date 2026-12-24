@@ -1114,7 +1114,10 @@ macOS from Apple, about 25 GB, and puts it around the VM's files, apps, users an
 as it was becomes a snapshot, such as "before macOS 27.3.1", and `reims-ctl snapshot restore` goes
 back to it. The first start after the upgrade takes about a minute longer, as macOS brings its own
 files on the disk to the new version. An upgrade that fails or is stopped leaves the VM as it was.
-We have upgraded VMs from macOS 26.6.2 to 27.3.1. It refuses, before the download:
+It needs about 58 GB free, the download among them, and says so before it downloads where there is
+less; a disk that can't copy a file without writing it again, such as one with ext4, needs the VM's
+own size more. We have upgraded VMs from macOS 26.6.2 to 27.3.1 only: for any other pair of versions
+it says that we have not tried it, and asks. It refuses, before the download:
 
 - a VM with FileVault on. Turn it off in System Settings, under Privacy & Security, wait until the
   disk is decrypted, and shut the VM down.
