@@ -223,7 +223,7 @@ const WIDE: [u32; 2] = [2, 4];
 ///
 /// A range wider than [`SCALE`] is no scale from the best to the fastest: radeonsi's 32 levels are
 /// presets and tools of its encoder in no order. On an RX 7900 XTX, in H.264 at equal bitrates, 2
-/// gave film 0.6 to 1.2 dB more and a desktop 1.6 to 3.8 dB more than 16 and 17, the middle of the
+/// gave film 0.5 to 1.2 dB more and a desktop 1.6 to 3.8 dB more than 16 and 17, the middle of the
 /// range, at the same pace; 4 gave up to 0.4 dB more than 2 at half its pace at 3840x2160; 1 was
 /// worse than either, and 32 is what the driver does with no level (measured with ffmpeg, Mesa
 /// 26.3.2, 2026-12-24). So there `quality` picks one of three: the last level below the middle,
