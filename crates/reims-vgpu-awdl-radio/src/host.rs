@@ -57,6 +57,12 @@ impl Seat {
         })
     }
 
+    /// The number its card has now: another one where its driver started it again from nothing.
+    pub fn number(&self) -> Option<u32> {
+        let mut cards = fs::read_dir(self.device.join("ieee80211")).ok()?.flatten();
+        cards.find_map(|c| word(&c.path().join("index"))?.parse().ok())
+    }
+
     /// Whether the device is still in the computer.
     pub fn there(&self) -> bool {
         self.device.exists()
@@ -134,6 +140,9 @@ mod tests {
         assert_eq!(pci.name, "0000:02:00.0 0x1:0x2 one");
         assert_eq!(usb.name, "1-4:1.0 0a:0b ");
         assert!(of(1).is_none());
+        assert_eq!(pci.number(), None);
+        write("pci/0000:02:00.0/ieee80211/phy4/index", "4\n");
+        assert_eq!(pci.number(), Some(4));
         assert!(!pci.off() && pci.there());
         write("cards/phy0/rfkill3/soft", "1\n");
         assert!(pci.off() && !usb.off());

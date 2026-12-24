@@ -30,6 +30,30 @@ struct Known {
     used: u64,
 }
 
+/// Why a radio doesn't stand any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fell {
+    /// The kernel doesn't say how its Wi-Fi is.
+    Unknown,
+    /// The card, or someone, stopped it.
+    Stopped,
+    /// The host's own connection needs its channel.
+    Channel,
+    /// The host's own connection is gone.
+    Connection,
+}
+
+impl std::fmt::Display for Fell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Fell::Unknown => "the kernel doesn't say how its Wi-Fi is",
+            Fell::Stopped => "the card stopped it",
+            Fell::Channel => "the host's own connection needs its channel",
+            Fell::Connection => "the host's own connection is gone",
+        })
+    }
+}
+
 /// A place for the link on a card, as its connection is now.
 pub struct Place {
     /// The socket that the interfaces will belong to.
@@ -164,22 +188,22 @@ impl Radio {
     /// connection leaves it.
     ///
     /// # Errors
-    /// What is not so, in words.
-    pub fn stands(&mut self, now: u64) -> Result<(), &'static str> {
+    /// What is not so.
+    pub fn stands(&mut self, now: u64) -> Result<(), Fell> {
         let Ok(there) = self.wifi.interfaces() else {
-            return Err("the kernel doesn't say how its Wi-Fi is");
+            return Err(Fell::Unknown);
         };
         let is = |index: u32| there.iter().find(|i| i.index == Some(index));
         if is(self.listener).is_none() || is(self.owner).is_none_or(|i| !i.on.contains(&self.mhz)) {
-            return Err("the card stopped it");
+            return Err(Fell::Stopped);
         }
         if !keeps(&self.card, &there, self.mhz) {
-            return Err("the host's own connection needs its channel");
+            return Err(Fell::Channel);
         }
         if connected(&self.card, &there) {
             (self.connected, self.away) = (true, None);
         } else if self.connected && now.saturating_sub(*self.away.get_or_insert(now)) >= AWAY {
-            return Err("the host's own connection is gone");
+            return Err(Fell::Connection);
         }
         Ok(())
     }

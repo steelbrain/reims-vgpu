@@ -43,6 +43,12 @@ const IDLE: u64 = 30_000_000;
 /// How often the radio is looked after with no event about it, in microseconds.
 const LOOKS: u64 = 2_000_000;
 
+/// How long a card is left alone, in microseconds, after a try that came to nothing.
+const AGAIN: u64 = 30_000_000;
+/// How long a guest or a user that asked whether the card can waits at the most, in microseconds: a
+/// try takes less, and the asker has to have its answer before it gives up ([`check`]).
+const ANSWERS: u64 = 17_000_000;
+
 /// The file of what was found out about the cards.
 const CARDS: &str = "cards";
 
@@ -103,7 +109,9 @@ impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Why::No(no) => write!(f, "{no}"),
-            Why::Tried(Found::Hung) => f.write_str("the Wi-Fi card stopped working with it once"),
+            Why::Tried(Found::Hung) => {
+                f.write_str("the Wi-Fi card stopped working with it since the computer started")
+            }
             Why::Tried(Found::Unheard) => {
                 f.write_str("the Wi-Fi card doesn't send frames for all beside a connection")
             }
@@ -128,6 +136,9 @@ enum Done {
 /// What the second thread is at.
 struct Work {
     seat: Seat,
+    /// Whether it is a try, and since when.
+    tries: bool,
+    since: u64,
     /// Its stream's other end goes with the thread.
     ends: UnixStream,
     done: Receiver<Done>,
@@ -138,8 +149,8 @@ struct Guest {
     inbox: Inbox,
     unread: Vec<u8>,
     has_radio: bool,
-    /// It asked whether the card can, and has no answer yet.
-    asks: bool,
+    /// Since when it waits to be told whether the card can, None where it doesn't.
+    asks: Option<u64>,
     gone: bool,
 }
 
@@ -150,6 +161,8 @@ struct Service {
     radio: Option<InUse>,
     work: Option<Work>,
     memory: Memory,
+    /// From when on a card may be tried.
+    tries: u64,
     counts: Counts,
     start: Instant,
     /// Since when there is no guest.
@@ -195,8 +208,16 @@ pub fn run(given: Given) -> io::Result<()> {
         .state
         .as_ref()
         .map(|s| std::fs::read_to_string(s.join(CARDS)));
-    let memory = file.map_or_else(Memory::default, |f| Memory::read(&f.unwrap_or_default()));
-    clean_up(given.card);
+    let memory = file.map_or_else(Memory::default, |f| {
+        Memory::read(&f.unwrap_or_default(), &host::start())
+    });
+    // While the service runs. A second one, started by hand, leaves the first one's alone.
+    let _alone = given.state.as_deref().and_then(|state| {
+        let lock = std::fs::File::create(state.join("lock")).ok()?;
+        lock.try_lock().ok()?;
+        clean_up(given.card);
+        Some(lock)
+    });
     let mut service = Service {
         given,
         events,
@@ -204,6 +225,7 @@ pub fn run(given: Given) -> io::Result<()> {
         radio: None,
         work: None,
         memory,
+        tries: 0,
         counts: Counts::default(),
         start: now(),
         alone: 0,
@@ -212,6 +234,7 @@ pub fn run(given: Given) -> io::Result<()> {
     };
     let result = service.serve();
     service.give_back("the service ends");
+    service.leave_the_try();
     let c = service.counts;
     log::info!(
         "left out: {} refused, {} past the share, {} not sent, {} to nodes the card won't know, \
@@ -316,6 +339,7 @@ impl Service {
                 self.accept();
             }
             self.part();
+            self.answer_the_late();
             if self.given.ends
                 && self.guests.is_empty()
                 && self.work.is_none()
@@ -336,7 +360,7 @@ impl Service {
                 inbox: Inbox::default(),
                 unread: Vec::new(),
                 has_radio: false,
-                asks: false,
+                asks: None,
                 gone: false,
             });
         }
@@ -398,8 +422,9 @@ impl Service {
                 Report::May(place.map_or_else(|_| Plan::default(), |p| plan(&p.card, &p.there)))
             }
             Order::Can => {
+                let now = self.now();
                 if let Some(guest) = self.guests.get_mut(n) {
-                    guest.asks = true;
+                    guest.asks.get_or_insert(now);
                 }
                 self.say_can(None);
                 return;
@@ -455,6 +480,9 @@ impl Service {
             match self.memory.of(&seat.name, &host::release(), &host::start()) {
                 Some(Found::Can) => return Ok(here),
                 None if !tries => return Ok(here),
+                None if self.now() < self.tries => {
+                    why = Why::Now("it was tried a moment ago, and that came to nothing".into());
+                }
                 None => {
                     self.try_card(seat, here)?;
                     return Err(Why::Trying);
@@ -467,17 +495,21 @@ impl Service {
 
     fn try_card(&mut self, seat: Seat, here: Place) -> Result<(), Why> {
         log::info!("the Wi-Fi card is tried once");
-        self.note(&seat, Found::Trying);
+        (self.memory).begins(&seat.name, &host::release(), &host::start());
+        self.keep();
         let packets = Arc::clone(&self.given.packets);
         let of = seat.clone();
-        self.start(seat, move || Done::Tried(trial::run(&of, here, &packets)))
-            .map_err(passing("no thread to try the card on"))
+        self.start(seat, true, move || {
+            Done::Tried(trial::run(&of, here, &packets))
+        })
+        .map_err(passing("no thread to try the card on"))
     }
 
     /// Has the second thread find out about the card at `seat`. There is one at a time.
     fn start(
         &mut self,
         seat: Seat,
+        tries: bool,
         find_out: impl FnOnce() -> Done + Send + 'static,
     ) -> io::Result<()> {
         let (ends, its) = UnixStream::pair()?;
@@ -492,7 +524,13 @@ impl Service {
                 let _ = tell.send(find_out());
                 drop(its);
             })?;
-        self.work = Some(Work { seat, ends, done });
+        self.work = Some(Work {
+            seat,
+            tries,
+            since: self.now(),
+            ends,
+            done,
+        });
         Ok(())
     }
 
@@ -500,53 +538,92 @@ impl Service {
     fn finish(&mut self) {
         let Some(work) = self.work.take() else { return };
         let seat = work.seat;
-        let mut now = None;
+        let mut nothing = None;
         match work.done.recv() {
             Ok(Done::Tried(Ok(found))) => {
                 log::info!("the Wi-Fi card was tried: {found:?}");
-                self.note(&seat, found);
+                self.note(&seat, found, false);
                 if found == Found::Lost {
-                    now = Some("the connection was lost as it was tried".into());
+                    nothing = Some("the connection was lost as it was tried".into());
                 }
             }
-            Ok(Done::Tried(Err(why))) => now = Some(why),
+            Ok(Done::Tried(Err(why))) => nothing = Some(why),
             Ok(Done::After(After::Hung)) => {
                 log::warn!(
-                    "the Wi-Fi card stopped working with a VM's direct link: it gets none again"
+                    "the Wi-Fi card stopped working with a VM's direct link: it gets none until \
+                     the computer starts again"
                 );
-                self.note(&seat, Found::Hung);
+                self.note(&seat, Found::Hung, false);
+            }
+            Ok(Done::After(After::Again)) => {
+                log::warn!("the Wi-Fi card stopped with a VM's direct link, and works again");
+                self.note(&seat, Found::Lost, false);
             }
             Ok(Done::After(_)) if self.costs >= 2 => {
                 log::warn!("the Wi-Fi card's own connection doesn't stand a VM's direct link");
-                self.note(&seat, Found::Cannot);
+                self.note(&seat, Found::Cannot, true);
             }
             Ok(Done::After(_)) => {}
             // It ended with no word, as it broke.
-            Err(_) => now = Some("the try broke off".into()),
+            Err(_) => nothing = Some("the try broke off".into()),
         }
-        self.say_can(now.map(Why::Now));
+        if nothing.is_some() {
+            self.tries = self.now().saturating_add(AGAIN);
+            self.memory.let_be(&seat.name);
+            self.keep();
+        }
+        self.say_can(nothing.map(Why::Now));
+    }
+
+    /// Says of a try that the service's end cuts off that it was none, but where it takes longer
+    /// than one does: the card may be what holds it up.
+    fn leave_the_try(&mut self) {
+        let Some(work) = self.work.take() else { return };
+        if work.tries && self.now().saturating_sub(work.since) < ANSWERS {
+            self.memory.let_be(&work.seat.name);
+            self.keep();
+        }
+    }
+
+    /// Answers those that asked too long ago whether the card can.
+    fn answer_the_late(&mut self) {
+        let now = self.now();
+        let late = |since: u64| now.saturating_sub(since) >= ANSWERS;
+        if self.guests.iter().any(|g| g.asks.is_some_and(late)) {
+            let why = "the card is still being tried, or doesn't answer";
+            self.say_can(Some(Why::Now(why.into())));
+        }
     }
 
     /// Answers the guests that asked whether the card can, where that is known by now. `why` is what
     /// keeps it from being known.
     fn say_can(&mut self, why: Option<Why>) {
-        if self.guests.iter().all(|g| !g.asks) {
+        if self.guests.iter().all(|g| g.asks.is_none()) {
             return;
         }
         let Some((says, can)) = self.can(why) else {
             return;
         };
         let answer = Report::Can(can, says).bytes();
-        for guest in self.guests.iter_mut().filter(|g| g.asks) {
-            guest.asks = false;
+        for guest in self.guests.iter_mut().filter(|g| g.asks.is_some()) {
+            guest.asks = None;
             guest.write(&answer);
         }
     }
 
-    /// Keeps what was found out about a card.
-    fn note(&mut self, seat: &Seat, found: Found) {
+    /// Keeps what was found out about a card, where `sure` as a verdict at once.
+    fn note(&mut self, seat: &Seat, found: Found, sure: bool) {
         let (release, start) = (host::release(), host::start());
-        self.memory.note(&seat.name, found, &release, &start);
+        if sure {
+            self.memory.settle(&seat.name, found, &release, &start);
+        } else {
+            self.memory.note(&seat.name, found, &release, &start);
+        }
+        self.keep();
+    }
+
+    /// Writes down what is known of the cards.
+    fn keep(&self) {
         let Some(state) = &self.given.state else {
             return;
         };
@@ -587,7 +664,7 @@ impl Service {
         let says = match why {
             Why::Tried(Found::Hung) => {
                 "This computer's Wi-Fi card stopped working when AirDrop for a VM was tried on it, so \
-                 it stays off here."
+                 it stays off until the computer starts again."
                     .into()
             }
             Why::Tried(Found::Unheard) => {
@@ -843,7 +920,7 @@ impl Service {
         };
         let of = seat.clone();
         let ask = move || Done::After(trial::after(&of, &card, station.as_ref(), mhz));
-        if let Err(e) = self.start(seat, ask) {
+        if let Err(e) = self.start(seat, false, ask) {
             log::warn!("the Wi-Fi card isn't asked whether it still works: {e}");
         }
     }

@@ -18,9 +18,9 @@
 //! It takes a channel the connection leaves free ([`card::place`]), and on a card with one
 //! channel it gives the radio up as soon as the connection goes to another.
 //!
-//! **A card is tried first** (the module `trial`), once, and what came out is kept ([`memory`]): no
-//! driver says whether its card stands this. A card that stops working, then or with a guest, is
-//! never used again.
+//! **A card is tried first** (the module `trial`), and what came out is kept ([`memory`]): no driver
+//! says whether its card stands this. A card that stops working, then or with a guest, is left alone
+//! until the computer starts again, and one that fails twice until its kernel is another.
 //!
 //! **What a guest can send** is the link's own frames from its own address ([`gate`]), for half of
 //! the air's time at most. What it hears is the link's own frames: the kernel's filter passes

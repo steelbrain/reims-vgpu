@@ -98,10 +98,14 @@ rh "case 7: Wi-Fi is switched off"; hold "$N0"; nmcli radio wifi off; told "case
 rh "case 8: the service ends by itself"; sleep 32; is "case 8: no service runs with no guest" [ "$(systemctl is-active "awdl$N0.service")" = inactive ]; hold "$N0"; ok "case 8: and starts again"; kill -9 $H; wait $H 2> /dev/null; same "case 8"
 
 rh "case 8: a card that hung once"; systemctl stop "awdl$N0.service"; sed -i 's/	can	/	hung	/' "$KEPT"; is "case 8: is not to be used" eval '! asks'; is "case 8: nor by a guest" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0")
+systemctl stop "awdl$N0.service"; T='	'; sed -i "s/$T[^$T]*\$/${T}another start/" "$KEPT"; is "case 8: until the computer starts again" asks; is "case 8: which is kept" grep -q '	can	0	-	' "$KEPT"
 systemctl stop "awdl$N0.service"; rm -f "$KEPT"; same "case 8, the card that hung"
 
 rh "case 9: beside a connection on channel 36"; network "$W1" theirs 36 a; is "case 9: the card has a connection" join "$W0"
-look > before.txt; is "case 9: a try beside it" asks; is "case 9: the connection stood it" on "$W0"; same "case 9, the try"; hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
+look > before.txt; is "case 9: a try beside it" asks; is "case 9: the connection stood it" on "$W0"; same "case 9, the try"
+systemctl stop "awdl$N0.service"; rm -f "$KEPT"; asks > /dev/null & A=$!; sleep 1.5; cut -f2- "$KEPT" | sed 's/^/RH   /'; is "case 9: a try is written down as it begins" grep -q '	trying	' "$KEPT"; systemctl stop "awdl$N0.service"; wait $A; is "case 9: and is none once the service is stopped" grep -q '	untried	0	-	' "$KEPT"
+sed -i "s/untried${T}0${T}-\\(.*\\)$T[^$T]*\$/untried${T}0${T}trying\\1${T}another start/" "$KEPT"; is "case 9: a card with which the computer went down once is tried again" asks; same "case 9, the tries"
+hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
 is "case 9: the connection stays" on "$W0"; grep -o 'channel: [0-9]*' hold.txt; kill -9 $H; wait $H 2> /dev/null; same "case 9"
 hold "$N0" 44; is "case 9: a guest that started on 44 is on 44" grep -q 'channel: 44' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, channel 44"
 hold "$N0"; kill -9 "$(pid "$N0")"; told "case 9"; systemctl reset-failed; same "case 9, the service killed"; is "case 9: and the connection stays" on "$W0"

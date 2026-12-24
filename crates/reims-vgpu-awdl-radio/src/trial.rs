@@ -20,7 +20,7 @@ use crate::host::{self, Seat};
 use crate::kernel::Wifi;
 use crate::memory::Found;
 use crate::packet::{LONGEST, Packets};
-use crate::radio::{Place, Radio, connected, random};
+use crate::radio::{Fell, Place, Radio, connected, random};
 use crate::radiotap;
 use crate::serve::{self, now};
 
@@ -50,8 +50,12 @@ pub enum After {
     Works,
     /// Its interface was up, and is down with no switch off.
     Down,
-    /// It answers nothing any more.
+    /// It answers nothing any more, each time it is asked.
     Hung,
+    /// Its driver started it again from nothing: it stopped, and works now.
+    Again,
+    /// Something else is in the way of an answer.
+    Unknown,
     /// Wi-Fi was switched off.
     Off,
     /// It was taken out of the computer.
@@ -70,7 +74,7 @@ pub fn after(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) ->
     let end = serve::after(RECOVERS);
     loop {
         let after = look(seat, card, station, mhz);
-        if !matches!(after, After::Down | After::Hung) || now() >= end {
+        if !matches!(after, After::Down | After::Hung | After::Unknown) || now() >= end {
             return after;
         }
         sleep(Duration::from_millis(300));
@@ -85,14 +89,15 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
         return After::Off;
     }
     let cards = Wifi::new().and_then(|mut wifi| Ok((wifi.cards()?, wifi)));
-    let Ok((cards, mut wifi)) = cards else {
-        return After::Hung;
+    let (cards, mut wifi) = match cards {
+        Ok(got) => got,
+        Err(e) if passes(&e) => return After::Unknown,
+        Err(_) => return After::Hung,
     };
-    // A driver that started its card again from nothing gives it another number.
-    if Seat::of(card.number).is_none_or(|s| s.name != seat.name)
-        || cards.iter().all(|c| c.number != card.number)
-    {
-        return After::Hung;
+    match seat.number() {
+        Some(n) if n != card.number => return After::Again,
+        Some(n) if cards.iter().any(|c| c.number == n) => {}
+        _ => return After::Hung,
     }
     let Some((name, index)) = station.and_then(|s| Some((&s.name, s.index?))) else {
         return After::Works;
@@ -104,6 +109,9 @@ fn look(seat: &Seat, card: &Card, station: Option<&Interface>, mhz: u32) -> Afte
         Ok(()) => After::Works,
         // It is busy with another scan, or with joining a network.
         Err(e) if e.raw_os_error() == Some(libc::EBUSY) => After::Works,
+        // It took the question, and didn't end what it was asked for.
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => After::Hung,
+        Err(e) if passes(&e) => After::Unknown,
         Err(_) => After::Hung,
     }
 }
@@ -167,10 +175,28 @@ fn time(radio: &mut Radio, packets: &Packets, nobody: Address) -> Option<Sent> {
     Some(sent)
 }
 
+/// Why a card couldn't be tried to the end.
+enum Failed {
+    /// Nothing that says something about the card, in words.
+    Passing(String),
+    /// The card, or its driver, doesn't take it.
+    Card(io::Error),
+}
+
+impl From<io::Error> for Failed {
+    fn from(e: io::Error) -> Failed {
+        if passes(&e) {
+            Failed::Passing(e.to_string())
+        } else {
+            Failed::Card(e)
+        }
+    }
+}
+
 /// Sends frames for all and for a node that isn't there, and says what the card can: whether the
 /// outcome of one for the node came, as not every driver tells that of a group's, and whether those
 /// for all go out.
-fn frames(place: Place, packets: &Packets) -> io::Result<Found> {
+fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     let (own, nobody) = (random()?, random()?);
     let beside = connected(&place.card, &place.there);
     let mut radio = Radio::make(place, own, packets, 0)?;
@@ -202,17 +228,21 @@ fn frames(place: Place, packets: &Packets) -> io::Result<Found> {
     if came && beside {
         sleep(stood.saturating_duration_since(now()));
     }
-    let stands = radio.stands(0).is_ok();
+    let stands = radio.stands(0);
     radio.end();
-    Ok(match (came && stands, unheard) {
-        (false, _) => Found::Cannot,
-        (true, true) => Found::Unheard,
-        (true, false) => Found::Can,
-    })
+    match stands {
+        // The host's connection moved, or the kernel has no word: that is not the card's fault.
+        Err(why @ (Fell::Channel | Fell::Unknown)) => Err(Failed::Passing(why.to_string())),
+        Err(Fell::Connection) => Ok(Found::Lost),
+        Err(Fell::Stopped) => Ok(Found::Cannot),
+        Ok(()) if !came => Ok(Found::Cannot),
+        Ok(()) if unheard => Ok(Found::Unheard),
+        Ok(()) => Ok(Found::Can),
+    }
 }
 
-/// Whether an error of the kernel's says nothing about the card: Wi-Fi that is switched off, or a
-/// card that has something else to do.
+/// Whether an error of the kernel's says nothing about the card: Wi-Fi that is switched off, a card
+/// that has something else to do, or one that is just being taken out or started again.
 fn passes(e: &io::Error) -> bool {
     let passing = [
         libc::EBUSY,
@@ -223,8 +253,17 @@ fn passes(e: &io::Error) -> bool {
         libc::ENOMEM,
         libc::EPERM,
         libc::EACCES,
+        libc::ENODEV,
+        libc::EEXIST,
+        libc::ETIMEDOUT,
     ];
-    e.raw_os_error().is_some_and(|e| passing.contains(&e))
+    match e.raw_os_error() {
+        Some(e) => passing.contains(&e),
+        None => matches!(
+            e.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+        ),
+    }
 }
 
 /// Tries the card at `seat` in the place given. The error is why it couldn't be tried now, in words.
@@ -235,8 +274,9 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
     match after(seat, &card, own.as_ref(), mhz) {
         After::Off => return Err("Wi-Fi was switched off".into()),
         After::Gone => return Err("the card was taken out".into()),
+        After::Unknown => return Err("the card couldn't be asked whether it still works".into()),
         After::Hung => return Ok(Found::Hung),
-        After::Down => return Ok(Found::Lost),
+        After::Down | After::Again => return Ok(Found::Lost),
         After::Works => {}
     }
     let there_now = Wifi::new().and_then(|mut wifi| wifi.interfaces());
@@ -245,8 +285,8 @@ pub fn run(seat: &Seat, place: Place, packets: &Packets) -> Result<Found, String
     }
     match sent {
         Ok(found) => Ok(found),
-        Err(e) if passes(&e) => Err(e.to_string()),
-        Err(e) => {
+        Err(Failed::Passing(why)) => Err(why),
+        Err(Failed::Card(e)) => {
             log::warn!("the Wi-Fi card doesn't take the direct link: {e}");
             Ok(Found::Cannot)
         }
@@ -282,8 +322,11 @@ mod tests {
     #[test]
     fn an_error_that_passes_is_not_the_card_s() {
         let of = |e| passes(&io::Error::from_raw_os_error(e));
-        assert!(of(libc::EBUSY) && of(libc::ERFKILL));
+        assert!(of(libc::EBUSY) && of(libc::ERFKILL) && of(libc::ENODEV) && of(libc::EEXIST));
         assert!(!of(libc::EOPNOTSUPP) && !of(libc::EIO) && !of(libc::EINVAL));
-        assert!(!passes(&io::ErrorKind::TimedOut.into()));
+        // No answer of the kernel's in time, and a scan that something else ended.
+        assert!(passes(&io::ErrorKind::TimedOut.into()));
+        assert!(passes(&io::ErrorKind::Interrupted.into()));
+        assert!(!passes(&io::ErrorKind::InvalidData.into()));
     }
 }
