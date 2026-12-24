@@ -147,6 +147,8 @@ public:
 
 private:
 	void dropInterface();
+	IOReturn take(int number, bool set, void *data); // the request, in a block of kRwlnBlockMax
+	void refuse(int number, bool set);               // counts one the adapter does not take
 
 	RwlnDevice device;
 	IOWorkLoop *loop;

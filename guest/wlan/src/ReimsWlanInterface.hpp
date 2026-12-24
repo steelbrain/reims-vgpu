@@ -262,6 +262,9 @@ private:
 #endif
 #if RWLN_MACOS < 15
 	RwlnHeard *heardNetworks; // what macOS is given of a scan
+#if !RWLN_SKYWALK
+	alignas(8) uint8_t heardResult[kRwlnScanResultSize]; // the one of them given last
+#endif
 	uint32_t joinStatus;      // how the last join ended, 0 where it worked
 	// The last things macOS asked for and was told, in their order, for the registry.
 	static constexpr uint32_t kOrder = 128;

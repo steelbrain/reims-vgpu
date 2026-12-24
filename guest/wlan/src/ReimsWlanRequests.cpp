@@ -381,7 +381,13 @@ IOReturn ReimsWlanInterface::getSCAN_RESULT(apple80211_scan_result *data)
 		const RwlnHeard::Network *const next = heardNetworks->next();
 		if (!next)
 			return kNoMoreResults;
+#if RWLN_SKYWALK
 		rwlnPutScanResult(data, next->network, next->elements);
+#else
+		// macOS takes its address, and copies it before it asks for the next.
+		rwlnPutScanResult(heardResult, next->network, next->elements);
+		rwlnPut<const void *>(data, 0, heardResult);
+#endif
 		return kIOReturnSuccess;
 	});
 }

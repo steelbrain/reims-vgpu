@@ -12,6 +12,7 @@
 #include "ReimsWlan.hpp"
 
 #include "ReimsWlanInterface.hpp"
+#include "RwlnBlocks.hpp"
 #include "RwlnBuild.hpp"
 #include "RwlnPayloads.hpp"
 
@@ -246,12 +247,35 @@ const OSString *ReimsWlan::newModelString() const { return OSString::withCString
 
 // --- macOS's requests ---------------------------------------------------------------------------
 
+// A caller's block holds what this release has of the data and no more, and some are on a stack: the
+// answer is made in a block of the kext's own, and as much as the caller has room for is copied.
 IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Interface *, void *data)
 {
 	// The two commands of an interface's ioctl for Wi-Fi: 'i' 200 sets, 'i' 201 gets.
 	const bool set = (command & 0xff) == 200;
-	if (!data)
+	const RwlnBlock *const block = rwlnBlock(number, set);
+	if (!block) {
+		refuse(number, set);
+		return EOPNOTSUPP;
+	}
+	if (!data && !block->bare)
 		return EINVAL;
+	const size_t size = set ? block->set : block->get;
+	void *const room = IOMallocZero(kRwlnBlockMax);
+	if (!room)
+		return ENOMEM;
+	const IOReturn result = rwlnInBlock(data, size, set, room, [this, number, set](void *own) {
+		return take(number, set, own);
+	});
+	rwlnClear(room, kRwlnBlockMax); // a request to join has the network's key
+	IOFree(room, kRwlnBlockMax);
+	if (result == EOPNOTSUPP)
+		refuse(number, set);
+	return result;
+}
+
+IOReturn ReimsWlan::take(int number, bool set, void *data)
+{
 	switch (number) {
 	case kCapabilities:
 		if (set)
@@ -281,16 +305,19 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 	default:
 		break;
 	}
-	const IOReturn result = interface ? interface->answer(number, set, data) : kIOReturnNotReady;
-	if (result == kIOReturnUnsupported && number >= 0 && number < static_cast<int>(kCommands)) {
-		uint16_t &count = refused[set ? 1 : 0][number];
-		if (count != UINT16_MAX)
-			count++;
-		__atomic_store_n(&refusedChanged, 1, __ATOMIC_RELAXED);
-		if (interface)
-			interface->reportSoon();
-	}
-	return errnoOf(result);
+	return errnoOf(interface ? interface->answer(number, set, data) : kIOReturnNotReady);
+}
+
+void ReimsWlan::refuse(int number, bool set)
+{
+	if (number < 0 || number >= static_cast<int>(kCommands))
+		return;
+	uint16_t &count = refused[set ? 1 : 0][number];
+	if (count != UINT16_MAX)
+		count++;
+	__atomic_store_n(&refusedChanged, 1, __ATOMIC_RELAXED);
+	if (interface)
+		interface->reportSoon();
 }
 
 void ReimsWlan::reportRefused()
