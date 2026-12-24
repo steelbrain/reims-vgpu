@@ -22,7 +22,7 @@ $(BUILD)/tests/wire_test: tests/wire_test.cpp $(TEST_DEPS)
 
 test: $(TESTS) $(BINARY) signing-test
 	@for t in $(TESTS); do $$t || exit 1; done
-	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(BUILD)/graft/layouts.json
+	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(ARCH_NAME) $(BUILD)/graft/layouts.json
 
 # The check of an arm64e kext's signed slots (../tools/kc-signing.py), on two small kexts of its own.
 signing-test: $(GRAFT_TOOL)

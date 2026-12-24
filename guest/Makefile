@@ -51,7 +51,8 @@
 #       is checked between its own MinKernel and MaxKernel. The
 #       collections are the guests' own, copied out of a guest, kept local
 #       and never committed (docs/development.md, Testing)
-#   make test   the parts' own tests: kext/, rgfxgate/, wlan/ and bundle/, and on an
+#   make test   the parts' own tests: kext/, rgfxgate/, wlan/ (for x86-64, and again
+#               for arm64) and bundle/, and on an
 #               Apple-silicon Mac bundle/'s again for arm64, natively, in a
 #               build of their own (bundle/build/arm64): the arm64 guest's
 #               bundle, with its 16 KiB pages and its own answers; then the
@@ -128,6 +129,7 @@ test:
 	$(MAKE) -C kext test
 	$(MAKE) -C rgfxgate test
 	$(MAKE) -C wlan test
+	$(MAKE) -C wlan ARCH_NAME=arm64e BUILD=build/arm64e test
 	$(MAKE) -C bundle test
 	$(if $(APPLE_SILICON),$(MAKE) -C bundle ARCH=arm64 BUILD=build/arm64 test)
 	$(MAKE) -C bundle ARCH=arm64e BUILD=build/arm64e autorelease-check

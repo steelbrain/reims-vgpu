@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check the layouts Graft recorded of the built kext's Apple classes (`make test` runs it).
 
-    python3 -I -B tests/layouts_check.py RELEASE LAYOUTS
+    python3 -I -B tests/layouts_check.py RELEASE ARCH LAYOUTS
 
-RELEASE is the macOS the kext is for, 26, 15 or 14 to 11; LAYOUTS is the layouts.json of its build. Graft
-refuses a guest whose classes have other sizes or slot counts than these, and calls none by name,
-so a wrong declaration would show only in a guest. The numbers here are the test's own, as read of
-macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11, with slots counted from a class's first method.
+RELEASE is the macOS the kext is for, 26 or 15 to 11; LAYOUTS is the layouts.json of its ARCH build.
+Graft refuses a guest whose classes have other sizes or slot counts than these, and calls none by
+name, so a wrong declaration would show only in a guest. The numbers here are the test's own, as read
+of macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 for x86-64, with slots counted from a
+class's first method. An arm64 kernel has six slots more: OSMetaClassBase's four from 13 on, and
+IOService's two before the slot that is 135 on x86-64.
 """
 
 import json
@@ -128,11 +130,17 @@ EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]
 REQUESTS = {"26": 469, "15": 465, "14": 451}
 
 
+def on_arm64(slot):
+    """An x86-64 kernel's slot on arm64, and so a count of them."""
+    return slot + (4 if slot >= 13 else 0) + (2 if slot >= 135 else 0)
+
+
 def main(argv):
-    if len(argv) != 3 or argv[1] not in EXPECTED:
+    if len(argv) != 4 or argv[1] not in EXPECTED or argv[2] not in ("x86_64", "arm64e"):
         raise SystemExit(__doc__)
     release = argv[1]
-    with open(argv[2], encoding="utf-8") as file:
+    here = on_arm64 if argv[2] == "arm64e" else lambda slot: slot
+    with open(argv[3], encoding="utf-8") as file:
         built = {c["name"]: c for c in json.load(file)["classes"]}
     errors, checks = [], 0
 
@@ -144,6 +152,7 @@ def main(argv):
 
     check(sorted(built) == sorted(EXPECTED[release]), f"the classes are {sorted(built)}")
     for name, (size, count, slots) in EXPECTED[release].items():
+        count, slots = here(count), {here(slot): want for slot, want in slots.items()}
         layout = built.get(name, {"size": 0, "slots": []})
         check(layout["size"] == size, f"{name} has {layout['size']:#x} bytes, not {size:#x}")
         check(len(layout["slots"]) == count, f"{name} has {len(layout['slots'])} slots, not {count}")
@@ -151,13 +160,13 @@ def main(argv):
             have = layout["slots"][slot] if slot < len(layout["slots"]) else "nothing"
             check(have == want, f"{name}'s slot {slot} is {have}, not {want}")
     if release in REQUESTS:
-        requests = built.get("IO80211InfraProtocol", {"slots": []})["slots"][REQUESTS[release]:]
+        requests = built.get("IO80211InfraProtocol", {"slots": []})["slots"][here(REQUESTS[release]):]
         check(requests and set(requests) == {PURE}, "a request is not pure")
     for error in errors:
         print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"layouts_check: OK ({checks} checks, macOS {release})")
+    print(f"layouts_check: OK ({checks} checks, macOS {release}, {argv[2]})")
     return 0
 
 
