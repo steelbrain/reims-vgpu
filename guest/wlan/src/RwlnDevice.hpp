@@ -116,6 +116,8 @@ public:
 #if RWLN_AWDL
 	// Whether the host's radio can do AWDL.
 	bool awdlOffered() const { return registers && (read(RWL_REG_FEATURES) & RWL_FEATURE_AWDL); }
+	// Where it may, beside channel 6 (RWL_AWDL_CHANNEL_*).
+	uint32_t awdlChannels() const { return awdlOffered() ? read(RWL_REG_AWDL_CHANNELS) : 0; }
 	// Its side, with its memory once there is an interface for it.
 	bool makeAwdl();
 	RwlnSide awdl;

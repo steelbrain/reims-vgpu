@@ -138,7 +138,6 @@ bool takenForAwdl(int command)
 	case 0x9e: // DEVICE_CAPABILITIES
 	case 0xa4: // PEER_TRAFFIC_REGISTRATION
 	case 0xcd: // SECONDARY_MASTER_CHANNEL
-	case 0xcf: // CHANNELS_INFO, of the station's interface
 	case 0xd0: // AF_TX_MODE
 	case 0xd5: // MIN_RATE
 	case 0xdb: // ENCRYPTION_KEYS
@@ -474,6 +473,8 @@ int ReimsWlan::isCommandProhibited(int command)
 #if RWLN_AWDL
 	if (takenForAwdl(command) && device.awdlOffered())
 		return 0;
+	if (command == 0xcf && rwlnAwdlTwoBands(device.awdlChannels())) // CHANNELS_INFO, of the station
+		return 0;
 #endif
 	if (command >= 0 && command < static_cast<int>(kCommands)) {
 		if (refused[command] != UINT16_MAX)
@@ -521,7 +522,7 @@ IOReturn ReimsWlan::getCARD_CAPABILITIES(IO80211SkywalkInterface *, apple80211_c
 	if (!data)
 		return kIOReturnBadArgument;
 #if RWLN_AWDL
-	rwlnPutCapabilities(data, device.awdlOffered());
+	rwlnPutCapabilities(data, device.awdlOffered(), device.awdlChannels());
 #else
 	rwlnPutCapabilities(data);
 #endif

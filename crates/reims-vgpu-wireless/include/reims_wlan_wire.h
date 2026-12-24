@@ -97,8 +97,21 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // the guest by the one interrupt.
 #define RWL_REG_AWDL_DOORBELL 80
 
+// Reads on which of AWDL's 5 GHz meeting channels the host may put its radio, a bit each
+// (`RWL_AWDL_CHANNEL_*`), the same for as long as the machine is on. The host picks the channel,
+// one for all the windows of a [`RwlAwdlClock`] where its radio can do no more, so with a bit set
+// the guest takes windows that are all on that channel, as it takes windows all on channel 6. At 0
+// the host uses channel 6 alone.
+#define RWL_REG_AWDL_CHANNELS 84
+
 // A bit of [`RWL_REG_FEATURES`]: the host's radio can do AWDL, and the `RWL_REG_AWDL_*` are there.
 #define RWL_FEATURE_AWDL 1
+
+// A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 44.
+#define RWL_AWDL_CHANNEL_44 1
+
+// A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 149.
+#define RWL_AWDL_CHANNEL_149 2
 
 // What [`RWL_REG_MAGIC`] reads: "RWLN".
 #define RWL_MAGIC 1313625938

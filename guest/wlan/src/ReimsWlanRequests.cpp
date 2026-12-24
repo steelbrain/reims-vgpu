@@ -83,13 +83,13 @@ IOReturn ReimsWlanInterface::getWCL_CHANNELS_INFO(apple80211ChannelInfo *data)
 #endif
 
 #if RWLN_MACOS >= 15
-// Asked for where the adapter does AWDL alone (ReimsWlan.cpp's takenForAwdl()).
+// Asked for only where the adapter does AWDL on two bands (ReimsWlan::isCommandProhibited()).
 IOReturn ReimsWlanInterface::getCHANNELS_INFO(apple80211_channels_info *data)
 {
 	RWLN_TAKE(getCHANNELS_INFO);
 #if RWLN_AWDL
-	if (device->awdlOffered()) {
-		rwlnPutChannelsInfo(data);
+	if (const uint32_t awdl = device->awdlChannels(); rwlnAwdlTwoBands(awdl)) {
+		rwlnPutChannelsInfo(data, awdl);
 		return kIOReturnSuccess;
 	}
 #endif

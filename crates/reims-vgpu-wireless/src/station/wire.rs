@@ -71,9 +71,20 @@ pub const RWL_REG_AWDL_STATUS: u32 = 0x4c;
 /// Written, wakes the AWDL side for each ring whose bit is set (`1 << RWL_RING_*`). Both sides wake
 /// the guest by the one interrupt.
 pub const RWL_REG_AWDL_DOORBELL: u32 = 0x50;
+/// Reads on which of AWDL's 5 GHz meeting channels the host may put its radio, a bit each
+/// (`RWL_AWDL_CHANNEL_*`), the same for as long as the machine is on. The host picks the channel,
+/// one for all the windows of a [`RwlAwdlClock`] where its radio can do no more, so with a bit set
+/// the guest takes windows that are all on that channel, as it takes windows all on channel 6. At 0
+/// the host uses channel 6 alone.
+pub const RWL_REG_AWDL_CHANNELS: u32 = 0x54;
 
 /// A bit of [`RWL_REG_FEATURES`]: the host's radio can do AWDL, and the `RWL_REG_AWDL_*` are there.
 pub const RWL_FEATURE_AWDL: u32 = 1;
+
+/// A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 44.
+pub const RWL_AWDL_CHANNEL_44: u32 = 1;
+/// A bit of [`RWL_REG_AWDL_CHANNELS`]: channel 149.
+pub const RWL_AWDL_CHANNEL_149: u32 = 2;
 
 /// What [`RWL_REG_MAGIC`] reads: "RWLN".
 pub const RWL_MAGIC: u32 = 0x4e4c_5752;
