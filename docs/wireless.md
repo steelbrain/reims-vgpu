@@ -39,7 +39,8 @@ The VM can connect to Bluetooth devices you paired with your computer, such as h
 without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
 your computer. So turn wireless on only for VMs you trust.
 
-So far we've used only simulated Bluetooth devices in a VM, a mouse and a headset, not real ones.
+We haven't tried a mouse or headset from a shop in a VM yet. A mouse that a second Linux computer
+played over real Bluetooth works, and so does a simulated headset, though we haven't listened to it.
 The [known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits) list what else to
 expect.
 
