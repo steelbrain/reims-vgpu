@@ -239,6 +239,7 @@ the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
 the Wi-Fi card has one channel, and the computer's connection needs it
 the Wi-Fi card's driver has no second link beside a connection
+the Wi-Fi card's driver doesn't let programs listen to other devices
 the Wi-Fi card may start no link on channel 6, 44 or 149
 it was tried a moment ago, and that came to nothing
 it is asked for too often
@@ -266,6 +267,7 @@ This computer's Wi-Fi card can carry AirDrop for a VM only while the computer is
 This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no link of its own on channel 6, 44 or 149.
 This computer has no Wi-Fi card.
 This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no second link beside a connection.
+This computer's Wi-Fi card can't carry AirDrop for a VM: its driver doesn't let programs listen to other devices, which AirDrop needs.
 This computer doesn't say whether its Wi-Fi card can do it.
 
 [qemu]
