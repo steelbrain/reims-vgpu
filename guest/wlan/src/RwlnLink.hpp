@@ -7,13 +7,13 @@
  * do. And the family panics on a link that comes up between its leave and that link's end, so the
  * end is told first, and at once.
  *
- * No leave of a link of the host's own takes it out of the guest: it ends in the driver, which offers
- * the link again. macOS leaves such a link by itself, in the words and with the reason of a person's
- * own disconnect, before any automatic join it starts: as a user logs in, as the machine wakes, as a
- * network is saved, and as a sound was played on a Bluetooth headset. Nothing tells those from a
- * person's leave. Wi-Fi turned off is how a person has the guest stay off the host's network, and a
- * join of another network how they have it go elsewhere. A link the guest joined is the guest's: any
- * leave ends it.
+ * No leave of a link of the host's own takes it out of the guest: it ends in the driver, which
+ * offers the link again. macOS leaves such a link by itself, in the words and with the reason of a
+ * person's own disconnect, before any automatic join it starts: as a user logs in, as the machine
+ * wakes, as a network is saved, and as a sound was played on a Bluetooth headset. Nothing tells
+ * those from a person's leave. Wi-Fi turned off is how a person has the guest stay off the host's
+ * network, and a join of another network how they have it go elsewhere. A link the guest joined is
+ * the guest's: any leave ends it.
  */
 
 #pragma once
