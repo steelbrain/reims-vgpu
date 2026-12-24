@@ -2,9 +2,11 @@
 //! creation, and advertising by set.
 //!
 //! - **Event masks.** R's LE event mask is the union of both stacks' and, on R with LE extended
-//!   advertising, Advertising Set Terminated, by which the arbiter routes a peripheral
+//!   advertising, the extended advertising reports, which the arbiter gives each stack in the
+//!   form it scans in, and Advertising Set Terminated, by which it routes a peripheral
 //!   connection that names no set. Each stack gets R's LE events as its own mask asks for them
-//!   ([`conn::for_mask`]).
+//!   ([`conn::for_mask`]), and the guest those of the extended commands it uses whatever its mask
+//!   ([`EXTENDED_EVENTS`]).
 //! - **Creates.** R has one create at a time (volume 4, part E, 7.8.12 and 7.8.66). A stack's
 //!   create gets its Command Status at once and waits for R; R takes the host's first. The
 //!   guest's create on R yields after [`super::Config::preempt_ms`] to the host's create
@@ -92,8 +94,17 @@ const RANDOM: u8 = 0x01;
 const SET_TERMINATED: u8 = 0x12;
 /// LE Scan Request Received.
 const SCAN_REQUEST: u8 = 0x13;
-/// Advertising Set Terminated's bit in an LE event mask (subevent 0x12's, bit 17).
-const SET_TERMINATED_BIT: u64 = 1 << 17;
+/// What the arbiter asks R for in its LE event mask, beside what the stacks do, on R with LE
+/// extended advertising: LE Extended Advertising Report (subevent 0x0d, bit 12) and LE Advertising
+/// Set Terminated (0x12, bit 17).
+const OWN_EVENTS: u64 = 1 << 12 | 1 << 17;
+
+/// The LE events the guest gets whatever its LE event mask: LE Extended Advertising Report, LE Scan
+/// Timeout (subevent 0x11), LE Advertising Set Terminated and LE Scan Request Received (0x13). They
+/// come only of the extended commands: a guest that scans or advertises with the legacy ones gets
+/// none of them. A macOS guest scans with the extended commands and still asks for the subevents 1
+/// to 5 alone (measured on macOS 26.7.2), so by its mask it would hear no advertiser.
+const EXTENDED_EVENTS: u64 = 1 << 12 | 1 << 16 | 1 << 17 | 1 << 18;
 
 /// The status Advertising Timeout, which ends high duty cycle directed advertising without a
 /// link; it is no create's.
@@ -191,15 +202,11 @@ impl Arbiter {
         self.creating.as_ref().map(|k| k.stack)
     }
 
-    /// R's LE event mask as the stacks' make it: theirs, and Advertising Set Terminated on R
-    /// with LE extended advertising.
+    /// R's LE event mask as the stacks' make it: theirs, and [`OWN_EVENTS`] on R with LE extended
+    /// advertising.
     pub(super) fn wanted_mask(&self) -> u64 {
-        let terminated = if self.r_extended() {
-            SET_TERMINATED_BIT
-        } else {
-            0
-        };
-        self.masks.host | self.masks.guest | terminated
+        let own = if self.r_extended() { OWN_EVENTS } else { 0 };
+        self.masks.host | self.masks.guest | own
     }
 
     /// When the guest's create on R yields: [`super::Config::preempt_ms`] after the host's
@@ -688,9 +695,13 @@ impl Arbiter {
     }
 
     /// Sends `stack` the LE event `params` (its subevent first) in the form its mask asks for,
-    /// or nothing where its mask has none of it.
+    /// or nothing where its mask has none of it; the guest gets [`EXTENDED_EVENTS`] all the same.
     pub(super) fn deliver_le(&mut self, stack: Stack, params: &[u8]) {
-        let mask = *self.masks.get(stack);
+        let always = match stack {
+            Stack::Host => 0,
+            Stack::Guest => EXTENDED_EVENTS,
+        };
+        let mask = *self.masks.get(stack) | always;
         if let Some(p) = conn::for_mask(mask, params) {
             self.send(stack.end(), h4::event(hci::LE_META, &p));
         }

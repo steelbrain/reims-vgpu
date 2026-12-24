@@ -440,6 +440,36 @@ fn r_scans_with_the_legacy_commands_where_its_extended_ones_fail() {
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 
+/// A macOS guest told of extended advertising scans with the extended commands and leaves its LE
+/// event mask at the subevents 1 to 5. It gets the extended reports all the same, as macOS relies
+/// on; the host, whose mask leaves them out, gets none. A guest that scans with the legacy
+/// commands gets the legacy form alone.
+#[test]
+fn a_guest_hears_in_the_form_it_scans_in_whatever_its_mask() {
+    for extended in [true, false] {
+        let mut rig = rig(Caps::default());
+        let mask = [0x1f, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(rig.host(0x2001, &mask), vec![0]);
+        assert_eq!(rig.send(Stack::Guest, 0x2001, &mask), vec![0]);
+        assert_eq!(rig.host(0x2041, &ext_scan(0, 0, false)), vec![0]);
+        assert_eq!(rig.host(0x2042, &[1, 1, 0, 0, 0, 0]), vec![0]);
+        let (params, scan, enable, on): (u16, _, u16, &[u8]) = if extended {
+            (0x2041, ext_scan(1, 0, false), 0x2042, &[1, 1, 0, 0, 0, 0])
+        } else {
+            (0x200b, legacy_scan(1, 0, false), 0x200c, &[1, 1])
+        };
+        assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+        assert_eq!(rig.send(Stack::Guest, params, &scan), vec![0]);
+        assert_eq!(rig.send(Stack::Guest, enable, on), vec![0]);
+        rig.r.air.peers.push(Peer::connectable(0, PHONE));
+        rig.tick();
+        let form = if extended { 0x0d } else { 0x02 };
+        assert_eq!(heard(&mut rig, Stack::Guest), vec![(form, PHONE)]);
+        assert!(heard(&mut rig, Stack::Host).is_empty());
+        assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+    }
+}
+
 /// Each stack's duplicate filter is bounded by [`Config::seen`]: past it, the advertiser heard
 /// longest ago is forgotten, and reported again.
 #[test]

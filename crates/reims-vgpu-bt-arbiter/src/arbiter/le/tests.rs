@@ -472,15 +472,15 @@ fn each_stacks_clear_removes_its_own_sets_alone() {
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 
-/// Each stack gets R's LE events as its own LE event mask asks: R's mask is both stacks' and
-/// Advertising Set Terminated; a connection's completion comes in each stack's form, and an
+/// Each stack gets R's LE events as its own LE event mask asks: R's mask is both stacks', the
+/// extended reports and Advertising Set Terminated; a connection's completion comes in each stack's form, and an
 /// event its mask leaves out does not come.
 #[test]
 fn each_stack_gets_le_events_as_its_mask_asks() {
     let mut rig = with_identity(Caps::default());
     let enhanced = 0x1f_u64 | (1 << 9);
     assert_eq!(rig.host(0x2001, &enhanced.to_le_bytes()), vec![0]);
-    assert_eq!(rig.a.real_mask, enhanced | (1 << 17));
+    assert_eq!(rig.a.real_mask, enhanced | (1 << 12) | (1 << 17));
     rig.r.air.peers.push(Peer::connectable(0, KEYBOARD));
     rig.r.air.peers.push(Peer::connectable(0, PHONE));
     assert_eq!(rig.host(0x2043, &ext_create(0, 0, 0, KEYBOARD)), vec![0]);
