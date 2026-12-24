@@ -369,6 +369,8 @@ fn a_malformed_request_is_dropped() {
     let many = vec![0; RWL_AWDL_TEMPLATE_MAX as usize + 1];
     guest.awdl.request(&template(1, &many));
     assert!(guest.awdl.next_event(usize::MAX).is_none());
+    let warned = &guest.awdl.shared.state.lock().warned;
+    assert_eq!(warned[..], ["a malformed request"], "said once");
 }
 
 #[test]

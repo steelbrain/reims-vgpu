@@ -216,7 +216,7 @@ struct State {
     held: bool,
     /// What was left out as the log last said so.
     said: Counts,
-    /// Why the guest had no radio, as the log has said once each: it asks again and again.
+    /// What the log has said once each, as why the guest had no radio: it asks again and again.
     warned: Vec<&'static str>,
     /// The device is gone, and the thread is to end.
     over: bool,
@@ -306,7 +306,7 @@ impl Awdl {
     /// Takes one of the guest's requests, a record of the wire. A malformed one is dropped.
     pub fn request(&self, record: &[u8]) {
         let Some(request) = records::read(record) else {
-            log::warn!(target: "reims_vgpu::awdl", "awdl: a malformed request");
+            self.shared.state.lock().warn("a malformed request", None);
             return;
         };
         self.shared
@@ -484,7 +484,7 @@ impl State {
         }
     }
 
-    /// Logs why the guest has no radio, the first time that is so.
+    /// Logs `why`, the first time that is so.
     fn warn(&mut self, why: &'static str, error: Option<&io::Error>) {
         if self.warned.contains(&why) {
             return;

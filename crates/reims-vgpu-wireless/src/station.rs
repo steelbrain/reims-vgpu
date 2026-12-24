@@ -369,6 +369,8 @@ struct State {
     told: bool,
     /// The guest left the connection, and is not told of it.
     hidden: bool,
+    /// The log has said that a request was malformed.
+    malformed: bool,
     scanning: Option<Scanning>,
     joining: Option<Joining>,
     /// The host's connection. The guest is told of its network as [`State::shown`] has it.
@@ -465,6 +467,7 @@ impl Station {
                 six: false,
                 told: false,
                 hidden: false,
+                malformed: false,
                 scanning: None,
                 joining: None,
                 connection: None,
@@ -504,7 +507,11 @@ impl Station {
     pub fn request(&self, record: &[u8]) {
         match records::read(record) {
             Some(request) => self.shared.with(|state| state.request(request)),
-            None => log::warn!(target: "reims_vgpu::station", "station: a malformed request"),
+            None => {
+                if !std::mem::replace(&mut self.shared.state.lock().malformed, true) {
+                    log::warn!(target: "reims_vgpu::station", "station: a malformed request");
+                }
+            }
         }
     }
 
