@@ -360,8 +360,8 @@ fn each_stack_reads_back_its_own_settings() {
 #[test]
 fn the_guests_simple_pairing_goes_to_r_where_the_host_wrote_none() {
     let mut a = raw();
-    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[PAGE]);
     write(&mut a, Stack::Guest, WRITE_SSP, &[1]);
+    write(&mut a, Stack::Guest, WRITE_SCAN_ENABLE, &[PAGE]);
     a.input(End::Guest, &naming(CREATE_CONNECTION, PEER, &[0; 7]));
     assert_eq!(
         opcodes(&answer_r(&mut a)),
