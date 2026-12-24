@@ -82,7 +82,7 @@ fn newest_display() -> [u32; 2] {
 }
 
 /// A version's three numbers, 0 for each it leaves out.
-fn numbers(version: &str) -> [u32; 3] {
+pub(crate) fn numbers(version: &str) -> [u32; 3] {
     let mut n = version.split('.').map(|n| n.parse().unwrap_or(0));
     [(); 3].map(|()| n.next().unwrap_or(0))
 }

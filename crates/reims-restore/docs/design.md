@@ -195,10 +195,12 @@ zero byte) stitched to a manifest whose MANP holds, on a fresh VZ restore of 27.
 | `spih` | the Cryptex1 ticket's SHA-384 |
 | `stng` | 1 |
 | `vuid` | the volume group's UUID, 16 bytes |
+| `kuid` | the KEK group's UUID, 16 zero bytes, from macOS 27.3 (27.2.1's restore writes none) |
 
 and an `lpol` object with the IM4P's SHA-384 (`DGST`) and `EKEY` true. The recoveryOS policy
 beside it has `rolp` true in place of `hrlp`, `spih` and `stng`. Each is named for its `lpnh` in
-upper-case hex.
+upper-case hex. A 27.3.1 guest whose policies had no `kuid` booted, but `bputil -d` could not decode
+them and `diskutil apfs listUsers /` named no volume owner **[measured]**.
 
 VZ's restore OS signs these with a key built into Apple's restore OS, whose chain is `img4 test
 secp384r1 Root Certificate Authority`, then `Hacktivation secp384r1 Intermediate Certificate`,

@@ -282,6 +282,7 @@ pub(crate) fn restore(
         local_nonce: *secrets.nvram.local_policy_nonce(),
         remote_nonce: *secrets.nvram.remote_policy_nonce(),
         group: secrets.nvram.group,
+        kek_group: policy::names_kek_group(&version),
     };
     let names: Vec<String> = ipsw.names().map(str::to_owned).collect();
     let has = |n: &str| ipsw.has(n);

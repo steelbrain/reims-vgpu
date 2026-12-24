@@ -39,6 +39,15 @@ pub struct Binding {
     pub remote_nonce: [u8; 16],
     /// The volume group: `vuid`.
     pub group: Uuid,
+    /// Whether the policies carry `kuid`, the KEK group's UUID, all zero ([`names_kek_group`]).
+    pub kek_group: bool,
+}
+
+/// Whether the restore of macOS `version` writes `kuid` in its LocalPolicies: Apple's of 27.3 does
+/// **\[vz\]**, that of 27.2.1 doesn't. Without it `bputil -d` in a 27.3.1 guest can't decode the
+/// policy, and `diskutil apfs listUsers /` names no user a volume owner **\[measured\]**.
+pub fn names_kek_group(version: &str) -> bool {
+    crate::releases::numbers(version) >= [27, 3, 0]
 }
 
 /// Which of the two policies.
@@ -93,6 +102,9 @@ impl Binding {
             Prop::Data(img4::sha384(&self.remote_nonce).to_vec()),
         );
         put("vuid", Prop::Data(self.group.as_bytes().to_vec()));
+        if self.kek_group {
+            put("kuid", Prop::Data(vec![0; 16]));
+        }
         match kind {
             Kind::MacOs => {
                 put("hrlp", Prop::Bool(true));
@@ -168,6 +180,7 @@ mod tests {
             local_nonce: [3; 16],
             remote_nonce: [4; 16],
             group: Uuid::from_u128(0xbf30_4653),
+            kek_group: false,
         }
     }
 
@@ -201,6 +214,26 @@ mod tests {
             b.props(Kind::MacOs)["vuid"],
             Prop::Data(b.group.as_bytes().to_vec())
         );
+    }
+
+    // From macOS 27.3 each policy names the KEK group, or its guest can't read the policy.
+    #[test]
+    fn a_policy_of_27_3_and_later_names_its_kek_group() {
+        for v in ["27.3", "27.3.1", "27.10", "28"] {
+            assert!(names_kek_group(v), "{v}");
+        }
+        for v in ["14.6.1", "26.6.2", "27", "27.2.1"] {
+            assert!(!names_kek_group(v), "{v}");
+        }
+        let mut b = binding();
+        for kind in [Kind::MacOs, Kind::Recovery] {
+            b.kek_group = false;
+            let mut without = b.props(kind);
+            assert!(!without.contains_key("kuid"));
+            b.kek_group = true;
+            without.insert("kuid".to_owned(), Prop::Data(vec![0; 16]));
+            assert_eq!(b.props(kind), without);
+        }
     }
 
     #[test]
