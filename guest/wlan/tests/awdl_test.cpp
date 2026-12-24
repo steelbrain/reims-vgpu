@@ -245,6 +245,26 @@ void clocks()
 	check(std::memcmp(kNone, said.master, 6) == 0, "no master named");
 }
 
+#if !RWLN_SKYWALK
+// Whether awdl0's link may come up is looked for closely at first, and then so seldom that an
+// interface left enabled and down does not keep a guest awake.
+void linkWaits()
+{
+	RwlnAwdlLinkWait wait{};
+	uint64_t now = 7000000;
+	uint32_t looks = 0;
+	for (const uint64_t end = now + 60000000; now < end; looks++)
+		now += wait.againMs(0, now) * 1000ull;
+	check(looks <= 160 && wait.looks == looks,
+	      "a minute down is a second of close looks and then one a second");
+	check(wait.againMs(0, now) == 1000, "however long it lasts");
+	check(wait.againMs(1, now) == 10, "a change is looked at closely again");
+	check(wait.againMs(1, now + 999999) == 10 && wait.againMs(1, now + 1000000) == 1000, "for a second");
+	wait.over();
+	check(wait.againMs(1, now + 1000001) == 10, "and so is what is enabled anew");
+}
+#endif
+
 // What the waits come to where a device goes on refusing its side.
 void refusals()
 {
@@ -265,6 +285,7 @@ int main()
 	messages();
 #if !RWLN_SKYWALK
 	peers();
+	linkWaits();
 #endif
 	clocks();
 	refusals();

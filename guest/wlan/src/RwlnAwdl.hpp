@@ -259,6 +259,33 @@ inline uint32_t rwlnAwdlHeader(const uint8_t *head, size_t length)
 	static const uint8_t kSnap[] = {0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00};
 	return length >= kRwlnAwdlHead && memcmp(head + 14, kSnap, sizeof(kSnap)) == 0 ? 16 : 0;
 }
+
+// When to look again whether awdl0's link may come up, which nothing tells. An interface just enabled
+// is ready within some milliseconds. One that macOS leaves enabled and down may stay so for hours, and
+// is to cost an idle guest next to nothing.
+struct RwlnAwdlLinkWait {
+	static constexpr uint32_t kSoonMs = 10, kLaterMs = 1000;
+	static constexpr uint64_t kSoonForUs = 1000000;
+	uint32_t looks; // in all
+
+	// `state` is what the link waits for as it stands: a change of it is a new wait.
+	uint32_t againMs(uint32_t state, uint64_t nowUs)
+	{
+		looks++;
+		if (!waits || state != last) {
+			waits = true;
+			last = state;
+			since = nowUs;
+		}
+		return nowUs - since < kSoonForUs ? kSoonMs : kLaterMs;
+	}
+	void over() { waits = false; }
+
+private:
+	bool waits;
+	uint32_t last;
+	uint64_t since;
+};
 #endif
 
 // Where and when an action frame was heard, which goes with its body. macOS makes a peer of its

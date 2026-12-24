@@ -189,8 +189,13 @@ IOReturn ReimsWlan::apple80211VirtualRequest(uint32_t command, int number,
 void ReimsWlanAwdl::setEnabled(bool now)
 {
 	gated([this, now] {
-		if (enabled == now)
+		if (enabled == now) {
+			if (now && !linkUp) {
+				linkWait.over(); // told again: worth a close look again
+				serviceSoon();
+			}
 			return kIOReturnSuccess;
+		}
 		enabled = now;
 		if (now) {
 			startOutputQueues();
@@ -211,9 +216,12 @@ void ReimsWlanAwdl::setEnabled(bool now)
 // the link down again where it comes up before.
 void ReimsWlanAwdl::followLink()
 {
-	const bool up = enabled && (ifnet_flags(getIfnet()) & IFF_UP) && enabledBySystem();
+	const bool raised = ifnet_flags(getIfnet()) & IFF_UP, counts = enabledBySystem();
+	const bool up = enabled && raised && counts;
 	if (enabled && !up)
-		passTimer->setTimeoutMS(10);
+		passTimer->setTimeoutMS(linkWait.againMs((raised ? 1 : 0) | (counts ? 2 : 0), uptimeUs()));
+	else
+		linkWait.over();
 	if (up == linkUp)
 		return;
 	linkUp = up;
@@ -225,6 +233,7 @@ void ReimsWlanAwdl::powered()
 {
 	gated([this] {
 		linkUp = false;
+		linkWait.over();
 		followLink();
 		return kIOReturnSuccess;
 	});
@@ -319,12 +328,12 @@ void ReimsWlanAwdl::refuse(int number, bool set)
 
 void ReimsWlanAwdl::reportRefused()
 {
-	char told[192];
+	char told[224];
 	snprintf(told, sizeof(told),
 	         "called %u asked %u nothing %u stalled %u full %u plain %u, peers asked %u added %u "
-	         "removed %u, of another kind %u (%u)",
+	         "removed %u, of another kind %u (%u), looked for the link %u",
 	         called, asked, nothing, stalled, isOutputFlowControlled(), plain, peers.asked,
-	         peers.added, peers.removed, unknownPeers, unknownWhat);
+	         peers.added, peers.removed, unknownPeers, unknownWhat, linkWait.looks);
 	setProperty("Queue", told);
 	if (!__atomic_exchange_n(&refusedChanged, false, __ATOMIC_RELAXED))
 		return;

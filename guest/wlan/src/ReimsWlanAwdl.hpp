@@ -190,6 +190,7 @@ private:
 	mbuf_t takenFrames[kTaken];
 	uint32_t takenAt, takenCount;
 	bool linkUp; // as the family was told
+	RwlnAwdlLinkWait linkWait;
 	RwlnAwdlPeers peers;
 	uint32_t unknownPeers, unknownWhat; // requests that do neither, and what the last one asked for
 	// How often the family said that frames wait, was asked for some, and had none then.
