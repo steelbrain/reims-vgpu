@@ -289,9 +289,11 @@ On a Linux host you hear a VM's sound about 0.12 s after the moment macOS in the
 so a video player in the guest shows each frame about 0.12 s before its sound. That is 20 clicks
 measured in one VM on one host, before the delay of the host's own speakers or headset. On a Windows
 host it should be about 0.16 s: we haven't measured it whole, only that sound waits about 0.04 s
-longer in QEMU there. On a Windows host that is often late, with a game or a build beside the VM,
-the wait grows by up to 0.06 s until the sound stops breaking up, and stays so until the VM's next
-start.
+longer in QEMU there.
+
+On a host that is often late, with a game or a build beside the VM, QEMU keeps more of the sound in
+hand after each time it ran out, and the wait grows with it: by up to 0.09 s on a Linux host, until
+that sound stops, and by up to 0.06 s on a Windows host, until the VM's next start.
 
 Most of the 0.12 s is macOS's own driver for the VM's sound device, which hands its sound over in
 blocks of 0.085 s. That driver tells macOS a delay of about 2 ms, whatever the host does. Telling
