@@ -9,7 +9,8 @@
 #            and vm.toml, whose ecid is the guest's ECID unless -e gives it. It is never booted
 #            or written: the boot runs on clones of its disks made in OUT, by cp -c on APFS or
 #            cp --reflink=always on Linux, and removed at the end. Where neither works the script
-#            stops.
+#            stops. A VM that reims-ctl restored from an IPSW also has config.cpio, whose kernel
+#            patches its macOS needs: the boot takes them after the bundle's, as reims-ctl does.
 #   -f FILE  Ambrosia's image: target/ambrosia.bin after its `make`, or a release's ambrosia.bin
 #   -q FILE  our QEMU's qemu-system-aarch64 with reims-graphics-pci (docs/qemu.md, "arm64 guests:
 #            the device on Ambrosia"); default $QEMU
@@ -249,6 +250,33 @@ EOF
 then
   die "$bundle lacks kvm.plist's Kernel > Patch, which macOS needs under KVM: make config-bundle KVM=1"
 fi
+# Writes OUT, the bundle BUNDLE with the Kernel > Patch entries of the VM's own configuration, CONFIG,
+# after its own, but for those it has. Fails, with why, where CONFIG holds anything else, as
+# reims-ctl does.
+vm_bundle() {
+  python3 -I - "$1" "$2" "$3" << 'EOF'
+import plistlib, sys
+def config(path):
+    data = open(path, "rb").read()
+    if data[:6] != b"070701":
+        sys.exit(f"{path} is not a configuration bundle")
+    size, name_size = int(data[54:62], 16), int(data[94:102], 16)
+    if data[110:110 + name_size] != b"config.plist\0":
+        sys.exit(f"{path} does not start with config.plist")
+    at = (110 + name_size + 3) & ~3
+    return data, at, size, plistlib.loads(data[at:at + size])
+data, at, size, ours = config(sys.argv[1])
+vms = config(sys.argv[2])[3]
+if set(vms) != {"Kernel"} or set(vms["Kernel"]) != {"Patch"}:
+    sys.exit(f"{sys.argv[2]} holds more than Kernel > Patch, or no such entry")
+patches = ours.setdefault("Kernel", {}).setdefault("Patch", [])
+patches.extend([p for p in vms["Kernel"]["Patch"] if p not in patches])
+new = plistlib.dumps(ours)
+head = data[:54] + b"%08X" % len(new) + data[62:at]
+pad = bytes(-(at + len(new)) % 4)
+open(sys.argv[3], "wb").write(head + new + pad + data[(at + size + 3) & ~3:])
+EOF
+}
 [[ -x $tools/bench && -x $tools/present_probe && -x $tools/sole_holder_probe ]] ||
   die "no guest probes in $tools: make guest-tools on a Mac (copy build/guest-tools to a Linux member), or give them with -T"
 [[ -f $vm/disk.img ]] || die "no disk.img in $vm"
@@ -530,7 +558,7 @@ stop_qemu() {
 cleanup() {
   ssh -p "$port" "${SOPTS[@]}" -O exit "$GUEST_USER@127.0.0.1" > /dev/null 2>&1
   stop_qemu
-  rm -f "$clone/disk.img" "$clone/aux.img.trimmed" "$qmp_sock"
+  rm -f "$clone/disk.img" "$clone/aux.img.trimmed" "$clone/Config.cpio" "$qmp_sock"
   rmdir "$clone" 2> /dev/null
 }
 # bash 3.2, macOS's, exits 0 from a set -u error where an EXIT trap is set, with $? 0 in the
@@ -554,6 +582,10 @@ if [[ -f $vm/aux.img.trimmed ]]; then
   "${cpc[@]}" "$vm/aux.img.trimmed" "$clone/aux.img.trimmed" || die "can't clone $vm/aux.img.trimmed into $clone"
 else
   dd if="$vm/aux.img" of="$clone/aux.img.trimmed" bs=16384 skip=1 2> /dev/null || die "can't trim $vm/aux.img"
+fi
+if [[ -f $vm/config.cpio ]]; then
+  vm_bundle "$bundle" "$vm/config.cpio" "$clone/Config.cpio" || die "can't add the VM's own kernel patches to $bundle"
+  bundle=$clone/Config.cpio
 fi
 
 # --- the boot -----------------------------------------------------------------------------------
@@ -1150,7 +1182,7 @@ fi
 # --- the verdict --------------------------------------------------------------------------------
 
 {
-  echo "check-boot: $(basename "$vm") on $accel_name, bundle $(basename "$bundle"), logs in $out"
+  echo "check-boot: $(basename "$vm") on $accel_name, bundle $(basename "$bundle")$([[ -f $vm/config.cpio ]] && echo " with the VM's own kernel patches"), logs in $out"
   if [[ -n $ssh_s ]]; then
     if [[ $gver =~ ^[0-9]+\.[0-9] ]]; then echo "check-boot: guest macOS $(echo $gver)"
     else echo "check-boot: guest macOS unread: $(echo "$gver" | tail -1)"; fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests firmware/ambrosia/check-boot.sh's end, the guest's own power-off, and its readings of logs
-and of a picture's colours, with no VM:
+"""Tests firmware/ambrosia/check-boot.sh's end, the guest's own power-off, its readings of logs and
+of a picture's colours, and the bundle it gives a restored VM, with no VM:
 
     python3 -I firmware/ambrosia/check-boot-test.py
 
@@ -18,6 +18,7 @@ case and exits 1 where one fails.
 """
 import json
 import os
+import plistlib
 import re
 import socket
 import subprocess
@@ -165,6 +166,51 @@ print(f"check-boot-test: {'ok' if ok else 'FAIL'}: the end powers the guest off 
                                                      " or no poweroff in names)"))
 
 total = len(CASES) + 1
+
+
+def newc(members):
+    """A "newc" archive of MEMBERS, each a name and its bytes, with its trailer."""
+    out = b""
+    for name, body in [*members, ("TRAILER!!!", b"")]:
+        fields = [0] * 13
+        fields[6], fields[11] = len(body), len(name) + 1
+        out += b"070701" + b"".join(b"%08X" % f for f in fields) + name.encode() + b"\0"
+        out += bytes(-len(out) % 4) + body
+        out += bytes(-len(out) % 4)
+    return out
+
+
+def bundled(ours, vms):
+    """vm_bundle's exit status, what it says, and the bundle it writes from a bundle whose
+    config.plist is OURS and a VM's configuration whose is VMS."""
+    kext = ("Kexts/A.kext/A", b"kext")
+    with tempfile.TemporaryDirectory(prefix="cbt.") as d:
+        paths = [os.path.join(d, n) for n in ("ours", "vms", "out")]
+        for path, members in zip(paths, ([("config.plist", plistlib.dumps(ours)), kext],
+                                         [("config.plist", plistlib.dumps(vms))])):
+            with open(path, "wb") as f:
+                f.write(newc(members))
+        script = (function(text, "vm_bundle") or "") + "vm_bundle " + " ".join(paths)
+        p = subprocess.run([BASH, "-c", script], capture_output=True, text=True)
+        out = open(paths[2], "rb").read() if os.path.exists(paths[2]) else None
+    return p.returncode, p.stderr.strip(), out, kext
+
+
+# A restored VM's own kernel patches follow the bundle's, once each, and the rest stays as it is; a
+# configuration with anything else is refused.
+P1, P2, P3 = ({"Identifier": "k", "Find": bytes([i]), "Replace": b"\0"} for i in (1, 2, 3))
+rc, said, out, kext = bundled({"Kernel": {"Add": ["a"], "Patch": [P1, P2]}, "Graphics": {}},
+                              {"Kernel": {"Patch": [P2, P3]}})
+want = {"Kernel": {"Add": ["a"], "Patch": [P1, P2, P3]}, "Graphics": {}}
+bundles = [("a restored VM's own kernel patches follow the bundle's",
+            rc == 0 and out == newc([("config.plist", plistlib.dumps(want)), kext]), said)]
+rc, said, out, _ = bundled({"Kernel": {"Patch": [P1]}}, {"Kernel": {"Patch": [P2]}, "BootArgs": "-v"})
+bundles.append(("a VM's configuration with more than its patches is refused",
+                rc != 0 and out is None and "holds more than Kernel > Patch" in said, said))
+for title, ok, said in bundles:
+    failed += not ok
+    print(f"check-boot-test: {'ok' if ok else 'FAIL'}: {title}" + ("" if ok else f" ({said})"))
+total += len(bundles)
 
 
 def logged(path, starts):
