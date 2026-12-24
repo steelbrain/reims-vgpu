@@ -1474,14 +1474,17 @@ mod tests {
     }
 
     /// `isFramebufferReadSupported` follows the guest: an x86-64 guest's device answers no, an
-    /// arm64 guest's the platform's (the fake's yes, a platform's no as no), and the arm64 guest's
-    /// blob differs from the x86-64 guest's in that answer's byte, in the answer of
+    /// arm64 guest's the platform's (the fake's yes, a platform's no as no), and so do OpenGL's
+    /// raster modes, the platform's for an x86-64 guest and no for an arm64 one. The arm64 guest's
+    /// blob differs from the x86-64 guest's in those two answers' bytes, in the answer of
     /// `macOS_ReadWriteTextureTier2` (10002, [`lane_feature_sets`]) and in where the device is
     /// ([`lane_location`]) alone; a config that names none serves an x86-64 guest
     #[test]
     fn framebuffer_read_follows_the_guest() {
         // is_framebuffer_read_supported, third of the flags.
         const FRAMEBUFFER_READ: usize = 2;
+        // supports_gl_raster_modes, the eighth.
+        const GL_RASTER_MODES: usize = 7;
         let p = Arc::new(FakePlatform::new());
         let mut caps = (*p.device().caps()).clone();
         let identity = p.device().identity_caps();
@@ -1490,7 +1493,9 @@ mod tests {
         let arm64 = device_info(&caps, identity.clone(), GuestArch::Arm64, None);
         assert_eq!(x86.flags[FRAMEBUFFER_READ], 0);
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 1);
-        let at = std::mem::offset_of!(RgfxDeviceInfo, flags) + FRAMEBUFFER_READ;
+        assert_eq!(x86.flags[GL_RASTER_MODES], 1);
+        assert_eq!(arm64.flags[GL_RASTER_MODES], 0);
+        let flags = std::mem::offset_of!(RgfxDeviceInfo, flags);
         let tier2 = FEATURE_SETS.iter().position(|&s| s == 10002).unwrap();
         let tier2 = std::mem::offset_of!(RgfxDeviceInfo, feature_set_answers) + tier2;
         let mut elsewhere = arm64;
@@ -1500,7 +1505,7 @@ mod tests {
             .filter(|(_, (a, b))| a != b)
             .map(|(k, _)| k)
             .collect();
-        let mut expected = [at, tier2];
+        let mut expected = [flags + FRAMEBUFFER_READ, flags + GL_RASTER_MODES, tier2];
         expected.sort_unstable();
         assert_eq!(differ, expected);
         // The tile and imageblock answers stay no for both.
