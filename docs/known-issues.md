@@ -195,6 +195,11 @@ or has no player for them at all:
   gets an error on every host, and one that doesn't then ask again without low latency can't send
   its video. macOS 12 to 26 do encode it, where your GPU encodes H.264
   ([video/bugs.md](video/bugs.md), B106).
+- **Low-latency H.264 encoding of `2vuy` pictures on Intel Mac guests.** macOS gives a webcam's
+  pictures as `2vuy`, a 4:2:2 format, to an app that names no format. An app that asks for H.264 at
+  low latency and hands such pictures on as they are gets an error for every frame if your GPU
+  encodes the guest's H.264. It can encode them without low latency, and `yuvs`, `420v` and BGRA
+  pictures either way.
 - **HEVC at 4:2:2, 4:4:4 or 12 bits on Intel Mac guests.** macOS 26.7.2 would only take these
   from a GPU as 4:2:0 at 10 bits, which loses colour detail, so the guest keeps decoding them in
   software at full quality.

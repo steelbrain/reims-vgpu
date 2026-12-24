@@ -936,8 +936,9 @@ VM stops or you turn it off. A webcam with a microphone brings it along, whateve
 settings say. A change applies at once, to a running VM too.
 
 Tried with macOS 26 guests on Linux hosts: live pictures on x86-64 and arm64, and recording a \
-video on x86-64. Other macOS releases, Windows hosts and pulling a webcam out of a running VM have \
-not been tried.
+video on x86-64, which fails in an app that encodes at low latency (docs/known-issues.md says \
+when). Other macOS releases, Windows hosts and pulling a webcam out of a running VM have not been \
+tried.
 
 Only USB webcams are listed. How this host lets a VM have one is what reims-ctl usb --help says of \
 any USB device.";

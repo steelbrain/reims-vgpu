@@ -653,8 +653,8 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
 - **Frames in coding order** (`RGFX_VIDEO_ENCODE_REORDERED` in the settings, from a guest that
   read the caps flag) come in the order the guest's encoder codes them, each at its place in
   display order, its `frame_index`, at most one frame ahead of its place. The x86-64 guest's
-  driver sends a stream so where macOS's encoder codes B pictures (frame reordering allowed),
-  its places from the order counts the encoder gives each picture
+  driver sends a stream so where macOS's encoder codes B pictures, as its HEVC encoder does with
+  frame reordering allowed, its places from the order counts the encoder gives each picture
   ([design.md](../graphics-kext/design.md), "Frames in coding order"). The arm codes each frame
   as it comes, at its place: an IDR picture at the stream's first frame, a forced keyframe, the
   keyframe interval, or a place not past its IDR picture's; a reference P picture where its place

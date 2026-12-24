@@ -1118,8 +1118,17 @@ It was built in stages, which the sections are named after:
       −12912; in a slot VideoToolbox converts them first. 2vuy is what
       AVFoundation gives an app that takes a webcam's frames and names no
       format (**measured**, macOS 26.7.2 guest, a USB webcam of MJPEG and
-      YUY2, 2026-12-24). An arm64 guest's device keeps "built in", as Metal
-      gives a location to Intel Macs' GPUs alone.
+      YUY2, 2026-12-24). A low-latency session's formats are a fixed list in
+      VideoToolbox, 420v, 420f and 2vuy whatever the location, so a 2vuy
+      picture still fails there (−12902, **measured** on the same guest). A
+      session that names its GPU codes in display order too, whatever its
+      `AllowFrameReordering` says: AppleGVA's H.264 encoder then plans no B
+      pictures, as on the iMac Pro and the 2019 Mac Pro. On a Radeon 780M and
+      an RX 7900 XTX that gave 0.2 dB less to 1.3 dB more at a bitrate, and
+      0.5 dB less for a fast film of 1280x720 at 1.5 Mbit/s (**measured**,
+      macOS 26.7.2 guest, against "built in", 2026-12-24). An arm64 guest's
+      device keeps "built in", as Metal gives a location to Intel Macs' GPUs
+      alone.
     - **The GPU is named GFX0.** AppleGVA's video routing finds the GPU by
       the name real AMD Macs give its PCI device, `GFX0`. HEVC needs it: the
       accelerator names its IOPCIDevice provider `GFX0` in `start`, before
@@ -1192,7 +1201,8 @@ It was built in stages, which the sections are named after:
       guest, Iris Xe host, 2026-11-16). AppleGVA schedules a frame
       only once it has the last one's status, so one frame is in flight.
     - **Frames in coding order.** Where a session allows frame reordering,
-      AppleGVA's H.264 encoder and the HEVC plug-in code one B picture
+      AppleGVA's H.264 encoder, on a GPU that is in no slot ("The GPU sits in
+      a slot", above), and the HEVC plug-in code one B picture
       between two references: each sends the later reference first, then the
       frame shown before it (places `0 2 1 4 3 ...`). Each command carries the
       picture's order count: H.264's in the first slice header it names
