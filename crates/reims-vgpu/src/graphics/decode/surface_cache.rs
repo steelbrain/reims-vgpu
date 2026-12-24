@@ -12435,10 +12435,7 @@ impl<P: Platform> Caches<P> {
             return;
         }
         // A copy that lacks memory has it made on the pace's thread first.
-        let turn = lacks
-            .nothing()
-            .then(|| self.pace.turn_now(&now))
-            .flatten();
+        let turn = lacks.nothing().then(|| self.pace.turn_now(&now)).flatten();
         match turn {
             Some(turn) => {
                 self.after_writers(device, block, Box::new(move |state| op(state, Some(turn))));
