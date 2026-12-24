@@ -3826,7 +3826,7 @@ fn no_macos_yet(vm: &Vm) -> bool {
         return false;
     };
     let mut get = |property: &str| {
-        let at = json!({ "path": crate::logs::DISPLAY_PATH, "property": property });
+        let at = json!({ "path": qmp::DISPLAY_PATH, "property": property });
         q.execute("qom-get", Some(at)).unwrap_or_default()
     };
     get("connected").as_u64().is_some_and(|c| c != 0)
