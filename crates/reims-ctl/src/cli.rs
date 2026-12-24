@@ -756,8 +756,8 @@ fn report_help() -> String {
          a script an older reims-ctl command wrote or by hand, writes its output elsewhere, and \
          logs/qemu.log is an earlier start's), and whether its GPU wrote what it counted so far \
          into qemu.log for the report; on a Windows host, display-resets.txt, the display driver \
-         resets Windows logged and the live kernel dumps it wrote around the VM's last run, with \
-         their times, to set beside qemu.log's; and logs/, the end of each of its logs, where \
+         resets and GPU hangs Windows logged and the live kernel dumps it wrote around the VM's \
+         last run, with their times, to set beside qemu.log's; and logs/, the end of each of its logs, where \
          qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
          For a running VM the report first watches it for {} s, so keep the slow app going \
          meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \

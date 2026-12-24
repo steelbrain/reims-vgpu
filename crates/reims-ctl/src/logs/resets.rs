@@ -1,12 +1,17 @@
 //! A Windows host's own record of display driver resets around a VM's last run, for a report's
 //! `display-resets.txt`: the System log's events of the provider `Display` with id 4101, which
 //! Windows writes when it reset a display driver that stopped responding (its timeout detection
-//! and recovery), and the files of `LiveKernelReports\WATCHDOG` in its folder, where it writes a
-//! live kernel dump of such a reset. A Vulkan device lost while Windows reset the driver is not
-//! the same fault as one lost while Windows reset nothing, and the library's lines cannot say
-//! which it was.
+//! and recovery); the Application log's reports of a live kernel dump; and the files of
+//! `LiveKernelReports\WATCHDOG` in its folder, where it writes such a dump. A Vulkan device lost
+//! while Windows reset the driver is not the same fault as one lost while Windows reset nothing,
+//! and the library's lines cannot say which it was.
 //!
-//! Both are read over a window around the VM's last run ([`window`]), from what the report holds
+//! A hang of one engine of the GPU ends the program's device with no event 4101: Windows resets
+//! that engine alone and writes a dump, which the folder shows to an administrator only. Its
+//! report in the Application log, `LiveKernelEvent` 141, is there for every user (**measured** on
+//! Windows 11 with a UHD Graphics 630: ten dumps in a day, no event 4101).
+//!
+//! All are read over a window around the VM's last run ([`window`]), from what the report holds
 //! already: the start the head of its QEMU log names, the last time on a line of the run (QEMU's
 //! own lines, which `-msg timestamp=on` stamps, and the library's, which it stamps itself) and
 //! the log's last write.
@@ -50,7 +55,7 @@ const EVENTS_LIMIT: Duration = Duration::from_secs(30);
 const EVENTS_KEPT: usize = 100;
 
 /// What Windows PowerShell runs for the System log's display driver resets in a window
-/// ([`events_query`] puts the window's bounds in `@FROM@` and `@TO@`): each event on a line, its
+/// ([`bounded`] puts the window's bounds in `@FROM@` and `@TO@`): each event on a line, its
 /// time in UTC as [`utc`] writes it, its id, its provider and its message on one line, oldest
 /// first, never its computer or user; `none` where none is in the window, and `not read: <why>`
 /// where the log could not be read. It holds no double quote, which the quoting of a Windows
@@ -67,6 +72,32 @@ const EVENTS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     if (-not $m) { $m = ($_.Properties | ForEach-Object { $_.Value }) -join ', ' }; \
     '{0} {1} {2}: {3}' -f $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ', \
     $c), $_.Id, $_.ProviderName, ($m -replace '\\s+', ' ').Trim() }";
+
+/// What it runs for the Application log's reports of live kernel dumps in a window, with the same
+/// bounds and the same words where there is none or no answer: each dump once, on a line, the time
+/// of its report in UTC, its kind, a code in hexadecimal, and its file's name. Windows reports a
+/// dump again and again while it is not sent, so one whose name gives a time (local, to the
+/// minute) before the window is left out.
+const DUMPS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
+    $q = '*[System[Provider[@Name=''Windows Error Reporting''] and (EventID=1001) and \
+    TimeCreated[@SystemTime>=''@FROM@'' and @SystemTime<=''@TO@'']] and \
+    EventData[Data=''LiveKernelEvent'']]'; \
+    try { $e = @(Get-WinEvent -LogName Application -FilterXPath $q -MaxEvents @KEPT@ \
+    -ErrorAction Stop) } catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') \
+    { 'none' } else { 'not read: ' + $_.Exception.Message }; exit 0 }; \
+    if ($e.Count -ge @KEPT@) { 'the newest @KEPT@ reports only' }; \
+    $c = [Globalization.CultureInfo]::InvariantCulture; $seen = @{}; \
+    $from = [DateTimeOffset]::Parse('@FROM@', $c).UtcDateTime.AddMinutes(-1); \
+    $e | Sort-Object TimeCreated | ForEach-Object { \
+    $all = ($_.Properties | ForEach-Object { $_.Value }) -join ' '; \
+    $d = [regex]::Match($all, '[^\\\\\\s]+\\.dmp').Value; \
+    if (-not $d) { $d = 'no dump named' } elseif ($seen[$d]) { return }; $seen[$d] = 1; \
+    $m = [regex]::Match($d, '\\d{8}-\\d{4}').Value; \
+    if ($m -and [DateTime]::ParseExact($m, 'yyyyMMdd-HHmm', $c).ToUniversalTime() -lt $from) \
+    { return }; \
+    '{0} LiveKernelEvent {1}: {2}' -f \
+    $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ', $c), \
+    $_.Properties[5].Value, $d }";
 
 /// The span a report reads Windows' record over ([`window`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +124,13 @@ pub fn report(vm: &Vm, running: bool) -> String {
     let root =
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let dumps = root.join(r"LiveKernelReports\WATCHDOG");
-    text(&w, &events(&root, &w), &dumps, &watchdog(&dumps, &w))
+    text(
+        &w,
+        &answer(&root, &bounded(EVENTS_QUERY, &w)),
+        &answer(&root, &bounded(DUMPS_QUERY, &w)),
+        &dumps,
+        &watchdog(&dumps, &w),
+    )
 }
 
 /// The first and the last [`END_BYTES`] of the file at `path` (all of it twice where it is no
@@ -253,20 +290,19 @@ fn query_time(t: i64, up: bool) -> String {
     format!("{}Z", &whole[..whole.len() - 4])
 }
 
-/// [`EVENTS_QUERY`] over `w`.
-fn events_query(w: &Window) -> String {
-    EVENTS_QUERY
+/// `query`, [`EVENTS_QUERY`] or [`DUMPS_QUERY`], over `w`.
+fn bounded(query: &str, w: &Window) -> String {
+    query
         .replace("@FROM@", &query_time(w.from, false))
         .replace("@TO@", &query_time(w.to, true))
         .replace("@KEPT@", &EVENTS_KEPT.to_string())
 }
 
-/// The System log's display driver resets in `w` ([`EVENTS_QUERY`]), from Windows PowerShell
-/// under `root`, the Windows folder, which every Windows has, under [`EVENTS_LIMIT`].
-fn events(root: &Path, w: &Window) -> String {
+/// What Windows PowerShell under `root`, the Windows folder, which every Windows has, answers to
+/// `query`, under [`EVENTS_LIMIT`]; `none` where it writes nothing.
+fn answer(root: &Path, query: &str) -> String {
     let mut cmd = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    let query = events_query(w);
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &query]);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", query]);
     let said = first_lines(run_limited(&mut cmd, EVENTS_LIMIT), "powershell");
     if said.is_empty() { "none".into() } else { said }
 }
@@ -323,14 +359,17 @@ fn unlisted(e: &std::io::Error) -> String {
     }
 }
 
-/// `display-resets.txt`: its head, the window `w`, then `events`, the System log's resets, and
-/// `dumps`, the listing of the folder `dir`.
-fn text(w: &Window, events: &str, dir: &Path, dumps: &str) -> String {
+/// `display-resets.txt`: its head, the window `w`, then `events`, the System log's resets,
+/// `reports`, the Application log's of live kernel dumps, and `dumps`, the listing of the folder
+/// `dir`.
+fn text(w: &Window, events: &str, reports: &str, dir: &Path, dumps: &str) -> String {
     format!(
         "Windows' record of display driver resets around the VM's last run, to compare with the \
          times of logs/qemu.log's lines (UTC).\n\
          window: {} to {}, {}\n\n\
          == the System log's display driver resets (Display, event 4101)\n{events}\n\n\
+         == the Application log's live kernel dumps (LiveKernelEvent; 141: an engine of the GPU \
+         stopped responding and was reset, 117: the display driver was)\n{reports}\n\n\
          == live kernel dumps in {}, written in the window\n{dumps}\n",
         utc(w.from),
         utc(w.to),
@@ -455,7 +494,7 @@ mod tests {
             to: AT + 1,
             rule: String::new(),
         };
-        let q = events_query(&w);
+        let q = bounded(EVENTS_QUERY, &w);
         assert!(
             q.contains(
                 "$q = '*[System[Provider[@Name=''Display''] and (EventID=4101) and \
@@ -473,6 +512,34 @@ mod tests {
             "{q}"
         );
         assert!(!q.contains("MachineName") && !q.contains("UserId"), "{q}");
+    }
+
+    /// The query for a hang of one GPU engine, which no event 4101 tells, reads the Application
+    /// log's reports of live kernel dumps in the window, each dump once and none from before it,
+    /// and prints a report's time, kind and file name alone; it holds no double quote either
+    #[test]
+    fn the_dumps_query_reads_engine_hangs_in_the_window() {
+        let w = Window {
+            from: AT,
+            to: AT + 1,
+            rule: String::new(),
+        };
+        let q = bounded(DUMPS_QUERY, &w);
+        assert!(
+            q.contains(
+                "$q = '*[System[Provider[@Name=''Windows Error Reporting''] and (EventID=1001) \
+                 and TimeCreated[@SystemTime>=''2026-12-12T07:31:34.026Z'' and \
+                 @SystemTime<=''2026-12-12T07:31:34.027Z'']] and \
+                 EventData[Data=''LiveKernelEvent'']]';"
+            ) && q.contains("Parse('2026-12-12T07:31:34.026Z', $c)"),
+            "{q}"
+        );
+        assert!(
+            !q.contains('"') && !q.contains("@FROM@") && !q.contains("@TO@"),
+            "{q}"
+        );
+        assert!(!q.contains("MachineName") && !q.contains("UserId"), "{q}");
+        assert!(!q.contains("Message }"), "{q}");
     }
 
     /// The listing of the dumps' folder names each file last written in the window, with its
@@ -518,7 +585,7 @@ mod tests {
 
     /// The file says what it is, the window and its rule, then each part under its title
     #[test]
-    fn the_file_holds_the_window_and_both_parts() {
+    fn the_file_holds_the_window_and_its_parts() {
         let w = Window {
             from: AT,
             to: AT + 600 * MICROS,
@@ -526,13 +593,23 @@ mod tests {
         };
         let dir = Path::new(r"C:\Windows\LiveKernelReports\WATCHDOG");
         assert_eq!(
-            text(&w, "none", dir, "not listed: why"),
+            text(
+                &w,
+                "none",
+                "2026-12-12T07:33:00.000000Z LiveKernelEvent 141: WATCHDOG-20261212-1533.dmp",
+                dir,
+                "not listed: why"
+            ),
             "Windows' record of display driver resets around the VM's last run, to compare with \
              the times of logs/qemu.log's lines (UTC).\n\
              window: 2026-12-12T07:31:34.026882Z to 2026-12-12T07:41:34.026882Z, from a, to b\n\
              \n\
              == the System log's display driver resets (Display, event 4101)\n\
              none\n\
+             \n\
+             == the Application log's live kernel dumps (LiveKernelEvent; 141: an engine of the \
+             GPU stopped responding and was reset, 117: the display driver was)\n\
+             2026-12-12T07:33:00.000000Z LiveKernelEvent 141: WATCHDOG-20261212-1533.dmp\n\
              \n\
              == live kernel dumps in C:\\Windows\\LiveKernelReports\\WATCHDOG, written in the \
              window\n\
