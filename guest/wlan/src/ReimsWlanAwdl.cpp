@@ -195,8 +195,11 @@ void ReimsWlanAwdl::unpublish()
 {
 	if (!queue || ended)
 		return;
-	ended = true; // once: the device's side is the controller's, which may go first
-	gated([this] {
+	// Once: the device's side is the controller's, which may go first.
+	const IOReturn first = gated([this]() -> IOReturn {
+		if (ended)
+			return kIOReturnNotOpen;
+		ended = true;
 		published = enabled = wanted = on = false;
 		side->stop();
 		while (sentCount && sentQueue &&
@@ -205,6 +208,8 @@ void ReimsWlanAwdl::unpublish()
 		sentCount = 0;
 		return kIOReturnSuccess;
 	});
+	if (first != kIOReturnSuccess)
+		return;
 	IOTimerEventSource *timers[] = {passTimer, windowTimer, retryTimer, reportTimer};
 	for (IOTimerEventSource *timer : timers) {
 		if (!timer)
