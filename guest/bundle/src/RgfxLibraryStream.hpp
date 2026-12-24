@@ -25,6 +25,12 @@
  * ends at the ack, at the device's stop, as the kext's waits do (rgfxStreamsStop: no ack comes
  * then, and the window is kept, never given out again), or with the process.
  *
+ * What the small window changes (macOS 26.7.2 on a Radeon 780M host, 38 and 100 MiB libraries never
+ * seen before, five boots, medians, windows as large as the library against four chunks): the
+ * longest zeroing of a block went from 57 to 217 ms to 1 to 3 ms, and a library of 38 MiB took
+ * 67 ms for 70, of 100 MiB 169 ms for 158, and with the host busy 174 ms for 263. Two chunks in
+ * place of four took 28 % longer for 14 MiB with the guest's CPUs busy.
+ *
  * No window is kept for the next stream: what a window costs is small beside the stream
  * (measured on the RTX 5080 host, 42 apps and 7 WebGL and WebGPU pages open, 75 processes with a
  * context: 52 streams in 10 processes, at most 12 in one; a window's take from the kext 69 us at
