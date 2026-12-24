@@ -336,6 +336,24 @@ fn a_caller_that_sleeps_until_told_sends_as_much_as_one_that_asks_all_the_time()
 }
 
 #[test]
+fn a_caller_with_nothing_to_do_now_sleeps() {
+    // A radio that is elsewhere in the first slots, and a caller that takes no events.
+    let served = Served {
+        channel: 6,
+        slots: Slots(1 << 8),
+    };
+    let mut end = End::new(ME, served, 0);
+    let mut elements = Vec::new();
+    element::add(&mut elements, element::VERSION, &[0x34, 1]);
+    end.periodic(PERIODIC, &elements, 110, 0).unwrap();
+    for now in (0..8 * SLOT).step_by(1000) {
+        assert_eq!(end.next_frame(now), None);
+        assert!(end.wakes_at(now) > now, "at {now}");
+    }
+    assert!(end.next_frame(8 * SLOT + GUARD).is_some());
+}
+
+#[test]
 fn an_aggregate_gives_the_guest_its_own_packets_alone() {
     let mut end = End::new(ME, ALL, 0);
     end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);

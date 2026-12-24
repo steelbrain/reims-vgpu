@@ -293,6 +293,51 @@ fn a_malformed_request_is_dropped() {
 }
 
 #[test]
+fn the_host_is_woken_for_events_while_frames_wait_and_for_what_the_link_held_back() {
+    let hub = Hub::new(0);
+    let mut guest = Guest::on(&hub, 1);
+    guest.turn_on(ONE);
+    let woken = |guest: &Guest, before: usize| {
+        let end = now() + PATIENCE;
+        while guest.woken.load(Ordering::Relaxed) == before {
+            assert!(now() < end, "no wake came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let drain = |guest: &Guest| while guest.awdl.next_event(usize::MAX).is_some() {};
+    // A host that took the events and has yet to take a frame: the next event, the clock's.
+    let fill = |guest: &Guest, frames: usize| {
+        let mut state = guest.awdl.shared.state.lock();
+        state.frames = vec![vec![0; 60]; frames].into();
+        state.events.clear();
+        guest.woken.load(Ordering::Relaxed)
+    };
+    let before = fill(&guest, 1);
+    woken(&guest, before);
+    // One whose guest had no room for a while, so that the link kept the rest.
+    fill(&guest, MOST_READY);
+    let end = now() + PATIENCE;
+    while !guest.awdl.shared.state.lock().held {
+        assert!(now() < end, "the link held nothing back");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drain(&guest);
+    let before = guest.woken.load(Ordering::Relaxed);
+    while guest.awdl.receive(FRAME_MAX).is_some() {}
+    woken(&guest, before);
+}
+
+#[test]
+fn a_guest_that_asks_and_never_listens_fills_no_memory() {
+    let guest = Guest::new(|| Err(io::ErrorKind::NotFound.into()));
+    for id in 0..2 * MOST_ANSWERS as u32 {
+        guest.awdl.request(&template(id, &elements(b"\x03\x03one")));
+    }
+    let events = std::iter::from_fn(|| guest.awdl.next_event(usize::MAX));
+    assert_eq!(events.count(), MOST_ANSWERS);
+}
+
+#[test]
 fn a_reset_forgets_the_guest() {
     let hub = Hub::new(0);
     let mut guest = Guest::on(&hub, 1);

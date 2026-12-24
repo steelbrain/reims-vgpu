@@ -221,8 +221,8 @@ typedef struct RvgStation RvgStation;
 // A function's result: RVG_OK or one of RVG_ERR_*.
 typedef uint32_t RvgStatus;
 
-// `wake(ctx)`: events or frames for the guest wait, and none did before; the host calls
-// rvg_awdl_next_event and rvg_awdl_receive until each gives none, once the VM runs. On any
+// `wake(ctx)`: events for the guest wait where none did, or frames where none did; the host
+// calls rvg_awdl_next_event and rvg_awdl_receive until each gives none, once the VM runs. On any
 // thread, one call at a time: a thread of the library's, or the host's own inside
 // rvg_awdl_request or rvg_awdl_send. It calls no rvg_awdl_* function, and waits for no lock the
 // host holds while it calls one: rvg_awdl_release waits for a call under way. QEMU's schedules a

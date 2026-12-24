@@ -655,19 +655,22 @@ impl End {
     }
 
     /// When to ask for a frame or an event again where nothing else happens first: by then, or
-    /// soon after, there may be one. Asking earlier does no harm.
+    /// soon after, there may be one. Asking earlier does no harm. It is after `now` for a caller
+    /// that took each frame there is: what is due and still here waits for this radio's channel
+    /// or for an outcome, or, if an event, for room at the caller's.
     pub fn wakes_at(&self, now: u64) -> u64 {
         let m = self.clock.at(now);
         let next_slot = now.saturating_add(m.to_next()).saturating_add(GUARD);
         let start = now.saturating_sub(m.into_slot());
+        let or_next = |due: u64| if due > now { due } else { next_slot };
         let told = self.told.map_or(now, |t| t.saturating_add(CLOCK_EVERY));
-        let mut at = told;
+        let mut at = or_next(told);
         if let Some(p) = &self.periodic {
-            at = at.min(p.next);
+            at = at.min(or_next(p.next));
         }
         if let Some(r) = &self.repeated {
             let this = start.saturating_add(r.offset.max(GUARD));
-            at = at.min(if this > now { this } else { next_slot });
+            at = at.min(or_next(this));
         }
         for w in &self.waiting {
             let can_go = match w.due {

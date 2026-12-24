@@ -36,6 +36,9 @@ const MOST_ASKED: usize = 64;
 /// The events and frames taken from the end ahead of the host: the end holds the rest, and counts
 /// what it has no room for.
 const MOST_READY: usize = 128;
+/// The answers of the device's own that wait beside them: a guest that asks on and on and takes
+/// none gets no more.
+const MOST_ANSWERS: usize = 256;
 /// The longest the thread waits with nothing due: it wakes for no reason that often.
 const IDLE: Duration = Duration::from_secs(1);
 /// An Ethernet frame's bytes before its packet.
@@ -112,6 +115,8 @@ struct State {
     stream: u64,
     events: VecDeque<Vec<u8>>,
     frames: VecDeque<Vec<u8>>,
+    /// The end may hold more than found room in these two.
+    held: bool,
     /// What was left out as the log last said so.
     said: Counts,
     /// The device is gone, and the thread is to end.
@@ -157,7 +162,7 @@ fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<()> {
 impl Awdl {
     /// AWDL the guest has not turned on yet. `connect` makes a stream to the service with the
     /// radio each time the guest turns it on. `wake` is called, on any thread and under no lock of
-    /// this device's, as the first event or frame comes that waits to be taken.
+    /// this device's, as an event comes where none waits to be taken, or a frame where none does.
     ///
     /// # Errors
     /// The host's, where it starts no thread.
@@ -173,6 +178,7 @@ impl Awdl {
                 stream: 0,
                 events: VecDeque::new(),
                 frames: VecDeque::new(),
+                held: false,
                 said: Counts::default(),
                 over: false,
             }),
@@ -234,14 +240,14 @@ impl Drop for Awdl {
 
 impl Shared {
     /// Runs `body` on the state, sends what is due, and wakes the host where it left the first
-    /// event or frame that waits.
+    /// event or the first frame that waits.
     fn with(self: &Arc<Self>, body: impl FnOnce(&mut State, &Arc<Shared>)) {
         let wake = {
             let mut state = self.state.lock();
-            let waited = state.waits();
+            let none = state.none();
             body(&mut state, self);
             state.turn();
-            state.waits() && !waited
+            state.came(none)
         };
         self.sooner.notify_one();
         if wake {
@@ -261,12 +267,16 @@ impl Shared {
         of: impl Fn(&mut State) -> &mut VecDeque<Vec<u8>>,
     ) -> Option<Vec<u8>> {
         let mut state = self.state.lock();
-        if of(&mut state).front()?.len() > room {
+        let queue = of(&mut state);
+        if queue.front()?.len() > room {
             return None;
         }
-        let taken = of(&mut state).pop_front();
-        // The end holds back what found no room here.
-        state.ready();
+        let taken = queue.pop_front();
+        // The thread takes the rest from the end: it can wake the host for it, and this can't.
+        if queue.len() <= MOST_READY / 2 && std::mem::take(&mut state.held) {
+            drop(state);
+            self.sooner.notify_one();
+        }
         taken
     }
 
@@ -274,9 +284,9 @@ impl Shared {
     fn keep_time(&self) {
         let mut state = self.state.lock();
         while !state.over {
-            let waited = state.waits();
+            let none = state.none();
             let due = state.turn();
-            if state.waits() && !waited {
+            if state.came(none) {
                 drop(state);
                 self.wake();
                 state = self.state.lock();
@@ -318,8 +328,22 @@ impl Shared {
 }
 
 impl State {
-    fn waits(&self) -> bool {
-        !self.events.is_empty() || !self.frames.is_empty()
+    /// Whether no event waits, and whether no frame does.
+    fn none(&self) -> [bool; 2] {
+        [self.events.is_empty(), self.frames.is_empty()]
+    }
+
+    /// Whether events or frames wait of a kind that `none` did of. The host takes one kind after
+    /// the other, so each is told of by itself.
+    fn came(&self, none: [bool; 2]) -> bool {
+        self.none().iter().zip(none).any(|(now, was)| was && !now)
+    }
+
+    /// One of the device's own answers.
+    fn answer(&mut self, event: Vec<u8>) {
+        if self.events.len() < MOST_ANSWERS {
+            self.events.push_back(event);
+        }
     }
 
     /// Ends the link, and says nothing of it to the guest.
@@ -333,7 +357,7 @@ impl State {
     }
 
     fn state(&mut self, told: Told, address: Address) {
-        self.events.push_back(records::state(told, address));
+        self.answer(records::state(told, address));
     }
 
     fn request(&mut self, request: Request, shared: &Arc<Shared>) {
@@ -343,12 +367,12 @@ impl State {
                 if since.len() < MOST_ASKED {
                     since.push(request);
                 } else if let Request::Asked { id, .. } = request {
-                    self.events.push_back(records::refused(id));
+                    self.answer(records::refused(id));
                 }
             }
             (request, Power::On { .. }) => self.ask(request),
             (Request::Asked { id, .. }, Power::Off) => {
-                self.events.push_back(records::refused(id));
+                self.answer(records::refused(id));
             }
             (_, Power::Off) => {}
         }
@@ -488,7 +512,7 @@ impl State {
                     },
                 };
                 if taken.is_err() {
-                    self.events.push_back(records::refused(id));
+                    self.answer(records::refused(id));
                 }
             }
         }
@@ -588,6 +612,7 @@ impl State {
                 }
             }
         }
+        self.held = self.events.len() >= MOST_READY || self.frames.len() >= MOST_READY;
     }
 
     /// Logs the first of each kind of thing left out since AWDL came on.
