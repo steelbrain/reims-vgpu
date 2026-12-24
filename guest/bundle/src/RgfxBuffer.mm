@@ -251,8 +251,8 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	// which answers its length.
 	NSUInteger _allocatedSize;
 	// The GPU address the create picked, which goes back after the destroy where `_ownsAddress`:
-	// a buffer over pages lies past it by its pointer's offset in its page, and one whose address
-	// is asked (rgfxAskAddress) lies elsewhere; 0 for any other, whose pick is `_gpuAddress`.
+	// a buffer over pages lies past it by its pointer's offset in its page; 0 for any other,
+	// whose pick is `_gpuAddress`.
 	uint64_t _addressPick;
 	// A no-copy buffer over the app's own pages (bufferOverPagesOf): the region whose pages block
 	// it lies over, which the buffer leaves joinable no longer as it goes (RgfxRegion::leavePages),
@@ -265,10 +265,9 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	// YES for the buffer newBufferWithBytesNoCopy: makes (bufferWithBytesNoCopy), over the
 	// caller's bytes, which stays NonVolatile (setPurgeableState:).
 	BOOL _noCopy;
-	// YES for a buffer the host placed: a Shared one over a pages block
-	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER), or a Private one it had no Private block for
-	// (rgfxAskAddress). `_gpuAddress` is 0 until its first read asks the host
-	// (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
+	// YES for a Shared buffer over a pages block the host placed
+	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER): `_gpuAddress` is 0 until its first read asks the
+	// host (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
 	BOOL _asksAddress;
 	// Held while the buffer's escape note is posted (rgfxNoteEscape:), so a thread whose act
 	// comes while another's posts it returns only once it has gone. No post path takes it.
@@ -285,7 +284,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	}
 	RgfxCreated created = serializer->createBuffer(length, static_cast<uint32_t>(options));
 	if (created.obj_id == 0) {
-		return nil; // no GPU address left for it
+		return nil; // no GPU address left for it, or the host has no memory for it
 	}
 	if (serializer->refused(created))
 		return nil; // the device never got it
@@ -296,20 +295,11 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	                                                device:device
 	                                            serializer:serializer];
 	// One whose contents could not be made keeps its address from use: its destroy may wait
-	// behind command buffers in flight, and nothing here follows it.
-	if (buffer != nil) {
-		buffer->_ownsAddress = YES;
-		if (created.elsewhere)
-			[buffer rgfxAskAddress];
-	}
+	// behind command buffers in flight, and nothing here follows it. An address of the host's own
+	// goes back to no one.
+	if (buffer != nil)
+		buffer->_ownsAddress = !created.sharesAddress;
 	return buffer;
-}
-
-- (void)rgfxAskAddress
-{
-	_addressPick = _gpuAddress;
-	_gpuAddress = 0;
-	_asksAddress = YES;
 }
 
 + (instancetype)bufferOverHostMemoryWithContents:(void *)contents

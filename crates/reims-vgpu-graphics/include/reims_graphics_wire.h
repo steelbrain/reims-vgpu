@@ -2629,17 +2629,18 @@
 // answer gave it plus the span's offset in the block, else the guest's own pick. Not answered.
 #define RGFX_CMD_HEAP_OVER_POOL 572
 
-// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of buffer
-// `obj_id`, any of the sender's, answered by an [`RgfxPagesAnswer`], an [`RGFX_EVT_COMPLETE`] of
-// 32 bytes: [`RGFX_STATUS_OK`] and the address the buffer lies at. That is the host's own pick
-// for a pages buffer where the guest took [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], for a region
-// buffer whose create named none, and for a Private buffer, or one in a Private heap, whose
-// create named an address in no block of the sender's. [`RGFX_STATUS_REFUSED`] and 0 for a
-// buffer whose create the host refused; [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no
-// buffer of the sender's (another context's object among them);
-// [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short. Carried out after the sender's
-// messages before it, the buffer's create among them, which for a pages buffer waits for its
-// block's view's address: the answer comes once the buffer lies there. Makes nothing.
+// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of
+// `obj_id`, any buffer or heap of the sender's, answered by an [`RgfxPagesAnswer`], an
+// [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`] and the address the object lies at. That
+// is the host's own pick for a pages buffer where the guest took
+// [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], for a region buffer whose create named none, and for a
+// Private buffer or heap whose create named an address in no block of the sender's.
+// [`RGFX_STATUS_REFUSED`] and 0 for an object whose create the host refused;
+// [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no buffer or heap of the sender's (another
+// context's object among them); [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short.
+// Carried out after the sender's messages before it, the object's create among them, which for a
+// pages buffer waits for its block's view's address: the answer comes once the buffer lies there.
+// Makes nothing.
 #define RGFX_CMD_PAGES_BUFFER_ADDRESS 573
 
 // Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
@@ -6680,7 +6681,7 @@ typedef struct {
 // A pages block's `SURFACE_PAGES` answer where the guest took
 // [`RGFX_FEATURE_IMPORT_ADDRESSES`]: an [`RgfxComplete`] and the GPU address of the block's
 // view's first byte. Also a `PAGES_BUFFER_ADDRESS`'s answer
-// ([`RGFX_CMD_PAGES_BUFFER_ADDRESS`]), with the buffer's address.
+// ([`RGFX_CMD_PAGES_BUFFER_ADDRESS`]), with the object's address.
 typedef struct {
   // [`RGFX_EVT_COMPLETE`], with the `SURFACE_PAGES`' or `PAGES_BUFFER_ADDRESS`' `seqno`.
   RgfxMsgHeader header;
@@ -6691,17 +6692,17 @@ typedef struct {
   // The GPU address of the first byte of the block's view, never 0 where given; 0 unless
   // the status is [`RGFX_STATUS_OK`], where the host gives the block none, and where the
   // guest took [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], whose block's view is given its
-  // address after the answer. A `PAGES_BUFFER_ADDRESS`' answer: the buffer's GPU address, 0
+  // address after the answer. A `PAGES_BUFFER_ADDRESS`' answer: the object's GPU address, 0
   // unless the status is [`RGFX_STATUS_OK`].
   uint64_t gpu_address;
 } RgfxPagesAnswer;
 
-// `PAGES_BUFFER_ADDRESS`: the GPU address of buffer `obj_id`, answered by an
+// `PAGES_BUFFER_ADDRESS`: the GPU address of buffer or heap `obj_id`, answered by an
 // [`RgfxPagesAnswer`].
 typedef struct {
   // [`RGFX_CMD_PAGES_BUFFER_ADDRESS`].
   RgfxMsgHeader header;
-  // The buffer, one of the sender's.
+  // The buffer or heap, one of the sender's.
   uint64_t obj_id;
 } RgfxPagesBufferAddress;
 

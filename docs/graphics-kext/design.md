@@ -5305,14 +5305,15 @@ its kext sets that bit and the device took the feature.
   address in the context's own range, as a guest that did not take the bit
   does, and logs the first refusal of the process. The host makes such an
   object at an address of its own, which no pointer made from the pick
-  reaches, or refuses it. So the bundle asks the host for the buffer's
-  address, or that of a buffer in such a heap, at the first read of its
-  `gpuAddress` (`PAGES_BUFFER_ADDRESS`, below): where the host made the
-  buffer its shaders reach it through an argument buffer, and where it
-  refused it the answer is 0, a null pointer, which metal2vulkan's shaders
-  read as zeros. No load makes such a buffer or heap again at the address the
-  guest holds, so while one lives a suspend is refused and the VM runs on
-  (`decode/record.rs`, `again`).
+  reaches, or refuses it. So the create of a buffer or heap asks the host
+  for its address (`PAGES_BUFFER_ADDRESS`, below) and waits for the answer.
+  One the host made is given that address and its pick goes back, and a
+  buffer placed in the heap lies at the heap's address plus its offset. One
+  the host refused is nil to the app, as Metal answers where memory runs
+  out: no address would be safe for it, as metal2vulkan's shaders read
+  zeros at a null pointer only in its first 64 KiB. No load makes such a
+  buffer or heap again at the address the guest holds, so while one lives a
+  suspend is refused and the VM runs on (`decode/record.rs`, `again`).
 - **A give.** When a block's last object goes and the context holds another
   empty block, the bundle gives the block back (selector 22, `PrivateGive`);
   the one empty block left is kept for the next picks. A pick's own block
@@ -5471,13 +5472,12 @@ device took the feature.
   unchanged. The bundle learns the address only where the process asks for it,
   with `PAGES_BUFFER_ADDRESS` (ring 0, `0x23d`), answered by an
   `RgfxPagesAnswer` once the buffer is made. The same ask answers any buffer
-  of the sender's, `REFUSED` where the host refused its create: the bundle
-  asks it of a Private buffer it had no block for ("Refused", above), and of
-  its copy reserve ("Managed storage"), of which it keeps only that the host
-  made it, so a resumed
-  VM's reserve may lie at another address. A host offers the bit only where
-  its platform imports the views as blocks it knows (`ViewImports`), as the
-  Vulkan platform does. A Windows
+  or heap of the sender's, `REFUSED` where the host refused its create: the
+  bundle asks it of a Private buffer or heap it had no block for ("Refused",
+  above), and of its copy reserve ("Managed storage"), of which it keeps only
+  that the host made it, so a resumed VM's reserve may lie at another
+  address. A host offers the bit only where its platform imports the views as
+  blocks it knows (`ViewImports`), as the Vulkan platform does. A Windows
   host does not offer it: an import by the pages' pointer may write
   bytes of the pages back there as it found them (measured, as for "The
   surface hold"), and the process may write its memory as soon as its no-copy

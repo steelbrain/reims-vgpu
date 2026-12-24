@@ -1515,17 +1515,18 @@ pub const RGFX_CMD_BUFFER_ESCAPED: u32 = 0x23b;
 /// where the guest took [`RGFX_FEATURE_POOL_ADDRESSES`], the block's GPU address as its take's
 /// answer gave it plus the span's offset in the block, else the guest's own pick. Not answered.
 pub const RGFX_CMD_HEAP_OVER_POOL: u32 = 0x23c;
-/// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of buffer
-/// `obj_id`, any of the sender's, answered by an [`RgfxPagesAnswer`], an [`RGFX_EVT_COMPLETE`] of
-/// 32 bytes: [`RGFX_STATUS_OK`] and the address the buffer lies at. That is the host's own pick
-/// for a pages buffer where the guest took [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], for a region
-/// buffer whose create named none, and for a Private buffer, or one in a Private heap, whose
-/// create named an address in no block of the sender's. [`RGFX_STATUS_REFUSED`] and 0 for a
-/// buffer whose create the host refused; [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no
-/// buffer of the sender's (another context's object among them);
-/// [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short. Carried out after the sender's
-/// messages before it, the buffer's create among them, which for a pages buffer waits for its
-/// block's view's address: the answer comes once the buffer lies there. Makes nothing.
+/// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of
+/// `obj_id`, any buffer or heap of the sender's, answered by an [`RgfxPagesAnswer`], an
+/// [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`] and the address the object lies at. That
+/// is the host's own pick for a pages buffer where the guest took
+/// [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], for a region buffer whose create named none, and for a
+/// Private buffer or heap whose create named an address in no block of the sender's.
+/// [`RGFX_STATUS_REFUSED`] and 0 for an object whose create the host refused;
+/// [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no buffer or heap of the sender's (another
+/// context's object among them); [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short.
+/// Carried out after the sender's messages before it, the object's create among them, which for a
+/// pages buffer waits for its block's view's address: the answer comes once the buffer lies there.
+/// Makes nothing.
 pub const RGFX_CMD_PAGES_BUFFER_ADDRESS: u32 = 0x23d;
 /// Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
 /// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: a texture of shape `desc` that other processes may
@@ -2271,7 +2272,7 @@ pub struct RgfxComplete {
 /// A pages block's `SURFACE_PAGES` answer where the guest took
 /// [`RGFX_FEATURE_IMPORT_ADDRESSES`]: an [`RgfxComplete`] and the GPU address of the block's
 /// view's first byte. Also a `PAGES_BUFFER_ADDRESS`'s answer
-/// ([`RGFX_CMD_PAGES_BUFFER_ADDRESS`]), with the buffer's address.
+/// ([`RGFX_CMD_PAGES_BUFFER_ADDRESS`]), with the object's address.
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -2286,7 +2287,7 @@ pub struct RgfxPagesAnswer {
     /// The GPU address of the first byte of the block's view, never 0 where given; 0 unless
     /// the status is [`RGFX_STATUS_OK`], where the host gives the block none, and where the
     /// guest took [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`], whose block's view is given its
-    /// address after the answer. A `PAGES_BUFFER_ADDRESS`' answer: the buffer's GPU address, 0
+    /// address after the answer. A `PAGES_BUFFER_ADDRESS`' answer: the object's GPU address, 0
     /// unless the status is [`RGFX_STATUS_OK`].
     pub gpu_address: u64,
 }
@@ -4229,7 +4230,7 @@ pub struct RgfxBufferEscaped {
     pub reserved_1c: u32,
 }
 
-/// `PAGES_BUFFER_ADDRESS`: the GPU address of buffer `obj_id`, answered by an
+/// `PAGES_BUFFER_ADDRESS`: the GPU address of buffer or heap `obj_id`, answered by an
 /// [`RgfxPagesAnswer`].
 #[repr(C)]
 #[derive(
@@ -4238,7 +4239,7 @@ pub struct RgfxBufferEscaped {
 pub struct RgfxPagesBufferAddress {
     /// [`RGFX_CMD_PAGES_BUFFER_ADDRESS`].
     pub header: RgfxMsgHeader,
-    /// The buffer, one of the sender's.
+    /// The buffer or heap, one of the sender's.
     pub obj_id: u64,
 }
 

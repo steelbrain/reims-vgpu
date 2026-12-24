@@ -19370,15 +19370,18 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 }
 
 // Where the host has no Private block for a Private buffer, or for a Private heap, it makes the
-// object at an address of its own, or refuses it: the buffer's `gpuAddress`, or that of one in the
-// heap, is the host's answer (PAGES_BUFFER_ADDRESS), asked after the create at the first read and
-// kept, and 0 for one the host refused. A buffer in a block the host gave asks nothing.
-void test_private_buffers_with_no_block_ask_the_host_s_address()
+// object at an address of its own, or refuses it, which the create asks (PAGES_BUFFER_ADDRESS)
+// before it answers. One the host made lies at the host's address from the start, and a buffer
+// placed in such a heap at the heap's plus its offset, nothing asked later; one it refused is nil,
+// as Metal answers where memory runs out, destroyed on the host, its pick given back. A host that
+// knows no such ask leaves the pick, and an object in a block the host gave asks nothing.
+void test_private_objects_with_no_block_lie_at_the_host_s_address()
 {
 	struct Host {
 		bool gives = false;
+		uint32_t status = RGFX_STATUS_OK;
+		uint64_t at = 0;
 		std::vector<RgfxObjId> asked;
-		std::map<RgfxObjId, uint64_t> at; // REFUSED for any other
 		static bool take(void *c, uint64_t size, uint64_t *gpuAddress, uint64_t *length)
 		{
 			*gpuAddress = uint64_t{1} << 44;
@@ -19395,11 +19398,10 @@ void test_private_buffers_with_no_block_ask_the_host_s_address()
 			std::memcpy(&m, message, sizeof(m));
 			CHECK(m.header.type == RGFX_CMD_PAGES_BUFFER_ADDRESS);
 			h->asked.push_back(m.obj_id);
-			const auto it = h->at.find(m.obj_id);
 			RgfxPagesAnswer answer = {};
 			answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), 7};
-			answer.status = it != h->at.end() ? RGFX_STATUS_OK : RGFX_STATUS_REFUSED;
-			answer.gpu_address = it != h->at.end() ? it->second : 0;
+			answer.status = h->status;
+			answer.gpu_address = h->status == RGFX_STATUS_OK ? h->at : 0;
 			std::memcpy(reply, &answer, sizeof(answer));
 			*replySize = sizeof(answer);
 			return true;
@@ -19407,6 +19409,11 @@ void test_private_buffers_with_no_block_ask_the_host_s_address()
 	} host;
 	QueueFixture f;
 	(void)expectQueueCreate(f.control);
+	// The process's own range has room for one heap's span and no more, so a pick not given back
+	// leaves none for the next.
+	const uint64_t base = RGFX_CONTEXT_VA_BASE, span = RgfxIdSpace::addressSpan(0x10000);
+	f.ids.setBases(uint64_t{4} << RGFX_CONTEXT_OBJ_ID_SHIFT, base, span);
+	auto picked = [&](uint64_t at) { return at >= base && at < base + span; };
 	f.ids.setPrivateBlockSource(&Host::take, &Host::give, &host);
 	f.ser.setAsker(&Host::ask, &host);
 	const uint64_t lies = uint64_t{3} << 40;
@@ -19416,34 +19423,53 @@ void test_private_buffers_with_no_block_ask_the_host_s_address()
 		                             device:nil
 		                         serializer:&f.ser];
 	};
-	@autoreleasepool {
-		RgfxBuffer *made = buffer();
-		auto create = expectMessage<RgfxBufferCreate>(f.control, RGFX_CMD_BUFFER_CREATE);
-		CHECK(made != nil && create.obj_id == made.rgfxObjId && create.gpu_address != 0);
-		CHECK(host.asked.empty());
-		host.at[made.rgfxObjId] = lies;
-		CHECK(made.gpuAddress == lies && made.gpuAddress == lies);
-		CHECK(host.asked.size() == 1 && host.asked[0] == made.rgfxObjId);
-		RgfxBuffer *refused = buffer();
-		CHECK(refused != nil && refused.gpuAddress == 0);
-		// In a heap made elsewhere too.
+	auto heap = [&] {
 		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
 		hd.size = 0x10000;
 		hd.type = MTLHeapTypePlacement;
-		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:hd device:nil serializer:&f.ser];
+		return [RgfxHeap heapWithDescriptor:hd device:nil serializer:&f.ser];
+	};
+	@autoreleasepool {
+		// Made elsewhere: asked once, by the create.
+		host.at = lies;
+		RgfxBuffer *made = buffer();
+		const auto create = expectMessage<RgfxBufferCreate>(f.control, RGFX_CMD_BUFFER_CREATE);
+		CHECK(made != nil && create.obj_id == made.rgfxObjId && picked(create.gpu_address));
+		CHECK(host.asked.size() == 1 && host.asked[0] == made.rgfxObjId);
+		CHECK(made.gpuAddress == lies && host.asked.size() == 1);
+		// Refused: no buffer, and the host drops its id.
+		host.status = RGFX_STATUS_REFUSED;
+		CHECK(buffer() == nil && host.asked.size() == 2);
+		const auto lost = expectMessage<RgfxBufferCreate>(f.control, RGFX_CMD_BUFFER_CREATE);
+		CHECK(picked(lost.gpu_address) && lost.obj_id == host.asked[1]);
+		CHECK(expectMessage<RgfxObjectDestroy>(f.control, RGFX_CMD_OBJECT_DESTROY).obj_id ==
+		      lost.obj_id);
+		// A heap the same, every pick before it given back, and a buffer placed in it asks nothing.
+		CHECK(heap() == nil && host.asked.size() == 3);
+		const auto lostHeap = expectMessage<RgfxHeapCreate>(f.control, RGFX_CMD_HEAP_CREATE);
+		CHECK(lostHeap.gpu_address == base);
+		CHECK(expectMessage<RgfxObjectDestroy>(f.control, RGFX_CMD_OBJECT_DESTROY).obj_id ==
+		      lostHeap.obj_id);
+		host.status = RGFX_STATUS_OK;
+		host.at = 2 * lies;
+		RgfxHeap *over = heap();
+		CHECK(over != nil && over.gpuAddress == 2 * lies && host.asked.size() == 4);
 		RgfxBuffer *placed =
-		    (RgfxBuffer *)[heap newBufferWithLength:0x1000
+		    (RgfxBuffer *)[over newBufferWithLength:0x1000
 		                                    options:MTLResourceStorageModePrivate
 		                                     offset:0x8000];
-		CHECK(placed != nil);
-		host.at[placed.rgfxObjId] = 2 * lies;
-		CHECK(placed.gpuAddress == 2 * lies);
+		CHECK(placed.gpuAddress == 2 * lies + 0x8000 && host.asked.size() == 4);
+		drainRing(f.control);
+		// A host that answers the ask of no such buffer: at the pick.
+		host.status = RGFX_STATUS_NOT_FOUND;
+		CHECK(picked(buffer().gpuAddress) && host.asked.size() == 5);
 		// In a block: at the pick, nothing asked.
-		const size_t before = host.asked.size();
 		host.gives = true;
-		CHECK(buffer().gpuAddress == uint64_t{1} << 44 && host.asked.size() == before);
+		CHECK(buffer().gpuAddress == uint64_t{1} << 44 && host.asked.size() == 5);
 	}
 	drainRing(f.control);
+	// Every pick went back.
+	CHECK(f.ids.allocAddress(0x10000, 1) == base);
 }
 
 // The references the VM object under `address` has, mapping and memory entries alike
@@ -27364,7 +27390,7 @@ int main(int argc, char **argv)
 		test_no_copy_buffers_over_the_same_bytes_share_a_block();
 		test_no_copy_buffers_lie_at_the_host_s_address();
 		test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();
-		test_private_buffers_with_no_block_ask_the_host_s_address();
+		test_private_objects_with_no_block_lie_at_the_host_s_address();
 		test_no_copy_buffer_over_remapped_memory_takes_its_own_block();
 		test_no_copy_buffer_escape_notes();
 			test_no_copy_shadows_lie_in_slabs();

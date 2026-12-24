@@ -6237,9 +6237,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// A `PAGES_BUFFER_ADDRESS` from ring 0, answered at once through `poster` with the GPU
-    /// address of the sender's buffer it names
+    /// address of the sender's buffer or heap it names
     /// ([`GraphicsDecoder::pages_buffer_address`]). It is carried out after the sender's
-    /// messages before it: a buffer's create in ring order, and a pages buffer's make on
+    /// messages before it: the object's create in ring order, and a pages buffer's make on
     /// the surface worker ([`Self::wait_for_pages_buffers`]), which waits for its block's view's
     /// address: the address is the one the buffer lies at.
     fn pages_buffer_address(&self, poster: &CompletionPoster, message: &[u8]) {

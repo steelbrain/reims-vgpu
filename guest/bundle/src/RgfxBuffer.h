@@ -55,7 +55,7 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// NULL). Where the control ring batches, the create is held to go with the messages
 /// around it (RgfxSerializer::createBuffer). Returns nil if `serializer` is null (a
 /// buffer must have a route), no GPU address is left for it, the route refused its
-/// create, or the backing cannot be allocated.
+/// create, the host refused one it had no Private block for, or the backing cannot be allocated.
 + (nullable instancetype)bufferWithLength:(NSUInteger)length
                                   options:(MTLResourceOptions)options
                                    device:(nullable id<MTLDevice>)device
@@ -180,11 +180,6 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// (RgfxSerializer::createTextureFromBuffer). NO for any other, a Managed one over pages among
 /// them, whose own object is the Managed buffer over its copy.
 - (BOOL)rgfxOverPagesItself;
-
-/// The host places the buffer at an address of its own (RgfxCreated::elsewhere): its `gpuAddress`
-/// is asked of the host at its first read, 0 for one the host refused, which a shader reads as a
-/// null pointer. Called as the buffer is made, before anyone else holds it.
-- (void)rgfxAskAddress;
 
 /// Designated initialiser: wraps an already-created host buffer. `objId` and
 /// `gpuAddress` are the guest-picked values the create returned; `length` and

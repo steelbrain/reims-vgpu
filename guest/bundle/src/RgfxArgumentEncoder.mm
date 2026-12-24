@@ -419,9 +419,7 @@ RGFX_ANSWERS(NSUInteger, alignment, static_cast<NSUInteger>(_layout->alignment))
 {
 	if (RgfxIsResource(buffer))
 		RgfxEscapes((RgfxResource *)buffer, RGFX_BUFFER_ESCAPED_ARGUMENT_ENCODER);
-	// A buffer at no address, one the host refused, is a null pointer, whatever its offset.
-	const uint64_t at = buffer != nil ? buffer.gpuAddress : 0;
-	[self rgfxWord:at != 0 ? at + offset : 0 atIndex:index cmd:_cmd];
+	[self rgfxWord:buffer != nil ? buffer.gpuAddress + offset : 0 atIndex:index cmd:_cmd];
 }
 
 - (void)setBuffers:(const id<MTLBuffer> __nullable[__nonnull])buffers
