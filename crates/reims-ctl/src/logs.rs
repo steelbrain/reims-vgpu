@@ -2070,7 +2070,7 @@ Graphics/Displays:
     fn a_report_zip_replaces_known_private_values() {
         let env = crate::testenv::Env::new("report-private");
         #[cfg(unix)]
-        crate::testenv::no_gpu_tools(&env);
+        crate::testenv::no_host_tools(&env);
         let downloads = env.root.join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();
         env.set("XDG_DOWNLOAD_DIR", &downloads);

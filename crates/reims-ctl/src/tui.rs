@@ -6154,6 +6154,8 @@ mod tests {
     #[test]
     fn turning_wireless_on_offers_the_sharing_service_once() {
         let env = crate::testenv::Env::new("tui-sharing-edit");
+        #[cfg(unix)]
+        crate::testenv::no_host_tools(&env);
         let save = |app: &mut App, turn: bool| {
             app.open_edit();
             while turn && form(app).focused_key() != "wireless" {

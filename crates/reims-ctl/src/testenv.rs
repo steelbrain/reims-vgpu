@@ -70,18 +70,19 @@ impl Env {
     }
 }
 
-/// The programs on PATH a report asks of the host's GPUs and displays, `vulkaninfo` aside, whose
-/// name a test gives it (logs.rs). `nvidia-smi` opens NVIDIA's driver.
+/// The programs on PATH that reims-ctl asks of the host's hardware, but for `vulkaninfo`, whose
+/// name a test gives a report (logs.rs): of its GPUs and displays, `nvidia-smi` through NVIDIA's
+/// driver, and `nmcli` of its Wi-Fi.
 #[cfg(unix)]
-const GPU_TOOLS: [&str; 3] = ["nvidia-smi", "lspci", "system_profiler"];
+const HOST_TOOLS: [&str; 4] = ["nvidia-smi", "lspci", "system_profiler", "nmcli"];
 
-/// Puts stand-ins for [`GPU_TOOLS`] before the host's own on PATH, until `env` drops, so that a
-/// test opens no GPU's driver of the host it runs on. Each writes its [`stand_in_line`].
+/// Puts stand-ins for [`HOST_TOOLS`] before the host's own on PATH, until `env` drops, so that a
+/// test asks nothing of the hardware it runs on. Each writes its [`stand_in_line`].
 #[cfg(unix)]
-pub fn no_gpu_tools(env: &Env) {
+pub fn no_host_tools(env: &Env) {
     let dir = env.root.join("stand-ins");
     std::fs::create_dir_all(&dir).unwrap();
-    for tool in GPU_TOOLS {
+    for tool in HOST_TOOLS {
         let script = format!("#!/bin/sh\necho '{}'\n", stand_in_line(tool));
         program(&dir.join(tool), &script);
     }
@@ -90,7 +91,7 @@ pub fn no_gpu_tools(env: &Env) {
     env.set("PATH", std::env::join_paths(dirs).unwrap());
 }
 
-/// What the stand-in for `tool` writes ([`no_gpu_tools`]): a line a report keeps of `lspci`'s, as
+/// What the stand-in for `tool` writes ([`no_host_tools`]): a line a report keeps of `lspci`'s, as
 /// it names a display.
 #[cfg(unix)]
 pub fn stand_in_line(tool: &str) -> String {
