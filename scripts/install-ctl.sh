@@ -1159,11 +1159,14 @@ BIN="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/reims-ctl"
 install_ctl() { # its crate
   (cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path "crates/$1")
 }
+# Both are built before either is replaced, and the window last: one that is open offers to start
+# again once its file is another (crates/reims-ctl/src/update.rs, binary_replaced).
+(cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo build --release --locked --quiet --manifest-path crates/reims-ctl-gui/Cargo.toml)
+replacing "$BIN" install_ctl reims-ctl
+[[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
 GUI="$(dirname "$BIN")/reims-ctl-gui$EXE"
 replacing "$GUI" install_ctl reims-ctl-gui
 [[ -x "$GUI" ]] || die "cargo install left no $(shown "$GUI")"
-replacing "$BIN" install_ctl reims-ctl
-[[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
 # The reims-ctl just installed links the QEMU built above, which it runs from now on (install.rs,
 # take_qemu). On Windows it is a Windows program and takes Windows paths; its update runs this
 # script in this bash. It installs reims-util beside itself where its commit is not the one
