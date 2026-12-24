@@ -110,6 +110,9 @@ mod reach {
             .unwrap();
         let port = host.local_addr().unwrap().port();
         let [owner, _] = names(card);
+        // systemd's own setting has the kernel drop what comes from an address of another interface.
+        // Not every host has it.
+        std::fs::write(format!("/proc/sys/net/ipv4/conf/{owner}/rp_filter"), "0").unwrap();
         let there = wifi.interfaces().unwrap();
         let index = there
             .iter()

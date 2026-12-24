@@ -66,7 +66,7 @@ nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssi
   ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
-sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 # so that this alone keeps nothing from the host
+sysctl -qw net.ipv4.conf.all.rp_filter=0 # the least any interface has: the node that means harm is to find that it isn't this which stops it
 systemctl reset-failed; look > before.txt; rh "loaded before: $(lsmod | grep -cE "^($SHUTS) ") of the 3 modules that shut an interface"
 service "$N0"; service "$N1"
 
