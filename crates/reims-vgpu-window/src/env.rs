@@ -36,6 +36,10 @@ pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
 pub const HOST_DROP_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_URL";
 /// The host-drop post's bearer token's variable.
 pub const HOST_DROP_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN";
+/// The live host-drag endpoint, for a window that offers a real drop target: `POST` enter/over/leave/drop events and reads the drop's effect.
+pub const HOST_DRAG_URL_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DRAG_URL";
+/// The live host-drag post's bearer token.
+pub const HOST_DRAG_TOKEN_VAR: &str = "REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN";
 /// The drag-out exchange's variable.
 pub const DRAG_OUT_DIR_VAR: &str = "REIMS_VGPU_WINDOW_DRAG_OUT_DIR";
 
@@ -55,6 +59,11 @@ pub struct Settings {
     /// The bearer token such a post carries (`REIMS_VGPU_WINDOW_HOST_DROP_TOKEN`); `None` when
     /// unset or empty. Its `Debug` writes nothing ([`HostDropToken`]).
     pub host_drop_token: Option<HostDropToken>,
+    /// Where live host-drag events go (`REIMS_VGPU_WINDOW_HOST_DRAG_URL`); `None` when unset or
+    /// not a loopback URL.
+    pub host_drag_url: Option<String>,
+    /// The bearer token live host-drag events carry (`REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN`).
+    pub host_drag_token: Option<HostDropToken>,
     /// Where a launcher stages files dragged out of the guest, `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`;
     /// `None` when unset, empty or not absolute, and on a host other than Windows.
     pub drag_out_dir: Option<PathBuf>,
@@ -156,11 +165,18 @@ pub fn settings() -> &'static Settings {
         let var = |name: &str| std::env::var(name).ok();
         let (borderless, screens) = (var(BORDERLESS_VAR), var(SCREENS_VAR));
         let (drop_url, drop_token) = (var(HOST_DROP_URL_VAR), var(HOST_DROP_TOKEN_VAR));
-        let host_drop_url = host_drop_url(drop_url.as_deref());
+        let (drag_url, drag_token) = (var(HOST_DRAG_URL_VAR), var(HOST_DRAG_TOKEN_VAR));
+        let host_drop_endpoint = host_drop_url(drop_url.as_deref());
+        let host_drag_endpoint = host_drop_url(drag_url.as_deref());
         // Read once, here: an unusable endpoint is logged once, and neither value is logged.
-        if drop_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drop_url.is_none() {
+        if drop_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drop_endpoint.is_none() {
             log::warn!(
                 "{HOST_DROP_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drop stays off"
+            );
+        }
+        if drag_url.as_deref().is_some_and(|v| !v.trim().is_empty()) && host_drag_endpoint.is_none() {
+            log::warn!(
+                "{HOST_DRAG_URL_VAR} is not http://127.0.0.1:<port>/<path>: host-drag stays off"
             );
         }
         let drag_out = var(DRAG_OUT_DIR_VAR).filter(|value| !value.is_empty());
@@ -174,7 +190,9 @@ pub fn settings() -> &'static Settings {
             drag_out_dir,
             refresh_mhz: parse_refresh_rate(var(REFRESH_RATE_VAR).as_deref()),
             host_drop_token: host_drop_token(drop_token.as_deref()),
-            host_drop_url,
+            host_drop_url: host_drop_endpoint,
+            host_drag_token: host_drop_token(drag_token.as_deref()),
+            host_drag_url: host_drag_endpoint,
             ..parse(borderless.as_deref(), screens.as_deref())
         }
     })
@@ -286,12 +304,16 @@ mod tests {
             REFRESH_RATE_VAR,
             HOST_DROP_URL_VAR,
             HOST_DROP_TOKEN_VAR,
+            HOST_DRAG_URL_VAR,
+            HOST_DRAG_TOKEN_VAR,
             DRAG_OUT_DIR_VAR,
         ] {
             assert!(name.starts_with("REIMS_VGPU_WINDOW_"), "{name}");
         }
         assert_eq!(HOST_DROP_URL_VAR, "REIMS_VGPU_WINDOW_HOST_DROP_URL");
         assert_eq!(HOST_DROP_TOKEN_VAR, "REIMS_VGPU_WINDOW_HOST_DROP_TOKEN");
+        assert_eq!(HOST_DRAG_URL_VAR, "REIMS_VGPU_WINDOW_HOST_DRAG_URL");
+        assert_eq!(HOST_DRAG_TOKEN_VAR, "REIMS_VGPU_WINDOW_HOST_DRAG_TOKEN");
     }
 
     /// The token never shows in a `{:?}` of the settings, nor of itself
@@ -300,15 +322,26 @@ mod tests {
         let settings = Settings {
             host_drop_url: Some("http://127.0.0.1:7311/host-drop".to_owned()),
             host_drop_token: host_drop_token(Some("sekrit")),
+            host_drag_url: Some("http://127.0.0.1:7311/host-drag".to_owned()),
+            host_drag_token: host_drop_token(Some("drag-sekrit")),
             ..Settings::default()
         };
         assert_eq!(
             settings.host_drop_token.as_ref().map(HostDropToken::as_str),
             Some("sekrit")
         );
-        let printed = format!("{settings:?} {:?}", settings.host_drop_token);
+        assert_eq!(
+            settings.host_drag_token.as_ref().map(HostDropToken::as_str),
+            Some("drag-sekrit")
+        );
+        let printed = format!(
+            "{settings:?} {:?} {:?}",
+            settings.host_drop_token, settings.host_drag_token
+        );
         assert!(!printed.contains("sekrit"), "{printed}");
+        assert!(!printed.contains("drag-sekrit"), "{printed}");
         assert!(printed.contains("host_drop_token"), "{printed}");
+        assert!(printed.contains("host_drag_token"), "{printed}");
     }
 
     /// The settings are read once and kept

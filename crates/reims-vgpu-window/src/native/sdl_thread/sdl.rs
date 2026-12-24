@@ -758,6 +758,43 @@ fn pointer_point(point: (f32, f32), pixels: Pixels, image: Rect) -> (f64, f64) {
     )
 }
 
+/// The pointer `client` (a window client pixel) over `shell`'s image, normalized as a drop's
+/// point is: `(norm_x, norm_y, in_image)`.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only Windows' own OLE drop target reports live drag points so far"
+    )
+)]
+pub(crate) fn drag_point(shell: &Shell, client: (f64, f64)) -> (f64, f64, bool) {
+    let point = pointer_point(
+        (client.0 as f32, client.1 as f32),
+        shell.os.pixels,
+        shell.layout.image,
+    );
+    crate::geometry::normalized(point, &shell.layout.image)
+}
+
+/// Registers the window's own live host-drag target where the OS has one (Windows), after its
+/// SDL window is open and laid out.
+pub(crate) fn drag_in_install(shell: &Shell) {
+    #[cfg(target_os = "windows")]
+    // SAFETY: the window is SDL's, on this thread.
+    super::super::windows::drop_target_install(shell.sdl, shell.window.id());
+    #[cfg(not(target_os = "windows"))]
+    let _ = shell;
+}
+
+/// Revokes the window's own live host-drag target before the window goes.
+pub(crate) fn drag_in_remove(shell: &Shell) {
+    #[cfg(target_os = "windows")]
+    // SAFETY: the window is SDL's, still alive, on this thread.
+    super::super::windows::drop_target_remove(shell.sdl);
+    #[cfg(not(target_os = "windows"))]
+    let _ = shell;
+}
+
 /// A drop of files onto `shell`'s window at its place over the image, SDL's point of it read as
 /// the pointer's is ([`pointer_point`]).
 pub(crate) fn drop_at(shell: &Shell, drop: CompletedDrop) -> DropPayload {
@@ -1506,6 +1543,7 @@ fn answer_of(shown: bool, chosen: c_int) -> Answer {
 /// the shell's full-screen mark goes first. SDL's window goes once the render thread has let go
 /// (`crate::sdl::shell::released`), never before.
 pub(crate) fn close(shell: &mut Shell) -> bool {
+    drag_in_remove(shell);
     #[cfg(target_os = "linux")]
     if let Some(question) = shell.os.question.take() {
         shell.window.surface().set_overlay(None);
@@ -1522,6 +1560,7 @@ pub(crate) fn close(shell: &mut Shell) -> bool {
 /// The window goes: nothing of this side's stays. On Windows the window's shape is forgotten
 /// (`super::super::windows::forget_shape`).
 pub(crate) fn destroy(shell: Shell) {
+    drag_in_remove(&shell);
     #[cfg(target_os = "windows")]
     // SAFETY: the window is SDL's, open still, on this thread.
     super::super::windows::forget_shape(unsafe { super::super::windows::handle_of(shell.sdl) });

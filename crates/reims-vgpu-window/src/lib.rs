@@ -65,6 +65,16 @@ pub mod handle;
 // parsing stays reachable, through `env`, and the rest is dead by design rather than by mistake.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod host_drop;
+// Live host-drag events: a Windows window's own OLE drop target reports enter/over/leave/drop
+// through this client; other platforms keep the drop report above until their target exists.
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "only Windows has an OLE drop target of its own so far"
+    )
+)]
+pub(crate) mod host_drag;
 // A Windows host's alone, whose OLE drag it hands files to; its decisions are tested on every host.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod drag_out;

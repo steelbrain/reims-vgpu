@@ -42,6 +42,17 @@ pub(crate) fn sdl_error() -> String {
 pub(crate) fn gate_drop_events() {
     use sdl3_sys::everything::{SDL_EVENT_DROP_FILE, SDL_SetEventEnabled};
 
+    // A Windows window with a live host-drag endpoint owns its OLE drop target: SDL's own
+    // drop target must not register there, or its target would replace ours.
+    #[cfg(target_os = "windows")]
+    if crate::env::settings().host_drag_url.is_some() {
+        // SAFETY: SDL's video runs and its event types are its own constants.
+        unsafe {
+            SDL_SetEventEnabled(SDL_EVENT_DROP_FILE.0, false);
+            SDL_SetEventEnabled(sdl3_sys::everything::SDL_EVENT_DROP_TEXT.0, false);
+        }
+        return;
+    }
     let endpoint = crate::env::settings().host_drop_url.is_some();
     if let Some(enabled) = crate::host_drop::file_drop_events(endpoint) {
         // SAFETY: SDL's video runs and its event type is its own constant.

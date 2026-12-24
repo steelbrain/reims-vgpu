@@ -175,7 +175,7 @@ pub(crate) fn parse_host_drop_url(value: &str) -> Option<HostDropUrl> {
 /// `text` as a JSON string: `"` and `\` escaped, newline, carriage return and tab as `\n`,
 /// `\r` and `\t`, other controls below 0x20 as `\u00XX`, and everything else (non-ASCII
 /// included) as it is.
-fn json_string(text: &str) -> String {
+pub(crate) fn json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {
@@ -197,7 +197,7 @@ fn json_string(text: &str) -> String {
 
 /// A finite `value` as JSON writes it, else 0 (a payload's fractions are held at 0..1 already:
 /// [`geometry::normalized`]).
-fn json_number(value: f64) -> String {
+pub(crate) fn json_number(value: f64) -> String {
     if value.is_finite() {
         value.to_string()
     } else {
