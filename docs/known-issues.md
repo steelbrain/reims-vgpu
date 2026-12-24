@@ -869,19 +869,19 @@ delete a snapshot that changes them, and it says which VM to bring back first. I
 `vm.toml` can't be read, put it right first, or take the VM off the list with `reims-ctl delete NAME
 --keep-files`, which gives up what was unsaved in its open apps.
 
-## Installing Rosetta crashes an Apple silicon guest
+## Intel apps don't run in an Apple silicon guest
 
-Rosetta is Apple's translator, which runs Intel apps on Apple silicon. Don't install it in an Apple
-silicon (arm64) guest: the guest's kernel crashes during the install and the guest restarts, so you
-lose what you hadn't saved. macOS offers Rosetta the first time you open an Intel app. Choose
-"Not Now" there. Apps built for Apple silicon, or for both, don't need it.
+Rosetta is Apple's translator, which runs Intel apps on Apple silicon. In an Apple silicon (arm64)
+guest it can be installed, but it doesn't work: an Intel app is stopped as it opens, and macOS says
+that it can't be opened. Apps built for Apple silicon, or for both, run as usual. macOS offers
+Rosetta the first time you open an Intel app. You can choose "Not Now" there.
 
 While it runs a translated app, macOS keeps two of Intel's processor flags in a register that
-Apple's processors have. macOS's hypervisor doesn't give that register to our VMs, and macOS doesn't
-check for it first. We saw this with macOS 27.0.1 in the guest and on the host, on an M3 Max, on
-each of the four installs we tried. In the one we let restart, the guest came back to its desktop
-without Rosetta. We haven't tried other macOS releases, or a VM on arm64 Linux or with an emulated
-CPU. A VM doesn't get the register there either, so we expect the same.
+Apple's processors have and that a VM doesn't get. macOS doesn't check for it first, so Rosetta's
+own install used to crash the guest's kernel. reims-ctl now starts each such VM with a change that
+keeps the kernel from running Rosetta, so the guest stays up. Letting Intel apps run without the
+register would give them wrong results without a word. We checked this with macOS 27.0.1 in the
+guest, on an M3 Max.
 
 ## An Apple silicon VM's disk can't be larger than 1359 GiB
 
