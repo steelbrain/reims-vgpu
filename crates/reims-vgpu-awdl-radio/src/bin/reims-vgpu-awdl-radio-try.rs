@@ -126,7 +126,7 @@ mod reach {
                 .unwrap()
         };
         // How many datagrams came to the host, and how many frames it passed on.
-        let mut tries = || {
+        let tries = || {
             let before = passed();
             for _ in 0..5 {
                 for (to, at) in [

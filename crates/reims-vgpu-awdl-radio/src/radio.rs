@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn a_node_that_is_not_there_gets_few_frames() {
         let mut node = Known {
-            address: Address::default(),
+            address: Address([0; 6]),
             place: 1,
             used: 0,
             misses: 0,
