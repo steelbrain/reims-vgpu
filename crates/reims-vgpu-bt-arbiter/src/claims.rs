@@ -354,7 +354,7 @@ const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
 /// with the commands it is told with: it is told a feature only where it is told every one of
 /// them, and no other feature at all. A stack goes by the features to choose its commands, and
 /// macOS leaves the adapter off where one it chose so is not named: it reads the LE buffers with
-/// LE Read Buffer Size [v2] where the isochronous channels are there, which the guest has not.
+/// `LE Read Buffer Size [v2]` where the isochronous channels are there, which the guest has not.
 ///
 /// None is here whose events a macOS guest does not ask for: its LE event mask is that of
 /// Bluetooth 4.0, the subevents 1 to 5 (measured on macOS 11.7.11 to 26.7.2), and it goes by the
