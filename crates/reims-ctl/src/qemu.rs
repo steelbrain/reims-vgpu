@@ -2578,7 +2578,7 @@ pub(crate) mod tests {
         ];
         assert_eq!(of(&args(&vm, true, false)), wifi);
         // A Windows host's has that host's radio, and nothing else of its own.
-        let card = |os| wifi_arg("52:54:00:aa:bb:cc", os);
+        let card = |os| format!("{},addr=0x1c", wifi_arg("52:54:00:aa:bb:cc", os));
         assert_eq!(card(Os::Linux), wifi[4]);
         let windows = wifi[4].replace("radio=network-manager", "radio=native-wifi");
         assert_eq!(card(Os::Windows), windows);
