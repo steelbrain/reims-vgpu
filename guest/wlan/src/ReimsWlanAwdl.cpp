@@ -476,6 +476,9 @@ void ReimsWlanAwdl::service()
 {
 	if (!published)
 		return;
+#if !RWLN_SKYWALK
+	followLink();
+#endif
 	// First, as macOS may wait to send until these are back.
 	completeSent();
 	if (!side->running()) {

@@ -312,6 +312,12 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 				power = want;
 				if (interface)
 					interface->setPower(want != 0);
+#if RWLN_AWDL
+				if (ReimsWlanAwdl *const direct = want != 0 ? heldAwdl() : nullptr) {
+					direct->powered();
+					direct->release();
+				}
+#endif
 			}
 		}
 		return kIOReturnSuccess;

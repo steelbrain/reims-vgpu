@@ -17,6 +17,7 @@
 
 #include <IOKit/IOLib.h>
 #include <net/ethernet.h>
+#include <net/if.h>
 #include <net/kpi_interface.h>
 #include <string.h>
 #include <sys/errno.h>
@@ -192,15 +193,37 @@ void ReimsWlanAwdl::setEnabled(bool now)
 		enabled = now;
 		if (now) {
 			startOutputQueues();
-			serviceSoon();
+			serviceSoon(); // has the link follow too
 		} else {
 			stopOutputQueues();
 			giveBackTaken();
 			stalled = false;
+			followLink();
 		}
-		// The keeper of the peers sets AWDL up once the interface's link is up, and until then takes
-		// no service of any program's. On the later releases the family sees to it.
-		setLinkState(static_cast<IO80211LinkState>(now ? 2 : 1), 0);
+		return kIOReturnSuccess;
+	});
+}
+
+// The keeper of the peers sets AWDL up once the interface's link comes up, and until then takes no
+// service of any program's. On the later releases the family sees to it. The network stack marks the
+// interface as up only after it has asked for it, so a pass looks again.
+void ReimsWlanAwdl::followLink()
+{
+	const bool up = enabled && (ifnet_flags(getIfnet()) & IFF_UP);
+	if (enabled && !up)
+		passTimer->setTimeoutMS(10);
+	if (up == linkUp)
+		return;
+	linkUp = up;
+	setLinkState(static_cast<IO80211LinkState>(up ? 2 : 1), 1);
+}
+
+// The Wi-Fi has power again: the family takes the link down as the machine goes to sleep.
+void ReimsWlanAwdl::powered()
+{
+	gated([this] {
+		linkUp = false;
+		followLink();
 		return kIOReturnSuccess;
 	});
 }

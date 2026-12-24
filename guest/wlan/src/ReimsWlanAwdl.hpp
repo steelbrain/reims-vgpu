@@ -79,6 +79,7 @@ public:
 	// The controller's: the network stack has the interface up, or not; frames wait to be sent; a
 	// request of macOS's by its number.
 	void setEnabled(bool on);
+	void powered(); // the Wi-Fi has power again
 	void send();
 	IOReturn answer(int number, bool set, void *data);
 	void refuse(int number, bool set); // counts one the interface does not take
@@ -137,6 +138,7 @@ private:
 #else
 	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
 	bool deliver(const uint8_t *frame, uint32_t length);
+	void followLink();
 	mbuf_t packetOf(const uint8_t *bytes, uint32_t length);
 	bool sendTaken(); // false: the device has no room for all of them
 	void giveBackTaken();
@@ -186,6 +188,7 @@ private:
 	static constexpr uint32_t kTaken = 4 * kOfOneClass + kForGroups;
 	mbuf_t takenFrames[kTaken];
 	uint32_t takenAt, takenCount;
+	bool linkUp; // as the family was told
 #endif
 	bool stalled; // the submission queue waits for room
 
