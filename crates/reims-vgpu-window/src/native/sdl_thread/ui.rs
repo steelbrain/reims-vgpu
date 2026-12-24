@@ -880,7 +880,8 @@ mod tests {
                 "SDL's start and the screens {took:?}: {screens:?}"
             ));
             assert!(!screens.is_empty());
-            on_ui(move || {
+            // SDL's list alone took 1.8 to 3.1 s for a screen of 313 modes.
+            on_ui_within(Duration::from_secs(60), move || {
                 for s in screens {
                     let id = SDL_DisplayID(s.id);
                     let began = clock.now_mono();
@@ -1588,11 +1589,19 @@ mod tests {
 
     /// Runs `job` on the UI thread and answers what it answered, within 5 s.
     fn on_ui<R: Send + 'static>(job: impl FnOnce() -> R + Send + 'static) -> R {
+        on_ui_within(Duration::from_secs(5), job)
+    }
+
+    /// Runs `job` on the UI thread and answers what it answered, within `limit`.
+    fn on_ui_within<R: Send + 'static>(
+        limit: Duration,
+        job: impl FnOnce() -> R + Send + 'static,
+    ) -> R {
         let (done, at_done) = std::sync::mpsc::channel();
         post(move || {
             let _ = done.send(job());
         });
-        at_done.recv_timeout(Duration::from_secs(5)).unwrap()
+        at_done.recv_timeout(limit).unwrap()
     }
 
     /// Waits for `so`, up to 5 s; `what` names it where it does not come.
