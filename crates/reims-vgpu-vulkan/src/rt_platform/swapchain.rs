@@ -1906,7 +1906,8 @@ mod tests {
                 raw.device.destroy_image(image, None);
                 raw.device.free_memory(memory, None);
             }
-            assert!(refused.is_none(), "{format:?}: {refused:?}");
+            let format = format.as_raw();
+            assert!(refused.is_none(), "VkFormat {format}: {refused:?}");
         }
     }
 
