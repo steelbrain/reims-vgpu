@@ -436,7 +436,10 @@ fn named(what: &str) -> String {
         "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
         "cpus" => "CPU cores".into(),
         "opencore" => "OpenCore".into(),
-        _ => capital(what),
+        _ => match what.strip_prefix("qemu ") {
+            Some(rest) => format!("QEMU {rest}"),
+            None => capital(what),
+        },
     }
 }
 

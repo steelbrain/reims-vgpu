@@ -88,6 +88,7 @@ pub enum Message {
     Log(text_editor::Action),
     Key(Key),
     Focused(bool),
+    Opened(window::Id, Size),
     Resized(Size),
     /// The mouse came to the window.
     Entered,
@@ -261,6 +262,13 @@ impl App {
                     self.picture_of(vm.clone());
                 }
             }
+            Message::Opened(id, s) => {
+                self.size = s;
+                return window::monitor_size(id).then(move |screen| match screen {
+                    Some(screen) if !fits(screen) => window::maximize(id, true),
+                    _ => Task::none(),
+                });
+            }
             Message::Resized(s) => self.size = s,
             Message::Entered => self.ask(Ask::Look),
             Message::CloseAsked => match &self.session {
@@ -429,6 +437,12 @@ pub fn nudged(text: &str, by: i64) -> String {
 /// The window's size as it opens.
 pub const WINDOW: Size = Size::new(1120.0, 740.0);
 
+/// Whether a window of that size has room on a screen of the size `screen`, with its title bar and
+/// the system's own bars.
+fn fits(screen: Size) -> bool {
+    screen.width >= WINDOW.width && screen.height >= WINDOW.height + 80.0
+}
+
 /// Has the system's dialog ask for the path of the form's field `key`: a folder for a VM's
 /// storage, a file for the rest.
 fn browse(key: &'static str) -> Task<Message> {
@@ -463,15 +477,14 @@ fn session() -> impl iced::futures::Stream<Item = Message> {
 
 /// What of the window's events is the App's: one that is not makes no message, so nothing is laid
 /// out or drawn again for it.
-fn heard(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
+fn heard(event: Event, status: event::Status, id: window::Id) -> Option<Message> {
     use keyboard::key::Named;
     match event {
         Event::Window(window::Event::Focused) => Some(Message::Focused(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::Focused(false)),
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseAsked),
-        Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
-            Some(Message::Resized(size))
-        }
+        Event::Window(window::Event::Opened { size, .. }) => Some(Message::Opened(id, size)),
+        Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
         Event::Mouse(iced::mouse::Event::CursorEntered) => Some(Message::Entered),
         Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
             let key = match key.as_ref() {

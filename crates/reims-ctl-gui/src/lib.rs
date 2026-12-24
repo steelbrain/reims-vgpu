@@ -35,6 +35,8 @@ pub fn run() -> iced::Result {
 fn window() -> iced::window::Settings {
     iced::window::Settings {
         size: app::WINDOW,
+        // Where the system leaves it to the program; a screen too small for it it then fills.
+        position: iced::window::Position::Centered,
         min_size: Some(iced::Size::new(780.0, 540.0)),
         icon: icon::window(),
         #[cfg(target_os = "linux")]
