@@ -5310,7 +5310,9 @@ its kext sets that bit and the device took the feature.
   `gpuAddress` (`PAGES_BUFFER_ADDRESS`, below): where the host made the
   buffer its shaders reach it through an argument buffer, and where it
   refused it the answer is 0, a null pointer, which metal2vulkan's shaders
-  read as zeros.
+  read as zeros. No load makes such a buffer or heap again at the address the
+  guest holds, so while one lives a suspend is refused and the VM runs on
+  (`decode/record.rs`, `again`).
 - **A give.** When a block's last object goes and the context holds another
   empty block, the bundle gives the block back (selector 22, `PrivateGive`);
   the one empty block left is kept for the next picks. A pick's own block

@@ -3218,11 +3218,10 @@ impl<P: Platform> super::GraphicsDecoder<P> {
     /// none, the guest's bundle's copy reserve, and for a Private buffer or one in a Private heap
     /// whose pin lay in no block of the sender's); [`RGFX_STATUS_REFUSED`] where the host refused
     /// the buffer's create, [`RGFX_STATUS_NOT_FOUND`] where the id names no buffer the sender may
-    /// name
-    /// (another context's object among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body too
-    /// short, each with 0. `None` for a message too short to carry its seqno, which no
-    /// one can be answered by. The caller carries it out after the sender's messages before it,
-    /// the buffer's create among them.
+    /// name (another context's object among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body
+    /// too short, each with 0. `None` for a message too short to carry its seqno, which no one can
+    /// be answered by. The caller carries it out after the sender's messages before it, the
+    /// buffer's create among them.
     pub(crate) fn pages_buffer_address(&self, message: &[u8]) -> Option<RgfxPagesAnswer> {
         let header = super::read::<RgfxMsgHeader>(message)?;
         let answer = |status, gpu_address| RgfxPagesAnswer {
