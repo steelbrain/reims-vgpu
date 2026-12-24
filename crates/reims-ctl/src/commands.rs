@@ -194,7 +194,7 @@ mod tests {
             names(&lack(epoxy, id), &[command]);
         }
         names(&lack("libnew.so.1", "arch"), &["sudo pacman -Fy"]);
-        let list = "- Homebrew, at /opt/homebrew, with these:\n  - glib [2.90.2]\n  - pixman [0.46.4]\n";
+        let list = "- Homebrew, at /opt/homebrew:\n  - glib [2.90]\n  - pixman [0.46]\n";
         let mac = install::homebrew_note(list, std::path::Path::new("/nowhere")).unwrap();
         names(&mac, &["brew install glib pixman"]);
         #[cfg(unix)]
