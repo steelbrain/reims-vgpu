@@ -2395,6 +2395,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// install.ps1 takes MSYS2 and Git from winget's own source, and where that fails says what
+    /// the user can do: winget is on its way to a Windows signed in to for the first time, and an
+    /// MSYS2 in another folder is one winget doesn't install again.
+    #[test]
+    fn the_windows_installer_names_a_way_on_where_winget_fails() {
+        let ps1 = repo_file("scripts/install.ps1");
+        let installs: Vec<&str> = ps1
+            .lines()
+            .filter(|l| l.trim_start().starts_with("winget install"))
+            .collect();
+        assert_eq!(installs.len(), 1, "{installs:?}");
+        assert!(installs[0].contains(" --source winget "), "{installs:?}");
+        for said in [
+            "Add-AppxPackage -RegisterByFamilyName -MainPackage \
+             Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+            "If MSYS2 is installed already, in another folder than $Msys2, give that folder with \
+             -Msys2",
+        ] {
+            assert!(ps1.contains(said), "install.ps1 doesn't say: {said}");
+        }
+    }
+
     /// install.ps1's dry run: run from no checkout, as `irm ... | iex` runs it (here a script
     /// block of its text, which takes its parameters), it says it would run install-ctl.sh with
     /// --update in a clone the remote is ahead of, and moves no ref; run from that clone's own
@@ -2447,6 +2469,8 @@ mod tests {
         );
         assert!(one_line.lines().any(|l| l == ahead), "{one_line}");
         assert!(one_line.lines().any(|l| l == update), "{one_line}");
+        let winget = "==> would install MSYS2: winget install --id MSYS2.MSYS2 -e --source winget";
+        assert!(one_line.lines().any(|l| l == winget), "{one_line}");
         assert_eq!(
             scratch_git(&clone, &["rev-parse", "HEAD", "origin/master"]),
             format!("{first}\n{first}")

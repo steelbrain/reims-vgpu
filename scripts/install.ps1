@@ -93,15 +93,17 @@ $bash = Join-Path $Msys2 "usr\bin\bash.exe"
 $haveMsys2 = (Test-Path $bash) -and -not ($pretend -contains "msys2")
 $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
 $haveGit = ($null -ne $gitCmd) -and ($gitCmd.Source -notlike "$Msys2*") -and -not ($pretend -contains "git")
-foreach ($p in @(@{ name = "MSYS2"; id = "MSYS2.MSYS2"; have = $haveMsys2 }, @{ name = "Git for Windows"; id = "Git.Git"; have = $haveGit })) {
+foreach ($p in @(@{ name = "MSYS2"; id = "MSYS2.MSYS2"; have = $haveMsys2; elsewhere = ". If MSYS2 is installed already, in another folder than $Msys2, give that folder with -Msys2" }, @{ name = "Git for Windows"; id = "Git.Git"; have = $haveGit })) {
     if ($p.have) { Say "$($p.name) is installed"; continue }
     if (-not $DryRun -and -not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-        Die "$($p.name) is missing, and winget, which installs it, is too: install App Installer from the Microsoft Store, or $($p.name) yourself, then run this again"
+        Die "$($p.name) is missing, and winget, which installs it, is too. A Windows you signed in to for the first time a moment ago may not have winget yet, and this adds it: Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe. Else install App Installer from the Microsoft Store, or $($p.name) yourself. Then run this again"
     }
     if (-not $DryRun -and -not (Ask "Install $($p.name) with winget?")) { Die "install $($p.name) ($($p.id)), then run this again" }
-    Step "install $($p.name): winget install --id $($p.id) -e" {
-        winget install --id $p.id -e --accept-source-agreements --accept-package-agreements
-        if ($LASTEXITCODE -ne 0) { Die "winget could not install $($p.name) (exit $LASTEXITCODE)" }
+    # From winget's own source, as winget's documentation installs Git.Git: without --source,
+    # winget searches every source it has, the Microsoft Store's too.
+    Step "install $($p.name): winget install --id $($p.id) -e --source winget" {
+        winget install --id $p.id -e --source winget --accept-source-agreements --accept-package-agreements
+        if ($LASTEXITCODE -ne 0) { Die "winget could not install $($p.name) (exit $LASTEXITCODE; its own lines above say why)$($p.elsewhere)" }
     }
 }
 if (-not $DryRun) {
