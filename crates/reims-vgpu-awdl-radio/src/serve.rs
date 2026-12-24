@@ -189,6 +189,8 @@ struct Service {
     memory: Memory,
     /// From when on a card may be tried.
     tries: u64,
+    /// What a guest was told last to plan for.
+    plan: Plan,
     counts: Counts,
     start: Instant,
     /// Since when there is no guest.
@@ -253,6 +255,7 @@ pub fn run(given: Given) -> io::Result<()> {
         work: None,
         memory,
         tries: 0,
+        plan: Plan::default(),
         counts: Counts::default(),
         start: now(),
         alone: 0,
@@ -447,8 +450,13 @@ impl Service {
     fn order(&mut self, n: usize, order: Order) {
         let answer = match order {
             Order::Which => {
-                let place = self.place(Channels::ALL, false);
-                Report::May(place.map_or_else(|_| Plan::default(), |p| plan(&p.card, &p.there)))
+                // While a card is tried the kernel may be long about any question.
+                if self.work.is_none() {
+                    let place = self.place(Channels::ALL, false);
+                    let of = |p: Place| plan(&p.card, &p.there);
+                    self.plan = place.map_or_else(|_| Plan::default(), of);
+                }
+                Report::May(self.plan)
             }
             Order::Can => {
                 let now = self.now();
@@ -524,6 +532,7 @@ impl Service {
 
     fn try_card(&mut self, seat: Seat, here: Place) -> Result<(), Why> {
         log::info!("the Wi-Fi card is tried once");
+        self.plan = plan(&here.card, &here.there);
         (self.memory).begins(&seat.name, &host::release(), &host::start());
         self.keep();
         let packets = Arc::clone(&self.given.packets);
