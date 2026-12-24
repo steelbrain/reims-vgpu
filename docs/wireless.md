@@ -84,6 +84,9 @@ what you changed in it isn't carried over. A VM on VMware SVGA graphics can't ha
 | 12 | 12.7.6 | none |
 | 11 | 11.7.11 | none |
 
+In an Intel Mac VM, macOS 15.8.3 and 15.8.4 have Wi-Fi too. We compared their Wi-Fi with the
+releases in the list and didn't boot them.
+
 In any other macOS, the VM shows no Wi-Fi and stays online over its wired network, and an Intel Mac
 VM on a Linux host still has Bluetooth. So if a VM has Bluetooth but no Wi-Fi, look up its macOS in
 the Apple menu, under About This Mac, and compare it with the list.

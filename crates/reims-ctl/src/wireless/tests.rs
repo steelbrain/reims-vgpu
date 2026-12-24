@@ -649,6 +649,8 @@ fn a_macos_without_a_driver_is_named() {
     assert_eq!(no_driver(x86, Some(&[build("26.7.2", "25G332")])), None);
     assert_eq!(no_driver(x86, Some(&[build("15.8.5", "24H350")])), None);
     assert_eq!(no_driver(x86, Some(&[build("14.8.10", "23J643")])), None);
+    assert_eq!(no_driver(x86, Some(&[build("15.8.3", "24H241")])), None);
+    assert_eq!(no_driver(x86, Some(&[build("15.8.4", "24H326")])), None);
     assert_eq!(no_driver(x86, Some(&[build("11.7.10", "20G1427")])), None);
     let another = no_driver(x86, Some(&[build("26.7.2", "25G999")])).unwrap();
     assert!(another.starts_with("No Wi-Fi in macOS 26.7.2 (25G999): we have"));
