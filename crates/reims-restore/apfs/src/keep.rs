@@ -218,8 +218,8 @@ fn keybags(c: &Container, sb: &[u8], uuid: &[u8; 16]) -> Result<Vec<Run>> {
 
 /// Checks that each of the `used` blocks of `c` has an owner known here: the container's own
 /// structures, its object map, a volume or its superblock, a volume's snapshot, one of the
-/// `keybags`, or the queue of those being freed. On every disk of a 26.6.2, 27.3 or 27.3.1 guest
-/// shut down cleanly they add up **\[measured\]**.
+/// `keybags`, or the queue of those being freed. They add up on disks of 26.6.2 guests and on one of a
+/// 27.3 guest that Virtualization.framework restored **\[measured\]**.
 fn accounted(
     c: &Container,
     used: &[Run],
