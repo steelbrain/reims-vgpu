@@ -431,6 +431,39 @@ RgfxCreated RgfxSerializer::createHeapOverHostMemory(uint64_t size_bytes, uint32
 	return out;
 }
 
+RgfxCreated RgfxSerializer::createHeapOverHostMemoryAtHostAddress(uint64_t size_bytes,
+                                                                  uint32_t options,
+                                                                  int32_t heap_type,
+                                                                  uint64_t region_offset)
+{
+	RgfxCreated out = {};
+	out.obj_id = m_ids.allocObjId();
+
+	RgfxHeapOverHostMemory msg = {};
+	msg.obj_id = out.obj_id;
+	msg.gpu_address = 0; // the host's own
+	msg.region_offset = region_offset;
+	msg.size_bytes = size_bytes;
+	msg.options = RgfxHostResourceOptions(options);
+	msg.heap_type = heap_type;
+	post(RGFX_CMD_HEAP_OVER_HOST_MEMORY, msg, out);
+	if (!out.posted)
+		return out; // the caller sees it refused
+	RgfxPagesAnswer answer = {};
+	const bool answered = askAddress(out.obj_id, &answer);
+	if (answered && answer.status == RGFX_STATUS_OK && answer.gpu_address != 0) {
+		out.gpu_address = answer.gpu_address;
+		out.sharesAddress = true;
+		return out;
+	}
+	// Refused, or at an address no answer gave: no object, as Metal answers where memory runs
+	// out, and `status` the answer's (kRgfxNoAnswer for none).
+	destroy(out.obj_id);
+	RgfxCreated none = {};
+	none.status = answered ? answer.status : kRgfxNoAnswer;
+	return none;
+}
+
 RgfxCreated RgfxSerializer::createHeapOverPool(uint64_t size_bytes, uint32_t options,
                                                int32_t heap_type, uint64_t pool_offset,
                                                uint64_t align)

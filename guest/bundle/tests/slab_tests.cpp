@@ -943,6 +943,215 @@ void test_region_slab_source()
 	CHECK(!ring.next(&h, &bytes));
 }
 
+// The host's answers to PAGES_BUFFER_ADDRESS: the address it placed the object at, the next of
+// `next` for an object first asked (then `step` past it), no answer where `answers` is false, or
+// RGFX_STATUS_REFUSED where `refuses` is set, as the host answers an object whose create it
+// refused; the objects asked, in order.
+struct HostAddresses {
+	std::map<uint64_t, uint64_t> at;
+	uint64_t next = 1ull << 43;
+	uint64_t step = 64ull << 20;
+	bool answers = true;
+	bool refuses = false;
+	std::vector<uint64_t> asked;
+	static bool ask(void *context, const void *message, uint32_t size, void *reply,
+	                uint32_t capacity, uint32_t *reply_size)
+	{
+		auto *self = static_cast<HostAddresses *>(context);
+		RgfxPagesBufferAddress m = {};
+		CHECK(size == sizeof(m) && capacity >= sizeof(RgfxPagesAnswer));
+		std::memcpy(&m, message, sizeof(m));
+		CHECK(m.header.type == RGFX_CMD_PAGES_BUFFER_ADDRESS);
+		self->asked.push_back(m.obj_id);
+		if (!self->answers)
+			return false;
+		if (self->refuses) {
+			RgfxPagesAnswer refused = {};
+			refused.header = {RGFX_EVT_COMPLETE, sizeof(refused), 0};
+			refused.status = RGFX_STATUS_REFUSED;
+			std::memcpy(reply, &refused, sizeof(refused));
+			*reply_size = sizeof(refused);
+			return true;
+		}
+		auto it = self->at.find(m.obj_id);
+		if (it == self->at.end()) {
+			it = self->at.emplace(m.obj_id, self->next).first;
+			self->next += self->step;
+		}
+		RgfxPagesAnswer answer = {};
+		answer.header = {RGFX_EVT_COMPLETE, sizeof(answer), 0};
+		answer.status = RGFX_STATUS_OK;
+		answer.gpu_address = it->second;
+		std::memcpy(reply, &answer, sizeof(answer));
+		*reply_size = sizeof(answer);
+		return true;
+	}
+};
+
+// Where the device took IMPORT_ADDRESSES_LATER, a slab of the region lies at the host's address
+// (THE HOST'S ADDRESSES): its HEAP_OVER_HOST_MEMORY names 0, with no pick of the process's, so
+// slabs are made with no room left for one, and the create asks the heap's address, once a slab.
+// Its buffers lie at it plus their offsets, asked nothing more; a large buffer's own slab is a heap
+// asked alike. A slab whose heap the host does not answer is none, its heap destroyed, and the
+// take fails. Every slab let go destroys its heap, and nothing goes back to the picks.
+void test_region_slab_source_at_the_host_s_address_later()
+{
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
+	TestRing ring(0x10000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	// Room for one pick of a page, which the test holds: the slabs pick nothing.
+	RgfxIdSpace ids(RGFX_CONTEXT_VA_BASE, RgfxIdSpace::addressSpan(0x1000));
+	CHECK(ids.allocAddress(0x1000, 1) == RGFX_CONTEXT_VA_BASE && ids.allocAddress(0x1000, 1) == 0);
+	RgfxSerializer ser(writer, ids);
+	ser.setPagesLater(true);
+	HostAddresses host;
+	ser.setAsker(&HostAddresses::ask, &host);
+	RgfxRegion region(mem.data(), mem.size());
+	RgfxRegionSlabSource source(region, ser);
+	RgfxSlabs slabs(source);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+
+	// No answer for the first slab's heap: no slab, its heap destroyed.
+	host.answers = false;
+	RgfxSlabs::Range none;
+	CHECK(!slabs.take(0x1000, kShared, 0, &none));
+	CHECK(!host.asked.empty());
+	while (ring.next(&h, &bytes)) {
+	}
+	host.answers = true;
+	host.asked.clear();
+
+	const uint64_t placed = host.next;
+	RgfxSlabs::Range a, b;
+	CHECK(slabs.take(0x1000, kShared, 0, &a) && slabs.take(0x2000, kShared, 0, &b));
+	CHECK(b.slab == a.slab && b.offset == 0x1000);
+	auto heap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(heap.gpu_address == 0 && heap.options == kShared && heap.heap_type == 1);
+	CHECK(heap.region_offset == static_cast<uint64_t>(a.contents - mem.data()));
+	CHECK(host.asked == std::vector<uint64_t>{heap.obj_id});
+	RgfxSlabSource::Made madeA, madeB;
+	CHECK(slabs.makeBuffer(a, 0x1000, kShared, &madeA));
+	CHECK(slabs.makeBuffer(b, 0x2000, kShared, &madeB));
+	for (uint64_t offset : {a.offset, b.offset}) {
+		auto at = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+		CHECK(at.heap_obj_id == heap.obj_id && at.offset == offset);
+	}
+	CHECK(madeA.gpuAddress == placed && madeB.gpuAddress == placed + 0x1000);
+	CHECK(!madeA.ownsAddress && !madeB.ownsAddress && host.asked.size() == 1);
+
+	// A large buffer's own slab: a heap of its own at 0, whose address is asked.
+	RgfxSlabs::Range big;
+	RgfxSlabSource::Made madeBig;
+	CHECK(slabs.take(3 * kMiB, kShared, 0, &big) && big.offset == 0 && big.slab != a.slab);
+	auto bigHeap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(bigHeap.gpu_address == 0 && bigHeap.size_bytes >= 3 * kMiB);
+	CHECK(host.asked.size() == 2 && host.asked.back() == bigHeap.obj_id);
+	CHECK(slabs.makeBuffer(big, 3 * kMiB, kShared, &madeBig));
+	auto bigAt = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+	CHECK(bigAt.heap_obj_id == bigHeap.obj_id && bigAt.offset == 0);
+	CHECK(madeBig.gpuAddress == placed + host.step);
+	CHECK(!ring.next(&h, &bytes));
+
+	// Every slab let go: the heaps destroyed, no address given back.
+	for (RgfxSlabs::Range *r : {&a, &b, &big})
+		slabs.give(*r);
+	CHECK(slabs.reclaim());
+	int destroys = 0;
+	while (ring.next(&h, &bytes))
+		destroys += h.type == RGFX_CMD_OBJECT_DESTROY;
+	CHECK(destroys == 2);
+	CHECK(ids.allocAddress(0x1000, 1) == 0);
+}
+
+// Where the device did not take IMPORT_ADDRESSES_LATER, as a Windows host does not offer it, a
+// slab of the region lies at the host's address all the same where the host answers it (THE
+// HOST'S ADDRESSES): its HEAP_OVER_HOST_MEMORY names 0 and the create asks the heap's address,
+// its buffers at it plus their offsets. Where the host gives no address, the heap it made is
+// destroyed and the slab's heap lies at a pick of the process's, as with no asker set; where
+// the host refused the heap, the slab is none, as Metal's newHeap is nil.
+void test_region_slab_source_at_the_host_s_address()
+{
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 16 * kMiB, 0xee);
+	TestRing ring(0x10000);
+	ring.setConsumerIdle(1);
+	RgfxRingWriter writer(ring.base(), ring.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
+	                      nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	CHECK(!ser.pagesLater() && !ser.asks());
+	HostAddresses host;
+	ser.setAsker(&HostAddresses::ask, &host);
+	CHECK(ser.asks());
+	RgfxRegion region(mem.data(), mem.size());
+	RgfxRegionSlabSource source(region, ser);
+	RgfxSlabs slabs(source);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+
+	const uint64_t placed = host.next;
+	RgfxSlabs::Range a;
+	CHECK(slabs.take(0x1000, kShared, 0, &a));
+	auto heap = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(heap.gpu_address == 0 && heap.options == kShared && heap.heap_type == 1);
+	CHECK(host.asked == std::vector<uint64_t>{heap.obj_id});
+	RgfxSlabSource::Made madeA;
+	CHECK(slabs.makeBuffer(a, 0x1000, kShared, &madeA));
+	auto at = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+	CHECK(at.heap_obj_id == heap.obj_id && at.offset == a.offset);
+	CHECK(madeA.gpuAddress == placed + a.offset && !madeA.ownsAddress);
+	CHECK(!ring.next(&h, &bytes));
+
+	// No answer for a large buffer's own slab: the heap at 0 destroyed, one at a pick made.
+	host.answers = false;
+	RgfxSlabs::Range big;
+	CHECK(slabs.take(3 * kMiB, kShared, 0, &big) && big.offset == 0 && big.slab != a.slab);
+	auto unanswered = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(unanswered.gpu_address == 0 && host.asked.size() == 2 &&
+	      host.asked.back() == unanswered.obj_id);
+	CHECK(expectMessage<RgfxObjectDestroy>(ring, RGFX_CMD_OBJECT_DESTROY).obj_id ==
+	      unanswered.obj_id);
+	auto picked = expectMessage<RgfxHeapOverHostMemory>(ring, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+	CHECK(picked.gpu_address != 0 && picked.obj_id != unanswered.obj_id &&
+	      picked.region_offset == unanswered.region_offset && picked.size_bytes >= 3 * kMiB);
+	CHECK(host.asked.size() == 2);
+	RgfxSlabSource::Made madeBig;
+	CHECK(slabs.makeBuffer(big, 3 * kMiB, kShared, &madeBig));
+	auto bigAt = expectMessage<RgfxBufferAtOffset>(ring, RGFX_CMD_BUFFER_AT_OFFSET);
+	CHECK(bigAt.heap_obj_id == picked.obj_id && bigAt.offset == 0);
+	CHECK(madeBig.gpuAddress == picked.gpu_address);
+	CHECK(!ring.next(&h, &bytes));
+
+	// The host refused a slab's heap: no slab, each heap destroyed, and none at a pick.
+	host.answers = true;
+	host.refuses = true;
+	RgfxSlabs::Range none;
+	CHECK(!slabs.take(3 * kMiB, kShared, 0, &none));
+	int refusedHeaps = 0, refusedDestroys = 0;
+	while (ring.next(&h, &bytes)) {
+		if (h.type == RGFX_CMD_HEAP_OVER_HOST_MEMORY) {
+			RgfxHeapOverHostMemory m = {};
+			std::memcpy(&m, bytes.data(), sizeof(m));
+			CHECK(m.gpu_address == 0);
+			refusedHeaps++;
+		}
+		refusedDestroys += h.type == RGFX_CMD_OBJECT_DESTROY;
+	}
+	CHECK(refusedHeaps != 0 && refusedDestroys == refusedHeaps);
+	CHECK(host.asked.size() == 2 + static_cast<size_t>(refusedHeaps));
+	host.refuses = false;
+
+	for (RgfxSlabs::Range *r : {&a, &big})
+		slabs.give(*r);
+	CHECK(slabs.reclaim());
+	int destroys = 0;
+	while (ring.next(&h, &bytes))
+		destroys += h.type == RGFX_CMD_OBJECT_DESTROY;
+	CHECK(destroys == 2);
+}
+
 // A kext of the test's own: blocks first fit past the floor. A release waits while the gate is
 // shut (shut()), as the kext's waits for the device's answer, and `held` counts the releases that
 // came to it.
@@ -1899,6 +2108,8 @@ void rgfxSlabTests()
 	test_slab_take_waits_for_slabs_given_back();
 	test_slab_take_gives_back_slabs_let_go_while_it_waited();
 	test_region_slab_source();
+	test_region_slab_source_at_the_host_s_address_later();
+	test_region_slab_source_at_the_host_s_address();
 	test_region_slab_source_zeroed_blocks();
 	test_region_reclaims_slabs();
 	test_region_reclaim_waits_for_slabs_given_back();

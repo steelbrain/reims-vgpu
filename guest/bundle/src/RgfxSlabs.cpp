@@ -118,13 +118,24 @@ void RgfxRegionSlabSource::give(const Memory &memory)
 
 bool RgfxRegionSlabSource::makeHeap(const Memory &memory, uint32_t options, Heap *out)
 {
-	RgfxCreated created = m_serializer.createHeapOverHostMemory(memory.size, options,
-	                                                            kHeapTypePlacement,
-	                                                            memory.regionOffset);
+	// At the host's address where the host answers it (THE HOST'S ADDRESSES), which goes back
+	// nowhere; none where the host refused it, as Metal's newHeap is nil where the memory runs
+	// out; at the process's pick where no answer gives an address, but where the device took
+	// IMPORT_ADDRESSES_LATER, whose host keeps no pick: there such a slab is none.
+	RgfxCreated created = {};
+	if (m_serializer.asks())
+		created = m_serializer.createHeapOverHostMemoryAtHostAddress(memory.size, options,
+		                                                             kHeapTypePlacement,
+		                                                             memory.regionOffset);
+	if (created.obj_id == 0 && created.status != RGFX_STATUS_REFUSED &&
+	    !m_serializer.pagesLater())
+		created = m_serializer.createHeapOverHostMemory(memory.size, options, kHeapTypePlacement,
+		                                                memory.regionOffset);
 	if (created.obj_id == 0 || m_serializer.refused(created))
-		return false; // no address left, or the device never got it
+		return false; // refused, no address left, or the device never got it
 	out->objId = created.obj_id;
 	out->gpuAddress = created.gpu_address;
+	out->ownsAddress = !created.sharesAddress;
 	return true;
 }
 
