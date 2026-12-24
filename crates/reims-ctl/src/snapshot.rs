@@ -1899,4 +1899,4 @@ pub fn let_go(vm: &Vm, s: &Snapshot) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
