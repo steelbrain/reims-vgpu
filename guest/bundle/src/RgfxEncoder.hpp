@@ -141,8 +141,8 @@ enum : uint32_t {
 /// Intel UHD 630, macOS 26.7.1, and the host's runtime's on an M4).
 constexpr uint64_t kRgfxRestartAtAllOnes = 0xffffffffu;
 /// The index of one, not enabled, after which the strips restart at no index, OpenGL's own meaning
-/// of a restart that is off: sent only where the host draws OpenGL's modes
-/// (kRgfxFlagSupportsGLRasterModes).
+/// of a restart that is off: sent only for the system's OpenGL renderer, where the host draws
+/// OpenGL's modes (rgfxRestartOffIndexFor).
 constexpr uint64_t kRgfxRestartNever = 0;
 
 /// The size of a render pass's target, which Metal's default viewport and scissor rectangle

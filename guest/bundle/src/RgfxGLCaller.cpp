@@ -4,10 +4,9 @@
 #include "RgfxGLCaller.hpp"
 
 #include <cstring>
-#include <dlfcn.h>
-#if __has_feature(ptrauth_calls)
-#include <ptrauth.h>
-#endif
+
+#include "RgfxCallerImage.hpp"
+#include "RgfxEncoder.hpp"
 
 bool rgfxIsGLRendererImage(const char *path)
 {
@@ -17,9 +16,10 @@ bool rgfxIsGLRendererImage(const char *path)
 
 bool rgfxCalledByGLRenderer(const void *returnAddress)
 {
-#if __has_feature(ptrauth_calls)
-	returnAddress = ptrauth_strip(returnAddress, ptrauth_key_return_address);
-#endif
-	Dl_info info;
-	return dladdr(returnAddress, &info) != 0 && rgfxIsGLRendererImage(info.dli_fname);
+	return rgfxCalledByImage<rgfxIsGLRendererImage>(returnAddress);
+}
+
+uint64_t rgfxRestartOffIndexFor(bool drawsGLModes, const void *caller)
+{
+	return drawsGLModes && rgfxCalledByGLRenderer(caller) ? kRgfxRestartNever : kRgfxRestartAtAllOnes;
 }

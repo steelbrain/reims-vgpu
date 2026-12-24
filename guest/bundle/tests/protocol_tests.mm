@@ -3077,10 +3077,11 @@ bool positionIs(const RgfxRenderPassSamplePositions &p, uint32_t i, float x, flo
 	return gx == x && gy == y;
 }
 
-// On a device whose host draws OpenGL's modes a restart that is not enabled is OpenGL's, off: it
-// posts index 0 (kRgfxRestartNever), not enabled, once, whatever index comes with it, an encoder's
-// first call among them, as a new encoder's strips restart at their all-ones index.
-void test_gl_restart()
+// On a device whose host draws OpenGL's modes a restart that is not enabled stays Metal's for a
+// caller that is not the system's OpenGL renderer, this program: the all-ones index, posted once
+// where an enabled one came before it, as on any other device (checkGLRestart of inherited_tests.mm
+// asks for the renderer).
+void test_restart_beside_gl()
 {
 	QueueFixture fx((id<MTLDevice>)[RgfxGLModesDevice new]);
 	// Drained while fx lives: what the test lets go (a command buffer, the queue it holds)
@@ -3106,14 +3107,14 @@ void test_gl_restart()
 	uint64_t seqno = 0;
 	const std::vector<Op> ops = fx.nextOps(&seqno);
 	fx.complete(cb, seqno);
-	const uint64_t restarts[][2] = {{0, 0}, {0, 1}, {0xffff, 1}, {0, 0}};
-	for (size_t n = 0; n < 4; n++) {
+	const uint64_t restarts[][2] = {{0, 1}, {0xffff, 1}, {0xffffffffu, 0}};
+	for (size_t n = 0; n < 3; n++) {
 		const Op *r = findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, n);
 		CHECK(r != nullptr);
 		const RgfxOpSetPrimitiveRestartEnabled b = r->as<RgfxOpSetPrimitiveRestartEnabled>();
 		CHECK(b.index == restarts[n][0] && b.enabled == restarts[n][1]);
 	}
-	CHECK(findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, 4) == nullptr);
+	CHECK(findOp(ops, RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED, 3) == nullptr);
 	} // @autoreleasepool
 }
 
@@ -5286,7 +5287,7 @@ void rgfxProtocolTests(const char *self)
 	test_shared_superclasses_show_one_kind();
 	test_unrecognized_selectors_logged();
 	test_framework_members();
-	test_gl_restart();
+	test_restart_beside_gl();
 	test_sample_positions();
 	test_visibility_result_buffer();
 	test_rasterization_rate_map_pass();

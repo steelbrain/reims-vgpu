@@ -20,7 +20,8 @@
 // Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
 // (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
 // (checkName), the other name MPS's code gets (checkMpsName) and the other class name the OpenGL
-// renderer's gets (checkGLClassName); its default sample positions
+// renderer's gets (checkGLClassName), and where a restart of strips that is off is sent
+// (checkGLRestart); its default sample positions
 // (checkSamplePositions); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
@@ -507,6 +508,34 @@ void checkGLClassName(const char *bundle)
 	}
 }
 
+// The restart index of a setPrimitiveRestartEnabled:index: that is not enabled (src/RgfxGLCaller.hpp):
+// none, index 0, for the system's OpenGL renderer where the host draws OpenGL's modes, whose restart
+// is then off, and the all-ones index, Metal's own restart, for any other caller and on any other
+// host.
+void checkGLRestart(const char *bundle)
+{
+	using IndexFor = uint64_t (*)(bool drawsGLModes, const void *caller);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto indexFor =
+	    image ? reinterpret_cast<IndexFor>(dlsym(image, "_Z22rgfxRestartOffIndexForbPKv")) : nullptr;
+	void *gl = dlopen(
+	    "/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/MacOS/AppleMetalOpenGLRenderer", RTLD_NOW);
+	const void *renderer = gl ? dlsym(gl, "gldCreateContext") : nullptr;
+	if (indexFor == nullptr || renderer == nullptr) {
+		fail(@"the bundle exports no rgfxRestartOffIndexFor, or the renderer no gldCreateContext");
+		return;
+	}
+	const void *here = reinterpret_cast<const void *>(&checkGLRestart);
+	for (int twice = 0; twice < 2; twice++) { // the second answers are the kept ones
+		if (indexFor(true, renderer) != 0 || indexFor(false, renderer) != 0xffffffffu ||
+		    indexFor(true, here) != 0xffffffffu || indexFor(false, here) != 0xffffffffu)
+			fail([NSString stringWithFormat:@"a restart that is off is sent as %llx for the renderer where the host "
+			                                @"draws OpenGL's modes, %llx elsewhere, and as %llx and %llx for this program",
+			                                indexFor(true, renderer), indexFor(false, renderer), indexFor(true, here),
+			                                indexFor(false, here)]);
+	}
+}
+
 // The device's refusals at a URL that Metal answers before it reads the URL: newArchiveWithURL:error:
 // a device without Metal 4's, and newBinaryLibraryWithOptions:url:error: of no option, "At least one
 // option must be set.", each at every URL, nil among them (measured: macOS 26.7.1, the AMD Radeon
@@ -648,6 +677,7 @@ int main(int argc, char **argv)
 		checkName(device, argv[1]);
 		checkMpsName(argv[1]);
 		checkGLClassName(argv[1]);
+		checkGLRestart(argv[1]);
 		checkSamplePositions(device, argv[1]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);

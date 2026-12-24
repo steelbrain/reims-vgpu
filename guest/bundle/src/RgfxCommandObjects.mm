@@ -71,6 +71,7 @@ std::atomic<uint64_t> gRgfxGpuNsPending{0};
 #include "RgfxCommitOrder.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxEncoder.hpp"
+#include "RgfxGLCaller.hpp"
 #include "RgfxMemoryShadow.hpp"
 #include "RgfxObjectModel.hpp"
 #include "RgfxRegion.hpp"
@@ -4556,7 +4557,7 @@ RGFX_ANSWERS(NSString *, label, _encLabel)
 	RgfxStageArguments _air;
 	// Whether the host makes mesh pipelines, so the object and mesh stages' commands are sent.
 	BOOL _meshes;
-	// Whether the host draws OpenGL's modes, so that a restart that is off is one.
+	// Whether the host draws OpenGL's modes, so that the GL renderer's restart may be off.
 	BOOL _glRasterModes;
 	// The restart the encoder's indexed strips have: the op last sent, or a new encoder's.
 	BOOL _restartEnabled;
@@ -5740,15 +5741,16 @@ RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 //
 // An odd behaviour: with the settings it is given where the host draws OpenGL's modes
 // (RgfxGLCaller.hpp), the renderer draws GL's 16- and 32-bit strips as they are and sends GL's
-// restart state and index, so a restart that is not enabled is OpenGL's, off: the all-ones index is
-// a vertex, where the 630's encoder restarts at it. Held by the encoder SPIs' ops of
-// tests/protocol_tests.mm and by gl_cases' restart-off.
+// restart state and index, so a restart that is not enabled is OpenGL's, off, for a call of the
+// renderer's: the all-ones index is a vertex, where the 630's encoder restarts at it. Any other
+// caller's keeps the 630's answer (rgfxRestartOffIndexFor). Held by checkGLRestart
+// (tests/inherited_tests.mm) and by gl_cases' restart-off.
 //
 // A call that leaves the encoder's restart as it is posts nothing.
 - (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index
 {
 	if (!enabled)
-		index = _glRasterModes ? kRgfxRestartNever : kRgfxRestartAtAllOnes;
+		index = rgfxRestartOffIndexFor(_glRasterModes, __builtin_return_address(0));
 	if (_restartEnabled == !!enabled && _restartIndex == index)
 		return;
 	_enc->renderSetPrimitiveRestartEnabled(index, enabled);
