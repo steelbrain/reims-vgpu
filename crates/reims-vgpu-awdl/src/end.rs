@@ -1,0 +1,693 @@
+//! The radio's end of the link, whole: what a guest's macOS asks of its Wi-Fi card, carried out on
+//! a radio that stays on one channel.
+//!
+//! The caller passes in the guest's orders and every frame its radio hears, takes what to send
+//! ([`End::next_frame`]) and hands each one's outcome back ([`End::sent`]), and takes the events
+//! for the guest ([`End::next_event`]). [`End::wakes_at`] says when to ask again.
+
+use std::collections::VecDeque;
+
+use crate::bytes::Address;
+use crate::clock::{Clock, Followed, Moment, ROUND, SLOT, TU, Timers, WINDOWS};
+use crate::element;
+use crate::frame::{self, Is, Refused};
+use crate::peers::Peers;
+use crate::template::{Served, Template};
+
+/// How long a frame keeps clear of a slot's start and end, in which nodes are still changing
+/// channel (owly's specification, AWDL-16).
+pub const GUARD: u64 = 3 * TU;
+/// The most frames that wait for their time: a busy TCP connection's window of some 256 KiB, in
+/// frames of 1,428 bytes, with room for the guest's own frames.
+pub const MOST_WAITING: usize = 256;
+/// The most frames with the radio at once. What the radio holds can't be called back, so they are
+/// few: at the lowest rate they are out within a tenth of a slot.
+pub const MOST_WITH_RADIO: usize = 4;
+/// How long a data frame waits for its node: two rounds, so a node that visits this channel once a
+/// round gets two chances.
+pub const DATA_WAITS: u64 = 2 * ROUND;
+/// The longest an action frame waits, whatever the guest asks.
+pub const ACTION_WAITS: u64 = 2_000_000;
+/// The most events that wait for the guest: what 16 nodes send in a second, and as many data
+/// frames again.
+pub const MOST_EVENTS: usize = 512;
+/// How long a frame may be with the radio and have no outcome: the radio lost it.
+const RADIO_LOST: u64 = ROUND;
+/// How often the guest gets the clock when nothing about it changed, in microseconds.
+const CLOCK_EVERY: u64 = 1_000_000;
+/// The shortest time between two periodic frames, whatever the guest asks: a window.
+const SHORTEST_PERIOD: u64 = 16 * TU;
+/// The numbers of slots, after which they come round.
+const SLOT_NUMBERS: u16 = 16384;
+
+/// When a single action frame goes out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// As soon as the radio is on its channel.
+    Now,
+    /// This long after the start of the slot of this number, in microseconds.
+    Slot(u16, u32),
+    /// While the node it is for is on this radio's channel.
+    WithPeer,
+}
+
+/// What became of a single action frame of the guest's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It went out, and the node it was for acknowledged it, if it was for one.
+    Heard,
+    /// It went out, and no node acknowledged it.
+    Unheard,
+    /// It didn't go out in its time.
+    Expired,
+}
+
+/// Something for the guest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// An action frame was heard.
+    Action {
+        /// When, on the caller's clock.
+        at: u64,
+        /// Whether that is the radio's own time.
+        exact: bool,
+        /// Its signal in dBm, where the radio says.
+        signal: Option<i8>,
+        /// Who sent it.
+        from: Address,
+        /// Whether its sender sent it before.
+        again: bool,
+        /// Its body, from its category on.
+        body: Vec<u8>,
+    },
+    /// An IPv6 packet came.
+    Packet {
+        /// Whom it is for: the guest, or a group.
+        to: Address,
+        /// Who sent it.
+        from: Address,
+        /// The packet.
+        packet: Vec<u8>,
+    },
+    /// The link's time, on a change and once a second.
+    Clock(Time),
+    /// A single action frame's outcome, by the number the guest gave it.
+    Sent(u32, Outcome),
+}
+
+/// The link's time, as the guest is told it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Time {
+    /// The caller's clock now.
+    pub now: u64,
+    /// When the slot of this number started, on that clock. It is before 0 for a slot that started
+    /// before the clock did.
+    pub start: i64,
+    /// The slot's number. The low four bits are its place in the round.
+    pub slot: u16,
+    /// Whose time it is.
+    pub master: Address,
+    /// The channel the radio is on, and the slots it is there in.
+    pub served: Served,
+}
+
+/// A frame for the radio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Send {
+    /// What [`End::sent`] names it by.
+    pub number: u64,
+    /// The node it is for, whose acknowledgement the radio waits for, or `None` for a group.
+    pub one: Option<Address>,
+    /// The frame, from its frame control field on, without its check sequence.
+    pub bytes: Vec<u8>,
+}
+
+/// What was left out, by its cause. A count, once it is past its first, says how often.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Frames of the link's that were cut short, or whose elements don't add up.
+    pub broken: u64,
+    /// Data with a protocol other than IPv6, or the long header.
+    pub protocol: u64,
+    /// Action frames of new nodes past the most that are kept.
+    pub crowded: u64,
+    /// Data from nodes that sent no action frame.
+    pub strangers: u64,
+    /// Events the guest didn't take in time.
+    pub events: u64,
+    /// The guest's data that found the queue full.
+    pub full: u64,
+    /// The guest's data whose node didn't come in its time.
+    pub late: u64,
+    /// Frames the radio gave no outcome of.
+    pub lost: u64,
+    /// Times that the followed node's frames couldn't be right, or jumped.
+    pub time: u64,
+}
+
+/// The queue holds the most it can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Full;
+
+/// What a waiting frame is.
+#[derive(Clone, Debug)]
+enum What {
+    /// An IPv6 packet.
+    Data(Vec<u8>),
+    /// An action frame, by the guest's number.
+    Action(u32, Template),
+}
+
+/// When a waiting frame can go.
+#[derive(Clone, Copy, Debug)]
+enum Due {
+    /// From this time on.
+    From(u64),
+    /// While its node is here.
+    WithPeer,
+}
+
+/// A frame that waits for its time.
+#[derive(Clone, Debug)]
+struct Waiting {
+    to: Address,
+    what: What,
+    due: Due,
+    /// When it is worth nothing any more.
+    until: u64,
+}
+
+/// A frame the radio has.
+#[derive(Clone, Copy, Debug)]
+struct WithRadio {
+    number: u64,
+    /// The guest's number for it, where it waits for the outcome.
+    id: Option<u32>,
+    /// How long it keeps the air, about.
+    lasts: u64,
+    since: u64,
+}
+
+/// A frame sent again and again.
+#[derive(Clone, Debug)]
+struct Periodic {
+    template: Template,
+    every: u64,
+    next: u64,
+}
+
+/// A frame sent in some slots of every round.
+#[derive(Clone, Debug)]
+struct Repeated {
+    template: Template,
+    offset: u64,
+    slots: crate::sequence::Slots,
+    /// The slot it last went out in, by its number.
+    last: Option<u16>,
+}
+
+/// The radio's end of the link for one guest.
+#[derive(Clone, Debug)]
+pub struct End {
+    address: Address,
+    served: Served,
+    clock: Clock,
+    /// Whose time the guest follows: its own address where it is the master.
+    master: Address,
+    peers: Peers,
+    periodic: Option<Periodic>,
+    repeated: Option<Repeated>,
+    waiting: VecDeque<Waiting>,
+    with_radio: Vec<WithRadio>,
+    events: VecDeque<Event>,
+    /// The outcomes, apart from the other events so that none is lost: there are never more than
+    /// single frames taken, which are bounded with these counted in.
+    outcomes: VecDeque<(u32, Outcome)>,
+    /// When the guest was last told the time.
+    told: Option<u64>,
+    next_number: u64,
+    data_sent: u16,
+    counts: Counts,
+}
+
+impl End {
+    /// The link comes on for a guest at `address`, on a radio that serves `served`. The guest is
+    /// its own master until it says otherwise.
+    pub fn new(address: Address, served: Served, now: u64) -> End {
+        End {
+            address,
+            served,
+            clock: Clock::new(now),
+            master: address,
+            peers: Peers::new(served.channel),
+            periodic: None,
+            repeated: None,
+            waiting: VecDeque::new(),
+            with_radio: Vec::new(),
+            events: VecDeque::new(),
+            outcomes: VecDeque::new(),
+            told: None,
+            next_number: 0,
+            data_sent: 0,
+            counts: Counts::default(),
+        }
+    }
+
+    /// The guest's address on the link.
+    pub fn address(&self) -> Address {
+        self.address
+    }
+
+    /// What was left out so far.
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    /// Follows `master`'s time from now on: the guest's own address makes its time the group's,
+    /// going on from what it is.
+    pub fn follow(&mut self, master: Address) {
+        if self.master != master {
+            self.master = master;
+            self.clock.follow_another();
+            self.told = None;
+        }
+    }
+
+    /// Sends an action frame of `kind` with `elements` every `period` TU, or ends that where there
+    /// are none.
+    pub fn periodic(
+        &mut self,
+        kind: u8,
+        elements: &[u8],
+        period: u32,
+        now: u64,
+    ) -> Result<(), Refused> {
+        if elements.is_empty() {
+            self.periodic = None;
+            return Ok(());
+        }
+        let every = u64::from(period).saturating_mul(TU).max(SHORTEST_PERIOD);
+        // A new one goes on in the old one's time: guests write it anew at each change.
+        let next = self.periodic.as_ref().map_or(now, |p| p.next);
+        self.periodic = Some(Periodic {
+            template: Template::timed(kind, elements, self.served, self.master)?,
+            every,
+            next: next.min(now.saturating_add(every)),
+        });
+        Ok(())
+    }
+
+    /// Sends an action frame of `kind` with `elements` in each of `slots`, `offset` microseconds
+    /// after its start, or ends that where there are no elements.
+    pub fn repeated(
+        &mut self,
+        kind: u8,
+        elements: &[u8],
+        offset: u32,
+        slots: crate::sequence::Slots,
+    ) -> Result<(), Refused> {
+        if elements.is_empty() {
+            self.repeated = None;
+            return Ok(());
+        }
+        self.repeated = Some(Repeated {
+            template: Template::timed(kind, elements, self.served, self.master)?,
+            offset: u64::from(offset),
+            slots,
+            last: self.repeated.as_ref().and_then(|r| r.last),
+        });
+        Ok(())
+    }
+
+    /// Whether another frame of the guest's can wait.
+    fn room(&self) -> bool {
+        let held = self.waiting.len().saturating_add(self.outcomes.len());
+        held.saturating_add(self.with_radio.len()) < MOST_WAITING
+    }
+
+    /// Sends one action frame of `kind` with `elements` to `to`, within `within` microseconds, or
+    /// [`ACTION_WAITS`] where that is 0 or longer. Its outcome comes as [`Event::Sent`] with `id`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a field of the guest's one order"
+    )]
+    pub fn action(
+        &mut self,
+        id: u32,
+        to: Address,
+        kind: u8,
+        elements: &[u8],
+        when: When,
+        within: u32,
+        now: u64,
+    ) -> Result<Result<(), Full>, Refused> {
+        let template = Template::new(kind, elements, self.served)?;
+        if !self.room() {
+            return Ok(Err(Full));
+        }
+        let within = match u64::from(within) {
+            0 => ACTION_WAITS,
+            w => w.min(ACTION_WAITS),
+        };
+        let mut until = now.saturating_add(within);
+        let due = match when {
+            When::Now => Due::From(now),
+            When::WithPeer => Due::WithPeer,
+            When::Slot(number, offset) => {
+                let m = self.clock.at(now);
+                let ahead = number.wrapping_sub(m.window / WINDOWS) % SLOT_NUMBERS;
+                if ahead >= SLOT_NUMBERS / 2 {
+                    until = now; // that slot is over
+                }
+                let start = now.saturating_sub(m.into_slot());
+                let slots = u64::from(ahead).saturating_mul(SLOT);
+                Due::From(
+                    start
+                        .saturating_add(slots)
+                        .saturating_add(u64::from(offset)),
+                )
+            }
+        };
+        self.waiting.push_back(Waiting {
+            to,
+            what: What::Action(id, template),
+            due,
+            until,
+        });
+        Ok(Ok(()))
+    }
+
+    /// Sends an IPv6 packet to `to`, once that node is here. One that finds the queue full, or
+    /// whose node doesn't come in [`DATA_WAITS`], is counted and gone, as on any network.
+    pub fn packet(&mut self, to: Address, packet: &[u8], now: u64) {
+        if packet.len() > frame::LONGEST_PACKET || packet.is_empty() {
+            self.counts.protocol = self.counts.protocol.saturating_add(1);
+        } else if !self.room() {
+            self.counts.full = self.counts.full.saturating_add(1);
+        } else {
+            self.waiting.push_back(Waiting {
+                to,
+                what: What::Data(packet.to_vec()),
+                due: Due::WithPeer,
+                until: now.saturating_add(DATA_WAITS),
+            });
+        }
+    }
+
+    /// Takes a frame the radio heard at `at`, on the caller's clock, which is the radio's own time
+    /// where `exact`.
+    pub fn heard(&mut self, bytes: &[u8], at: u64, exact: bool, signal: Option<i8>) {
+        let frame = match frame::read(bytes) {
+            Ok(frame) => frame,
+            Err(Refused::NotTheLinks) => return,
+            Err(Refused::Protocol) => {
+                self.counts.protocol = self.counts.protocol.saturating_add(1);
+                return;
+            }
+            Err(Refused::Short | Refused::Elements | Refused::Long) => {
+                self.counts.broken = self.counts.broken.saturating_add(1);
+                return;
+            }
+        };
+        match frame.is {
+            Is::Action(a) if a.from != self.address && self.is_ours(a.to) => {
+                let waited = a.sent.wrapping_sub(a.written);
+                if !self.peers.action(a.from, &a.elements, waited, at) {
+                    self.counts.crowded = self.counts.crowded.saturating_add(1);
+                    return;
+                }
+                if self.peers.twice(a.from, frame.number, frame.again) {
+                    return;
+                }
+                if a.from == self.master
+                    && let Some(e) = element::first(&a.elements, element::TIMERS)
+                    && let Some(timers) = Timers::read(e.value)
+                {
+                    match self.clock.follow(timers, waited, at) {
+                        Followed::Close(_) => {}
+                        Followed::Taken => self.told = None,
+                        Followed::Far | Followed::Wrong => {
+                            self.counts.time = self.counts.time.saturating_add(1);
+                        }
+                    }
+                }
+                self.event(Event::Action {
+                    at,
+                    exact,
+                    signal,
+                    from: a.from,
+                    again: frame.again,
+                    body: a.body.to_vec(),
+                });
+            }
+            Is::Data(d) if d.from != self.address => {
+                if d.packets.iter().all(|(to, _)| !self.is_ours(*to)) {
+                    return;
+                }
+                if !self.peers.data(d.from, at) {
+                    self.counts.strangers = self.counts.strangers.saturating_add(1);
+                    return;
+                }
+                if self.peers.twice(d.from, frame.number, frame.again) {
+                    return;
+                }
+                for (to, packet) in d.packets {
+                    if self.is_ours(to) {
+                        let from = d.from;
+                        self.event(Event::Packet { to, from, packet });
+                    }
+                }
+            }
+            Is::Action(_) | Is::Data(_) => {}
+        }
+    }
+
+    /// Whether a frame for `to` is for the guest.
+    fn is_ours(&self, to: Address) -> bool {
+        to == self.address || to.is_group()
+    }
+
+    fn event(&mut self, event: Event) {
+        if self.events.len() >= MOST_EVENTS {
+            self.counts.events = self.counts.events.saturating_add(1);
+        } else {
+            self.events.push_back(event);
+        }
+    }
+
+    /// The radio's word on the frame [`Send::number`] names: whether the node it was for
+    /// acknowledged it, or, for a group's, whether it went out.
+    pub fn sent(&mut self, number: u64, heard: bool) {
+        if let Some(at) = self.with_radio.iter().position(|w| w.number == number) {
+            let w = self.with_radio.swap_remove(at);
+            self.outcome(
+                w.id,
+                if heard {
+                    Outcome::Heard
+                } else {
+                    Outcome::Unheard
+                },
+            );
+        }
+    }
+
+    fn outcome(&mut self, id: Option<u32>, outcome: Outcome) {
+        if let Some(id) = id {
+            self.outcomes.push_back((id, outcome));
+        }
+    }
+
+    /// Lets go of what is past its time, waiting or with the radio.
+    fn expire(&mut self, now: u64) {
+        let mut late = Vec::new();
+        self.waiting.retain(|w| {
+            let keep = w.until > now;
+            if !keep {
+                late.push(match &w.what {
+                    What::Data(_) => None,
+                    What::Action(id, _) => Some(*id),
+                });
+            }
+            keep
+        });
+        for id in late {
+            if id.is_none() {
+                self.counts.late = self.counts.late.saturating_add(1);
+            }
+            self.outcome(id, Outcome::Expired);
+        }
+        let is_lost = |w: &WithRadio| now.saturating_sub(w.since) >= RADIO_LOST;
+        while let Some(at) = self.with_radio.iter().position(is_lost) {
+            let w = self.with_radio.swap_remove(at);
+            self.counts.lost = self.counts.lost.saturating_add(1);
+            self.outcome(w.id, Outcome::Unheard);
+        }
+    }
+
+    /// Whether a frame that lasts `lasts` can go out within the slot at `m`, clear of its two
+    /// guards, behind those the radio has.
+    fn fits(&self, m: Moment, lasts: u64) -> bool {
+        let before: u64 = self.with_radio.iter().map(|w| w.lasts).sum();
+        m.into_slot() >= GUARD && m.to_next() >= GUARD.saturating_add(before).saturating_add(lasts)
+    }
+
+    /// The next frame for the radio, where one's time is now.
+    pub fn next_frame(&mut self, now: u64) -> Option<Send> {
+        self.expire(now);
+        if self.with_radio.len() >= MOST_WITH_RADIO {
+            return None;
+        }
+        let m = self.clock.at(now);
+        let on_channel = self.served.slots.has(m.slot());
+        if on_channel
+            && let Some(p) = &mut self.periodic
+            && p.next <= now
+        {
+            p.next = now.saturating_add(p.every);
+            let body = p.template.at(now, &self.clock);
+            return Some(self.give(Address::ALL, None, now, |from| {
+                frame::write_action(Address::ALL, from, &body)
+            }));
+        }
+        if let Some(r) = &self.repeated {
+            let number = m.window / WINDOWS;
+            let due = r.last != Some(number) && m.into_slot() >= r.offset;
+            if on_channel && due && r.slots.has(m.slot()) && self.fits(m, 0) {
+                let body = r.template.at(now, &self.clock);
+                if let Some(r) = &mut self.repeated {
+                    r.last = Some(number);
+                }
+                return Some(self.give(Address::ALL, None, now, |from| {
+                    frame::write_action(Address::ALL, from, &body)
+                }));
+            }
+        }
+        // In the order they came: the first that can go now, so each node's stay in order.
+        let at = self.waiting.iter().position(|w| {
+            let lasts = airtime(match &w.what {
+                What::Data(packet) => packet.len(),
+                What::Action(..) => frame::LONGEST_BODY,
+            });
+            on_channel
+                && match w.due {
+                    Due::From(time) => time <= now,
+                    Due::WithPeer => {
+                        let here = if w.to.is_group() {
+                            // With no node known, a group's frame has no better time than now.
+                            let any = self.peers.any_here(now);
+                            any.or(self.peers.is_empty().then_some(m))
+                        } else {
+                            self.peers.here(w.to, now)
+                        };
+                        here.is_some_and(|here| self.fits(here, lasts))
+                    }
+                }
+        })?;
+        let w = self.waiting.remove(at)?;
+        Some(match w.what {
+            What::Data(packet) => {
+                let count = self.data_sent;
+                self.data_sent = count.wrapping_add(1);
+                self.give(w.to, None, now, |from| {
+                    frame::write_data(w.to, from, count, &packet)
+                })
+            }
+            What::Action(id, template) => {
+                let body = template.at(now, &self.clock);
+                self.give(w.to, Some(id), now, |from| {
+                    frame::write_action(w.to, from, &body)
+                })
+            }
+        })
+    }
+
+    /// Hands a frame to the radio.
+    fn give(
+        &mut self,
+        to: Address,
+        id: Option<u32>,
+        now: u64,
+        write: impl FnOnce(Address) -> Vec<u8>,
+    ) -> Send {
+        let number = self.next_number;
+        self.next_number = number.wrapping_add(1);
+        let bytes = write(self.address);
+        self.with_radio.push(WithRadio {
+            number,
+            id,
+            lasts: airtime(bytes.len()),
+            since: now,
+        });
+        Send {
+            number,
+            one: (!to.is_group()).then_some(to),
+            bytes,
+        }
+    }
+
+    /// The next event for the guest.
+    pub fn next_event(&mut self, now: u64) -> Option<Event> {
+        if let Some((id, outcome)) = self.outcomes.pop_front() {
+            return Some(Event::Sent(id, outcome));
+        }
+        if self
+            .told
+            .is_none_or(|told| now.saturating_sub(told) >= CLOCK_EVERY)
+        {
+            self.told = Some(now);
+            return Some(Event::Clock(self.time(now)));
+        }
+        self.events.pop_front()
+    }
+
+    /// The link's time.
+    pub fn time(&self, now: u64) -> Time {
+        let m = self.clock.at(now);
+        let signed = |t: u64| i64::try_from(t).unwrap_or(i64::MAX);
+        Time {
+            now,
+            start: signed(now).saturating_sub(signed(m.into_slot())),
+            slot: m.window / WINDOWS,
+            master: self.master,
+            served: self.served,
+        }
+    }
+
+    /// When to ask for a frame or an event again where nothing else happens first: by then, or
+    /// soon after, there may be one. Asking earlier does no harm.
+    pub fn wakes_at(&self, now: u64) -> u64 {
+        let m = self.clock.at(now);
+        let next_slot = now.saturating_add(m.to_next()).saturating_add(GUARD);
+        let start = now.saturating_sub(m.into_slot());
+        let told = self.told.map_or(now, |t| t.saturating_add(CLOCK_EVERY));
+        let mut at = told;
+        if let Some(p) = &self.periodic {
+            at = at.min(p.next);
+        }
+        if let Some(r) = &self.repeated {
+            let this = start.saturating_add(r.offset.max(GUARD));
+            at = at.min(if this > now { this } else { next_slot });
+        }
+        for w in &self.waiting {
+            let can_go = match w.due {
+                Due::From(time) if time > now => time,
+                Due::From(_) | Due::WithPeer if m.into_slot() < GUARD => {
+                    start.saturating_add(GUARD)
+                }
+                Due::From(_) | Due::WithPeer => next_slot,
+            };
+            at = at.min(can_go).min(w.until);
+        }
+        at.max(now)
+    }
+}
+
+/// About how long a frame of `len` bytes keeps the air, at 12 Mbit/s with its acknowledgement: the
+/// rate a card takes for a node it knows nothing of. In microseconds.
+fn airtime(len: usize) -> u64 {
+    let bits = u64::try_from(len).unwrap_or(u64::MAX).saturating_mul(8);
+    (bits / 12).saturating_add(150)
+}
+
+#[cfg(test)]
+mod tests;

@@ -11,6 +11,7 @@ members = [
     "crates/reims-vgpu-graphics",
     "crates/reims-vgpu-wireless",
     "crates/reims-vgpu-bt-arbiter",
+    "crates/reims-vgpu-awdl",
     "xtask",
 ]
 

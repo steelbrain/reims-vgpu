@@ -1,0 +1,11 @@
+[package]
+name = "reims-vgpu-awdl"
+description = "The radio's end of AWDL, Apple's direct Wi-Fi link, for a guest whose own Wi-Fi system runs the link: its frames, its clock of windows, and when each frame goes on the air"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

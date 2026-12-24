@@ -1,0 +1,363 @@
+use super::*;
+use crate::frame::{Data, FULL, PERIODIC};
+use crate::sequence::{Sequence, Slots};
+
+const ME: Address = Address([2, 0, 0, 0, 0, 1]);
+const PEER: Address = Address([2, 0, 0, 0, 0, 2]);
+const ALL: Served = Served {
+    channel: 6,
+    slots: Slots::ALL,
+};
+
+/// A frame of the peer's, whose window 0 started at `zero`, there in `slots` of channel 6.
+fn peer_says(slots: Slots, zero: u64, now: u64) -> Vec<u8> {
+    let served = Served { channel: 6, slots };
+    let mut elements = Vec::new();
+    element::add(
+        &mut elements,
+        element::SEQUENCE,
+        &Sequence::one(6, slots).bytes(),
+    );
+    let t = Template::timed(PERIODIC, &elements, served, PEER).unwrap();
+    frame::write_action(Address::ALL, PEER, &t.at(now, &Clock::new(zero)))
+}
+
+fn events(end: &mut End, now: u64) -> Vec<Event> {
+    std::iter::from_fn(|| end.next_event(now))
+        .filter(|e| !matches!(e, Event::Clock(_)))
+        .collect()
+}
+
+/// Every frame `end` sends until `until`, with its time, each acknowledged at once.
+fn sends(end: &mut End, now: &mut u64, until: u64) -> Vec<(u64, Send)> {
+    let mut all = Vec::new();
+    while *now < until {
+        while let Some(s) = end.next_frame(*now) {
+            end.sent(s.number, true);
+            all.push((*now, s));
+        }
+        *now += 100;
+    }
+    all
+}
+
+#[test]
+fn a_packet_waits_until_its_node_is_here() {
+    let mut end = End::new(ME, ALL, 0);
+    // The peer visits channel 6 in slot 8, and its round started 20,000 later than ours.
+    end.heard(
+        &peer_says(Slots(1 << 8), 20_000, 30_000),
+        30_000,
+        true,
+        None,
+    );
+    let mut now = 30_000;
+    end.packet(PEER, &[0x60; 1400], now);
+    let sent = sends(&mut end, &mut now, ROUND);
+    assert_eq!(sent.len(), 1);
+    let start = 20_000 + 8 * SLOT;
+    let at = sent[0].0;
+    assert!(
+        (start + GUARD..start + GUARD + 2 * TU).contains(&at),
+        "{at}"
+    );
+    assert_eq!(sent[0].1.one, Some(PEER));
+}
+
+#[test]
+fn a_burst_stops_before_the_node_leaves_and_goes_on_a_round_later() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots(1 << 8), 0, 0), 0, true, None);
+    for _ in 0..80 {
+        end.packet(PEER, &[0x60; 1400], 0);
+    }
+    // A radio that takes as long as a frame lasts.
+    let mut busy = 0;
+    let mut out = Vec::new();
+    for now in (0..2 * ROUND - SLOT).step_by(100) {
+        end.heard(&peer_says(Slots(1 << 8), 0, now), now, true, None);
+        if now >= busy
+            && let Some(s) = end.next_frame(now)
+        {
+            busy = now + airtime(s.bytes.len());
+            out.push(busy);
+            end.sent(s.number, true);
+        }
+    }
+    let (first, second): (Vec<u64>, Vec<u64>) = out.iter().partition(|t| **t < 9 * SLOT);
+    assert!(first.len() > 40 && first.len() < 80, "{}", first.len());
+    assert!(first.iter().all(|t| *t <= 9 * SLOT - GUARD));
+    assert_eq!(first.len() + second.len(), 80);
+    assert!(second.iter().all(|t| *t > ROUND + 8 * SLOT));
+}
+
+#[test]
+fn the_radio_is_given_four_frames_at_most() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    for _ in 0..10 {
+        end.packet(PEER, &[0x60; 100], 0);
+    }
+    let now = GUARD;
+    let given: Vec<_> = std::iter::from_fn(|| end.next_frame(now)).collect();
+    assert_eq!(given.len(), MOST_WITH_RADIO);
+    end.sent(given[0].number, false);
+    assert!(end.next_frame(now).is_some());
+    assert!(end.next_frame(now).is_none());
+    // A radio that never answers holds the link up for a round alone.
+    assert!(end.next_frame(now + ROUND).is_some());
+    assert_eq!(end.counts().lost, 4);
+}
+
+#[test]
+fn a_packet_for_a_node_that_does_not_come_is_let_go_of() {
+    let mut end = End::new(ME, ALL, 0);
+    end.packet(PEER, &[0x60; 100], 0);
+    let mut now = 0;
+    assert_eq!(sends(&mut end, &mut now, DATA_WAITS + 200), []);
+    assert_eq!(end.counts().late, 1);
+    assert!(end.waiting.is_empty());
+}
+
+#[test]
+fn a_full_queue_takes_no_more() {
+    let mut end = End::new(ME, ALL, 0);
+    for _ in 0..MOST_WAITING + 5 {
+        end.packet(PEER, &[0x60; 100], 0);
+    }
+    assert_eq!((end.waiting.len(), end.counts().full), (MOST_WAITING, 5));
+    let when = When::Now;
+    assert_eq!(end.action(1, PEER, FULL, &[], when, 0, 0), Ok(Err(Full)));
+}
+
+#[test]
+fn each_single_frame_has_one_outcome() {
+    let mut end = End::new(ME, ALL, 0);
+    let now = SLOT / 2;
+    let mut ask = |id, when, within| {
+        end.action(id, PEER, FULL, &[], when, within, now)
+            .unwrap()
+            .unwrap();
+    };
+    ask(1, When::Now, 0);
+    ask(2, When::Now, 0);
+    ask(3, When::WithPeer, 5_000);
+    ask(4, When::Slot(16383, 0), 0); // the slot before this one
+    let a = end.next_frame(now).unwrap();
+    let b = end.next_frame(now).unwrap();
+    end.sent(a.number, true);
+    end.sent(b.number, false);
+    end.sent(b.number, true); // twice, as no radio should
+    let later = now + 5_000;
+    assert_eq!(end.next_frame(later), None);
+    let mut got = events(&mut end, later);
+    got.sort_by_key(|e| match e {
+        Event::Sent(id, _) => *id,
+        _ => 0,
+    });
+    let outcomes = [
+        Outcome::Heard,
+        Outcome::Unheard,
+        Outcome::Expired,
+        Outcome::Expired,
+    ];
+    let expected: Vec<_> = (1..)
+        .zip(outcomes)
+        .map(|(n, o)| Event::Sent(n, o))
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn a_frame_for_a_slot_goes_out_in_it() {
+    let mut end = End::new(ME, ALL, 0);
+    let when = When::Slot(3, 9_000);
+    end.action(7, PEER, FULL, &[], when, 0, 100)
+        .unwrap()
+        .unwrap();
+    let mut now = 100;
+    let sent = sends(&mut end, &mut now, ROUND);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].0,
+        3 * SLOT + 9_000 + (100 - (3 * SLOT + 9_000) % 100) % 100
+    );
+}
+
+#[test]
+fn the_periodic_frame_goes_out_in_time_and_the_repeated_one_in_its_slots() {
+    let mut end = End::new(ME, ALL, 0);
+    let mut elements = Vec::new();
+    element::add(&mut elements, element::VERSION, &[0x34, 1]);
+    end.periodic(PERIODIC, &elements, 110, 0).unwrap();
+    end.repeated(FULL, &elements, 32_768, Slots(0b1001))
+        .unwrap();
+    let mut now = 0;
+    let sent = sends(&mut end, &mut now, ROUND);
+    let of = |kind: u8| -> Vec<u64> {
+        let is = |s: &Send| s.bytes[30] == kind;
+        sent.iter()
+            .filter(|(_, s)| is(s))
+            .map(|(t, _)| *t)
+            .collect()
+    };
+    assert_eq!(
+        of(PERIODIC).len(),
+        10,
+        "every 112,640 microseconds of a round"
+    );
+    let slots: Vec<_> = of(FULL).iter().map(|t| t / SLOT).collect();
+    assert_eq!(slots, [0, 3]);
+    assert!(of(FULL).iter().all(|t| t % SLOT >= 32_768));
+    end.periodic(PERIODIC, &[], 110, now).unwrap();
+    end.repeated(FULL, &[], 0, Slots::ALL).unwrap();
+    assert_eq!(sends(&mut end, &mut now, 3 * ROUND), []);
+}
+
+#[test]
+fn a_period_of_nothing_does_not_fill_the_air() {
+    let mut end = End::new(ME, ALL, 0);
+    let mut elements = Vec::new();
+    element::add(&mut elements, element::VERSION, &[0x34, 1]);
+    end.periodic(PERIODIC, &elements, 0, 0).unwrap();
+    let mut now = 0;
+    assert_eq!(sends(&mut end, &mut now, ROUND).len(), 64);
+}
+
+#[test]
+fn the_guest_gets_what_is_for_it_once_and_nothing_from_strangers() {
+    let mut end = End::new(ME, ALL, 0);
+    let data = |to, count| frame::write_data(to, PEER, count, &[0x60; 48]);
+    end.heard(&data(ME, 0), 1, true, None);
+    assert_eq!((events(&mut end, 1), end.counts().strangers), (vec![], 1));
+    let body = peer_says(Slots::ALL, 0, 2);
+    end.heard(&body, 2, false, Some(-55));
+    end.heard(&data(ME, 1), 3, true, None);
+    let mut again = data(ME, 1);
+    again[1] |= 0x08;
+    end.heard(&again, 4, true, None);
+    end.heard(&data(Address([2, 0, 0, 0, 0, 9]), 2), 5, true, None);
+    let action = Event::Action {
+        at: 2,
+        exact: false,
+        signal: Some(-55),
+        from: PEER,
+        again: false,
+        body: body[24..].to_vec(),
+    };
+    let packet = Event::Packet {
+        to: ME,
+        from: PEER,
+        packet: vec![0x60; 48],
+    };
+    assert_eq!(events(&mut end, 6), [action, packet]);
+    // The guest's own frames, as its radio may hand them back.
+    end.heard(&frame::write_data(PEER, ME, 0, &[0x60; 48]), 7, true, None);
+    assert_eq!(events(&mut end, 7), []);
+}
+
+#[test]
+fn the_guest_is_told_the_time_once_a_second_and_when_it_changes() {
+    let mut end = End::new(ME, ALL, 1_000);
+    let Some(Event::Clock(t)) = end.next_event(1_000) else {
+        panic!()
+    };
+    assert_eq!((t.start, t.slot, t.master, t.served), (1_000, 0, ME, ALL));
+    assert_eq!(end.next_event(500_000), None);
+    assert!(matches!(end.next_event(1_001_000), Some(Event::Clock(_))));
+    end.follow(PEER);
+    let now = 1_100_000;
+    end.heard(&peer_says(Slots::ALL, 7_000, now), now, true, None);
+    let Some(Event::Clock(t)) = end.next_event(now) else {
+        panic!()
+    };
+    assert_eq!((t.master, t.slot), (PEER, 16));
+    assert!(t.start.abs_diff(7_000 + 16 * SLOT as i64) <= TU);
+}
+
+#[test]
+fn events_the_guest_leaves_are_bounded_and_outcomes_are_kept() {
+    let mut end = End::new(ME, ALL, 0);
+    for n in 0..2 * MOST_EVENTS as u64 {
+        end.heard(&peer_says(Slots::ALL, 0, n), n, true, None);
+    }
+    end.action(5, PEER, FULL, &[], When::Now, 0, 0)
+        .unwrap()
+        .unwrap();
+    let s = end.next_frame(5).unwrap();
+    end.sent(s.number, true);
+    assert_eq!(end.next_event(5), Some(Event::Sent(5, Outcome::Heard)));
+    assert_eq!(events(&mut end, 5).len(), MOST_EVENTS);
+    assert_eq!(end.counts().events, MOST_EVENTS as u64);
+}
+
+#[test]
+fn a_caller_that_sleeps_until_told_sends_as_much_as_one_that_asks_all_the_time() {
+    let run = |sleeps: bool| {
+        let mut end = End::new(ME, ALL, 0);
+        let mut elements = Vec::new();
+        element::add(&mut elements, element::VERSION, &[0x34, 1]);
+        end.periodic(PERIODIC, &elements, 110, 0).unwrap();
+        end.repeated(FULL, &elements, 32_768, Slots(1 << 2))
+            .unwrap();
+        let (mut now, mut turns, mut said) = (0, 0, 0);
+        let mut sent = Vec::new();
+        for _ in 0..30 {
+            end.packet(PEER, &[0x60; 1400], 0);
+        }
+        while now < 2 * ROUND {
+            if now >= said {
+                end.heard(&peer_says(Slots(1 << 8), 0, now), now, true, None);
+                said = now + 100_000;
+            }
+            while end.next_event(now).is_some() {}
+            while let Some(s) = end.next_frame(now) {
+                end.sent(s.number, true);
+                sent.push(s.bytes.len());
+            }
+            turns += 1;
+            let next = if sleeps {
+                end.wakes_at(now).max(now + 1)
+            } else {
+                now + 100
+            };
+            now = next.min(said.max(now + 1));
+        }
+        sent.sort_unstable();
+        (sent, turns)
+    };
+    let ((awake, _), (asleep, turns)) = (run(false), run(true));
+    assert_eq!(awake, asleep);
+    assert!(turns < 300, "{turns}");
+}
+
+#[test]
+fn an_aggregate_gives_the_guest_its_own_packets_alone() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    events(&mut end, 0);
+    // One frame that holds one packet for the guest and one for another node.
+    let mut f = frame::write_data(ME, PEER, 0, &[]);
+    f.truncate(24);
+    f[0] = 0x88;
+    f.extend([0x80, 0]);
+    for to in [ME, Address([2, 0, 0, 0, 0, 9])] {
+        let body = &frame::write_data(to, PEER, 0, &[0x60; 40])[24..];
+        f.extend(to.0);
+        f.extend(PEER.0);
+        f.extend(56_u16.to_be_bytes());
+        f.extend(body);
+        f.extend([0, 0]);
+    }
+    let Is::Data(Data { packets, .. }) = frame::read(&f).unwrap().is else {
+        panic!()
+    };
+    assert_eq!(packets.len(), 2);
+    end.heard(&f, 1, true, None);
+    let packet = Event::Packet {
+        to: ME,
+        from: PEER,
+        packet: vec![0x60; 40],
+    };
+    assert_eq!(events(&mut end, 1), [packet]);
+}

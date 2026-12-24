@@ -1,0 +1,399 @@
+//! The link's frames on the air: 802.11 management action frames for its state, and 802.11 data
+//! frames for what its nodes send each other. A frame here starts at its frame control field and
+//! has no frame check sequence.
+
+use crate::bytes::{Address, Reader};
+use crate::element::{self, Broken, Element};
+
+/// The network every frame of the link names (the paper, section 5.2).
+pub const NETWORK: Address = Address([0x00, 0x25, 0x00, 0xff, 0x94, 0x73]);
+
+/// The front of an action frame's body: a vendor's action (127), Apple's identifier, the link's
+/// type (8) and the first version of its format (1.0).
+const ACTION: [u8; 6] = [127, 0x00, 0x17, 0xf2, 8, 0x10];
+/// Where the frame's kind is in its body.
+const KIND_AT: usize = 6;
+/// Where the time it was sent at is, after which the time it was written at follows.
+pub(crate) const SENT_AT: usize = 8;
+/// Where its elements start.
+pub(crate) const ELEMENTS_AT: usize = 16;
+/// The longest body taken, sent or heard: an 802.11 management frame's (IEEE 802.11, 9.2.4.7.1).
+pub const LONGEST_BODY: usize = 2304;
+
+/// The front of a data frame's body: SNAP with Apple's identifier and the link's protocol, then
+/// the two bytes the link's own header starts with, as Apple's devices send them.
+const DATA: [u8; 10] = [0xaa, 0xaa, 3, 0x00, 0x17, 0xf2, 8, 0, 3, 4];
+/// The one protocol the link carries, IPv6 (the paper, section 5.2).
+pub const IPV6: u16 = 0x86dd;
+/// The most a data frame carries: an IPv6 packet of an Ethernet interface's size.
+pub const LONGEST_PACKET: usize = 1500;
+/// The most frames taken out of one aggregate. An 802.11n receiver takes aggregates of 7,935 bytes
+/// at most, which hold no more of the smallest IPv6 packet's subframes.
+const MOST_AGGREGATED: usize = 128;
+
+/// The kind of the periodic action frame, which carries the timers.
+pub const PERIODIC: u8 = 0;
+/// The kind of the longer action frame, which carries the node's name and services too.
+pub const FULL: u8 = 3;
+
+/// Why a frame was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It isn't one of the link's, as most frames a radio hears.
+    NotTheLinks,
+    /// It is cut short.
+    Short,
+    /// Its elements don't add up.
+    Elements,
+    /// It is longer than any frame of its kind can be.
+    Long,
+    /// It carries a protocol other than IPv6, or the link's long header, which nothing here reads.
+    Protocol,
+}
+
+impl From<Broken> for Refused {
+    fn from(Broken: Broken) -> Refused {
+        Refused::Elements
+    }
+}
+
+/// An action frame of the link, as heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action<'a> {
+    /// Whom it is for.
+    pub to: Address,
+    /// Who sent it.
+    pub from: Address,
+    /// What kind it is: [`PERIODIC`], [`FULL`], or one not known here, which is the guest's to
+    /// read.
+    pub kind: u8,
+    /// When it was sent, in its sender's own microseconds.
+    pub sent: u32,
+    /// When it was written, in its sender's own microseconds.
+    pub written: u32,
+    /// Its body, from its category on.
+    pub body: &'a [u8],
+    /// Its elements. Each one's place is counted from the first element's start.
+    pub elements: Vec<Element<'a>>,
+}
+
+/// A data frame of the link, as heard: one Ethernet frame, or more where the sender put several
+/// in one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Data {
+    /// Who sent it.
+    pub from: Address,
+    /// Each frame's destination, and its IPv6 packet.
+    pub packets: Vec<(Address, Vec<u8>)>,
+}
+
+/// A frame of the link, as heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame<'a> {
+    /// Its number in its sender's order.
+    pub number: u16,
+    /// Whether its sender sent it before, having missed the acknowledgement. A radio may hand up
+    /// both.
+    pub again: bool,
+    /// What it is.
+    pub is: Is<'a>,
+}
+
+/// What a frame is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Is<'a> {
+    /// An action frame.
+    Action(Action<'a>),
+    /// A data frame.
+    Data(Data),
+}
+
+/// The front of an 802.11 frame with three addresses.
+struct Head {
+    control: [u8; 2],
+    to: Address,
+    from: Address,
+    network: Address,
+    number: u16,
+}
+
+fn head(r: &mut Reader<'_>) -> Option<Head> {
+    let control = r.array()?;
+    r.le16()?; // the time the sender keeps the air for
+    Some(Head {
+        control,
+        to: r.address()?,
+        from: r.address()?,
+        network: r.address()?,
+        number: r.le16()?,
+    })
+}
+
+/// Reads one frame a radio heard.
+pub fn read(bytes: &[u8]) -> Result<Frame<'_>, Refused> {
+    let mut r = Reader::new(bytes);
+    let h = head(&mut r).ok_or(Refused::NotTheLinks)?;
+    let [type_byte, flags] = h.control;
+    // Neither to nor from an access point, not a fragment, and not encrypted: the link has none.
+    if h.network != NETWORK || !h.from.is_one_node() || flags & 0b0100_0111 != 0 {
+        return Err(Refused::NotTheLinks);
+    }
+    let is = match type_byte {
+        0xd0 => Is::Action(action(h.to, h.from, r.rest())?),
+        0x08 => Is::Data(Data {
+            from: h.from,
+            packets: vec![(h.to, packet(r.rest())?)],
+        }),
+        0x88 => {
+            // The priority (4 bits), and whether several frames are in this one (bit 7).
+            let aggregate = r.le16().ok_or(Refused::Short)? & 0x80 != 0;
+            let packets = if aggregate {
+                aggregated(r)?
+            } else {
+                vec![(h.to, packet(r.rest())?)]
+            };
+            Is::Data(Data {
+                from: h.from,
+                packets,
+            })
+        }
+        _ => return Err(Refused::NotTheLinks),
+    };
+    Ok(Frame {
+        number: h.number,
+        again: flags & 0x08 != 0,
+        is,
+    })
+}
+
+/// Reads an action frame's body, from its category on.
+pub fn action(to: Address, from: Address, body: &[u8]) -> Result<Action<'_>, Refused> {
+    if !body.starts_with(&ACTION) {
+        return Err(Refused::NotTheLinks);
+    }
+    if body.len() > LONGEST_BODY {
+        return Err(Refused::Long);
+    }
+    let mut r = Reader::new(body);
+    r.take(KIND_AT).ok_or(Refused::Short)?;
+    let kind = r.u8().ok_or(Refused::Short)?;
+    r.u8().ok_or(Refused::Short)?;
+    Ok(Action {
+        to,
+        from,
+        kind,
+        sent: r.le32().ok_or(Refused::Short)?,
+        written: r.le32().ok_or(Refused::Short)?,
+        body,
+        elements: element::walk(r.rest())?,
+    })
+}
+
+/// The IPv6 packet in one data frame's body.
+fn packet(body: &[u8]) -> Result<Vec<u8>, Refused> {
+    let mut r = Reader::new(body);
+    if r.array() != Some(DATA) {
+        return Err(Refused::NotTheLinks);
+    }
+    r.le16().ok_or(Refused::Short)?; // the sender's count of its data frames
+    // Zeros, or the start of a longer header, which only some of Apple's own services send.
+    let long = r.le16().ok_or(Refused::Short)? != 0;
+    if long || r.be16().ok_or(Refused::Short)? != IPV6 {
+        return Err(Refused::Protocol);
+    }
+    if r.rest().len() > LONGEST_PACKET {
+        return Err(Refused::Long);
+    }
+    Ok(r.rest().to_vec())
+}
+
+/// The frames in an aggregate: each its two addresses, its length and its body, from a multiple of
+/// four bytes on.
+fn aggregated(mut r: Reader<'_>) -> Result<Vec<(Address, Vec<u8>)>, Refused> {
+    let mut packets = Vec::new();
+    while !r.is_empty() {
+        if packets.len() >= MOST_AGGREGATED {
+            return Err(Refused::Long);
+        }
+        let to = r.address().ok_or(Refused::Short)?;
+        r.address().ok_or(Refused::Short)?;
+        let len = usize::from(r.be16().ok_or(Refused::Short)?);
+        packets.push((to, packet(r.take(len).ok_or(Refused::Short)?)?));
+        // 14 bytes of head and the body, filled up to a multiple of four; the last needs none.
+        let fill = len.wrapping_add(14).wrapping_neg() & 3;
+        if r.take(fill).is_none() {
+            break;
+        }
+    }
+    Ok(packets)
+}
+
+/// The front of an 802.11 frame of the link's. The card numbers the frames it sends.
+fn begin(type_byte: u8, to: Address, from: Address, room: usize) -> Vec<u8> {
+    let mut b = Vec::with_capacity(room.saturating_add(24));
+    b.extend([type_byte, 0, 0, 0]);
+    for address in [to, from, NETWORK] {
+        b.extend(address.0);
+    }
+    b.extend([0, 0]);
+    b
+}
+
+/// The action frame with this body, which starts at its category.
+pub fn write_action(to: Address, from: Address, body: &[u8]) -> Vec<u8> {
+    let mut b = begin(0xd0, to, from, body.len());
+    b.extend(body);
+    b
+}
+
+/// The front of an action frame's body, its two times still zero: the elements follow it.
+pub fn begin_body(kind: u8) -> Vec<u8> {
+    let mut b = ACTION.to_vec();
+    b.extend([kind, 0]);
+    b.resize(ELEMENTS_AT, 0);
+    b
+}
+
+/// The data frame with this IPv6 packet, the sender's `count`th.
+pub fn write_data(to: Address, from: Address, count: u16, packet: &[u8]) -> Vec<u8> {
+    let mut b = begin(0x08, to, from, packet.len().saturating_add(16));
+    b.extend(DATA);
+    b.extend(count.to_le_bytes());
+    b.extend([0, 0]);
+    b.extend(IPV6.to_be_bytes());
+    b.extend(packet);
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Address = Address([2, 0, 0, 0, 0, 0xa]);
+    const B: Address = Address([2, 0, 0, 0, 0, 0xb]);
+
+    fn data(bytes: &[u8]) -> Data {
+        match read(bytes).unwrap().is {
+            Is::Data(d) => d,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_data_frame_is_the_published_bytes() {
+        let packet = [0x60, 0, 0, 0, 0, 0, 59, 64];
+        let frame = write_data(B, A, 0x0102, &packet);
+        #[rustfmt::skip]
+        let published = [
+            0x08, 0, 0, 0,
+            2, 0, 0, 0, 0, 0xb,
+            2, 0, 0, 0, 0, 0xa,
+            0x00, 0x25, 0x00, 0xff, 0x94, 0x73,
+            0, 0,
+            0xaa, 0xaa, 3, 0x00, 0x17, 0xf2, 8, 0,
+            3, 4, 0x02, 0x01, 0, 0, 0x86, 0xdd,
+            0x60, 0, 0, 0, 0, 0, 59, 64,
+        ];
+        assert_eq!(frame, published);
+        let d = data(&frame);
+        assert_eq!((d.from, d.packets), (A, vec![(B, packet.to_vec())]));
+    }
+
+    #[test]
+    fn an_action_frame_reads_back_with_its_elements() {
+        let mut body = begin_body(FULL);
+        element::add(&mut body, element::VERSION, &[0x34, 1]);
+        let frame = write_action(Address::ALL, A, &body);
+        assert_eq!(&frame[24..32], [127, 0x00, 0x17, 0xf2, 8, 0x10, 3, 0]);
+        let Is::Action(a) = read(&frame).unwrap().is else {
+            panic!()
+        };
+        assert_eq!((a.from, a.kind, a.body), (A, FULL, &body[..]));
+        assert_eq!(a.elements[0].value, [0x34, 1]);
+    }
+
+    #[test]
+    fn frames_that_are_not_the_link_s_are_left() {
+        let frame = write_data(B, A, 0, &[0x60; 40]);
+        assert!(read(&frame).is_ok());
+        // Another network, a group as the sender, an access point's frame, an encrypted one, a
+        // beacon.
+        for (at, value) in [(16, 0x02), (10, 0x03), (1, 0x01), (1, 0x40), (0, 0x80)] {
+            let mut f = frame.clone();
+            f[at] = value;
+            assert_eq!(read(&f), Err(Refused::NotTheLinks), "byte {at}");
+        }
+        assert_eq!(read(&frame[..23]), Err(Refused::NotTheLinks));
+    }
+
+    #[test]
+    fn a_frame_sent_again_says_so() {
+        let mut frame = write_data(B, A, 0, &[0x60; 40]);
+        frame[22..24].copy_from_slice(&0x1230_u16.to_le_bytes());
+        assert!(!read(&frame).unwrap().again);
+        frame[1] = 0x08;
+        let read = read(&frame).unwrap();
+        assert_eq!((read.again, read.number), (true, 0x1230));
+    }
+
+    /// An aggregate of these packets for B.
+    fn aggregate(packets: &[&[u8]]) -> Vec<u8> {
+        let mut f = begin(0x88, B, A, 0);
+        f.extend([0x80, 0]);
+        for p in packets {
+            while (f.len() - 26) % 4 != 0 {
+                f.push(0);
+            }
+            let body = &write_data(B, A, 0, p)[24..];
+            f.extend(B.0);
+            f.extend(A.0);
+            f.extend(u16::try_from(body.len()).unwrap().to_be_bytes());
+            f.extend(body);
+        }
+        f
+    }
+
+    #[test]
+    fn an_aggregate_gives_each_of_its_packets() {
+        let packets: [&[u8]; 3] = [&[0x60; 41], &[0x60; 40], &[0x60; 43]];
+        let got: Vec<_> = data(&aggregate(&packets))
+            .packets
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(got, packets);
+    }
+
+    #[test]
+    fn an_aggregate_of_too_many_is_refused() {
+        let one: &[u8] = &[0x60; 40];
+        assert_eq!(data(&aggregate(&vec![one; 128])).packets.len(), 128);
+        assert_eq!(read(&aggregate(&vec![one; 129])), Err(Refused::Long));
+    }
+
+    #[test]
+    fn a_packet_that_is_not_ipv6_or_is_too_long_is_refused() {
+        let mut f = write_data(B, A, 0, &[0x60; 40]);
+        f[38] = 8;
+        assert_eq!(read(&f), Err(Refused::Protocol));
+        let mut f = write_data(B, A, 0, &[0x60; 40]);
+        f[36] = 3;
+        assert_eq!(read(&f), Err(Refused::Protocol), "the long header");
+        assert_eq!(read(&write_data(B, A, 0, &[0; 1501])), Err(Refused::Long));
+    }
+
+    #[test]
+    fn no_cut_frame_makes_the_reader_panic() {
+        let mut body = begin_body(PERIODIC);
+        element::add(&mut body, element::TIMERS, &[0; 73]);
+        for frame in [
+            write_action(Address::ALL, A, &body),
+            write_data(B, A, 0, &[0x60; 40]),
+            aggregate(&[&[0x60; 40], &[0x60; 41]]),
+        ] {
+            for len in 0..frame.len() {
+                let _ = read(&frame[..len]);
+            }
+        }
+    }
+}
