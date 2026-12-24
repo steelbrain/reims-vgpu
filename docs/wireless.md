@@ -31,6 +31,8 @@ computer's:
 - If you disconnect in the VM from a network you joined there, your computer disconnects too. A
   network your computer joined stays, and the VM is back on it after half a second.
 - If you turn Wi-Fi off in the VM, your computer stays connected, and the VM stays off its network.
+- When you turn it on again, or restart the VM, the VM is on whatever network your computer is on, and
+  from then on treats it as one your computer joined, even if you had joined it in the VM.
 
 While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it comes back about
 5 seconds after the VM leaves Wi-Fi. Its SSH port and forwards work on either.
