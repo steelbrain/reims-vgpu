@@ -17,6 +17,10 @@
 //! makes. It does nothing by the clock but say every 5 s how a connection does, end a scan or a
 //! join that is not answered, and look for a service that has stopped.
 //!
+//! **A scan** is the radio's own once a minute at most while the host is on a network, and else
+//! answered with the networks Windows knows (`host`'s `Scans`): a scan costs some radios their
+//! link, which was measured on a Linux host alone.
+//!
 //! **Which radio.** The first, a connected one before an idle one. It is kept while it is there,
 //! unless it is idle and another is connected.
 //!

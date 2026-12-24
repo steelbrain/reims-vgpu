@@ -340,7 +340,7 @@ const NOTHING: [&str; 0] = [];
 
 #[test]
 fn a_scan() {
-    let mut played = Played::on(true);
+    let mut played = Played::on(false);
     let mut points = played.world.lock().points.clone();
     points.push(heard("Works", &[1]));
     points.push(heard("Attic", &[2]));
@@ -370,6 +370,73 @@ fn a_scan() {
     assert_eq!(played.reports(), NOTHING);
     played.later(6);
     assert_eq!(played.reports()[0], "heard Attic Loft Shed");
+}
+
+/// A scan takes the radio off its channel, and some lose the link by it
+#[test]
+fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {
+    let mut played = Played::on(true);
+    let asks = |played: &mut Played, name: Option<&str>| {
+        let name = name.map(|name| Name::new(name.as_bytes()).unwrap());
+        played.follower.scan(name.as_ref(), played.now);
+        let asked = played.asked().len();
+        if asked == 1 {
+            played.notice(Notice::Scanned);
+        }
+        let answer = ["heard Attic Loft Shed"];
+        assert_eq!(played.reports(), answer, "each has its answer");
+        asked
+    };
+    // macOS asks in parts, one after the other.
+    let first: Vec<usize> = (0..5)
+        .map(|_| {
+            played.now += Duration::from_secs(10);
+            asks(&mut played, None)
+        })
+        .collect();
+    assert_eq!(first, [1, 0, 0, 0, 0]);
+    // One that hides its name is looked for at once, and then no more often than the rest.
+    assert_eq!(asks(&mut played, Some("Cellar")), 1);
+    assert_eq!(asks(&mut played, Some("Loft")), 0, "one that is heard");
+    assert_eq!(asks(&mut played, Some("Barn")), 1, "another");
+    played.now += Duration::from_secs(59);
+    assert_eq!(asks(&mut played, Some("Cellar")), 0);
+    assert_eq!(asks(&mut played, None), 0);
+    played.now += Duration::from_secs(1);
+    assert_eq!(asks(&mut played, None), 1);
+
+    // Another program's scan counts too, also one that failed.
+    for notice in [Notice::Scanned, Notice::ScanFailed] {
+        played.now += Duration::from_secs(50);
+        played.notice(notice);
+        played.now += Duration::from_secs(50);
+        assert_eq!(asks(&mut played, None), 0);
+    }
+    // A network known from the list alone is joined.
+    played.join_with_key("Loft");
+    assert_eq!(played.asked(), ["connect Loft"]);
+}
+
+#[test]
+fn a_host_on_no_network_scans_each_time() {
+    let mut played = Played::on(false);
+    for _ in 0..3 {
+        played.scan();
+        assert_eq!(played.asked(), ["scan"]);
+        played.notice(Notice::Scanned);
+        assert_eq!(played.reports(), ["heard Attic Loft Shed"]);
+    }
+}
+
+#[test]
+fn a_scan_windows_refused_is_asked_for_again() {
+    let mut played = Played::on(true);
+    played.world.lock().fails.insert("scan", 87);
+    for _ in 0..2 {
+        played.scan();
+        assert_eq!(played.asked(), ["scan"]);
+        assert_eq!(played.reports(), ["scan failed"]);
+    }
 }
 
 /// A network macOS could not ask the key of is shown where the host is on it, and only there

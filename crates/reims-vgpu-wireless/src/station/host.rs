@@ -1,9 +1,12 @@
 //! What the radios of a host's own ([`Radio`]) have in common: how the station's calls reach the
-//! radio's thread, and what a network's channel, width and rate are told as.
+//! radio's thread, how often a host on a network scans, and what a network's channel, width and
+//! rate are told as.
 
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+#[cfg(any(windows, test))]
+use std::time::Duration;
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -131,6 +134,62 @@ impl<T: Word> Radio for Asker<T> {
 impl<T: Word> Drop for Asker<T> {
     fn drop(&mut self) {
         self.tell(T::END);
+    }
+}
+
+/// While the host is on a network, its radio leaves the channel for each scan, and some lose the
+/// link by it: an MT7921 did again and again, and had it back 7 s later each time. macOS asks for
+/// scans at short intervals and in parts, so for this long after one it is answered with what is
+/// known.
+#[cfg(any(windows, test))]
+const SCANS_APART: Duration = Duration::from_secs(60);
+
+/// When the radio scans for the guest.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(super) struct Scans {
+    /// When the radio was last asked for a scan or ended one, whoever wanted it.
+    scanned: Option<Instant>,
+    /// The names the radio was asked to look for in the last [`SCANS_APART`], and when.
+    sought: Vec<(Name, Instant)>,
+    /// A scan has been answered with what is known, which the log says once.
+    spared: bool,
+}
+
+#[cfg(any(windows, test))]
+impl Scans {
+    /// The radio has ended a scan, whoever wanted it.
+    pub(super) fn ended(&mut self, now: Instant) {
+        self.scanned = Some(now);
+    }
+
+    /// The radio did not take the last scan, or is another now: the next is asked for again.
+    pub(super) fn forget(&mut self) {
+        self.scanned = None;
+        self.sought.clear();
+    }
+
+    /// Whether the radio is to scan for the guest, which then counts as asked for. Where not, the
+    /// answer is what is known. While the host is `on` a network that is so for [`SCANS_APART`]
+    /// after the last scan, unless the name is one that was neither `heard` nor looked for in that
+    /// time: a person who joins a network that hides its name does not wait.
+    pub(super) fn due(&mut self, on: bool, name: Option<&Name>, heard: bool, now: Instant) -> bool {
+        let recent = |then: Instant| now.duration_since(then) < SCANS_APART;
+        self.sought.retain(|(_, sought)| recent(*sought));
+        let new = name.is_some_and(|name| {
+            let sought = self.sought.iter().any(|(sought, _)| sought == name);
+            !sought && !heard
+        });
+        if on && !new && self.scanned.is_some_and(recent) {
+            if !std::mem::replace(&mut self.spared, true) {
+                log::info!(target: "reims_vgpu::station",
+                    "station: the host is on a network: it scans for the guest once a minute at most");
+            }
+            return false;
+        }
+        self.scanned = Some(now);
+        self.sought.extend(name.map(|name| (name.clone(), now)));
+        true
     }
 }
 

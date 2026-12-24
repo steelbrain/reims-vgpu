@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::host::{Does, admits};
+use super::super::host::{Does, Scans, admits};
 use super::super::{
     Band, Connection, Join, JoinFailure, Key, Name, Network, Quality, Report, Reports, Security,
 };
@@ -103,6 +103,7 @@ pub(super) struct Follower {
     denied: bool,
     /// When the scan that runs is answered with what is known.
     scan: Option<Instant>,
+    scans: Scans,
     join: Option<Joining>,
     /// The profile of the connection the host had before the guest's joins, to go back to where
     /// they fail. It is kept until the host is connected again or the guest leaves, as a join may
@@ -130,6 +131,7 @@ impl Follower {
             quality: None,
             denied: false,
             scan: None,
+            scans: Scans::default(),
             join: None,
             earlier: None,
             back: None,
@@ -186,6 +188,7 @@ impl Follower {
         self.back = None;
         self.hosts = None;
         self.again = None;
+        self.scans.forget();
         if self.scan.take().is_some() {
             self.report(Report::ScanFailed);
         }
@@ -367,11 +370,13 @@ impl Follower {
         }
         match notice {
             Notice::Scanned => {
+                self.scans.ended(now);
                 if self.scan.take().is_some() {
                     self.networks(now);
                 }
             }
             Notice::ScanFailed => {
+                self.scans.ended(now);
                 if self.scan.take().is_some() {
                     self.report(Report::ScanFailed);
                 }
@@ -757,10 +762,28 @@ impl Follower {
 impl Does for Follower {
     fn scan(&mut self, name: Option<&Name>, now: Instant) {
         self.scan = None;
-        let name = name.map(Name::bytes).filter(|name| !name.is_empty());
+        let name = name.filter(|name| !name.bytes().is_empty());
+        // Also while it is about to be.
+        let on = self.told.is_some()
+            || self.join.is_some()
+            || self.back.is_some()
+            || self.hosts.is_some();
+        let heard = name.is_some_and(|name| {
+            let points = self.points(now).unwrap_or_default();
+            let mut offered = points.iter().filter(|heard| heard.offered);
+            offered.any(|heard| heard.network.name == *name)
+        });
+        if !self.scans.due(on, name, heard, now) {
+            self.networks(now);
+            return;
+        }
+        let name = name.map(Name::bytes);
         match self.ask(now, |calls, radio| calls.scan(radio, name)) {
             Ok(()) => self.scan = Some(now + SCAN_WITHIN),
-            Err(code) => self.unscanned(code),
+            Err(code) => {
+                self.scans.forget();
+                self.unscanned(code);
+            }
         }
     }
 
