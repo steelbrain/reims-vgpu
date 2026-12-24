@@ -58,9 +58,9 @@ const ALONE: u16 = 0x600;
 /// An interface's flags: it is up, and asks for no one's address.
 const UP: u32 = 1;
 const NO_ARP: u32 = 0x80;
-/// The beacon's time, in TU, and how many beacons apart frames for a group may go: each, as some
-/// cards send those right after a beacon alone.
-const BEACON: u16 = 100;
+/// The time from one beacon to the next, in TU: the longest the kernel takes, ten seconds. No node
+/// of the link's reads them, and an access point has to have some.
+const BEACON: u16 = 10_000;
 /// The rates each node has, 6 to 54 Mbit/s in halves of one: those of both bands.
 const RATES: [u8; 8] = [0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108];
 /// The group's name, which its beacon leaves out. Wi-Fi Direct's all begin so.
