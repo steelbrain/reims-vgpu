@@ -76,6 +76,30 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // a refusal or a reset; a write to a stopped device counts for nothing.
 #define RWL_REG_LINK 36
 
+// Reads what the device offers beside the Wi-Fi, a bit each (`RWL_FEATURE_*`). It read 0 before
+// there was any.
+#define RWL_REG_FEATURES 40
+
+// The low half of the AWDL side's [`RwlConfig`]'s address in the guest's memory.
+#define RWL_REG_AWDL_CONFIG_LO 64
+
+// The high half of it.
+#define RWL_REG_AWDL_CONFIG_HI 68
+
+// Written, starts or stops the AWDL side (`RWL_CONTROL_*`), before the write completes. It starts
+// only where [`RWL_FEATURE_AWDL`] is set, and whether or not the Wi-Fi side runs.
+#define RWL_REG_AWDL_CONTROL 72
+
+// Reads the AWDL side's state, one of `RWL_STATUS_*`.
+#define RWL_REG_AWDL_STATUS 76
+
+// Written, wakes the AWDL side for each ring whose bit is set (`1 << RWL_RING_*`). Both sides wake
+// the guest by the one interrupt.
+#define RWL_REG_AWDL_DOORBELL 80
+
+// A bit of [`RWL_REG_FEATURES`]: the host's radio can do AWDL, and the `RWL_REG_AWDL_*` are there.
+#define RWL_FEATURE_AWDL 1
+
 // What [`RWL_REG_MAGIC`] reads: "RWLN".
 #define RWL_MAGIC 1313625938
 
@@ -270,6 +294,106 @@ static inline int rwl_passed(uint32_t at, uint32_t now, uint32_t before)
 // The link went down: the guest turned its Wi-Fi off.
 #define RWL_DOWN_POWER 2
 
+// An AWDL request: turn it on or off. `RwlAwdlPower`. Off forgets all that was asked since it was
+// turned on, and is how the guest changes its address.
+#define RWL_AWDL_REQUEST_POWER 1
+
+// An AWDL request: the periodic synchronisation frame's records from now on. `RwlAwdlTemplate`,
+// then the records; none ends the frame.
+#define RWL_AWDL_REQUEST_TEMPLATE 2
+
+// An AWDL request: the master indication frame's records from now on, which the host repeats.
+// `RwlAwdlRepeat`, then the records; none ends the frame.
+#define RWL_AWDL_REQUEST_REPEAT 3
+
+// An AWDL request: send one action frame. `RwlAwdlSend`, then its records.
+// [`RWL_AWDL_EVENT_SENT`] answers it.
+#define RWL_AWDL_REQUEST_SEND 4
+
+// An AWDL request: whose clock to follow, and what the frames say of the election. `RwlAwdlRole`.
+#define RWL_AWDL_REQUEST_ROLE 5
+
+// An AWDL request: where to be in each of the 16 windows. `RwlAwdlSequence`.
+#define RWL_AWDL_REQUEST_SEQUENCE 6
+
+// An AWDL event: AWDL came on, or could not, or ended. `RwlAwdlState`.
+#define RWL_AWDL_EVENT_STATE 1
+
+// An AWDL event: an action frame the host heard. `RwlAwdlFrame`, then its body, from the category
+// byte on.
+#define RWL_AWDL_EVENT_FRAME 2
+
+// An AWDL event: the clock of the windows, whenever it changed and once a second. `RwlAwdlClock`.
+#define RWL_AWDL_EVENT_CLOCK 3
+
+// An AWDL event: what became of the frame [`RWL_AWDL_REQUEST_SEND`] `id` names, or that the host
+// could not take the records of a template or repeat of that `id`. `RwlAwdlSent`.
+#define RWL_AWDL_EVENT_SENT 4
+
+// The most bytes of records behind an [`RwlAwdlTemplate`].
+#define RWL_AWDL_TEMPLATE_MAX 1828
+
+// The most bytes of records behind an [`RwlAwdlRepeat`] or an [`RwlAwdlSend`].
+#define RWL_AWDL_RECORDS_MAX 1200
+
+// The most bytes of a body behind an [`RwlAwdlFrame`].
+#define RWL_AWDL_BODY_MAX 2304
+
+// The longest AWDL request, which its request ring's slots are at least as large as.
+#define RWL_AWDL_REQUEST_MAX 1848
+
+// The longest AWDL event, which its event ring's slots are at least as large as.
+#define RWL_AWDL_EVENT_MAX 2344
+
+// The windows of one round, each 64 TU long, a TU being 1024 microseconds.
+#define RWL_AWDL_WINDOWS 16
+
+// AWDL is on.
+#define RWL_AWDL_ON 0
+
+// AWDL is off, as the guest asked.
+#define RWL_AWDL_OFF 1
+
+// AWDL is off: the host's radio cannot do it now, for its own connection or another VM.
+#define RWL_AWDL_BUSY 2
+
+// AWDL is off: the host does not let the VM have it, or failed at it.
+#define RWL_AWDL_REFUSED 3
+
+// The guest's clock is the one others follow.
+#define RWL_AWDL_MASTER 1
+
+// The guest follows `master`'s clock.
+#define RWL_AWDL_SLAVE 2
+
+// Send it as soon as the radio can.
+#define RWL_AWDL_SEND_NOW 0
+
+// Send it in the window [`RwlAwdlSend`] names.
+#define RWL_AWDL_SEND_WINDOW 1
+
+// Send it when the peer it is for is next where the host is, which waits for a peer not heard yet.
+#define RWL_AWDL_SEND_PEER 2
+
+// It left, and the peer acknowledged it, if it was for one.
+#define RWL_AWDL_SENT_OK 0
+
+// It left, and no peer acknowledged it.
+#define RWL_AWDL_SENT_UNHEARD 1
+
+// It did not leave in the time it had.
+#define RWL_AWDL_SENT_EXPIRED 2
+
+// The host could not read its records, or the radio did not take it.
+#define RWL_AWDL_SENT_REFUSED 3
+
+// A bit of [`RwlAwdlFrame`]'s `flags`: `time` is the radio's own, not the host's as it read the
+// frame.
+#define RWL_AWDL_FRAME_EXACT 1
+
+// A bit of [`RwlAwdlFrame`]'s `flags`: its sender had sent it before.
+#define RWL_AWDL_FRAME_RETRY 2
+
 // What every record starts with.
 typedef struct {
   // `RWL_REQUEST_*` or `RWL_EVENT_*`.
@@ -291,6 +415,146 @@ typedef struct {
   // 0.
   uint16_t reserved;
 } RwlAddress;
+
+// Where a node is in a window.
+typedef struct {
+  // The primary channel's number, 0 for nowhere.
+  uint8_t channel;
+  // `RWL_BAND_*`.
+  uint8_t band;
+  // The width in MHz.
+  uint16_t width;
+} RwlAwdlChannel;
+
+// [`RWL_AWDL_EVENT_CLOCK`]. Window `n` starts `(n - window) * 65536` microseconds after `start`.
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // The AWDL clock as the host wrote this ([`RwlAwdlFrame`]'s `time`), by which the guest knows
+  // how `start` lies on its own.
+  uint64_t now;
+  // When window `window` starts or started, on the same clock.
+  uint64_t start;
+  // That window's number, whose low four bits are its place in the round. The number macOS and
+  // the frames count by is four times this one in 16 bits, so it wraps at 16384.
+  uint32_t window;
+  // Whose clock this is.
+  uint8_t master[6];
+  // 0.
+  uint16_t reserved;
+  // Where the host is in each window of a round.
+  RwlAwdlChannel windows[RWL_AWDL_WINDOWS];
+} RwlAwdlClock;
+
+// [`RWL_AWDL_EVENT_FRAME`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // When it arrived, on the AWDL clock: microseconds since AWDL came on, which never step back.
+  uint64_t time;
+  // Where it was heard.
+  RwlAwdlChannel channel;
+  // Its signal in dBm, or 0 where the host's radio does not say.
+  int16_t signal;
+  // Who sent it.
+  uint8_t from[6];
+  // `RWL_AWDL_FRAME_*`, a bit each.
+  uint32_t flags;
+} RwlAwdlFrame;
+
+// [`RWL_AWDL_REQUEST_POWER`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // 1: on, 0: off.
+  uint32_t on;
+  // The AWDL interface's address while it is on.
+  uint8_t address[6];
+  // 0.
+  uint16_t reserved;
+} RwlAwdlPower;
+
+// [`RWL_AWDL_REQUEST_REPEAT`]. Headers and the synchronisation record as in [`RwlAwdlTemplate`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // How long after a window's start the frame goes out, in microseconds.
+  uint32_t offset;
+  // The windows it goes out in, a bit each.
+  uint32_t windows;
+} RwlAwdlRepeat;
+
+// [`RWL_AWDL_REQUEST_ROLE`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // [`RWL_AWDL_MASTER`] or [`RWL_AWDL_SLAVE`].
+  uint32_t role;
+  // Whose clock the guest follows: its own address as a master.
+  uint8_t master[6];
+  // The master at the top of the tree.
+  uint8_t top[6];
+} RwlAwdlRole;
+
+// [`RWL_AWDL_REQUEST_SEND`], whose `id` the guest gives. The host adds no record to the guest's.
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // Whom it is for; the broadcast address for all.
+  uint8_t to[6];
+  // The action frame's subtype.
+  uint8_t subtype;
+  // `RWL_AWDL_SEND_*`.
+  uint8_t when;
+  // With [`RWL_AWDL_SEND_WINDOW`], the window's number.
+  uint32_t window;
+  // With [`RWL_AWDL_SEND_WINDOW`], how long after its start, in microseconds.
+  uint32_t offset;
+  // After how many microseconds it is worth nothing any more; 0: the host's own limit.
+  uint32_t within;
+} RwlAwdlSend;
+
+// [`RWL_AWDL_EVENT_SENT`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // `RWL_AWDL_SENT_*`.
+  uint32_t result;
+} RwlAwdlSent;
+
+// [`RWL_AWDL_REQUEST_SEQUENCE`]. The host may be on one channel, in more or fewer windows than
+// asked: [`RwlAwdlClock`] says where.
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // The channel the election is held on.
+  RwlAwdlChannel master;
+  // Each window's.
+  RwlAwdlChannel windows[RWL_AWDL_WINDOWS];
+} RwlAwdlSequence;
+
+// [`RWL_AWDL_EVENT_STATE`].
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // `RWL_AWDL_ON` to [`RWL_AWDL_REFUSED`].
+  uint32_t state;
+  // The address in use, as the guest asked. With [`RWL_AWDL_REFUSED`], the only one the host's
+  // radio could serve, or 0 where the address is not why.
+  uint8_t address[6];
+  // 0.
+  uint16_t reserved;
+} RwlAwdlState;
+
+// [`RWL_AWDL_REQUEST_TEMPLATE`]. As it sends the frame, the host puts the 802.11 and action headers
+// before the guest's records, and a synchronisation record of its own where they have none. In that
+// record it writes the time and the windows it really serves; every other byte stays the guest's.
+typedef struct {
+  // The header.
+  RwlHeader header;
+  // How often the frame goes out, in TU.
+  uint32_t period;
+} RwlAwdlTemplate;
 
 // One ring, as the guest describes it.
 typedef struct {
