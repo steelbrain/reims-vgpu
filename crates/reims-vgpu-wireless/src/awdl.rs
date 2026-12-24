@@ -790,7 +790,10 @@ impl State {
             ("events the guest left", c.events),
             ("the guest's frames while AWDL was off", self.early),
             ("the guest's frames too short for a header", c.guest_short),
-            ("the guest's frames that aren't plain IPv6", c.guest_protocol),
+            (
+                "the guest's frames that aren't plain IPv6",
+                c.guest_protocol,
+            ),
             ("the guest's frames from another address", c.guest_source),
             ("the guest's packets of a wrong length", c.guest_length),
             ("the guest's packets past the queue", c.full),

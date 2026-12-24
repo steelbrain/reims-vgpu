@@ -396,7 +396,11 @@ fn a_guest_s_frame_that_can_t_go_is_counted_by_its_cause() {
     };
     let packet = [0x60; 60];
     // A frame with the link's own header in it, as macOS 13 hands them over: a length for a type.
-    let mut wrapped = frame(ME, 68, &[0xaa, 0xaa, 3, 0x00, 0x17, 0xf2, 8, 0, 3, 4, 0, 0, 0, 0]);
+    let mut wrapped = frame(
+        ME,
+        68,
+        &[0xaa, 0xaa, 3, 0x00, 0x17, 0xf2, 8, 0, 3, 4, 0, 0, 0, 0],
+    );
     wrapped.extend([0x86, 0xdd]);
     wrapped.extend(packet);
     for bad in [
