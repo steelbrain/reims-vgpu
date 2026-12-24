@@ -654,16 +654,34 @@ If you write the program, compile with `MPSGraphOptimizationLevel0`, or use macO
 
 ## macOS 13 installed with the offline installer doesn't reach the desktop
 
-If you chose the offline installer for macOS 13 (`--macos 13.7.8 --offline`, or Offline in the create
-form), macOS installs, but it can't make your account's home folder. Setup Assistant takes your name
-and password and then stays on Select Your Time Zone. After a restart, the login window takes your
-password and shows only a spinner. macOS's own installer marks the top of the disk as protected, and
-macOS then refuses new folders in Users and in Volumes, so discs, disk images and files you send
-don't show up in Finder either. We saw all this on macOS 13.7.8.
+If you chose the offline installer for macOS 13 (`--macos 13.7.8 --offline`, or Offline in the
+create form), macOS installs, but it can't make your account's home folder. Setup Assistant takes
+your name and password and then stays on Select Your Time Zone. After a restart, the login window
+takes your password and shows only a spinner. macOS's own installer marks the top of the disk as
+protected, and macOS then refuses new folders in Users and in Volumes, so discs, disk images and
+files you send don't show up in Finder either. We saw all this on macOS 13.7.8.
 
-Updating macOS doesn't mend it: the folders were still protected after an update to macOS 26.7.5.
-macOS 11, 12, 14, 15 and 26 don't have this problem when installed the same way, so use one of those
-until it's fixed. We haven't tried macOS 13 with the online installer, which is the default.
+You can repair such a VM, and keep the account you made:
+
+1. Shut it down, with Shut Down in the login window or `reims-ctl stop NAME`.
+2. Run `reims-ctl update-opencore NAME --boot-selection`, and start the VM. A row of disks comes up
+   for a few seconds: pick Recovery 13.7.8 with the arrow keys and press Return.
+3. In Recovery, open Terminal from the Utilities menu, and run this, with your disk's name in place
+   of Macintosh HD if you gave it another:
+
+   ```sh
+   cd "/Volumes/Macintosh HD - Data" && chflags norestricted . Applications Library Users Volumes private cores home mnt opt sw
+   ```
+
+4. Run `reboot`, wait for the login window and log in. macOS makes your home folder now, asks the
+   rest of its questions and shows the desktop.
+
+To start without that row of disks again, shut the VM down and run
+`reims-ctl update-opencore NAME --boot-selection false`.
+
+Updating macOS doesn't repair it: the folders were still protected after an update to macOS 26.7.5.
+macOS 11, 12, 14, 15 and 26 don't have this problem when installed the same way. We haven't tried
+macOS 13 with the online installer, which is the default.
 
 ## A macOS debug kernel may not start on an AMD host
 
@@ -966,12 +984,11 @@ If an older reims-ctl made your Intel Mac VM, macOS gets offered its updates onl
 resuming a suspended VM. Before you install one, shut the VM down and run `reims-ctl snapshot take
 NAME`, as only a snapshot, not a suspend, lets you go back to the macOS you had.
 
-We've installed updates this way on macOS 15 and macOS 26, and gone from macOS 15.8.2 to 26.7.5,
-which Software Update offers on macOS 15 as the next macOS. We haven't tried macOS 13 and 14. After
-the step to macOS 26, macOS restarts and shows a progress bar for about ten minutes, so leave the
-VM running until it's done. After an update, macOS may ask for your password and a few questions,
-among them your Apple Account, which you can skip: choose Other Sign-In Options, then Sign in Later
-in Settings.
+We've installed updates this way on macOS 14, 15 and 26, and gone from macOS 13.7.8 and 15.8.2 to
+26.7.5, which Software Update offers there as the next macOS. After the step to macOS 26, macOS
+restarts and shows a progress bar for about ten minutes, so leave the VM running until it's done.
+After an update, macOS may ask for your password and a few questions, among them your Apple Account,
+which you can skip: choose Other Sign-In Options, then Sign in Later in Settings.
 
 ## An Intel Mac VM on vmware-svga isn't offered macOS updates
 

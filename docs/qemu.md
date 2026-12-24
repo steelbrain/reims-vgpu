@@ -2718,6 +2718,11 @@ exits, and launchd starts it again every 10 s, while the apps wait on it.
 Nothing of ours takes part: the same disk does this with no kexts of ours
 loaded.
 
+The flag comes from the disk's install: an offline install of macOS 13 leaves
+it on the Data volume and on /Users, and what is made in there takes it
+([known-issues.md](known-issues.md), "macOS 13 installed with the offline
+installer doesn't reach the desktop", which has the repair from Recovery).
+
 Spot it with `ls -lOd ~ ~/Library`: the flags column reads `restricted`
 where a user's own directories show `-`. The owner can be right, the user
 itself, all the same. With SIP on, nothing clears the flag: `sudo chown -R`
