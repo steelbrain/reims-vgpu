@@ -438,3 +438,42 @@ fn the_hypervisor_platform_is_turned_on_once() {
     told(&mut desk, Event::Checks(checks_of(&[off])));
     assert!(!desk.board().checks.unwrap()[0].can_turn_on);
 }
+
+/// The screen that shows is looked at often while its VM starts, seldom from then on, and without
+/// the focus not at all by then; and none where none shows.
+#[test]
+fn the_screen_that_shows_is_looked_at_again() {
+    let _env = Env::new("desktop-watch");
+    let (mut desk, _rx) = session(linux());
+    let ago = |d: Duration| Instant::now().checked_sub(d).unwrap();
+    assert_eq!(desk.next_picture(), None);
+    let sight = Sight {
+        vm: "tahoe".into(),
+        most: (640, 400),
+    };
+    told(&mut desk, Event::Ask(Ask::Watch(Some(sight.clone()))));
+    assert_eq!(desk.next_picture(), None, "it does not run");
+    desk.seen.insert("tahoe".into(), (7, Instant::now()));
+    assert_eq!(desk.next_picture(), Some(Duration::ZERO), "none yet");
+    desk.pictured = Some(Instant::now());
+    let soon = desk.next_picture().unwrap();
+    assert!(!soon.is_zero() && soon <= WHILE_IT_STARTS);
+    // It started a while ago.
+    desk.seen.insert("tahoe".into(), (7, ago(STARTS_FOR)));
+    assert!(desk.next_picture().unwrap() > WHILE_IT_STARTS);
+    told(&mut desk, Event::Ask(Ask::Focus(false)));
+    assert_eq!(desk.next_picture(), None);
+    // Back to the window: at once.
+    told(&mut desk, Event::Ask(Ask::Focus(true)));
+    assert_eq!(desk.next_picture(), Some(Duration::ZERO));
+    desk.pictured = Some(Instant::now());
+    // A window of another size waits for the next.
+    let wide = Sight {
+        most: (1280, 800),
+        ..sight
+    };
+    told(&mut desk, Event::Ask(Ask::Watch(Some(wide))));
+    assert!(!desk.next_picture().unwrap().is_zero());
+    told(&mut desk, Event::Ask(Ask::Watch(None)));
+    assert_eq!(desk.next_picture(), None);
+}

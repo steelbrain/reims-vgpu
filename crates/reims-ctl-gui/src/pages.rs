@@ -197,7 +197,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     add("22-vm-off", installed(false), &same);
     let mut said = installed(true);
     said.status = Some(("tahoe is running; its window is open".into(), Tone::Ok));
-    add("23-vm-running", said, &pictured);
+    add("23-vm-running", said.clone(), &pictured);
     add("24-vm-advanced", installed(false), &|a| a.advanced = true);
     let mut trouble = installed(false);
     if let Some(more) = &mut trouble.vms[0].more {
@@ -207,6 +207,10 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         );
     }
     add("25-vm-problem", trouble, &same);
+    add("27-vm-wide", said, &|a| {
+        pictured(a);
+        a.size = Size::new(1920.0, 1080.0);
+    });
     add("26-vm-narrow", installing(true), &|a| {
         pictured(a);
         a.size = Size::new(780.0, 540.0);
@@ -443,6 +447,30 @@ mod tests {
         click(&mut app, "This computer");
         click(&mut app, "Discard");
         assert_eq!(app.page, Page::Host);
+    }
+
+    /// The screen of a VM that runs is watched while its page shows, at the size it has there.
+    #[test]
+    fn the_screen_is_watched_while_it_shows() {
+        let mut a = app(installed(true), Mode::Dark);
+        let _ = a.update(Message::Scaled(2.0));
+        let small = a.sight.clone().unwrap();
+        assert_eq!(small.vm, "tahoe");
+        let _ = a.update(Message::Resized(Size::new(1920.0, 1080.0)));
+        let large = a.sight.clone().unwrap();
+        assert!(large.most.0 > small.most.0 && large.most.1 > small.most.1);
+        let _ = a.update(Message::Page(Page::Host));
+        assert!(a.sight.is_none());
+        let _ = a.update(Message::Page(Page::Vm));
+        assert!(a.sight.is_some());
+        let _ = a.update(Message::Focused(false));
+        let _ = a.update(Message::Minimized(Some(true)));
+        assert!(a.sight.is_none());
+        let _ = a.update(Message::Focused(true));
+        assert!(a.sight.is_some());
+        a.told(installed(false));
+        let _ = a.update(Message::Entered);
+        assert!(a.sight.is_none());
     }
 
     /// A VM whose folder is gone has the way off the list in sight.

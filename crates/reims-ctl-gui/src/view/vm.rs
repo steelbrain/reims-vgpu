@@ -10,7 +10,7 @@ use crate::icon::{self, Icon};
 use crate::theme::{self, MONO, STRONG, tones};
 use crate::widget::{Look as Button, press};
 use iced::widget::{column, container, image, row, space, text};
-use iced::{Center, Color, Element, Fill, FillPortion, Theme, border};
+use iced::{Center, Color, Element, Fill, FillPortion, Size, Theme, border};
 use reims_ctl::desktop::{Ask, Card, Look, More, VmCommand};
 
 /// What is offered beside the main thing to do, in this order, with the icon and label of each.
@@ -67,18 +67,63 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let screen = screen(app, card);
     all = match guide {
         // Beside the screen where there is room, as the steps are followed in it.
-        Some(guide) if app.size.width >= 1060.0 => all.push(
+        Some(guide) if beside_it(app) => all.push(
             row![
                 container(screen).width(FillPortion(5)),
                 container(guide).width(FillPortion(4))
             ]
-            .spacing(18),
+            .spacing(GAP),
         ),
         Some(guide) => all.push(guide).push(screen),
         None => all.push(screen),
     };
     all = all.push(beside(card)).push(rest(app, card, more));
-    super::page(head.into(), all.into(), None)
+    super::page_of(width(app, card), head.into(), all.into(), None)
+}
+
+/// The space between the screen and the steps beside it.
+const GAP: f32 = 18.0;
+/// The screen's frame about a picture.
+const FRAME: f32 = 4.0;
+
+/// Whether the steps of the install have room beside the screen.
+fn beside_it(app: &App) -> bool {
+    app.size.width >= 1060.0
+}
+
+fn guided(card: &Card) -> bool {
+    card.more.as_ref().is_some_and(|m| m.guide.is_some())
+}
+
+/// The most height the screen has: what leaves what there is to do with the VM in sight below it.
+fn height(app: &App) -> f32 {
+    (app.size.height - 330.0).max(250.0)
+}
+
+/// How wide the page is: a wide window has the screen as large as its height takes, and the rest
+/// with it.
+fn width(app: &App, card: &Card) -> f32 {
+    let all = app.size.width - SIDE - 2.0 * EDGE;
+    let wanted = if guided(card) && beside_it(app) {
+        1200.0
+    } else if card.running {
+        let shape = |p: &crate::app::Picture| p.size.0 as f32 / p.size.1.max(1) as f32;
+        let shape = app.picture.as_ref().map_or(1.6, shape).clamp(1.5, 2.4);
+        (height(app) - 2.0 * FRAME) * shape + 2.0 * FRAME
+    } else {
+        PAGE
+    };
+    wanted.max(PAGE).min(all.max(1.0))
+}
+
+/// How large a picture of the VM's screen is at the most.
+pub fn picture_room(app: &App, card: &Card) -> Size {
+    let width = width(app, card);
+    let width = match guided(card) && beside_it(app) {
+        true => (width - GAP) * 5.0 / 9.0,
+        false => width,
+    };
+    Size::new(width - 2.0 * FRAME, height(app) - 2.0 * FRAME)
 }
 
 /// Its state, and its size.
@@ -164,12 +209,11 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
             .into()
         }
     };
-    // As high as leaves what there is to do with the VM in sight below it.
     // A picture's corners stay inside the frame's round ones.
     let framed = container(shown)
         .width(Fill)
-        .padding(if picture.is_some() { 4 } else { 0 })
-        .max_height((app.size.height - 330.0).max(250.0))
+        .padding(if picture.is_some() { FRAME } else { 0.0 })
+        .max_height(height(app))
         .style(|theme: &Theme| container::Style {
             background: Some(theme::SCREEN.into()),
             border: border::rounded(10).width(1).color(tones(theme).line),
@@ -178,15 +222,10 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let mut all = column![framed].spacing(8);
     if card.running && matches!(card.look, Look::Running | Look::Paused) {
         let said = match picture {
-            Some(_) => {
-                "Its screen, as it was when you came to this page. You use it in its own window."
-            }
+            Some(_) => "Its screen, looked at now and then. You use it in its own window.",
             None => "You use it in its own window.",
         };
-        let refresh = Ask::Picture {
-            vm: card.name.clone(),
-            asked: true,
-        };
+        let refresh = Ask::Picture(card.name.clone());
         all = all.push(
             row![
                 small(said).width(Fill),

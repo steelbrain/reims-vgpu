@@ -7,7 +7,9 @@ use iced::futures::{SinkExt, StreamExt, channel::mpsc};
 use iced::theme::Mode;
 use iced::widget::{image, operation, text_editor};
 use iced::{Element, Event, Size, Subscription, Task, Theme, event, keyboard, window};
-use reims_ctl::desktop::{self, Ask, Board, Dialog, Field, Form, Purpose, Session, TextOf, Value};
+use reims_ctl::desktop::{
+    self, Ask, Board, Dialog, Field, Form, Look, Purpose, Session, Sight, TextOf, Value,
+};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -91,6 +93,10 @@ pub enum Message {
     Focused(bool),
     Opened(window::Id, Size),
     Resized(Size),
+    /// How many pixels of the screen one of the window's is.
+    Scaled(f32),
+    /// Whether the window is minimized, where the system says.
+    Minimized(Option<bool>),
     /// The mouse came to the window.
     Entered,
     CloseAsked,
@@ -137,6 +143,11 @@ pub struct App {
     pub leaving: Option<Box<Message>>,
     pub size: Size,
     window: Option<window::Id>,
+    scale: f32,
+    focused: bool,
+    minimized: bool,
+    /// The VM's screen that shows, as last told the session, which takes its pictures.
+    pub sight: Option<Sight>,
     /// The program to run in this one's place, once the window closed.
     pub next: Option<PathBuf>,
 }
@@ -146,7 +157,8 @@ impl App {
         let app = App {
             every: desktop::every_option(),
             size: WINDOW,
-            window: None,
+            scale: 1.0,
+            focused: true,
             ..App::default()
         };
         (app, iced::system::theme().map(Message::Mode))
@@ -179,6 +191,32 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.take(message);
+        let sight = self.in_sight();
+        if sight != self.sight {
+            self.ask(Ask::Watch(sight.clone()));
+            self.sight = sight;
+        }
+        task
+    }
+
+    /// The VM's screen that the window shows, and the pixels it has for it.
+    fn in_sight(&self) -> Option<Sight> {
+        let b = self.board.as_ref()?;
+        if self.minimized || self.page != Page::Vm || b.dialog.is_some() {
+            return None;
+        }
+        let card = view::selected(b)?;
+        let shows = matches!(card.look, Look::Running | Look::Paused);
+        let room = view::vm::picture_room(self, card);
+        let pixels = |side: f32| (side * self.scale.max(1.0)).round() as u32;
+        shows.then(|| Sight {
+            vm: card.name.clone(),
+            most: (pixels(room.width), pixels(room.height)),
+        })
+    }
+
+    fn take(&mut self, message: Message) -> Task<Message> {
         // One that was minimized comes back, for what it may ask.
         let shown = match (&message, self.window) {
             (Message::CloseAsked, Some(id)) => window::minimize(id, false),
@@ -201,6 +239,12 @@ impl App {
                     size: (p.width, p.height),
                     image: image::Handle::from_rgba(p.width, p.height, p.rgba),
                 });
+                // One without the focus may be minimized by now, which no event says.
+                if !self.focused
+                    && let Some(id) = self.window
+                {
+                    return window::is_minimized(id).map(Message::Minimized);
+                }
             }
             Message::Told(desktop::Update::Ended(next)) => {
                 self.next = next;
@@ -223,8 +267,7 @@ impl App {
                 if self.board.as_ref().is_some_and(|b| b.dialog.is_some()) {
                     self.ask(Ask::Close);
                 }
-                self.ask(Ask::Select(name.clone()));
-                self.picture_of(name);
+                self.ask(Ask::Select(name));
             }
             Message::Text(key, text) => {
                 if let Some(f) = &mut self.filling {
@@ -287,25 +330,24 @@ impl App {
             }
             Message::Key(k) => return self.key(k),
             Message::Focused(on) => {
+                self.focused = on;
+                self.minimized &= !on;
                 self.ask(Ask::Focus(on));
-                if on
-                    && let Some(b) = &self.board
-                    && let Some(vm) = &b.selected
-                {
-                    self.picture_of(vm.clone());
-                }
             }
             Message::Opened(id, s) => {
                 #[cfg(target_os = "macos")]
                 crate::quit::closes_the_window();
                 self.window = Some(id);
                 self.size = s;
-                return window::monitor_size(id).then(move |screen| match screen {
+                let fit = window::monitor_size(id).then(move |screen| match screen {
                     Some(screen) if !fits(screen) => window::maximize(id, true),
                     _ => Task::none(),
                 });
+                return Task::batch([fit, window::scale_factor(id).map(Message::Scaled)]);
             }
             Message::Resized(s) => self.size = s,
+            Message::Scaled(s) => self.scale = s,
+            Message::Minimized(m) => self.minimized = m == Some(true),
             Message::Entered => self.ask(Ask::Look),
             Message::CloseAsked => match &self.session {
                 Some(s) => {
@@ -316,11 +358,6 @@ impl App {
             },
         }
         Task::none()
-    }
-
-    /// Has the screen of the VM `vm` taken, with no word where that can't be.
-    fn picture_of(&self, vm: String) {
-        self.ask(Ask::Picture { vm, asked: false });
     }
 
     /// Whether the open form of a VM holds what the person changed; one whose work runs is kept.
@@ -443,13 +480,10 @@ impl App {
             card.filter(|c| c.running).map(|c| c.name.clone())
         };
         let now = shown(&board);
-        if now != self.board.as_ref().and_then(shown) {
-            if self.picture.as_ref().map(|p| &p.vm) != now.as_ref() {
-                self.picture = None;
-            }
-            if let Some(vm) = now {
-                self.picture_of(vm);
-            }
+        if now != self.board.as_ref().and_then(shown)
+            && self.picture.as_ref().map(|p| &p.vm) != now.as_ref()
+        {
+            self.picture = None;
         }
         self.board = Some(board);
     }
@@ -544,6 +578,7 @@ fn heard(event: Event, status: event::Status, id: window::Id) -> Option<Message>
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseAsked),
         Event::Window(window::Event::Opened { size, .. }) => Some(Message::Opened(id, size)),
         Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+        Event::Window(window::Event::Rescaled(scale)) => Some(Message::Scaled(scale)),
         Event::Mouse(iced::mouse::Event::CursorEntered) => Some(Message::Entered),
         Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
             let key = match key.as_ref() {

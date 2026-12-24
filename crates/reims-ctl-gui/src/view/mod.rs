@@ -6,7 +6,7 @@ mod fields;
 mod host;
 mod lists;
 mod settings;
-mod vm;
+pub mod vm;
 
 use crate::app::{App, Message, Page};
 use crate::icon::{self, Icon};
@@ -101,12 +101,17 @@ fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     }
 }
 
-fn selected(board: &Board) -> Option<&Card> {
+pub fn selected(board: &Board) -> Option<&Card> {
     // One being made shows once it is the only one: it is no VM to select yet.
     (board.vms.iter())
         .find(|v| Some(&v.name) == board.selected.as_ref())
         .or_else(|| board.vms.first())
 }
+
+/// The width of what is at the left, of a page's words, and of the space at each side of them.
+const SIDE: f32 = 236.0;
+const PAGE: f32 = 860.0;
+const EDGE: f32 = 32.0;
 
 fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     // A page of its own that is open over them, and is about none of them, has none stand out.
@@ -172,7 +177,7 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     .spacing(10);
     container(side)
         .padding(14)
-        .width(236)
+        .width(SIDE)
         .height(Fill)
         .style(theme::side)
         .into()
@@ -326,10 +331,15 @@ fn button<'a>(look: Button, i: Option<Icon>, label: &'a str) -> crate::widget::P
 
 /// A page: its title and what stands beside it, what scrolls, and what stays below that.
 fn page<'a>(title: E<'a>, body: E<'a>, foot: Option<E<'a>>) -> E<'a> {
-    let head = container(title).padding(iced::padding::top(24).horizontal(32).bottom(14));
+    page_of(PAGE, title, body, foot)
+}
+
+/// A [`page`] whose body is `width` wide at the most.
+fn page_of<'a>(width: f32, title: E<'a>, body: E<'a>, foot: Option<E<'a>>) -> E<'a> {
+    let head = container(title).padding(iced::padding::top(24).horizontal(EDGE).bottom(14));
     let body = scrollable(
-        container(container(body).max_width(860))
-            .padding(iced::padding::top(4).horizontal(32).bottom(28))
+        container(container(body).max_width(width))
+            .padding(iced::padding::top(4).horizontal(EDGE).bottom(28))
             .width(Fill),
     )
     .height(Fill)

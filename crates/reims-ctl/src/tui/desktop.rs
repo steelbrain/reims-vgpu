@@ -39,12 +39,11 @@ pub enum Ask {
     /// Takes the installer out of the VM's settings, and turns its network on again where its
     /// offline installer was used without one.
     Eject(String),
-    /// A picture of the VM's first display, as an [`Update::Picture`]. Where none can be taken,
-    /// the status says why if the person `asked` for it.
-    Picture {
-        vm: String,
-        asked: bool,
-    },
+    /// The window shows a VM's screen from now on, or none: as an [`Update::Picture`] that comes
+    /// again as the screen changes, every few seconds at the most.
+    Watch(Option<Sight>),
+    /// A picture of the VM's first display now; where none can be taken, the status says why.
+    Picture(String),
     /// Starts the VM whose start gives back its disk's space first ([`Card::start_now`]) at once.
     StartNow,
     /// Writes the open QEMU command to launch.sh in the VM's directory.
@@ -80,6 +79,14 @@ pub enum Ask {
     Update,
     /// Ends, once the person agreed where work runs.
     Quit,
+}
+
+/// A VM's screen in the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sight {
+    pub vm: String,
+    /// The most pixels the window has for it, across and down: a picture has no more.
+    pub most: (u32, u32),
 }
 
 /// What the window is told.
@@ -416,8 +423,16 @@ struct Desk {
     offered: bool,
     /// A picture is being taken: a process takes one at a time ([`screen::FrameDir`]).
     picturing: bool,
-    /// The one asked for meanwhile, as [`Ask::Picture`] asks.
-    picture_next: Option<(String, bool)>,
+    /// The VM of the one asked for meanwhile, as [`Ask::Picture`] asks.
+    picture_next: Option<String>,
+    /// What the window shows, as [`Ask::Watch`] says.
+    sight: Option<Sight>,
+    /// When the last picture of it was taken; None where there is none yet.
+    pictured: Option<Instant>,
+    /// The last picture told, as a number: the same one again is not told.
+    told: Option<u64>,
+    /// The QEMU of each VM that runs, and since when it was seen to.
+    seen: BTreeMap<String, (i32, Instant)>,
     /// The VMs being shut down, when that began, and how long until the guest is no longer asked
     /// but told to.
     stopping: BTreeMap<String, (Instant, Duration)>,
@@ -478,6 +493,7 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Event>, mut sink: Sink) {
             Err(RecvTimeoutError::Disconnected) => break,
         }
         desk.read_if_due();
+        desk.picture_if_due();
     }
     if !desk.app.activity.is_empty() {
         desk.app.overlay = None;
@@ -513,6 +529,10 @@ impl Desk {
             offered: false,
             picturing: false,
             picture_next: None,
+            sight: None,
+            pictured: None,
+            told: None,
+            seen: BTreeMap::new(),
             stopping: BTreeMap::new(),
             checks: None,
             turning_on: false,
@@ -564,13 +584,25 @@ impl Desk {
             Event::Picture(vm, asked, r) => {
                 self.picturing = false;
                 match r {
-                    Ok(p) => sink(Update::Picture(p)),
-                    Err(e) if asked => self.app.say(&format!("{vm}: {e}"), Level::Warn),
+                    Ok(p) => {
+                        let now = Some(number(&p));
+                        // One without the focus hears of each, by which it looks whether it is
+                        // minimized.
+                        if asked || !self.focused || self.told != now {
+                            sink(Update::Picture(p));
+                        }
+                        self.told = now;
+                    }
                     // A VM that starts or ends has no picture to take: nothing is wrong.
-                    Err(_) => {}
+                    Err(e) => {
+                        self.told = None;
+                        if asked {
+                            self.app.say(&format!("{vm}: {e}"), Level::Warn);
+                        }
+                    }
                 }
-                if let Some((vm, asked)) = self.picture_next.take() {
-                    self.picture(vm, asked);
+                if let Some(vm) = self.picture_next.take() {
+                    self.picture(vm, true);
                 }
             }
             Event::Checks(c) => self.checks = Some(c),
@@ -664,6 +696,7 @@ impl Desk {
                 let came = *on && !self.focused;
                 self.focused = *on;
                 if came {
+                    self.pictured = None;
                     self.reload();
                     if self.app.overlay.is_none()
                         && !self.offered
@@ -716,7 +749,15 @@ impl Desk {
                 }
             }
             Ask::Eject(name) => self.eject(&name),
-            Ask::Picture { vm, asked } => self.picture(vm, asked),
+            Ask::Watch(sight) => {
+                let vm = |s: &Option<Sight>| s.as_ref().map(|s| s.vm.clone());
+                if vm(&sight) != vm(&self.sight) {
+                    // The window let go of the picture it had.
+                    (self.pictured, self.told) = (None, None);
+                }
+                self.sight = sight;
+            }
+            Ask::Picture(vm) => self.picture(vm, true),
             // The one Ctrl-C the terminal interface has for it.
             Ask::StartNow => {
                 crate::os::take_first_interrupt();
@@ -907,8 +948,44 @@ impl Desk {
         });
     }
 
+    /// How long until the screen the window shows is to be looked at again: often while its VM
+    /// starts, so that the window has macOS's desktop soon after it shows, and seldom from then on.
+    /// Without the focus, which it often loses to the VM's own window, it follows the start alone.
+    /// None where nothing is to be looked at.
+    fn next_picture(&self) -> Option<Duration> {
+        let (_, since) = self.seen.get(&self.sight.as_ref()?.vm)?;
+        let every = match (since.elapsed() < STARTS_FOR, self.focused) {
+            (true, _) => WHILE_IT_STARTS,
+            (false, true) => ONCE_IT_RUNS,
+            (false, false) => return None,
+        };
+        Some(
+            self.pictured
+                .map_or(Duration::ZERO, |t| every.saturating_sub(t.elapsed())),
+        )
+    }
+
+    /// Looks at the screen the window shows where that is due. The thread wakes for the VMs' states
+    /// already, each second at the most.
+    fn picture_if_due(&mut self) {
+        let runs = (self.app.rows.iter()).filter_map(|r| Some((r.name.clone(), r.pid?)));
+        self.seen = runs
+            .map(|(vm, pid)| {
+                let was = self.seen.get(&vm).filter(|s| s.0 == pid);
+                let since = was.map_or_else(Instant::now, |s| s.1);
+                (vm, (pid, since))
+            })
+            .collect();
+        if !self.picturing
+            && self.next_picture().is_some_and(|t| t.is_zero())
+            && let Some(vm) = self.sight.as_ref().map(|s| s.vm.clone())
+        {
+            self.picture(vm, false);
+        }
+    }
+
     /// Takes a picture of the VM's first display, on a thread of its own, unless one is being
-    /// taken.
+    /// taken: then one that was `asked` for is taken after it.
     fn picture(&mut self, name: String, asked: bool) {
         let Some(vm) = self.app.vm_named(&name) else {
             return;
@@ -917,16 +994,19 @@ impl Desk {
             return;
         }
         if self.picturing {
-            let asked = asked || self.picture_next.take().is_some_and(|n| n.1 && n.0 == name);
-            self.picture_next = Some((name, asked));
+            if asked {
+                self.picture_next = Some(name);
+            }
             return;
         }
         self.picturing = true;
+        self.pictured = Some(Instant::now());
+        let (w, h) = self.sight.as_ref().map_or((1280, 800), |s| s.most);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let cut = screen::Cut {
                 area: None,
-                max: (Some(1280), Some(800)),
+                max: (Some(w.max(1)), Some(h.max(1))),
             };
             let r = screen::FrameDir::new().and_then(|d| screen::picture(&vm, 0, &cut, &d));
             let r = r.map_err(|e| format!("{e:#}")).map(|p| Screen {
@@ -1283,6 +1363,20 @@ fn answer(label: &str, action: &Action) -> Answer {
             Action::None | Action::Snapshots(_) | Action::Downloads | Action::Usb { .. }
         ),
     }
+}
+
+/// How long after its start a VM's screen is looked at often: macOS shows its desktop, or asks for
+/// the password, within a minute or two.
+const STARTS_FOR: Duration = Duration::from_secs(180);
+const WHILE_IT_STARTS: Duration = Duration::from_secs(3);
+const ONCE_IT_RUNS: Duration = Duration::from_secs(20);
+
+/// The picture `p` as a number, which another has another of.
+fn number(p: &Screen) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (&p.vm, p.width, p.height, &p.rgba).hash(&mut h);
+    h.finish()
 }
 
 /// The Windows Hypervisor Platform's line in reims-ctl doctor.
