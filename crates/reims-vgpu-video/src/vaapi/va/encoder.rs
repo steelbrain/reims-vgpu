@@ -667,34 +667,46 @@ mod tests {
         eprintln!("{profile:?}: the frame's bytes, by encoder: {sizes:?}");
     }
 
+    /// The display of the next two tests, where RVG_ENCODE_SESSIONS asks for them: they pass with
+    /// a note without it, as an engine that hangs takes the host's GPU with it, so the VA-API
+    /// host's run of every ignored test leaves them out.
+    fn asked_for_sessions() -> Option<Display> {
+        if std::env::var_os("RVG_ENCODE_SESSIONS").is_none() {
+            eprintln!("not run: may hang the video engine; RVG_ENCODE_SESSIONS=1 asks for it");
+            return None;
+        }
+        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
+        if uploaded_profiles(&display).is_empty() {
+            eprintln!("{node}: not run: the driver encodes no uploaded profile");
+        }
+        Some(display)
+    }
+
     /// On the driver, 10 encoders of one picture each, of the first profile it encodes from
     /// uploads: one more than closes the kept sessions the first time, the least that shows
     /// whether an engine hangs after it (docs/video/bugs.md, U27), to run before the 60 of the
-    /// next test. Passes with a note where the driver encodes no such profile.
+    /// next test.
     #[test]
-    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    #[ignore = "may hang the GPU's video engine: run alone on a VA-API host with RVG_ENCODE_SESSIONS=1"]
     fn ten_encoders_of_one_picture_each_code_it() {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
-        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
-        match uploaded_profiles(&display).first() {
-            Some(&profile) => one_picture_each(&display, profile, 10),
-            None => eprintln!("{node}: not run: the driver encodes no uploaded profile"),
+        let Some(display) = asked_for_sessions() else {
+            return;
+        };
+        if let Some(&profile) = uploaded_profiles(&display).first() {
+            one_picture_each(&display, profile, 10);
         }
     }
 
     /// On the driver, 60 encoders of one picture each, one after another from one display, of
-    /// each profile it encodes from uploads, as an app's that makes one for each still. Passes
-    /// with a note where the driver encodes no such profile.
+    /// each profile it encodes from uploads, as an app's that makes one for each still.
     #[test]
-    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    #[ignore = "may hang the GPU's video engine: run alone on a VA-API host with RVG_ENCODE_SESSIONS=1"]
     fn encoders_of_one_picture_each_code_it_and_do_not_pile_up() {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
-        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
-        let profiles = uploaded_profiles(&display);
-        if profiles.is_empty() {
-            eprintln!("{node}: not run: the driver encodes no uploaded profile");
-        }
-        for profile in profiles {
+        let Some(display) = asked_for_sessions() else {
+            return;
+        };
+        for profile in uploaded_profiles(&display) {
             one_picture_each(&display, profile, 60);
         }
     }
