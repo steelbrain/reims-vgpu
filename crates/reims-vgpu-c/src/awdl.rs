@@ -74,9 +74,10 @@ unsafe fn live<'a>(awdl: *const RvgAwdl, call: &'static str) -> &'a Awdl {
 
 /// A new AWDL, which the guest has not turned on yet. The radio's service may be away: it is asked
 /// for each time the guest turns AWDL on, and the guest is told where there is none. It is asked
-/// once here for the radio's channels (rvg_awdl_channels), and waited for 2 s at most. Refusals:
-/// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket or one not in UTF-8, no wake, a
-/// radio this host has none of), RVG_ERR_HOST_RESOURCES (no thread). Calls back: never.
+/// once here for what the guest is to plan for (rvg_awdl_channels, rvg_awdl_capabilities), and
+/// waited for 2 s at most. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket
+/// or one not in UTF-8, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
+/// thread). Calls back: never.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `awdl` is NULL or writable.
@@ -125,7 +126,7 @@ unsafe fn create(config: *const RvgAwdlConfig, awdl: *mut *mut RvgAwdl) -> RvgSt
             ffi::host_call("wake", || unsafe { wake(ctx) });
         },
         reims_vgpu_wireless::awdl::service_at(socket),
-        reims_vgpu_wireless::awdl::channels_at(socket),
+        reims_vgpu_wireless::awdl::plan_at(socket),
     );
     let inner = match made {
         Ok(inner) => inner,
@@ -179,6 +180,35 @@ pub unsafe extern "C" fn rvg_awdl_channels(awdl: *const RvgAwdl) -> u32 {
         // SAFETY: the caller's contract.
         let a = unsafe { live(awdl, "rvg_awdl_channels") };
         a.channels().0.into()
+    })
+}
+
+/// What the radio hears of 802.11n and of 802.11ac on the channel it will be on: the 26 bytes of the
+/// HT Capabilities element's body, the last two 0, at `ht`, and the 12 of VHT Capabilities' at `vht`,
+/// which the guest's macOS puts into its frames for the other nodes. They say what the link can do,
+/// which is 20 MHz wide, not all the card can. Each is all zeros where there is none, and both are
+/// the same for the handle's life. On any thread. Calls back: never.
+///
+/// # Safety
+/// `awdl` is a live AWDL handle; `ht` is NULL or has room for 26 bytes, and `vht` for 12.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_awdl_capabilities(
+    awdl: *const RvgAwdl,
+    ht: *mut u8,
+    vht: *mut u8,
+) {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let plan = unsafe { live(awdl, "rvg_awdl_capabilities") }.plan();
+        // SAFETY: as above.
+        unsafe {
+            if !ht.is_null() {
+                ht.cast::<[u8; 26]>().write(plan.ht);
+            }
+            if !vht.is_null() {
+                vht.cast::<[u8; 12]>().write(plan.vht);
+            }
+        }
     })
 }
 
@@ -328,6 +358,10 @@ mod tests {
         // SAFETY: `a` is live until its release, and each buffer has the bytes named.
         unsafe {
             assert_eq!(rvg_awdl_channels(a), 0);
+            let (mut ht, mut vht) = ([1; 26], [1; 12]);
+            rvg_awdl_capabilities(a, ht.as_mut_ptr(), vht.as_mut_ptr());
+            assert_eq!((ht, vht), ([0; 26], [0; 12]), "no service");
+            rvg_awdl_capabilities(a, std::ptr::null_mut(), std::ptr::null_mut());
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), buf.len()), 0);
             rvg_awdl_request(a, std::ptr::null(), 0);
             rvg_awdl_request(a, on.as_ptr(), on.len());

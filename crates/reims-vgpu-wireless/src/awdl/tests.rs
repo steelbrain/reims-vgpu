@@ -10,6 +10,14 @@ use crate::station::wire::*;
 
 const ONE: [u8; 6] = [2, 0, 0, 0, 0, 1];
 const TWO: [u8; 6] = [2, 0, 0, 0, 0, 2];
+/// What the guests here are told.
+fn on_44() -> Plan {
+    Plan {
+        channels: Channels::C44,
+        ..Plan::default()
+    }
+}
+
 /// Longer than anything here takes, on a machine that is busy with other tests.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -28,7 +36,7 @@ impl Guest {
             count.fetch_add(1, Ordering::Relaxed);
         };
         Guest {
-            awdl: Awdl::new(wake, connect, Channels::C44).unwrap(),
+            awdl: Awdl::new(wake, connect, on_44()).unwrap(),
             woken,
             events: Vec::new(),
         }
@@ -356,7 +364,7 @@ fn a_guest_is_told_of_the_radio_s_channels_and_put_on_those_alone() {
 
     let folder = std::env::temp_dir().join(format!("rvg-awdl-{}", std::process::id()));
     let path = folder.to_str().unwrap();
-    assert_eq!(channels_at(path), Channels::default(), "no service");
+    assert_eq!(plan_at(path), Plan::default(), "no service");
     let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
     thread("test-air", move || {
         // One that ends at a question it doesn't know, and one that answers.
@@ -364,8 +372,8 @@ fn a_guest_is_told_of_the_radio_s_channels_and_put_on_those_alone() {
         let _ = Hub::new(149, 0).listen(&listener);
     })
     .unwrap();
-    assert_eq!(channels_at(path), Channels::default());
-    assert_eq!(channels_at(path), Channels::C149);
+    assert_eq!(plan_at(path), Plan::default());
+    assert_eq!(plan_at(path).channels, Channels::C149);
     std::fs::remove_file(path).unwrap();
 }
 

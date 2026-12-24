@@ -14,7 +14,7 @@ use crate::Address;
 use crate::air::{Air, is_from};
 use crate::end::Send;
 use crate::sequence::Slots;
-use crate::service::{Channels, Inbox, Order, Report};
+use crate::service::{Channels, Inbox, Order, Plan, Report};
 use crate::template::Served;
 
 /// The signal each frame is heard with, a node's in the same room.
@@ -35,6 +35,8 @@ struct State {
     air: Air,
     /// The channel every radio is on.
     channel: u8,
+    /// What a guest is told to plan for.
+    plan: Plan,
     streams: BTreeMap<u32, UnixStream>,
     addresses: BTreeMap<u32, Address>,
     passed: Passed,
@@ -51,10 +53,26 @@ impl Hub {
         Hub(Arc::new(Mutex::new(State {
             air: Air::new(0, lose_one_in),
             channel,
+            plan: Plan {
+                channels: Channels::of(channel),
+                ..Plan::default()
+            },
             streams: BTreeMap::new(),
             addresses: BTreeMap::new(),
             passed: Passed::default(),
         })))
+    }
+
+    /// Has the guests that start from now on told that the radios hear 802.11n and, in the 5 GHz
+    /// band, 802.11ac: each with two streams in 20 MHz, as many cards do.
+    pub fn hears_more(&self) {
+        let mut state = self.0.lock();
+        // LDPC and the short guard interval, no saving of power, and the rates of two streams.
+        state.plan.ht[..5].copy_from_slice(&[0x2d, 0, 0, 0xff, 0xff]);
+        if state.channel != 6 {
+            // LDPC, and for each way the rates 0 to 8 of two streams.
+            state.plan.vht = [0x10, 0, 0, 0, 0xf5, 0xff, 0, 0, 0xf5, 0xff, 0, 0];
+        }
     }
 
     /// What passed so far.
@@ -124,7 +142,10 @@ impl State {
 
     fn order(&mut self, number: u32, order: Order) {
         match order {
-            Order::Which => self.tell(number, &Report::May(Channels::of(self.channel))),
+            Order::Which => {
+                let plan = self.plan;
+                self.tell(number, &Report::May(plan));
+            }
             // A guest that doesn't plan for the channel would meet no one there.
             Order::Join(_, channels) if !channels.has(self.channel) => {
                 self.tell(number, &Report::Busy);
@@ -282,9 +303,20 @@ mod tests {
         for channel in [6, 44, 149] {
             let mut a = Guest::new(&Hub::new(channel, 0), 1);
             a.say(&Order::Which);
-            let told = Channels::of(channel);
+            let told = Plan {
+                channels: Channels::of(channel),
+                ..Plan::default()
+            };
             assert_eq!(a.hear(), Some(Report::May(told)));
         }
+        let hub = Hub::new(6, 0);
+        hub.hears_more();
+        let mut a = Guest::new(&hub, 1);
+        a.say(&Order::Which);
+        let Some(Report::May(Plan { ht, vht, .. })) = a.hear() else {
+            panic!("no plan");
+        };
+        assert_eq!((ht[3..5], vht), ([0xff, 0xff][..], [0; 12]));
         let hub = Hub::new(44, 0);
         let mut a = Guest::new(&hub, 1);
         a.say(&Order::Join(node(1), Channels::C149));

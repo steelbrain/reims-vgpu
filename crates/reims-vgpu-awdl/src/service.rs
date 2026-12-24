@@ -47,6 +47,18 @@ impl Channels {
     }
 }
 
+/// What a guest that starts now is to plan for, which holds for as long as its device is there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The channels beside 6.
+    pub channels: Channels,
+    /// What the radio hears of 802.11n on its channel: the body of the HT Capabilities element,
+    /// which the guest's macOS puts into its frames for the other nodes. Zeros are none.
+    pub ht: [u8; 26],
+    /// And of 802.11ac: that of VHT Capabilities.
+    pub vht: [u8; 12],
+}
+
 /// A message to the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -69,8 +81,8 @@ pub enum Order {
 /// A message from the service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
-    /// The channels a guest is to plan for beside 6.
-    May(Channels),
+    /// What a guest is to plan for.
+    May(Plan),
     /// The radio is on the air, and serves this.
     Joined(Served),
     /// It can't be now: the host's own connection needs the radio, or another guest has it.
@@ -152,7 +164,7 @@ impl Report {
     /// The message's bytes.
     pub fn bytes(&self) -> Vec<u8> {
         match self {
-            Report::May(channels) => message(6, &[&[channels.0]]),
+            Report::May(plan) => message(6, &[&[plan.channels.0], &plan.ht, &plan.vht]),
             Report::Joined(s) => message(1, &[&[s.channel], &s.slots.0.to_le_bytes()]),
             Report::Busy => message(2, &[]),
             Report::Refused => message(3, &[]),
@@ -198,7 +210,11 @@ impl Report {
                 number: r.array().map(u64::from_le_bytes)?,
                 heard: flag(&mut r)?,
             },
-            6 => Report::May(Channels(r.u8()?)),
+            6 => Report::May(Plan {
+                channels: Channels(r.u8()?),
+                ht: r.array()?,
+                vht: r.array()?,
+            }),
             _ => return None,
         };
         r.is_empty().then_some(report)
@@ -266,7 +282,11 @@ mod tests {
             slots: Slots(0x8001),
         };
         for report in [
-            Report::May(Channels::ALL),
+            Report::May(Plan {
+                channels: Channels::ALL,
+                ht: [1; 26],
+                vht: [2; 12],
+            }),
             Report::Joined(served),
             Report::Busy,
             Report::Refused,

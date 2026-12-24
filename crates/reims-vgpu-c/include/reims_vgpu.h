@@ -921,9 +921,10 @@ const char *rvg_status_message(RvgStatus status);
 
 // A new AWDL, which the guest has not turned on yet. The radio's service may be away: it is asked
 // for each time the guest turns AWDL on, and the guest is told where there is none. It is asked
-// once here for the radio's channels (rvg_awdl_channels), and waited for 2 s at most. Refusals:
-// RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket or one not in UTF-8, no wake, a
-// radio this host has none of), RVG_ERR_HOST_RESOURCES (no thread). Calls back: never.
+// once here for what the guest is to plan for (rvg_awdl_channels, rvg_awdl_capabilities), and
+// waited for 2 s at most. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no socket
+// or one not in UTF-8, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
+// thread). Calls back: never.
 //
 // # Safety
 // `config` is NULL or a live config; `awdl` is NULL or writable.
@@ -952,6 +953,16 @@ void rvg_awdl_reset(RvgAwdl *awdl);
 // # Safety
 // `awdl` is a live AWDL handle.
 uint32_t rvg_awdl_channels(const RvgAwdl *awdl);
+
+// What the radio hears of 802.11n and of 802.11ac on the channel it will be on: the 26 bytes of the
+// HT Capabilities element's body, the last two 0, at `ht`, and the 12 of VHT Capabilities' at `vht`,
+// which the guest's macOS puts into its frames for the other nodes. They say what the link can do,
+// which is 20 MHz wide, not all the card can. Each is all zeros where there is none, and both are
+// the same for the handle's life. On any thread. Calls back: never.
+//
+// # Safety
+// `awdl` is a live AWDL handle; `ht` is NULL or has room for 26 bytes, and `vht` for 12.
+void rvg_awdl_capabilities(const RvgAwdl *awdl, uint8_t *ht, uint8_t *vht);
 
 // Takes one record of the guest's AWDL request ring, `len` bytes at `record` as the guest wrote
 // them: the library checks every field, and drops a malformed one. The host passes on a copy the
