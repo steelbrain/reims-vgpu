@@ -738,9 +738,9 @@ fn guest_kexts_in(
 }
 
 /// What to tell of a VM on reims-vgpu's own GPU device whose OpenCore image lacks the guest's
-/// kexts this reims-ctl carries and lists none of reims-vgpu's own, as an image of the user's own
-/// may, which no start makes again: a new image would not carry over what else the user put in
-/// it. None where it holds them, holds other builds of them, or lists reims-vgpu's own kexts of an
+/// kexts this reims-ctl carries, with wireless on those of its Wi-Fi card among them, and lists none
+/// of reims-vgpu's own, as an image of the user's own may, which no start makes again: a new image
+/// would not carry over what else the user put in it, which is told too. None where it holds them, holds other builds of them, or lists reims-vgpu's own kexts of an
 /// older set, as the image of a VM an older reims-ctl made does after an update, which the VM's
 /// next start makes again with these ([`older_guest_kexts`]); None also where the VM is on
 /// another device, or the image cannot be read.
@@ -751,13 +751,20 @@ pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
     match image_guest_kexts(vm)?.map(|kexts| kexts.of(vm).clone()) {
         Err(e) => Some(format!("{e:#}")),
         Ok(GuestKexts::Held | GuestKexts::Other(_) | GuestKexts::Older(_)) => None,
-        Ok(GuestKexts::Lacks(b)) => Some(format!(
-            "Its OpenCore image lacks reims-vgpu's macOS drivers ({}), without which macOS has \
-             no driver for its GPU device. To make it a new image that has this reims-ctl's, \
-             presenting the same Mac, press U in reims-ctl or run reims-ctl update-opencore {}.",
-            b.join(", "),
-            vm.name()
-        )),
+        Ok(GuestKexts::Lacks(b)) => {
+            let drives_wifi = |k: &&Kext| k.drives_wifi() && b.contains(&k.bundle);
+            let wifi = prebuilt::set().is_ok_and(|set| set.iter().any(|k| drives_wifi(&k)));
+            Some(format!(
+                "Its OpenCore image lacks reims-vgpu's macOS drivers ({}), without which macOS has \
+                 no driver for its GPU device{}. To make it a new image that has this reims-ctl's, \
+                 presenting the same Mac, press U in reims-ctl or run reims-ctl update-opencore {}. \
+                 The new one has nothing else that was changed in this one, and may replace its \
+                 file: copy the image first to keep it.",
+                b.join(", "),
+                if wifi { " and its Wi-Fi card" } else { "" },
+                vm.name()
+            ))
+        }
     }
 }
 
@@ -5067,6 +5074,11 @@ pub(crate) mod tests {
         let said = missing_guest_kexts(&v).unwrap();
         let all = [&["A.kext", "B.kext"][..], &prebuilt::WIFI_KEXTS[..]].concat();
         assert!(said.contains(&format!("({})", all.join(", "))), "{said}");
+        assert!(said.contains("its GPU device and its Wi-Fi card"), "{said}");
+        assert!(said.contains("copy the image first"), "{said}");
+        v.config.wireless = false;
+        let said = missing_guest_kexts(&v).unwrap();
+        assert!(!said.contains("Wi-Fi"), "{said}");
     }
 
     /// The driver with AWDL is wanted of the image of a VM that a start gives AirDrop, and one
