@@ -563,11 +563,14 @@ impl Service {
     /// Whether the card can carry the link, and a sentence for the host's user. None while it is
     /// being tried. Where `why` is given it couldn't be tried.
     fn can(&mut self, why: Option<Why>) -> Option<(String, bool)> {
-        let place = match (why, &self.radio, &self.work) {
-            (Some(why), ..) => Err(why),
-            (_, Some(_), _) => Ok(()),
-            (_, _, Some(_)) => Err(Why::Trying),
-            _ => self.place(Channels::ALL, true).map(drop),
+        let place = if let Some(why) = why {
+            Err(why)
+        } else if self.radio.is_some() {
+            Ok(())
+        } else if self.work.is_some() {
+            Err(Why::Trying)
+        } else {
+            self.place(Channels::ALL, true).map(drop)
         };
         let asked = || check::driver_s(self.given.card).map_err(passing("the kernel"));
         let why = match place {
