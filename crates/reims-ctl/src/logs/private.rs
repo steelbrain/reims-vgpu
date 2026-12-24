@@ -29,7 +29,8 @@
 //!   start's value and one the shell or TOML quotes are none of the settings' own text.
 //!
 //! In the logs, and in what a report quotes of them, two more things are replaced, as macOS writes its
-//! router's address to the serial port, and a program may quote what it was near:
+//! router's address to the serial port, and a program may quote what it was near. The first is in
+//! system.txt, vm.toml and launch.sh too, as a user may give QEMU a card or a network of their own:
 //! - every hardware address, by its form, and every IP address but the host's own loopback and those
 //!   of QEMU's own network, as `<address N>` and `<IP N>`, each one the same number throughout the
 //!   report ([`Private::scrub_log`]);
@@ -338,6 +339,16 @@ impl Private {
         });
         let done = then(done, &hide_ssids);
         then(done, &|b| self.addresses.hide(b))
+    }
+
+    /// `input`, a VM's settings or a command made of them, with stand-ins for the known values and
+    /// for each address.
+    pub(super) fn scrub_settings<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
+        let done = self.scrub(input);
+        match self.addresses.hide(&done) {
+            Some(hidden) => Cow::Owned(hidden),
+            None => done,
+        }
     }
 }
 

@@ -1083,10 +1083,15 @@ impl Zip {
     }
 
     fn add(&mut self, name: &str, data: &[u8]) -> Result<()> {
-        // state.txt quotes the log of a start that failed.
-        let data = match name.contains("/logs/") || name.ends_with("/state.txt") {
-            true => self.private.scrub_log(data),
-            false => self.private.scrub(data),
+        let is = |ends: &[&str]| ends.iter().any(|end| name.ends_with(end));
+        // state.txt quotes the log of a start that failed. The settings and the commands made of
+        // them hold what the user gave QEMU, another card's address or a network's.
+        let data = if name.contains("/logs/") || is(&["/state.txt"]) {
+            self.private.scrub_log(data)
+        } else if is(&["/system.txt", "/vm.toml", "/launch.sh"]) {
+            self.private.scrub_settings(data)
+        } else {
+            self.private.scrub(data)
         };
         let data: &[u8] = &data;
         let crc = crc32fast::hash(data);

@@ -453,9 +453,25 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
     vm.config.usb = vec![crate::vm::UsbDevice {
         id: "8087:0026".into(),
         port: None,
-        name: "Percival's AX201 Bluetooth".into(),
+        name: "AX201 Bluetooth".into(),
         serial: Some("SER1ALNUMBER".into()),
     }];
+    // What a user may give QEMU, in the settings and the command.
+    vm.config.extra_args = [
+        "-device",
+        "e1000,mac=02:00:0a:0b:0c:0e",
+        "-nic",
+        "user,hostfwd=tcp:192.168.77.9:22-:22",
+    ]
+    .map(String::from)
+    .into();
+    vm.save().unwrap();
+    // Each file in the folder of the logs goes into the zip, whoever wrote it.
+    for name in ["qemu.2.log", "install.log", "other"] {
+        let text =
+            "at 02:00:0a:0b:0c:0d, 02_00_0a_0b_0c_0e and 192.168.77.1 by Fernweh: \u{1f98a}\n";
+        std::fs::write(vm.logs_dir().join(name), text).unwrap();
+    }
     let earlier = log.replace("the network refused the key", "no such network answers");
     std::fs::write(vm.logs_dir().join("qemu.1.log"), earlier).unwrap();
     std::fs::write(
@@ -543,10 +559,19 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
     }
     let refused = std::io::Error::from_raw_os_error(13);
     assert!(says.contains(&format!("hci0 could not be switched off: {refused}")));
-    // The serial log has the address qemu.log has, and another IP address.
+    // Each address has one stand-in in every file.
+    let settings = file("/vm.toml");
+    assert!(settings.contains("mac=<address 1>") && settings.contains("hostfwd=tcp:<IP 1>:22"));
+    for name in ["/logs/qemu.2.log", "/logs/install.log", "/logs/other"] {
+        let text = file(name);
+        assert!(
+            text.starts_with("at <address 2>, <address 1> and <IP 2> by"),
+            "{text}"
+        );
+    }
     let serial = file("/logs/serial.log");
-    let router = "infra peer: <address 1> (<IP 2>)FSM";
-    assert!(serial.contains(router) && serial.contains("bssid <address 1> router"));
+    let router = "infra peer: <address 2> (<IP 2>)FSM";
+    assert!(serial.contains(router) && serial.contains("bssid <address 2> router"));
     let qemu = file("/logs/qemu.log");
     for part in [
         "station: the guest's join failed: the network refused the key",
