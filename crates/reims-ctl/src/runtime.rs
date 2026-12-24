@@ -8094,7 +8094,7 @@ mod tests {
         let away = sock.with_extension("away");
         std::fs::rename(&sock, &away).unwrap();
         // A socket that takes no connection: nobody listens there any more.
-        drop(crate::os::UnixListener::bind(&sock).unwrap());
+        crate::testenv::unattended_socket(&sock);
         let timeout = Duration::from_secs(4);
         let qemu = f.qemu.clone();
         let guest = std::thread::spawn(move || {
@@ -8131,7 +8131,7 @@ mod tests {
         let away = sock.with_extension("away");
         std::fs::rename(&sock, &away).unwrap();
         // A socket that takes no connection: nobody listens there any more.
-        drop(crate::os::UnixListener::bind(&sock).unwrap());
+        crate::testenv::unattended_socket(&sock);
 
         let e = bounded(&f.vm).unwrap_err();
         assert!(e.contains("the keys do not reach"), "{e}");

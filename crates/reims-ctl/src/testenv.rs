@@ -108,6 +108,29 @@ impl Drop for SocketDir {
     }
 }
 
+/// Leaves a socket at `sock` that nothing listens on any more, which refuses each client. A
+/// program that another test starts holds a copy of the listener from its fork to its exec, so the
+/// listener may outlive its close here for some milliseconds, in which a client is taken and then
+/// cut off: this returns once a client is refused, when no copy is left.
+#[cfg(unix)]
+pub fn unattended_socket(sock: &Path) {
+    drop(UnixListener::bind(sock).unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let said = match UnixStream::connect(sock) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return,
+            Err(e) => e.to_string(),
+            Ok(_) => "a client is taken".to_string(),
+        };
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{}: {said}, 30 s after its listener closed",
+            sock.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A QMP server at `sock` that greets, replies to each command but qmp_capabilities with the whole
 /// reply `reply` gives for it, its `return` or QMP's `error`, and records those commands' names.
 /// Each client is served on a thread of its own, where QEMU serves one at a time (qmp.rs,

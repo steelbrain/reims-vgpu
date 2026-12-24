@@ -337,7 +337,7 @@ mod tests {
     fn a_refused_connection_says_qemu_takes_none() {
         let dir = crate::testenv::SocketDir::new("qmp-refused");
         let sock = dir.0.join("qmp.sock");
-        drop(crate::os::UnixListener::bind(&sock).unwrap());
+        crate::testenv::unattended_socket(&sock);
         let e = Qmp::connect(&sock, Duration::from_secs(2)).err().unwrap();
         assert!(untaken(&e), "{e:#}");
         let says = format!("QEMU takes no connection on {}: ", sock.display());
