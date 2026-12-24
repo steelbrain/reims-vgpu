@@ -47,11 +47,14 @@
 #      (crates/reims-ctl/src/reims_util.rs), replacing one from another commit
 #      and leaving one at that commit as it is, and Ambrosia's release
 #      (crates/reims-ctl/src/ambrosia.rs);
-#   6. on Linux, writes reims-vgpu.desktop into ~/.local/share/applications
-#      (XDG_DATA_HOME's applications), reims-ctl's entry in the desktop's menu
-#      of apps, by which GNOME also knows the VMs' windows; reims-ctl does this
-#      too (crates/reims-ctl/src/app_entry.rs), and leaves an entry there that
-#      it did not write as it is.
+#   6. puts reims-ctl's desktop interface, reims-ctl-gui, which cargo installs
+#      beside reims-ctl, among the system's apps: on Linux in the desktop's
+#      menu, by reims-ctl-gui.desktop in ~/.local/share/applications
+#      (XDG_DATA_HOME's applications), beside reims-vgpu.desktop, by which GNOME
+#      knows the VMs' windows; on macOS as reims-ctl.app in ~/Applications; on
+#      Windows by a shortcut in the Start menu. reims-ctl does this too
+#      (crates/reims-ctl/src/app_entry.rs), and on Linux and macOS leaves one
+#      there that it did not write as it is.
 #
 # --yes       install what is missing without asking (rustup with -y too)
 # --update    pull this checkout first (fast-forward only), putting back the
@@ -1150,13 +1153,16 @@ replacing() {
   return "$s"
 }
 
-say "Installing reims-ctl (cargo install)"
+say "Installing reims-ctl and reims-ctl-gui, its desktop interface (cargo install)"
 BIN="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/reims-ctl"
 [[ $WINDOWS == 0 ]] || BIN="$(cygpath -u "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$USER_HOME/.cargo}}")/bin/reims-ctl.exe"
-install_ctl() {
-  (cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path crates/reims-ctl)
+install_ctl() { # its crate
+  (cd "$ROOT" && CARGO_TARGET_DIR="$BUILDS/ctl-target" cargo install --locked --force --quiet --path "crates/$1")
 }
-replacing "$BIN" install_ctl
+GUI="$(dirname "$BIN")/reims-ctl-gui$EXE"
+replacing "$GUI" install_ctl reims-ctl-gui
+[[ -x "$GUI" ]] || die "cargo install left no $(shown "$GUI")"
+replacing "$BIN" install_ctl reims-ctl
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
 # The reims-ctl just installed links the QEMU built above, which it runs from now on (install.rs,
 # take_qemu). On Windows it is a Windows program and takes Windows paths; its update runs this
@@ -1208,7 +1214,8 @@ check_note() {
 
 echo
 printf '%sreims-ctl is installed.%s\n' "$green$bold" "$off"
-echo "  reims-ctl            the interactive interface: create, start and stop VMs"
+echo "  reims-ctl-gui        the desktop interface: create, start and stop VMs in a window"
+echo "  reims-ctl            the same in a terminal"
 echo "  reims-ctl help       the same from a shell"
 echo "  QEMU                 $(shown "$QEMU_DIR")"
 echo

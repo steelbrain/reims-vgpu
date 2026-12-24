@@ -459,12 +459,18 @@ fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// Removes the programs in `bin` that scripts/install-ctl.sh set aside on Windows before it
-/// installed new ones over them (its `set_aside`: reims-ctl's and reims-util's files, and those of
-/// reims-restore, which earlier installs had, each renamed `NAME.old-N`). One a process still runs stays where Windows refuses to
-/// delete it (as NTFS does), for a later start. Other files stay.
+/// installed new ones over them (its `set_aside`: reims-ctl's, reims-ctl-gui's and reims-util's
+/// files, and those of reims-restore, which earlier installs had, each renamed `NAME.old-N`). One
+/// a process still runs stays where Windows refuses to delete it (as NTFS does), for a later
+/// start. Other files stay.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn remove_set_aside(bin: &Path) {
-    const PROGRAMS: [&str; 3] = ["reims-ctl.exe", "reims-util.exe", "reims-restore.exe"];
+    const PROGRAMS: [&str; 4] = [
+        "reims-ctl.exe",
+        "reims-ctl-gui.exe",
+        "reims-util.exe",
+        "reims-restore.exe",
+    ];
     let Ok(entries) = std::fs::read_dir(bin) else {
         return;
     };
@@ -736,6 +742,7 @@ mod tests {
         let gone = [
             "reims-ctl.exe.old-0",
             "reims-ctl.exe.old-12",
+            "reims-ctl-gui.exe.old-0",
             "reims-util.exe.old-3",
             "reims-restore.exe.old-0",
         ];

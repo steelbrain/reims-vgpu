@@ -76,10 +76,24 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-/// reims-ctl's app entry, among those of the user's own a desktop reads (app_entry.rs).
-#[cfg(target_os = "linux")]
-pub fn app_entry_file() -> PathBuf {
-    xdg("XDG_DATA_HOME", &[".local", "share"]).join("applications/reims-vgpu.desktop")
+/// Where the system finds the user's own apps (app_entry.rs): on Linux the desktop entries'
+/// directory, on macOS Applications in the home, on Windows the Start menu's Programs. An install
+/// that names its data directory by XDG_DATA_HOME has them there on every system.
+pub fn apps_dir() -> PathBuf {
+    let share: &[&str] = if cfg!(target_os = "linux") {
+        &[".local", "share"]
+    } else {
+        &[]
+    };
+    if cfg!(target_os = "linux") || std::env::var_os("XDG_DATA_HOME").is_some() {
+        return xdg("XDG_DATA_HOME", share).join("applications");
+    }
+    if cfg!(target_os = "macos") {
+        return home().join("Applications");
+    }
+    let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+    let roaming = roaming.unwrap_or_else(|| home().join(r"AppData\Roaming"));
+    roaming.join(r"Microsoft\Windows\Start Menu\Programs")
 }
 
 pub fn cache_dir() -> PathBuf {

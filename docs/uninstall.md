@@ -16,8 +16,10 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | `~/.config/reims-ctl` | the list of your VMs, by which `reims-ctl` finds them |
 | `~/.cache/reims-ctl` | files from building, which the next install makes again |
 | `~/.cache/reims-vgpu-rt`, `~/.cache/reims-vgpu-vulkan` and, from older versions, `~/.cache/reims-vgpu-pipeline-answers`, on Windows `%LOCALAPPDATA%\reims-vgpu` | compiled shaders and answers about your GPU, made again as VMs run |
-| `reims-ctl`, `reims-util` and, from older versions, `reims-restore` in `~/.cargo/bin` | the programs |
-| `~/.local/share/applications/reims-vgpu.desktop` | `reims-ctl` in the desktop's menu of apps, on Linux; the menu no longer shows it once `reims-ctl` is deleted |
+| `reims-ctl`, `reims-ctl-gui`, `reims-util` and, from older versions, `reims-restore` in `~/.cargo/bin` | the programs |
+| `~/.local/share/applications/reims-ctl-gui.desktop` and `reims-vgpu.desktop` beside it | `reims-ctl` in the desktop's menu of apps, on Linux; the menu no longer shows it once the programs are deleted |
+| `~/Applications/reims-ctl.app` | `reims-ctl` among a Mac's apps |
+| `reims-ctl` in `%APPDATA%\Microsoft\Windows\Start Menu\Programs` | `reims-ctl` in the Start menu, on Windows |
 | the folder you cloned | the source, and what was built in it |
 | the folder you unpacked | a prebuilt archive's programs, with the QEMU they run. It has nothing in `~/.cargo/bin` |
 

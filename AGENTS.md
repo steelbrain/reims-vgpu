@@ -61,6 +61,7 @@ The Makefile's header lists every target.
 |---|---|
 | the Cargo workspace: nine crates and `xtask` | `Cargo.toml`, `crates/`, `xtask/` |
 | `reims-ctl`, the VM manager users run, and its installer | `crates/reims-ctl` (a workspace of its own, linking nothing of the library), `scripts/install-ctl.sh`, and on Windows `scripts/install.ps1`, which runs it in MSYS2's CLANG64 shell; reims-util, which it runs to make an x86-64 VM's OpenCore image and download its installer, is pinned in `crates/reims-ctl/src/reims_util.rs` |
+| `reims-ctl-gui`, reims-ctl's desktop interface, drawn on the CPU | `crates/reims-ctl-gui` (a workspace of its own), which shows what `crates/reims-ctl/src/tui/desktop.rs` gives it: the terminal interface's own state, forms and questions |
 | the C API | `crates/reims-vgpu-c/include/reims_vgpu.h`, specified in [docs/api.md](docs/api.md) |
 | the device: its wire, rings and transport | `crates/reims-vgpu-graphics`, whose `include/reims_graphics_wire.h` the guest's kexts and the option ROM compile; its design and protocol are [docs/graphics-kext](docs/graphics-kext) |
 | the device over the platform: the Metal-call decoder, the display and its window, the host's read-back | `crates/reims-vgpu/src/graphics.rs` and `graphics/` |
@@ -136,7 +137,7 @@ Run the checks a change can reach, and no others. Measured on the M3 Max on
 | the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | `cargo xtask check` on a Mac; the Linux tests on a VA-API host and on an NVIDIA host (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
 | Windows-only code (`cfg(windows)` files) | `cargo xtask check` on the Mac or Linux; `scripts/internal/windows-tests.sh -p <crate>` for the crate's tests on homelab-mac-mini-2018 (4) |
 | `xtask/` | `cargo test -p xtask`; `cargo fmt -p xtask --check`; `cargo clippy -p xtask --all-targets -- -D warnings` |
-| `crates/reims-ctl` or `crates/reims-restore` | `make check-ctl` on the Mac (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
+| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `make check-ctl` on the Mac (5); where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
 | `guest/` (kext, bundle, rgfxgate, loader) | `make -C guest test` on a Mac (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
 | `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
 | `firmware/ambrosia` | `make -C firmware/ambrosia bundle`; where what it does with the device changes, an arm64 guest's boot on Ambrosia with the device and the module ([docs/qemu.md](docs/qemu.md), "arm64 guests") |
@@ -156,11 +157,11 @@ The table's notes:
    26 GiB).
 5. `make check-ctl` runs `cargo fmt --check`, `cargo clippy --all-targets`,
    `cargo clippy --all-targets --target x86_64-pc-windows-gnullvm` and
-   `cargo test` in each of the two workspaces, `crates/reims-ctl` and
-   `crates/reims-restore` (with reims-apfs), with `-D warnings` and
-   `--workspace`; `cargo xtask check` reaches neither. The Windows clippy is
-   the one check that sees a break of their Windows build, and needs a MinGW
-   C compiler for ring's build script: on the Mac, Homebrew's `mingw-w64`,
+   `cargo test` in each of the three workspaces, `crates/reims-ctl`,
+   `crates/reims-ctl-gui` and `crates/reims-restore` (with reims-apfs), with
+   `-D warnings` and `--workspace`; `cargo xtask check` reaches none of them.
+   The Windows clippy is the one check that sees a break of their Windows
+   build, and needs a MinGW C compiler for ring's build script: on the Mac, Homebrew's `mingw-w64`,
    which the target gives as
    `CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-gcc` and
    `AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar`; where

@@ -232,7 +232,7 @@ rust_licences() {
       RUSTUP_TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)-$target
       export RUSTUP_TOOLCHAIN
     fi
-    for m in . crates/reims-ctl ${util:+"$util"}; do
+    for m in . crates/reims-ctl crates/reims-ctl-gui ${util:+"$util"}; do
       # cargo writes the git sources the committed Cargo.lock leaves out into it, as a build does:
       # it is put back.
       cp "$m/Cargo.lock" "$dirs/lock"
@@ -331,6 +331,8 @@ third_party() { # PLATFORM ARCHIVE-ROOT
   echo "  and licence texts in third-party/rust/crates.txt. On Linux and Windows SDL3 is among them,"
   echo "  in sdl3-src."
   echo "- Rust's standard library, in the same programs: third-party/rust/COPYRIGHT-library.html."
+  echo "- IBM Plex Sans and IBM Plex Mono, fonts in bin/reims-ctl-gui, from"
+  echo "  https://github.com/IBM/plex. Their licence: third-party/ibm-plex/."
   echo "- Graft $(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/guest/graft/source.toml"), guest/prebuilt/Graft.kext and guest/prebuilt-arm64e/Graft-arm64e.kext:"
   echo "  a kext of a project of its own. Its licence: third-party/graft/."
   case $platform in
@@ -432,7 +434,7 @@ package() { # PLATFORM VERSION STAGE OUT
   # Nothing of ours runs qemu-nbd, which on Debian names libselinux, a library Arch Linux lacks.
   rm -f "$root/qemu/bin/qemu-nbd$exe"
   [[ ! -d $root/qemu/lib ]] || rmdir "$root/qemu/lib" 2>/dev/null || true
-  for b in reims-ctl reims-util; do
+  for b in reims-ctl reims-ctl-gui reims-util; do
     f=$stage/cargo/bin/$b$exe
     if [[ -f $f ]]; then
       cp "$f" "$root/bin/"
@@ -449,6 +451,8 @@ package() { # PLATFORM VERSION STAGE OUT
     cp /usr/share/doc/libbz2-dev/copyright "$root/third-party/bzip2/"
   fi
   cp -R "$ROOT/guest/graft/LICENSE" "$ROOT/guest/graft/LICENSES" "$root/third-party/graft/"
+  mkdir -p "$root/third-party/ibm-plex"
+  cp "$ROOT/crates/reims-ctl-gui/fonts/LICENSE.txt" "$root/third-party/ibm-plex/"
   for f in "${GUEST_FILES[@]}"; do
     [[ -e $ROOT/$f ]] || die "the checkout has no $f"
     mkdir -p "$(dirname "$root/$f")"
@@ -694,6 +698,9 @@ check() { # ARCHIVE PLATFORM VERSION
   out=$("$root/bin/reims-ctl$exe" --version)
   echo "$out"
   [[ $out == "reims-ctl $version ("* ]] || die "reims-ctl --version says $out, not $version"
+  out=$("$root/bin/reims-ctl-gui$exe" --version)
+  echo "$out"
+  [[ $out == "reims-ctl-gui $version" ]] || die "reims-ctl-gui --version says $out, not $version"
   if [[ -f $root/bin/reims-util$exe ]]; then "$root/bin/reims-util$exe" --version; fi
   for q in "$root"/qemu/bin/qemu-system-*; do
     # On Windows with no PATH, as reims-ctl starts QEMU outside MSYS2: its DLLs are its own.

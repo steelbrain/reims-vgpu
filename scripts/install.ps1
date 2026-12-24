@@ -365,7 +365,7 @@ if ($env:CARGO_INSTALL_ROOT) {
     $bin = Join-Path $env:CARGO_INSTALL_ROOT "bin"
     Write-Host "reims-ctl is installed in $bin, CARGO_INSTALL_ROOT's bin, which is on no PATH rustup set: add it to your PATH (Windows' 'Edit environment variables for your account'), then open a new PowerShell or Windows Terminal window and run reims-ctl. Until then, run it by its full path, $(Join-Path $bin "reims-ctl.exe")." -ForegroundColor Green
 } else {
-    Write-Host "reims-ctl is installed. Open a new PowerShell or Windows Terminal window and run reims-ctl." -ForegroundColor Green
+    Write-Host "reims-ctl is installed. Open it from the Start menu, or run reims-ctl in a new PowerShell or Windows Terminal window." -ForegroundColor Green
 }
 if ($restart) {
     Warn "restart Windows before you start a VM: the Windows Hypervisor Platform, which VMs run on, turns on at the restart"

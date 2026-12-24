@@ -140,9 +140,10 @@ jobs:
         with:
           workspaces: |
             crates/reims-ctl -> target
+            crates/reims-ctl-gui -> target
             crates/reims-restore -> target
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      # The crates of reims-ctl's two workspaces, fetched with the retry, as the root's are, and
+      # The crates of reims-ctl's three workspaces, fetched with the retry, as the root's are, and
       # --locked, as scripts/install-ctl.sh builds them.
       - &fetch-ctl-crates
         name: Fetch crates
@@ -150,9 +151,10 @@ jobs:
         run: |
           . .github/retry.sh
           retry cargo fetch --locked --manifest-path crates/reims-ctl/Cargo.toml
+          retry cargo fetch --locked --manifest-path crates/reims-ctl-gui/Cargo.toml
           retry cargo fetch --locked --manifest-path crates/reims-restore/Cargo.toml
       # rustfmt, clippy, clippy for x86_64-pc-windows-gnullvm and the tests, in each of reims-ctl's
-      # two workspaces.
+      # three workspaces.
       - name: make check-ctl
         run: make check-ctl
       # The tests of the two boot checks' own waits and power-offs, which need no VM.
@@ -653,7 +655,7 @@ jobs:
           path: ${{ runner.temp }}/qemu-img
           key: release-qemu-img-${{ env.QEMU_IMG_SHA256 }}
       # rustfmt, clippy (this host's, x86_64-pc-windows-gnullvm) and the tests, in each of
-      # reims-ctl's two workspaces.
+      # reims-ctl's three workspaces.
       - name: make check-ctl
         env:
           REIMS_CTL_TEST_QEMU_IMG: ${{ runner.temp }}\qemu-img\qemu-img.exe

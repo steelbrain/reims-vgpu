@@ -19,7 +19,8 @@ __pycache__/
 .DS_Store
 
 # The Cargo workspace's build trees (target, and any target-* beside it), and
-# reims-ctl's, which is a workspace of its own.
+# those of reims-ctl's workspaces, each its own.
 /target*/
 /crates/reims-ctl/target/
+/crates/reims-ctl-gui/target/
 /crates/reims-restore/target/

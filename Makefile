@@ -18,7 +18,8 @@
 #               beside it (make qemu makes them too); nothing elsewhere
 #   make check-ctl
 #               reims-ctl's checks (AGENTS.md, "Checking a change") in each
-#               of its two workspaces, crates/reims-ctl and crates/reims-restore
+#               of its three workspaces, crates/reims-ctl, crates/reims-ctl-gui
+#               and crates/reims-restore
 #               (with reims-apfs), which cargo xtask check reaches neither of:
 #               rustfmt, clippy and rustdoc, both for x86-64 Windows too, and
 #               the tests; it stops where x86_64-w64-mingw32-gcc is not on the
@@ -133,9 +134,9 @@ vulkan-links:
 	done
 
 # reims-ctl's checks, run in each of its workspaces by --manifest-path, never
-# through the library's xtask: reims-ctl and reims-restore are workspaces of
-# their own, so they build without the metal2vulkan the library's workspace
-# fetches. The cheapest step first, and the first failure stops it. clippy for
+# through the library's xtask: reims-ctl, reims-ctl-gui and reims-restore are
+# workspaces of their own, so they build without the metal2vulkan the
+# library's workspace fetches. The cheapest step first, and the first failure stops it. clippy for
 # x86_64-pc-windows-gnullvm, the Windows build, is the one check on the Mac or
 # Linux that sees a break of it, as a dependency written for Unix alone
 # makes: its build scripts compile
@@ -147,7 +148,7 @@ vulkan-links:
 # says so in place of a second run. rustdoc runs for the same two targets, its
 # warnings denied, private items and every feature in: a link in a doc to an
 # item that only some hosts build breaks on the others alone.
-CTL_WORKSPACES := crates/reims-ctl crates/reims-restore
+CTL_WORKSPACES := crates/reims-ctl crates/reims-ctl-gui crates/reims-restore
 CTL_WINDOWS := x86_64-pc-windows-gnullvm
 CTL_MINGW := x86_64-w64-mingw32
 CTL_DOC := --workspace --no-deps --document-private-items --all-features

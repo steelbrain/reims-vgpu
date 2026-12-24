@@ -1649,7 +1649,6 @@ pub fn main(cli: Cli) -> Result<i32> {
     // QEMU that died left without one: reims-ctl's own commands leave both to the user's.
     if !cli.command.as_ref().is_some_and(own) {
         crate::usb::let_go(&[]);
-        #[cfg(target_os = "linux")]
         crate::app_entry::keep();
     }
     let cmd = match cli.command {
@@ -2105,7 +2104,6 @@ pub fn main(cli: Cli) -> Result<i32> {
                 }
                 Ok(())
             })?;
-            #[cfg(target_os = "linux")]
             crate::app_entry::install();
         }
     }
