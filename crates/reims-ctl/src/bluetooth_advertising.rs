@@ -3,10 +3,11 @@
 //!
 //! macOS 15.8.2 and 26.7.2 pick their way of advertising by the Bluetooth chip they take their Mac
 //! to have, before they look at the VM's adapter, and pick one that adapter does not have; the boot
-//! argument `bt_pcie_srs=1` has them use the sets ([`crate::opencore::Named::AdapterWithSets`]). On
-//! an adapter that offers none the argument costs macOS its Bluetooth LE scan, and with it every LE
-//! mouse (**measured** on 26.7.2). So each start gives it only where all of this holds, and takes
-//! it out otherwise:
+//! argument `bt_pcie_srs=1` has them use the sets ([`crate::opencore::Named::AdapterWithSets`]), as
+//! it has 15.7.9 (**measured** on all three: AirDrop's advertisement is then set). On an adapter
+//! that offers none the argument costs macOS its Bluetooth LE scan, and with it every LE mouse
+//! (**measured** on 26.7.2). So each start gives it only where all of this holds, and takes it out
+//! otherwise:
 //! - the VM's disk holds a macOS of [`RELEASES`], and no other;
 //! - the sharing service installed is the one beside QEMU, so that it and QEMU's adapter model both
 //!   know [`VARIABLE`];
@@ -26,7 +27,7 @@ use std::path::Path;
 
 /// The macOS releases that take the argument, by their first numbers: one is added once a VM with
 /// it has advertised so.
-const RELEASES: [&str; 2] = ["15.8", "26"];
+const RELEASES: [&str; 3] = ["15.7", "15.8", "26"];
 
 /// The file in the sharing service's state that says how many advertising sets a guest gets: the
 /// adapter's address, a space and the number, in one line.
@@ -131,7 +132,8 @@ mod tests {
         };
         for (version, build, has) in [
             ("14.8.9", "23J631", false),
-            ("15.7.9", "24G830", false),
+            ("15.6.1", "24G90", false),
+            ("15.7.9", "24G830", true),
             ("15.8.2", "24H232", true),
             ("26.7.2", "25G332", true),
         ] {

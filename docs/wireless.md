@@ -86,9 +86,9 @@ The VM can connect to Bluetooth devices you paired with your computer, such as h
 without asking you again. Such a device may then reconnect to the VM while the VM runs, and not to
 your computer. So turn wireless on only for VMs you trust.
 
-In macOS 15.8 and 26, an Intel Mac VM also announces AirDrop over Bluetooth LE, where your
+In macOS 15.7, 15.8 and 26, an Intel Mac VM also announces AirDrop over Bluetooth LE, where your
 computer's adapter can do it: it needs Bluetooth 5's extended advertising. This begins at the second
-VM start after you install the sharing service. In a VM you install one of the two in, or upgrade to
+VM start after you install the sharing service. In a VM you install one of these in, or upgrade to
 it, this begins once you shut the VM down and start it again: a restart inside macOS isn't enough.
 No real iPhone has been tried with it, and AirDrop still can't send or receive files in a VM.
 
