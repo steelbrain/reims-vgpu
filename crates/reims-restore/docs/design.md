@@ -199,8 +199,11 @@ zero byte) stitched to a manifest whose MANP holds, on a fresh VZ restore of 27.
 
 and an `lpol` object with the IM4P's SHA-384 (`DGST`) and `EKEY` true. The recoveryOS policy
 beside it has `rolp` true in place of `hrlp`, `spih` and `stng`. Each is named for its `lpnh` in
-upper-case hex. A 27.3.1 guest whose policies had no `kuid` booted, but `bputil -d` could not decode
-them and `diskutil apfs listUsers /` named no volume owner **[measured]**.
+upper-case hex. `kuid` is there because Apple's restore writes it: a 27.3.1 guest whose policies had
+none booted, and its users had their secure tokens and were volume owners **[measured]**. `bputil -d`
+can't decode the policies of any VM restored here, with `kuid` or without, 26.6.2's among them
+**[measured]**; it may be that it checks them against Apple's own certificates, which are not the
+ones these are signed with **[inferred]**.
 
 VZ's restore OS signs these with a key built into Apple's restore OS, whose chain is `img4 test
 secp384r1 Root Certificate Authority`, then `Hacktivation secp384r1 Intermediate Certificate`,

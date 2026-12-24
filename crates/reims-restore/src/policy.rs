@@ -44,8 +44,8 @@ pub struct Binding {
 }
 
 /// Whether the restore of macOS `version` writes `kuid` in its LocalPolicies: Apple's of 27.3 does
-/// **\[vz\]**, that of 27.2.1 doesn't. Without it `bputil -d` in a 27.3.1 guest can't decode the
-/// policy, and `diskutil apfs listUsers /` names no user a volume owner **\[measured\]**.
+/// **\[vz\]**, that of 27.2.1 doesn't. A 27.3.1 guest does the same without it, its users' secure
+/// tokens and volume ownership among that **\[measured\]**: the policies carry it to be Apple's.
 pub fn names_kek_group(version: &str) -> bool {
     crate::releases::numbers(version) >= [27, 3, 0]
 }
