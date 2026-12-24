@@ -1207,6 +1207,11 @@ pub fn wifi_location() -> Option<bool> {
     None
 }
 
+/// The number of Windows' build: none, as this is another OS.
+pub fn windows_build() -> Option<u32> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

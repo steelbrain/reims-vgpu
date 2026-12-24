@@ -819,14 +819,18 @@ fn report_help() -> String {
          last run, with their times, to set beside qemu.log's; wireless.txt, why the VM has or \
          lacks Wi-Fi, Bluetooth and AirDrop; and logs/, the end of each of its logs, where \
          qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
-         wireless.txt is there with wireless off too. It says which macOS the VM has and whether we \
-         have a Wi-Fi driver for it, what this computer's Wi-Fi card and Bluetooth adapter are and \
-         can do, whether the computer is on Wi-Fi and on which channel, how the Bluetooth sharing \
-         and AirDrop services stand, and the last lines those and the VM wrote about wireless. It \
-         leaves out the names of networks, devices and people, every address, key and serial \
-         number, and which country the Wi-Fi card is set to. Making the report scans for nothing \
-         and changes nothing. If you may not read this computer's journal, wireless.txt names the \
-         command that shows the services' lines.\n\n\
+         wireless.txt is there with wireless off too. Its first lines have what most often \
+         decides: which macOS the VM has and whether we have a Wi-Fi driver for it, which system \
+         this computer runs, the versions of reims-ctl, QEMU and the services, what \
+         NetworkManager allows, the Wi-Fi card with its driver and firmware, whether the \
+         computer's own Wi-Fi works, and what is missing because the VM has not been started with \
+         this reims-ctl. Below are what the card and the Bluetooth adapter can do, on which \
+         channel the computer is, how the Bluetooth sharing and AirDrop services stand, and the \
+         last lines those and the VM wrote about wireless. It leaves out the names of networks, \
+         devices and people, every address, key and serial number, and which country the Wi-Fi \
+         card is set to. Making the report scans for nothing and changes nothing. If you may not \
+         read this computer's journal, wireless.txt names the command that shows the services' \
+         lines.\n\n\
          For a running VM the report first watches it for {} s, so keep the slow app going \
          meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
          how many frames a second the display showed and how far apart, how long the GPU worked \

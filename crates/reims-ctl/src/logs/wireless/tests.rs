@@ -8,6 +8,9 @@ const PHY: &str = "\
 Wiphy phy0
 \twiphy index: 0
 \tmax # scan SSIDs: 9
+\tSupported interface modes:
+\t\t * managed
+\t\t * monitor
 \tBand 1:
 \t\tFrequencies:
 \t\t\t* 2412 MHz [1] (22.0 dBm)
@@ -203,7 +206,7 @@ fn a_logs_wireless_lines_are_found() {
 /// What must be in no file of a zip: names of networks, devices and people, addresses of all of
 /// them, a key and a place.
 #[cfg(unix)]
-const PRIVATE: [&str; 21] = [
+const PRIVATE: [&str; 22] = [
     "Ozymandias",
     "Nest 5G",
     "Caf\u{e9} Zo\u{eb}",
@@ -220,6 +223,7 @@ const PRIVATE: [&str; 21] = [
     "2:0:a:b:c",
     "02_00_0a_0b_0c",
     "02-00-0a-0b-0c",
+    "02000a0b0c",
     "192.168.77.",
     "2001:db8:77",
     "203.0.113.",
@@ -288,6 +292,18 @@ fn talkative(env: &Env) -> Host {
             "reims-vgpu-awdl-radio: the Wi-Fi card met Ozymandias Nest 5G at 192.168.77.1",
         ),
     ]);
+    let of_nm = journal(&[
+        (
+            "NetworkManager",
+            "<info>  [1.2] device (wlx02000a0b0c0d): state change: need-auth -> failed (reason \
+         'no-secrets', managed-type: 'full')",
+        ),
+        (
+            "NetworkManager",
+            "<warn>  [1.3] device (wlx02000a0b0c0d): Activation: failed for connection 'Neverland'",
+        ),
+    ]);
+    std::fs::write(env.root.join("of-nm"), of_nm).unwrap();
     std::fs::write(env.root.join("of-bt"), of_bt).unwrap();
     std::fs::write(env.root.join("of-awdl"), of_awdl).unwrap();
     std::fs::write(env.root.join("phy"), PHY).unwrap();
@@ -296,13 +312,18 @@ fn talkative(env: &Env) -> Host {
         "journalctl",
         &format!(
             "echo 'Hint: quillbox is Percival Quillfeather'\\''s' >&2\n\
-             case \"$*\" in *awdl*) cat '{at}/of-awdl';; *) cat '{at}/of-bt';; esac"
+             case \"$*\" in *awdl*) cat '{at}/of-awdl';; *NetworkManager*) cat '{at}/of-nm';; *) cat '{at}/of-bt';; esac"
         ),
     );
     // What it is asked decides what it says, as it does of the real one, which has the key too.
     tool(
         "nmcli",
         "case \"$*\" in\n\
+         *GENERAL.TYPE*) printf '%s\\n' GENERAL.TYPE:wifi GENERAL.DEVICE:wlx02000a0b0c0d \
+         'GENERAL.STATE:120 (Ozymandias)' 'GENERAL.REASON:7 (Neverland)' \
+         GENERAL.DRIVER-VERSION:7.2.4-quillbox \
+         'GENERAL.FIRMWARE-VERSION:____010000-20240716 02:00:0a:0b:0c:0d 02000a0b0c0d' \
+         GENERAL.NM-MANAGED:yes;;\n\
          *VERSION*) echo '1.54.1-1.quillbox';;\n\
          *RUNNING*) echo running;;\n\
          *TYPE,STATE*) echo wifi:connected;;\n\
@@ -352,7 +373,7 @@ fn talkative(env: &Env) -> Host {
     };
     write("proc/sys/kernel/osrelease", "7.2.4-quillbox\n");
     write("proc/sys/kernel/hostname", "quillbox\n");
-    write("etc/os-release", "ID=arch\n");
+    write("etc/os-release", "NAME=\"Arch Linux\"\nID=arch\n");
     write(
         "etc/passwd",
         "root:x:0:0::/root:/bin/sh\nperci:x:1000:1000:Percival Quillfeather,Neverland:/home/perci:/bin/sh\n",
@@ -363,6 +384,10 @@ fn talkative(env: &Env) -> Host {
     write("sys/devices/pci/02/vendor", "0x14c3\n");
     write("sys/devices/pci/02/device", "0x0616\n");
     write("sys/devices/pci/02/serial", "SER1ALNUMBER\n");
+    write(
+        "sys/devices/pci/02/net/wlx02000a0b0c0d/address",
+        "02:00:0a:0b:0c:0d\n",
+    );
     write("sys/drivers/mt7921e/x", "");
     write("sys/class/ieee80211/phy0/index", "0\n");
     write("sys/class/ieee80211/phy0/macaddress", "02:00:0a:0b:0c:0d\n");
@@ -440,6 +465,15 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
     };
     let says = file("/wireless.txt");
     for line in [
+        "this computer runs: Arch Linux, Linux 7.2.4",
+        "NetworkManager: runs, 1.54.1",
+        "  it manages the Wi-Fi card: yes",
+        "  it lets this session join networks: yes; look for networks: not known",
+        "Wi-Fi card 1: PCI 14c3:0616, driver mt7921e",
+        "  driver version 7.2.4, firmware version ____010000-20240716 (and more)",
+        "  its driver offers: managed, monitor; monitor: yes, beside others at any time: no",
+        "this computer's own Wi-Fi: the last try failed (there was no key, or it was wrong)",
+        "  its last failure: 2026-12-24 10:11:12 +0000: there was no key, or it was wrong",
         "wireless: off, so the VM has no Wi-Fi, Bluetooth or AirDrop of this computer's",
         "the VM doesn't run now",
         "kernel: 7.2.4",

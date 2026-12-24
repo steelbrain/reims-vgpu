@@ -48,9 +48,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// NetworkManager's polkit action for activating and deactivating its connections.
-const NETWORK_CONTROL: &str = "org.freedesktop.NetworkManager.network-control";
+pub(crate) const NETWORK_CONTROL: &str = "org.freedesktop.NetworkManager.network-control";
 /// Its polkit action for a scan. An older NetworkManager has none, and lets every session scan.
-const SCAN: &str = "org.freedesktop.NetworkManager.wifi.scan";
+pub(crate) const SCAN: &str = "org.freedesktop.NetworkManager.wifi.scan";
 
 /// QEMU's Wi-Fi card.
 pub const WIFI_DEVICE: &str = "reims-wlan";
@@ -479,7 +479,7 @@ fn has_managed_radio(out: &str) -> bool {
 
 /// The value `nmcli -t -f PERMISSION,VALUE general permissions`'s output `out` gives polkit's
 /// `action`: `yes`, `no`, `auth` or `unknown`.
-fn permission<'a>(out: &'a str, action: &str) -> Option<&'a str> {
+pub(crate) fn permission<'a>(out: &'a str, action: &str) -> Option<&'a str> {
     out.lines().find_map(|l| {
         let (name, value) = l.split_once(':')?;
         (name == action).then(|| value.trim())

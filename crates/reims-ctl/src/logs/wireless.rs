@@ -13,6 +13,7 @@
 //! program it asks has a few seconds ([`LIMIT`]), and one that fails is a line. What only root can
 //! read is left out, and the file says what that is.
 
+mod glance;
 pub(super) mod lines;
 
 use super::{End, LOG_CAP, read_tail, run, run_limited};
@@ -138,6 +139,10 @@ pub(super) fn report(vm: &Vm, os: Os, host: &Host, running: Option<i32>) -> Stri
     let mut section = |title: &str, body: String| {
         s.push_str(&format!("== {title}\n{}\n\n", body.trim_end()));
     };
+    section(
+        "at a glance",
+        glance::glance(vm, os, host, running.is_some()),
+    );
     section("the VM", the_vm(vm, os, running));
     match os {
         Os::Linux => {
@@ -556,12 +561,11 @@ const MODES: [&str; 11] = [
 /// The channels a direct link meets on.
 const MEETING: [&str; 3] = ["6", "44", "149"];
 
-/// What `iw phy` says in `out` of the card the kernel names `card`, whose number is `index`: the
-/// interfaces it can have at once, and whether it may start a link on the channels AirDrop's meets
-/// on.
-fn abilities_of(out: &str, card: &str, index: Option<&str>) -> Vec<String> {
+/// The part of `iw phy`'s `out` that is of the card the kernel names `card`, whose number is
+/// `index`.
+fn abilities<'a>(out: &'a str, card: &str, index: Option<&str>) -> Option<&'a str> {
     let mut parts = out.split("Wiphy ").skip(1);
-    let own = parts.find(|part| {
+    parts.find(|part| {
         let numbered = part
             .lines()
             .find_map(|l| l.trim().strip_prefix("wiphy index:"));
@@ -569,8 +573,14 @@ fn abilities_of(out: &str, card: &str, index: Option<&str>) -> Vec<String> {
             (Some(numbered), Some(index)) => numbered.trim() == index,
             _ => part.lines().next().map(str::trim) == Some(card),
         }
-    });
-    let Some(own) = own else {
+    })
+}
+
+/// What `iw phy` says in `out` of the card the kernel names `card`, whose number is `index`: the
+/// interfaces it can have at once, and whether it may start a link on the channels AirDrop's meets
+/// on.
+fn abilities_of(out: &str, card: &str, index: Option<&str>) -> Vec<String> {
+    let Some(own) = abilities(out, card, index) else {
         return vec!["what it can do: iw doesn't say".into()];
     };
     let mut says = Vec::new();
@@ -782,18 +792,22 @@ fn bluetooth_version(number: &str) -> &'static str {
     known.unwrap_or(&"a newer one")
 }
 
+/// How a service of the `state` stands.
+fn stands(state: State) -> &'static str {
+    match state {
+        State::NotInstalled => "not installed",
+        State::AnotherUsers => "installed for another user of this computer",
+        State::NotListening => "installed, and stopped: nothing waits for a VM",
+        State::Ready => "installed, and waits for a VM",
+    }
+}
+
 /// How the two services are installed, and how systemd says they stand.
 fn services(host: &Host, installed: &[Installed]) -> String {
     let mut says = Vec::new();
     for service in installed {
         let name = service.name;
-        let state = match service.state {
-            State::NotInstalled => "not installed",
-            State::AnotherUsers => "installed for another user of this computer",
-            State::NotListening => "installed, and stopped: nothing waits for a VM",
-            State::Ready => "installed, and waits for a VM",
-        };
-        says.push(format!("{name}: {state}"));
+        says.push(format!("{name}: {}", stands(service.state)));
         if service.state == State::NotInstalled {
             continue;
         }

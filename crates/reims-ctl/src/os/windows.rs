@@ -902,6 +902,13 @@ pub fn wifi_states() -> Result<Vec<i32>, u32> {
     }
 }
 
+/// The number of Windows' build, 26100 for Windows 11 24H2.
+pub fn windows_build() -> Option<u32> {
+    let windows = Key::local_machine(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")?;
+    let build = windows.strings("", "CurrentBuildNumber");
+    build.first()?.parse().ok()
+}
+
 /// Whether the switches of Windows' location that a program outside its Store is under are on, as
 /// far as they were ever set: the PC's ("Location services"), the user's for apps, and the user's for
 /// desktop apps. Without it Windows, from 11 24H2 on, shows a program no Wi-Fi networks. None on an
@@ -910,9 +917,7 @@ pub fn wifi_location() -> Option<bool> {
     const ASKS_FROM_BUILD: u32 = 26100;
     const SWITCHES: &str =
         r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
-    let windows = Key::local_machine(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")?;
-    let build = windows.strings("", "CurrentBuildNumber");
-    if build.first()?.parse::<u32>().ok()? < ASKS_FROM_BUILD {
+    if windows_build()? < ASKS_FROM_BUILD {
         return None;
     }
     let off = |key: Option<Key>, sub| {

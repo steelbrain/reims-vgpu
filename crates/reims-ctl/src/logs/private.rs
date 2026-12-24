@@ -53,6 +53,11 @@ use crate::vm::Vm;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
+/// Whether `text` holds what a log's lines have a stand-in for as an address.
+pub(super) fn has_address(text: &str) -> bool {
+    addresses::Seen::default().hide(text.as_bytes()).is_some()
+}
+
 /// Known values for one report and their stand-ins, ordered longest needle first.
 pub(super) struct Private {
     rules: Vec<Rule>,
