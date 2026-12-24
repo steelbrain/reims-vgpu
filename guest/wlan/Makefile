@@ -10,8 +10,8 @@
 #               build/awdl/ReimsWlanAwdl.kext, and 15's and 14's, build/15/awdl/ReimsWlan15Awdl.kext
 #               and build/14/awdl/ReimsWlan14Awdl.kext
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
-#               macOS 26's, 15's and 14's alone, for an arm64 guest, in a build directory
-#               of its own
+#               macOS 26's, 15's and 14's alone, and 26's with AWDL, for an arm64 guest, in a
+#               build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
 #   make test-15  one release's alone, or test-awdl, test-15-awdl or test-14-awdl
@@ -30,10 +30,10 @@
 NAME     = ReimsWlan
 VERSION  = 1.0.0
 RWLN_MACOS = 26
-# 1: the kext for macOS 26, 15 or 14 on x86-64 that has AWDL too, for a VM whose host offers it. It
-# stands in the VM's OpenCore image before the one that has not. Both match the device, and it comes
-# first; where Graft refuses it, for want of a class of AWDL's as it is declared here, the other
-# takes the device.
+# 1: the kext for macOS 26, or 15 or 14 on x86-64, that has AWDL too, for a VM whose host offers it.
+# It stands before the one that has not in what the VM boots with (its OpenCore image, or an arm64
+# VM's bundle for Ambrosia). Both match the device, and it comes first; where Graft refuses it, for
+# want of a class of AWDL's as it is declared here, the other takes the device.
 AWDL =
 # The releases whose controller, and its interface's data path, are of the older kind.
 ETHERNET = 11 12 13
@@ -123,7 +123,7 @@ FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15-awdl = RWLN_MACOS=15 AWDL=1 BUILD=$(BUILD)/15/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14-awdl = RWLN_MACOS=14 AWDL=1 BUILD=$(BUILD)/14/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 
-OLDER = 15 14 $(if $(filter arm64e,$(ARCH_NAME)),,13 12 11 awdl 15-awdl 14-awdl)
+OLDER = 15 14 awdl $(if $(filter arm64e,$(ARCH_NAME)),,13 12 11 15-awdl 14-awdl)
 all: $(OLDER:%=all-%)
 $(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all

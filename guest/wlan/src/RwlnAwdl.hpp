@@ -7,7 +7,7 @@
  * sends the frames in them and hears.
  *
  * Here are the blocks of macOS's requests and messages, and the clock as the guest follows it.
- * Offsets are of macOS 26.7 and 15.8 on x86-64. A window is 65536 microseconds long and 16 are a
+ * Offsets are of macOS 26.7 and 15.8 on x86-64, and 26.6 on arm64. A window is 65536 microseconds long and 16 are a
  * round; macOS numbers quarters of one, in 16 bits.
  *
  * Nothing here needs the kernel, so the native tests run it (tests/awdl_test.cpp).

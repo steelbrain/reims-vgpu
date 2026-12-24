@@ -7,7 +7,8 @@
 // slots' order and the methods it exports. A number is a slot of macOS 26's, counted from the
 // vtable's first word; where 15 has a method more or less, its slots from there on are a few off. A
 // return type is not in a method's exported name, so those of methods we neither call nor override
-// are a guess. macOS 14's is in macos14.
+// are a guess. macOS 26.6 on arm64 has 26's methods and size, its slots six on from 137 (Release.h).
+// macOS 14's is in macos14.
 
 #pragma once
 

@@ -235,7 +235,7 @@ def main(argv):
         for method in methods:
             check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
     if AWDL in expected:
-        requests = built.get(AWDL, {"slots": []})["slots"][AWDL_REQUESTS[release]:]
+        requests = built.get(AWDL, {"slots": []})["slots"][here(AWDL_REQUESTS[release]):]
         check(requests and set(requests) == {PURE}, "a request of AWDL's is not pure")
     for error in errors:
         print(f"layouts_check: macOS {release}: {error}", file=sys.stderr)

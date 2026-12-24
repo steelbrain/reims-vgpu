@@ -42,6 +42,7 @@ signing-test: $(GRAFT_TOOL)
 kernel-check: $(BINARY)
 	python3 -I -B ../tools/kc-signing.py --sizes $(TABLE) $(KEXT) > $(BUILD)/kernel_sizes.cpp
 	xcrun clang++ $(CXXFLAGS) -Isrc -include ReimsWlan.hpp -include ReimsWlanInterface.hpp \
+		$(if $(AWDL),-include ReimsWlanAwdl.hpp) \
 		-fsyntax-only $(BUILD)/kernel_sizes.cpp
 	python3 -I -B ../tools/kc-signing.py $(TABLE) $(KEXT)
 
