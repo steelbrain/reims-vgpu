@@ -713,7 +713,10 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         if ctx.wireless.wifi {
             push(&[
                 "-device",
-                &format!("{},addr=0x1c", wifi_arg(mac, ctx.host.os)),
+                &format!(
+                    "{},addr=0x1c",
+                    wifi_arg(mac, ctx.host.os, ctx.wireless.airdrop)
+                ),
             ]);
         }
     }
@@ -903,7 +906,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     // After the other PCI devices, so that each keeps the slot it has without it.
     if c.network.enabled && ctx.wireless.wifi {
-        push(&["-device", &wifi_arg(&c.network.mac, ctx.host.os)]);
+        let airdrop = ctx.wireless.airdrop;
+        push(&["-device", &wifi_arg(&c.network.mac, ctx.host.os, airdrop)]);
     }
     push(&[
         "-device",
@@ -963,14 +967,23 @@ fn shared_netdevs() -> [String; 3] {
 /// card of MAC `mac`, whose link it takes down while the guest is joined to a Wi-Fi network
 /// (`wired`). On q35 its slot is 28, that of ICH9's root ports, which QEMU's q35 leaves out: every
 /// slot below ICH9's own is another device's, or a USB controller's
-/// ([`crate::usb::MORE_XHCI_SLOTS`]).
-fn wifi_arg(mac: &str, os: Os) -> String {
-    format!(
+/// ([`crate::usb::MORE_XHCI_SLOTS`]). Where `airdrop`, it has AWDL too, over the host's service
+/// ([`crate::airdrop`]).
+fn wifi_arg(mac: &str, os: Os, airdrop: bool) -> String {
+    let mut arg = format!(
         "{},id=wlan,netdev=wifi0,wired={WIRED},radio={},mac={}",
         crate::wireless::WIFI_DEVICE,
         crate::wireless::radio_of(os),
         crate::wireless::address(mac, 1)
-    )
+    );
+    if airdrop {
+        let (property, socket) = (
+            crate::airdrop::PROPERTY,
+            crate::bluetooth_sharing::AIRDROP_SOCKET,
+        );
+        arg.push_str(&format!(",{property}={socket}"));
+    }
+    arg
 }
 
 /// The USB controller the guest's Bluetooth adapter is on, alone, so that the VM's other
@@ -2553,7 +2566,11 @@ pub(crate) mod tests {
     fn wireless_adds_a_wifi_card_and_a_bluetooth_adapter() {
         let args = |vm: &Vm, wifi, bluetooth| {
             let ctx = Ctx {
-                wireless: crate::wireless::Given { wifi, bluetooth },
+                wireless: crate::wireless::Given {
+                    wifi,
+                    bluetooth,
+                    airdrop: false,
+                },
                 ..ctx(linux())
             };
             invocation(vm, &ctx).unwrap().args
@@ -2578,7 +2595,7 @@ pub(crate) mod tests {
         ];
         assert_eq!(of(&args(&vm, true, false)), wifi);
         // A Windows host's has that host's radio, and nothing else of its own.
-        let card = |os| format!("{},addr=0x1c", wifi_arg("52:54:00:aa:bb:cc", os));
+        let card = |os| format!("{},addr=0x1c", wifi_arg("52:54:00:aa:bb:cc", os, false));
         assert_eq!(card(Os::Linux), wifi[4]);
         let windows = wifi[4].replace("radio=network-manager", "radio=native-wifi");
         assert_eq!(card(Os::Windows), windows);
@@ -2596,8 +2613,8 @@ pub(crate) mod tests {
         // With the VM's address kept, the adapter is given the file, a comma in its path doubled.
         let ctx = Ctx {
             wireless: crate::wireless::Given {
-                wifi: false,
                 bluetooth: true,
+                ..Default::default()
             },
             bluetooth_address: Some("/vms/a,b/bluetooth-address".into()),
             ..ctx(linux())
@@ -2605,6 +2622,19 @@ pub(crate) mod tests {
         let kept = of(&invocation(&vm, &ctx).unwrap().args);
         let file = ",host-address-file=/vms/a,,b/bluetooth-address";
         assert_eq!(kept, [bluetooth[0], &format!("{}{file}", bluetooth[1])]);
+        // AirDrop's link is the Wi-Fi card's, over the service's socket.
+        let ctx = Ctx {
+            wireless: crate::wireless::Given {
+                wifi: true,
+                bluetooth: true,
+                airdrop: true,
+            },
+            ..ctx(linux())
+        };
+        let airdrop = of(&invocation(&vm, &ctx).unwrap().args);
+        let with = "mac=52:54:00:aa:bb:cd,awdl=/run/reims-vgpu-awdl-radio/guests";
+        let card = wifi[4].replace("mac=52:54:00:aa:bb:cd", with);
+        assert_eq!(airdrop, [&wifi[..4], &[&card], &bluetooth[..]].concat());
         // No slot of theirs is another device's.
         for slot in ["0x1c", "0x1d"] {
             assert!(!wired.iter().any(|x| x.contains(&format!("addr={slot}"))));
@@ -2620,7 +2650,7 @@ pub(crate) mod tests {
         let ctx = |wifi| Ctx {
             wireless: crate::wireless::Given {
                 wifi,
-                bluetooth: false,
+                ..Default::default()
             },
             ..arm64_ctx(linux())
         };

@@ -2,16 +2,16 @@ use super::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-/// A host of the test's own under `root`, with folders for its units and its socket.
+/// A host of the test's own under `root`, with folders for its units and its sockets.
 fn files(root: &Path) -> Files {
     for folder in ["units", "run", "class", "state dir"] {
         fs::create_dir_all(root.join(folder)).unwrap();
     }
+    let (programs, units) = (root.join("lib exec"), root.join("units"));
+    let service = |name, socket| Service::new(name, &programs, &units, root.join(socket));
     Files {
-        program: root.join("lib exec").join(NAME),
-        socket_unit: root.join("units").join(format!("{NAME}.socket")),
-        service_unit: root.join("units").join(format!("{NAME}.service")),
-        socket: root.join("run/guests"),
+        bluetooth: service(NAME, "run/guests"),
+        airdrop: service(airdrop::NAME, "run/airdrop-guests"),
         listeners: root.join("run/unix"),
         state: root.join("state dir"),
         controllers: root.join("class"),
@@ -113,29 +113,39 @@ fn the_rule_is_the_services() {
     assert!(read >= 10, "{read}");
 }
 
-/// The service is the user's by its socket: installed with its unit, and there while something
-/// listens on its path, not by a file a failed unit left, nor a connection to it.
+/// A service is the user's by its socket: installed with its unit, and there while something
+/// listens on its path, not by a file a failed unit left, nor a connection to it. Each of the two
+/// is told by its own.
 #[test]
 fn the_socket_says_whether_a_vm_can_use_it() {
     let env = crate::testenv::Env::new("bluetooth-state");
     let files = files(&env.root);
-    assert_eq!(files.state(), State::NotInstalled);
-    fs::write(&files.socket_unit, "").unwrap();
-    assert_eq!(files.state(), State::NotListening);
-    fs::write(&files.socket, "").unwrap();
-    assert_eq!(files.state(), State::NotListening);
-    let path = files.socket.display();
-    let listed = |flags: &str, path: &str| {
-        let head = "Num       RefCount Protocol Flags    Type St Inode Path";
-        let socket = "0000000000000000: 00000002 00000000";
-        let list = format!("{head}\n{socket} {flags} 0001 01 1234 {path}\n");
-        fs::write(&files.listeners, list).unwrap();
-        files.state()
-    };
-    assert_eq!(listed("00000000", &path.to_string()), State::NotListening);
-    assert_eq!(listed("00010000", "/run/other"), State::NotListening);
-    assert_eq!(listed("00010000", ""), State::NotListening);
-    assert_eq!(listed("00010000", &path.to_string()), State::Ready);
+    let states: [(&Service, fn(&Files) -> State, fn(&Files) -> State); 2] = [
+        (&files.bluetooth, Files::state, Files::airdrop_state),
+        (&files.airdrop, Files::airdrop_state, Files::state),
+    ];
+    for (service, state, others) in states {
+        let state = || state(&files);
+        assert_eq!(state(), State::NotInstalled);
+        fs::write(&service.socket_unit, "").unwrap();
+        assert_eq!(state(), State::NotListening);
+        fs::write(&service.socket, "").unwrap();
+        assert_eq!(state(), State::NotListening);
+        let path = service.socket.display();
+        let listed = |flags: &str, path: &str| {
+            let head = "Num       RefCount Protocol Flags    Type St Inode Path";
+            let socket = "0000000000000000: 00000002 00000000";
+            let list = format!("{head}\n{socket} {flags} 0001 01 1234 {path}\n");
+            fs::write(&files.listeners, list).unwrap();
+            state()
+        };
+        assert_eq!(listed("00000000", &path.to_string()), State::NotListening);
+        assert_eq!(listed("00010000", "/run/other"), State::NotListening);
+        assert_eq!(listed("00010000", ""), State::NotListening);
+        assert_eq!(listed("00010000", &path.to_string()), State::Ready);
+        assert_eq!(others(&files), State::NotInstalled);
+        fs::remove_file(&service.socket_unit).unwrap();
+    }
 }
 
 /// Runs `script` as an install does, but as the user, with systemctl and restorecon standing in,
@@ -162,28 +172,43 @@ fn run(root: &Path, script: &str, input: Stdio) -> (bool, String) {
     )
 }
 
+/// The lines `run` has of an install of `services`.
+fn installed(services: &[&Service]) -> String {
+    let mut lines = String::new();
+    for s in services {
+        let labelled = [&s.program, &s.socket_unit, &s.service_unit]
+            .map(|p| p.display().to_string())
+            .join(" ");
+        lines += &format!("restorecon {labelled}\n");
+    }
+    let sockets = units(services, &["socket"]);
+    let all = units(services, &["socket", "service"]);
+    lines
+        + &format!(
+            "systemctl daemon-reload\nsystemctl reset-failed {all}\n\
+             systemctl enable --now {sockets}\n"
+        )
+}
+
 /// An install puts the program and the two units there and has systemd listen; once more, the
 /// service stops first, and a new program takes the old one's place. A removal leaves none of it,
-/// nor the service's state.
+/// nor the service's state, and says nothing of AirDrop's service, which was not there.
 #[test]
 fn the_scripts_install_renew_and_remove() {
     let env = crate::testenv::Env::new("bluetooth-scripts");
     let files = files(&env.root);
+    let service = &files.bluetooth;
     let carried = env.root.join("carried");
     let opened = || Stdio::from(fs::File::open(&carried).unwrap());
-    let labelled = [&files.program, &files.socket_unit, &files.service_unit]
-        .map(|p| p.display().to_string())
-        .join(" ");
-    let listens = format!(
-        "restorecon {labelled}\nsystemctl daemon-reload\n\
-             systemctl reset-failed {NAME}.socket {NAME}.service\n\
-             systemctl enable --now {NAME}.socket\n"
-    );
+    let listens = installed(&[service]);
     fs::write(&carried, "one").unwrap();
-    let script = files.install_script(1000);
-    assert_eq!(run(&env.root, &script, opened()), (true, listens.clone()));
-    assert_eq!(fs::read(&files.program).unwrap(), b"one");
-    let mode = fs::metadata(&files.program).unwrap().permissions().mode();
+    let script = |user| install_script(&[files.bluetooth_part(user, 3)]);
+    assert_eq!(
+        run(&env.root, &script(1000), opened()),
+        (true, listens.clone())
+    );
+    assert_eq!(fs::read(&service.program).unwrap(), b"one");
+    let mode = fs::metadata(&service.program).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
     assert!(!files.stale(&carried, 1000));
     // Another user's install, or another program: an install renews both.
@@ -191,8 +216,10 @@ fn the_scripts_install_renew_and_remove() {
     fs::write(&carried, "two").unwrap();
     assert!(files.stale(&carried, 1000));
     let stops = format!("systemctl stop {NAME}.socket {NAME}.service\n");
-    let again = files.install_script(1001);
-    assert_eq!(run(&env.root, &again, opened()), (true, stops + &listens));
+    assert_eq!(
+        run(&env.root, &script(1001), opened()),
+        (true, stops + &listens)
+    );
     assert!(!files.stale(&carried, 1001));
     // Nothing to renew it from.
     assert!(!files.stale(&env.root.join("none"), 1001));
@@ -203,71 +230,131 @@ fn the_scripts_install_renew_and_remove() {
     );
     let script = files.remove_script();
     assert_eq!(run(&env.root, &script, Stdio::null()), (true, removed));
-    for gone in [
-        &files.program,
-        &files.socket_unit,
-        &files.service_unit,
-        &files.state,
-    ] {
-        assert!(!gone.exists(), "{}", gone.display());
+    assert!(!service.is_there() && !files.state.exists());
+}
+
+/// One script puts both services there, each with its own program, whole, whatever bytes it has;
+/// and one takes both out. An input that ends early, as of a program that changed meanwhile, leaves
+/// what was installed as it was.
+#[test]
+fn airdrops_service_comes_and_goes_with_it() {
+    let env = crate::testenv::Env::new("bluetooth-airdrop-scripts");
+    let files = files(&env.root);
+    let services = [&files.bluetooth, &files.airdrop];
+    let programs = [b"\0one\n\n".to_vec(), [0u8, 10, 255].repeat(70_000)];
+    let carried = programs.each_ref().map(|bytes| {
+        let at = env.root.join(format!("carried-{}", bytes.len()));
+        fs::write(&at, bytes).unwrap();
+        at
+    });
+    let both = env.root.join("both");
+    fs::write(&both, programs.concat()).unwrap();
+    let opened = || Stdio::from(fs::File::open(&both).unwrap());
+    let [bluetooth, airdrop] = programs.each_ref().map(|p| p.len() as u64);
+    let script = |short| {
+        install_script(&[
+            files.bluetooth_part(1000, bluetooth),
+            files.airdrop_part(1000, airdrop - short),
+        ])
+    };
+    let (done, ran) = run(&env.root, &script(0), opened());
+    assert!(done);
+    assert_eq!(ran, installed(&services));
+    for (service, bytes) in services.iter().zip(&programs) {
+        assert!(fs::read(&service.program).unwrap() == *bytes);
     }
+    assert!(!files.stale(&carried[0], 1000) && !files.airdrop_stale(&carried[1], 1000));
+    assert!(files.airdrop_stale(&carried[0], 1000) && files.airdrop_stale(&carried[1], 1001));
+
+    assert_eq!(run(&env.root, &script(1), opened()), (false, String::new()));
+    assert!(!files.airdrop_stale(&carried[1], 1000));
+
+    let (done, ran) = run(&env.root, &files.remove_script(), Stdio::null());
+    assert!(done);
+    let name = airdrop::NAME;
+    let first = format!("systemctl disable --now {NAME}.socket {name}.socket\n");
+    assert!(ran.starts_with(&first), "{ran}");
+    assert!(services.iter().all(|s| !s.is_there()));
 }
 
 /// What is asked for before an install names each file it writes, and the units run the program
-/// that is root's, on the socket a VM's adapter connects to.
+/// that is root's, on the socket a VM's device connects to.
 #[test]
 fn what_is_installed_is_what_was_said() {
     let files = Files::host();
-    for path in [&files.program, &files.socket_unit] {
-        assert!(WHAT.contains(&path.display().to_string()));
+    let bluetooth = &files.bluetooth;
+    for path in [&bluetooth.program, &bluetooth.socket_unit] {
+        assert!(what(false).contains(&path.display().to_string()));
     }
-    assert!(WHAT.contains(&format!("{NAME}.service")));
-    assert!(WHAT.contains("only for VMs you trust"));
-    let socket = files.socket_text(1000);
-    for line in [
-        "ListenStream=/run/reims-vgpu-bt-arbiter/guests\n",
-        "FileDescriptorName=guests\n",
-        "SocketUser=1000\n",
-        "SocketMode=0600\n",
-    ] {
-        assert!(socket.contains(line), "{socket}");
+    assert!(what(false).contains(&format!("{NAME}.service")) && !what(false).contains("AirDrop"));
+    for service in [bluetooth, &files.airdrop] {
+        assert!(what(true).contains(service.name));
+        assert_eq!(service.program, Path::new(PROGRAMS).join(service.name));
     }
-    let service = files.service_text();
-    assert!(
-        service.contains(&format!("ExecStart={PROGRAM}\n")),
-        "{service}"
-    );
-    assert!(service.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
+    for said in [PROGRAMS, UNITS, ".socket", ".service"] {
+        assert!(what(true).contains(said), "{said}");
+    }
+    let parts = [files.bluetooth_part(1000, 1), files.airdrop_part(1000, 1)];
+    for (part, name) in parts.iter().zip([NAME, airdrop::NAME]) {
+        assert!(what(true).contains("only for VMs you trust"));
+        for line in [
+            &format!("ListenStream=/run/{name}/guests\n"),
+            "FileDescriptorName=guests\n",
+            "SocketUser=1000\n",
+            "SocketMode=0600\n",
+        ] {
+            assert!(part.socket_text.contains(line), "{}", part.socket_text);
+        }
+        let service = &part.service_text;
+        assert!(
+            service.contains(&format!("ExecStart=/usr/local/libexec/{name}\n")),
+            "{service}"
+        );
+        // One that crashes is not started for ever.
+        assert!(service.contains("[Unit]\n") && service.contains("StartLimitBurst=5\n"));
+        let limit = service.find("StartLimitIntervalSec=60\n").unwrap();
+        assert!(limit < service.find("[Service]").unwrap(), "{service}");
+    }
+    let [bluetooth, airdrop] = parts.map(|p| p.service_text);
+    assert!(bluetooth.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
     // A start reads there which adapter the service shares.
-    assert!(service.contains("StateDirectoryMode=0755\n"));
-    // One that crashes is not started for ever.
-    assert!(service.contains("[Unit]\n") && service.contains("StartLimitBurst=5\n"));
-    let limit = service.find("StartLimitIntervalSec=60\n").unwrap();
-    assert!(limit < service.find("[Service]").unwrap(), "{service}");
+    assert!(bluetooth.contains("StateDirectoryMode=0755\n"));
+    // AirDrop's is not root's.
+    assert!(airdrop.contains("DynamicUser=yes\n"));
+    assert!(airdrop.contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW\n"));
 }
 
 /// systemd has no complaint of the units, where the host has systemd-analyze to ask.
 #[test]
 fn systemd_takes_the_units() {
     let env = crate::testenv::Env::new("bluetooth-units");
-    let files = Files {
-        program: "/bin/true".into(),
-        // A socket's path has at most 107 bytes, which a test's folder can pass.
-        socket: SOCKET.into(),
-        ..files(&env.root)
-    };
-    fs::write(&files.socket_unit, files.socket_text(crate::os::uid())).unwrap();
-    fs::write(&files.service_unit, files.service_text()).unwrap();
-    let asked = Command::new("systemd-analyze")
-        .args(["verify", "--man=no"])
-        .args([&files.socket_unit, &files.service_unit])
-        .output();
+    let mut files = files(&env.root);
+    // A socket's path has at most 107 bytes, which a test's folder can pass.
+    for (service, socket) in [
+        (&mut files.bluetooth, SOCKET),
+        (&mut files.airdrop, AIRDROP_SOCKET),
+    ] {
+        service.program = "/bin/true".into();
+        service.socket = socket.into();
+    }
+    let user = crate::os::uid();
+    let parts = [files.bluetooth_part(user, 0), files.airdrop_part(user, 0)];
+    let mut verify = Command::new("systemd-analyze");
+    verify.args(["verify", "--man=no"]);
+    for part in &parts {
+        let service = part.service;
+        fs::write(&service.socket_unit, &part.socket_text).unwrap();
+        fs::write(&service.service_unit, &part.service_text).unwrap();
+        verify.args([&service.socket_unit, &service.service_unit]);
+    }
+    let asked = verify.output();
     let Ok(out) = asked else {
         eprintln!("skipped: no systemd-analyze here");
         return;
     };
     let said = String::from_utf8_lossy(&out.stderr);
-    let ours: Vec<&str> = said.lines().filter(|l| l.contains(NAME)).collect();
+    let of_ours = |l: &&str| l.contains(NAME) || l.contains(airdrop::NAME);
+    let ours: Vec<&str> = said.lines().filter(of_ours).collect();
     assert!(ours.is_empty(), "{ours:#?}");
 }
 

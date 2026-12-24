@@ -60,20 +60,35 @@ pub const WIFI_KEXTS: [&str; 6] = [
 ];
 
 /// The first of [`WIFI_KEXTS`] with AWDL, AirDrop's direct link between two computers, for a VM
-/// whose card has it, which reims-ctl gives none yet: no VM's OpenCore image holds it. It matches
-/// the same card with the higher score, so it stands right before the plain driver in the set, and
-/// an image with it holds both: the plain one takes the card where Graft refuses this one.
+/// whose card has it ([`crate::airdrop`]). It matches the same card with the higher score, so it
+/// stands right before the plain driver in the set, and an image with it holds both: the plain one
+/// takes the card where Graft refuses this one. On a card without AWDL it is the plain driver.
 pub const AWDL_KEXT: &str = "ReimsWlanAwdl.kext";
 
+/// The drivers of QEMU's Wi-Fi card a VM's OpenCore image is to hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiDrivers {
+    /// None: the VM has wireless off.
+    None,
+    /// [`WIFI_KEXTS`].
+    Plain,
+    /// Those and [`AWDL_KEXT`].
+    WithAwdl,
+}
+
 impl Kext {
-    /// Whether a VM's OpenCore image is to hold it, where the VM has wireless on as `wireless`
-    /// says: each of the set, but the Wi-Fi card's drivers only with it, and [`AWDL_KEXT`] never.
-    pub fn is_for(&self, wireless: bool) -> bool {
-        !self.has_awdl() && (wireless || !self.drives_wifi())
+    /// Whether the OpenCore image of a VM that is to have `drivers` is to hold it: each of the set,
+    /// but the Wi-Fi card's drivers only as `drivers` says.
+    pub fn is_for(&self, drivers: WifiDrivers) -> bool {
+        if self.has_awdl() {
+            drivers == WifiDrivers::WithAwdl
+        } else {
+            drivers != WifiDrivers::None || !self.drives_wifi()
+        }
     }
 
     /// Whether it is [`AWDL_KEXT`].
-    fn has_awdl(&self) -> bool {
+    pub fn has_awdl(&self) -> bool {
         self.bundle.eq_ignore_ascii_case(AWDL_KEXT)
     }
 
@@ -139,10 +154,15 @@ pub fn set() -> Result<&'static [Kext]> {
     )
 }
 
-/// Each of [`set`] the OpenCore image of a VM is to hold, by whether it has wireless on
+/// Each of [`set`] the OpenCore image of a VM is to hold, with `drivers` for its Wi-Fi card
 /// ([`Kext::is_for`]).
-pub fn set_for(wireless: bool) -> Result<Vec<&'static Kext>> {
-    Ok(set()?.iter().filter(|k| k.is_for(wireless)).collect())
+pub fn set_for(drivers: WifiDrivers) -> Result<Vec<&'static Kext>> {
+    Ok(set()?.iter().filter(|k| k.is_for(drivers)).collect())
+}
+
+/// Whether this reims-ctl carries [`AWDL_KEXT`].
+pub fn carries_awdl() -> bool {
+    set().is_ok_and(|set| set.iter().any(Kext::has_awdl))
 }
 
 /// The set reims-ctl carries: the embedded one.
@@ -1252,18 +1272,23 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The Wi-Fi card's drivers are for a VM with wireless on alone, each of them but the one with
-    /// AWDL, which is for none; every other kext is for every VM.
+    /// The Wi-Fi card's drivers are for a VM with wireless on alone, the one with AWDL for one
+    /// that has AirDrop, before the others; every other kext is for every VM.
     #[test]
     fn the_wifi_drivers_are_for_wireless_vms_alone() {
-        let names = |wireless| -> Vec<&str> {
-            let set = set_for(wireless).unwrap();
+        let names = |drivers| -> Vec<&str> {
+            let set = set_for(drivers).unwrap();
             set.iter().map(|k| k.bundle).collect()
         };
-        assert_eq!(names(false), ["A.kext", "B.kext"]);
+        let every = ["A.kext", "B.kext"];
+        assert_eq!(names(WifiDrivers::None), every);
         assert_eq!(
-            names(true),
-            [&["A.kext", "B.kext"][..], &WIFI_KEXTS[..]].concat()
+            names(WifiDrivers::Plain),
+            [&every[..], &WIFI_KEXTS[..]].concat()
+        );
+        assert_eq!(
+            names(WifiDrivers::WithAwdl),
+            [&every[..], &[AWDL_KEXT], &WIFI_KEXTS[..]].concat()
         );
     }
 
@@ -1272,7 +1297,7 @@ mod tests {
     #[test]
     fn a_vm_without_wireless_has_the_kexts_it_had() {
         let Some(set) = super::SET else { return };
-        let of_every_vm = set.iter().filter(|k| k.is_for(false));
+        let of_every_vm = set.iter().filter(|k| k.is_for(WifiDrivers::None));
         assert_eq!(
             of_every_vm.map(|k| k.bundle).collect::<Vec<_>>(),
             ["Graft.kext", "ReimsGraphics.kext", "RgfxGate.kext"]

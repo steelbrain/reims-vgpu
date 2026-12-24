@@ -1320,7 +1320,7 @@ impl App {
             && (self.vm_named(&vm))
                 .is_some_and(|v| (self.host_wireless.offers_service)(&v, self.host))
         {
-            self.overlay = Some(sharing_offer(vm));
+            self.overlay = Some(sharing_offer(vm, bluetooth_sharing::what_here(self.host)));
         }
     }
 
@@ -3373,12 +3373,12 @@ fn key_hints() -> Line<'static> {
 }
 
 /// The offer to install the host's Bluetooth sharing service, as wireless is turned on for `vm`:
-/// what `reims-ctl set --wireless` says and asks, its lines joined where a sentence goes on, for the
-/// view to wrap.
-fn sharing_offer(vm: String) -> Overlay {
+/// `what` `reims-ctl set --wireless` says before it asks ([`bluetooth_sharing::what`]), its lines
+/// joined where a sentence goes on, for the view to wrap.
+fn sharing_offer(vm: String, what: &str) -> Overlay {
     let mut body = String::new();
     let mut last = "";
-    for line in bluetooth_sharing::WHAT.lines() {
+    for line in what.lines() {
         // A row of the list starts with a space.
         let own = last.ends_with(['.', ':']) || last.starts_with(' ') || line.starts_with(' ');
         if !last.is_empty() {
@@ -6065,22 +6065,25 @@ mod tests {
         }
     }
 
-    /// The offer of the Bluetooth sharing service says what `reims-ctl set --wireless` does, whole
-    /// in a small terminal, with its answers.
+    /// The offer of the Bluetooth sharing service, and of AirDrop's with it, says what
+    /// `reims-ctl set --wireless` does, whole in a small terminal, with its answers.
     #[test]
     fn the_sharing_offer_shows_whole_in_a_small_terminal() {
-        let mut app = test_app(vec![vm_row("t")]);
-        app.overlay = Some(sharing_offer("t".into()));
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|f| app.draw(f)).unwrap();
-        let buf = terminal.backend().buffer();
-        // Inside the question's border: it is 76 columns wide, in the middle.
-        let shown = text_of(buf, Rect::new(3, 0, 74, 24));
-        let words: Vec<_> = bluetooth_sharing::WHAT.split_whitespace().collect();
-        assert!(shown.contains(&words.join(" ")), "{shown}");
-        assert!(shown.contains(bluetooth_sharing::QUESTION), "{shown}");
-        assert!(shown.contains("› Not now Install"), "{shown}");
+        for airdrop in [false, true] {
+            let what = bluetooth_sharing::what(airdrop);
+            let mut app = test_app(vec![vm_row("t")]);
+            app.overlay = Some(sharing_offer("t".into(), what));
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            // Inside the question's border: it is 76 columns wide, in the middle.
+            let shown = text_of(buf, Rect::new(3, 0, 74, 24));
+            let words: Vec<_> = what.split_whitespace().collect();
+            assert!(shown.contains(&words.join(" ")), "{shown}");
+            assert!(shown.contains(bluetooth_sharing::QUESTION), "{shown}");
+            assert!(shown.contains("› Not now Install"), "{shown}");
+        }
     }
 
     /// An app whose one VM, t, is on disk, on a host that gives it wireless but for the sharing
@@ -6185,7 +6188,8 @@ mod tests {
                 };
                 for _ in 0..2 {
                     app.quit = false;
-                    app.overlay = Some(sharing_offer("t".into()));
+                    let what = bluetooth_sharing::what(false);
+                    app.overlay = Some(sharing_offer("t".into(), what));
                     terminal.clear()?;
                     app.run(&mut terminal)?;
                 }

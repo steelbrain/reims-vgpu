@@ -1,0 +1,162 @@
+use super::*;
+use crate::wireless::{NoBluetooth, NoWifi};
+
+const BOTH: Halves = Halves {
+    wifi: Ok(()),
+    bluetooth: Ok(()),
+};
+
+fn card(can: bool) -> Card {
+    Card {
+        says: "This computer's card says so.".into(),
+        can,
+    }
+}
+
+/// A VM has AirDrop where the card can do it, the VM gets both halves and the service listens; what
+/// can't be mended is told before what one command mends.
+#[test]
+fn each_thing_in_the_way_is_told_as_itself() {
+    let of = |profile, halves, can, sharing| AirDrop::with(profile, halves, card(can), &|| sharing);
+    let x86 = Profile::Q35X86_64;
+    let given = of(x86, BOTH, true, State::Ready);
+    assert_eq!(given.given, Ok(()));
+    assert_eq!(
+        given.says(),
+        "This computer's card says so. It works in macOS 26.7.2 for now, with AirDrop set to \
+         Everyone."
+    );
+    let no_wifi = Halves {
+        wifi: Err(NoWifi::NoRadio),
+        ..BOTH
+    };
+    let no_bluetooth = Halves {
+        bluetooth: Err(NoBluetooth::NotInstalled),
+        ..BOTH
+    };
+    let install = "reims-ctl bluetooth-sharing install";
+    for (airdrop, no, says) in [
+        (
+            of(Profile::VmappleArm64, no_bluetooth, true, State::Ready),
+            No::Arm64,
+            "arm64 VMs don't have it yet".into(),
+        ),
+        (
+            of(x86, no_bluetooth, false, State::NotInstalled),
+            No::Card,
+            card(false).says,
+        ),
+        (
+            of(x86, no_wifi, true, State::NotInstalled),
+            No::NeedsBoth,
+            "it needs both this host's Wi-Fi and its Bluetooth, and the VM doesn't get both".into(),
+        ),
+        (
+            of(x86, no_bluetooth, true, State::Ready),
+            No::NeedsBoth,
+            No::NeedsBoth.to_string(),
+        ),
+        (
+            of(x86, BOTH, true, State::NotInstalled),
+            No::NotInstalled,
+            format!(
+                "this computer's Wi-Fi card can do it, but its service isn't installed: {install} \
+                 installs it"
+            ),
+        ),
+        (
+            of(x86, BOTH, true, State::AnotherUsers),
+            No::AnotherUsers,
+            format!(
+                "this host's AirDrop service is another user's: {install} makes it yours instead"
+            ),
+        ),
+        (
+            of(x86, BOTH, true, State::NotListening),
+            No::NotListening,
+            format!(
+                "this host's AirDrop service is stopped (systemctl status reims-vgpu-awdl-radio \
+                 says why): {install} starts it again"
+            ),
+        ),
+    ] {
+        assert_eq!(airdrop.given, Err(no));
+        assert_eq!(airdrop.says(), says);
+        let services = says.contains(install);
+        assert_eq!(no.is_the_services(), services, "{no:?}");
+    }
+}
+
+/// `reims-ctl bluetooth-sharing` says what the card can, and what the service lacks where it can.
+#[test]
+fn the_services_state_is_told_where_the_card_can() {
+    let says = "AirDrop: This computer's card says so.";
+    assert_eq!(service_says(&card(true), State::Ready), says);
+    assert_eq!(service_says(&card(false), State::NotInstalled), says);
+    assert_eq!(
+        service_says(&card(true), State::NotInstalled),
+        format!("AirDrop: {}.", No::NotInstalled)
+    );
+}
+
+/// The card's answer is the first line the service's program says, and whether it ended well. One
+/// that says nothing, is not there or does not end can't have AirDrop.
+#[cfg(unix)]
+#[test]
+fn the_program_says_what_the_card_can() {
+    let sh = |script: &str| asked(Command::new("/bin/sh").args(["-c", script]));
+    let says = "echo \"This computer's card says so.\"";
+    assert_eq!(sh(&format!("{says}; echo more")), card(true));
+    assert_eq!(sh(&format!("{says}; exit 1")), card(false));
+    for silent in ["exit 0", "echo; exit 0", "echo no >&2; exit 1"] {
+        let card = sh(silent);
+        assert!(!card.can, "{silent}");
+        assert!(
+            card.says.contains("doesn't say whether"),
+            "{silent}: {}",
+            card.says
+        );
+    }
+    assert!(!asked(&mut Command::new("/nowhere/reims-vgpu-awdl-radio")).can);
+}
+
+/// An install has AirDrop only with every part of it, on Linux: without the service's program
+/// beside QEMU, or QEMU's own part, reims-ctl says nothing of it.
+#[cfg(unix)]
+#[test]
+fn an_install_without_a_part_says_nothing_of_it() {
+    use crate::host::Arch;
+    let env = crate::testenv::Env::new("airdrop-parts");
+    let on = |os| Host {
+        os,
+        arch: Arch::X86_64,
+    };
+    let bin = |name: &str| env.root.join(name).join("qemu-system-x86_64");
+    let qemu = |name: &str, property: &str| {
+        std::fs::create_dir_all(env.root.join(name)).unwrap();
+        let script = format!("#!/bin/sh\necho '  {property}=<str>'\n");
+        crate::testenv::program(&bin(name), &script);
+    };
+    let service = |name: &str| {
+        let script = "#!/bin/sh\necho \"This computer's card says so.\"\n";
+        crate::testenv::program(&env.root.join(name).join(NAME), script);
+    };
+    qemu("whole", "awdl");
+    assert_eq!(card_on(on(Os::Linux), &bin("whole")), None);
+    service("whole");
+    assert_eq!(card_on(on(Os::Linux), &bin("whole")), Some(card(true)));
+    for os in [Os::Mac, Os::Windows] {
+        assert_eq!(card_on(on(os), &bin("whole")), None);
+    }
+    qemu("older", "wired");
+    service("older");
+    assert_eq!(card_on(on(Os::Linux), &bin("older")), None);
+    let x86 = Profile::Q35X86_64;
+    let arm64 = here(Profile::VmappleArm64, on(Os::Linux), &bin("whole"), BOTH);
+    assert_eq!(arm64.unwrap().given, Err(No::Arm64));
+    assert_eq!(here(x86, on(Os::Linux), &bin("older"), BOTH), None);
+}
+
+fn card_on(host: Host, qemu: &Path) -> Option<Card> {
+    super::card(host, qemu)
+}

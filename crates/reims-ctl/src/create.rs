@@ -45,6 +45,7 @@ use crate::install;
 use crate::ipsw;
 use crate::opencore::{self, Identity};
 use crate::paths::{self, file_name};
+use crate::prebuilt::WifiDrivers;
 use crate::reims_util::{self, Download};
 use crate::restore::{self, Restorer};
 use crate::vm::*;
@@ -564,6 +565,7 @@ fn create_until(
         macos: macos.as_deref(),
         copy_of: copy_of.as_deref(),
         foreign: foreign.as_ref(),
+        drivers: crate::wireless::drivers_of(profile, graphics, spec.network, spec.wireless, host),
         cancel,
         doing: std::cell::Cell::new(disk.unwrap_or(INSTALLER_CONVERSION)),
     };
@@ -1791,12 +1793,14 @@ fn mac_of_rom(rom: &str) -> Option<String> {
 
 /// What [`make_q35`] is given beside the spec: the macOS version, where an installer was
 /// downloaded for it; the VM whose disk the spec's copied disk is ([`copy_of_a_vm`]); a disk of
-/// another format than qcow2 or raw, which is converted ([`foreign_disk`]); the flag that
-/// stops a conversion or a copy; and which of them a stop says it stopped.
+/// another format than qcow2 or raw, which is converted ([`foreign_disk`]); the drivers of its
+/// Wi-Fi card; the flag that stops a conversion or a copy; and which of them a stop says it
+/// stopped.
 struct Made<'a> {
     macos: Option<&'a str>,
     copy_of: Option<&'a str>,
     foreign: Option<&'a Foreign>,
+    drivers: WifiDrivers,
     cancel: &'a std::sync::atomic::AtomicBool,
     doing: std::cell::Cell<&'static str>,
 }
@@ -1862,7 +1866,7 @@ fn make_q35(
         .unwrap_or_else(random_mac);
     let (oc_name, oc_format) = match &spec.opencore {
         None => {
-            let kexts = reims_util::kext_args(graphics, spec.wireless)?;
+            let kexts = reims_util::kext_args(graphics, made.drivers)?;
             let image = dir.join("opencore.qcow2");
             match &kept {
                 Some((beside, id, beside_lang)) => {

@@ -3,6 +3,7 @@
 //! and booted by Ambrosia (ambrosia.rs), on arm64 Macs, arm64 Linux and Linux on x86-64. With no
 //! command it opens its interactive interface.
 
+mod airdrop;
 mod ambrosia;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod app_entry;

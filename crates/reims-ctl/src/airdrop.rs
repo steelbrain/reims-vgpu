@@ -1,0 +1,190 @@
+//! AirDrop in a VM with wireless on ([`crate::wireless`]), which comes with it where this computer
+//! can do it and has no switch of its own. It goes over AWDL, Apple's direct Wi-Fi link between two
+//! computers, on this computer's own Wi-Fi card, beside its connection.
+//!
+//! Three parts make it, and reims-ctl speaks of AirDrop only where its install has all of them
+//! ([`card`]): the guest's driver, [`AWDL_KEXT`](crate::prebuilt::AWDL_KEXT); QEMU's Wi-Fi card,
+//! whose [`PROPERTY`] names the socket of the third; and [`NAME`], a system service that has the
+//! card carry the link's frames. The service is installed with the Bluetooth sharing one, by one
+//! question ([`crate::bluetooth_sharing`]). Its program says without any right whether this
+//! computer's card can do it, in the sentence reims-ctl shows.
+//!
+//! macOS calls AirDrop ready only with Wi-Fi and Bluetooth both on, so a VM that gets one of the
+//! two has none. What is missing is looked for anew at each start ([`here`]).
+
+use crate::bluetooth_sharing::{self, State};
+use crate::host::{Host, Os, Profile};
+use crate::wireless::{Halves, WIFI_DEVICE};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// The service's program, and its units' name.
+pub const NAME: &str = "reims-vgpu-awdl-radio";
+
+/// The property of QEMU's [`WIFI_DEVICE`] that gives the guest AWDL, over the service on the socket
+/// it names.
+pub const PROPERTY: &str = "awdl";
+
+/// Where it works once the VM has it: the releases the guest's driver starts on, and the one of
+/// AirDrop's settings that needs no Apple Account.
+const WORKS_IN: &str = "It works in macOS 26.7.2 for now, with AirDrop set to Everyone.";
+
+/// What the service's program says of this computer's Wi-Fi card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// Its sentence.
+    pub says: String,
+    /// Whether a VM is to be given AirDrop on it.
+    pub can: bool,
+}
+
+/// Why a VM has no AirDrop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum No {
+    /// The VM is an arm64 one, for which there is no driver.
+    Arm64,
+    /// The host's card can't, as its [`Card`] says.
+    Card,
+    /// The VM gets no Wi-Fi of the host's or no Bluetooth of its.
+    NeedsBoth,
+    /// The service is not installed.
+    NotInstalled,
+    /// It is another user's.
+    AnotherUsers,
+    /// It is installed, and nothing listens for a VM.
+    NotListening,
+}
+
+impl No {
+    /// Whether the user can still have it, by the services' one installation.
+    pub fn is_the_services(self) -> bool {
+        matches!(self, No::NotInstalled | No::AnotherUsers | No::NotListening)
+    }
+}
+
+impl std::fmt::Display for No {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let install = bluetooth_sharing::INSTALL;
+        match self {
+            No::Arm64 => f.write_str("arm64 VMs don't have it yet"),
+            No::Card => f.write_str("this computer's Wi-Fi card can't do it"),
+            No::NeedsBoth => f.write_str(
+                "it needs both this host's Wi-Fi and its Bluetooth, and the VM doesn't get both",
+            ),
+            No::NotInstalled => write!(
+                f,
+                "this computer's Wi-Fi card can do it, but its service isn't installed: {install} \
+                 installs it"
+            ),
+            No::AnotherUsers => write!(
+                f,
+                "this host's AirDrop service is another user's: {install} makes it yours instead"
+            ),
+            No::NotListening => write!(
+                f,
+                "this host's AirDrop service is stopped (systemctl status {NAME} says why): \
+                 {install} starts it again"
+            ),
+        }
+    }
+}
+
+/// How AirDrop stands for a VM, where this install has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirDrop {
+    card: Card,
+    /// Whether the VM is given it.
+    pub given: Result<(), No>,
+}
+
+impl AirDrop {
+    /// How it stands for a VM of `profile` that gets `halves` of a host with `card`, on which its
+    /// service stands as `sharing` says. What can't be mended comes first.
+    fn with(profile: Profile, halves: Halves, card: Card, sharing: &dyn Fn() -> State) -> AirDrop {
+        let given = if profile == Profile::VmappleArm64 {
+            Err(No::Arm64)
+        } else if !card.can {
+            Err(No::Card)
+        } else if halves.wifi.is_err() || halves.bluetooth.is_err() {
+            Err(No::NeedsBoth)
+        } else {
+            served(sharing())
+        };
+        AirDrop { card, given }
+    }
+
+    /// Whether the VM has it, and why not, as `reims-ctl show` says it.
+    pub fn says(&self) -> String {
+        match self.given {
+            Ok(()) => format!("{} {WORKS_IN}", self.card.says),
+            Err(No::Card) => self.card.says.clone(),
+            Err(no) => no.to_string(),
+        }
+    }
+}
+
+/// Whether a service that stands as `sharing` says gives it to a VM.
+fn served(sharing: State) -> Result<(), No> {
+    match sharing {
+        State::Ready => Ok(()),
+        State::NotInstalled => Err(No::NotInstalled),
+        State::AnotherUsers => Err(No::AnotherUsers),
+        State::NotListening => Err(No::NotListening),
+    }
+}
+
+/// What `reims-ctl bluetooth-sharing` says of AirDrop on a host with `card`, whose service stands
+/// as `sharing` says.
+pub fn service_says(card: &Card, sharing: State) -> String {
+    match served(sharing) {
+        Err(no) if card.can => format!("AirDrop: {no}."),
+        _ => format!("AirDrop: {}", card.says),
+    }
+}
+
+/// How AirDrop stands on `host` for a VM of `profile` on `qemu` that gets `halves` of the host's;
+/// None where this install has none.
+pub fn here(profile: Profile, host: Host, qemu: &Path, halves: Halves) -> Option<AirDrop> {
+    let card = card(host, qemu)?;
+    let sharing = || bluetooth_sharing::Files::host().airdrop_state();
+    Some(AirDrop::with(profile, halves, card, &sharing))
+}
+
+/// The service's program, which an install of reims-vgpu puts beside `qemu`, where this install has
+/// every part of AirDrop: the first asked for is a file, as an install without it asks no more.
+pub fn program(host: Host, qemu: &Path) -> Option<PathBuf> {
+    let program = qemu.with_file_name(NAME);
+    let whole = host.os == Os::Linux
+        && program.is_file()
+        && crate::prebuilt::carries_awdl()
+        && crate::install::device_has_property(qemu, WIFI_DEVICE, PROPERTY) == Some(true);
+    whole.then_some(program)
+}
+
+/// What this computer's Wi-Fi card can, where this install has AirDrop.
+pub fn card(host: Host, qemu: &Path) -> Option<Card> {
+    let mut check = Command::new(program(host, qemu)?);
+    Some(asked(check.arg("--check")))
+}
+
+/// What `check` says: a sentence on its standard output, and whether it ended well. It only asks
+/// the kernel, which every user may.
+fn asked(check: &mut Command) -> Card {
+    /// How long it may take: it does in some milliseconds, and one that hangs would hold a start.
+    const WAIT: Duration = Duration::from_secs(2);
+    let (ended_well, said) = crate::wireless::output(check, WAIT).unwrap_or_default();
+    match said.lines().next().map(str::trim) {
+        Some(says) if !says.is_empty() => Card {
+            says: says.into(),
+            can: ended_well,
+        },
+        _ => Card {
+            says: "This computer doesn't say whether its Wi-Fi card can do it.".into(),
+            can: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

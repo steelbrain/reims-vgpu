@@ -2474,7 +2474,8 @@ fn emulated_line(name: &str) -> String {
 }
 
 /// What follows wireless turned on for `vm`: on a terminal, where its Bluetooth lacks the host's
-/// sharing service alone, the offer to install it; then what the VM still does without.
+/// sharing service alone, or its AirDrop the service of its own, the offer to install both; then
+/// what the VM still does without.
 fn set_up_wireless(vm: &Vm, host: Host) {
     use std::io::IsTerminal;
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -2854,6 +2855,9 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             "wireless",
             crate::wireless::gives(c.profile, host.os).into(),
         );
+        if let Some(says) = crate::wireless::airdrop_says(vm, host) {
+            add("AirDrop", says);
+        }
     }
     let named = |name: &str, id: String| match name {
         "" => id,

@@ -2314,8 +2314,12 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             let new = "one with this reims-ctl's";
             let does = "replacing them with this reims-ctl's".to_string();
             let holds = match older {
-                crate::opencore::OlderKexts::NoWifi => {
-                    let holds = "has no driver for the VM's Wi-Fi card".to_string();
+                crate::opencore::OlderKexts::NoWifi | crate::opencore::OlderKexts::NoAwdl => {
+                    let what = match older {
+                        crate::opencore::OlderKexts::NoAwdl => "AirDrop",
+                        _ => "the VM's Wi-Fi card",
+                    };
+                    let holds = format!("has no driver for {what}");
                     let at = crate::opencore::kept_at(vm).unwrap_or_default();
                     let does = format!(
                         "keeping it as {} and making it a new one that has it",

@@ -34,7 +34,7 @@
 use crate::ask::ask;
 use crate::opencore::Identity;
 use crate::paths;
-use crate::prebuilt::{self, Kext};
+use crate::prebuilt::{self, Kext, WifiDrivers};
 use crate::vm::Graphics;
 use crate::work::DownloadLine;
 use anyhow::{Context, Result, bail};
@@ -327,17 +327,17 @@ struct Smbios {
     serial: String,
 }
 
-/// The arguments that add kexts to the OpenCore image of a VM on `graphics`, with wireless on or
-/// not: on reims-vgpu's own device, each of the guest's kexts the VM is to have
+/// The arguments that add kexts to the OpenCore image of a VM on `graphics`, with `drivers` for its
+/// Wi-Fi card: on reims-vgpu's own device, each of the guest's kexts the VM is to have
 /// ([`Kext::is_for`]; [`prebuilt::guest_kexts`], written to the data directory first), in the set's
 /// order, which is the order OpenCore loads them in; none on another.
-pub fn kext_args(graphics: Graphics, wireless: bool) -> Result<Vec<String>> {
+pub fn kext_args(graphics: Graphics, drivers: WifiDrivers) -> Result<Vec<String>> {
     if graphics != Graphics::ReimsVgpu {
         return Ok(Vec::new());
     }
     let bundles = prebuilt::guest_kexts()?;
     let all = prebuilt::set()?.iter().zip(bundles);
-    let (set, bundles): (Vec<_>, Vec<_>) = all.filter(|(k, _)| k.is_for(wireless)).unzip();
+    let (set, bundles): (Vec<_>, Vec<_>) = all.filter(|(k, _)| k.is_for(drivers)).unzip();
     add_kexts(&set, &bundles)
 }
 
@@ -1000,8 +1000,9 @@ mod tests {
         let comma = vec![PathBuf::from("/d,e/A.kext")];
         assert!(add_kexts(&[&SET[0]], &comma).is_err());
         assert!(
-            kext_args(Graphics::VmwareSvga, false).unwrap().is_empty()
-                && kext_args(Graphics::VmwareSvga, true).unwrap().is_empty()
+            [WifiDrivers::None, WifiDrivers::WithAwdl]
+                .into_iter()
+                .all(|d| kext_args(Graphics::VmwareSvga, d).unwrap().is_empty())
         );
     }
 

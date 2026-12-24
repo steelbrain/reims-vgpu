@@ -12,6 +12,7 @@
 //!   host's sharing service ([`crate::bluetooth_sharing`]). macOS takes it for the Mac's own by
 //!   three names of its NVRAM, which each start writes ([`crate::opencore::match_bluetooth`]). Its
 //!   address is the host adapter's, kept from one start to the next ([`bluetooth_address`]).
+//! - **AirDrop** comes with the two where the host's Wi-Fi card can do it ([`crate::airdrop`]).
 //!
 //! A VM gets each half where the host has it ([`Halves`]). `create` and `set` refuse the toggle
 //! only where neither can be had ([`Refusal`]); a start never does: it leaves out what is
@@ -31,9 +32,11 @@
 //! says beforehand that Windows may ask ([`told_once`]), and a VM without the yes keeps its card,
 //! whose every scan asks Windows again, with a sentence on where the switch is ([`no_networks`]).
 
+use crate::airdrop::{self, AirDrop};
 use crate::bluetooth_address::{self, Address};
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
+use crate::prebuilt::WifiDrivers;
 use crate::vm::{Graphics, Vm};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -234,11 +237,13 @@ pub struct Halves {
 pub struct Given {
     pub wifi: bool,
     pub bluetooth: bool,
+    /// AWDL on the Wi-Fi card, which is AirDrop's way ([`crate::airdrop`]).
+    pub airdrop: bool,
 }
 
 /// What one `nmcli` run answered ([`nmcli`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Answer {
+pub enum Answer {
     /// `nmcli` is not on the PATH.
     NotInstalled,
     /// It ran and failed, as it does where NetworkManager does not run, or could not be run.
@@ -259,16 +264,26 @@ fn nmcli(args: &[&str]) -> Answer {
     answer(nmcli.args(args).env("LC_ALL", "C"), NMCLI_WAIT)
 }
 
-/// Runs `command`, which says less than a pipe holds, for as long as `wait`, and what it answered.
+/// Runs `command` for as long as `wait`, and what it answered ([`output`]).
 fn answer(command: &mut Command, wait: Duration) -> Answer {
+    match output(command, wait) {
+        Ok((true, said)) => Answer::Said(said),
+        Ok((false, _)) => Answer::Failed,
+        Err(no) => no,
+    }
+}
+
+/// Runs `command`, which says less than a pipe holds, for as long as `wait`: whether it ended well,
+/// and what it said on its standard output. An error is the [`Answer`] of one that did not end.
+pub fn output(command: &mut Command, wait: Duration) -> Result<(bool, String), Answer> {
     let spawned = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let mut child = match spawned {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Answer::NotInstalled,
-        Err(_) => return Answer::Failed,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Answer::NotInstalled),
+        Err(_) => return Err(Answer::Failed),
         Ok(child) => child,
     };
     let until = Instant::now() + wait;
@@ -276,13 +291,16 @@ fn answer(command: &mut Command, wait: Duration) -> Answer {
         if Instant::now() > until {
             let _ = child.kill();
             let _ = child.wait();
-            return Answer::Late;
+            return Err(Answer::Late);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     match child.wait_with_output() {
-        Ok(o) if o.status.success() => Answer::Said(String::from_utf8_lossy(&o.stdout).into()),
-        _ => Answer::Failed,
+        Ok(o) => Ok((
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into(),
+        )),
+        Err(_) => Err(Answer::Failed),
     }
 }
 
@@ -524,8 +542,55 @@ pub fn given(vm: &Vm, host: Host) -> Given {
         Some(Ok(halves)) => Given {
             wifi: halves.wifi.is_ok(),
             bluetooth: halves.bluetooth.is_ok(),
+            airdrop: airdrop_with(vm.config.profile, halves, host).is_some_and(|a| a.given.is_ok()),
         },
         _ => Given::default(),
+    }
+}
+
+/// How AirDrop stands on `host` for a VM of `profile` that gets `halves`; None where this install
+/// has none ([`airdrop::here`]).
+fn airdrop_with(profile: Profile, halves: Halves, host: Host) -> Option<AirDrop> {
+    let qemu = crate::install::qemu_binary(profile).ok()?;
+    airdrop::here(profile, host, &qemu, halves)
+}
+
+/// Whether `vm`, with wireless on, has AirDrop on `host`, and why not; None where nothing is to be
+/// said of it.
+pub fn airdrop_says(vm: &Vm, host: Host) -> Option<String> {
+    let halves = of(vm, host)?.ok()?;
+    airdrop_with(vm.config.profile, halves, host).map(|a| a.says())
+}
+
+/// The drivers of its Wi-Fi card `vm`'s OpenCore image is to have for a start on `host`.
+pub fn drivers(vm: &Vm, host: Host) -> WifiDrivers {
+    let c = &vm.config;
+    let on = c.wireless;
+    drivers_of(c.profile, c.graphics(), c.network.enabled, on, host)
+}
+
+/// [`drivers`] of a VM of `profile` on `graphics` that is being made, with its network on as
+/// `network_on` says and its wireless as `wireless`. The host is asked only where this install has
+/// AirDrop.
+pub fn drivers_of(
+    profile: Profile,
+    graphics: Graphics,
+    network_on: bool,
+    wireless: bool,
+    host: Host,
+) -> WifiDrivers {
+    if !wireless {
+        return WifiDrivers::None;
+    }
+    let qemu = crate::install::qemu_binary(profile);
+    let has = qemu.is_ok_and(|qemu| airdrop::program(host, &qemu).is_some())
+        && halves(profile, graphics, network_on, host).is_ok_and(|halves| {
+            airdrop_with(profile, halves, host).is_some_and(|a| a.given.is_ok())
+        });
+    if has {
+        WifiDrivers::WithAwdl
+    } else {
+        WifiDrivers::Plain
     }
 }
 
@@ -552,13 +617,20 @@ pub fn address_file(vm: &Vm, bluetooth: bool, qemu: &Path) -> Option<PathBuf> {
     has.then(|| bluetooth_address::file(vm))
 }
 
-/// Whether `vm` would have Bluetooth but for the host's sharing service.
+/// Whether `vm` would have Bluetooth but for the host's sharing service, or AirDrop but for its
+/// own.
 pub fn lacks_the_service(vm: &Vm, host: Host) -> bool {
-    let bluetooth = of(vm, host).and_then(|halves| halves.ok()?.bluetooth.err());
-    bluetooth.is_some_and(NoBluetooth::is_the_services)
+    let Some(Ok(halves)) = of(vm, host) else {
+        return false;
+    };
+    let airdrop = || airdrop_with(vm.config.profile, halves, host)?.given.err();
+    match halves.bluetooth {
+        Err(no) => no.is_the_services(),
+        Ok(()) => airdrop().is_some_and(airdrop::No::is_the_services),
+    }
 }
 
-/// Whether `vm` would have Bluetooth but for that service, which the user can install.
+/// [`lacks_the_service`], where the user can install it.
 pub fn can_install_the_service(vm: &Vm, host: Host) -> bool {
     lacks_the_service(vm, host) && bluetooth_sharing::installable(host).is_ok()
 }
@@ -587,7 +659,12 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
             let renewal = halves.bluetooth.is_ok().then(bluetooth_sharing::renewal);
             let mut said = missing(halves);
             said.extend(arm64_macos(vm.config.profile, halves));
-            said.extend(renewal.flatten());
+            // The one install that renews the service puts AirDrop's there too.
+            let airdrop = || {
+                let no = airdrop_with(vm.config.profile, halves, host)?.given.err()?;
+                no.is_the_services().then(|| format!("No AirDrop: {no}"))
+            };
+            said.extend(renewal.flatten().or_else(airdrop));
             if halves.wifi.is_ok() && host.os == Os::Windows {
                 said.extend(no_networks_of(vm, crate::os::wifi_location()));
             }

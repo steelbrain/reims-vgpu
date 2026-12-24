@@ -16,13 +16,15 @@
 //!
 //! The kexts that drive the Wi-Fi card, each on macOS releases of its own, are only for a VM with
 //! wireless on ([`Kext::is_for`]): the next start after it is turned on makes the image again with
-//! them, and turning it off leaves the image as it is, as they do nothing without the card.
+//! them, and turning it off leaves the image as it is, as they do nothing without the card. So is
+//! the one with AWDL, [`AWDL_KEXT`](prebuilt::AWDL_KEXT), for a VM with AirDrop
+//! ([`crate::airdrop`]), which is the plain driver on a card without it.
 //!
 //! An image is read as reims-util writes it: qcow2 (or raw), a GPT, and a FAT32 EFI system
 //! partition holding EFI/OC/config.plist.
 
 use crate::os::FileExt;
-use crate::prebuilt::Kext;
+use crate::prebuilt::{Kext, WifiDrivers};
 use crate::vm::{Graphics, ImageFormat, Vm};
 use crate::{paths, prebuilt, reims_util, runtime};
 use anyhow::{Context, Result, bail, ensure};
@@ -501,12 +503,16 @@ struct ImageKexts {
     /// Those of a VM without wireless. The Wi-Fi card's drivers, where the image has them, are not
     /// looked at: they do nothing in a guest without the card.
     wired: GuestKexts,
-    /// Those of a VM with wireless on: the whole set.
+    /// Those of a VM with wireless on: the whole set, but the driver with AWDL only where the image
+    /// loads it, as it then takes the card, whether or not the VM has AirDrop.
     wireless: GuestKexts,
+    /// Those of a VM with AirDrop: the whole set.
+    airdrop: GuestKexts,
 }
 
 impl ImageKexts {
-    /// How the image holds those `vm` is to have.
+    /// How the image holds those `vm` is to have, but for the driver AirDrop adds
+    /// ([`lacks_awdl`]).
     fn of(&self, vm: &Vm) -> &GuestKexts {
         if vm.config.wireless {
             &self.wireless
@@ -631,13 +637,21 @@ fn guest_kexts_in(
         })
     };
     let (loaded, listed) = (config.loaded_kexts(), config.configured_kexts());
-    let mut held = |wireless: bool| {
-        let set: Vec<_> = set.iter().filter(|k| k.is_for(wireless)).collect();
+    let mut held = |drivers| {
+        let set: Vec<_> = set.iter().filter(|k| k.is_for(drivers)).collect();
         guest_kexts(&set, &loaded, &listed, &mut same)
     };
+    let awdl = |b: &&str| b.eq_ignore_ascii_case(prebuilt::AWDL_KEXT);
+    let airdrop = held(WifiDrivers::WithAwdl);
+    let wireless = if loaded.iter().any(awdl) {
+        airdrop.clone()
+    } else {
+        held(WifiDrivers::Plain)
+    };
     Some(Ok(ImageKexts {
-        wired: held(false),
-        wireless: held(true),
+        wired: held(WifiDrivers::None),
+        wireless,
+        airdrop,
     }))
 }
 
@@ -700,13 +714,25 @@ pub fn holds_guest_kexts_once_prepared(vm: &Vm) -> bool {
 /// carries, or out of the set's order ([`OlderKexts::Builds`]); or an older set of reims-vgpu's
 /// own kexts, without some of this set's, as an image made before Graft (11-08) has
 /// ([`OlderKexts::Set`]); or, for a VM with wireless on, all but the Wi-Fi card's drivers, as one
-/// made while it was off has ([`OlderKexts::NoWifi`]). None for any other image, or one that
-/// cannot be read.
+/// made while it was off has ([`OlderKexts::NoWifi`]), or, for one that has AirDrop, all but its
+/// driver ([`OlderKexts::NoAwdl`]). None for any other image, or one that cannot be read.
 pub fn older_guest_kexts(vm: &Vm) -> Option<OlderKexts> {
+    let has_airdrop =
+        || crate::wireless::drivers(vm, crate::host::Host::current()) == WifiDrivers::WithAwdl;
+    older_guest_kexts_with(vm, &has_airdrop)
+}
+
+/// [`older_guest_kexts`], where a start gives the VM AirDrop as `has_airdrop` says, which is asked
+/// only where it matters.
+fn older_guest_kexts_with(vm: &Vm, has_airdrop: &dyn Fn() -> bool) -> Option<OlderKexts> {
     if vm.config.graphics() != Graphics::ReimsVgpu {
         return None;
     }
-    match image_guest_kexts(vm)?.ok()?.of(vm).clone() {
+    let kexts = image_guest_kexts(vm)?.ok()?;
+    match kexts.of(vm).clone() {
+        GuestKexts::Held if kexts.airdrop != GuestKexts::Held && has_airdrop() => {
+            Some(OlderKexts::NoAwdl)
+        }
         GuestKexts::Other(_) => Some(OlderKexts::Builds),
         GuestKexts::Older(lacks) if lacks_wifi_alone(&lacks) => Some(OlderKexts::NoWifi),
         GuestKexts::Older(lacks) => Some(OlderKexts::Set(lacks)),
@@ -723,14 +749,17 @@ fn lacks_wifi_alone(lacks: &[&str]) -> bool {
 }
 
 /// What to tell as wireless is turned on for a VM whose OpenCore image has no driver for its Wi-Fi
-/// card: that its next start replaces the image ([`renew_keeping`]), and where the one it has,
-/// which may be one the user gave, is then. None where the image has it, or no start would add it.
+/// card, or none for AirDrop where it has that: that its next start replaces the image
+/// ([`renew_keeping`]), and where the one it has, which may be one the user gave, is then. None
+/// where the image has it, or no start would add it.
 pub fn wifi_driver_note(vm: &Vm) -> Option<String> {
-    if older_guest_kexts(vm) != Some(OlderKexts::NoWifi) {
-        return None;
-    }
+    let of = match older_guest_kexts(vm)? {
+        OlderKexts::NoWifi => "of its Wi-Fi card",
+        OlderKexts::NoAwdl => "for AirDrop",
+        _ => return None,
+    };
     Some(format!(
-        "its next start makes it a new OpenCore image, which adds the driver of its Wi-Fi card, \
+        "its next start makes it a new OpenCore image, which adds the driver {of}, \
          presenting the same Mac, and keeps the one it has as {}",
         paths::tilde(&kept_at(vm)?)
     ))
@@ -746,6 +775,8 @@ pub enum OlderKexts {
     Set(Vec<&'static str>),
     /// Each but the drivers of the Wi-Fi card, which the VM has with wireless on.
     NoWifi,
+    /// Each but the Wi-Fi card's driver with AWDL, which the VM has with AirDrop.
+    NoAwdl,
 }
 
 /// Whether a VM's OpenCore image has OpenCore load any of reims-vgpu's own kexts, of this set or
@@ -879,7 +910,8 @@ fn renewal(
         None
     };
     let dropped = holds_unused_guest_kexts(vm);
-    let kexts = reims_util::kext_args(vm.config.graphics(), vm.config.wireless)?;
+    let drivers = crate::wireless::drivers(vm, crate::host::Host::current());
+    let kexts = reims_util::kext_args(vm.config.graphics(), drivers)?;
     let made = reims_util::opencore_as(&new, &id, picker, &kexts, &prev_lang, progress).and_then(|()| {
         let config = Config::read(&new, ImageFormat::Qcow2)
             .context("read the new OpenCore image before replacing the old one")?;
@@ -1309,7 +1341,8 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<Vec<&'st
     if vm.config.graphics() != Graphics::ReimsVgpu || q.opencore_format != ImageFormat::Raw {
         return Ok(None);
     }
-    let set = prebuilt::set_for(vm.config.wireless)?;
+    let drivers = crate::wireless::drivers(vm, crate::host::Host::current());
+    let set = prebuilt::set_for(drivers)?;
     let loaded = config.loaded_kexts();
     let disk = Disk::open(old, q.opencore_format)?;
     if disk.size() > merge_most() {
@@ -4873,12 +4906,21 @@ pub(crate) mod tests {
     /// `w`, or as carried.
     fn image_with_wifi(n: usize, w: Option<&[u8]>) -> Vec<u8> {
         let set = prebuilt::set().unwrap();
-        let drivers: Vec<_> = set.iter().filter(|k| k.drives_wifi()).take(n).collect();
+        image_with_drivers(set.iter().filter(|k| k.drives_wifi()).take(n), w)
+    }
+
+    /// [`image_with_set`] with `drivers` too, the last's executable `w`, or as carried.
+    fn image_with_drivers(
+        drivers: impl Iterator<Item = &'static Kext>,
+        w: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let drivers: Vec<_> = drivers.collect();
         let entries: String = drivers.iter().map(|k| set_entry(k.bundle)).collect();
         let mut files: Vec<(String, &[u8])> = Vec::new();
         for (i, k) in drivers.iter().enumerate() {
             for (path, bytes) in k.files {
-                let other = w.filter(|_| i + 1 == n && k.executable == Some(*path));
+                let last = i + 1 == drivers.len();
+                let other = w.filter(|_| last && k.executable == Some(*path));
                 let at = format!("EFI/OC/Kexts/{}/{path}", k.bundle);
                 files.push((at, other.unwrap_or(bytes)));
             }
@@ -4941,6 +4983,57 @@ pub(crate) mod tests {
         let said = missing_guest_kexts(&v).unwrap();
         let all = [&["A.kext", "B.kext"][..], &prebuilt::WIFI_KEXTS[..]].concat();
         assert!(said.contains(&format!("({})", all.join(", "))), "{said}");
+    }
+
+    /// The driver with AWDL is wanted of the image of a VM that a start gives AirDrop, and one
+    /// without it alone is then to be made new, which is told. An image that has it keeps it when
+    /// AirDrop goes, but it must be this reims-ctl's build then too, as it still takes the card.
+    #[test]
+    fn airdrops_driver_is_wanted_with_airdrop_and_kept_after() {
+        let env = crate::testenv::Env::new("airdrop-driver");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wants = |image: &[u8], airdrop: bool| {
+            let mut v = on_reims_vgpu(&dir, image, ImageFormat::Raw);
+            v.config.wireless = true;
+            assert_eq!(missing_guest_kexts(&v), None);
+            older_guest_kexts_with(&v, &|| airdrop)
+        };
+        let of = |drivers: WifiDrivers, w| {
+            let set = prebuilt::set().unwrap();
+            let wifi = set.iter().filter(|k| !k.is_for(WifiDrivers::None));
+            image_with_drivers(wifi.filter(|k| k.is_for(drivers)), w)
+        };
+        let plain = of(WifiDrivers::Plain, None);
+        assert_eq!(wants(&plain, false), None);
+        assert_eq!(wants(&plain, true), Some(OlderKexts::NoAwdl));
+        assert_eq!(
+            wants(&of(WifiDrivers::None, None), true),
+            Some(OlderKexts::NoWifi)
+        );
+        let whole = of(WifiDrivers::WithAwdl, None);
+        assert_eq!(
+            [false, true].map(|airdrop| wants(&whole, airdrop)),
+            [None, None]
+        );
+        let set = prebuilt::set().unwrap();
+        let others = set.iter().filter(|k| k.drives_wifi());
+        let mut stale = image_with_drivers(set.iter().filter(|k| k.has_awdl()).chain(others), None);
+        let carried = set.iter().find(|k| k.has_awdl()).unwrap();
+        let exe = carried.executable_bytes().unwrap();
+        let at = stale
+            .windows(exe.len() + 1)
+            .position(|w| w[..exe.len()] == *exe && w[exe.len()] == 0)
+            .unwrap();
+        stale[at + exe.len() - 1] ^= 1;
+        assert_eq!(
+            [false, true].map(|airdrop| wants(&stale, airdrop)),
+            [Some(OlderKexts::Builds), Some(OlderKexts::Builds)]
+        );
+        // With wireless off it has no card to take.
+        let mut v = on_reims_vgpu(&dir, &stale, ImageFormat::Raw);
+        v.config.wireless = false;
+        assert_eq!(older_guest_kexts(&v), None);
     }
 
     /// The first start with wireless on makes the VM's image new with the Wi-Fi card's drivers,
@@ -5604,7 +5697,7 @@ pub(crate) mod tests {
     /// not) and else from none, and one out of order or of another build is another.
     #[test]
     fn an_image_holds_the_guest_kexts_loaded_in_order_as_carried() {
-        let set = &crate::prebuilt::set_for(false).unwrap();
+        let set = &crate::prebuilt::set_for(WifiDrivers::None).unwrap();
         let kexts =
             |loaded: &[&str], listed: &[&str]| guest_kexts(set, loaded, listed, &mut |_| true);
         let all = ["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"];
