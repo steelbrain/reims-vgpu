@@ -1,7 +1,7 @@
 //! Tier 3's LE mouse, a HID over GATT device as a guest pairs one: what it advertises, its
 //! attributes, its side of a pairing and of a later link's encryption, and its movements. Plain
 //! data: the adapter it is on, which also does the pairing's AES-128, is `tier2::linux::mouse`'s,
-//! or the virtual controller, for a machine with no real one ([`on_radio`]).
+//! or the virtual controller, for a machine with no real one (`on_radio`).
 //!
 //! It pairs as the many mice do that have no screen and no keys and no secure connections: LE
 //! legacy pairing, Just Works (volume 3, part H, 2.3.5.2). Each check value of that pairing is made
@@ -10,6 +10,7 @@
 
 use crate::hci::{u8_at, u16_at};
 
+#[cfg(unix)]
 pub mod on_radio;
 
 /// The mouse's name, as the scripted devices are named.
