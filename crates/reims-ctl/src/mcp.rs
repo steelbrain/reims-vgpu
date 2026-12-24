@@ -1386,12 +1386,13 @@ impl Server {
         Ok((view.clone(), self.running(vm)?))
     }
 
-    /// Hands on the display `view` shows; an error where a point of it is no longer that point.
+    /// Hands on the display `view` shows, the guest's cursor brought there; an error where a point
+    /// of it is no longer that point.
     fn hands<'a>(&self, vm: &Vm, view: &View, stop: &'a dyn Fn() -> bool) -> Result<Hands<'a>> {
         let target = Target::of(vm, view.display);
-        screen::refuse_pointer(&target, vm.name())?;
         let now = screen::picture(vm, view.display, &Cut::default(), &self.dir)?.of;
         view.refuse_resized(now)?;
+        screen::bring_pointer(&target, vm.name(), stop)?;
         Ok(Hands::on(target, stop))
     }
 

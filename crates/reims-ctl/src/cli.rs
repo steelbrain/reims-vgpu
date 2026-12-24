@@ -609,8 +609,7 @@ buttons on the top row hold that key for the next key or click.";
 const HANDS_HELP: &str = "\
 The spot is in the pixels of the display, as reims-ctl screenshot saves them, or of a smaller \
 picture of the whole display whose size --size gives. A person at the VM's window has the same \
-mouse. A VM with two displays or more plugged in is refused: macOS moves the pointer on the \
-display it is on, which can't be chosen from here yet.";
+mouse.";
 
 /// The modifiers held during an action of the mouse.
 #[derive(clap::Args)]
@@ -623,6 +622,10 @@ pub struct Held {
 /// What a spot's pixels are of.
 #[derive(clap::Args)]
 pub struct OfPicture {
+    /// Which of the VM's displays the spot is on, from 0
+    #[arg(long, value_name = "N", default_value_t = 0,
+          value_parser = clap::value_parser!(u32).range(..i64::from(vm::DISPLAYS_MAX)))]
+    display: u32,
     /// The size of the picture the spot is in, where it is not the display's own
     #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = pixels)]
     size: Option<(u32, u32)>,
@@ -677,12 +680,12 @@ fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
-/// Hands on the running VM `name`'s display.
-fn hands_on(name: &str) -> Result<(Vm, Hands<'static>)> {
+/// Hands on the running VM `name`'s display `display`.
+fn hands_on(name: &str, display: u32) -> Result<(Vm, Hands<'static>)> {
     let vm = Registry::load()?.open(name)?;
     runtime::refuse_silent(&vm)?;
     crate::os::set_at_interrupt(&INTERRUPTED);
-    let hands = Hands::on(Target::of(&vm, 0), &interrupted);
+    let hands = Hands::on(Target::of(&vm, display), &interrupted);
     Ok((vm, hands))
 }
 
@@ -693,14 +696,15 @@ fn pointer_at(
     spots: &[(u32, u32)],
     of: &OfPicture,
 ) -> Result<(Hands<'static>, Vec<Spot>)> {
-    let (vm, hands) = hands_on(name)?;
-    screen::refuse_pointer(&Target::of(&vm, 0), name)?;
+    let (vm, hands) = hands_on(name, of.display)?;
     let size = match of.size {
         Some(size) => size,
-        None => screen::picture(&vm, 0, &Cut::default(), &FrameDir::new()?)?.of,
+        None => screen::picture(&vm, of.display, &Cut::default(), &FrameDir::new()?)?.of,
     };
     let spots = spots.iter().map(|&(x, y)| Spot::of(x, y, size));
-    Ok((hands, spots.collect::<Result<_>>()?))
+    let spots = spots.collect::<Result<_>>()?;
+    screen::bring_pointer(&Target::of(&vm, of.display), name, &interrupted)?;
+    Ok((hands, spots))
 }
 
 /// What `reims-ctl report --help` ends with: what the zip holds.
@@ -1627,7 +1631,7 @@ pub fn main(cli: Cli) -> Result<i32> {
                 Some(t) => t,
                 None => std::io::read_to_string(std::io::stdin()).context("read stdin")?,
             };
-            let n = hands_on(&name)?.1.text(&text)?;
+            let n = hands_on(&name, 0)?.1.text(&text)?;
             println!("{n} characters {}", hands::AS_US_KEYBOARD);
         }
         Cmd::Key {
@@ -1635,7 +1639,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             keys,
             seconds,
         } => {
-            let (_, mut hands) = hands_on(&name)?;
+            let (_, mut hands) = hands_on(&name, 0)?;
             for k in keys {
                 hands.press(k, 1, seconds)?;
             }

@@ -217,23 +217,52 @@ pub fn grab(t: &Target, name: &str, ppm: &Path) -> Result<Frame> {
     encode::parse_ppm(Arc::new(data))
 }
 
-/// Refuses `vm`'s display `display` for the pointer where it is missing, and any display of a VM
-/// with several plugged in: a VM has one pointer device, whose position macOS takes on the display
-/// its cursor is on, and only a display's own window tells macOS to move the cursor to another
-/// (docs/graphics-kext/design.md, "The pointer across displays").
-pub fn refuse_pointer(t: &Target, name: &str) -> Result<()> {
-    let d = Displays::of(&mut Qmp::connect(&t.socket, Duration::from_secs(5))?)?;
+/// How long macOS may take to move its cursor to another display: well past the longest measured, an
+/// arm64 guest's 491 ms without hardware acceleration, and past the four moves 250 ms apart its
+/// driver tries.
+const CROSSING: Duration = Duration::from_secs(2);
+
+/// Has the VM `name` take the pointer's next positions on the display `t` names, or says why it
+/// doesn't. A VM has one pointer device, whose position macOS takes on the display its cursor is
+/// on, so on one with several displays plugged in the cursor is brought there first, as a
+/// display's own window has it moved (docs/graphics-kext/design.md, "The pointer across displays").
+pub fn bring_pointer(t: &Target, name: &str, cut: &dyn Fn() -> bool) -> Result<()> {
+    let mut q = Qmp::connect(&t.socket, Duration::from_secs(5))?;
+    let d = Displays::of(&mut q)?;
     d.refuse_missing(t.head, name)?;
-    if d.plugged() > 1 {
+    if d.plugged() < 2 || d.cursor == Some(t.head) {
+        return Ok(());
+    }
+    if d.cursor.is_none() {
         bail!(
-            "{name} has {} displays plugged in, and the pointer can't be put on the right one from \
-             here yet: use the VM's own windows, or unplug the others (reims-ctl displays {name} \
-             --disconnect N). Keys and pictures work",
+            "{name} has {} displays plugged in, and was started by an older reims-ctl, which can't \
+             put the pointer on the right one: shut it down and start it again. Keys and pictures \
+             work",
             d.plugged()
         );
     }
-    Ok(())
+    q.set_display(CURSOR_DISPLAY, json!(t.head))
+        .with_context(|| format!("move the pointer to display {} of {name}", t.head))?;
+    let asked = Instant::now();
+    while asked.elapsed() < CROSSING {
+        if cut() {
+            bail!("cancelled");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        if q.display(CURSOR_DISPLAY)? == json!(t.head) {
+            return Ok(());
+        }
+    }
+    bail!(
+        "macOS did not move its pointer to display {} of {name} in {} s, so nothing was clicked \
+         or moved there",
+        t.head,
+        CROSSING.as_secs()
+    )
 }
+
+/// The display device's property that says which display macOS's cursor is on, and moves it.
+const CURSOR_DISPLAY: &str = "cursor-display";
 
 /// A display device's displays.
 pub struct Displays {
@@ -241,6 +270,8 @@ pub struct Displays {
     pub count: u32,
     /// Those plugged in, display i at bit i, where they can be plugged.
     connected: Option<u32>,
+    /// The display macOS's cursor is on, where the device tells.
+    cursor: Option<u32>,
 }
 
 impl Displays {
@@ -261,6 +292,7 @@ impl Displays {
             count: property("displays")?.unwrap_or(1),
             // 0 on an arm64 VM, whose displays are all plugged in.
             connected: property("connected")?.filter(|m| *m != 0),
+            cursor: property(CURSOR_DISPLAY)?,
         })
     }
 
@@ -640,35 +672,71 @@ mod tests {
         assert_eq!(e.to_string(), "cancelled");
     }
 
-    /// The pointer goes to a VM's one display alone: with a second plugged in, macOS would take a
-    /// position on the display its cursor is on.
+    /// The pointer goes to a display once macOS's cursor is on it: nothing is asked of a VM with
+    /// one display plugged in, nor where the cursor is there already; elsewhere the cursor is
+    /// brought there and waited for. A cursor that doesn't come, a guest that can't move it and a
+    /// device that knows no such thing each refuse the pointer, which would land on another
+    /// display.
     #[test]
-    fn the_pointer_is_refused_where_two_displays_are_plugged_in() {
+    fn the_cursor_is_brought_to_the_pointers_display_first() {
         let dir = crate::testenv::SocketDir::new("screen-pointer");
-        for (i, (properties, refusal)) in [
-            (json!({}), None),
-            (json!({ "connected": 0b0001, "displays": 4 }), None),
-            (
-                json!({ "connected": 0b0101, "displays": 4 }),
-                Some("2 displays"),
-            ),
-            (json!({ "connected": 0, "displays": 2 }), Some("2 displays")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        // The displays plugged in, the cursor's, the pointer's, the asks for it the cursor takes to
+        // come (`None` where the guest can't move it), then what is set and what is said.
+        type Case = (u32, Option<u32>, u32, Option<usize>, bool, Option<&'static str>);
+        let cases: [Case; 8] = [
+            (0b0001, None, 0, None, false, None),
+            (0b0101, Some(0), 0, None, false, None),
+            (0b0101, Some(0), 2, Some(3), true, None),
+            (0, Some(1), 0, Some(1), true, None),
+            (0b0101, Some(0), 1, None, false, Some("unplugged")),
+            (0b0101, None, 0, None, false, Some("start it again")),
+            (0b0101, Some(0), 2, None, true, Some("can't be moved")),
+            (0b0101, Some(0), 2, Some(usize::MAX), true, Some("in 2 s")),
+        ];
+        for (i, (plugged, cursor, head, takes, set, refusal)) in cases.into_iter().enumerate() {
             let sock = dir.0.join(i.to_string());
-            screen(&sock, properties);
+            let sets = Arc::new(Mutex::new(Vec::new()));
+            let (noted, mut asks) = (sets.clone(), 0);
+            crate::testenv::fake_qmp(&sock, move |asked| {
+                let value = |v: Value| json!({ "return": v });
+                if asked["execute"] == "qom-list" {
+                    let mut names = vec!["displays", "connected"];
+                    names.extend(cursor.map(|_| "cursor-display"));
+                    return value(names.iter().map(|n| json!({ "name": n })).collect());
+                }
+                if asked["execute"] == "qom-set" {
+                    assert_eq!(asked["arguments"]["property"], "cursor-display");
+                    let to = asked["arguments"]["value"].clone();
+                    noted.lock().unwrap().push(to);
+                    return match takes {
+                        Some(_) => value(json!({})),
+                        None => json!({ "error": { "class": "GenericError",
+                                                   "desc": "the cursor can't be moved" } }),
+                    };
+                }
+                match asked["arguments"]["property"].as_str().unwrap() {
+                    "displays" => value(json!(4)),
+                    "connected" => value(json!(plugged)),
+                    _ => {
+                        asks += usize::from(!noted.lock().unwrap().is_empty());
+                        let come = takes.is_some_and(|n| asks >= n);
+                        value(json!(if come { Some(head) } else { cursor }))
+                    }
+                }
+            });
             let t = Target {
                 socket: sock,
                 device: "gfx",
-                head: 0,
+                head,
             };
-            let said = refuse_pointer(&t, "mac").err().map(|e| e.to_string());
+            let said = bring_pointer(&t, "mac", &|| false);
+            let said = said.err().map(|e| format!("{e:#}"));
             match refusal {
                 None => assert_eq!(said, None, "{i}"),
                 Some(words) => assert!(said.is_some_and(|s| s.contains(words)), "{i}"),
             }
+            let sets = sets.lock().unwrap();
+            assert_eq!(*sets, vec![json!(head); usize::from(set)], "{i}");
         }
     }
 
