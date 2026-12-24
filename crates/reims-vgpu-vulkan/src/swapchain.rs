@@ -107,7 +107,8 @@
 //! draw. Making a new one waits for none of the old one's frames, but on macOS for all of them
 //! (`crate::os`'s `SHORT_WAITS`), and passes the old one as
 //! `oldSwapchain` and retires it (below), whether or not the create makes the new one: Vulkan
-//! retires it either way. A make refused before the create (the surface has no pixels for now,
+//! retires it either way. A driver may wait for the old frames itself: on one Intel driver for
+//! Windows the new size's image came only once the old frame had ended (measured). A make refused before the create (the surface has no pixels for now,
 //! as a minimized window's may, or refuses its capabilities) hands Vulkan nothing, so the old
 //! one stays the current one, stale, and the next draw hands it over. With none to hand over
 //! (the first make, or the one after a refused create), the retired swapchains are destroyed

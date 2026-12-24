@@ -2465,7 +2465,9 @@ mod tests {
     /// A window resized at each frame, while the frame before it still renders on the GPU: the new
     /// size's image is there before that frame has ended, and every frame holds its clear once it
     /// has. Each frame clears its drawable behind fills of a buffer that take about 50 ms, and is
-    /// presented before they end. On macOS a new size waits for the old frames.
+    /// presented before they end. On macOS a new size waits for the old frames. On Windows a driver
+    /// may wait for them itself (`crate::swapchain`'s module doc, "Size"), so there the test asks
+    /// for every frame, no refusal and a live device, and only says how often the image was there.
     #[test]
     #[allow(clippy::disallowed_methods)] // a measurement of the GPU's work
     fn a_resize_takes_its_next_image_while_the_old_frame_renders_on_vulkan() {
@@ -2503,7 +2505,7 @@ mod tests {
         assert_eq!(timed.commit(), Ok(()));
         timed.wait_until_completed();
         let per_fill = t0.elapsed().as_secs_f64() / 16.0;
-        let count = (0.05 / per_fill.max(1e-6)).clamp(16.0, 4096.0) as u64;
+        let count = (0.05 / per_fill.max(1e-6)).clamp(2.0, 4096.0) as u64;
 
         let mut frames: Vec<(RtObj<RtCommandBuffer>, _, u64)> = Vec::new();
         let mut behind = 0;
@@ -2575,7 +2577,8 @@ mod tests {
         );
         // Past `RETIRED` old swapchains a take waits for the oldest's frames, or without present
         // fences for the queue to idle.
-        assert!(behind >= RETIRED, "{behind} of {} times", FRAMES - 1);
+        let enough = cfg!(windows) || behind >= RETIRED;
+        assert!(enough, "{behind} of {} times", FRAMES - 1);
         drop(swapchain);
         assert!(!device.is_lost());
         assert_eq!(refusals(), before);
