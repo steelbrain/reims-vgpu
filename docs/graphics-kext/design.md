@@ -498,9 +498,11 @@ It was built in stages, which the sections are named after:
       display with CGSetDisplayTransferByFormula or ByTable, comes a block
       a channel: a formula as a Type2, a table as 1024 floats in the
       caller's memory (measured on 27.0.1). The display takes it where the
-      host took `DISPLAY_COLOR`, and the next swap sends it as the last
-      colour stage, 256 values a channel; the straight line, which
-      WindowServer sends where no app set a curve, turns the stage off. The
+      host took `DISPLAY_COLOR`, and sends it as the last colour stage, 256
+      values a channel, with a present that keeps the surface shown:
+      WindowServer draws nothing for a curve, so its next frame may be a
+      minute away (measured on 27.3). The straight line, which it sends
+      where no app set a curve, turns the stage off. The
       display refuses the rest, as the class does (RgfxMobileICC.hpp). So
       a login logs no "Failed to set ICC" line where it logged 32 before
       (one, the cursor's matrix, on a host without `CURSOR_COLOR`), and the

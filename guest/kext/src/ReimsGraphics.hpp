@@ -1006,7 +1006,7 @@ private:
 	IOReturn setMobileCursorImage(OSObject *surface, const RgfxMobileCursorImage &image);
 	bool postMobileCursorMove(int32_t x, int32_t y, bool visible);
 	void postMobileCursorColor();
-	void postMobileUserColor();
+	void showUserCurve(const RgfxColorEntry *curve, UInt32 count);
 	RgfxMobileCursor mobileCursor;
 	// A change of the device's modes for the display (parseDisplays), taken to the processes as
 	// the paravirtual display takes its host's (mobileDisplayChanged): owed from the list that

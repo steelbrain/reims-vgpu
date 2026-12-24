@@ -1000,23 +1000,15 @@ void source()
 
 // ---- The user's curve ----
 
-// The DISPLAY_COLOR the user's curve asks for, where one is due, and its entries.
-bool userPost(RgfxDisplayColor *m, RgfxColorEntry entries[kRgfxICCUserEntries])
+// The user's curve the host is sent now, where one is due: how many entries, into `*count`, and
+// each into `entries`.
+bool userPost(uint32_t *count, RgfxColorEntry entries[kRgfxICCUserEntries])
 {
-	uint8_t part[kRgfxColorPartMax];
-	uint32_t changes = 0;
-	const uint32_t size = rgfxICCUserColor(&state, 3, part, &changes);
-	if (!size)
+	if (!rgfxICCUserColor(&state, entries, count))
 		return false;
-	std::memcpy(m, part, sizeof(*m));
-	check(size == sizeof(*m) + m->part_entries * sizeof(RgfxColorEntry) && m->header.size == size &&
-	          m->header.type == RGFX_CMD_DISPLAY_COLOR && m->display == 3 &&
-	          m->stage == RGFX_COLOR_POST_GAMMA && m->entry_count == m->part_entries &&
-	          m->first_entry == 0,
-	      "the display's last stage, whole in one part", "user post");
-	std::memcpy(entries, part + sizeof(*m), m->part_entries * sizeof(RgfxColorEntry));
-	state.user.posted = changes;
-	check(!rgfxICCUserDue(&state), "once posted, nothing is due", "user post");
+	RgfxColorEntry again[kRgfxICCUserEntries];
+	uint32_t more = 0;
+	check(!rgfxICCUserColor(&state, again, &more), "once sent, nothing is due", "user post");
 	return true;
 }
 
@@ -1065,7 +1057,7 @@ bool userTable(uint32_t mask, uint32_t entries, uint64_t address, float most = 1
 // colour stage. A display with no curve set sends the host nothing, so it shows what it showed.
 void userCurve()
 {
-	RgfxDisplayColor m{};
+	uint32_t m = 0;
 	RgfxColorEntry e[kRgfxICCUserEntries];
 	const auto user = [](uint32_t mask, uint32_t type, const float p[7]) {
 		return curve(kRgfxICCCurveUserGammaAdjustment, mask, 0, type, p);
@@ -1074,24 +1066,39 @@ void userCurve()
 	state.user.host = true;
 	// A login: the straight line on each channel.
 	const float one[7] = {1, 1, 0, 0, 0, 0, 0};
-	for (uint32_t mask : {1u, 2u, 4u})
+	for (uint32_t mask : {1u, 2u, 4u}) {
 		check(user(mask, kRgfxICCCurveType2, one), "the straight line is taken", "user none");
-	check(user(7, kRgfxICCCurveBypass, kZeros), "and Bypass", "user none");
-	check(!userPost(&m, e), "nothing is sent to the host with no curve set", "user none");
+		check(!userPost(&m, e), "nothing is sent to the host with no curve set", "user none");
+	}
+	check(user(7, kRgfxICCCurveBypass, kZeros) && !userPost(&m, e), "nor for Bypass", "user none");
 
-	// The formula 0.1, 0.9, 1.5 on red: (0.8^(1/1.5) x)^1.5 + 0.1; half of green.
-	const float red[7] = {1.5f, 0.861774f, 0, 0.1f, 0, 0, 0};
+	// The formula 0.1, 0.9, 1.5 on red, as WindowServer sends it: g 1.5, a 0.8^1.5, c 0.1. Half of
+	// green, and blue as it is. The host is sent them together, once the third came.
+	const float red[7] = {1.5f, 0.715542f, 0, 0.1f, 0, 0, 0};
 	const float half[7] = {1, 0.5f, 0, 0, 0, 0, 0};
-	check(user(1, kRgfxICCCurveType2, red) && user(2, kRgfxICCCurveType2, half) &&
+	check(user(1, kRgfxICCCurveType2, red) && !userPost(&m, e) &&
+	          user(2, kRgfxICCCurveType2, half) && !userPost(&m, e) &&
 	          user(4, kRgfxICCCurveType2, one),
-	      "a formula's curves are taken", "user formula");
-	check(userPost(&m, e) && m.entry_count == kRgfxICCUserEntries,
-	      "a formula's curves are sent, once", "user formula");
+	      "a formula's curves are taken, and none is sent alone", "user formula");
+	check(userPost(&m, e) && m == kRgfxICCUserEntries, "they are sent with the last",
+	      "user formula");
 	check(userIs(e, [](int ch, double x) {
 		      return ch == 0 ? 0.8 * std::pow(x, 1.5) + 0.1 : ch == 1 ? x / 2 : x;
 	      }),
-	      "each channel has its own", "user formula");
-	check(!userPost(&m, e), "nothing again until it changes", "user formula");
+	      "each channel shows min + (max - min) x^gamma", "user formula");
+	// 0, 0.5, 2.2, and a gamma below one.
+	const float dark[7] = {2.2f, 0.217638f, 0, 0, 0, 0, 0};
+	const float lifted[7] = {0.5f, 0.83666f, 0, 0.3f, 0, 0, 0};
+	check(user(1, kRgfxICCCurveType2, dark) && user(6, kRgfxICCCurveType2, lifted) &&
+	          userPost(&m, e) && userIs(e, [](int ch, double x) {
+		          return ch == 0 ? 0.5 * std::pow(x, 2.2) : 0.7 * std::sqrt(x) + 0.3;
+	          }),
+	      "other gammas too", "user formula");
+	const float steep[7] = {1e-4f, 1, 0, 0, 0, 0, 0}, far[7] = {1, 1e9f, 0, 2e9f, 0, 0, 0};
+	check(user(3, kRgfxICCCurveType2, steep) && user(4, kRgfxICCCurveType2, far) &&
+	          userPost(&m, e) &&
+	          userIs(e, [](int ch, double x) { return ch == 2 ? 1 : std::pow(x, 1e-4); }),
+	      "a gamma near 0 and values far past 1 are held to [0, 1]", "user formula");
 
 	// A table, of 1024 entries and of as many as the host takes: straight between its entries.
 	for (uint32_t n : {1024u, 256u, 2u}) {
@@ -1123,21 +1130,25 @@ void userCurve()
 
 	// A block the display cannot read: refused, and its channels show their values as they are.
 	const uint32_t nan = 0x7fc00000u;
+	const uint32_t was = bits[7];
 	bits[7] = nan;
 	check(!rgfxICCUserTableTake(&state, 7, bits, 1024), "a table with a NaN is refused",
 	      "user refused");
+	bits[7] = was;
 	check(!userTable(7, 1, 0x1000) && !userTable(7, 1u << 20, 0x1000) && !userTable(7, 1024, 0) &&
 	          !userTable(7, 1024, 0x1000, 2) && !userTable(8, 1024, 0x1000),
 	      "nor is one of one entry, too many, no address, another range or channel read",
 	      "user refused");
-	check(!user(1, kRgfxICCCurveTable, kZeros) && userPost(&m, e) &&
-	          userIs(e, [](int ch, double x) { return ch == 0 ? x : 0.3 * std::pow(x, 1.2); }),
+	check(!user(1, kRgfxICCCurveTable, kZeros) && rgfxICCUserTableTake(&state, 6, bits, 1024) &&
+	          userPost(&m, e) && userIs(e, [](int ch, double x) {
+		          return ch == 0 ? x : 0.3 * std::pow(x, 1.2);
+	          }),
 	      "a refused block drops its channel's curve alone", "user refused");
 
 	// The restore: the straight line again, and the host's stage off.
 	for (uint32_t mask : {1u, 2u, 4u})
 		check(user(mask, kRgfxICCCurveType2, one), "the line is taken", "user restored");
-	check(userPost(&m, e) && m.entry_count == 0, "the host's stage goes off", "user restored");
+	check(userPost(&m, e) && m == 0, "the host's stage goes off", "user restored");
 	check(!userPost(&m, e), "and nothing more is sent", "user restored");
 
 	// Black over the whole range, as a fade ends.
