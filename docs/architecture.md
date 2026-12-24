@@ -590,7 +590,9 @@ messages an adapter's firmware causes.
   panics on a change of the link.
 - **The link is the host's** (`src/RwlnLink.hpp`). Joined from the guest, macOS is told of it as the
   join's answer. One the host has by itself is told only once macOS has asked to join it, which the
-  kext has it do through the family (`takeLink`), with no password asked and none saved. A person's
+  kext has it do through the family (`takeLink`), with no password asked and none saved. Where the
+  host moves to another access point of the same network, the link stays: to macOS the access point
+  it joined is on another channel now (**measured** on made-up networks alone). A person's
   disconnect takes it out of the guest; the family's own leave does not, nor does any that macOS
   makes while the machine sleeps or within 30 s of a login, a wake or another such leave, for two
   minutes at the most.

@@ -428,14 +428,18 @@ VM](wireless.md)):
   back. Wait 30 seconds, then disconnect again, or turn Wi-Fi off in the guest.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
   computer, and the guest uses it too.
-- The guest can't join a network that uses WPA3 only. Networks that offer WPA2 and WPA3 work. Join a
-  WPA3-only one on your computer instead, and the guest uses it too.
+- In macOS 15 the guest can't join a network that uses WPA3 only. Networks that offer WPA2 and WPA3
+  work. Join a WPA3-only one on your computer instead, and the guest uses it too.
 - 6 GHz networks aren't in the guest's list. While your computer is on one, the guest shows no Wi-Fi
   connection and stays online over its wired network.
 - While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
   5 seconds after the guest leaves Wi-Fi.
-- When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment
-  and comes back. For about 5 seconds the guest can't join a different network.
+- For about 5 seconds after your computer moves between access points of one network, the guest can't
+  join a different network.
+- macOS 15 saves a network you join in the guest as a hidden one, about 6 seconds after it joins. The
+  connection works all the same. macOS 26 saves it as it is.
+- We've tried two things with simulated networks only, not with real ones: joining a WPA3-only network
+  in macOS 26, and staying connected while your computer moves between access points of one network.
 - Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
   tried it in. In macOS 26.7.2 we've paired a simulated mouse and a simulated headset, and both
   connected again after the guest restarted, without pairing them again. We haven't tried a real
