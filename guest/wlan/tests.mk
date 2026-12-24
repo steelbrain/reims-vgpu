@@ -29,4 +29,14 @@ signing-test: $(GRAFT_TOOL)
 	$(MAKE) -C tests/signing BUILD=$(abspath $(BUILD))/signing/wrong GRAFT_KEXT=$(abspath $(GRAFT_TOOL)) DECLARED=wrong
 	python3 -I -B tests/signing/signing_test.py $(BUILD)/signing/right/SignChild.kext $(BUILD)/signing/wrong/SignChild.kext
 
-.PHONY: test signing-test
+# An arm64e build against a release's kernel, whose numbers and sizes TABLE holds in the form
+# ../tools/kc-signing.py describes: its slots, then the size of each class its own derive from, as
+# the compiler has them.
+#   make ARCH_NAME=arm64e BUILD=build/arm64e TABLE=<file> kernel-check
+kernel-check: $(BINARY)
+	python3 -I -B ../tools/kc-signing.py --sizes $(TABLE) $(KEXT) > $(BUILD)/kernel_sizes.cpp
+	xcrun clang++ $(CXXFLAGS) -Isrc -include ReimsWlan.hpp -include ReimsWlanInterface.hpp \
+		-fsyntax-only $(BUILD)/kernel_sizes.cpp
+	python3 -I -B ../tools/kc-signing.py $(TABLE) $(KEXT)
+
+.PHONY: test signing-test kernel-check
