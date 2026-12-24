@@ -68,20 +68,23 @@ get() {
     say "You have reims-ctl already, $other. It stays as it is, and shares its VMs with the one that comes now"
   fi
 
-  case $channel in
-    stable)
-      tag=$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$releases/latest") || unreachable
-      tag=${tag##*/tag/} version=$tag
-      ;;
-    nightly)
-      feed=$(curl -fsSL "$releases.atom") || unreachable
-      tag=$(printf '%s\n' "$feed" | sed -n 's|.*/releases/tag/\(nightly-[0-9a-f.-]*\).*|\1|p' | sed -n 1p)
-      version=${tag#nightly-}
-      ;;
-  esac
+  take=$channel
+  if [ "$channel" = stable ]; then
+    tag=$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$releases/latest") || unreachable
+    tag=${tag##*/tag/} version=$tag
+    # The weekly release of 2026-12-22 has no reims-ctl-gui, so where no channel is asked for, the
+    # newest nightly comes in its place, and reims-ctl update goes on to the next weekly one. These
+    # lines can go once a newer weekly release is out.
+    case ${asked:-$tag} in 2026-12-22.*) take=nightly ;; esac
+  fi
+  if [ "$take" = nightly ]; then
+    feed=$(curl -fsSL "$releases.atom") || unreachable
+    tag=$(printf '%s\n' "$feed" | sed -n 's|.*/releases/tag/\(nightly-[0-9a-f.-]*\).*|\1|p' | sed -n 1p)
+    version=${tag#nightly-}
+  fi
   case $version in
     20[0-9][0-9]-[0-9][0-9]-[0-9][0-9].[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-    *) die "GitHub named no $channel release: try again later" ;;
+    *) die "GitHub named no $take release: try again later" ;;
   esac
   name=reims-vgpu-$version-$platform
 
@@ -93,7 +96,7 @@ get() {
   sums=$(curl -fsSL "$releases/download/$tag/SHA256SUMS") || unreachable
   sum=$(printf '%s\n' "$sums" | awk -v n="$name.tar.gz" '$2 == n { print $1 }')
   [ -n "$sum" ] || die "the release $tag has no archive for this computer ($name.tar.gz)"
-  say "Downloading reims-ctl $version, the newest $channel release"
+  say "Downloading reims-ctl $version, the newest $take release"
   curl -fL --retry 3 --progress-bar -o "$work/archive" "$releases/download/$tag/$name.tar.gz" || unreachable
   if command -v sha256sum >/dev/null; then got=$(sha256sum "$work/archive"); else got=$(shasum -a 256 "$work/archive"); fi
   [ "${got%% *}" = "$sum" ] || die "the download isn't the release's file: its SHA-256 is ${got%% *}, and SHA256SUMS says $sum. Nothing was kept; run this again"

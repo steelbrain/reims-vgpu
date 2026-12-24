@@ -65,13 +65,18 @@ $other = Get-Command reims-ctl.exe -ErrorAction SilentlyContinue
 if ($other) { Say "You have reims-ctl already, $($other.Source). It stays as it is, and shares its VMs with the one that comes now" }
 
 $kind = if ($Channel -eq "nightly") { "nightly" } else { "weekly" }
-if ($kind -eq "nightly") {
-    $feed = (Get-Page @("-L", "$releases.atom")) -join "`n"
-    $tag = [regex]::Match($feed, "/releases/tag/(nightly-[0-9a-f.-]+)").Groups[1].Value
-} else {
+if ($kind -eq "weekly") {
     # Where releases/latest redirects.
     $url = Get-Page @("-I", "-o", "NUL", "-w", "%{redirect_url}", "$releases/latest")
     $tag = ($url -split "/tag/")[-1]
+    # The weekly release of 2026-12-22 has no reims-ctl-gui, so where no channel is asked for, the
+    # newest nightly comes in its place, and reims-ctl update goes on to the next weekly one. This
+    # line can go once a newer weekly release is out.
+    if (-not $Channel -and $tag -like "2026-12-22.*") { $kind = "nightly" }
+}
+if ($kind -eq "nightly") {
+    $feed = (Get-Page @("-L", "$releases.atom")) -join "`n"
+    $tag = [regex]::Match($feed, "/releases/tag/(nightly-[0-9a-f.-]+)").Groups[1].Value
 }
 $version = $tag -replace "^nightly-", ""
 if ($version -notmatch "^\d{4}-\d\d-\d\d\.[0-9a-f]{7}$") { Die "GitHub named no $kind release: try again later" }
@@ -99,7 +104,7 @@ try {
         Die "Windows doesn't let reims-ctl run, and nothing was kept: $($_.Exception.Message) If Smart App Control blocks it: https://github.com/steelbrain/reims-vgpu/blob/master/docs/known-issues.md"
     }
     if (-not $ran) { Die "reims-ctl $version doesn't run on this PC, and nothing was kept" }
-    if ($kind -eq "nightly") { Set-Content -LiteralPath (Join-Path $new "update-channel") -Value "nightly" -Encoding ASCII }
+    if ($Channel -eq "nightly") { Set-Content -LiteralPath (Join-Path $new "update-channel") -Value "nightly" -Encoding ASCII }
     if (Test-Path -LiteralPath $Dir) { Remove-Item -LiteralPath $Dir }
     Move-Item -LiteralPath $new -Destination $Dir
 } finally {
