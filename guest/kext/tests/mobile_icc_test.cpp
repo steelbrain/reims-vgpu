@@ -716,7 +716,7 @@ void releases()
 	          r14.curveBlend2XYZ == 11,
 	      "14.6.1's numbers", "releases");
 	check(r15.matrixBlock == 0x32 && r15.curveBlock == 0x33 && r15.curveBlockSize == 0x258 &&
-	          r15.curveBlend2XYZ == 12 && r15.curveMeasured == r26.curveMeasured &&
+	          r15.curveBlend2XYZ == 12 && r26.curveMeasured == (r15.curveMeasured | 1u << 16) &&
 	          r15.matrixMeasured == r26.matrixMeasured,
 	      "15.6.1's numbers", "releases");
 	check(r26.matrixBlock == 0x32 && r26.curveBlock == 0x33 && r26.curveBlockSize == 0x290 &&
@@ -746,7 +746,7 @@ void releases()
 	    {&r14, 18, -1},                       {&r26, 11, 11},
 	    {&r26, 12, kRgfxICCCurveBlend2XYZ},   {&r26, 13, -1},
 	    {&r26, 14, kRgfxICCCurveSystemGamma}, {&r26, 15, kRgfxICCCurveXYZ2Device},
-	    {&r26, 16, -1},                       {&r26, 17, -1},
+	    {&r26, 17, -1},                       {&r26, 16, kRgfxICCCurveUserGammaAdjustment},
 	    {&r26, 18, -1},                       {&r26, 2, -1},
 	    {&r27, 2, 2},                         {&r27, 13, kRgfxICCCurveDstMid},
 	    {&r27, 18, kRgfxICCCurveDICOM},       {&r27, 19, -1},
@@ -1159,10 +1159,15 @@ void userCurve()
 
 	// A release whose location was not measured keeps the refusal, and shows nothing changed; so
 	// does a host that took no colour.
-	fresh(25, "user 26");
+	fresh(24, "user 15");
 	state.user.host = true;
 	check(!user(7, kRgfxICCCurveType2, half) && !userTable(7, 1024, 0x1000) && !userPost(&m, e),
-	      "a location not measured on the release is refused", "user 26");
+	      "a location not measured on the release is refused", "user 15");
+	fresh(25, "user 26");
+	state.user.host = true;
+	check(user(7, kRgfxICCCurveType2, half) && userPost(&m, e) &&
+	          userIs(e, [](int, double x) { return x / 2; }),
+	      "26.6.2's curve is taken", "user 26");
 	fresh(27, "user no colour");
 	check(!user(7, kRgfxICCCurveType2, half) && !userTable(7, 1024, 0x1000) && !userPost(&m, e),
 	      "a host without the colour stages is sent nothing", "user no colour");

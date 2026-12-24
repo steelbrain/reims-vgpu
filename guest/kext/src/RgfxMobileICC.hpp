@@ -168,17 +168,18 @@ struct RgfxICCRelease {
 // SystemGamma at 13, XYZ2Device at 14, UserGammaAdjustment at 15 and Blackpoint at 16, its stages
 // from Blend2XYZ on one lower than 27.0.1's, and no DstMid or DICOM; 15.6.1 (job 36411) and
 // 26.6.2 (job 36238) sent 27.0.1's numbers where they sent them: the tone map's 3, 6, 7 and 11
-// (11 a tone map stage 14.6.1 sends none at), Blend2XYZ 12, SystemGamma 14 and XYZ2Device 15; all
-// three sent the matrices at 0 to 5. The curve block is 0x248 bytes on 14.6.1, 0x258 on 15.6.1 and
-// 0x290 on 26.6.2 and 27, with the same fields where the display reads them. 27's locations are
-// those of 27.0.1's QuartzCore; 27.2.1's kernel is Darwin 27 too and sends the
-// same numbers (measured, job 36378). 27.3's kernel is Darwin 27 as well, and takes 27.0.1's
-// numbers here unmeasured: inferred from its IOMobileFramebufferUserClient, whose set_block lets
-// WindowServer set only the blocks of a list that holds 27.0.1's numbers, 0x33 for the matrix,
-// 0x34 for the curve and 0x6c, where 14.6.1 to 26.6.2 send 0x32, 0x33 and 0x6b (read from 26C62's
-// IOMobileGraphicsFamily); its bursts are not yet captured. The earlier releases of 14, 15 and 26
-// take their major's numbers unmeasured too: the user client's list holds 0x32, 0x33 and 0x6b on
-// 14.0, 14.3, 15.0, 15.2, 26.0 and 26.1 as well (read).
+// (11 a tone map stage 14.6.1 sends none at), Blend2XYZ 12, SystemGamma 14 and XYZ2Device 15, and
+// 26.6.2 an app's curves, UserGammaAdjustment, at 16; all three sent the matrices at 0 to 5. The
+// curve block is 0x248 bytes on 14.6.1, 0x258 on 15.6.1 and 0x290 on 26.6.2 and 27, with the same
+// fields where the display reads them. 27's locations are those of 27.0.1's QuartzCore; 27.2.1's
+// kernel is Darwin 27 too and sends the same numbers (measured, job 36378). 27.3's kernel is Darwin
+// 27 as well, and takes 27.0.1's numbers here unmeasured: inferred from its
+// IOMobileFramebufferUserClient, whose set_block lets WindowServer set only the blocks of a list
+// that holds 27.0.1's numbers, 0x33 for the matrix, 0x34 for the curve and 0x6c, where 14.6.1 to
+// 26.6.2 send 0x32, 0x33 and 0x6b (read from 26C62's IOMobileGraphicsFamily); its bursts are not
+// yet captured. The earlier releases of 14, 15 and 26 take their major's numbers unmeasured too:
+// the user client's list holds 0x32, 0x33 and 0x6b on 14.0, 14.3, 15.0, 15.2, 26.0 and 26.1 as well
+// (read).
 inline bool rgfxICCReleaseOf(int kernelMajor, RgfxICCRelease *release)
 {
 	constexpr uint32_t toneMap = (1u << 3) | (1u << 6) | (1u << 7);
@@ -193,7 +194,8 @@ inline bool rgfxICCReleaseOf(int kernelMajor, RgfxICCRelease *release)
 		return true;
 	case 25: // 26.6.2
 		*release = {0x32, 0x33, 0x290, 12, 0x3f,
-		            0x3u | toneMap | (1u << 11) | (1u << 12) | (1u << 14) | (1u << 15)};
+		            0x3u | toneMap | (1u << 11) | (1u << 12) | (1u << 14) | (1u << 15) |
+		                (1u << 16)};
 		return true;
 	case 27: // 27.0.1, 27.2.1
 		*release = {0x33, 0x34, 0x290, kRgfxICCCurveBlend2XYZ, (1u << kRgfxICCMatrixLocations) - 1,
