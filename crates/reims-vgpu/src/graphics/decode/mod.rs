@@ -4610,22 +4610,26 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The least op bytes of each chunk dealt to a thread after the first of a buffer of `bytes`
-    /// of ops: [`Self::deal_chunk_bytes`], and on a Mac what a thread walks in
-    /// [`split::SPLIT_AFTER`], at the rate `rate` of its queue's last dealt buffer, or a third of
-    /// what a first chunk that long leaves, [`cmdbuf::DEAL_LATER_BYTES`] at the most, where one of
-    /// them is more and the tests set no chunk's ([`split`], "The chunks on a Mac").
+    /// of ops: what a thread walks in [`split::SPLIT_AFTER`], at the rate `rate` of its queue's last
+    /// dealt buffer, but no more than makes [`cmdbuf::DEAL_LATER_PARTS`] chunks of what a first
+    /// chunk leaves, and [`Self::deal_chunk_bytes`] at the least ([`split`], "The chunks after the
+    /// first"). On a Mac there is no such most, and the least is a third of what the first leaves,
+    /// [`cmdbuf::DEAL_LATER_BYTES`] at the most, where that is more ("The chunks on a Mac"). Where
+    /// the tests set a chunk's bytes, those.
     pub(crate) fn deal_later_bytes(&self, bytes: usize, rate: &split::QueueRate) -> usize {
         let least = self.deal_chunk_bytes();
-        if !cfg!(target_os = "macos") {
-            return least;
-        }
         #[cfg(test)]
         if self.shared.deal_chunk_bytes.lock().is_some() {
             return least;
         }
-        let third = bytes.saturating_sub(least) / 3;
-        let least = least.max(third.min(cmdbuf::DEAL_LATER_BYTES));
-        (rate.dealt_in(split::SPLIT_AFTER)).map_or(least, |bytes| bytes.max(least))
+        let left = bytes.saturating_sub(least);
+        let walked = rate.dealt_in(split::SPLIT_AFTER).unwrap_or(0);
+        if cfg!(target_os = "macos") {
+            let least = least.max((left / 3).min(cmdbuf::DEAL_LATER_BYTES));
+            walked.max(least)
+        } else {
+            walked.min(left / cmdbuf::DEAL_LATER_PARTS).max(least)
+        }
     }
 
     /// Has the walks cut and deal their buffers as though nothing their queue committed were

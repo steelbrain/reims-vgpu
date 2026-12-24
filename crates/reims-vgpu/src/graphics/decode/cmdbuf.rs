@@ -210,7 +210,7 @@ use super::lane::{Lane, Turn};
 use super::prepass::{Ahead, state_named, states_named};
 use super::sequencer::Ticket;
 use super::shares::FanOut;
-use super::split::{DealPlan, Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
+use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
 use super::surface_cache::shapes::ShapeRef;
 use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, Uses};
 use super::surface_order::{AheadEntry, BEGIN_WAIT_LOGGED, Marks, Signalled};
@@ -2603,30 +2603,27 @@ impl<P: Platform> GraphicsDecoder<P> {
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
         // chunks, one a thread, where work its queue committed before is not yet complete
         // ([`DEALT_BEHIND_WORK`]). A stream its take found no deal cuts is not read for one.
-        let mut plan = None;
-        let cuts = split.as_ref().filter(|_| may_deal).and_then(|s| {
-            let min = self.deal_min_bytes();
-            if ops.len() < min {
-                return None;
-            }
-            let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
-            let mut most = room + 1;
-            let first = self.deal_chunk_bytes();
-            let mut later = self.deal_later_bytes(ops.len(), &rate);
-            if self.behind_work(&s.out) {
-                most = most.min(DEALT_BEHIND_WORK);
-            } else {
-                plan = s.rate.deal_plan(ops.len(), most);
-                if plan.as_ref().is_some_and(|p| p.coarse) {
-                    later = later.max(DEAL_COARSE_BYTES);
-                }
-            }
-            deal(ops, min, [first, later], most)
-        });
+        let cuts = (split.as_ref().filter(|_| may_deal))
+            .map(|s| {
+                let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
+                let most = if self.behind_work(&s.out) {
+                    DEALT_BEHIND_WORK
+                } else {
+                    usize::MAX
+                };
+                (room + 1).min(most)
+            })
+            .and_then(|most| {
+                let chunks = [
+                    self.deal_chunk_bytes(),
+                    self.deal_later_bytes(ops.len(), &rate),
+                ];
+                deal(ops, self.deal_min_bytes(), chunks, most)
+            });
         let walked = match cuts {
             Some(cuts) => self.walk_dealt(
                 ops,
-                (&cuts, plan.as_mut()),
+                &cuts,
                 (queue_obj_id, seqno),
                 &mut cb,
                 &mut events,
@@ -2727,7 +2724,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             None => handler,
         };
         let handler = match parts {
-            Some(parts) => parts.merged(handler, plan.filter(|p| !p.walk.is_zero())),
+            Some(parts) => parts.merged(handler),
             None => handler,
         };
         // A cache's buffer the platform refused its memory at a use the walk made, or at a fill
@@ -3764,7 +3761,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     fn walk_dealt(
         &self,
         ops: &[u8],
-        (cuts, plan): (&[usize], Option<&mut DealPlan>),
+        cuts: &[usize],
         (queue, seqno): (u64, u64),
         cb: &mut P::CommandBuffer,
         events: &mut EventOps,
@@ -3862,12 +3859,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             None => hand.wait(),
         }
         let s = &deal.stats;
-        let elapsed = clock.now_mono().saturating_duration_since(handed);
-        if !s.back
-            && let Some(plan) = plan
-        {
-            plan.walk = elapsed;
-        }
         // Every chunk walked in its deal: what its queue's next buffer is cut by.
         if let Some(split) = split.as_ref().filter(|_| deal.next == n) {
             split.rate.dealt(ops.len(), s.walk_here + s.walk_helper);
@@ -3895,7 +3886,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ns(s.walk_helper),
                 ns(s.waited),
                 s.waits,
-                ns(elapsed),
+                ns(clock.now_mono().saturating_duration_since(handed)),
             ],
         );
         walked
@@ -5167,8 +5158,8 @@ pub(super) const DEAL_MIN_ENCODERS: usize = 8;
 /// The op bytes of the first chunk dealt to a thread, at least ([`deal`]): each chunk is a part,
 /// which the GPU runs while the walk goes on, so a short first one starts it soon: 0.08 to 0.23 ms
 /// of walk, WindowServer's composites on a Radeon 780M, an Iris Xe and an RTX 5080 Laptop GPU
-/// (measured). It is also the least of each later chunk, which on a Mac is as long as a thread
-/// walks in [`SPLIT_AFTER`] ([`GraphicsDecoder::deal_later_bytes`]). On an M3 Max a composite of 60
+/// (measured). It is also the least of each later chunk, which is as long as a thread walks in
+/// [`SPLIT_AFTER`] ([`GraphicsDecoder::deal_later_bytes`]). On an M3 Max a composite of 60
 /// passes in 9 parts, each of 4 KiB, ended 0.5 to 0.6 ms later than in 3 at 3840 x 2400, of about
 /// 7.6 ms, and 0.9 to 1.2 ms later at 1920 x 1200, of about 5.3 ms (`composite_cost`, measured).
 ///
@@ -5183,10 +5174,16 @@ pub(super) const DEAL_CHUNK_BYTES: usize = 4 * 1024;
 /// [`SPLIT_AFTER`]: super::split::SPLIT_AFTER
 pub(super) const DEAL_LATER_BYTES: usize = 3 * DEAL_CHUNK_BYTES;
 
-/// Where gaps between parts dominate a fast walk, keep the first commit early and space the rest
-/// farther apart. After a first 4 KiB this gives at most four chunks for a 56 KiB stream and nine
-/// for a 181 KiB stream, leaving both threads work even on the shorter stream.
-pub(super) const DEAL_COARSE_BYTES: usize = 24 * 1024;
+/// How many chunks the first of a buffer dealt while nothing its queue committed is incomplete
+/// leaves at most, but on a Mac and where [`DEAL_CHUNK_BYTES`] makes fewer or a thread walks less
+/// than so long a one in [`SPLIT_AFTER`] ([`GraphicsDecoder::deal_later_bytes`]): with the first,
+/// the seven parts the runtime takes from a queue with none of them seen complete, three
+/// submissions of one part each and four parts more that join in the next (metal2vulkan's
+/// `IN_FLIGHT` and `UNSEEN_JOINS`, `submit.rs`). An eighth waits there until the host has seen the
+/// GPU finish one, and each such wait is a time the GPU may have nothing to run.
+///
+/// [`SPLIT_AFTER`]: super::split::SPLIT_AFTER
+pub(super) const DEAL_LATER_PARTS: usize = 6;
 
 /// The most chunks a command buffer is dealt in where work its queue committed before is not yet
 /// complete as its walk starts: one a thread. Its chunks are cut [`DEAL_CHUNK_BYTES`] apart so the
@@ -16630,60 +16627,23 @@ mod tests {
             .collect()
     }
 
-    /// Drive the actual cuts from completions. A fast walk leaves most of the GPU span
-    /// between parts. Both sizes take the wider spacing. Losing the shorter buffer's GPU
-    /// times restores the original cuts on the next large buffer.
+    /// Longer chunks after the first leave the first cut where it was, are of the length asked or
+    /// half of what the first leaves, and change nothing where the queue holds room for two.
     #[test]
-    fn a_dealt_walk_uses_its_queues_completed_gpu_gaps() {
-        let Split { p, mut dec, .. } = splitting();
-        dec.set_deal_chunk_bytes(Some(DEAL_CHUNK_BYTES));
-        dec.set_cut_behind_work(false);
-        dec.set_helper_first(true);
-        let clock = Arc::clone(&p);
-        dec.set_walk_hook(Some(Arc::new(move |_| {
-            clock.virtual_clock().advance(Duration::from_nanos(500));
-        })));
-        let large = passes((181 * 1024usize).div_ceil(render_ops().len()));
-        let medium = passes((56 * 1024usize).div_ceil(render_ops().len()));
-        let mut original = 0;
-        for i in 0..6 {
-            let ops = if i == 4 { &medium } else { &large };
-            let msg = command_buffer_message(410 + i, 140 + i, ops);
-            assert_eq!(dec.decode(&p.device(), &msg).unwrap(), Ok(()));
-            let parts = p.world().committed();
-            match i {
-                0 => {
-                    original = parts.len();
-                    assert!(original > 24);
-                }
-                3 => assert!((2..=9).contains(&parts.len())),
-                4 => assert!((2..=5).contains(&parts.len())),
-                _ => assert_eq!(parts.len(), original),
-            }
-            if i != 4 {
-                for (n, part) in parts.iter().enumerate() {
-                    let start = 1_000_000 + n as u64 * 200_000;
-                    assert!(p.world().set_gpu_times(*part, start, start + 50_000));
-                }
-            }
-            p.world().complete_all(CompleteOn::Caller);
-        }
-    }
-
-    #[test]
-    fn wider_spacing_keeps_the_first_cut_and_the_queue_room_bound() {
+    fn longer_later_chunks_keep_the_first_cut_and_the_queue_room_bound() {
+        const LONGER: usize = 24 * 1024;
         for kib in [40usize, 56, 60, 181] {
             let ops = passes((kib * 1024).div_ceil(render_ops().len()));
             let cuts =
                 |step, most| deal(&ops, DEAL_MIN_BYTES, [DEAL_CHUNK_BYTES, step], most).unwrap();
-            let ordinary = cuts(DEAL_CHUNK_BYTES, TAKE_IN_FLIGHT_MAX);
-            let coarse = cuts(DEAL_COARSE_BYTES, TAKE_IN_FLIGHT_MAX);
-            assert_eq!(coarse[0], ordinary[0]);
-            assert!(coarse.len() < ordinary.len());
-            assert!(coarse.len() < if kib == 181 { 9 } else { 5 });
-            let least = DEAL_COARSE_BYTES.min((ops.len() - coarse[0]) / 2);
-            assert!(coarse.windows(2).all(|pair| pair[1] - pair[0] >= least));
-            assert_eq!(cuts(DEAL_COARSE_BYTES, 2), cuts(DEAL_CHUNK_BYTES, 2));
+            let short = cuts(DEAL_CHUNK_BYTES, TAKE_IN_FLIGHT_MAX);
+            let longer = cuts(LONGER, TAKE_IN_FLIGHT_MAX);
+            assert_eq!(longer[0], short[0]);
+            assert!(longer.len() < short.len());
+            assert!(longer.len() < if kib == 181 { 9 } else { 5 });
+            let least = LONGER.min((ops.len() - longer[0]) / 2);
+            assert!(longer.windows(2).all(|pair| pair[1] - pair[0] >= least));
+            assert_eq!(cuts(LONGER, 2), cuts(DEAL_CHUNK_BYTES, 2));
         }
     }
 
@@ -16995,9 +16955,10 @@ mod tests {
 
     /// A buffer dealt to two threads notes how long its ops took to walk, on its queue, and the
     /// queue's next one is cut by it: after its first chunk, into chunks a thread walks in
-    /// [`SPLIT_AFTER`] on a Mac, no longer than half of what is left, and, however slowly it
-    /// walked, no shorter than a third of it or [`DEAL_LATER_BYTES`]. Elsewhere every chunk is as
-    /// short as the first. One walked on one thread notes nothing.
+    /// [`SPLIT_AFTER`], no longer than what cuts the rest into [`DEAL_LATER_PARTS`], and as short
+    /// as the first after a slow walk or none. On a Mac no longer than half of what is left, and,
+    /// however slowly it walked, no shorter than a third of it or [`DEAL_LATER_BYTES`]. One walked
+    /// on one thread notes nothing.
     ///
     /// [`SPLIT_AFTER`]: crate::graphics::decode::split::SPLIT_AFTER
     #[test]
@@ -17026,27 +16987,27 @@ mod tests {
         dealt(375, &short);
         assert_eq!(rate.dealt_in(SPLIT_AFTER), None, "walked on one thread");
 
-        let on_mac = |parts| if cfg!(target_os = "macos") { parts } else { 9 };
-        assert_eq!(dealt(376, &ops), on_mac(4), "none dealt before it");
+        let on_mac = |mac, other| if cfg!(target_os = "macos") { mac } else { other };
+        assert_eq!(dealt(376, &ops), on_mac(4, 9), "none dealt before it");
         assert!(rate.dealt_in(SPLIT_AFTER).is_some(), "its walk noted");
 
         rate.dealt(3 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
         assert_eq!(
             dealt(377, &ops),
-            on_mac(4),
-            "chunks of 1, 3, 3 and 2 on a Mac"
+            on_mac(4, 7),
+            "chunks of 1, 3, 3 and 2 on a Mac, else six after the first"
         );
         rate.dealt(100 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
         assert_eq!(
             dealt(378, &ops),
-            on_mac(3),
-            "a longer chunk for each thread"
+            on_mac(3, 7),
+            "a longer chunk for each thread on a Mac, else six still"
         );
         rate.dealt(1, SPLIT_AFTER);
         assert_eq!(
             dealt(379, &ops),
-            on_mac(4),
-            "no more parts for a slower walk"
+            on_mac(4, 9),
+            "no more parts for a slower walk on a Mac, else as short as the first"
         );
         let chunk = |bytes: usize| bytes.div_ceil(render_ops().len());
         let long = passes(33 * chunk(DEAL_CHUNK_BYTES));
@@ -17056,6 +17017,14 @@ mod tests {
             32
         };
         assert_eq!(dealt(380, &long), 1 + later, "no third of a long buffer");
+        rate.dealt(4 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
+        assert_eq!(dealt(381, &long), 9, "chunks a thread walks in that time");
+        rate.dealt(100 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
+        assert_eq!(
+            dealt(382, &long),
+            on_mac(3, 1 + DEAL_LATER_PARTS),
+            "a faster walk's"
+        );
     }
 
     /// [`deal`] answers a stream under the least bytes from its length alone, so it reads none of
