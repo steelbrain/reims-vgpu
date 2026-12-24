@@ -702,7 +702,8 @@ create form), macOS installs, but it can't make your account's home folder. Setu
 your name and password and then stays on Select Your Time Zone. After a restart, the login window
 takes your password and shows only a spinner. macOS's own installer marks the top of the disk as
 protected, and macOS then refuses new folders in Users and in Volumes, so discs, disk images and
-files you send don't show up in Finder either. We saw all this on macOS 13.7.8.
+files you send don't show up in Finder either. We saw all this on macOS 13.7.8. macOS 13 installed
+with the online installer, which is the default, doesn't have this problem.
 
 You can repair such a VM, and keep the account you made:
 
@@ -723,8 +724,7 @@ To start without that row of disks again, shut the VM down and run
 `reims-ctl update-opencore NAME --boot-selection false`.
 
 Updating macOS doesn't repair it: the folders were still protected after an update to macOS 26.7.5.
-macOS 11, 12, 14, 15 and 26 don't have this problem when installed the same way. We haven't tried
-macOS 13 with the online installer, which is the default.
+macOS 11, 12, 14, 15 and 26 don't have this problem when installed the same way.
 
 ## A macOS debug kernel may not start on an AMD host
 
