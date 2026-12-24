@@ -656,8 +656,9 @@ copies the first pictures of each into a dma-buf device cache in
 CoreVideo's layout by the session's copier (the driver's processing into
 its scratch, then the kernel), and compares every byte of the cache, read
 back by a blit, with the CPU's copy of the same picture, the bytes outside
-the crop included. `RVG_VAAPI_NODE` names the GPU the runtime's default
-device must be on. **Measured** (2026-11-21): 32 pictures of 8 streams,
+the crop included. It runs on the GPU of the runtime's one device, which
+`MESA_VK_DEVICE_SELECT` picks on a host of several, not on the node
+`RVG_VAAPI_NODE` names. **Measured** (2026-11-21): 32 pictures of 8 streams,
 H.264, HEVC and HEVC Main10 at 640x360 to 3840x2160, equal on the
 Radeon RX 550 and on the Radeon 780M (radeonsi and RADV, Mesa 26.2.6);
 the copier, which declined rows that end inside a word then, declined
@@ -971,7 +972,10 @@ each, every frame matching its reference. A decode's wait ends up to one
 pause, 100 µs, after the decode does.
 
 **Its tests.** On the VA-API host, ignored elsewhere, on the render node
-`RVG_VAAPI_NODE` names, one test at a time. In `src/vaapi/va/wait/gpu.rs`, each
+`RVG_VAAPI_NODE` names, one test at a time. As every test here that opens
+a display of its own, they take the host's only render node where the
+variable is unset, and fail on a host of several, saying so
+(`src/vaapi/tested_node.rs`). In `src/vaapi/va/wait/gpu.rs`, each
 asked after with no time left, or 4 ms for an encode, so that the work is
 still running at its deadline, on the GPU's own work: a 4K H.264 decode
 fails as stalled, the frame's later wait and the decoder's next decode

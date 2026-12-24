@@ -753,7 +753,7 @@ mod tests {
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn a_display_let_go_once_its_drivers_exit_time_destructors_ran_calls_nothing() {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         if std::env::var_os(LATE_CHILD).is_some() {
             // SAFETY: a plain function that never unwinds.
             assert_eq!(unsafe { libc::atexit(let_go_late) }, 0);

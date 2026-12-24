@@ -37,7 +37,7 @@
 //! times. A call that gets through while the spin still holds the GPU fails the test. Run on
 //! the VA-API host's AMD GPUs, one test at a time
 //! (`--test-threads=1`: a test sets the process's way back), on the render
-//! node `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
+//! node `RVG_VAAPI_NODE` names (`crate::vaapi::tested_node`).
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -81,7 +81,7 @@ const COMPUTE_SPINS: usize = 16;
 const COPY_RINGS: [(Ring, usize); 2] = [(Ring::Graphics, 1), (Ring::Compute, COMPUTE_SPINS)];
 
 fn node() -> String {
-    std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
+    crate::vaapi::tested_node::render_node()
 }
 
 /// The spins `rings` names, `count` on each `ring` of the display's GPU, in that order, the first

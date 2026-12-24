@@ -6,6 +6,9 @@
 //!   [`H264Decoder`], [`HevcDecoder`], [`Vp9Decoder`], [`Frame`].
 //! - [`VideoEncoder`] runs [`crate::codec::encode`]'s encoders on VA-API.
 
+#[cfg(target_os = "linux")]
+#[cfg(any(test, feature = "testkit"))]
+pub mod tested_node;
 mod va;
 
 #[cfg(windows)]

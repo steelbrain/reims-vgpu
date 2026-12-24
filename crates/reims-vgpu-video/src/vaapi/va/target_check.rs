@@ -597,7 +597,7 @@ mod tests {
     const PICTURES: u64 = 12;
 
     fn display() -> Display {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         Display::open(node, std::sync::Arc::new(GatedRuntime)).expect("a VA display")
     }
 

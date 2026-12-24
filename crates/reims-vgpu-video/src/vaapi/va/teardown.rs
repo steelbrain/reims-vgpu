@@ -4,7 +4,7 @@
 //! teardown is asked for while the other decodes, as a guest's session ends while its next one
 //! decodes (`super::display::Display::release_teardown`). Run on a VA-API host, holding its GPU:
 //! on Windows on the adapter libva-win32 opens first, elsewhere on the render node
-//! `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset). The stream is the Annex B
+//! `RVG_VAAPI_NODE` names (`crate::vaapi::tested_node`). The stream is the Annex B
 //! file `RVG_VA_H264` names, or else 4K noise the driver's own encoder makes; vaon12 on the UHD
 //! Graphics 630 has no H.264 encoder, so there `RVG_VA_H264` names a stream. Where it names none
 //! and the driver lists no H.264 encoder, one that decodes alone, each test says so on stderr and
@@ -61,7 +61,7 @@ pub(super) fn display() -> Display {
     let display = Display::open_adapter(None, crate::core::runtime::StdRuntime::shared());
     #[cfg(unix)]
     let display = Display::open(
-        std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into()),
+        crate::vaapi::tested_node::render_node(),
         std::sync::Arc::new(super::gated::GatedRuntime),
     );
     display.expect("a VA display")

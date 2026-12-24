@@ -6,8 +6,7 @@
 //! decoder's pool makes none with its context.
 //!
 //! On the GPU, run on a VA-API host holding its GPU: on Windows on the adapter libva-win32 opens
-//! first, elsewhere on the render node `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is
-//! unset).
+//! first, elsewhere on the render node `RVG_VAAPI_NODE` names (`crate::vaapi::tested_node`).
 //! - A pool's surfaces are made one at a time, each lent again once freed, with how long one
 //!   surface's make takes printed for 1080p NV12 and 4K NV12 and P010, beside a pool's count made
 //!   at once, and on Linux what the process's GPU memory grew by once they are made and once each

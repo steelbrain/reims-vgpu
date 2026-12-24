@@ -1,7 +1,7 @@
 //! The crate's waits past their deadlines on a GPU (`super`): a decode, a
 //! staged copy back's run and an encode, each asked after with no time to
 //! run at all, so that each is still running at its deadline. Run on the VA-API host, on the render node
-//! `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
+//! `RVG_VAAPI_NODE` names (`crate::vaapi::tested_node`).
 //!
 //! The tests' streams are the driver's own H.264 encodes ([`encoder`]): on a driver that lists no
 //! H.264 High encoder, one that decodes alone, each test says so on stderr and passes.
@@ -37,7 +37,7 @@ const TRIES: usize = 20;
 const ENCODE_WAIT: Duration = Duration::from_millis(4);
 
 pub(super) fn display() -> Display {
-    let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+    let node = crate::vaapi::tested_node::render_node();
     Display::open(node, std::sync::Arc::new(GatedRuntime)).expect("a VA display")
 }
 
@@ -92,7 +92,7 @@ pub(super) fn input(bytes: &[u8], n: u64) -> InputFrame<'_> {
 pub(super) fn encoder(display: &Display) -> Option<VideoEncoder> {
     let listed = (encoder_support(display).iter()).any(|s| s.profile == Profile::H264High);
     if !listed {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         eprintln!("{node}: not run: the driver lists no encode entrypoint for H.264 High");
         return None;
     }

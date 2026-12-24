@@ -604,7 +604,7 @@ mod tests {
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn encoders_made_one_after_another_from_one_display_code_every_frame() {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profiles = uploaded_profiles(&display);
         if profiles.is_empty() {
@@ -681,7 +681,7 @@ mod tests {
             eprintln!("not run: may hang the video engine; RVG_ENCODE_SESSIONS=1 asks for it");
             return None;
         }
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         if uploaded_profiles(&display).is_empty() {
             eprintln!("{node}: not run: the driver encodes no uploaded profile");
@@ -727,7 +727,7 @@ mod tests {
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn the_sps_the_driver_writes_shows_the_asked_rectangle() {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profiles = uploaded_profiles(&display);
         if profiles.is_empty() {
@@ -856,7 +856,7 @@ mod tests {
     fn a_frame_in_an_imported_input_codes_as_its_upload_byte_for_byte() {
         use super::super::host_memory::HostMemory;
 
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profiles = uploaded_profiles(&display);
         if profiles.is_empty() {
@@ -1009,7 +1009,7 @@ mod tests {
         use super::super::host_memory::HostMemory;
         use super::super::{HevcDecoder, PlaneRows};
 
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profile = encode::Profile::HevcMain42210;
         if !(encoder_support(&display).iter()).any(|s| s.profile == profile) {
@@ -1201,7 +1201,7 @@ mod tests {
     fn an_hevc_stream_asked_at_a_refused_quality_level_codes_at_the_nearest_taken() {
         use super::super::{HevcDecoder, PlaneRows};
 
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profile = encode::Profile::HevcMain;
         if !(encoder_support(&display).iter()).any(|s| s.profile == profile) {
@@ -1350,7 +1350,7 @@ mod tests {
     fn an_input_of_another_shape_is_refused() {
         use super::super::host_memory::HostMemory;
 
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let support = (encoder_support(&display).into_iter())
             .find(|s| s.profile.input_format() == InputFormat::Nv12);

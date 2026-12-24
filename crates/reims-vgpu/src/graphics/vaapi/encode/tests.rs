@@ -248,9 +248,9 @@ fn an_encode_entry_lists_its_configs_rate_controls() {
     assert_eq!(encode_caps(&decode, &[]), RgfxVideoEncodeCaps::default());
 }
 
-/// The render node `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
+/// The render node under test, which `RVG_VAAPI_NODE` names.
 fn node() -> String {
-    std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
+    reims_vgpu_video::vaapi::tested_node::render_node()
 }
 
 /// The VA display on [`node`].

@@ -1034,7 +1034,7 @@ mod tests {
     #[test]
     #[ignore = "needs an AMD GPU: run on the VA-API host"]
     fn a_spin_holds_until_let_go() {
-        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let node = crate::vaapi::tested_node::render_node();
         for ring in [Ring::Graphics, Ring::Compute] {
             let spin = match Spin::new(&node, ring) {
                 Err(NoSpin::Unheld(why)) => {
