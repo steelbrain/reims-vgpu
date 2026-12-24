@@ -703,7 +703,7 @@ mod tests {
         for (i, (plugged, cursor, head, takes, set, refusal)) in cases.into_iter().enumerate() {
             let sock = dir.0.join(i.to_string());
             let sets = Arc::new(Mutex::new(Vec::new()));
-            let (noted, mut asks) = (sets.clone(), 0);
+            let (noted, asks) = (sets.clone(), std::cell::Cell::new(0));
             crate::testenv::fake_qmp(&sock, move |asked| {
                 let value = |v: Value| json!({ "return": v });
                 if asked["execute"] == "qom-list" {
@@ -725,8 +725,9 @@ mod tests {
                     "displays" => value(json!(4)),
                     "connected" => value(json!(plugged)),
                     _ => {
-                        asks += usize::from(!noted.lock().unwrap().is_empty());
-                        let come = takes.is_some_and(|n| asks >= n);
+                        let since_set = !noted.lock().unwrap().is_empty();
+                        asks.set(asks.get() + usize::from(since_set));
+                        let come = takes.is_some_and(|n| asks.get() >= n);
                         value(json!(if come { Some(head) } else { cursor }))
                     }
                 }
