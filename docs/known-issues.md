@@ -905,6 +905,7 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
   or turn wireless off with `reims-ctl set mac --wireless false`, start it again and suspend it then.
 - **The VM still has its installer.** Once macOS is installed, eject it with `reims-ctl eject`, then
   stop the VM and start it again: the installer goes at that start.
+- **The disc of files you sent it is in.** Eject the disc named Files in macOS, then suspend again.
 
 A suspended VM comes back only on the GPU and graphics driver it was suspended on, so start it again
 before you update the driver. On an Intel GPU, another build of the same driver version can count as
