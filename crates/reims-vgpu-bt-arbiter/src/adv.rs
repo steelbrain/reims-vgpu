@@ -274,6 +274,11 @@ pub fn onto_r(sets: &mut Sets, stack: Stack, share: u8, c: &Command) -> Onto {
         0x2039 => {
             let enable = u8_at(&c.params, 0);
             let count = u8_at(&c.params, 1);
+            // A set not named whole would read as one with the handle 0.
+            let named = usize::from(count).saturating_mul(4).saturating_add(2);
+            if c.params.len() != named {
+                return Onto::Answer(INVALID);
+            }
             if count == 0 && enable == 0 {
                 let mine = sets.of(stack);
                 if mine.is_empty() {

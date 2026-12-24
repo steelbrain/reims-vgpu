@@ -89,6 +89,13 @@ fn commands_go_onto_r_handles_of_the_stacks_own_sets() {
         onto_r(&mut sets, Stack::Host, 1, &c(0x203d, &[])),
         Onto::Clear(vec![0])
     );
+    // An Enable whose sets are not as many as it says is no command.
+    for wrong in [&[1, 1][..], &[1, 2, 0x00, 0, 0, 0], &[0, 0, 0x00, 0, 0, 0]] {
+        assert_eq!(
+            onto_r(&mut sets, Stack::Guest, 3, &c(0x2039, wrong)),
+            Onto::Answer(INVALID)
+        );
+    }
     let empty = &mut Sets::new(2);
     assert_eq!(
         onto_r(empty, Stack::Guest, 1, &c(0x2039, &[0, 0])),
