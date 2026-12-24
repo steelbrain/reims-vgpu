@@ -2310,7 +2310,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_missing_log_says_how_to_have_it() {
-        let env = Env::new("mcp-logs");
+        let env = Env::new("mcp-no-log");
         let mut vm = register(&env, "mac");
         let mut server = server(&[]);
         let mut said = |log: &str| {
