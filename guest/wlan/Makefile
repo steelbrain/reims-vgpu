@@ -1,22 +1,23 @@
-# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 on x86-64, and 26 on arm64: an adapter of macOS's own Wi-Fi
-# family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
+# ReimsWlan, the guest's Wi-Fi kext for macOS 26, 15 and 13 to 11 on x86-64, and 26 on arm64: an
+# adapter of macOS's own Wi-Fi family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
 # ../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h). Builds on a Mac with Xcode's clang
 # and ld against the macOS SDK's Kernel.framework, and stages the kext with Graft's consumer rules
 # (../graft/sdk/consumer.mk, src/graft.json): dormant, for Graft to bind to the Wi-Fi family of
 # the guest's kernel collection.
 #
-#   make        build/ReimsWlan.kext, for macOS 26, and build/15/ReimsWlan15.kext, for macOS 15
+#   make        build/ReimsWlan.kext, for macOS 26, and for macOS 15, 13, 12 and 11 one each,
+#               build/15/ReimsWlan15.kext and so on
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
 #               macOS 26's alone, for an arm64 guest, in a build directory of its own
-#   make test   both, with the layouts Graft holds a guest's classes to, and the native tests of
-#               the kext's own rules (tests/*.cpp, against the headers they test), for each
-#   make test-14  build/14/ReimsWlan14.kext, for macOS 14, and its tests: not finished
+#   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
+#               of the kext's own rules (tests/*.cpp, against the headers they test), for each
+#   make test-15  one release's alone; so too macOS 14's, which is not finished
 #   make clean  remove build/
 #
-# The family's classes have other sizes and slots on the two releases, which a kext derived from
+# The family's classes have other sizes and slots on each release, which a kext derived from
 # them has compiled in, so there is a kext for each from the one source. RWLN_MACOS says whose
 # classes a build declares (src/abi/Release.h). Each has an ID of its own, as one OpenCore image
-# holds both.
+# holds them all.
 #
 # src/abi declares classes of Apple's that no SDK header does. src/abi/NOTICE says where the
 # declarations are from, and carries the notices of its sources.
@@ -98,8 +99,8 @@ $(NOTICE): src/abi/NOTICE $(BINARY)
 # The native tests, in a file of their own, which nothing the kext is built from belongs in.
 include tests.mk
 
-# macOS 15's, with the tool that staged macOS 26's: for x86-64 alone, as no arm64 guest has run
-# it.
+# The older releases', with the tool that staged macOS 26's: for x86-64 alone, as no arm64 guest
+# has run them.
 ifeq ($(RWLN_MACOS)-$(ARCH_NAME),26-x86_64)
 FOR_11 = RWLN_MACOS=11 BUILD=$(BUILD)/11 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_12 = RWLN_MACOS=12 BUILD=$(BUILD)/12 GRAFT_KEXT=$(GRAFT_KEXT)
@@ -107,25 +108,21 @@ FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
-all: all-15
-all-15: $(GRAFT_KEXT)
-	$(MAKE) $(FOR_15) all
+OLDER = 15 13 12 11
+all: $(OLDER:%=all-%)
+$(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
+	$(MAKE) $(FOR_$*) all
 
-test: test-15
-test-15: all-15
-	$(MAKE) $(FOR_15) test
+test: $(OLDER:%=test-%)
+$(OLDER:%=test-%): test-%: all-%
+	$(MAKE) $(FOR_$*) test
 
-# macOS 14's, which no guest has run yet, so neither `all` nor the prebuilt set has it.
+# macOS 14's, whose network interface does not come up yet, so neither `all` nor the prebuilt set
+# has it.
 all-14: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_14) all
 test-14: all-14
 	$(MAKE) $(FOR_14) test
-
-# macOS 13's, 12's and 11's, of which the same is true.
-all-13 all-12 all-11: all-%: $(GRAFT_KEXT)
-	$(MAKE) $(FOR_$*) all
-test-13 test-12 test-11: test-%: all-%
-	$(MAKE) $(FOR_$*) test
 endif
 
 clean:

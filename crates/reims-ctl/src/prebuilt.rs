@@ -50,7 +50,13 @@ pub struct Kext {
 /// The guest's drivers for QEMU's Wi-Fi card, `reims-wlan`, each for macOS releases of its own, as
 /// their Darwin versions say: the kexts of the set only a VM with wireless on ([`crate::wireless`])
 /// has in its OpenCore image. An arm64 VM's is [`AMBROSIA_WIFI`].
-pub const WIFI_KEXTS: [&str; 2] = ["ReimsWlan.kext", "ReimsWlan15.kext"];
+pub const WIFI_KEXTS: [&str; 5] = [
+    "ReimsWlan.kext",
+    "ReimsWlan15.kext",
+    "ReimsWlan13.kext",
+    "ReimsWlan12.kext",
+    "ReimsWlan11.kext",
+];
 
 impl Kext {
     /// Whether a VM's OpenCore image is to hold it, where the VM has wireless on as `wireless`
@@ -586,6 +592,36 @@ mod tests {
             files: &[
                 ("Contents/Info.plist", b"<plist>w15</plist>"),
                 ("Contents/MacOS/ReimsWlan15", b"\xcf\xfa\xed\xfe w15"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan13.kext",
+            executable: Some("Contents/MacOS/ReimsWlan13"),
+            min_kernel: Some("22.6.0"),
+            max_kernel: Some("22.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w13</plist>"),
+                ("Contents/MacOS/ReimsWlan13", b"\xcf\xfa\xed\xfe w13"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan12.kext",
+            executable: Some("Contents/MacOS/ReimsWlan12"),
+            min_kernel: Some("21.6.0"),
+            max_kernel: Some("21.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w12</plist>"),
+                ("Contents/MacOS/ReimsWlan12", b"\xcf\xfa\xed\xfe w12"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan11.kext",
+            executable: Some("Contents/MacOS/ReimsWlan11"),
+            min_kernel: Some("20.6.0"),
+            max_kernel: Some("20.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w11</plist>"),
+                ("Contents/MacOS/ReimsWlan11", b"\xcf\xfa\xed\xfe w11"),
             ],
         },
     ];
@@ -1234,14 +1270,16 @@ mod tests {
         }
     }
 
-    /// No macOS is given two of the set's Wi-Fi kexts, which are one source built for macOS 26 and
-    /// for 15 (guest/wlan): both would match the one device. A release without either has none.
+    /// No macOS is given two of the set's Wi-Fi kexts, which are one source built for each of
+    /// macOS 26, 15 and 13 to 11 (guest/wlan): two would match the one device.
     #[test]
     fn a_release_is_given_one_wifi_kext_at_most() {
         let Some(set) = super::SET else { return };
         let numbers =
             |v: &str| -> Vec<u32> { v.split('.').map(|n| n.parse().expect("X.Y.Z")).collect() };
-        for release in ["20.6.0", "23.6.0", "24.6.0", "25.6.0"] {
+        for release in [
+            "20.5.0", "20.6.0", "21.6.0", "22.6.0", "23.6.0", "24.6.0", "25.6.0",
+        ] {
             let darwin = numbers(release);
             let given: Vec<&str> = set
                 .iter()
@@ -1250,7 +1288,7 @@ mod tests {
                 .filter(|k| k.max_kernel.is_none_or(|v| darwin <= numbers(v)))
                 .map(|k| k.bundle)
                 .collect();
-            let most = usize::from(darwin >= numbers("24.6.0"));
+            let most = usize::from(darwin >= numbers("20.6.0"));
             assert!(given.len() <= most, "Darwin {release}: {given:?}");
         }
     }

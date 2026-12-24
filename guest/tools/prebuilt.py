@@ -40,11 +40,12 @@ FORMAT = 1
 # not ready, and a release joins in its own commit once its row passes.
 MIN_KERNEL, MAX_KERNEL = "20.0.0", ""
 EVERY = (MIN_KERNEL, MAX_KERNEL)
-# The Wi-Fi kexts declare macOS 26's Wi-Fi classes (Darwin 25) and macOS 15's (24.6.0, that of 15.7
-# and 15.8), and import a name macOS 11's kernel lacks, so each release is given its own and an
-# older one none. Of their releases they take the builds they know and leave any other as it is
-# (guest/wlan/src/RwlnBuild.hpp).
+# The Wi-Fi kexts each declare one macOS's Wi-Fi classes: 26's (Darwin 25), and those of the last
+# versions of 15, 13, 12 and 11. So each release is given its own. Of their releases they take
+# the builds they know and leave any other as it is (guest/wlan/src/RwlnBuild.hpp).
 WLAN_26, WLAN_15 = ("25.0.0", MAX_KERNEL), ("24.6.0", "24.99.99")
+WLAN_13, WLAN_12 = ("22.6.0", "22.99.99"), ("21.6.0", "21.99.99")
+WLAN_11 = ("20.6.0", "20.99.99")
 # Each kext below the work directory, its comment, and the releases it is given to.
 SET = (
     ("Graft.kext", "Binds and routes the owned guest kexts", EVERY),
@@ -52,6 +53,9 @@ SET = (
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY),
     ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26),
     ("wlan/15/ReimsWlan15.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15", WLAN_15),
+    ("wlan/13/ReimsWlan13.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13", WLAN_13),
+    ("wlan/12/ReimsWlan12.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12", WLAN_12),
+    ("wlan/11/ReimsWlan11.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 11", WLAN_11),
 )
 # The arm64e set, for the arm64 guests Ambrosia boots: from macOS 14 (Darwin 23). arm64 macOS 11
 # to 13 are not supported for now: 13.6 offers the device no MSI, and the kexts have no INTx
@@ -72,10 +76,14 @@ SET_ARM64E = (
 # sources, which staging takes out: OpenCore links a kext against the Boot collection alone.
 WLAN_LIBRARIES = {"com.apple.iokit.IO80211Family", "com.apple.iokit.IOSkywalkFamily",
                   "com.apple.driver.corecapture", "com.apple.iokit.IONetworkingFamily"}
+WLAN_OLDER_LIBRARIES = {"com.apple.iokit.IO80211FamilyLegacy", "com.apple.iokit.IONetworkingFamily"}
 DORMANT = {
     "ReimsGraphics.kext": {"com.apple.iokit.IOGraphicsFamily", "com.apple.AppleGraphicsDeviceControl"},
     "ReimsWlan.kext": WLAN_LIBRARIES,
     "ReimsWlan15.kext": WLAN_LIBRARIES,
+    "ReimsWlan13.kext": WLAN_OLDER_LIBRARIES,
+    "ReimsWlan12.kext": WLAN_OLDER_LIBRARIES,
+    "ReimsWlan11.kext": {"com.apple.iokit.IO80211Family", "com.apple.iokit.IONetworkingFamily"},
 }
 HEADER = (
     "# The kexts an x86-64 macOS guest's OpenCore image injects for the reims-graphics",
