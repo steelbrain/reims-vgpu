@@ -2183,6 +2183,18 @@ fn by_pointer(
     then: &Then,
     held: Held,
 ) -> Option<(rt::Block, u64)> {
+    // Windows' kernel writes the first byte of each page back as it found it, so the guest, whose
+    // memory it may be, is held meanwhile. Where it cannot be, the pages go to rt as a copy.
+    #[cfg(windows)]
+    let _guest = match crate::guest_hold::hold_over_import(len) {
+        Ok(guest) => guest,
+        Err(why) => {
+            let how = (Kind::Merges, None);
+            return copied(device, sel, codes, (at, len), then, &why, how, |uncopied| {
+                refused_uncopied(sel, uncopied);
+            });
+        }
+    };
     let release = holding(released(codes, then, None, (LivePath::Pointer, len)), held);
     let imported = match pointer_refused() {
         Some(error) => Err(error),
@@ -3585,6 +3597,17 @@ impl RtObj<RtBuffer> {
         taken: u64,
     ) -> Option<RtObj<RtTexture>> {
         let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
+            // Over an import of the guest's pages by their pointer, on a GPU that shares the CPU's
+            // memory, rt's make in place writes the texture's bytes back as it found them: the
+            // guest is held meanwhile. Over any other memory nothing is.
+            if self.device.rt().has_unified_memory() {
+                let mut fence = crate::guest_hold::HoldFence::default();
+                let rows = (offset, bytes_per_row);
+                match made.new_texture_in_place_fenced(d, index, rows.0, rows.1, &mut fence) {
+                    Err(rt::Error::Refused(rt::Refusal::TextureNotInPlace { .. })) => {}
+                    answer => return answer,
+                }
+            }
             made.new_texture(d, index, offset, bytes_per_row)
         };
         self.texture_made(sel, descriptor, (offset, bytes_per_row), taken, over)
@@ -9289,6 +9312,211 @@ mod tests {
             "nothing merged back"
         );
         assert_eq!(read(c.copy, 256), [0x22; 256]);
+    }
+
+    /// Threads that write pages without a pause, as a guest's vCPUs do, until they are held.
+    #[cfg(not(target_os = "linux"))]
+    struct Writers {
+        /// The holds that last.
+        holds: Arc<AtomicU64>,
+        /// Whether each writes now.
+        writing: Arc<[AtomicBool; 4]>,
+        stop: Arc<AtomicBool>,
+        threads: Vec<std::thread::JoinHandle<Vec<(usize, u32)>>>,
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    impl Writers {
+        /// Four over the `pages` pages of `page` bytes at `first`: each adds 1 again and again to
+        /// the first and the middle word of every fourth page.
+        #[allow(clippy::disallowed_methods)] // a test's helper threads, which call no driver
+        fn over(first: HostPtr, page: u64, pages: u64) -> Writers {
+            let (holds, stop) = (
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let writing: Arc<[AtomicBool; 4]> = Arc::default();
+            let threads = (0..4_u64)
+                .map(|n| {
+                    let (holds, stop) = (Arc::clone(&holds), Arc::clone(&stop));
+                    let writing = Arc::clone(&writing);
+                    let words: Vec<usize> = (n..pages)
+                        .step_by(4)
+                        .flat_map(|p| [p * page, p * page + page / 2])
+                        .map(|at| first.wrapping_add(at).as_ptr::<u32>().addr())
+                        .collect();
+                    std::thread::spawn(move || {
+                        let mut sums: Vec<(usize, u32)> =
+                            words.into_iter().map(|at| (at, 0)).collect();
+                        // SAFETY: a word of the test's own pages, which this thread alone writes.
+                        let word = |at: usize| std::ptr::with_exposed_provenance_mut::<u32>(at);
+                        for (at, sum) in &mut sums {
+                            // SAFETY: as above.
+                            *sum = unsafe { word(*at).read_volatile() };
+                        }
+                        let me = &writing[usize::try_from(n).expect("small")];
+                        while !stop.load(Ordering::SeqCst) {
+                            for some in sums.chunks_mut(64) {
+                                if holds.load(Ordering::SeqCst) != 0 {
+                                    std::thread::yield_now();
+                                    continue;
+                                }
+                                me.store(true, Ordering::SeqCst);
+                                if holds.load(Ordering::SeqCst) == 0 {
+                                    for (at, sum) in some {
+                                        // SAFETY: as above.
+                                        unsafe {
+                                            let at = word(*at);
+                                            at.write_volatile(at.read_volatile().wrapping_add(1));
+                                        }
+                                        *sum = sum.wrapping_add(1);
+                                    }
+                                }
+                                me.store(false, Ordering::SeqCst);
+                            }
+                        }
+                        sums
+                    })
+                })
+                .collect();
+            Writers {
+                holds,
+                writing,
+                stop,
+                threads,
+            }
+        }
+
+        /// A host's way to hold them, which where `true` waits until none writes; where `holds`
+        /// is false it answers yes and holds none.
+        fn hold(&self, holds: bool) -> crate::guest_hold::HoldFn {
+            let (count, writing) = (Arc::clone(&self.holds), Arc::clone(&self.writing));
+            Arc::new(move |on| {
+                match (holds, on) {
+                    (false, _) => {}
+                    (true, false) => {
+                        count.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    (true, true) => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        while writing.iter().any(|w| w.load(Ordering::SeqCst)) {
+                            std::hint::spin_loop();
+                        }
+                    }
+                }
+                true
+            })
+        }
+
+        /// Ends them: how many words hold another sum than what was added to them.
+        fn lost(self) -> usize {
+            self.stop.store(true, Ordering::SeqCst);
+            (self.threads.into_iter())
+                .flat_map(|t| t.join().expect("a writer"))
+                .filter(|&(at, sum)| {
+                    let word = std::ptr::with_exposed_provenance::<u32>(at);
+                    // SAFETY: the test's own pages, which no thread writes any more.
+                    unsafe { word.read_volatile() != sum }
+                })
+                .count()
+        }
+    }
+
+    /// Off Linux, on the GPU the test holds: while the pages of a 1920 by 1080 picture are given to
+    /// the GPU by their pointer, 24 times, without a texture and with one made over them, four
+    /// threads write them without a pause, as a guest's do. No write is lost where the host holds
+    /// them (`crate::guest_hold`), beside a thread for each of the host's CPUs that keeps it busy
+    /// too. The test says how many words lost a write under a host that says it holds them and does
+    /// not, and how long the holds were.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a test's helper threads, which call no driver
+    fn no_write_of_the_guest_is_lost_as_its_pages_go_to_the_gpu_on_vulkan() {
+        use crate::guest_hold::{HELD_CODE, HELD_MOST_CODE, HOLDS_CODE};
+
+        const PITCH: u64 = 1920 * 4;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let page = device.facts().page_size;
+        let length = (PITCH * 1080).next_multiple_of(page);
+        let (first, _) = test_pages(&device, length / page);
+        for run in 0..8 {
+            let (textured, busy, holds) = (run & 4 != 0, run & 2 != 0, run & 1 != 0);
+            let done = Arc::new(AtomicBool::new(false));
+            let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+            let load: Vec<_> = (0..if busy { cpus } else { 0 })
+                .map(|_| {
+                    let done = Arc::clone(&done);
+                    std::thread::spawn(move || {
+                        while !done.load(Ordering::Relaxed) {
+                            std::hint::spin_loop();
+                        }
+                    })
+                })
+                .collect();
+            let writers = Writers::over(first, page, length / page);
+            let guest = crate::guest_hold::guest(Some(writers.hold(holds)));
+            let before = [HOLDS_CODE, HELD_CODE].map(counted);
+            for _ in 0..24 {
+                let known = import_known(
+                    &device,
+                    "a test's view",
+                    first,
+                    length,
+                    PagesAccess::Writable,
+                    || {},
+                );
+                let (block, _, address) = known.expect("an import known to the device");
+                // SAFETY: the region's pages, which live to the test's end.
+                let bytes = unsafe { HostRange::new(first, length) };
+                let buffer = device.new_buffer(BufferDesc {
+                    length,
+                    options: vec![OptionSet::ResourceOptions(0)],
+                    pinned_gpu_address: Some(address),
+                    pin_block: None,
+                    contents: Some(bytes),
+                    no_copy: true,
+                    deallocator: None,
+                    zero_from: None,
+                });
+                let buffer = buffer.expect("a buffer in the block");
+                if textured {
+                    let descriptor = platform.texture_descriptor(&TextureDesc {
+                        pixel_format: 80,
+                        width: 1920,
+                        height: 1080,
+                        usage: 0x1,
+                        ..TextureDesc::default()
+                    });
+                    let texture = buffer.new_texture(&descriptor, 0, PITCH);
+                    drop(texture.expect("a texture over the buffer"));
+                }
+                drop(buffer);
+                drop(device.known_blocks().forget(block.id));
+            }
+            drop(guest);
+            let lost = writers.lost();
+            done.store(true, Ordering::Relaxed);
+            for thread in load {
+                thread.join().expect("a busy thread");
+            }
+            let [times, us] = [HOLDS_CODE, HELD_CODE].map(counted);
+            eprintln!(
+                "{}, {}, {}: {lost} words lost a write; the guest held {} times, {} us in all, the \
+                 longest so far {} us",
+                if textured {
+                    "import and texture"
+                } else {
+                    "import"
+                },
+                if busy { "busy" } else { "quiet" },
+                if holds { "held" } else { "not held" },
+                times - before[0],
+                us - before[1],
+                counted(HELD_MOST_CODE),
+            );
+            assert!(!holds || lost == 0, "{lost} words lost a write");
+        }
     }
 
     /// On the GPU the test holds: an image for views in place over a buffer that lies in a copy of

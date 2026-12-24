@@ -452,6 +452,31 @@ write found in a sixtieth of a second that drew already stays owed to the next, 
 a sixtieth late. The guest sees none of it (`reims-vgpu-graphics`'s `device::tests::redraws`). How
 QEMU keeps the log is [qemu.md](qemu.md), "BAR 2".
 
+### Holding the guest
+
+An app gives the GPU memory of its own, as a buffer made with no copy. On a Windows host and on a
+Mac that memory goes to the GPU by its pointer, and two steps on the way write bytes of it back as
+they found them: Windows' kernel, the first byte of each page as the driver imports it, and on a GPU
+that shares the CPU's memory the runtime, a texture's bytes as it lays the texture over them. A write
+of the app's in between would be lost. So the library asks the host to stop the guest's vCPUs
+meanwhile (`guest_hold`, whose comment in the header says when, on which threads and what it may wait
+for), once for each import and once for each texture. The guest runs as long between two holds as the
+one before lasted, up to 16 ms, unless a hold's turn has not come within 50 ms. Its clocks show a
+short hold, and QEMU's accelerator can have them leave out one from 50 ms on (`vcpu-gate.h`).
+The holds, their time and the longest are counted (`guest-holds`, `guest-held-us`,
+`guest-held-most-us`, and `guest-held-long` for those over 4 ms, `guest-holds-most-a-second` and
+`guest-held-most-a-second-us` for the second with the most;
+`crates/reims-vgpu-vulkan/src/guest_hold.rs`).
+
+On a host that gives no `guest_hold` (QEMU under KVM and TCG, and for now on a Mac) the guest runs
+on, and each such step is counted, the first with a line in the log (`guest-not-held`). Where one
+answers false for 300 ms (`guest-holds-refused`), an import on Windows is a copy instead, which
+writes nothing back; a texture is laid over memory already imported with the guest running, counted as above. QEMU lets the
+guest run on where a vCPU waited too long for a hold's end, 5 s for an x86-64 guest, and its answer
+at that end says so: a write may be lost by then, which nothing can find afterwards, and it is
+counted and logged (`guest-holds-ran-out`). On Linux the import itself writes nothing back, and
+memory that goes to the GPU as a dma-buf has nothing written back by the texture's make either.
+
 ## 2. The C header
 
 The C API's tests compile the header as C11, as C++17 and, on macOS, as Objective-C.

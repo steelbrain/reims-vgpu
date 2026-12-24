@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use reims_vgpu::{
     DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch,
-    GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused, ScanoutWrittenFn,
+    GuestHoldFn, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused,
+    ScanoutWrittenFn,
 };
 #[cfg(not(windows))]
 use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
@@ -318,6 +319,31 @@ pub type RvgGraphicsScanoutWrittenFn = Option<
 pub type RvgGraphicsGuestSetsClockFn =
     Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, sets: bool)>;
 
+/// `guest_hold(ctx, hold)`: with `hold` true, stops every vCPU of the guest and returns whether it
+/// did; with `hold` false, after a call with true that returned true, lets them go and returns
+/// whether none ran in between, which a host may let them do after a long one. The device
+/// holds the guest while bytes of the guest's RAM go to the host's GPU in a way that writes them
+/// back as they were found, so that no write of the guest's in between is lost: once as an app's
+/// memory is given to the GPU (on Windows, whose kernel writes back the first byte of each page
+/// meanwhile), and once as a texture is laid over it (on a GPU that shares the CPU's memory). A
+/// hold lasts as long as that one call of the driver's or that one copy of the texture's bytes,
+/// and the device leaves the guest as long between two, up to 16 ms, unless a hold's turn has not
+/// come within 50 ms and a write would be lost without it. A host may have
+/// the guest's clocks leave out a hold.
+///
+/// Thread: any of the library's that imports the guest's memory or makes a texture over it, with
+/// locks of the library's held; never inside a call of the host's on a thread that holds the BQL.
+/// It must not wait for a lock the host holds while it calls the device (QEMU's BQL), nor for a
+/// vCPU that carries out a device access outside the guest, which may wait for the library: such
+/// a vCPU writes nothing of the guest's, and it is enough that it does not enter the guest again
+/// (QEMU: a gate before the hypervisor's run call, `system/vcpu-gate.h`). Calls may overlap, from
+/// several threads: the guest runs again once each hold is let go. May call: nothing of the
+/// library's. Where it returns false for 300 ms, an app's memory goes to the GPU as a copy on
+/// Windows, and a texture is laid over it with the guest running. Without it the guest runs over
+/// both, and a write of its own to those bytes can be lost, which the log says once.
+pub type RvgGraphicsGuestHoldFn =
+    Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, hold: bool) -> bool>;
+
 /// The graphics device's callbacks.
 ///
 /// The cursor's three tell the host the guest's cursor on each of the device's displays, which
@@ -363,6 +389,9 @@ pub struct RvgGraphicsCallbacks {
     pub scanout_written: RvgGraphicsScanoutWrittenFn,
     /// Whether the guest sets its wall clock itself after a stop and after the host's sleep.
     pub guest_sets_clock: RvgGraphicsGuestSetsClockFn,
+    /// Stops the guest's vCPUs for a moment, or lets them go. NULL where the host can't: a write of the
+    /// guest's to memory an app gives the GPU can then be lost as it is given.
+    pub guest_hold: RvgGraphicsGuestHoldFn,
 }
 
 // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
@@ -711,6 +740,7 @@ unsafe fn create(
             pool_remove: pool_remove(t, callbacks.pool_remove),
             scanout_written: scanout_written(t, callbacks.scanout_written),
             guest_sets_clock: guest_sets_clock(t, callbacks.guest_sets_clock),
+            guest_hold: guest_hold(t, callbacks.guest_hold),
         },
         window: window.is_some().then(|| window_configs.next()).flatten(),
         display_count: c.display_count,
@@ -789,6 +819,16 @@ fn guest_sets_clock(t: Ctx, f: RvgGraphicsGuestSetsClockFn) -> Option<GuestSetsC
         ffi::host_call("guest_sets_clock", || unsafe { f(t.get(), sets) });
     });
     Some(sets_clock)
+}
+
+/// The host's guest_hold, called with the table's ctx.
+fn guest_hold(t: Ctx, f: RvgGraphicsGuestHoldFn) -> Option<GuestHoldFn> {
+    let f = f?;
+    let hold: GuestHoldFn = Arc::new(move |hold| {
+        // SAFETY: the host's function over its ctx.
+        ffi::host_call("guest_hold", || unsafe { f(t.get(), hold) })
+    });
+    Some(hold)
 }
 
 /// The BAR, the offset in it and the length scanout_written names a span at a region offset by,

@@ -322,6 +322,19 @@ pub type ScanoutWrittenFn = Arc<dyn Fn(u32, Option<(u64, u64)>) -> bool + Send +
 /// held; it must not wait for a lock the host holds around that call.
 pub type GuestSetsClockFn = Arc<dyn Fn(bool) + Send + Sync>;
 
+/// `(hold)`: with `true`, stops every vCPU of the guest and answers whether it did; with `false`,
+/// after a `true` it answered yes to, lets them go and answers whether none ran in between. The
+/// library holds the guest while bytes of the
+/// guest's RAM go to the GPU in a way that writes them back as they were found, so that no write
+/// of the guest's in between is lost (`reims_vgpu_vulkan::guest_hold`): the import of an app's
+/// memory, and the make of a texture over it, once each in its life, for the length of the copy.
+/// Called on whichever thread of the library's makes them, with locks of the library's held: it
+/// must not wait for the lock the host holds while it calls the device, nor for a vCPU that
+/// carries out an access to a device, which may wait for one of those locks. Holds may overlap;
+/// the guest runs once each is let go. A host with no such way gives none: a write of the guest's
+/// to those bytes meanwhile can then be lost, which the log says once.
+pub type GuestHoldFn = Arc<dyn Fn(bool) -> bool + Send + Sync>;
+
 /// Whether the device offers `DOORBELL_ASKS`, on which it routes its queues' plain doorbells to
 /// the host ([`GraphicsCallbacks::route_doorbell`]): where the host gives the route function, on
 /// Linux, whose eventfds the queues' threads sleep on and KVM's `ioeventfd` writes. A host on
@@ -390,6 +403,9 @@ pub struct GraphicsCallbacks {
     /// Whether the guest sets its wall clock itself ([`GuestSetsClockFn`]). Without it the guest is
     /// told of every stop all the same.
     pub guest_sets_clock: Option<GuestSetsClockFn>,
+    /// Holds the guest still for a moment ([`GuestHoldFn`]). Without it a write of the guest's to
+    /// memory an app gives the GPU can be lost as it is given.
+    pub guest_hold: Option<GuestHoldFn>,
 }
 
 /// A graphics device's config.
@@ -742,6 +758,8 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     platform: PhantomData<fn() -> P>,
     /// What a device made to load a snapshot puts off until its load.
     awaits: Awaits<P>,
+    /// The guest, which what writes its memory back as it found it holds meanwhile.
+    _guest: reims_vgpu_vulkan::guest_hold::Guest,
 }
 
 /// What a device made to load a snapshot ([`GraphicsConfig::loads_snapshot`]) puts off until the
@@ -963,6 +981,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if P::is_process(&platform) {
                 platform.keep_code_in_memory(&gpu_device);
             }
+            // Before the first import of the guest's memory.
+            let guest = reims_vgpu_vulkan::guest_hold::guest(config.callbacks.guest_hold.clone());
             // Before anything else of this device makes a queue or a texture on it.
             reserve_guest_texture_ids(platform.as_ref(), &gpu_device, !config.loads_snapshot);
             let clock = Arc::clone(&platform);
@@ -1665,6 +1685,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     blocks: AtomicBool::new(config.loads_snapshot),
                     video: Mutex::new(awaited_video),
                 },
+                _guest: guest,
             })
         })
     }

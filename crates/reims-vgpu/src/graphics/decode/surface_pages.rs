@@ -249,15 +249,18 @@
 //! lost.
 //!
 //! A CPU's write to the first byte of a page is lost there too while the block's import is made
-//! ([`SurfaceViews::private_view`]), and nothing here keeps it out: the thread that asks for the
-//! buffer waits for the import in its `newBufferWithBytesNoCopy:`, but another thread of its
-//! process, another process that maps the memory or the guest's kernel may write one of the pages
-//! meanwhile, where a Mac keeps the write. The bytes may be none of the buffer's, as the block is
-//! whole pages: what its process keeps before the buffer in its first page is among them. A
-//! surface's pages have a hold for this (`surface_cache::shapes`, "The hold"), as a CPU writes them
-//! under IOSurface's lock; memory of a process's own is written with no lock to wait on. A vCPU's
-//! stores are lost so, as a host thread's are (**measured**, `ApiPlatform::imports_write_pages` in
-//! `platform::rt`), in a program that does little else. No app was seen to lose one.
+//! ([`SurfaceViews::private_view`]), so the platform has the host hold the guest's vCPUs for the
+//! length of the import, and of each make of a texture in place over it, which writes the texture's
+//! bytes back (reims-vgpu-vulkan's `guest_hold`). Where the host has no way to hold them, nothing
+//! keeps the write out: the thread that asks for the buffer waits for the import in its
+//! `newBufferWithBytesNoCopy:`, but another thread of its process, another process that maps the
+//! memory or the guest's kernel may write one of the pages meanwhile, where a Mac keeps the write.
+//! The bytes may be none of the buffer's, as the block is whole pages: what its process keeps
+//! before the buffer in its first page is among them. A surface's pages have a hold for this
+//! (`surface_cache::shapes`, "The hold"), as a CPU writes them under IOSurface's lock; memory of a
+//! process's own is written with no lock to wait on. A vCPU's stores are lost so, as a host
+//! thread's are (**measured**, `ApiPlatform::imports_write_pages` in `platform::rt`), in a program
+//! that does little else. No app was seen to lose one.
 //!
 //! **Read-only pages blocks** (`RGFX_SURFACE_PAGES_READ_ONLY`). A block of pages its process maps
 //! read-only takes only buffers whose GPU writes are dropped ([`READ_ONLY_OPTION`]), which the

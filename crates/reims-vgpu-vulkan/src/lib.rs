@@ -31,6 +31,7 @@ pub mod core;
 pub mod device_choice;
 pub mod exit_gate;
 pub mod gpu;
+pub mod guest_hold;
 #[cfg(target_os = "linux")]
 pub mod host_gpus;
 pub mod os;

@@ -17,6 +17,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
         pool_remove: None,
         scanout_written: None,
         guest_sets_clock: None,
+        guest_hold: None,
     }
 }
 
