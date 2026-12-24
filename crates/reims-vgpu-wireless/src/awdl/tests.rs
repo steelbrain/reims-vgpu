@@ -191,7 +191,20 @@ fn sent(event: &[u8]) -> u32 {
 #[test]
 fn two_guests_hear_each_other_s_frames_and_packets() {
     let hub = Hub::new(6, 0);
-    let (mut one, mut two) = (Guest::on(&hub, 1), Guest::on(&hub, 2));
+    meet(Guest::on(&hub, 1), Guest::on(&hub, 2));
+}
+
+/// The same two guests on the sockets of two radio services, each with a card of its own, as
+/// `crates/reims-vgpu-awdl-radio/tools/hwsim.sh` has them.
+#[test]
+#[ignore = "needs RVG_AWDL_SERVICES, the paths of two radio services' sockets"]
+fn two_guests_meet_over_two_cards() {
+    let paths = std::env::var("RVG_AWDL_SERVICES").unwrap();
+    let (one, two) = paths.split_once(' ').unwrap();
+    meet(Guest::new(service_at(one)), Guest::new(service_at(two)));
+}
+
+fn meet(mut one: Guest, mut two: Guest) {
     one.turn_on(ONE);
     two.turn_on(TWO);
     let clock = one.event(RWL_AWDL_EVENT_CLOCK, |_| true);

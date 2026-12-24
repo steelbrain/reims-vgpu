@@ -21,3 +21,13 @@ log.workspace = true
 libc.workspace = true
 # What a service takes from systemd: its socket, its stop and the word that it is ready.
 reims-vgpu-bt-arbiter.workspace = true
+
+[features]
+# The program that is two guests at once, for a machine with made-up cards. Never a default: no
+# host's build has it.
+testkit = []
+
+[[bin]]
+name = "reims-vgpu-awdl-radio-try"
+path = "src/bin/reims-vgpu-awdl-radio-try.rs"
+required-features = ["testkit"]

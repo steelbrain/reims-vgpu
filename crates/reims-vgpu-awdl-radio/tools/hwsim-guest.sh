@@ -1,0 +1,123 @@
+#!/bin/bash
+# hwsim-guest.sh: inside hwsim.sh's guest, started by systemd as root: two made-up cards, and AWDL's radio service run as an install would run
+# it, by its socket and with its two rights alone. It is ended in every way there is, and what the machine's Wi-Fi was is compared each time.
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin LC_ALL=C
+cd /rvg || exit 1
+red=0
+rh() { echo "RH $(cut -d' ' -f1 /proc/uptime) $*"; }
+ok() { rh "ok: $*"; }
+bad() { rh "RED: $*"; red=$((red + 1)); }
+is() { local w=$1; shift; if "$@"; then ok "$w"; else bad "$w"; fi; }
+cards() { # cards CHANNELS: two made-up cards that can be on this many channels at once
+  modprobe -r mac80211_hwsim 2> /dev/null; modprobe mac80211_hwsim radios=2 channels="$1" || bad "no made-up cards"
+  P0=$(ls /sys/class/ieee80211 | sort -V | sed -n 1p) P1=$(ls /sys/class/ieee80211 | sort -V | sed -n 2p)
+  N0=${P0#phy} N1=${P1#phy} W0=$(ls /sys/class/ieee80211/"$P0"/device/net | head -1) W1=$(ls /sys/class/ieee80211/"$P1"/device/net | head -1)
+  sleep 4; rh "cards $P0 $W0, $P1 $W1, on $1 channel(s) at once"
+}
+look() { # what an administrator, and NetworkManager, has of the machine's network. Which card wpa_supplicant puts its own P2P device on as Wi-Fi is switched on again is chance.
+  iw dev | grep -vE 'txpower|multicast|qsz|ifindex|wdev|^[[:space:]]+[0-9]' | awk '/^phy/{p = $0; next} /nterface/{if (l) print l; l = p} {l = l $0} END{print l}' | sed '/P2P-device/s/^phy#[0-9]*//; /P2P-device/s/addr [0-9a-f:]*//' | sort; ip -o link | sed 's/ qlen [0-9]*//'; ip address | grep inet; ip route show table all; ip rule
+  nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device; nmcli -t -f NAME,UUID,ACTIVE connection; nmcli radio
+  find /run/NetworkManager /var/lib/NetworkManager /etc/NetworkManager -type f ! -name timestamps ! -name seen-bssids ! -path '*/proc/*' -exec sha256sum {} + 2> /dev/null | sort -k2
+  ls /proc/sys/net/ipv6/conf; lsmod | awk 'NR > 1{print $1}' | sort; systemctl list-units --failed --plain --no-legend
+}
+same() { # same CASE: as before within 5 s, and how long it took for the two interfaces
+  local k t=; for k in $(seq 1 50); do
+    [ -n "$t" ] || { ip -o link | grep -q rvg-awdl || t=$((k * 100 - 100)); }
+    look > after.txt; diff before.txt after.txt > d.txt && break; sleep 0.1
+  done
+  if [ -s d.txt ]; then bad "$1: not as before"; sed 's/^/   /' d.txt | head -20; else ok "$1: as before, the interfaces gone after about ${t:-?} ms"; fi
+}
+RIGHTS="CAP_NET_ADMIN CAP_NET_RAW"
+service() { # service CARD: the socket and the service, as an install has them
+  systemd-run -q --unit "awdl$1" --socket-property=ListenStream="/run/awdl/$1" --socket-property=FileDescriptorName=guests \
+    --socket-property=SocketUser=nobody --socket-property=SocketMode=0600 --socket-property=RemoveOnStop=yes -p Type=notify -p DynamicUser=yes -p StateDirectory="awdl$1" -p StartLimitIntervalSec=60 -p StartLimitBurst=50 -p NoNewPrivileges=yes \
+    -p AmbientCapabilities="$RIGHTS" -p CapabilityBoundingSet="$RIGHTS" -p RestrictAddressFamilies="AF_UNIX AF_NETLINK AF_PACKET" \
+    -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes -p DevicePolicy=closed -p MemoryDenyWriteExecute=yes -p SystemCallFilter=@system-service \
+    /rvg/reims-vgpu-awdl-radio --card "$1" || bad "no service for card $1"
+}
+nobody() { setpriv --reuid nobody --regid nobody --clear-groups "$@"; }
+try() { nobody /rvg/reims-vgpu-awdl-radio-try "$@"; }
+pid() { systemctl show -p MainPID --value "awdl$1.service"; }
+hold() { # hold CARD [6|44]: a guest that has the radio, H its process
+  : > hold.txt; setpriv --reuid nobody --regid nobody --clear-groups /rvg/reims-vgpu-awdl-radio-try hold "/run/awdl/$1" ${2:-} > hold.txt 2>&1 & H=$!
+  local k; for k in $(seq 1 100); do grep -q '^TRY held' hold.txt && break; sleep 0.1; done
+  grep -q '^TRY held: Some(Joined' hold.txt && ip -o link | grep -q "rvg-awdlmon$1" || { bad "no radio for a guest that holds it: $(cat hold.txt)"; journalctl -u "awdl$1" -o cat -n 5; }
+}
+told() { # told CASE: the guest that held it is told that it is over
+  local k; for k in $(seq 1 120); do grep -q '^TRY ended' hold.txt && break; sleep 0.1; done
+  if grep -qE "^TRY ended: (Ok\(Some\(Busy|Err)" hold.txt; then ok "$1: the guest is told, after about $((k * 100 - 100)) ms"; else bad "$1: the guest is not told"; fi; kill "$H" 2> /dev/null; wait "$H" 2> /dev/null
+}
+network() { # network CARD-INTERFACE NAME CHANNEL BAND: an access point on a made-up card, NetworkManager's
+  nmcli --wait 20 connection add save no type wifi con-name "$2" ifname "$1" autoconnect no ssid rvg-made-up wifi.mode ap wifi.band "$4" wifi.channel "$3" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word ipv4.method manual ipv4.addresses 192.0.2.1/29 ipv4.never-default yes ipv6.method disabled > /dev/null &&
+    nmcli --wait 20 connection up id "$2" > /dev/null || bad "no made-up network on channel $3"
+}
+join() { # join INTERFACE
+  local k; for k in 1 2 3 4 5 6; do nmcli --wait 15 connection up id mine ifname "$1" > join.txt 2>&1 && return 0; sleep 1; done; cat join.txt; return 1
+}
+on() { iw dev "$1" link | grep -q '^Connected'; }
+
+rh "guest up: $(uname -r), $(systemctl --version | head -1), NetworkManager $(systemctl is-active NetworkManager)"
+ip link add cable type dummy && ip link set cable up && ip address add 198.51.100.2/24 dev cable && ip route add default via 198.51.100.1
+mkdir -p /var/lib/private; mount -t tmpfs -o mode=700 tmpfs /var/lib/private # the machine's own is root's, which the guest's root can't read
+iw reg set US; mkdir -p /run/awdl; chmod 755 /run/awdl /rvg; chmod 755 /rvg/reims-vgpu-awdl-radio*
+nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssid rvg-made-up wifi-sec.key-mgmt wpa-psk wifi-sec.psk made-up-word \
+  ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
+cards 2
+nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
+systemctl reset-failed; look > before.txt
+service "$N0"; service "$N1"
+
+asks() { nobody /rvg/reims-vgpu-awdl-radio --check --guests "/run/awdl/$N0"; } # what the service says of its card, as its user asks it
+KEPT=/var/lib/private/awdl$N0/cards
+rh "case 0: a card nobody tried"; is "case 0: the card can" asks; is "case 0: and that is kept" grep -q '	can	' "$KEPT"; sed 's/^/RH   /' "$KEPT"; same "case 0"
+is "case 0: a second question tries nothing" [ "$(asks > /dev/null; journalctl -u "awdl$N0" -o cat | grep -c 'is tried once')" = 1 ]
+
+rh "case 1: two guests on two cards"
+try talk "/run/awdl/$N0" "/run/awdl/$N1" > talk.txt 2>&1 & T=$!
+sleep 3; p=$(pid "$N0"); c=$(sed -n 's/^CapEff:[[:space:]]*//p' "/proc/$p/status"); u=$(awk '/^Uid/{print $2}' "/proc/$p/status")
+is "the service has the one right left (rights $c, user $u)" [ "$c" = 0000000000001000 -a "$u" != 0 ]
+nmcli -t -f DEVICE,TYPE,STATE device | sed 's/^/RH   /'; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'
+wait $T; r=$?; sed 's/^/RH   /' talk.txt; is "case 1: every frame went as it should" [ $r = 0 ]; same "case 1"
+if [ -e wireless-tests ]; then
+  chmod 755 wireless-tests; RVG_AWDL_SERVICES="/run/awdl/$N0 /run/awdl/$N1" nobody ./wireless-tests --ignored --exact awdl::tests::two_guests_meet_over_two_cards > tests.txt 2>&1
+  grep -q '^test result: ok. 1 passed' tests.txt && ok "case 1: two devices of reims-wlan's meet" || { bad "case 1: two devices of reims-wlan's do not meet"; tail -20 tests.txt; }; same "case 1, the devices"
+fi
+
+rh "case 2: the VM's process is killed"; hold "$N0"; kill -9 $H; wait $H 2> /dev/null; same "case 2"
+rh "case 3: the service is killed with -9"; hold "$N0"; kill -9 "$(pid "$N0")"; told "case 3"
+rh "case 4: a guest right after that"; hold "$N0"; systemctl stop "awdl$N0.service"; told "case 4, the service stopped"; systemctl reset-failed; same "cases 3 and 4"
+rh "case 5: someone deletes an interface"; hold "$N0"; iw dev "rvg-awdl$N0" del; told "case 5"; same "case 5"
+rh "case 6: the VM's process stands still"; hold "$N0"; kill -STOP $H; sleep 5; is "case 6: the interfaces stay" ip link show "rvg-awdlmon$N0"; kill -CONT $H; sleep 1; is "case 6: the guest goes on" kill -0 $H; kill -9 $H; wait $H 2> /dev/null; same "case 6"
+rh "case 7: Wi-Fi is switched off"; hold "$N0"; nmcli radio wifi off; told "case 7"; try ask "/run/awdl/$N0"; nmcli radio wifi on; sleep 5; same "case 7"
+rh "case 8: the service ends by itself"; sleep 32; is "case 8: no service runs with no guest" [ "$(systemctl is-active "awdl$N0.service")" = inactive ]; hold "$N0"; ok "case 8: and starts again"; kill -9 $H; wait $H 2> /dev/null; same "case 8"
+
+rh "case 8: a card that hung once"; systemctl stop "awdl$N0.service"; sed -i 's/	can	/	hung	/' "$KEPT"; is "case 8: is not to be used" eval '! asks'; is "case 8: nor by a guest" grep -q 'Some(Refused)' <(try ask "/run/awdl/$N0")
+systemctl stop "awdl$N0.service"; rm -f "$KEPT"; same "case 8, the card that hung"
+
+rh "case 9: beside a connection on channel 36"; network "$W1" theirs 36 a; is "case 9: the card has a connection" join "$W0"
+look > before.txt; is "case 9: a try beside it" asks; is "case 9: the connection stood it" on "$W0"; same "case 9, the try"; hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
+is "case 9: the connection stays" on "$W0"; grep -o 'channel: [0-9]*' hold.txt; kill -9 $H; wait $H 2> /dev/null; same "case 9"
+hold "$N0" 44; is "case 9: a guest that started on 44 is on 44" grep -q 'channel: 44' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, channel 44"
+hold "$N0"; kill -9 "$(pid "$N0")"; told "case 9"; systemctl reset-failed; same "case 9, the service killed"; is "case 9: and the connection stays" on "$W0"
+nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" theirs 44 a; is "case 9: the network is on channel 44" join "$W0"
+hold "$N0"; is "case 9: the link shares its channel" grep -q 'channel: 44' hold.txt; is "case 9: the connection stays there" on "$W0"; kill -9 $H; wait $H 2> /dev/null
+hold "$N0" 6; is "case 9: but not for a guest that knows channel 6 alone" grep -q 'channel: 6' hold.txt; kill -9 $H; wait $H 2> /dev/null; is "case 9: and one that starts there is told of 44" grep -q 'May(Plan { channels: Channels(1)' <(try ask "/run/awdl/$N0")
+for k in 1 2; do on "$W0" || join "$W0"; hold "$N0"; nmcli --wait 10 connection down id mine > /dev/null; told "case 9, the connection goes away with the link, time $k"; done
+is "case 9: a card that costs the connection twice is not used again" eval '! asks'; grep -q '	cannot	' "$KEPT" || bad "case 9: and that is not kept"; systemctl stop "awdl$N0.service"; rm -f "$KEPT"
+nmcli --wait 10 connection delete id theirs > /dev/null
+systemctl stop "awdl$N0.socket" "awdl$N1.socket" "awdl$N0.service" "awdl$N1.service" 2> /dev/null; is "case 9: the sockets go with their units" [ -z "$(ls /run/awdl)" ]; rm -f /run/awdl/*
+
+rh "case 10: a card with one channel"; cards 1; nobody /rvg/reims-vgpu-awdl-radio --check --card "$N0"
+service "$N0"; is "case 10: no place with no connection" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0")
+network "$W1" theirs 6 bg; is "case 10: the card has a connection" join "$W0"
+hold "$N0"; is "case 10: the link shares channel 6" grep -q 'channel: 6' hold.txt
+nmcli --wait 10 connection delete id theirs > /dev/null; network "$W1" other 11 bg; told "case 10, the network moves to channel 11"
+is "case 10: the connection comes back there" join "$W0"; is "case 10: with no interface of ours" [ -z "$(ip -o link | grep rvg-awdl)" ]
+is "case 10: and no place beside it" grep -q 'Some(Busy)' <(try ask "/run/awdl/$N0")
+
+echo "RH_LOGS"; journalctl -u "awdl*" -o short-monotonic | sed 's/ rvg-guest / /; s/reims-vgpu-awdl-radio\[/r[/' | grep -v 'Start\|Stopp\|Deactivat\|Consumed\|Closed\|Listening' | cut -c1-170 | tail -80
+journalctl -u NetworkManager -o cat | grep 'rvg-awdl' | sed 's/^<[a-z]*>  *\[[0-9.]*\] //' | sort | uniq -c | sort -rn | head -20
+journalctl -k -o cat | grep -iE 'warn|bug|oops|call trace' | head
+rh "red: $red"; [ $red = 0 ] && echo RH_DONE_OK || echo "RH_DONE_RED $red"
+sync; sleep 1; systemctl poweroff -ff
