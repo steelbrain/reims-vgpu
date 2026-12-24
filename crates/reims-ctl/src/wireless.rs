@@ -243,7 +243,7 @@ pub struct Given {
 
 /// What one `nmcli` run answered ([`nmcli`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
+enum Answer {
     /// `nmcli` is not on the PATH.
     NotInstalled,
     /// It ran and failed, as it does where NetworkManager does not run, or could not be run.
@@ -264,26 +264,16 @@ fn nmcli(args: &[&str]) -> Answer {
     answer(nmcli.args(args).env("LC_ALL", "C"), NMCLI_WAIT)
 }
 
-/// Runs `command` for as long as `wait`, and what it answered ([`output`]).
+/// Runs `command`, which says less than a pipe holds, for as long as `wait`, and what it answered.
 fn answer(command: &mut Command, wait: Duration) -> Answer {
-    match output(command, wait) {
-        Ok((true, said)) => Answer::Said(said),
-        Ok((false, _)) => Answer::Failed,
-        Err(no) => no,
-    }
-}
-
-/// Runs `command`, which says less than a pipe holds, for as long as `wait`: whether it ended well,
-/// and what it said on its standard output. An error is the [`Answer`] of one that did not end.
-pub fn output(command: &mut Command, wait: Duration) -> Result<(bool, String), Answer> {
     let spawned = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let mut child = match spawned {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Answer::NotInstalled),
-        Err(_) => return Err(Answer::Failed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Answer::NotInstalled,
+        Err(_) => return Answer::Failed,
         Ok(child) => child,
     };
     let until = Instant::now() + wait;
@@ -291,16 +281,13 @@ pub fn output(command: &mut Command, wait: Duration) -> Result<(bool, String), A
         if Instant::now() > until {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Answer::Late);
+            return Answer::Late;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     match child.wait_with_output() {
-        Ok(o) => Ok((
-            o.status.success(),
-            String::from_utf8_lossy(&o.stdout).into(),
-        )),
-        Err(_) => Err(Answer::Failed),
+        Ok(o) if o.status.success() => Answer::Said(String::from_utf8_lossy(&o.stdout).into()),
+        _ => Answer::Failed,
     }
 }
 

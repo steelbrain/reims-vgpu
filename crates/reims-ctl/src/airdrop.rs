@@ -186,14 +186,17 @@ pub fn card(host: Host, qemu: &Path) -> Option<Card> {
 
 /// What `check` says: a sentence on its standard output, and whether it ended well.
 fn asked(check: &mut Command) -> Card {
-    /// How long it may take: some milliseconds, but up to 8 s where the service tries the card. One
-    /// that hangs would hold a start.
-    const WAIT: Duration = Duration::from_secs(10);
-    let (ended_well, said) = crate::wireless::output(check, WAIT).unwrap_or_default();
+    /// How long it may take: some milliseconds, but up to 8 s where the service tries the card.
+    const LIMIT: Duration = Duration::from_secs(10);
+    let (can, said) = match crate::ask::ask_within(check, LIMIT) {
+        Ok(out) => (out.status.success(), out.stdout),
+        Err(_) => (false, Vec::new()),
+    };
+    let said = String::from_utf8_lossy(&said);
     match said.lines().next().map(str::trim) {
         Some(says) if !says.is_empty() => Card {
             says: says.into(),
-            can: ended_well,
+            can,
         },
         _ => Card {
             says: "This computer doesn't say whether its Wi-Fi card can do it.".into(),

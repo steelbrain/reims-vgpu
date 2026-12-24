@@ -512,7 +512,7 @@ struct ImageKexts {
 
 impl ImageKexts {
     /// How the image holds those `vm` is to have, but for the driver AirDrop adds
-    /// ([`lacks_awdl`]).
+    /// ([`OlderKexts::NoAwdl`]).
     fn of(&self, vm: &Vm) -> &GuestKexts {
         if vm.config.wireless {
             &self.wireless

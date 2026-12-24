@@ -5,8 +5,8 @@
 //! The service is the program [`NAME`] (`crates/reims-vgpu-bt-arbiter`), which an install of
 //! reims-vgpu puts beside QEMU ([`beside_qemu`]). It takes the host's adapter whole and gives the
 //! host's own Bluetooth a virtual one, which needs CAP_NET_ADMIN and /dev/vhci, so systemd runs it
-//! as root: a copy of root's own ([`PROGRAM`]), as a service that ran the user's file would give
-//! root to whatever writes there. Its socket unit listens on [`SOCKET`], the user's alone, and
+//! as root: a copy of root's own (in [`PROGRAMS`]), as a service that ran the user's file would
+//! give root to whatever writes there. Its socket unit listens on [`SOCKET`], the user's alone, and
 //! starts it as the first VM's adapter connects; it ends by itself 5 minutes after the last one
 //! left, and the host has its adapter back.
 //!
@@ -198,7 +198,7 @@ pub enum State {
     /// It is installed for another user of the host.
     AnotherUsers,
     /// It is installed, and systemd does not listen on its socket: the socket unit was stopped, or
-    /// failed as the service did too often ([`Files::service_text`]), after which it stays off.
+    /// failed as the service did too often ([`Service::service_text`]), after which it stays off.
     NotListening,
     /// It is installed for this user, and starts as a VM's adapter connects.
     Ready,
@@ -382,8 +382,8 @@ impl Files {
         }
     }
 
-    /// The shell script that takes the services out, as root, those of which something is there. The
-    /// sockets stop first, which would start the services again.
+    /// The shell script that takes the services out, as root, those of which something is there.
+    /// The sockets stop first, which would start the services again.
     fn remove_script(&self) -> String {
         let mut services = vec![&self.bluetooth, &self.airdrop];
         services.retain(|s| s.is_there());
