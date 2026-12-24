@@ -1115,7 +1115,15 @@ struct Server {
 }
 
 impl Server {
+    /// Runs the tool `name`, whose error says that its VM is paused where it is ([`or_paused`]).
     fn call(&mut self, name: &str, args: Value, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
+        let vm = args["vm"].as_str().and_then(|n| self.open(n).ok());
+        let vm = vm.filter(|vm| runtime::pid(vm).is_some());
+        self.run(name, args, stop)
+            .map_err(|e| vm.map_or(e, |vm| or_paused(e, &vm)))
+    }
+
+    fn run(&mut self, name: &str, args: Value, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         match name {
             "list_vms" => {
                 read::<Nothing>(name, args)?;
@@ -1553,7 +1561,7 @@ impl Server {
                 bail!("cancelled");
             }
             let n = i + 1;
-            match self.call(&tool, args, stop) {
+            match self.run(&tool, args, stop) {
                 Ok(c) => said.push(format!(
                     "{n}. {tool}: {}",
                     c[0]["text"].as_str().unwrap_or_default()
@@ -1692,6 +1700,19 @@ impl Server {
             Err(e) => content.push(text(format!("no picture of it: {e:#}"))),
         }
         Ok(content)
+    }
+}
+
+/// The error `e` of a call on the running `vm`, with why the VM is paused where it is and `e` does
+/// not say: QEMU takes no input for a paused VM, and says only that the VM is not running.
+fn or_paused(e: anyhow::Error, vm: &Vm) -> anyhow::Error {
+    let told = format!("{e:#}");
+    if told.contains("paused") {
+        return e;
+    }
+    match runtime::paused(vm, runtime::PAUSE_WAIT) {
+        Ok(Some(why)) => anyhow::anyhow!("{told}\n{} is paused: {}", vm.name(), why.explain(vm)),
+        _ => e,
     }
 }
 
@@ -2233,6 +2254,31 @@ mod tests {
         let (vm, wait) = ("mac".to_string(), None);
         let said = server.stop(&Stop { vm, wait }, &|| false).unwrap();
         assert_eq!(said[0]["text"], "nothing to shut down\nmac: suspended");
+    }
+
+    /// An action that fails on a paused VM says that it is paused and what to do. The error of one
+    /// that runs stays as it was, as does one that says so already.
+    #[test]
+    fn an_error_on_a_paused_vm_says_it_is_paused() {
+        let _env = Env::new("mcp-paused");
+        let dir = SocketDir::new("mcp-paused-qmp");
+        let vm = Vm {
+            dir: dir.0.clone(),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        let state = Arc::new(Mutex::new("paused"));
+        let now = state.clone();
+        fake_qmp(
+            &vm.qmp_socket_made(),
+            move |_| json!({ "return": { "status": *now.lock().unwrap() } }),
+        );
+        let told = |e: &'static str| or_paused(anyhow::anyhow!(e), &vm).to_string();
+        let said = told("VM not running");
+        assert!(said.starts_with("VM not running\nt is paused: "), "{said}");
+        assert!(said.contains("reims-ctl resume t"), "{said}");
+        assert_eq!(told("t is paused already"), "t is paused already");
+        *state.lock().unwrap() = "running";
+        assert_eq!(told("no such view"), "no such view");
     }
 
     /// A display's picture comes at the size asked, with the view number a click on it takes, and
