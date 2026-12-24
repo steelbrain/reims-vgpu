@@ -87,8 +87,10 @@ without asking you again. Such a device may then reconnect to the VM while the V
 your computer. So turn wireless on only for VMs you trust.
 
 In macOS 26, an Intel Mac VM also announces AirDrop over Bluetooth LE, where your computer's adapter
-can do it: it needs Bluetooth 5's extended advertising. No real iPhone has been tried with it, and
-AirDrop still can't send or receive files in a VM.
+can do it: it needs Bluetooth 5's extended advertising. This begins at the second VM start after
+you install the sharing service. In a VM you install macOS 26 in or upgrade to it, it begins once you
+shut the VM down and start it again: a restart inside macOS isn't enough. No real iPhone has been
+tried with it, and AirDrop still can't send or receive files in a VM.
 
 We haven't tried a mouse or headset from a shop in a VM yet. A mouse that a second Linux computer
 played over real Bluetooth works, and so does a simulated headset, though we haven't listened to it.
