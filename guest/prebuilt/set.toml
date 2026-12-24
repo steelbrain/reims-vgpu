@@ -55,3 +55,33 @@ MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15"
 sha256 = "fb643707b95780d7f5165e6ca2cf70c1a7be5cdcc920220d1bea9e20feba4778"
+
+[[kext]]
+BundlePath = "ReimsWlan13.kext"
+ExecutablePath = "Contents/MacOS/ReimsWlan"
+PlistPath = "Contents/Info.plist"
+Arch = "x86_64"
+MinKernel = "22.6.0"
+MaxKernel = "22.99.99"
+Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13"
+sha256 = "5de17109160200ce0a3ae0a06385c90baf61654f138e0347a71372ccfefc85bd"
+
+[[kext]]
+BundlePath = "ReimsWlan12.kext"
+ExecutablePath = "Contents/MacOS/ReimsWlan"
+PlistPath = "Contents/Info.plist"
+Arch = "x86_64"
+MinKernel = "21.6.0"
+MaxKernel = "21.99.99"
+Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12"
+sha256 = "b347dfb7726bb9022cee8105afb9f3efb13dc8721d427355f6fc40e2484433ec"
+
+[[kext]]
+BundlePath = "ReimsWlan11.kext"
+ExecutablePath = "Contents/MacOS/ReimsWlan"
+PlistPath = "Contents/Info.plist"
+Arch = "x86_64"
+MinKernel = "20.6.0"
+MaxKernel = "20.99.99"
+Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 11"
+sha256 = "3eac8be5ab7b6bfa3757df0e4ae6912723628c3fa8f8f62f465d5767b54dc86d"
