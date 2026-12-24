@@ -2211,8 +2211,8 @@ std::vector<uint32_t> drawnBits(id<MTLDevice> metal, const std::string &vertex, 
 // Two GL functions and a vertex descriptor that do not agree, which Metal's devices take of the
 // renderer and refuse of functions `metal` compiled: RgfxGLLinksOf says what each is asked, and
 // RgfxGLLinkText makes the vertex or fragment function do it. Metal draws the made pair's values.
-// Whether it takes the pair as it is depends on the device (an M3 Max refuses it, a virtual Mac's
-// device does not), so the test only says which.
+// Whether it takes a pair as it is depends on the device (an M3 Max refuses both here, the virtual
+// Mac of a CI runner took the first), so the test only says which.
 void test_gl_functions_linked()
 {
 	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
@@ -2231,7 +2231,7 @@ void test_gl_functions_linked()
 	auto asItIs = [&](const char *pair, const std::string &vertex, const std::string &fragment,
 	                  const uint32_t formats[31], const std::vector<uint32_t> &words) {
 		const bool refused = drawnBits(metal, vertex, fragment, formats, words, why).empty();
-		printf("test_gl_functions_linked: this Metal %s %s\n", refused ? "refuses" : "takes", pair);
+		fprintf(stderr, "gl_tests: this Mac's Metal %s %s\n", refused ? "refuses" : "takes", pair);
 	};
 	const uint32_t kFloat4 = MTLVertexFormatFloat4;
 	// Integers' bits in float4 varyings, as the renderer's own vertices carry them, to an integer
