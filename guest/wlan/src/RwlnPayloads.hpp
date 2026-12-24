@@ -191,12 +191,12 @@ inline bool rwlnAwdlTwoBands(uint32_t awdl)
 static constexpr size_t kRwlnChannelsInfoSize = RWLN_MACOS >= 14   ? 0x2720
                                                 : RWLN_MACOS >= 13 ? 0x1a9c
                                                                    : 0x80c;
-static constexpr size_t kRwlnChannelsInfoRoom = RWLN_MACOS >= 13 ? 400 : 128;
-static constexpr size_t kRwlnChannelsInfoHead = RWLN_MACOS >= 14 ? 0x0e : 0x0a;
-static constexpr size_t kRwlnChannelsInfoNumbers = kRwlnChannelsInfoHead + 2 * kRwlnChannelsInfoRoom;
-static constexpr size_t kRwlnChannelsInfoRadar = kRwlnChannelsInfoNumbers + 2 * kRwlnChannelsInfoRoom;
-static constexpr size_t kRwlnChannelsInfoTwo = kRwlnChannelsInfoNumbers + 4 * kRwlnChannelsInfoRoom;
-static constexpr size_t kRwlnChannelsInfoFive = kRwlnChannelsInfoNumbers + 5 * kRwlnChannelsInfoRoom;
+static constexpr uint32_t kRwlnChannelsInfoRoom = RWLN_MACOS >= 13 ? 400 : 128;
+static constexpr uint32_t kRwlnChannelsInfoHead = RWLN_MACOS >= 14 ? 0x0e : 0x0a;
+static constexpr uint32_t kRwlnChannelsInfoNumbers = kRwlnChannelsInfoHead + 2 * kRwlnChannelsInfoRoom;
+static constexpr uint32_t kRwlnChannelsInfoRadar = kRwlnChannelsInfoNumbers + 2 * kRwlnChannelsInfoRoom;
+static constexpr uint32_t kRwlnChannelsInfoTwo = kRwlnChannelsInfoNumbers + 4 * kRwlnChannelsInfoRoom;
+static constexpr uint32_t kRwlnChannelsInfoFive = kRwlnChannelsInfoNumbers + 5 * kRwlnChannelsInfoRoom;
 inline uint32_t rwlnPutChannelsInfo(void *data, uint32_t awdl)
 {
 	uint32_t n = 0;
