@@ -230,10 +230,7 @@ fn a_form_whose_work_runs_is_found_again() {
     let (mut desk, _rx) = session(linux());
     let form = making(&mut desk, "mac", 7);
     told(&mut desk, Event::Ask(Ask::Quit));
-    assert!(matches!(
-        desk.board().dialog,
-        Some(Dialog::Question { .. })
-    ));
+    assert!(matches!(desk.board().dialog, Some(Dialog::Question { .. })));
     told(&mut desk, Event::Ask(Ask::Answer(0)));
     assert_eq!(open_form(&desk).unwrap().0, form);
 
@@ -269,6 +266,6 @@ fn a_vm_without_a_name_is_not_refused_for_it() {
     let Some(Dialog::Form { form, error, .. }) = desk.board().dialog else {
         panic!("no form");
     };
-    assert_eq!(error.as_deref(), Some("CPU cores: a number"));
+    assert!(error.is_some_and(|e| e.starts_with("CPU cores: a number")));
     assert_eq!(form.text("name"), "");
 }

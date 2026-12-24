@@ -189,9 +189,8 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
     let mut tools =
         row![button(Look::Plain, None, "Copy all").on(Message::Copy(whole.clone()))].spacing(8);
     if kind == TextOf::Command {
-        tools = tools.push(
-            button(Look::Plain, None, "Save as launch.sh").on(Message::Ask(Ask::SaveScript)),
-        );
+        tools = tools
+            .push(button(Look::Plain, None, "Save as launch.sh").on(Message::Ask(Ask::SaveScript)));
     }
     if let TextOf::Log { serial } = kind {
         let other = if serial { "QEMU log" } else { "Serial console" };

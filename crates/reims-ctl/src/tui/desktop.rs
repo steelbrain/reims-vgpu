@@ -40,7 +40,10 @@ pub enum Ask {
     Eject(String),
     /// A picture of the VM's first display, as an [`Update::Picture`]. Where none can be taken,
     /// the status says why if the person `asked` for it.
-    Picture { vm: String, asked: bool },
+    Picture {
+        vm: String,
+        asked: bool,
+    },
     /// Starts the VM whose start gives back its disk's space first ([`Card::start_now`]) at once.
     StartNow,
     /// Writes the open QEMU command to launch.sh in the VM's directory.
@@ -560,9 +563,8 @@ impl Desk {
         let Some(step) = app.activity.get(name).cloned() else {
             return false;
         };
-        let made_by = |f: &(FormKind, Form)| {
-            matches!(f.0, FormKind::Create(_)) && f.1.text("name") == name
-        };
+        let made_by =
+            |f: &(FormKind, Form)| matches!(f.0, FormKind::Create(_)) && f.1.text("name") == name;
         let Some(id) = (app.closed_forms.iter()).find_map(|(id, f)| made_by(f).then_some(*id))
         else {
             return false;
@@ -722,23 +724,21 @@ impl Desk {
                     app.open_log(&vm, serial);
                 }
             }
-            Ask::Reload => {
-                match &app.overlay {
-                    Some(Overlay::Snapshots { vm, .. }) => {
-                        let vm = vm.clone();
-                        app.open_snapshots_of(&vm);
-                    }
-                    Some(Overlay::Downloads { .. }) => app.open_downloads(),
-                    Some(Overlay::Text {
-                        kind: TextKind::Log { vm, serial },
-                        ..
-                    }) => {
-                        let (vm, serial) = (vm.clone(), *serial);
-                        app.open_log(&vm, serial);
-                    }
-                    _ => {}
+            Ask::Reload => match &app.overlay {
+                Some(Overlay::Snapshots { vm, .. }) => {
+                    let vm = vm.clone();
+                    app.open_snapshots_of(&vm);
                 }
-            }
+                Some(Overlay::Downloads { .. }) => app.open_downloads(),
+                Some(Overlay::Text {
+                    kind: TextKind::Log { vm, serial },
+                    ..
+                }) => {
+                    let (vm, serial) = (vm.clone(), *serial);
+                    app.open_log(&vm, serial);
+                }
+                _ => {}
+            },
             Ask::Check => self.check_host(),
             Ask::Update => app.ask_update(),
             Ask::Quit => app.try_quit(),
@@ -1184,7 +1184,10 @@ const KEYED: &[(&str, &str)] = &[
         "(in the interface, clear Installer image in its edit form, e)",
         "(or clear Installer image in the VM's settings)",
     ),
-    ("the build's output shows here", "the build's output shows in a terminal window"),
+    (
+        "the build's output shows here",
+        "the build's output shows in a terminal window",
+    ),
     (" (Tab completes)", ""),
     (" · s starts it, and its first start", ". Its first start"),
     (" · s starts it", ". Start it when you're ready"),

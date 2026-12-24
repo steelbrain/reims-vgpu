@@ -155,7 +155,9 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let mut all = column![framed].spacing(8);
     if card.running && matches!(card.look, Look::Running | Look::Paused) {
         let said = match picture {
-            Some(_) => "Its screen, as it was when you came to this page. You use it in its own window.",
+            Some(_) => {
+                "Its screen, as it was when you came to this page. You use it in its own window."
+            }
             None => "You use it in its own window.",
         };
         let refresh = Ask::Picture {
