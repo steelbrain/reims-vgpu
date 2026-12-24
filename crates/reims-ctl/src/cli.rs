@@ -5738,7 +5738,10 @@ mod tests {
     /// On arm64 Linux, as on x86-64, doctor lists the host's GPUs, and fails where it finds none.
     #[test]
     fn doctor_lists_an_arm64_linux_hosts_gpus() {
-        let _env = Env::new("doctor-vulkan");
+        let env = Env::new("doctor-vulkan");
+        // None named by whoever runs the tests: doctor would say that instead.
+        env.set("VK_DRIVER_FILES", "");
+        env.set("VK_ICD_FILENAMES", "");
         let host = Host {
             os: crate::host::Os::Linux,
             arch: crate::host::Arch::Aarch64,
