@@ -826,9 +826,16 @@ fn a_station_of_a_silent_network() {
     say("the network is to fall silent");
     std::thread::sleep(Duration::from_secs(3));
     station.join(name, &key);
-    station.wait(9, "the join is late", |report| match report {
-        Report::JoinLate => Some(()),
-        Report::JoinFailed(_) => panic!("the host gave it up"),
+    station.wait(9, "the guest had its answer", |report| match report {
+        Report::JoinLate => {
+            say("the join is late");
+            Some(())
+        }
+        // iwd gives such a network up by itself, within a second.
+        Report::JoinFailed(_) => {
+            say("the host gave it up");
+            Some(())
+        }
         Report::Connection(Some(_)) => panic!("it joined"),
         _ => None,
     });
@@ -836,7 +843,7 @@ fn a_station_of_a_silent_network() {
     say("the network is to answer again");
     // As macOS asks again: the same join, which goes on.
     station.join(name, &key);
-    station.up(name, 9, "the late join came up");
+    station.up(name, 9, "joined");
     addressed(&mut caller, &radio);
     station.radio.leave();
     station.down(10, "left");
