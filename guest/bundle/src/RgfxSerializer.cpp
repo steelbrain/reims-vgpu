@@ -520,6 +520,10 @@ RgfxCreated RgfxSerializer::madeOrNone(const RgfxCreated &created, RgfxPagesAnsw
 RgfxCreated RgfxSerializer::asTold(const RgfxCreated &created, uint64_t bytes)
 {
 	bytes = std::max<uint64_t>(bytes, 1);
+	// The word is as old as the process's last batch, or another host's after a resume: a large
+	// texture's own batch, which would go within a millisecond, goes now and brings it anew.
+	if (bytes >= kFreshRoomBytes)
+		(void)m_control.flushLater();
 	const uint32_t told = m_memoryRoom.load(std::memory_order_relaxed);
 	const uint64_t unasked =
 	    m_texturesUnasked.fetch_add(bytes, std::memory_order_relaxed) + bytes;

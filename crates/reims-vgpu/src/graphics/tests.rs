@@ -7275,6 +7275,17 @@ fn a_guest_told_of_little_memory_learns_whether_a_texture_was_made() {
     let told = || (device.control.region.atomic_u32(at)).load(Ordering::Acquire);
     let room = u32::try_from(crate::platform::FAKE_MEMORY_ROOM >> 20).unwrap() + 1;
     assert!(eventually(|| told() == room), "{} told, not {room}", told());
+    // A restored header holds the word of the host the VM was saved on: the device has told its
+    // own by the time it goes on.
+    for _ in 0..50 {
+        device.quiesce().unwrap();
+        (device.control.region.atomic_u32(at)).store(7, Ordering::Release);
+        device.unquiesce();
+        assert_eq!(told(), room);
+    }
+    // A reset leaves none of the guest before it, until the next has been taken from.
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(told(), 0);
 }
 
 /// A `TEXTURE_FROM_BUFFER` of more than one level, WindowServer's 54 x 54 BGRA8 of 6 levels at

@@ -1030,7 +1030,8 @@ private:
 	// memory for, which it can only where the device has little left (setMemoryRoom): this asks
 	// whether the texture was made (madeOrNone) once the process's textures since its last ask
 	// come to more than half of that, so with 5 GiB left once in 2.5 GiB of textures, and with
-	// less than a MiB at each.
+	// less than a MiB at each. One of kFreshRoomBytes or more goes by what is left as it is made.
+	static constexpr uint64_t kFreshRoomBytes = 16u << 20;
 	RgfxCreated asTold(const RgfxCreated &created, uint64_t bytes);
 	// Asks the host where the process's buffer or heap `object` lies (PAGES_BUFFER_ADDRESS), what
 	// the control ring holds posted first, the object's create among it. False where no asker is

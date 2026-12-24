@@ -3959,12 +3959,21 @@ impl Shared {
     }
 
     /// The device goes on, a save or its refusal behind it, with the distances the person moved
-    /// and scrolled meanwhile forgotten ([`Pointer::forget_owed_distances`]).
+    /// and scrolled meanwhile forgotten ([`Pointer::forget_owed_distances`]), and the memory left
+    /// for the guest's objects told anew before it takes a message: a restored ring's header holds
+    /// what the saved VM's host had.
     fn unquiesce(&self) {
         if self.quiesced.load(Ordering::Acquire) {
             let _posting = self.motion_posting.lock();
             let epoch = self.epoch.load(Ordering::Acquire);
             self.pointer.lock().at(epoch).forget_owed_distances();
+        }
+        let room = self.host.memory_room();
+        {
+            let submit = self.submit.lock();
+            if self.started() && !submit.broken {
+                submit.consumer.tell_memory_room(&self.region, room);
+            }
         }
         self.quiesced.store(false, Ordering::Release);
         self.wake.wake();

@@ -3887,6 +3887,35 @@ uint32_t kextSubmitBatch(void *context, const void *messages, uint32_t bytes)
 	return taken;
 }
 
+// The memory left (setMemoryRoom) comes with each batch, so a texture of 16 MiB or more sends its
+// own at once and goes by what that brought, not by what an earlier one did: before a resume, or
+// before other processes took the memory. A smaller one stays held.
+void test_a_large_texture_goes_by_the_memory_left_as_it_is_made()
+{
+	KextLog log;
+	RgfxRingWriter writer(&kextSubmit, &log, 4096);
+	writer.setBatch(&kextSubmitBatch, 4096, 600ull * 1000000000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	PagesAddressAsker asker;
+	asker.status = RGFX_STATUS_REFUSED;
+	ser.setAsker(&PagesAddressAsker::ask, &asker);
+	RgfxTextureDescriptor desc = {};
+	desc.pixel_format = 80;
+	desc.texture_type = 2;
+	desc.width = desc.height = desc.depth = 1;
+	desc.mipmap_level_count = desc.array_length = desc.sample_count = 1;
+	ser.setMemoryRoom(0x100000);
+	log.once = [&ser] { ser.setMemoryRoom(1); };
+	CHECK(ser.createTexture(desc, RGFX_OBJ_NONE, 0, 256, (16u << 20) - 1).posted);
+	CHECK(log.calls.empty() && asker.asked.empty());
+	const RgfxCreated none = ser.createTexture(desc, RGFX_OBJ_NONE, 0, 256, 16u << 20);
+	CHECK(log.calls.size() == 1 && log.calls[0].batch && log.calls[0].objs.size() == 2);
+	CHECK(asker.asked.size() == 1 && asker.asked[0].obj_id == log.calls[0].objs[1]);
+	CHECK(!none.posted && none.obj_id == 0 && none.resource_id == 0);
+	CHECK(writer.flushLater());
+}
+
 // Destroys held to go together (RgfxRingWriter::postLater): each `after` runs at the destroy, as
 // it did once the destroy was posted, and the destroys reach the "kext" in their order before
 // anything the process posts after them, at most a batch's bytes a call, or once the timer fires,
@@ -6626,6 +6655,7 @@ int main(int argc, char **argv)
 	test_buffer_over_pages_at_the_host_s_address_later();
 	test_a_buffer_over_pages_asks_whether_it_was_made_where_a_copy_would_not_fit();
 	test_textures_ask_whether_they_were_made_where_little_memory_is_left();
+	test_a_large_texture_goes_by_the_memory_left_as_it_is_made();
 	test_managed_texture_place();
 	test_caps_features();
 	test_feature_profile_for_guest();

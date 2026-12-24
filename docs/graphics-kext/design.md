@@ -4529,10 +4529,29 @@ past the limit it holds the guest's GPU objects to (accuracy-ledger.md, "The
 guest's host-memory bound"), and tells how far that is: its control thread
 writes the bytes left, in MiB plus 1, to ring 0's `memory_room` before each
 sleep, 0 where there is no limit, and `SubmitBatch` answers the word in the
-upper 32 bits of its count of messages posted, where an older kext answers 0. A
-texture's create is held for that call ("Destroys and creates no one waits for
-go together"), so the word is there with no call or message of its own. The
-bundle adds up the bytes of the textures it makes, but for those placed in a
+upper 32 bits of its count of messages posted. A texture's create is held for
+that call ("Destroys and creates no one waits for go together"), so the word is
+there with no call or message of its own.
+
+The word needs no feature bit. Its four bytes were reserved in the ring's
+header: no kext before it reads or writes them, and a host before it never
+writes them, nor sees `SubmitBatch`, which is a call between the bundle and the
+kext alone. A kext before it answers 0 in the upper half, and a bundle before it
+takes the low half only. So with any side older the word is 0 or unread, and no
+create asks. One stale word can stay: a VM saved here and loaded on a host
+before it keeps the saved one. An ask that brings on is answered `NOT_FOUND`
+there for a texture that host made, which leaves the create as it was.
+
+It is anew after each break. A device reset sets it to 0 with the rest of the
+header, until the control thread has first taken from the new guest. A device
+that goes on after a save, a refused save or a load writes it before it takes a
+message (`unquiesce`), as a loaded header holds the word of the host the VM was
+saved on. A process's own copy is as old as its last `SubmitBatch`, so a
+texture of 16 MiB or more sends its batch at its create, not up to 1 ms later,
+and goes by the word that brings; a smaller one, and a no-copy buffer, go by
+the copy.
+
+The bundle adds up the bytes of the textures it makes, but for those placed in a
 heap, and where they come to more than half of the memory left since it last
 asked, asks the host whether the last was made (`PAGES_BUFFER_ADDRESS`, `OK` or
 `REFUSED`) and waits for the answer: with 5 GiB left once in 2.5 GiB of
