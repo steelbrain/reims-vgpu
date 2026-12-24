@@ -1,11 +1,12 @@
 //! Whether macOS in an x86-64 VM is to advertise over Bluetooth LE through advertising sets, LE
-//! Extended Advertising's, which is how AirDrop in macOS 26 has itself found.
+//! Extended Advertising's, which is how AirDrop in macOS 15 and 26 has itself found.
 //!
-//! macOS 26.7.2 picks its way of advertising by the Bluetooth chip it takes its Mac to have, before
-//! it looks at the VM's adapter, and picks one that adapter does not have; the boot argument
-//! `bt_pcie_srs=1` has it use the sets ([`crate::opencore::Named::AdapterWithSets`]). On an adapter
-//! that offers none the argument costs macOS its Bluetooth LE scan, and with it every LE mouse
-//! (**measured**). So each start gives it only where all of this holds, and takes it out otherwise:
+//! macOS 15.8.2 and 26.7.2 pick their way of advertising by the Bluetooth chip they take their Mac
+//! to have, before they look at the VM's adapter, and pick one that adapter does not have; the boot
+//! argument `bt_pcie_srs=1` has them use the sets ([`crate::opencore::Named::AdapterWithSets`]). On
+//! an adapter that offers none the argument costs macOS its Bluetooth LE scan, and with it every LE
+//! mouse (**measured** on 26.7.2). So each start gives it only where all of this holds, and takes
+//! it out otherwise:
 //! - the VM's disk holds a macOS of [`RELEASES`], and no other;
 //! - the sharing service installed is the one beside QEMU, so that it and QEMU's adapter model both
 //!   know [`VARIABLE`];
@@ -23,9 +24,9 @@ use crate::opencore::Named;
 use crate::vm::Vm;
 use std::path::Path;
 
-/// The macOS releases that take the argument, by their first numbers: one is added once a VM with it
-/// has advertised so.
-const RELEASES: [&str; 1] = ["26"];
+/// The macOS releases that take the argument, by their first numbers: one is added once a VM with
+/// it has advertised so.
+const RELEASES: [&str; 2] = ["15.8", "26"];
 
 /// The file in the sharing service's state that says how many advertising sets a guest gets: the
 /// adapter's address, a space and the number, in one line.
@@ -118,8 +119,8 @@ mod tests {
         }
     }
 
-    /// A start gives the argument to a macOS 26 alone, and with it the sets; both go where the host
-    /// leaves it none.
+    /// A start gives the argument to the releases that take it alone, and with it the sets; both go
+    /// where the host leaves it none.
     #[test]
     fn a_start_gives_the_argument_and_the_sets_together() {
         let env = crate::testenv::Env::new("argument-and-sets");
@@ -128,7 +129,12 @@ mod tests {
             crate::opencore::match_bluetooth(&vm, named_where(&vm, leaves)).unwrap();
             told_by(&vm, &|| true)
         };
-        for (version, build, has) in [("15.8.2", "24H222", false), ("26.7.2", "25G332", true)] {
+        for (version, build, has) in [
+            ("14.8.9", "23J631", false),
+            ("15.7.9", "24G830", false),
+            ("15.8.2", "24H232", true),
+            ("26.7.2", "25G332", true),
+        ] {
             crate::macos::tests::macos_disk(&vm.disk(), version, build);
             assert!(!starts(false), "{version}");
             assert_eq!(starts(true), has, "{version}");
