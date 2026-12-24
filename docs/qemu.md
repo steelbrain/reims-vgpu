@@ -2033,7 +2033,10 @@ million (1.7 cents of pitch), with no step in the audio:
 - PipeWire's, PulseAudio's and ALSA's leave the guest's samples as they are
   until the clocks show that they part: the least the voice held in the last
   10 s is 4 ms under or 10 ms over the sound's first, or the voice runs dry.
-  From then on they keep the first level, and what their gaps have added.
+  From then on they keep the first level, and what their gaps have added. That
+  least leaves out a 2 s stretch that dipped more than 10 ms under the others'
+  middle one: a host that is late for a moment catches up, and a trim that
+  filled each dip would slow the sound and add to its delay for good.
 - DirectSound's trims from the start. It also brings the least margin past the
   write cursor down to 15 ms, 1 Hz of the rate for each millisecond over it,
   and each gap keeps 10 ms more, up to 105 ms (the trace event
