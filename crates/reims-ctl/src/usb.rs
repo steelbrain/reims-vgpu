@@ -889,7 +889,7 @@ pub fn never_reset(v: u16, p: u16) -> bool {
 
 /// A device's name and IDs as reims-ctl's lines say them: `iPhone (05ac:12a8)`, or its IDs alone
 /// where it has no name.
-fn shown(u: &UsbDevice) -> String {
+pub(crate) fn shown(u: &UsbDevice) -> String {
     match u.name.as_str() {
         "" => u.id.clone(),
         n => format!("{n} ({})", u.id),
@@ -1655,6 +1655,16 @@ pub fn problems(vm: &Vm) -> Vec<String> {
     p
 }
 
+/// The Bluetooth adapter among `chosen`, a VM's USB devices, as far as those plugged in, `devices`,
+/// say what they are.
+pub fn bluetooth_adapter(chosen: &[UsbDevice], devices: &[HostDevice]) -> Option<UsbDevice> {
+    let adapter = |u: &&UsbDevice| {
+        let is = |d: &HostDevice| d.is(u) && d.kinds.contains(&"Bluetooth");
+        devices.iter().any(is)
+    };
+    chosen.iter().find(adapter).cloned()
+}
+
 /// The row a command line's `DEVICE` names: its number in the list, its IDs, its port, or words
 /// of its name.
 pub fn find(rows: &[Row], arg: &str) -> Result<usize> {
@@ -2016,6 +2026,21 @@ mod tests {
             Some("Logitech Unifying")
         );
         assert_eq!(name_of(Some("FTDI".into()), None), None);
+    }
+
+    #[test]
+    fn a_chosen_bluetooth_adapter_is_named() {
+        let mut adapter = dev("3-10", "8087:0032", "Intel Corp. AX210 Bluetooth");
+        adapter.kinds = vec!["Bluetooth"];
+        let mut stick = dev("3-2", "0951:1666", "Kingston DataTraveler");
+        stick.kinds = vec!["storage"];
+        let devices = [stick, adapter];
+        let chosen = |at: usize| [choice_of(&devices[at], &devices)];
+        let named = bluetooth_adapter(&chosen(1), &devices);
+        assert_eq!(named, Some(chosen(1)[0].clone()));
+        assert_eq!(bluetooth_adapter(&chosen(0), &devices), None);
+        assert_eq!(bluetooth_adapter(&chosen(1), &devices[..1]), None);
+        assert_eq!(bluetooth_adapter(&[], &devices), None);
     }
 
     fn dev(port: &str, id: &str, name: &str) -> HostDevice {

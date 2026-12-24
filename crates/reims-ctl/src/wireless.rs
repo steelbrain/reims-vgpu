@@ -40,7 +40,7 @@ use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
 use crate::macos::Macos;
 use crate::prebuilt::WifiDrivers;
-use crate::vm::{Graphics, Vm};
+use crate::vm::{Graphics, UsbDevice, Vm};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -637,12 +637,14 @@ pub fn can_install_the_service(vm: &Vm, host: Host) -> bool {
 /// each second of the VM it shows, and it takes three runs of `nmcli`.
 pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
     const KEPT_FOR: Duration = Duration::from_secs(5);
-    type Kept = (Instant, String, (bool, Graphics), Vec<String>);
+    type Settings = (bool, Graphics, Vec<UsbDevice>);
+    type Kept = (Instant, String, Settings, Vec<String>);
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     if !vm.config.wireless {
         return Vec::new();
     }
-    let settings = (vm.config.network.enabled, vm.config.graphics());
+    let c = &vm.config;
+    let settings = (c.network.enabled, c.graphics(), c.usb.clone());
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((at, name, of_settings, said)) = &*kept
         && at.elapsed() < KEPT_FOR
@@ -659,6 +661,10 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
                 let held = crate::macos::lately_on(vm);
                 said.extend(no_driver(vm.config.profile, held.as_deref()));
             }
+            let given =
+                || crate::usb::bluetooth_adapter(&vm.config.usb, &crate::usb::host_devices());
+            let given = || given().filter(|_| !vm.config.usb.is_empty());
+            said.extend(two_adapters(vm.config.profile, host.os, vm.name(), given));
             // The one install that renews the service puts AirDrop's there too.
             let airdrop = || airdrop_lacks(vm, halves, host).map(|no| format!("No AirDrop: {no}"));
             said.extend(renewal.flatten().or_else(airdrop));
@@ -748,6 +754,28 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     (held.is_none() && profile == Profile::VmappleArm64).then(|| {
         format!("{works}. Any other macOS, 27 too, shows no Wi-Fi and stays on the wired network")
     })
+}
+
+/// What the VM `name` of `profile` with wireless on is told on a host of `os` that shares its
+/// Bluetooth, where the VM also has an adapter of the host's as a USB device, which `given`
+/// says: QEMU takes that one from the host's own drivers, so there is none left to share.
+fn two_adapters(
+    profile: Profile,
+    os: Os,
+    name: &str,
+    given: impl Fn() -> Option<UsbDevice>,
+) -> Option<String> {
+    if os != Os::Linux || profile != Profile::Q35X86_64 {
+        return None;
+    }
+    let adapter = given()?;
+    Some(format!(
+        "It also has this host's Bluetooth adapter, {}, as a USB device. While the VM runs, this \
+         host can't use that adapter, and wireless can't share it. To share it instead, run \
+         reims-ctl usb {name} --remove {}",
+        crate::usb::shown(&adapter),
+        adapter.id
+    ))
 }
 
 /// The halves a VM does without, a sentence each, but for the Bluetooth no VM has on Windows, which

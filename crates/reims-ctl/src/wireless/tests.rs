@@ -239,6 +239,32 @@ fn only_neither_half_is_refused() {
     );
 }
 
+/// The host's adapter given as a USB device too leaves wireless none to share, which the VM's owner
+/// is told with the command that takes it back.
+#[test]
+fn a_second_bluetooth_adapter_is_told() {
+    let adapter = || UsbDevice {
+        id: "8087:0032".into(),
+        port: None,
+        name: "AX210".into(),
+        serial: None,
+    };
+    let named = |profile, os| two_adapters(profile, os, "t", || Some(adapter()));
+    let said = named(Profile::Q35X86_64, Os::Linux).unwrap();
+    for part in [
+        "AX210 (8087:0032)",
+        "USB device",
+        "reims-ctl usb t --remove 8087:0032",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    // Wireless has no Bluetooth there, and the device is the VM's one adapter.
+    assert_eq!(named(Profile::VmappleArm64, Os::Linux), None);
+    assert_eq!(named(Profile::Q35X86_64, Os::Windows), None);
+    let none = two_adapters(Profile::Q35X86_64, Os::Linux, "t", || None);
+    assert_eq!(none, None);
+}
+
 /// What a VM does without is a sentence a half, and nothing where it has both.
 #[test]
 fn a_missing_half_is_one_sentence() {
