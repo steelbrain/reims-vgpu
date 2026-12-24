@@ -757,6 +757,8 @@ impl Service {
             );
             return Some(false);
         }
+        let bytes = gate::cleared(frame.bytes);
+        let frame = Frame { bytes, ..frame };
         match radio.pace.given(frame, now) {
             Turn::Now(frame) => self.transmit(frame),
             Turn::Later => None,

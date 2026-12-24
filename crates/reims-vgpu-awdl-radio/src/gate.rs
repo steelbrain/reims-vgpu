@@ -32,6 +32,17 @@ pub fn passes(bytes: &[u8], own: Address) -> Option<Address> {
     (from == own && to != own && to != Address([0; 6])).then_some(to)
 }
 
+/// `frame` with nothing in the two fields that are the card's to write: how long everyone on the
+/// channel is to stay silent for it, which a card may send as it stands, and its number.
+pub fn cleared(mut frame: Vec<u8>) -> Vec<u8> {
+    for field in [2..4, 22..24] {
+        if let Some(field) = frame.get_mut(field) {
+            field.fill(0);
+        }
+    }
+    frame
+}
+
 /// Whether a frame heard is short enough for the guest's end, which ends the stream at a message
 /// that is longer than its longest: an action frame's head and longest body. A longer one is an
 /// aggregate, which nothing sends a node that says nothing of taking them.
@@ -131,6 +142,21 @@ mod tests {
         assert_eq!(changed(16, NETWORK.0[0] ^ 1), None, "another network");
         assert_eq!(changed(24, 4), None, "another vendor's or a public action");
         assert_eq!(changed(28, 9), None, "Apple's, but not the link's");
+    }
+
+    #[test]
+    fn no_frame_silences_the_channel() {
+        for good in [action(PEER, ME), write_data(PEER, ME, 7, &[0x60; 60])] {
+            let mut bad = good.clone();
+            bad[2..4].copy_from_slice(&0x7fff_u16.to_le_bytes());
+            bad[22..24].copy_from_slice(&[0x31, 0x12]);
+            assert_eq!(passes(&bad, ME), Some(PEER));
+            let mut want = good;
+            want[2..4].fill(0);
+            want[22..24].fill(0);
+            assert_eq!(cleared(bad), want);
+        }
+        assert_eq!(cleared(vec![1; 3]), [1; 3]);
     }
 
     #[test]

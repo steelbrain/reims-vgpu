@@ -427,6 +427,25 @@ mod unix {
             mine == (1, 0) && came == 1,
             &format!("a group's data to a node that was heard: (went, not) {mine:?}, {came} came"),
         );
+        // One that would keep everyone else silent for 32 ms.
+        let mut long = write_data(TWO, ONE, 10, &[0x60; 90]);
+        long[2..4].copy_from_slice(&0x7fff_u16.to_le_bytes());
+        let end = long[24..].to_vec();
+        one.say(&Order::Send {
+            number: 0,
+            one: true,
+            bytes: long,
+        });
+        all(&mut one, second);
+        let came = all(&mut two, Duration::from_millis(100));
+        let came = came.iter().find_map(|r| match r {
+            Report::Heard { bytes: b, .. } if b[24..] == end => Some([b[2], b[3]]),
+            _ => None,
+        });
+        said.is(
+            came.is_some_and(|silent| silent != [0xff, 0x7f]),
+            &format!("a frame that asks for silence came with {came:?}"),
+        );
         // More nodes than the card is told of at once, and then the first of them again.
         let mut send = |number: u64, to: Address| {
             one.say(&Order::Send {
