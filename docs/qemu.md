@@ -2746,6 +2746,12 @@ The same disk on virtio-blk, one start and one after it: the Dock came 15 and
 52,505 at the next. The longest wait of the first start was two reads of 100
 to 200 ms, of the next under 20 ms.
 
+macOS 11.7.11 on NVMe, an installed disk that still held freed space, on an
+Intel host the same day: 40,289 to 37,151 MiB at the first start, 3 GiB of it
+in one step 3 s after QEMU's start, and 37,157 at the next. The Dock came 15
+and 14 s after QEMU's start, and no request of the guest's disk took as long as
+50 ms. That is well within the 10 s after which macOS 11 stops.
+
 **Unknown**: how NVMe and AHCI compare on a host whose SSD shows no waits
 (the Samsung 970 EVO Plus, above); how the three NVMe drives' waits compare
 on an image that shares no extents with another file, as a user's does,
