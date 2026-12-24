@@ -193,7 +193,7 @@ jobs:
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
-        unit/test-hid-keyboard unit/test-prealloc-collapse unit/test-file-quota
+        unit/test-hid-keyboard unit/test-prealloc-collapse unit/test-file-quota unit/test-slirp-hold
         qtest/intel-hda-test qtest/virtio-pci-caps-test qtest/usb-hcd-xhci-test
         qtest/audio-pipewire-test qtest/reims-wlan-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
