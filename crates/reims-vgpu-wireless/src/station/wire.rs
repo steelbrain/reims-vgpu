@@ -627,7 +627,8 @@ pub struct RwlAwdlState {
     pub header: RwlHeader,
     /// `RWL_AWDL_ON` to [`RWL_AWDL_REFUSED`].
     pub state: u32,
-    /// The address in use.
+    /// The address in use, as the guest asked. With [`RWL_AWDL_REFUSED`], the only one the host's
+    /// radio could serve, or 0 where the address is not why.
     pub address: [u8; 6],
     /// 0.
     pub reserved: u16,
