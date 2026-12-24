@@ -1253,17 +1253,31 @@ It was built in stages, which the sections are named after:
         10-bit source (Iris Xe and Radeon 780M hosts). The driver's create sees
         only the session's size, so it cannot refuse such a session, and the nub
         stands only where the host encodes both profiles. A host of Main alone
-        gets none, and VideoToolbox encodes HEVC in software, as before. A try
-        published the nub with Main alone where the host encodes no Main 10,
-        with a driver that took such a host's encoder and failed a Main 10
-        frame's settings, on an RX 550 host with a macOS 26.7.2 guest. A Main
-        session that required the hardware encoder was made on `hevc.gva`, and
-        the host decoded all 30 of its frames. Two Main 10 sessions were made on
-        `hevc.gva` too, one with no encoder specification, as an app makes one,
-        and one that required the hardware. Each emitted none of its 30 frames
-        and reported no error (**measured**, 2026-12-03). With Main alone, a
-        Main 10 encode that VideoToolbox does in software would get nothing
-        back, so the rule stands.
+        gets none, and VideoToolbox encodes HEVC in software, as before. Tries
+        with a nub of Main alone on macOS 26.7.2 guests (**measured**: an RX 550
+        host, 2026-12-03; an Iris Xe host whose driver refused 10 bits,
+        2026-12-24, potluck job 120541) say why:
+        - Main sessions were made on `hevc.gva`, and every frame was coded.
+        - Main 10 sessions were made on `hevc.gva` too, both with no encoder
+          specification, as an app makes one, and requiring the hardware. On the
+          Iris Xe the nub was rated 1, and still came first: VideoToolbox lists
+          its software encoder at a performance rating of 0.
+        - The driver's create gets the same record for either depth, which
+          names NV12.
+        - No frame of a Main 10 session came out. On the Iris Xe its create,
+          each frame's encode call and `VTCompressionSessionCompleteFrames`
+          answered success with no callback made. A callback of −12912
+          (`kVTVideoEncoderMalfunctionErr`) for each frame came about a second
+          later, as the app invalidated the session. It was the same whether the
+          driver failed the frame's schedule (with 1, 5 or 7), took the frame
+          and answered an error for its status, or failed the status query.
+        - A create the driver refuses fails a session that requires the
+          hardware at once (−12903), and one that states no preference is made
+          on the software encoder; but the driver could refuse only both depths
+          alike.
+
+        With Main alone, a Main 10 encode that VideoToolbox does in software
+        would get no frame and its error too late, so the rule stands.
       - **The driver path is a link to the bundle.** The plug-in loads the
         driver the generation names, `AppleIntelSKLGraphicsVADriver.bundle`,
         from `/Library/GPUBundles` before `/System/Library/Extensions`, and
