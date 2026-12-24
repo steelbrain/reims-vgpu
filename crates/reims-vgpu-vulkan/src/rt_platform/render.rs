@@ -6250,7 +6250,7 @@ mod tests {
         assert_eq!(read(icb), kept);
         let again = device.new_indirect_command_buffer(&desc, 1, 0);
         let again = &again.expect("a buffer of strides");
-        assert_eq!(read(again), []);
+        assert!(read(again).is_empty());
         let set = device.keep_commands_again(again, &kept, &|_| None);
         assert_eq!(set, Ok(()));
         assert_eq!(read(again), kept);
