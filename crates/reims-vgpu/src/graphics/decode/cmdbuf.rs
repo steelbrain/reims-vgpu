@@ -552,6 +552,7 @@ impl Line {
     fn ordered_hold(&self) -> Arc<Held> {
         Arc::new(Held {
             queue: Arc::clone(&self.ordered),
+            whole: None,
             released: AtomicBool::new(false),
         })
     }
@@ -2489,6 +2490,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             submitted,
             scheduled,
             held,
+            behind,
             whole,
             drain,
             ordered,
