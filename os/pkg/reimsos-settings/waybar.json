@@ -15,7 +15,8 @@
         "on-click": "foot"
     },
     "custom/keys": {
-        "format": "Windows+Enter: terminal    Windows+D: open an app    Windows+Shift+Q: close window    Windows+Shift+E: log out, shut down",
+        "format": "Windows+D: open an app    Windows+Shift+Q: close window    Windows+Shift+E: log out, shut down    Windows+Enter: terminal",
+        "max-length": 200,
         "tooltip": false
     },
     "network": {
