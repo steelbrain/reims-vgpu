@@ -15,6 +15,7 @@
 
 struct apple80211_abort_scan;
 struct apple80211_ap_ie_data;
+struct apple80211_assoc_candidates;
 struct apple80211_assoc_data;
 struct apple80211_assoc_ready;
 struct apple80211_assoc_status_data;
@@ -48,6 +49,7 @@ struct apple80211_offload_scan_data;
 struct apple80211_p2p_steering_metrics;
 struct apple80211_phymode_data;
 struct apple80211_rate_set_data;
+struct apple80211_roam_profile_band_data;
 struct apple80211_roam_profile_configV1;
 struct apple80211_rsn_conf_data;
 struct apple80211_rsn_ie_data;
@@ -78,6 +80,7 @@ struct apple80211_wcl_protect_ip_mode;
 struct apple80211_wcl_real_time_policy;
 struct apple80211_wcl_voluntary_network_disconnect;
 struct apple80211_wow_parameter_data;
+struct p2pStatusForScan;
 
 // clang-format off
 #define RWLN_REQUESTS(X) \
@@ -126,7 +129,7 @@ struct apple80211_wow_parameter_data;
 	X(REFUSE, getCHANNELS_INFO, apple80211_channels_info *) /* 495 */ \
 	X(REFUSE, getVHT_CAPABILITY, apple80211_vht_capability *) /* 496 */ \
 	X(REFUSE, getBGSCAN_CACHE_RESULTS, apple80211_bgscan_cached_network_data_list *) /* 497 */ \
-	X(REFUSE, getROAM_PROFILE, apple80211_roam_profile_all_bands *) /* 498 */ \
+	X(REFUSE, getROAM_PROFILE, apple80211_roam_profile_band_data *) /* 498 */ \
 	X(REFUSE, getCHIP_COUNTER_STATS, apple80211_chip_stats *) /* 499 */ \
 	X(REFUSE, getDBG_GUARD_TIME_PARAMS, apple80211_dbg_guard_time_params *) /* 500 */ \
 	X(REFUSE, getLEAKY_AP_STATS_MODE, apple80211_leaky_ap_setting *) /* 501 */ \
@@ -184,8 +187,8 @@ struct apple80211_wow_parameter_data;
 	X(REFUSE, getWCL_TRAFFIC_COUNTERS, apple80211_wcl_traffic_counters *) /* 553 */ \
 	X(REFUSE, getWCL_GET_TX_BLANKING_STATUS, uint32_t *) /* 554 */ \
 	X(REFUSE, getSSID_TRANSITION_SUPPORT, apple80211_ssid_transition_feature_enabled *) /* 555 */ \
-	X(REFUSE, getWCL_VALID_CHANNEL_COUNT, void *) /* 556 */ \
-	X(REFUSE, getWCL_P2P_STATUS_FOR_SCAN, void *) /* 557 */ \
+	X(REFUSE, getWCL_VALID_CHANNEL_COUNT, unsigned long *) /* 556 */ \
+	X(REFUSE, getWCL_P2P_STATUS_FOR_SCAN, p2pStatusForScan *) /* 557 */ \
 	X(REFUSE, getWCL_CHANNELS_INFO, apple80211ChannelInfo *) /* 558 */ \
 	X(REFUSE, getP2P_STEERING_METRIC, apple80211_p2p_steering_metrics *) /* 559 */ \
 	X(REFUSE, getRSN_XE, apple80211_rsn_xe_data *) /* 560 */ \
@@ -235,7 +238,7 @@ struct apple80211_wow_parameter_data;
 	X(REFUSE, setGAS_START, apple80211_gas_query_t *) /* 604 */ \
 	X(REFUSE, setGAS_SET_PEER, apple80211_gas_peer_t *) /* 605 */ \
 	X(REFUSE, setVHT_CAPABILITY, apple80211_vht_capability *) /* 606 */ \
-	X(REFUSE, setROAM_PROFILE, apple80211_roam_profile_all_bands *) /* 607 */ \
+	X(REFUSE, setROAM_PROFILE, apple80211_roam_profile_band_data *) /* 607 */ \
 	X(REFUSE, setAWDL_ENABLE_ROAMING, void *) /* 608 */ \
 	X(REFUSE, setDBG_GUARD_TIME_PARAMS, apple80211_dbg_guard_time_params *) /* 609 */ \
 	X(REFUSE, setLEAKY_AP_STATS_MODE, apple80211_leaky_ap_setting *) /* 610 */ \
@@ -258,7 +261,7 @@ struct apple80211_wow_parameter_data;
 	X(REFUSE, setSOFTAP_PARAMS, apple80211_softap_params *) /* 627 */ \
 	X(REFUSE, setSOFTAP_TRIGGER_CSA, apple80211_softap_csa_params *) /* 628 */ \
 	X(REFUSE, setSOFTAP_WIFI_NETWORK_INFO_IE, apple80211_softap_wifi_network_info *) /* 629 */ \
-	X(REFUSE, setBTCOEX_DISABLE_ULOFDMA, void *) /* 630 */ \
+	X(REFUSE, setBTCOEX_DISABLE_ULOFDMA, uint32_t *) /* 630 */ \
 	X(REFUSE, setSCAN_CONTROL, apple80211_scan_control_params *) /* 631 */ \
 	X(ACCEPT, setUSB_HOST_NOTIFICATION, apple80211_usb_host_notification_data *) /* 632 */ \
 	X(ANSWER, setSET_MAC_ADDRESS, apple80211_set_mac_address *) /* 633 */ \
@@ -290,7 +293,7 @@ struct apple80211_wow_parameter_data;
 	X(REFUSE, setWCL_JOIN_ABORT, void *) /* 659 */ \
 	X(REFUSE, setWCL_TRIGGER_CC, triggerCC *) /* 660 */ \
 	X(REFUSE, setWCL_SCAN_REQ, apple80211ScanRequest *) /* 661 */ \
-	X(REFUSE, setWCL_ASSOCIATE, apple80211AssocCandidates *) /* 662 */ \
+	X(REFUSE, setWCL_ASSOCIATE, apple80211_assoc_candidates *) /* 662 */ \
 	X(REFUSE, setWCL_PROTECT_IP, apple80211_wcl_protect_ip_mode *) /* 663 */ \
 	X(REFUSE, setWCL_LINK_UP_DONE, void *) /* 664 */ \
 	X(REFUSE, setWCL_SET_SCAN_HOME_AWAY_TIME, scanHomeAndAwayTime *) /* 665 */ \
