@@ -1210,20 +1210,21 @@ It was built in stages, which the sections are named after:
       process function (0x800) beside them, which the driver lists, but not
       from NV12, as it processes no frames
       ([video/devices.md](../video/devices.md), "An encode").
-      The driver lists the three on an x86-64 guest of Darwin 25 or later,
-      keyed by the release's major as the kexts key a release, never by a
-      build (`interactiveRelease`), where the host's H.264 entry lists NV12,
+      The driver lists the three on an x86-64 guest of Darwin 21 (macOS 12) or
+      later, as macOS 11 makes no such session whatever is listed, keyed by
+      the release's major as the kexts key a release, never by a build
+      (`interactiveRelease`), where the host's H.264 entry lists NV12,
       constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. The analysis pass
-      sends nothing. The final pass's block is checked at each schedule
-      before any of it is taken, its own bitstream buffer first, as
+      sends nothing. The final pass's block is checked at each schedule before
+      any of it is taken, its own bitstream buffer first, as
       [video/devices.md](../video/devices.md) ("An encode") lists; a block
-      that fails is logged once and left as AppleGVA wrote it. One that
-      passes is sent as one encode of the session, with
+      that fails is logged once and left as AppleGVA wrote it. One that passes
+      is sent as one encode of the session, with
       `RGFX_VIDEO_ENCODE_INTERACTIVE`, the block's QP and entropy mode, and
-      `RGFX_VIDEO_ENCODE_NON_REFERENCE` where its `nal_ref_idc` is 0, and
-      the driver writes the access unit's length into the block when the
-      encode is done, before the schedule returns
-      (`encodeInteractive`, `guest/bundle/src/RgfxVideoDriver.cpp`).
+      `RGFX_VIDEO_ENCODE_NON_REFERENCE` where its `nal_ref_idc` is 0, and the
+      driver writes the access unit's length into the block when the encode is
+      done, before the schedule returns (`encodeInteractive`,
+      `guest/bundle/src/RgfxVideoDriver.cpp`).
     - **HEVC encode takes the plug-in's Intel route.** AppleGVA's HEVC encoder
       plug-in (`hevc.gva`) drives no AMD driver. On an x86-64 Mac it finds its
       GPU encoder by name: the last service named `IntelAccelerator` whose

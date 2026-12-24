@@ -572,7 +572,7 @@ the driver lists the pair: an analysis pass (sub-ID 0x40) and a final pass (0x80
 access unit AppleGVA reads as the final pass's schedule returns, with no status query after it
 (**cited**: pull request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342). The
 guest's video driver lists the pair on an x86-64
-guest of Darwin 25 or later (`kern.osrelease`; x86-64 macOS ends at 26), where the host's H.264
+guest of Darwin 21 or later (`kern.osrelease`; macOS 12 to 26), where the host's H.264
 entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. On a host that lists no
 H.264 encode, a Windows host with an AMD or Intel GPU among them, such a session fails
 ([bugs.md](bugs.md), B106).
@@ -584,8 +584,12 @@ command each, which its Metal code does otherwise. Answered done with nothing wr
 OpenGL player's film dark green, and a `VTPixelTransferSession` with status 0 and an empty target; a
 failed command left the same (**measured**, macOS 26.7.2 guest, RTX 5080, 2026-12-24). A command of
 a function the driver has no work for fails its schedule and is logged once a process.
+macOS 15.8.2, 14.8.9, 13.7.8 and 12.7.6 code such a session with the same two commands and a
+final pass of the same layout as macOS 26's; 11.7.11 refuses the session at its create (−12902)
+and asks for neither (**measured**, RTX 5080 and Radeon 780M, 2026-12-24, potluck jobs 118969 and
+118978).
 The analysis pass needs no host encode. The final pass is taken only where its block
-holds that build's layout, checked at each schedule: its bitstream buffer one of the driver's,
+holds that layout, checked at each schedule: its bitstream buffer one of the driver's,
 an IOSurface source of a format and size the host encodes, a slice table, a NAL record of a
 coded slice (`nal_unit_type` 1 or 5, `nal_ref_idc` 0 to 3), a QP of 0 to 51 and an SPS of that
 surface's picture, of a profile the host encodes. A block that fails is logged once and left

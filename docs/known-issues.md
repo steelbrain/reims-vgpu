@@ -189,11 +189,12 @@ or has no player for them at all:
   guest's video on Windows so far. With an Intel or AMD GPU there, the guest encodes H.264 and
   HEVC in software, and your GPU still decodes them.
 - **Low-latency H.264 encoding on Intel Mac guests, on Windows with an Intel or AMD GPU.** Some
-  apps that share your screen or make video calls ask macOS 26 for H.264 at low latency. On a
-  Windows host with an Intel or AMD GPU, macOS gives them an error instead, and doesn't turn to
-  its own software. An app that doesn't then ask again without low latency can't send its video.
-  H.264 without low latency works, and so does HEVC. So does low-latency H.264 on Linux, and on
-  Windows with an NVIDIA GPU ([video/bugs.md](video/bugs.md), B106).
+  apps that share your screen or make video calls ask macOS for H.264 at low latency. On a Windows
+  host with an Intel or AMD GPU, macOS 12 to 26 gives them an error instead, and doesn't turn to
+  its own software. macOS 11 gives them one on every host. An app that doesn't then ask again
+  without low latency can't send its video. H.264 without low latency works, and so does HEVC. So
+  does low-latency H.264 on Linux, and on Windows with an NVIDIA GPU
+  ([video/bugs.md](video/bugs.md), B106).
 - **HEVC at 4:2:2, 4:4:4 or 12 bits on Intel Mac guests.** macOS 26.7.2 would only take these
   from a GPU as 4:2:0 at 10 bits, which loses colour detail, so the guest keeps decoding them in
   software at full quality.
