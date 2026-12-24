@@ -631,6 +631,11 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
         Some(writes(&self.written, index))
     }
 
+    /// rt's answer, which its first call for the state takes from the kernel's AIR, on this thread.
+    fn kept_addresses(&self) -> u32 {
+        self.rt.kept_addresses()
+    }
+
     /// rt's make ahead (`prepare_dispatch`) of the `VkPipeline` the dispatch would make at its
     /// first use, at its threadgroup size, threadgroup memory lengths, imageblock size and grid
     /// tiles. A value past rt's 32 bits makes nothing: the dispatch, or the length's or the
@@ -751,6 +756,9 @@ mod tests {
 
     /// `numbered_samplers.metal`'s functions, compiled by build.rs.
     const NUMBERED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/numbered_samplers.metallib"));
+
+    /// A kernel, a vertex and a fragment function that each store the address of their buffer 2.
+    const KEPT: &[u8] = include_bytes!("../../../../tests/shaders/kept_address.metallib");
 
     /// `optional_constant.metal`'s kernel, compiled by build.rs.
     const OPTIONAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/optional_constant.metallib"));
@@ -918,6 +926,13 @@ mod tests {
         assert_eq!(slots(&read), [Some(false); 2]);
         assert_eq!(slots(&first), [Some(false); 2]);
         assert_eq!(write.texture_slot_writes(u64::MAX), Some(false));
+        // It keeps no buffer's address; one that stores its slot 2's does.
+        assert_eq!(write.kept_addresses(), 0);
+        let kept = device.new_library(KEPT);
+        let kept = kept.expect("a metallib").expect("a library");
+        let kept = state(&kept.new_function("kept_kernel").expect("a function"));
+        assert_eq!(kept.kept_addresses(), 1 << 2);
+        drop(kept);
         drop(write);
 
         assert!(first.max_total_threads_per_threadgroup() > 0);

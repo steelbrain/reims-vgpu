@@ -54,7 +54,7 @@ use metal2vulkan::metal::{
     TessellationPartitionMode, VertexFormat, VertexStepFunction, Winding,
 };
 use metal2vulkan::pipeline::{
-    PrivateRenderState, TessellationDescriptor, VertexAttributeDescriptor,
+    PrivateRenderState, Stage, TessellationDescriptor, VertexAttributeDescriptor,
     VertexBufferLayoutDescriptor,
 };
 use metal2vulkan_runtime as rt;
@@ -803,6 +803,19 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         Some(writes(written, index))
     }
 
+    /// rt's answer, which its first call for the state and the stage takes from the function's
+    /// AIR, on this thread: every slot for a mesh state, of whose functions it knows none, and
+    /// none for a tile function, which no state has.
+    fn kept_addresses(&self, function: RenderFunction) -> u32 {
+        self.rt.kept_addresses(match function {
+            RenderFunction::Vertex => Stage::Vertex,
+            RenderFunction::Fragment => Stage::Fragment,
+            RenderFunction::Object => Stage::Object,
+            RenderFunction::Mesh => Stage::Mesh,
+            RenderFunction::Tile => return 0,
+        })
+    }
+
     /// The driver's creates of the state's main pipelines (its content's triangle or patch
     /// class, and the line or point class its `inputPrimitiveTopology` names), which rt's make of
     /// the state (`make`) leaves to `RenderPipelineState::finish_pipeline`, on this thread, as a
@@ -831,6 +844,10 @@ mod tests {
 
     /// `rounding.metal`'s functions, compiled by build.rs: `write_fragment` writes texture 0.
     const ROUNDING: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rounding.metallib"));
+
+    /// A vertex and a fragment function that each store the address of their buffer 2, and only
+    /// read through their buffer 0.
+    const KEPT: &[u8] = include_bytes!("../../../../tests/shaders/kept_address.metallib");
 
     /// A vertex function fed through a vertex descriptor: attribute 0 a `float2` position, 1 a
     /// normalized `uchar4` colour.
@@ -1075,6 +1092,30 @@ mod tests {
         assert_eq!(slot(RenderFunction::Fragment, 1), Some(false));
         assert_eq!(slot(RenderFunction::Vertex, 0), Some(false));
         drop(writer);
+
+        // A function that stores the address of its slot 2 may keep it, and no other's.
+        let keeps = (
+            function(KEPT, "kept_vertex"),
+            function(KEPT, "kept_fragment"),
+        );
+        for (vertex, fragment, want) in [
+            (&sweep, &write, [0, 0]),
+            (&keeps.0, &write, [1 << 2, 0]),
+            (&sweep, &keeps.1, [0, 1 << 2]),
+        ] {
+            let desc = RenderPipelineDesc {
+                label: None,
+                vertex,
+                fragment,
+                color0_pixel_format: 80,
+                resource_index: None,
+            };
+            let made = device.new_render_pipeline_state(&desc);
+            let made = made.expect("a render state").expect("a render state");
+            let kept = [RenderFunction::Vertex, RenderFunction::Fragment];
+            assert_eq!(kept.map(|function| made.kept_addresses(function)), want);
+            assert_eq!(made.kept_addresses(RenderFunction::Tile), 0);
+        }
 
         // A vertex descriptor, a blended attachment, a depth format and the guest's private state.
         let (vdesc, color) = (
