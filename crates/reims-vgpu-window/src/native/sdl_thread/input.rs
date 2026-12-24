@@ -271,6 +271,27 @@ impl Input {
         self.guest.is_locked()
     }
 
+    /// Whether any button is held, as the guest was told: a drag in progress.
+    pub(crate) fn buttons_held(&self) -> bool {
+        self.guest.buttons_held()
+    }
+
+    /// Whether the guest pointer last sent lies within reach of an edge of `image` showing
+    /// `mode`: where a guest drag is about to leave the window.
+    pub(crate) fn near_edge(&self, image: crate::geometry::Rect, mode: (u16, u16)) -> bool {
+        self.guest.near_edge(image, mode)
+    }
+
+    /// Lets the host's pointer go before the host's own drag takes it.
+    pub(crate) fn release_for_drag(&mut self) {
+        self.guest.release_for_drag();
+    }
+
+    /// The host's own drag of the guest's files ended: the guest's drag ends with it.
+    pub(crate) fn host_drag_ended(&mut self) {
+        self.guest.host_drag_ended();
+    }
+
     /// Whether the locked pointer drives the guest's own mouse.
     #[cfg(test)]
     pub(crate) fn drives_the_guest_s_mouse(&self) -> bool {
