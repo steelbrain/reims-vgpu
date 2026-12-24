@@ -158,8 +158,8 @@ private:
 	uint8_t record[RWL_AWDL_EVENT_MAX]; // the event being read
 
 	struct Counters {
-		uint32_t sent, dropped, received, refusedFrames, dry;
-		uint32_t heard, unheld, bad, clocks, starts, ends, late;
+		uint32_t sent, sentToOne, dropped, received, receivedByOne, refusedFrames, dry;
+		uint32_t heard, unheld, poolless, bad, clocks, starts, ends, late;
 		uint32_t templates, repeats, sends, heardOf, unheardOf, state;
 	} counters;
 	uint32_t requestCounts[kRwlnAwdlRequests];

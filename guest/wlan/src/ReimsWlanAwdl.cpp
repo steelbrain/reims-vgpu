@@ -314,7 +314,10 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 		const uint32_t length =
 		    carries ? rwlnTakeFrame(packet, side->transmitBuffer(ring.slot())) : 0;
 		if (length) {
-			one = one || !(side->transmitBuffer(ring.slot())[0] & 1);
+			if (!(side->transmitBuffer(ring.slot())[0] & 1)) {
+				one = true;
+				counters.sentToOne++;
+			}
 			ring.filled(length);
 			counters.sent++;
 		} else {
@@ -378,7 +381,10 @@ bool ReimsWlanAwdl::takeFrames()
 			counters.dry++; // lost, as on the air
 		else {
 			counters.received++;
-			one = one || !(frame[0] & 1);
+			if (!(frame[0] & 1)) {
+				one = true;
+				counters.receivedByOne++;
+			}
 		}
 		ring.taken();
 	}
@@ -497,10 +503,11 @@ void ReimsWlanAwdl::onFrame(const RwlHeader &header)
 		options.name = "ReimsWlanAwdl";
 		heardPool = IO80211DynamicBufferPool::withOptions(&options);
 	}
-	// Without a peer manager nobody would take the buffer.
-	IO80211Buffer *const buffer = heardPool && getP2PSkywalkPeerMgr() ? heardPool->getBuffer() : nullptr;
+	IO80211Buffer *const buffer = heardPool ? heardPool->getBuffer() : nullptr;
 	if (!buffer) {
 		counters.unheld++;
+		if (!heardPool)
+			counters.poolless++;
 		return;
 	}
 	buffer->writeBytes(0, body, length);
@@ -912,13 +919,14 @@ void ReimsWlanAwdl::report()
 		return;
 	snprintf(text, kSize,
 	         "wanted %u on %u state %u role %u clocks %u starts %u ends %u late %u heard %u unheld %u "
-	         "bad %u templates %u (%u bytes) repeats %u (%u bytes) sends %u ok %u not %u sent %u dropped "
-	         "%u received %u refused %u dry %u",
+	         "(no pool %u) bad %u templates %u (%u bytes) repeats %u (%u bytes) sends %u ok %u not %u sent %u dropped "
+	         "%u received %u refused %u dry %u; for one peer: sent %u received %u",
 	         wanted, on, counters.state, role.role, counters.clocks, counters.starts, counters.ends,
-	         counters.late, counters.heard, counters.unheld, counters.bad, counters.templates,
+	         counters.late, counters.heard, counters.unheld, counters.poolless,
+	         counters.bad, counters.templates,
 	         templateLength, counters.repeats, repeatLength, counters.sends, counters.heardOf,
 	         counters.unheardOf, counters.sent, counters.dropped, counters.received,
-	         counters.refusedFrames, counters.dry);
+	         counters.refusedFrames, counters.dry, counters.sentToOne, counters.receivedByOne);
 	setProperty("Awdl", text);
 	size_t at = 0;
 	text[0] = 0;
