@@ -1143,9 +1143,18 @@ impl Follower {
             vec![("ssid", Arg::Bytes(join.name.bytes()))],
         )];
         if let Some(key) = key {
-            let way = way(join.security).ok_or(JoinFailure::Security)?;
-            let mut security = vec![("key-mgmt", Arg::Text(way)), ("psk", Arg::Text(key))];
             let mixed = point.is_some_and(|(_, h)| h.network.security == Security::Wpa2Wpa3);
+            // A password that WPA2 takes too opens a network of both by whichever this radio has:
+            // the guest cannot tell that it has no WPA3.
+            let either =
+                mixed && matches!(join.key, Key::Password(_)) && (8..=63).contains(&key.len());
+            let security = if either {
+                Security::Wpa2Wpa3
+            } else {
+                join.security
+            };
+            let way = way(security).ok_or(JoinFailure::Security)?;
+            let mut security = vec![("key-mgmt", Arg::Text(way)), ("psk", Arg::Text(key))];
             if mixed && matches!(join.key, Key::Pmk(_)) {
                 // Without protected management frames NetworkManager offers no WPA3, which would
                 // be chosen here, and which takes the password that WPA2's key was made of.

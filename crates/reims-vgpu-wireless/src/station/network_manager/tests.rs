@@ -636,13 +636,18 @@ fn a_key_is_given_as_its_network_takes_it() {
         let frames = get("pmf").and_then(Value::number);
         (text("key-mgmt"), text("psk"), frames)
     };
-    let password = || Key::Password(Secret::new(b"correct horse"));
-    let sae = (Some("sae".into()), Some("correct horse".into()), None);
-    assert!(joined(WPA3, Security::Wpa3, password()) == sae);
-    assert!(joined(BOTH, Security::Wpa3, password()) == sae);
+    let password = |text: &str| Key::Password(Secret::new(text.as_bytes()));
+    let psk: Option<String> = Some("wpa-psk".into());
+    let sae: Option<String> = Some("sae".into());
+    let long = Some("correct horse".to_owned());
+    let alone = joined(WPA3, Security::Wpa3, password("correct horse"));
+    assert!(alone == (sae.clone(), long.clone(), None));
+    let both = joined(BOTH, Security::Wpa3, password("correct horse"));
+    assert!(both == (psk.clone(), long, None), "as the radio can");
+    let short = joined(BOTH, Security::Wpa3, password("horse"));
+    assert!(short == (sae, Some("horse".into()), None), "too short for WPA2");
     let hex = Some("01".repeat(32));
     let key = || Key::Pmk(Secret::new(&[1; 32]));
-    let psk: Option<String> = Some("wpa-psk".into());
     assert!(joined(WPA2, Security::Wpa2, key()) == (psk.clone(), hex.clone(), None));
     assert!(joined(BOTH, Security::Wpa2, key()) == (psk, hex, Some(1)));
     assert!(joined(0, Security::Open, Key::None) == (None, None, None));
