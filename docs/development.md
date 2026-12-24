@@ -200,17 +200,32 @@ This QEMU runs x86-64 VMs. An arm64 VM, the only kind a Mac runs, needs a `qemu-
 which `make qemu` doesn't build: [qemu.md](qemu.md), "arm64 guests: the device on Ambrosia", has the
 commands, and `REIMS_CTL_QEMU` names that one the same way.
 
+## reims-ctl's window
+
+`crates/reims-ctl-gui` draws reims-ctl's window with [iced](https://iced.rs) and its tiny-skia
+renderer, on the CPU: no GPU API is built into it. It holds no rule of reims-ctl's. The terminal
+interface's own state runs on a thread with no terminal (`crates/reims-ctl/src/tui/desktop.rs`), the
+window sends it what the person does, and it sends back what there is to show, only where that
+changed. So an option or question added to the terminal interface shows in the window too; a form's
+field that no page names is under "Other". While no VM runs and no work is under way, nothing wakes
+either thread; a text field that has the keyboard blinks its caret twice a second.
+
+`cargo run --features shots --bin shots -- DIR`, in that crate, draws every page into DIR as PNGs,
+light and dark, with no window. The window has no names for a screen reader, as iced gives none;
+`reims-ctl` in a terminal and its commands do all that the window does.
+
 ## Testing
 
 - **`cargo xtask check`** runs the lints, rustfmt, clippy and every unit test. Run it once before a
   branch that changes code merges.
 - **`make check-ctl`** runs reims-ctl's checks, which `cargo xtask check` does not reach:
   rustfmt, clippy and rustdoc, both for x86-64 Windows (`x86_64-pc-windows-gnullvm`) too, and the
-  tests, in each of reims-ctl's two workspaces, `crates/reims-ctl` and `crates/reims-restore` (with
-  reims-apfs), each by its own manifest, never through the library's workspace. The two for Windows
+  tests, in each of reims-ctl's three workspaces, `crates/reims-ctl`, `crates/reims-ctl-gui` and
+  `crates/reims-restore` (with reims-apfs), each by its own manifest, never through the library's
+  workspace. The two for Windows
   need MinGW's `x86_64-w64-mingw32-gcc` and `-ar` on the PATH (on a Mac, Homebrew's `mingw-w64`), for
   the C ring's build script compiles; where they are missing, the target says so and fails. Run it
-  once before a branch that changes either workspace merges.
+  once before a branch that changes one of them merges.
 - **Unit tests** sit beside the code. A test of the Vulkan platform runs on an rt device of the
   host's GPU ([testing.md](testing.md)).
 - **VM boots** are the only check of what a guest's frameworks choose and of QEMU's side of the C
@@ -298,8 +313,8 @@ nightly:
 - Each release has an archive per platform, `reims-vgpu-<version>-<platform>.tar.gz` (a `.zip` on
   Windows) for `linux-x86_64`, `linux-arm64`, `macos-arm64` and `windows-x86_64`, and
   `SHA256SUMS`. An archive is what `scripts/install-ctl.sh` installs on that platform's GitHub
-  runner, on Linux in Debian 13's container: `bin/` (reims-ctl, and reims-util
-  where x86-64 VMs run) and `qemu/`, the QEMU build with reims-vgpu's device, without the headers,
+  runner, on Linux in Debian 13's container: `bin/` (reims-ctl and reims-ctl-gui, and
+  reims-util where x86-64 VMs run) and `qemu/`, the QEMU build with reims-vgpu's device, without the headers,
   static libraries and pkg-config files its install holds for builds, which reims-ctl runs from
   beside its `bin/` (`crates/reims-ctl/src/install.rs`, `packed_qemu`). Beside them, at their
   paths in the checkout, is the guest's side that reims-ctl embeds, as files: the kext sets
@@ -649,7 +664,7 @@ Run from the repository root. `cargo xtask` is an alias for `cargo run --package
 cargo build --workspace
 cargo nextest run --workspace
 cargo xtask check          # the lints, rustfmt, clippy and every test (AGENTS.md says when)
-make check-ctl             # reims-ctl's and reims-restore's checks, in their own workspaces
+make check-ctl             # reims-ctl's, reims-ctl-gui's and reims-restore's checks
 cargo xtask dist           # target/dist-vulkan: the library, its header and reims-vgpu.pc,
                            # for a host that links it through pkg-config
 cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their record
