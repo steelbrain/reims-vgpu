@@ -42,8 +42,9 @@ prints (`where.exe reims-ctl` on Windows).
 
 Checkpoints and `suspend_vm` work for Intel Mac guests on Linux with an AMD or Intel GPU, and
 [known issues](known-issues.md#some-vms-cant-be-suspended) lists what can keep a VM from being
-saved. The VM stands still while a checkpoint is taken: 11 to 13 seconds, measured, for one with 8 GB
-of memory and little open.
+saved. The VM stands still while a checkpoint is taken: 11 to 13 seconds, measured, for one with 6 GB
+of memory and little open. A slow disk, or one that other programs keep busy, makes it longer: up to
+100 seconds, measured beside a build.
 
 It can't make a VM, change its settings, or delete a VM or a checkpoint that you or the client took,
 and it can't run a command on your computer. `reims-ctl snapshot delete` deletes a checkpoint while the VM is shut down. The
