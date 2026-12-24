@@ -31,7 +31,7 @@ static constexpr RwlnBlock kRwlnBlocks[] = {
     {0x05, 0x08, 0, false},    // POWERSAVE
     {0x08, 0x0c, 0, false},    // RATE
     {0x09, 0x0c, 0, false},    // BSSID
-    {0x0a, 0, 0x34, false},    // SCAN_REQ
+    {0x0a, 0, 0x50, false},    // SCAN_REQ, as far as its first channel
     {0x0b, 0x08, 0, false},    // SCAN_RESULT
     {0x0c, 0x10, 0, false},    // CARD_CAPABILITIES
     {0x0d, 0x08, 0, false},    // STATE

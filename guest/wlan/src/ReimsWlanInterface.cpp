@@ -203,6 +203,12 @@ bool ReimsWlanInterface::makeSources()
 	});
 	scanTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *owner, IOTimerEventSource *) {
 		auto *self = static_cast<ReimsWlanInterface *>(owner);
+#if RWLN_MACOS < 15
+		if (self->partDue) {
+			self->onScanDone(RWL_SCAN_OK);
+			return;
+		}
+#endif
 		if (self->scanId == 0)
 			return;
 		IOLog("ReimsWlan: the device left a scan unanswered (its state is %u)\n",
@@ -726,6 +732,11 @@ void ReimsWlanInterface::deviceFailed(const char *what)
 		scanId = 0;
 		onScanDone(RWL_SCAN_FAILED);
 	}
+#if RWLN_MACOS < 15
+	if (partDue)
+		onScanDone(RWL_SCAN_FAILED);
+	heardNetworks->cut();
+#endif
 }
 
 // True: it left events for the next pass.
@@ -848,7 +859,11 @@ void ReimsWlanInterface::onScanDone(uint32_t status)
 {
 	scanTimer->cancelTimeout();
 #if RWLN_MACOS < 15
-	heardNetworks->ends(status == RWL_SCAN_OK);
+	if (partDue)
+		heardNetworks->again();
+	else
+		heardNetworks->ends(status == RWL_SCAN_OK, uptimeMs());
+	partDue = false;
 #endif
 #if RWLN_SKYWALK
 	uint32_t failed = status == RWL_SCAN_OK ? 0 : 1;
@@ -1327,14 +1342,15 @@ void ReimsWlanInterface::counted(uint32_t request)
 
 #if RWLN_MACOS < 15
 // In ms since the start, as "Times": the requests to do something (r) by their names, a leave's
-// with its reason (l), the messages the driver posts (m) with two of their words, those the family
-// posts by itself (f), and the link's state set to up (u) and down (d).
+// with its reason (l), a scan's type, its number of channels with the first of them, and the length
+// of its name (s), the messages the driver posts (m) with two of their words, those the family posts
+// by itself (f), and the link's state set to up (u) and down (d).
 void ReimsWlanInterface::reportOrder()
 {
 #define RWLN_NAME(kind, method, argument) #method,
 	static const char *const kNames[] = {RWLN_REQUESTS(RWLN_NAME)};
 #undef RWLN_NAME
-	constexpr size_t kSize = 8192;
+	constexpr size_t kSize = 16384;
 	auto *text = static_cast<char *>(IOMallocZero(kSize));
 	if (!text)
 		return;

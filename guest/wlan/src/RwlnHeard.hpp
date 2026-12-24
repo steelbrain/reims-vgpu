@@ -5,6 +5,11 @@
  *
  * A scan's networks take the place of the last one's as the scan ends well, so macOS finds a whole
  * list at any time; a scan that failed or was given up leaves the ones it did not hear.
+ *
+ * These releases cut one scan into parts, each for a few channels or a single one, and ask for the
+ * next as one is done: macOS 13.7.8 made 7 of it, macOS 12.7.6 about 39. The device's scan has no
+ * channels to name: each is of all that the host's radio can hear, and a host that is connected may
+ * take seconds over it. So what follows closely on a scan that ended well is answered from that.
  */
 
 #pragma once
@@ -16,6 +21,13 @@
 
 struct RwlnHeard {
 	static constexpr uint32_t kMost = 128;
+	// How long after its end a scan answers for the same name, in ms: enough for all the parts of one
+	// scan, 39 at kPartMs each, and so short that a person who looks at the Wi-Fi menu sees a network
+	// that has just come up with macOS's next scan. It counts from the end of the device's scan, which
+	// no answer from it puts off.
+	static constexpr uint64_t kFreshMs = 5000;
+	// How long such an answer takes: about what a radio listens on a channel or two.
+	static constexpr uint32_t kPartMs = 100;
 
 	struct Network {
 		RwlNetwork network;
@@ -26,14 +38,21 @@ struct RwlnHeard {
 	Network networks[kMost];
 	uint32_t count;
 	uint32_t at; // the next one macOS is given
+	uint64_t whole;            // when the last scan ended, in ms; 0 where it did not end well
+	uint32_t name_length;      // the one name it looked for, 0 for every network
+	uint8_t name[RWL_SSID_MAX];
 
-	void begins()
+	void begins(const RwlScan &scan)
 	{
+		whole = 0;
+		name_length = scan.ssid_length;
+		memcpy(name, scan.ssid, sizeof(name));
 		for (uint32_t i = 0; i < count; i++)
 			networks[i].now = false;
 	}
-	void ends(bool well)
+	void ends(bool well, uint64_t now)
 	{
+		whole = well ? now : 0;
 		if (well) {
 			uint32_t kept = 0;
 			for (uint32_t i = 0; i < count; i++) {
@@ -47,6 +66,16 @@ struct RwlnHeard {
 		}
 		at = 0;
 	}
+	// Whether the last scan answers this one too, which looks for the same.
+	bool answers(const RwlScan &scan, uint64_t now) const
+	{
+		return whole != 0 && now - whole < kFreshMs && scan.ssid_length == name_length &&
+		       memcmp(scan.ssid, name, name_length) == 0;
+	}
+	// macOS is given all of it from the start.
+	void again() { at = 0; }
+	// macOS gave the scan up, which has not heard everything.
+	void cut() { whole = 0; }
 
 	// One access point's network (rwlnNetworkGood), in the place of what was known of it. Where
 	// there is no room, it takes the place of the weakest, or is left out as the weakest itself.
@@ -71,7 +100,11 @@ struct RwlnHeard {
 		memcpy(to.elements, elements, network.elements_length);
 	}
 
-	void clear() { count = at = 0; }
+	void clear()
+	{
+		count = at = 0;
+		whole = 0;
+	}
 
 	// The next one, null after the last; the one after that is the first again.
 	const Network *next()

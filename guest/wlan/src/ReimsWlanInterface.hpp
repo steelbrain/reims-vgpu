@@ -271,6 +271,7 @@ private:
 #endif
 #if RWLN_MACOS < 15
 	RwlnHeard *heardNetworks; // what macOS is given of a scan
+	bool partDue;             // a scan that the last one answers is owed its end
 #if !RWLN_SKYWALK
 	void tellUntilPower();
 	uint32_t tellings; // how often
@@ -278,7 +279,7 @@ private:
 #endif
 	uint32_t joinStatus;      // how the last join ended, 0 where it worked
 	// The last things macOS asked for and was told, in their order, for the registry.
-	static constexpr uint32_t kOrder = 128;
+	static constexpr uint32_t kOrder = 256;
 	struct {
 		uint64_t at;
 		uint32_t number, first, second;

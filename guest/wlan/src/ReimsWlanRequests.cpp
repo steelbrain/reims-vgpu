@@ -436,14 +436,27 @@ IOReturn ReimsWlanInterface::setSCAN_REQ(apple80211_scan_data *data)
 		return kIOReturnBadArgument;
 	memcpy(scan.ssid, reinterpret_cast<const uint8_t *>(data) + kRwlnScanName + 4,
 	       scan.ssid_length);
+#if RWLN_MACOS < 15
+	// Its type, its channels and the first of them, and the length of its name.
+	noted('s', rwlnGet<uint32_t>(data, 0x34),
+	      rwlnGet<uint32_t>(data, 0x44) << 16 | rwlnGet<uint32_t>(data, 0x4c), scan.ssid_length);
+#endif
 	return gated([this, &scan] {
+#if RWLN_MACOS < 15
+		if (heardNetworks->answers(scan, uptimeMs())) {
+			partDue = true;
+			scanTimer->setTimeoutMS(RwlnHeard::kPartMs);
+			return kIOReturnSuccess;
+		}
+#endif
 		const uint32_t id = nextId();
 		if (!post(&scan, RWL_REQUEST_SCAN, sizeof(scan), id))
 			return kIOReturnNotReady;
 		// It takes the place of one still running, whose networks no longer count.
 		scanId = id;
 #if RWLN_MACOS < 15
-		heardNetworks->begins();
+		partDue = false;
+		heardNetworks->begins(scan);
 #endif
 		scanTimer->setTimeoutMS(kScanMs);
 		counters.scans++;
@@ -465,7 +478,14 @@ IOReturn ReimsWlanInterface::setABORT_SCAN(apple80211_abort_scan *)
 			scanId = 0;
 			postBare(RWL_REQUEST_SCAN_STOP);
 			onScanDone(RWL_SCAN_OK);
+#if RWLN_MACOS < 15
+			heardNetworks->cut();
+#endif
 		}
+#if RWLN_MACOS < 15
+		if (partDue)
+			onScanDone(RWL_SCAN_OK);
+#endif
 		return kIOReturnSuccess;
 	});
 }
