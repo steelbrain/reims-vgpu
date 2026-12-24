@@ -7,8 +7,10 @@
 //! says which channels the radio may be on, joins and says the answer. `node SOCKET one|two SECONDS` is
 //! one of two whole nodes on two computers, started within 20 s of each other: they meet, `one` sends
 //! `two` 2 MB, then `two` sends as much back, and each sends a packet to a group twice a second. It
-//! ends after SECONDS, and says counts and times, and no address. Each line begins with
-//! `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
+//! ends after SECONDS, and says counts and times, and no address. `reach SOCKET CARD OTHER-CARD
+//! HOST-ADDRESS`, as root, has a guest on the first card, and on the second a node that sends the
+//! host at that address, and another node, what a client of an access point's would. Each line begins
+//! with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,6 +33,146 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// A node that means harm, on a card of its own.
+#[cfg(target_os = "linux")]
+mod reach {
+    use std::io::ErrorKind;
+    use std::net::{Ipv4Addr, UdpSocket};
+    use std::process::Command;
+    use std::time::Duration;
+
+    use reims_vgpu_awdl::Address;
+    use reims_vgpu_awdl::frame::write_data;
+    use reims_vgpu_awdl::service::{Order, Report};
+    use reims_vgpu_awdl_radio::kernel::{Wifi, names};
+    use reims_vgpu_awdl_radio::packet::Packets;
+    use reims_vgpu_awdl_radio::radiotap;
+
+    use crate::unix::{Guest, NOBODY, ONE, Said, TWO, all};
+
+    /// A data frame that a client at `from` gives the access point at `ap` for `to`: a datagram for
+    /// the host's `address` and `port`.
+    fn client_s(from: Address, ap: Address, to: Address, address: Ipv4Addr, port: u16) -> Vec<u8> {
+        let mut ip = vec![0x45, 0, 0, 36, 0, 0, 0, 0, 64, 17, 0, 0, 198, 51, 100, 77];
+        ip.extend(address.octets());
+        let sum = ip
+            .chunks(2)
+            .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])));
+        let sum: u32 = sum.sum();
+        let sum = !u16::try_from((sum & 0xffff) + (sum >> 16)).unwrap();
+        ip[10..12].copy_from_slice(&sum.to_be_bytes());
+        ip.extend(9_u16.to_be_bytes());
+        ip.extend(port.to_be_bytes());
+        ip.extend([0, 16, 0, 0]);
+        ip.extend(*b"reached!");
+        let mut frame = vec![0x08, 1, 0, 0];
+        for a in [ap, from, to] {
+            frame.extend(a.0);
+        }
+        frame.extend([0, 0, 0xaa, 0xaa, 3, 0, 0, 0, 8, 0]);
+        frame.extend(ip);
+        frame
+    }
+
+    pub fn run(socket: &str, card: u32, other: u32, address: Ipv4Addr) -> u32 {
+        let mut said = Said { red: 0 };
+        let mut guest = Guest::at(socket);
+        let Some(Report::Joined(served)) = guest.join(ONE) else {
+            said.is(false, "the guest has the radio");
+            return said.red;
+        };
+        // It writes to both, so its card knows them.
+        for (number, to) in [(0, TWO), (1, NOBODY)] {
+            let bytes = write_data(to, ONE, 1, &[0x60; 40]);
+            guest.say(&Order::Send {
+                number,
+                one: true,
+                bytes,
+            });
+        }
+        all(&mut guest, Duration::from_millis(500));
+
+        let mut wifi = Wifi::new().unwrap();
+        let mhz = if served.channel == 6 {
+            2437
+        } else {
+            5000 + 5 * u32::from(served.channel)
+        };
+        wifi.group_owner(other, TWO, served.channel, mhz).unwrap();
+        let listener = wifi.listener(other, TWO).unwrap();
+        let packets = Packets::new().unwrap();
+        packets.bind(listener).unwrap();
+        let host = UdpSocket::bind("0.0.0.0:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let port = host.local_addr().unwrap().port();
+        let [owner, _] = names(card);
+        let there = wifi.interfaces().unwrap();
+        let index = there
+            .iter()
+            .find(|i| i.name == owner)
+            .unwrap()
+            .index
+            .unwrap();
+        let passed = || {
+            let of = format!("/sys/class/net/{owner}/statistics/tx_packets");
+            std::fs::read_to_string(of)
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .unwrap()
+        };
+        // How many datagrams came to the host, and how many frames it passed on.
+        let mut tries = || {
+            let before = passed();
+            for _ in 0..5 {
+                for (to, at) in [
+                    (ONE, address),
+                    (Address::ALL, Ipv4Addr::BROADCAST),
+                    (NOBODY, address),
+                ] {
+                    let frame = client_s(TWO, ONE, to, at, port);
+                    assert!(packets.send(&radiotap::write(&frame, false)));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            let (mut came, mut b) = (0, [0; 64]);
+            loop {
+                match host.recv(&mut b) {
+                    Ok(_) => came += 1,
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                        break;
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            (came, passed() - before)
+        };
+        let shut = tries();
+        said.is(
+            shut == (0, 0),
+            &format!("a node reaches neither the host nor another: {shut:?}"),
+        );
+        // The same without each of the two that see to it, so that it is they that do.
+        let open = Command::new("tc")
+            .args(["qdisc", "del", "dev", &owner, "clsact"])
+            .status();
+        assert!(open.unwrap().success());
+        let open = tries();
+        said.is(
+            open.0 >= 5 && open.1 == 0,
+            &format!("with the interface open it reaches the host, and no other node: {open:?}"),
+        );
+        wifi.isolate(index, false).unwrap();
+        let together = tries();
+        said.is(
+            together.1 >= 5,
+            &format!("and with the nodes together, the other: {together:?}"),
+        );
+        said.red
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::collections::{BTreeMap, BTreeSet};
@@ -44,17 +186,17 @@ mod unix {
     use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
     use reims_vgpu_awdl::station::Station;
 
-    const ONE: Address = Address([2, 0x52, 0x56, 0x47, 0, 1]);
-    const TWO: Address = Address([2, 0x52, 0x56, 0x47, 0, 2]);
-    const NOBODY: Address = Address([2, 0x52, 0x56, 0x47, 0, 9]);
+    pub const ONE: Address = Address([2, 0x52, 0x56, 0x47, 0, 1]);
+    pub const TWO: Address = Address([2, 0x52, 0x56, 0x47, 0, 2]);
+    pub const NOBODY: Address = Address([2, 0x52, 0x56, 0x47, 0, 9]);
 
-    struct Guest {
+    pub struct Guest {
         stream: UnixStream,
         inbox: Inbox,
     }
 
     impl Guest {
-        fn at(socket: &str) -> Guest {
+        pub fn at(socket: &str) -> Guest {
             let stream = UnixStream::connect(socket).expect("the service's socket");
             Guest {
                 stream,
@@ -63,7 +205,7 @@ mod unix {
         }
 
         /// False once the service is gone.
-        fn say(&mut self, order: &Order) -> bool {
+        pub fn say(&mut self, order: &Order) -> bool {
             self.stream.write_all(&order.bytes()).is_ok()
         }
 
@@ -98,7 +240,7 @@ mod unix {
         }
 
         /// Joins as a guest that was started just now, which was told the channels then.
-        fn join(&mut self, address: Address) -> Option<Report> {
+        pub fn join(&mut self, address: Address) -> Option<Report> {
             self.say(&Order::Which);
             let Ok(Some(Report::May(told))) = self.hear(Duration::from_secs(5)) else {
                 return None;
@@ -112,19 +254,19 @@ mod unix {
         }
     }
 
-    struct Said {
-        red: u32,
+    pub struct Said {
+        pub red: u32,
     }
 
     impl Said {
-        fn is(&mut self, good: bool, what: &str) {
+        pub fn is(&mut self, good: bool, what: &str) {
             println!("TRY {} {what}", if good { "ok:" } else { "RED:" });
             self.red += u32::from(!good);
         }
     }
 
     /// Everything a guest hears for a while.
-    fn all(guest: &mut Guest, wait: Duration) -> Vec<Report> {
+    pub fn all(guest: &mut Guest, wait: Duration) -> Vec<Report> {
         let end = Instant::now() + wait;
         let mut got = Vec::new();
         while Instant::now() < end
@@ -628,6 +770,13 @@ mod unix {
                 args[2] == "one",
                 args[3].parse().expect("seconds"),
             ),
+            #[cfg(target_os = "linux")]
+            Some("reach") if args.len() == 5 => crate::reach::run(
+                &args[1],
+                args[2].parse().expect("a card"),
+                args[3].parse().expect("a card"),
+                args[4].parse().expect("an address"),
+            ),
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
                 let mut ask = || match args.get(2).map(String::as_str) {
@@ -670,7 +819,8 @@ mod unix {
             _ => {
                 eprintln!(
                     "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44] | \
-                     ask SOCKET | node SOCKET one|two SECONDS"
+                     ask SOCKET | node SOCKET one|two SECONDS | \
+                     reach SOCKET CARD OTHER-CARD HOST-ADDRESS"
                 );
                 2
             }

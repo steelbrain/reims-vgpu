@@ -14,11 +14,12 @@ cards() { # cards CHANNELS: two made-up cards that can be on this many channels 
   N0=${P0#phy} N1=${P1#phy} W0=$(ls /sys/class/ieee80211/"$P0"/device/net | head -1) W1=$(ls /sys/class/ieee80211/"$P1"/device/net | head -1)
   sleep 4; rh "cards $P0 $W0, $P1 $W1, on $1 channel(s) at once"
 }
+SHUTS='sch_ingress|cls_matchall|act_gact' # what the kernel loads to shut the group owner, and keeps: the one thing that stays
 look() { # what an administrator, and NetworkManager, has of the machine's network. Which card wpa_supplicant puts its own P2P device on as Wi-Fi is switched on again is chance.
   iw dev | grep -vE 'txpower|multicast|qsz|ifindex|wdev|^[[:space:]]+[0-9]' | awk '/^phy/{p = $0; next} /nterface/{if (l) print l; l = p} {l = l $0} END{print l}' | sed '/P2P-device/s/^phy#[0-9]*//; /P2P-device/s/addr [0-9a-f:]*//' | sort; ip -o link | sed 's/ qlen [0-9]*//'; ip address | grep inet; ip route show table all; ip rule
   nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device; nmcli -t -f NAME,UUID,ACTIVE connection; nmcli radio
   find /run/NetworkManager /var/lib/NetworkManager /etc/NetworkManager -type f ! -name timestamps ! -name seen-bssids ! -path '*/proc/*' -exec sha256sum {} + 2> /dev/null | sort -k2
-  ls /proc/sys/net/ipv6/conf; lsmod | awk 'NR > 1{print $1}' | sort; systemctl list-units --failed --plain --no-legend
+  ls /proc/sys/net/ipv6/conf; lsmod | awk 'NR > 1{print $1}' | grep -vxE "$SHUTS" | sort; systemctl list-units --failed --plain --no-legend
 }
 same() { # same CASE: as before within 5 s, and how long it took for the two interfaces
   local k t=; for k in $(seq 1 50); do
@@ -65,7 +66,8 @@ nmcli --wait 5 connection add save no type wifi con-name mine autoconnect no ssi
   ipv4.method manual ipv4.addresses 192.0.2.2/29 ipv4.never-default yes ipv6.method disabled > /dev/null
 cards 2
 nobody /rvg/reims-vgpu-awdl-radio --check; is "a plain user is told that the card can" [ $? = 0 ]
-systemctl reset-failed; look > before.txt
+sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 # so that this alone keeps nothing from the host
+systemctl reset-failed; look > before.txt; rh "loaded before: $(lsmod | grep -cE "^($SHUTS) ") of the 3 modules that shut an interface"
 service "$N0"; service "$N1"
 
 asks() { nobody /rvg/reims-vgpu-awdl-radio --check --guests "/run/awdl/$N0"; } # what the service says of its card, as its user asks it
@@ -84,6 +86,8 @@ nmcli -t -f DEVICE,TYPE,STATE device | sed 's/^/RH   /'; iw dev | grep -E 'Inter
 wait $T; r=$?; sed 's/^/RH   /' talk.txt; is "case 1: every frame went as it should" [ $r = 0 ]; same "case 1"
 try node "/run/awdl/$N0" one 40 > one.txt 2>&1 & T=$!; sleep 2; try node "/run/awdl/$N1" two 38 > two.txt 2>&1; r=$?; wait $T; r=$((r + $?)); sed 's/^/RH   /' one.txt two.txt
 is "case 1: two whole nodes, each its own program" [ $r = 0 ]; same "case 1, the nodes"
+rh "loaded after: $(lsmod | grep -cE "^($SHUTS) ") of the 3"
+/rvg/reims-vgpu-awdl-radio-try reach "/run/awdl/$N0" "$N0" "$N1" 198.51.100.2 > reach.txt 2>&1; r=$?; sed 's/^/RH   /' reach.txt; is "case 1: no node reaches the host" [ $r = 0 ]; same "case 1, the node that means harm"
 if [ -e wireless-tests ]; then
   chmod 755 wireless-tests; RVG_AWDL_SERVICES="/run/awdl/$N0 /run/awdl/$N1" nobody ./wireless-tests --ignored --exact awdl::tests::two_guests_meet_over_two_cards > tests.txt 2>&1
   grep -q '^test result: ok. 1 passed' tests.txt && ok "case 1: two devices of reims-wlan's meet" || { bad "case 1: two devices of reims-wlan's do not meet"; tail -20 tests.txt; }; same "case 1, the devices"

@@ -261,7 +261,7 @@ fn passes(e: &io::Error) -> bool {
         Some(e) => passing.contains(&e),
         None => matches!(
             e.kind(),
-            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+            io::ErrorKind::TimedOut | io::ErrorKind::Interrupted | io::ErrorKind::Unsupported
         ),
     }
 }
@@ -327,6 +327,8 @@ mod tests {
         // No answer of the kernel's in time, and a scan that something else ended.
         assert!(passes(&io::ErrorKind::TimedOut.into()));
         assert!(passes(&io::ErrorKind::Interrupted.into()));
+        // A kernel without what closes the link's interface to the host.
+        assert!(passes(&io::ErrorKind::Unsupported.into()));
         assert!(!passes(&io::ErrorKind::InvalidData.into()));
     }
 }

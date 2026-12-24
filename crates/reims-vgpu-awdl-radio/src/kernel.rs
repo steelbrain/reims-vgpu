@@ -21,6 +21,7 @@ mod command {
     pub const START_AP: u8 = 15;
     pub const NEW_STATION: u8 = 19;
     pub const DEL_STATION: u8 = 20;
+    pub const SET_BSS: u8 = 25;
     pub const TRIGGER_SCAN: u8 = 33;
     pub const NEW_SCAN_RESULTS: u8 = 34;
     pub const SCAN_ABORTED: u8 = 35;
@@ -39,6 +40,7 @@ mod given {
     pub const SSID: u16 = 52;
     pub const STA_FLAGS2: u16 = 67;
     pub const SURVEY_INFO: u16 = 84;
+    pub const AP_ISOLATE: u16 = 96;
     pub const HIDDEN_SSID: u16 = 126;
     pub const CHANNEL_WIDTH: u16 = 159;
     pub const SPLIT_WIPHY_DUMP: u16 = 174;
@@ -50,6 +52,12 @@ mod given {
 const FAMILIES: u16 = 16;
 /// A route message that changes an interface (RTM_NEWLINK).
 const CHANGE_LINK: u16 = 16;
+/// Route messages that give an interface a queue of traffic control's and that a filter
+/// (RTM_NEWQDISC, RTM_NEWTFILTER), and the flags by which nothing there is changed for them
+/// (NLM_F_CREATE, NLM_F_EXCL).
+const NEW_QUEUE: u16 = 36;
+const NEW_FILTER: u16 = 44;
+const ALONE: u16 = 0x600;
 /// An interface's flags: it is up, and asks for no one's address.
 const UP: u32 = 1;
 const NO_ARP: u32 = 0x80;
@@ -64,6 +72,40 @@ const NAME: &[u8] = b"DIRECT-";
 /// The two interfaces' names on the card numbered `card`: the group owner's and the listener's.
 pub fn names(card: u32) -> [String; 2] {
     [format!("rvg-awdl{card}"), format!("rvg-awdlmon{card}")]
+}
+
+/// The messages after which the interface numbered `index` passes nothing, in or out, whatever the
+/// host's firewall says: a queue of the kind clsact, and in each direction a filter that drops all
+/// (include/uapi/linux/pkt_sched.h, pkt_cls.h). They belong to the interface, and go with it.
+fn shut(index: u32) -> [(u16, Vec<u8>); 3] {
+    const QUEUE: u32 = 0xffff_0000;
+    const KIND: u16 = 1; // TCA_KIND
+    const OPTIONS: u16 = 2; // TCA_OPTIONS
+    const ACTIONS: u16 = 2; // TCA_MATCHALL_ACT
+    const PARAMETERS: u16 = 2; // TCA_GACT_PARMS
+    const DROP: u32 = 2; // TC_ACT_SHOT
+    // The first in line, and for every protocol.
+    let first = 1 << 16 | u32::from(3_u16.to_be());
+    let message = |handle: u32, parent: u32, info: u32, a: &Attributes| {
+        let head = [0, index, handle, parent, info].map(u32::to_ne_bytes);
+        [head.as_flattened(), a.bytes()].concat()
+    };
+    let what = [0, 0, DROP, 0, 0].map(u32::to_ne_bytes);
+    let drop = Attributes::default().with(KIND, b"gact\0").nest(
+        OPTIONS,
+        &Attributes::default().with(PARAMETERS, what.as_flattened()),
+    );
+    let all = Attributes::default().with(KIND, b"matchall\0").nest(
+        OPTIONS,
+        &Attributes::default().nest(ACTIONS, &Attributes::default().nest(1, &drop)),
+    );
+    let queue = Attributes::default().with(KIND, b"clsact\0");
+    [
+        (NEW_QUEUE, message(QUEUE, 0xffff_fff1, 0, &queue)),
+        // What comes in, and what goes out.
+        (NEW_FILTER, message(0, QUEUE | 0xfff2, first, &all)),
+        (NEW_FILTER, message(0, QUEUE | 0xfff3, first, &all)),
+    ]
 }
 
 /// The Wi-Fi questions' socket. The interfaces made through one are gone once it is closed.
@@ -181,11 +223,22 @@ impl Wifi {
         if Path::new("/proc/sys/net/ipv6").exists() {
             fs::write(off, "1")?;
         }
+        let mut route = Socket::new(libc::NETLINK_ROUTE)?;
+        // Nothing of the group owner's is the host's: nodes would reach the host through it, and
+        // each other. The guest's own frames go through the listener.
+        if kind == GROUP_OWNER {
+            for (kind, message) in shut(index) {
+                route.ask(kind, ALONE, &message).map_err(|e| {
+                    let why = "this kernel can't close the link's interface to the host";
+                    io::Error::new(ErrorKind::Unsupported, format!("{why}: {e}"))
+                })?;
+            }
+        }
         let mut link = vec![0; 4];
         link.extend(index.to_ne_bytes());
         link.extend((UP | NO_ARP).to_ne_bytes());
         link.extend((UP | NO_ARP).to_ne_bytes());
-        Socket::new(libc::NETLINK_ROUTE)?.ask(CHANGE_LINK, 0, &link)?;
+        route.ask(CHANGE_LINK, 0, &link)?;
         Ok(index)
     }
 
@@ -213,7 +266,20 @@ impl Wifi {
             .number(attribute::WIPHY_FREQ, mhz)
             .number(given::CHANNEL_WIDTH, 0);
         self.ask(command::START_AP, 0, &a)?;
+        self.isolate(index, true)?;
         Ok(index)
+    }
+
+    /// Whether the kernel leaves the nodes of the group owner numbered `owner` apart. By itself it
+    /// passes on what one sends for another.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn isolate(&mut self, owner: u32, apart: bool) -> io::Result<()> {
+        let a = Attributes::default()
+            .number(attribute::IFINDEX, owner)
+            .with(given::AP_ISOLATE, &[apart.into()]);
+        self.ask(command::SET_BSS, 0, &a).map(drop)
     }
 
     /// Makes the listener beside the group owner at `at`, and gives its number.
@@ -356,6 +422,26 @@ pub fn addresses() -> Vec<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interface_is_shut_by_messages_of_the_kernel_s_layout() {
+        let [(kind, queue), (_, came), (_, goes)] = shut(7);
+        assert_eq!((kind, queue.len()), (36, 20 + 12));
+        assert_eq!(queue[4..8], [7, 0, 0, 0]);
+        assert_eq!(queue[20..], *b"\x0b\0\x01\0clsact\0\0");
+        assert_eq!(came[12..16], 0xffff_fff2_u32.to_ne_bytes());
+        assert_eq!(goes[12..16], 0xffff_fff3_u32.to_ne_bytes());
+        assert_eq!(came[20..], goes[20..]);
+        let of = |bytes: &[u8], kind: u16| {
+            let found = read(bytes).find(|(k, _)| *k == kind);
+            found.expect("an attribute").1.to_vec()
+        };
+        assert_eq!(of(&came[20..], 1), b"matchall\0");
+        let action = of(&of(&of(&came[20..], 2), 2), 1);
+        assert_eq!(of(&action, 1), b"gact\0");
+        let what = of(&of(&action, 2), 2);
+        assert_eq!(what, [0, 0, 2, 0, 0].map(u32::to_ne_bytes).as_flattened());
+    }
 
     #[test]
     fn a_survey_s_time_sent_is_that_of_all_its_answers() {
