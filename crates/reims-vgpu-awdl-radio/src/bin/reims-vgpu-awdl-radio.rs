@@ -35,6 +35,7 @@ mod linux {
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
+    use std::sync::Arc;
 
     use reims_vgpu_awdl_radio::check;
     use reims_vgpu_awdl_radio::packet::{Packets, give_up_the_right};
@@ -129,7 +130,7 @@ mod linux {
         let waiting = listener.try_clone()?;
         let result = serve::run(Given {
             listener,
-            packets,
+            packets: Arc::new(packets),
             stop,
             card: args.card,
             state: std::env::var_os("STATE_DIRECTORY").map(PathBuf::from),

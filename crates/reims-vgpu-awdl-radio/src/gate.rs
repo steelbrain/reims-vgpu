@@ -2,7 +2,7 @@
 //! was taken over must get nothing out of it but the link's own frames.
 
 use reims_vgpu_awdl::Address;
-use reims_vgpu_awdl::frame::{self, Is};
+use reims_vgpu_awdl::frame::{self, Is, LONGEST_BODY};
 
 /// An action frame's type, and a data frame's without a priority: the two kinds that ends send.
 const KINDS: [u8; 2] = [0xd0, 0x08];
@@ -30,6 +30,13 @@ pub fn passes(bytes: &[u8], own: Address) -> Option<Address> {
         Is::Data(d) => (d.packets.first()?.0, d.from),
     };
     (from == own && to != own && to != Address([0; 6])).then_some(to)
+}
+
+/// Whether a frame heard is short enough for the guest's end, which ends the stream at a message
+/// that is longer than its longest: an action frame's head and longest body. A longer one is an
+/// aggregate, which nothing sends a node that says nothing of taking them.
+pub fn carried(frame: &[u8]) -> bool {
+    frame.len() <= LONGEST_BODY.saturating_add(24)
 }
 
 /// About how long a frame of `len` bytes keeps the air, with its acknowledgement, in microseconds:
@@ -63,6 +70,7 @@ impl Share {
 mod tests {
     use super::*;
     use reims_vgpu_awdl::frame::{NETWORK, begin_body, write_action, write_data};
+    use reims_vgpu_awdl::service::{Inbox, LONGEST, Report};
 
     const ME: Address = Address([2, 0, 0, 0, 0, 1]);
     const PEER: Address = Address([2, 0, 0, 0, 0, 2]);
@@ -102,6 +110,33 @@ mod tests {
         assert_eq!(changed(16, NETWORK.0[0] ^ 1), None, "another network");
         assert_eq!(changed(24, 4), None, "another vendor's or a public action");
         assert_eq!(changed(28, 9), None, "Apple's, but not the link's");
+    }
+
+    #[test]
+    fn no_frame_is_carried_that_the_guest_s_end_ends_the_stream_at() {
+        let taken = |bytes: Vec<u8>| {
+            let mut inbox = Inbox::default();
+            inbox.take(&bytes);
+            matches!(inbox.message(), Ok(Some(_)))
+        };
+        let message = |len: usize| {
+            let mut m = u32::try_from(len).unwrap().to_le_bytes().to_vec();
+            m.resize(len + 4, 0);
+            m
+        };
+        assert!(taken(message(LONGEST)) && !taken(message(LONGEST + 1)));
+        let heard = |len: usize| Report::Heard {
+            ago: u32::MAX,
+            exact: true,
+            signal: Some(-1),
+            bytes: vec![0; len],
+        };
+        let longest = (0..).take_while(|n| carried(&vec![0; *n])).last().unwrap();
+        assert_eq!(longest, 2328);
+        assert!(taken(heard(longest).bytes()));
+        for longer in [LONGEST, LONGEST + 1, 7935] {
+            assert!(!carried(&vec![0; longer]));
+        }
     }
 
     #[test]
