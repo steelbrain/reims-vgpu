@@ -68,6 +68,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxDisplayTable.hpp"
 #include "RgfxHiddenCursor.hpp"
 #include "RgfxKeptPosts.hpp"
+#include "RgfxModeTiming.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
 #include "RgfxPassWanted.hpp"
@@ -440,17 +441,6 @@ private:
 	using Modes = RgfxDisplayModes<IODetailedTimingInformationV2, kMaxModes>;
 	// The most display pipe clients served at once (RgfxPipeClients.hpp).
 	static constexpr UInt32 kMaxPipeClients = 8;
-
-	// A mode's timing: the active size with reduced blanking (VESA CVT's second reduced
-	// blanking: a fixed 80-pixel horizontal blank and at least 460 us of vertical blank),
-	// its pixel clock in 10 kHz steps, as an EDID carries it. getTimingInfoForDisplayMode
-	// gives it, and so do the arm64e front end's timing elements (publishMobileModes).
-	struct Timing {
-		UInt64 pixelClock;
-		UInt32 hActive, hBlank, hFront, hSync;
-		UInt32 vActive, vBlank, vFront, vSync;
-	};
-	static void timingFor(const Mode &mode, Timing *timing);
 
 	// The display's EDID: one base block, with no timings (rgfxDisplayEdid). makeEdid fills
 	// block `index` (0, the base) and returns false past it. Call with stateLock held.

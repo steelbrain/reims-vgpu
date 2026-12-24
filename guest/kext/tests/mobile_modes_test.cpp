@@ -104,18 +104,11 @@ void layouts()
 	}
 }
 
-// ReimsGraphics' Timing, as timingFor fills it: the reduced blanking of a mode.
-struct Timing {
-	uint64_t pixelClock;
-	uint32_t hActive, hBlank, hFront, hSync;
-	uint32_t vActive, vBlank, vFront, vSync;
-};
-
 void values()
 {
-	// 1920x1080 at 60 Hz as timingFor gives it: 80 pixels of horizontal blank (8 front, 32 sync),
+	// 1920x1080 at 60 Hz as rgfxModeTiming gives it: 80 pixels of horizontal blank (8 front, 32 sync),
 	// 31 lines of vertical blank (17 front, 8 sync, 6 back), 2000 x 1111 at 60 Hz.
-	const Timing t = {133320000, 1920, 80, 8, 32, 1080, 31, 17, 8};
+	const RgfxModeTiming t = rgfxModeTiming(RgfxMode{1, 1920, 1080, 60000});
 	const RgfxIOAVTimingData d = rgfxIOAVTimingData(t, 60000);
 	for (const Release &r : kReleases) {
 		for (uint32_t offset : r.refusedAtZero)
@@ -146,7 +139,7 @@ void values()
 	      "a fractional rate in 16.16", "59.94");
 
 	// A pixel clock past 32 bits is left to IOAVFamily.
-	const Timing huge = {5000000000ull, 16384, 80, 8, 32, 16384, 900, 886, 8};
+	const RgfxModeTiming huge = {5000000000ull, 16384, 80, 8, 32, 16384, 900, 886, 8};
 	const RgfxIOAVTimingData big = rgfxIOAVTimingData(huge, 120000);
 	check(big.pixelClock == 0, "a clock past 32 bits is 0", "16384");
 	check(big.axis[1].preciseSyncRate == 120 << 16, "its rate is still the device's", "16384");

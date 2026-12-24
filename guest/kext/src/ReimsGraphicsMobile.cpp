@@ -874,7 +874,8 @@ void setElementId(OSObject *element, uint32_t id, uint32_t score)
 // The display's modes as IOMobileFramebuffer.framework reads them, as the paravirtual display
 // publishes its own (RgfxMobileModes.hpp): ColorElements, the one colour mode, and TimingElements,
 // a timing for each mode the device lists, with the reduced blanking the x86-64 framebuffer's
-// detailed timing gives it (timingFor) at the device's rate, and the colour mode as its ColorModes.
+// detailed timing gives it (rgfxModeTiming) at the device's rate, and the colour mode as its
+// ColorModes.
 // WindowServer sets one of them with set_digital_out_mode where it has two to pick from. None on a
 // release whose class is not known (rgfxLegacySwapLayoutOf), which begins no swap: an element's ID
 // and score are written at offsets known on the listed releases alone (RgfxMobileModes.hpp).
@@ -909,8 +910,7 @@ void ReimsGraphics::publishMobileModes()
 	uint32_t published = 0;
 	for (uint32_t i = 0; i < count; i++) {
 		const RgfxMobileTiming &t = timings[i];
-		Timing timing;
-		timingFor(t.mode, &timing);
+		const RgfxModeTiming timing = rgfxModeTiming(t.mode);
 		const RgfxIOAVTimingData data = rgfxIOAVTimingData(timing, t.mode.refreshMhz);
 		OSObject *element = rgfxIOAVTimingWithData(&data, kRgfxIOAVStandardType,
 		                                           kRgfxIOAVTimingStandard);

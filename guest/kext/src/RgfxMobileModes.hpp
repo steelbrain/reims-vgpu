@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "RgfxDisplayModes.hpp"
+#include "RgfxModeTiming.hpp"
 
 // IOAVFamily's IOAVVideoTimingData, the 0x50 bytes IOAVVideoTimingElement's withData copies into the
 // element it makes. Each field is named by the key IOAVVideoTimingElement's copyProperties, or
@@ -142,15 +143,14 @@ inline bool rgfxMobileModeFor(uint32_t colorId, uint32_t timingId, const RgfxMod
 	return false;
 }
 
-// A mode's IOAVVideoTimingData, from its timing `t` (ReimsGraphics' Timing: the reduced blanking
+// A mode's IOAVVideoTimingData, from its timing `t` (RgfxModeTiming: the reduced blanking
 // the x86-64 framebuffer's detailed timing gives the same mode, its pixel clock in hertz) and the
 // device's rate, `refreshMhz` thousandths of a hertz. The vertical rate is the device's own; the
 // horizontal one is the line rate the pixel clock gives, as IOAVVideoTimingUpdateSyncRates rounds
 // it. A pixel clock past 32 bits is left 0, from which IOAVFamily works it out of the vertical rate
 // and the totals. The sync polarities, aspect ratio and scan information are 0, as the paravirtual
 // display leaves them.
-template <typename Timing>
-inline RgfxIOAVTimingData rgfxIOAVTimingData(const Timing &t, uint32_t refreshMhz)
+inline RgfxIOAVTimingData rgfxIOAVTimingData(const RgfxModeTiming &t, uint32_t refreshMhz)
 {
 	RgfxIOAVTimingData d = {};
 	const uint32_t hTotal = t.hActive + t.hBlank;

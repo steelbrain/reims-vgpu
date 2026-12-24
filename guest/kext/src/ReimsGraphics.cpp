@@ -1716,7 +1716,7 @@ UInt32 ReimsGraphics::refreshMhzOf(const IODetailedTimingInformationV2 &t)
 {
 	UInt64 total = static_cast<UInt64>(t.horizontalActive + t.horizontalBlanking) *
 	               (t.verticalActive + t.verticalBlanking);
-	return total ? static_cast<UInt32>((t.pixelClock * 1000 + total / 2) / total) : 0;
+	return rgfxTimingRefreshMhz(t.pixelClock, total);
 }
 
 ReimsGraphics::Mode ReimsGraphics::nativeMode(const Mode &m) const
@@ -3168,7 +3168,7 @@ IOReturn ReimsGraphics::setStartupDisplayMode(IODisplayModeID displayMode, IOInd
 	return ok ? kIOReturnSuccess : noSuchMode(RgfxModeCall::SetStartupMode);
 }
 
-// Each mode is a fixed-rate panel's, with the timing timingFor gives it.
+// Each mode is a fixed-rate panel's, with the timing rgfxModeTiming gives it.
 IOReturn ReimsGraphics::getTimingInfoForDisplayMode(IODisplayModeID displayMode,
                                                     IOTimingInformation *info)
 {
@@ -3192,8 +3192,7 @@ IOReturn ReimsGraphics::getTimingInfoForDisplayMode(IODisplayModeID displayMode,
 		info->detailedInfo.v2 = given;
 		return kIOReturnSuccess;
 	}
-	Timing timing;
-	timingFor(m, &timing);
+	const RgfxModeTiming timing = rgfxModeTiming(m);
 	bzero(info, sizeof(*info));
 	info->appleTimingID = kIOTimingIDApple_FixedRateLCD;
 	info->flags = kIODetailedTimingValid;
@@ -3420,38 +3419,7 @@ IOReturn ReimsGraphics::setAttributeForConnection(IOIndex connectIndex, IOSelect
 	}
 }
 
-// MARK: - The display's timings (both front ends: arm64e's modes too) and EDID
-#endif // defined(__x86_64__)
-void ReimsGraphics::timingFor(const Mode &mode, Timing *t)
-{
-	// Reduced blanking: 80 pixels of horizontal blank (8 front porch, 32 sync), and enough
-	// lines of vertical blank to last 460 us at the mode's rate, at least the sync's 8 and
-	// the back porch's 6 and one front porch line. 460 us is the fraction
-	// refreshMhz * 460 / 1e9 of a frame, so the blank is vActive * f / (1 - f) lines.
-	t->hActive = mode.width;
-	t->hBlank = 80;
-	t->hFront = 8;
-	t->hSync = 32;
-	t->vActive = mode.height;
-	t->vSync = 8;
-	UInt64 blankPart = static_cast<UInt64>(mode.refreshMhz) * 460;
-	UInt64 activePart = 1000000000ull > blankPart ? 1000000000ull - blankPart : 1;
-	UInt64 vBlank = (static_cast<UInt64>(mode.height) * blankPart + activePart - 1) / activePart;
-	if (vBlank < 8 + 6 + 1)
-		vBlank = 8 + 6 + 1;
-	t->vBlank = static_cast<UInt32>(vBlank);
-	t->vFront = t->vBlank - t->vSync - 6;
-	UInt64 total = static_cast<UInt64>(t->hActive + t->hBlank) * (t->vActive + t->vBlank);
-	UInt64 clock = total * mode.refreshMhz / 1000;
-	// macOS takes the display's rate from this timing: CVDisplayLink's nominal period is
-	// IOFBCurrentPixelCount / IOFBCurrentPixelClock (measured on an x86 Mac's 60 Hz panel:
-	// 6225200 / 373510000 s, a nominal period of 16666755 ns), and WebKit rounds that
-	// period's inverse to whole frames a second to pick its pages' rate. Rounding the clock
-	// to 10 kHz moves the rate by at most 5 kHz over the frame's pixels, far below the
-	// half hertz that would change WebKit's whole number.
-	t->pixelClock = (clock + 5000) / 10000 * 10000;
-}
-#if defined(__x86_64__)
+// MARK: - The display's EDID
 // The EDID is one base block, made from the display's id, its host screen's scale and its native
 // mode's size (RgfxDisplayIdentity.hpp).
 bool ReimsGraphics::makeEdid(UInt32 index, UInt8 *b) const
