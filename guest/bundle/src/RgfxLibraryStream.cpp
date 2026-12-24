@@ -14,19 +14,23 @@
 #include "RgfxRegion.hpp"
 #include "RgfxSerializer.hpp"
 
-RgfxStagingShape rgfxStagingShape(uint64_t length, uint64_t chunkMax)
+RgfxStagingShape rgfxStagingShape(uint64_t length, uint64_t chunkMax, uint32_t blocksMax)
 {
 	const uint64_t chunks = (length + chunkMax - 1) / chunkMax;
 	const uint64_t even = (length + chunks - 1) / chunks;
 	RgfxStagingShape s = {};
 	s.chunk = (even + kRgfxStagingPage - 1) / kRgfxStagingPage * kRgfxStagingPage;
-	s.blocks = chunks > 1 ? 2 : 1;
+	s.blocks = chunks < blocksMax ? static_cast<uint32_t>(chunks) : blocksMax;
 	s.bytes = kRgfxStagingPage + s.blocks * s.chunk;
 	return s;
 }
 
-bool rgfxStagingSmaller(uint64_t *chunkMax)
+bool rgfxStagingSmaller(uint64_t *chunkMax, uint32_t *blocksMax)
 {
+	if (*blocksMax > 2) {
+		*blocksMax = 2;
+		return true;
+	}
 	if (*chunkMax <= kRgfxStagingPage)
 		return false;
 	const uint64_t next = *chunkMax / 4;
@@ -66,11 +70,11 @@ namespace {
 struct Window {
 	uint64_t offset = 0;
 	RgfxStagingShape shape = {};
-	uint64_t blockOffset[2] = {};
-	volatile uint8_t *block[2] = {};
-	uint64_t ackOffset[2] = {};
-	volatile uint64_t *ack[2] = {};
-	uint64_t expected[2] = {};
+	uint64_t blockOffset[kRgfxStagingBlocks] = {};
+	volatile uint8_t *block[kRgfxStagingBlocks] = {};
+	uint64_t ackOffset[kRgfxStagingBlocks] = {};
+	volatile uint64_t *ack[kRgfxStagingBlocks] = {};
+	uint64_t expected[kRgfxStagingBlocks] = {};
 };
 
 // Streams in the process go one at a time, so it holds one window at most.
@@ -87,11 +91,12 @@ uint64_t g_nextToken = 1;
 bool makeWindow(RgfxRegion &region, uint64_t length, Window *w)
 {
 	uint64_t chunkMax = kRgfxStagingChunkMax;
+	uint32_t blocksMax = kRgfxStagingBlocks;
 	uint64_t lastBytes = 0;
 	do {
-		const RgfxStagingShape s = rgfxStagingShape(length, chunkMax);
+		const RgfxStagingShape s = rgfxStagingShape(length, chunkMax, blocksMax);
 		if (s.bytes == lastBytes)
-			continue; // a library smaller than the chunk: the same window again
+			continue; // a library of fewer chunks than that: the same window again
 		lastBytes = s.bytes;
 		// The chunks, which the process only writes, past the acks' page, which it reads:
 		// write-combined where the kext maps parts so.
@@ -101,14 +106,14 @@ bool makeWindow(RgfxRegion &region, uint64_t length, Window *w)
 			continue;
 		w->offset = b.offset;
 		w->shape = s;
-		for (uint32_t i = 0; i < 2; i++) {
+		for (uint32_t i = 0; i < s.blocks; i++) {
 			w->ackOffset[i] = b.offset + 64 * static_cast<uint64_t>(i);
 			w->ack[i] = reinterpret_cast<volatile uint64_t *>(b.ptr + 64 * i);
 			__atomic_store_n(w->ack[i], 0, __ATOMIC_RELEASE);
 			w->blockOffset[i] = b.offset + kRgfxStagingPage + s.chunk * i;
 			w->block[i] = b.ptr + kRgfxStagingPage + s.chunk * i;
 		}
-		if (s.chunk < rgfxStagingShape(length, kRgfxStagingChunkMax).chunk) {
+		if (s.chunk < rgfxStagingShape(length, kRgfxStagingChunkMax, 2).chunk) {
 			static std::atomic<bool> logged{false};
 			if (!logged.exchange(true))
 				os_log(rgfxLog(),
@@ -117,13 +122,13 @@ bool makeWindow(RgfxRegion &region, uint64_t length, Window *w)
 				       (unsigned long long)length, (unsigned long long)s.chunk);
 		}
 		return true;
-	} while (rgfxStagingSmaller(&chunkMax));
+	} while (rgfxStagingSmaller(&chunkMax, &blocksMax));
 	static std::atomic<bool> logged{false};
 	if (!logged.exchange(true))
 		os_log_error(rgfxLog(),
 		             "RGFX: no room in the region for a library's staging window, even of %llu "
 		             "bytes: the library of %llu bytes is not made (logged once)",
-		             (unsigned long long)rgfxStagingShape(length, kRgfxStagingPage).bytes,
+		             (unsigned long long)rgfxStagingShape(length, kRgfxStagingPage, 2).bytes,
 		             (unsigned long long)length);
 	return false;
 }

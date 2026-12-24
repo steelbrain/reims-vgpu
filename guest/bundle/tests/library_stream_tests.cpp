@@ -205,40 +205,45 @@ Run stream(uint64_t length, uint64_t regionBytes, uint64_t largest, uint64_t lat
 	return run;
 }
 
-// The window's shape: one chunk block for a library that fits a chunk, two for more, each chunk
-// the library split evenly in whole pages, so the window is never more than the library and three
-// pages; smaller chunk sizes in turn, down to a page.
+// The window's shape: a chunk block for each chunk of a library, up to kRgfxStagingBlocks, each
+// chunk the library split evenly in whole pages, so the window is never more than the library and
+// five pages; where the region refuses it, two blocks, then smaller chunks in turn, down to a page.
 void test_staging_shapes()
 {
-	RgfxStagingShape s = rgfxStagingShape(12296, kRgfxStagingChunkMax); // Photo Booth's library
+	constexpr uint32_t kBlocks = kRgfxStagingBlocks;
+	RgfxStagingShape s = rgfxStagingShape(12296, kRgfxStagingChunkMax, kBlocks); // Photo Booth's
 	CHECK(s.chunk == 4 * kPage && s.blocks == 1 && s.bytes == 5 * kPage);
-	s = rgfxStagingShape(kPage, kRgfxStagingChunkMax);
+	s = rgfxStagingShape(kPage, kRgfxStagingChunkMax, kBlocks);
 	CHECK(s.chunk == kPage && s.blocks == 1 && s.bytes == 2 * kPage);
-	s = rgfxStagingShape(kRgfxStagingChunkMax, kRgfxStagingChunkMax);
+	s = rgfxStagingShape(kRgfxStagingChunkMax, kRgfxStagingChunkMax, kBlocks);
 	CHECK(s.chunk == kRgfxStagingChunkMax && s.blocks == 1);
-	s = rgfxStagingShape(3 * kMiB, kRgfxStagingChunkMax); // two chunks of 1.5 MiB
+	s = rgfxStagingShape(3 * kMiB, kRgfxStagingChunkMax, kBlocks); // two chunks of 1.5 MiB
 	CHECK(s.chunk == 3 * kMiB / 2 && s.blocks == 2 && s.bytes == kPage + 3 * kMiB);
-	s = rgfxStagingShape(160000000, kRgfxStagingChunkMax); // QuartzCore's: 77 chunks
-	CHECK(s.blocks == 2 && s.chunk <= kRgfxStagingChunkMax && 77 * s.chunk >= 160000000 &&
+	s = rgfxStagingShape(6 * kMiB, kRgfxStagingChunkMax, kBlocks);
+	CHECK(s.chunk == 2 * kMiB && s.blocks == 3 && s.bytes == kPage + 6 * kMiB);
+	s = rgfxStagingShape(160000000, kRgfxStagingChunkMax, kBlocks); // QuartzCore's: 77 chunks
+	CHECK(s.blocks == 4 && s.chunk <= kRgfxStagingChunkMax && 77 * s.chunk >= 160000000 &&
 	      76 * s.chunk < 160000000);
-	CHECK(s.bytes <= kPage + 4 * kMiB); // the most of the region any library's window takes
+	CHECK(s.bytes <= kPage + 8 * kMiB); // the most of the region any library's window takes
 	for (uint64_t length = 1; length < 300 * kMiB; length = length * 3 + 7) {
-		for (uint64_t max = kRgfxStagingChunkMax;;) {
-			const RgfxStagingShape t = rgfxStagingShape(length, max);
+		uint64_t max = kRgfxStagingChunkMax;
+		uint32_t blocks = kBlocks;
+		do {
+			const RgfxStagingShape t = rgfxStagingShape(length, max, blocks);
+			const uint64_t chunks = (length + t.chunk - 1) / t.chunk;
 			CHECK(t.chunk % kPage == 0 && t.chunk >= kPage && t.chunk <= max);
-			CHECK(t.blocks == (length > t.chunk ? 2u : 1u));
+			CHECK(t.blocks == (chunks < blocks ? chunks : blocks));
 			CHECK(t.bytes == kPage + t.blocks * t.chunk);
-			CHECK(t.bytes <= length + 3 * kPage || t.bytes <= kPage + 2 * max);
-			if (!rgfxStagingSmaller(&max))
-				break;
-		}
+			CHECK(t.bytes <= length + 5 * kPage && t.bytes <= kPage + blocks * max);
+		} while (rgfxStagingSmaller(&max, &blocks));
 	}
 	uint64_t max = kRgfxStagingChunkMax;
-	std::vector<uint64_t> sizes = {max};
-	while (rgfxStagingSmaller(&max))
-		sizes.push_back(max);
-	CHECK((sizes == std::vector<uint64_t>{2 * kMiB, 512 * 1024, 128 * 1024, 32 * 1024, 8 * 1024,
-	                                      kPage}));
+	uint32_t blocks = kBlocks;
+	std::vector<uint64_t> sizes = {blocks * max};
+	while (rgfxStagingSmaller(&max, &blocks))
+		sizes.push_back(blocks * max);
+	CHECK((sizes == std::vector<uint64_t>{8 * kMiB, 4 * kMiB, kMiB, 256 * 1024, 64 * 1024,
+	                                      16 * 1024, 2 * kPage}));
 }
 
 // A library through a window made for it: the window is its size, not a process-long one, and
@@ -251,22 +256,24 @@ void test_window_made_and_given_back()
 	CHECK(small.gives.size() == 1 && small.heldAfter == 0);
 	CHECK(small.host.chunks.size() == 1 && small.host.chunks[0].byte_length == 12296);
 
-	Run big = stream(5 * kMiB, 128 * kMiB, ~0ull); // three chunks through two blocks
+	Run big = stream(11 * kMiB, 128 * kMiB, ~0ull); // six chunks through four blocks
 	CHECK(big.ok && big.status == RGFX_STATUS_OK);
-	const RgfxStagingShape s = rgfxStagingShape(5 * kMiB, kRgfxStagingChunkMax);
-	CHECK((big.takes == std::vector<uint64_t>{s.bytes}) && s.blocks == 2);
-	CHECK(big.host.chunks.size() == 3 && big.gives.size() == 1 && big.heldAfter == 0);
-	// The two blocks in turn, each ack slot in the window's first page.
-	CHECK(big.host.chunks[0].region_offset != big.host.chunks[1].region_offset);
-	CHECK(big.host.chunks[0].region_offset == big.host.chunks[2].region_offset);
-	CHECK(big.host.chunks[0].ack_offset == big.host.chunks[2].ack_offset);
-	CHECK(big.host.chunks[1].ack_offset - big.host.chunks[0].ack_offset == 64);
-	CHECK(big.host.chunks[2].ack_value > big.host.chunks[1].ack_value);
+	const RgfxStagingShape s =
+	    rgfxStagingShape(11 * kMiB, kRgfxStagingChunkMax, kRgfxStagingBlocks);
+	CHECK((big.takes == std::vector<uint64_t>{s.bytes}) && s.blocks == 4);
+	CHECK(big.host.chunks.size() == 6 && big.gives.size() == 1 && big.heldAfter == 0);
+	// The four blocks in turn, each ack slot in the window's first page.
+	for (size_t i = 1; i < big.host.chunks.size(); i++) {
+		const RgfxLibraryFromRegion &c = big.host.chunks[i], &first = big.host.chunks[0];
+		CHECK(c.region_offset == first.region_offset + i % 4 * s.chunk);
+		CHECK(c.ack_offset == first.ack_offset + i % 4 * 64);
+		CHECK(c.ack_value > big.host.chunks[i - 1].ack_value);
+	}
 }
 
-// Where the region refuses the window, smaller chunks are asked for in turn, and the library still
-// streams whole; a region with no room even for page-sized chunks refuses the library, holding
-// nothing.
+// Where the region refuses the window, one of two blocks and then smaller chunks are asked for in
+// turn, and the library still streams whole; a region with no room even for page-sized chunks
+// refuses the library, holding nothing.
 void test_window_falls_back()
 {
 	Run frag = stream(10 * kMiB, 128 * kMiB, 80 * 1024); // gaps of 80 KiB at most
@@ -275,6 +282,11 @@ void test_window_falls_back()
 	for (size_t i = 1; i < frag.takes.size(); i++)
 		CHECK(frag.takes[i] < frag.takes[i - 1]);
 	CHECK(frag.host.chunks.size() > 2 && frag.gives.size() == 1 && frag.heldAfter == 0);
+
+	Run half = stream(10 * kMiB, 128 * kMiB, 5 * kMiB); // room for two chunks of 2 MiB, not four
+	CHECK(half.ok && half.host.chunks.size() == 5 && half.heldAfter == 0);
+	CHECK((half.takes == std::vector<uint64_t>{kPage + 8 * kMiB, kPage + 4 * kMiB}));
+	CHECK(half.host.chunks[0].region_offset == half.host.chunks[2].region_offset);
 
 	Run tiny = stream(12296, 128 * kMiB, 3 * kPage); // a page of acks and one page a chunk
 	CHECK(tiny.ok && tiny.host.chunks.size() == 4 && tiny.takes.back() == 3 * kPage);

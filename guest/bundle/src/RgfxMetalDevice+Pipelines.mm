@@ -201,7 +201,7 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 				usleep(kLibraryRetrySleepUs);
 		}
 	} else {
-		// Streamed through the process's double-buffered staging window.
+		// Streamed through a staging window made for it.
 		lib = [RgfxLibrary libraryStreamingBytes:bytes
 		                                  length:length
 		                                     key:keyed ? key : nullptr

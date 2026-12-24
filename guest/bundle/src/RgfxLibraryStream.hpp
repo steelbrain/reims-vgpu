@@ -2,18 +2,19 @@
  * RgfxLibraryStream: a library too large for one ring message, streamed to the host in chunks
  * (RGFX_CMD_LIBRARY_FROM_REGION) through a staging window of the device region.
  *
- * THE WINDOW. One block of the region: a page of ack slots (one a cache line), then one chunk
- * block, or two used in turn where the library takes more than one chunk, so the copy of one
- * chunk overlaps the host's copy-out of the one before. The host writes a block's ack slot once
- * it has copied its chunk out, and the block is written again only then. The window is made for
- * one stream, sized to its library: chunks of the library split evenly into as few chunks of at
- * most kRgfxStagingChunkMax as hold it, each a whole number of pages, so a window is never more
- * than the library and three pages. It goes back to the region once the host has copied out every
+ * THE WINDOW. One block of the region: a page of ack slots (one a cache line), then a chunk block
+ * for each chunk the library takes, up to kRgfxStagingBlocks used in turn, so the copy of one
+ * chunk overlaps the host's copy-out of those before it, and the host still has chunks to copy
+ * while the stream sleeps for an ack. The host writes a block's ack slot once it has copied its
+ * chunk out, and the block is written again only then. The window is made for one stream, sized
+ * to its library: chunks of the library split evenly into as few chunks of at most
+ * kRgfxStagingChunkMax as hold it, each a whole number of pages, so a window is never more than
+ * the library and five pages. It goes back to the region once the host has copied out every
  * chunk, so a process holds no window between streams.
  *
- * Where the region has no room for that window, smaller chunks are asked for, down to a page
- * each, so a library is streamed while any room for a window of two pages and an ack page is
- * left; only then is it refused.
+ * Where the region has no room for that window, one of two blocks is asked for, then smaller
+ * chunks, down to a page each, so a library is streamed while any room for a window of two pages
+ * and an ack page is left; only then is it refused.
  *
  * Streams are serialised in the process, so it holds at most one window at a time.
  *
@@ -47,15 +48,17 @@ class RgfxSerializer;
 
 /// A page: the ack slots' block and the unit every chunk is a multiple of.
 constexpr uint64_t kRgfxStagingPage = 0x1000;
-/// The most bytes one chunk carries: 2 MiB, so no window is more than 4 MiB and its ack page. The
+/// The most bytes one chunk carries: 2 MiB, so no window is more than 8 MiB and its ack page. The
 /// kext zeroes a window before the process has it, and the host makes each page of the region's as
 /// it is first touched, which the stream waits for: with windows as large as their library, up to
 /// 64 MiB, 14 to 54 MiB of the region were first touched in a boot, in 1.5 to 265 ms (30 boots of
 /// macOS 11 to 26 on a Radeon 780M and an RTX 3090 host).
 constexpr uint64_t kRgfxStagingChunkMax = 2ull << 20;
+/// The most chunk blocks a window holds.
+constexpr uint32_t kRgfxStagingBlocks = 4;
 
-/// A staging window's shape: its chunks' size, how many chunk blocks it holds (1 or 2), and its
-/// bytes, the ack page with them.
+/// A staging window's shape: its chunks' size, how many chunk blocks it holds (1 to
+/// kRgfxStagingBlocks), and its bytes, the ack page with them.
 struct RgfxStagingShape {
 	uint64_t chunk;
 	uint32_t blocks;
@@ -64,14 +67,14 @@ struct RgfxStagingShape {
 
 /// The shape of the window that streams `length` bytes (more than 0) in chunks of at most
 /// `chunkMax` bytes (a multiple of a page, at least one): as few chunks as hold the library,
-/// split evenly and rounded up to whole pages, and a second block only where there are two or
-/// more.
-RgfxStagingShape rgfxStagingShape(uint64_t length, uint64_t chunkMax);
+/// split evenly and rounded up to whole pages, and a block for each, up to `blocksMax`.
+RgfxStagingShape rgfxStagingShape(uint64_t length, uint64_t chunkMax, uint32_t blocksMax);
 
-/// The chunk sizes a stream asks for in turn where the region refuses the window before: from
-/// kRgfxStagingChunkMax down to a page, each a quarter of the one before. `*chunkMax` becomes the
-/// next; false after the last.
-bool rgfxStagingSmaller(uint64_t *chunkMax);
+/// What a stream asks for in turn where the region refuses the window before, from
+/// kRgfxStagingBlocks chunks of kRgfxStagingChunkMax: two blocks, then of chunks each a quarter of
+/// the ones before, down to a page. `*chunkMax` and `*blocksMax` become the next; false after the
+/// last.
+bool rgfxStagingSmaller(uint64_t *chunkMax, uint32_t *blocksMax);
 
 /// What a stream does between looks for a block's ack (above): `looks` is how many looks found
 /// no ack yet, from 1, for this block's chunk. It answers whether the stream looks again: false
