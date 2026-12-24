@@ -562,7 +562,8 @@ shrinks (`du` on Linux and on a Mac, "Size on disk" in the file's properties on 
 A VM you made with an older reims-ctl can still hold the space of all you had deleted in it. Once
 you've updated, shut the VM down and start it: macOS gives that space back by itself as it starts,
 and there is nothing to click. In our test on a Linux host, a disk file of 73.8 GiB took 22.5 GiB
-less by the time the desktop showed. We haven't tried this on a Windows host yet.
+less by the time the desktop showed. On a Windows host, one of 4.6 GiB took 3.7 GiB less within a
+minute of the desktop showing.
 
 A disk with snapshots gives back less: a snapshot keeps the space of what it holds until you delete
 it. On macOS 11, a start stops giving space back after 10 seconds, so a large disk whose files are

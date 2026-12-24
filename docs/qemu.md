@@ -1478,7 +1478,13 @@ p99 750 ms, in the 45 s before it with nothing written or deleted. Uncached
 space the guest had freed before QEMU passed its TRIMs on, since the 8 GiB
 written lengthened it by 0.2 GiB; neither the first start nor the restart gave
 that back, as OpenCore kept macOS from it then ("The free space at a start",
-below); a start since has not been tried on a Windows host.
+below).
+
+**Measured** the same day on the same host, on NVMe, with a reims-ctl that lets
+macOS TRIM its free space at a start: an overlay that held 4,726 MiB, most of
+it of files the guest had deleted while its TRIMs were dropped, held 1,198 MiB
+25 s after QEMU's start, 941 MiB 45 s after the Dock had shown, and 948 after
+the guest's shutdown.
 
 ### Windows hosts: guest RAM in a section
 
