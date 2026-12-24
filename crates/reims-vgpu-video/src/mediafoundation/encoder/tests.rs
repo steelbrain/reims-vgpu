@@ -409,7 +409,9 @@ fn measure_the_stages() {
         }
         let [copy, asked, given, coded, read] = stages.map(|all| all / PICTURES as f64);
         each.sort_by(f64::total_cmp);
-        let spread = [0, 15, 30, 45, 59].map(|i| format!("{:.1}", each[i])).join(" ");
+        let spread = [0, 15, 30, 45, 59]
+            .map(|i| format!("{:.1}", each[i]))
+            .join(" ");
         eprintln!(
             "mediafoundation: stages {size:?} speed {speed} samples kept {kept} idle \
              {idle} ms, one QP {one_qp}, quick timers {quick}: {:.2} ms: the copy in {copy:.2}, \
