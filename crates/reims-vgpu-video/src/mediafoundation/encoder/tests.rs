@@ -11,26 +11,22 @@ use crate::com::{Guid, Hresult, check, guid, system_function};
 use crate::core::runtime::StdRuntime;
 use crate::vaapi::{Display, Frame, H264Decoder, PlaneRows};
 
-/// The LUID of the first DXGI adapter, as Vulkan answers a device's.
-fn first_adapter() -> [u8; 8] {
+mod pace;
+
+/// The first DXGI adapter.
+fn adapter() -> Com {
     const IID_IDXGI_FACTORY1: Guid = guid(
         0x770a_ae78,
         0xf26f,
         0x4dba,
         [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
     );
-    // `IDXGIFactory1::EnumAdapters1` and `IDXGIAdapter::GetDesc`, whose `DXGI_ADAPTER_DESC` is
-    // 304 bytes with its `AdapterLuid` at 296.
+    /// `IDXGIFactory1::EnumAdapters1`.
     const ENUM_ADAPTERS1: usize = 12;
-    const GET_DESC: usize = 8;
-    #[repr(C, align(8))]
-    struct Desc([u8; 304]);
     type Create = unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> Hresult;
     type Enum = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> Hresult;
-    type GetDesc = unsafe extern "system" fn(*mut c_void, *mut Desc) -> Hresult;
-    let mut desc = Desc([0; 304]);
-    // SAFETY: the function its name exports, and two methods, each at its index and of its
-    // signature in the SDK's headers.
+    // SAFETY: the function its name exports, and a method at its index, each of its signature in
+    // the SDK's headers.
     unsafe {
         let create = system_function("dxgi.dll", c"CreateDXGIFactory1").unwrap();
         let create = std::mem::transmute::<std::ptr::NonNull<c_void>, Create>(create);
@@ -39,10 +35,23 @@ fn first_adapter() -> [u8; 8] {
         let factory = Com::made("CreateDXGIFactory1", result, out).unwrap();
         let mut out = null_mut();
         let result = factory.method::<Enum>(ENUM_ADAPTERS1)(factory.raw(), 0, &mut out);
-        let adapter = Com::made("EnumAdapters1", result, out).unwrap();
-        let result = adapter.method::<GetDesc>(GET_DESC)(adapter.raw(), &mut desc);
-        check("GetDesc", result).unwrap();
+        Com::made("EnumAdapters1", result, out).unwrap()
     }
+}
+
+/// The LUID of the first DXGI adapter, as Vulkan answers a device's.
+fn first_adapter() -> [u8; 8] {
+    // `IDXGIAdapter::GetDesc`, whose `DXGI_ADAPTER_DESC` is 304 bytes with its `AdapterLuid` at
+    // 296.
+    const GET_DESC: usize = 8;
+    #[repr(C, align(8))]
+    struct Desc([u8; 304]);
+    type GetDesc = unsafe extern "system" fn(*mut c_void, *mut Desc) -> Hresult;
+    let mut desc = Desc([0; 304]);
+    let adapter = adapter();
+    // SAFETY: a method at its index and of its signature in the SDK's headers.
+    let result = unsafe { adapter.method::<GetDesc>(GET_DESC)(adapter.raw(), &mut desc) };
+    check("GetDesc", result).unwrap();
     desc.0[296..].try_into().unwrap()
 }
 
