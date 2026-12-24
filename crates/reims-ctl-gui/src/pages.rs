@@ -456,6 +456,35 @@ mod tests {
         assert_eq!(app.page, Page::Host);
     }
 
+    /// Notices take their room from the picture: what there is to do with the VM stays in sight.
+    #[test]
+    fn a_picture_leaves_room_for_notices() {
+        let mut board = installed(true);
+        let more = board.vms[0].more.as_mut().unwrap();
+        more.problems = vec![
+            Problem {
+                said: "Audio is off.".into(),
+                no_sound: true,
+            },
+            "Shut this VM down before you shut this computer down.".into(),
+        ];
+        let mut a = app(board, Mode::Dark);
+        a.picture = Some(Picture {
+            vm: "tahoe".into(),
+            size: (1920, 1080),
+            image: image::Handle::from_rgba(1, 1, vec![0; 4]),
+        });
+        a.size = Size::new(1920.0, 1080.0);
+        let mut w = window(&a);
+        // One out of sight takes no click.
+        w.click("Settings").unwrap();
+        let said: Vec<Message> = w.into_messages().collect();
+        assert!(
+            matches!(&said[..], [Message::Ask(Ask::Vm(_, VmCommand::Edit))]),
+            "{said:?}"
+        );
+    }
+
     /// Audio that is off is a press away, heard on this computer or not.
     #[test]
     fn audio_is_turned_on_from_its_notice() {

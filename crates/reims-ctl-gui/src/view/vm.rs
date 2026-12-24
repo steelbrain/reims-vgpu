@@ -11,7 +11,7 @@ use crate::theme::{self, MONO, STRONG, tones};
 use crate::widget::{Look as Button, press};
 use iced::widget::{column, container, image, row, space, text};
 use iced::{Center, Color, Element, Fill, FillPortion, Size, Theme, border};
-use reims_ctl::desktop::{Ask, Card, Look, More, VmCommand};
+use reims_ctl::desktop::{Ask, Card, Look, More, Problem, VmCommand};
 
 /// What is offered beside the main thing to do, in this order, with the icon and label of each.
 const BESIDE: &[(VmCommand, Icon, &str)] = &[
@@ -114,9 +114,20 @@ fn guided(card: &Card) -> bool {
     card.more.as_ref().is_some_and(|m| m.guide.is_some())
 }
 
-/// The most height the screen has: what leaves what there is to do with the VM in sight below it.
-fn height(app: &App) -> f32 {
-    (app.size.height - 330.0).max(250.0)
+/// The most height the screen has: what leaves what there is to do with the VM in sight below it,
+/// and what is wrong with it above.
+fn height(app: &App, card: &Card) -> f32 {
+    // About what a notice takes, on a page no wider than its words: its lines, the row of what
+    // mends it, its edge and the space below it.
+    let notice = |p: &Problem| {
+        let lines = (p.said.len() as f32 * 7.2 / (PAGE - 70.0)).ceil();
+        let mend = if p.no_sound { 46.0 } else { 0.0 };
+        lines * 21.0 + mend + 48.0
+    };
+    let notices: f32 = (card.more.iter().flat_map(|m| &m.problems))
+        .map(notice)
+        .sum();
+    (app.size.height - 330.0 - notices).max(250.0)
 }
 
 /// How wide the page is: a wide window has the screen as large as its height takes, and the rest
@@ -128,7 +139,7 @@ fn width(app: &App, card: &Card) -> f32 {
     } else if card.running {
         let shape = |p: &crate::app::Picture| p.size.0 as f32 / p.size.1.max(1) as f32;
         let shape = app.picture.as_ref().map_or(1.6, shape).clamp(1.5, 2.4);
-        (height(app) - 2.0 * FRAME) * shape + 2.0 * FRAME
+        (height(app, card) - 2.0 * FRAME) * shape + 2.0 * FRAME
     } else {
         PAGE
     };
@@ -142,7 +153,7 @@ pub fn picture_room(app: &App, card: &Card) -> Size {
         true => (width - GAP) * 5.0 / 9.0,
         false => width,
     };
-    Size::new(width - 2.0 * FRAME, height(app) - 2.0 * FRAME)
+    Size::new(width - 2.0 * FRAME, height(app, card) - 2.0 * FRAME)
 }
 
 /// Its state, and its size.
@@ -232,7 +243,7 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let framed = container(shown)
         .width(Fill)
         .padding(if picture.is_some() { FRAME } else { 0.0 })
-        .max_height(height(app))
+        .max_height(height(app, card))
         .style(|theme: &Theme| container::Style {
             background: Some(theme::SCREEN.into()),
             border: border::rounded(10).width(1).color(tones(theme).line),

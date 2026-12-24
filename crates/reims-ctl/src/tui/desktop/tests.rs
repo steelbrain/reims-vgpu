@@ -544,3 +544,43 @@ fn a_vm_without_audio_is_told_in_the_window_s_words() {
         }]
     );
 }
+
+/// Audio turned on from the window is in the VM's settings, heard or silent, and its notice goes.
+#[test]
+fn the_window_turns_audio_on() {
+    let env = Env::new("desktop-sound");
+    let mut vm = Vm {
+        dir: env.root.join("t"),
+        config: crate::vm::tests::x86_64_config(),
+    };
+    vm.config.audio.hear(None);
+    std::fs::create_dir_all(&vm.dir).unwrap();
+    vm.save().unwrap();
+    let name = vm.name().to_string();
+    let mut reg = Registry::default();
+    reg.add(&name, &vm.dir).unwrap();
+    reg.save().unwrap();
+    let (mut desk, rx) = session(linux());
+    let off = |desk: &Desk| {
+        let board = desk.board();
+        let more = board.vms[0].more.as_ref().unwrap();
+        more.problems.iter().any(|p| p.no_sound)
+    };
+    assert!(off(&desk));
+    for (heard, backend) in [(false, Some(SILENT)), (true, None)] {
+        let ask = Ask::Sound {
+            vm: name.clone(),
+            heard,
+        };
+        told(&mut desk, Event::Ask(ask));
+        while !desk.app.activity.is_empty() {
+            let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            told(&mut desk, event);
+        }
+        let audio = Vm::load(&vm.dir).unwrap().config.audio;
+        assert_eq!((audio.enabled, audio.backend.as_deref()), (true, backend));
+        assert!(!off(&desk));
+        let (said, tone) = desk.board().status.unwrap();
+        assert_eq!((said, tone), (format!("{name}'s audio is on"), Tone::Ok));
+    }
+}
