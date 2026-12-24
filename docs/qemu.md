@@ -2570,6 +2570,26 @@ and 0.71 s warm, and 0.64 s and 0.50 s on virtio. Mapping a command's neighbouri
 pages as one piece gained nothing beyond the rounds' spread in the same boot, as
 only a quarter of macOS's pages follow the one before.
 
+**Reads the host has in memory.** QEMU hands each read of an image file to a
+worker thread, which copies the data and hands it back. A read of up to 64 KiB
+now first asks the kernel for what it has in the page cache, without waiting for
+the disk (`raw_read_cached` in `block/file-posix.c`, `preadv2()` with
+`RWF_NOWAIT`), and goes to the worker only where the host has not got all of it.
+Btrfs, ext4 and XFS answer such a read. Bcachefs and tmpfs refuse it, and so an
+image there is read as before, as is one opened with `cache=none`. **Measured**
+on 2026-12-24, one boot of macOS 26.7.2 on an Iris Xe host, two NVMe disks on
+images on btrfs, one of them with every read handed to a worker; medians of five
+to eight rounds:
+
+| | by a worker | from the page cache |
+|---|---|---|
+| walking 6,000 small files, after the host dropped the image, and again | 0.73, 0.65 s | 0.54, 0.47 s |
+| random 4 KiB reads, one at a time, in the host's memory | 24,362 IOPS | 31,033 IOPS |
+| the same, just after the host dropped the image | 9,092 IOPS | 11,164 IOPS |
+| 32 at a time, in the host's memory | 140,694 IOPS | 140,753 IOPS |
+
+Large files and writes stayed within the rounds' spread.
+
 **The guest's TRIMs**, **measured** on 2026-12-13 on the same SSD, two cold boots
 a way, each writing and deleting a 4 GiB file while a 4 KiB write with an
 `fsync` every 100 ms timed the guest's disk (a wait as in "Linux hosts: the
