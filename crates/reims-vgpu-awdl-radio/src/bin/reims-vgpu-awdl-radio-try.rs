@@ -556,7 +556,8 @@ mod unix {
             let waiting = u64::from(given) - handed.min(given.into());
             let waiting = waiting.saturating_sub(node.end.counts().late);
             if began.is_some() && given < BULK && waiting < 64 {
-                node.end.packet(other, &numbered(TO_ONE, given, LONG), now());
+                node.end
+                    .packet(other, &numbered(TO_ONE, given, LONG), now());
                 given += 1;
             }
             if given == BULK && waiting == 0 && way.is_empty() {
@@ -564,14 +565,18 @@ mod unix {
             }
             if now() >= next {
                 next = now() + 500_000;
-                node.end.packet(group, &numbered(TO_ALL, to_group, 300), now());
+                node.end
+                    .packet(group, &numbered(TO_ALL, to_group, 300), now());
                 to_group += 1;
             }
         }
         #[allow(clippy::cast_precision_loss, reason = "for a line of text")]
         let s = |us: u64| us as f64 / 1e6;
         said.is(over.is_none(), &format!("the radio stayed: {over:?}"));
-        said.is(met.is_some(), &format!("the other node was heard, after {:?} s", met.map(s)));
+        said.is(
+            met.is_some(),
+            &format!("the other node was heard, after {:?} s", met.map(s)),
+        );
         let master = node.end.time(now()).master;
         println!(
             "TRY master: {}; frames of others' nodes: {strangers}",
@@ -618,9 +623,11 @@ mod unix {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let red = match args.first().map(String::as_str) {
             Some("talk") => talk(&args[1..]),
-            Some("node") if args.len() == 4 => {
-                node(&args[1], args[2] == "one", args[3].parse().expect("seconds"))
-            }
+            Some("node") if args.len() == 4 => node(
+                &args[1],
+                args[2] == "one",
+                args[3].parse().expect("seconds"),
+            ),
             Some("hold") => {
                 let mut guest = Guest::at(&args[1]);
                 let mut ask = || match args.get(2).map(String::as_str) {
@@ -654,7 +661,10 @@ mod unix {
                 println!("TRY may: {:?}", guest.hear(Duration::from_secs(5)));
                 let start = Instant::now();
                 let answer = guest.join(ONE);
-                println!("TRY answer: {answer:?}, after {} ms", start.elapsed().as_millis());
+                println!(
+                    "TRY answer: {answer:?}, after {} ms",
+                    start.elapsed().as_millis()
+                );
                 0
             }
             _ => {

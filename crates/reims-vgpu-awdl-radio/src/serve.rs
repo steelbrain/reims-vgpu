@@ -446,10 +446,7 @@ impl Service {
             let Some(seat) = Seat::of(card.number) else {
                 return Ok(here);
             };
-            match self
-                .memory
-                .of(&seat.name, &host::release(), &host::start())
-            {
+            match self.memory.of(&seat.name, &host::release(), &host::start()) {
                 Some(Found::Can) => return Ok(here),
                 None if !tries => return Ok(here),
                 None => {
