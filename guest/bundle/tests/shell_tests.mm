@@ -20773,6 +20773,49 @@ bool askTextureSizeCounted(void *context, const void *message, uint32_t size, vo
 	return askTextureSize(context, message, size, reply, capacity, reply_size);
 }
 
+// A view of a Memoryless texture is nil and posts nothing, as on the M3 Max under macOS 27.0.1
+// (metal2vulkan's probe memoryless_uses.m): in its own format alone, and of its type, levels and
+// slices. A Private texture of the same shape has both.
+void test_a_view_of_a_memoryless_texture_is_nil()
+{
+	id apple = [RgfxAppleFamilyDevice new];
+	Fixture fx;
+	@autoreleasepool {
+	for (const MTLStorageMode storage : {MTLStorageModeMemoryless, MTLStorageModePrivate}) {
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:64
+		                                                      height:64
+		                                                   mipmapped:NO];
+		desc.storageMode = storage;
+		desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+		RgfxTexture *tex = [RgfxTexture textureWithDescriptor:desc
+		                                                 heap:RGFX_OBJ_NONE
+		                                           heapOffset:0
+		                                               device:apple
+		                                           serializer:&fx.ser];
+		(void)expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
+		CHECK(tex != nil && tex.storageMode == storage);
+		const bool made = storage == MTLStorageModePrivate;
+		id<MTLTexture> whole = [tex newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+		CHECK((whole != nil) == made);
+		if (made)
+			(void)expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
+		id<MTLTexture> part = [tex newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                             textureType:MTLTextureType2D
+		                                                  levels:NSMakeRange(0, 1)
+		                                                  slices:NSMakeRange(0, 1)];
+		CHECK((part != nil) == made);
+		if (made)
+			(void)expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
+		RgfxMsgHeader h;
+		std::vector<uint8_t> bytes;
+		CHECK(!fx.ring.next(&h, &bytes));
+	}
+	}
+	drainRing(fx.ring);
+}
+
 // A Memoryless texture, which an Apple GPU's rules let a heap make, takes none of the heap, as the
 // M3 Max under macOS 27.0.1 answers (metal2vulkan's probe memoryless_load_heap.m): an Automatic
 // heap, Private or Shared, makes it with no range taken, routed at offset 0, its usedSize and
@@ -27382,7 +27425,8 @@ int main(int argc, char **argv)
 		test_rasterization_rate_map_deaths();
 		test_copy_reserve_refused_twice_ends_the_process();
 		test_automatic_shared_heap_buffers_are_its_bytes();
-		test_memoryless_heap_textures_take_none_of_the_heap();
+		test_a_view_of_a_memoryless_texture_is_nil();
+	test_memoryless_heap_textures_take_none_of_the_heap();
 		test_managed_texture_copy_block_after_destroys();
 		test_no_copy_buffers();
 		test_no_copy_buffers_past_max_buffer_length_are_nil();

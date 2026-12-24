@@ -477,6 +477,7 @@ bool rgfxViewFormatsMayMatch(MTLPixelFormat from, MTLPixelFormat to)
 
 // Why the bundle answers a view nil without asking the host, each logged once.
 enum RgfxViewRefusal {
+	kMemoryless,
 	kNoFormat,
 	kFormatClass,
 	kLevels,
@@ -1971,7 +1972,7 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 //
 // Metal ends the process at a view it does not make (a failed assertion: levels or slices
 // outside the texture, a type of another family, a format of another class), and answers nil
-// for one in no format on the M3 Max. The bundle ends the process where the AMD 5300M and the
+// for one in no format, and for any of a Memoryless texture, on the M3 Max. The bundle ends the process where the AMD 5300M and the
 // Intel 630 measurably do, and on an Apple GPU where the M3 Max does (rgfxEndAtViewMetalEnds),
 // and answers nil, sending nothing, for the
 // others it can tell from the texture (rgfxView...); the host refuses any other its platform does
@@ -2003,7 +2004,9 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 	if ((subrange ? slices.length : parentSlices) > 1 && self.buffer != nil)
 		RgfxMetalAssertionFailed("newTextureView", @"sliceRange.length == 1");
 	RgfxViewRefusal refusal = kViews;
-	if (format == MTLPixelFormatInvalid) {
+	if (self.storageMode == MTLStorageModeMemoryless) {
+		refusal = kMemoryless;
+	} else if (format == MTLPixelFormatInvalid) {
 		refusal = kNoFormat;
 	} else if (!rgfxViewFormatsMayMatch(self.pixelFormat, format)) {
 		refusal = kFormatClass;
@@ -2022,7 +2025,8 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 	if (refusal != kViews) {
 		static std::atomic<bool> logged[kViews];
 		static NSString *const what[kViews] = {
-		    @"in no pixel format", @"in a pixel format of another class",
+		    @"of its Memoryless texels", @"in no pixel format",
+		    @"in a pixel format of another class",
 		    @"of levels outside it", @"of slices outside it", @"of a type of another family",
 		    @"of a slice count its type does not take"};
 		if (!logged[refusal].exchange(true)) {

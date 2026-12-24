@@ -260,9 +260,8 @@ mipmaps past one level, a draw or a dispatch whose function uses a texture slot 
 and a `useResource:` of one each encode nothing, and a render pass that resolves into one runs.
 The rest of the command buffer runs, where Metal documents nothing of what a failed command buffer
 ran. A view of one is nil on the device, as
-Metal's is (`Refusal::MemorylessView`, counted `rt-refused-metal`), but the guest's bundle answers a
-view's create before the host makes it, so the guest holds a view that names nothing on the host,
-each use counted `refused-object-named`. One placed in a heap is made as an Apple GPU makes one,
+Metal's is (`Refusal::MemorylessView`, counted `rt-refused-metal`), and the guest's bundle answers
+it nil without asking the host. One placed in a heap is made as an Apple GPU makes one,
 in a heap of either mode, at any offset, past the heap's end too, and the guest's bundle answers
 for it what an M3 Max answers: a `heapOffset` and an `allocatedSize` of 0, and an automatic heap's
 `usedSize` as it was (the same probe); it is rt's image of its own there too, in none of the heap's
