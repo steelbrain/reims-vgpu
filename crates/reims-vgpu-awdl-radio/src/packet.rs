@@ -147,11 +147,18 @@ impl Packets {
         None
     }
 
-    /// Sends one frame. False where the kernel takes none now.
-    pub fn send(&self, frame: &[u8]) -> bool {
+    /// Sends one frame, its radiotap header included.
+    ///
+    /// # Errors
+    /// The kernel's: `EMSGSIZE` for a frame longer than the listener takes
+    /// ([`crate::kernel::Wifi::listener`]), others where it has no room now.
+    pub fn send(&self, frame: &[u8]) -> io::Result<()> {
         // SAFETY: the frame is live and of the length given.
         let sent = unsafe { libc::send(self.fd(), frame.as_ptr().cast(), frame.len(), 0) };
-        usize::try_from(sent) == Ok(frame.len())
+        match usize::try_from(sent) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(io::Error::last_os_error()),
+        }
     }
 }
 

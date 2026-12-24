@@ -138,7 +138,7 @@ mod reach {
                     (NOBODY, address),
                 ] {
                     let frame = client_s(TWO, ONE, to, at, port);
-                    assert!(packets.send(&radiotap::for_one(&frame)));
+                    packets.send(&radiotap::for_one(&frame)).unwrap();
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }

@@ -83,7 +83,9 @@ struct Counts {
     refused: u64,
     /// Those past its share of the air, or past what the card holds.
     crowded: u64,
-    /// Those the kernel took none of.
+    /// Those longer than the kernel takes for the listener.
+    longer: u64,
+    /// Those the kernel took none of for another reason.
     unsent: u64,
     /// Those for a node the card would not know.
     unknown: u64,
@@ -91,6 +93,23 @@ struct Counts {
     absent: u64,
     /// Frames heard that no message can carry.
     long: u64,
+}
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} refused, {} past the share, {} longer than the kernel takes, {} not sent, \
+             {} to nodes the card won't know, {} to nodes that aren't there, {} too long to hear",
+            self.refused,
+            self.crowded,
+            self.longer,
+            self.unsent,
+            self.unknown,
+            self.absent,
+            self.long
+        )
+    }
 }
 
 /// The radio a guest has, and what the card is asked by whether it still works once it is given up.
@@ -224,6 +243,17 @@ fn count(of: &mut u64, what: &str) {
     *of = of.saturating_add(1);
 }
 
+/// Counts a frame of `len` bytes, its radiotap header included, that the kernel didn't take.
+fn untaken(counts: &mut Counts, len: usize, e: &io::Error) {
+    if e.raw_os_error() == Some(libc::EMSGSIZE) {
+        let what = format!("a VM's frames longer than the kernel takes, the first of {len} bytes");
+        count(&mut counts.longer, &what);
+    } else {
+        let what = format!("frames the kernel didn't take: {e}");
+        count(&mut counts.unsent, &what);
+    }
+}
+
 /// Serves guests until the service is told to stop, or has none for long enough.
 ///
 /// # Errors
@@ -266,17 +296,6 @@ pub fn run(given: Given) -> io::Result<()> {
     let result = service.serve();
     service.give_back("the service ends");
     service.leave_the_try();
-    let c = service.counts;
-    log::info!(
-        "left out: {} refused, {} past the share, {} not sent, {} to nodes the card won't know, \
-         {} to nodes that aren't there, {} too long",
-        c.refused,
-        c.crowded,
-        c.unsent,
-        c.unknown,
-        c.absent,
-        c.long
-    );
     result
 }
 
@@ -905,10 +924,12 @@ impl Service {
                 break;
             };
             let lasts = gate::airtime(copy.len());
-            if radio.pace.share.take_ahead(lasts, now)
-                && radio.know(node, now).is_ok()
-                && self.given.packets.send(&radiotap::for_one(&copy))
-            {
+            if radio.pace.share.take_ahead(lasts, now) && radio.know(node, now).is_ok() {
+                let whole = radiotap::for_one(&copy);
+                if let Err(e) = self.given.packets.send(&whole) {
+                    untaken(&mut self.counts, whole.len(), &e);
+                    continue;
+                }
                 radio.flights.add(None, copy, now);
                 radio.near.copied(node, now);
                 copies = copies.saturating_add(1);
@@ -936,8 +957,8 @@ impl Service {
         } else {
             radiotap::for_all(&bytes, card.antennas)
         };
-        if !self.given.packets.send(&whole) {
-            count(&mut self.counts.unsent, "frames the kernel didn't take");
+        if let Err(e) = self.given.packets.send(&whole) {
+            untaken(&mut self.counts, whole.len(), &e);
             return Some(false);
         }
         if one {
@@ -1041,6 +1062,8 @@ impl Service {
         let used = self.radio.take()?;
         used.radio.end();
         log::info!("the Wi-Fi card is the host's alone again: {why}");
+        // Each VM's own, so its log says the whole of what it lost.
+        log::info!("left out: {}", std::mem::take(&mut self.counts));
         Some((used.seat?, used.card, used.station, used.mhz))
     }
 }

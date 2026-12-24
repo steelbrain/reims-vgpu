@@ -49,8 +49,20 @@ mod given {
 
 /// Generic netlink's own family, which says the number of another by its name.
 const FAMILIES: u16 = 16;
-/// A route message that changes an interface (RTM_NEWLINK).
+/// A route message that changes an interface (RTM_NEWLINK), and its attribute for the longest packet
+/// (IFLA_MTU).
 const CHANGE_LINK: u16 = 16;
+const MTU: u16 = 4;
+/// What the listener is given for its MTU: the most that mac80211 lets an interface have
+/// (`IEEE80211_MAX_DATA_LEN`), and, for a driver with a lower most, what the link's longest packet
+/// needs. A packet socket sends no frame that is longer than that and an Ethernet header, the radiotap
+/// header counted in (net/packet/af_packet.c, `packet_snd`), and an interface starts with 1500.
+const MTUS: [u32; 2] = [2304, LONGEST - ETHERNET];
+const ETHERNET: u32 = 14;
+/// The link's longest packet for one node as it is sent, with the radiotap header, the frame's head
+/// and the link's own before it.
+const LONGEST: u32 = 1500 + BEFORE;
+const BEFORE: u32 = 10 + 24 + 16;
 /// Route messages that give an interface a queue of traffic control's and that a filter
 /// (RTM_NEWQDISC, RTM_NEWTFILTER), and the flags by which nothing there is changed for them
 /// (NLM_F_CREATE, NLM_F_EXCL).
@@ -109,6 +121,13 @@ fn shut(index: u32) -> [(u16, Vec<u8>); 3] {
         (NEW_FILTER, message(0, QUEUE | 0xfff2, first, &all)),
         (NEW_FILTER, message(0, QUEUE | 0xfff3, first, &all)),
     ]
+}
+
+/// The message that gives the interface numbered `index` the MTU `mtu`, and changes nothing else.
+fn resized(index: u32, mtu: u32) -> Vec<u8> {
+    let head = [0, index, 0, 0].map(u32::to_ne_bytes);
+    let mtu = Attributes::default().number(MTU, mtu);
+    [head.as_flattened(), mtu.bytes()].concat()
 }
 
 /// The Wi-Fi questions' socket. The interfaces made through one are gone once it is closed.
@@ -242,6 +261,21 @@ impl Wifi {
         link.extend((UP | NO_ARP).to_ne_bytes());
         link.extend((UP | NO_ARP).to_ne_bytes());
         route.ask(CHANGE_LINK, 0, &link)?;
+        if kind == LISTENER {
+            let mut last = None;
+            let mut give = |mtu: u32| {
+                let asked = route.ask(CHANGE_LINK, 0, &resized(index, mtu));
+                asked.map_err(|e| last = Some(e)).is_ok()
+            };
+            if !MTUS.into_iter().any(&mut give) {
+                log::warn!(
+                    "a VM's packets longer than {} bytes stay off its direct link: the kernel \
+                     leaves its interface at 1500: {}",
+                    1500 + ETHERNET - BEFORE,
+                    last.map_or_else(String::new, |e| e.to_string())
+                );
+            }
+        }
         Ok(index)
     }
 
@@ -285,7 +319,8 @@ impl Wifi {
         self.ask(command::SET_BSS, 0, &a).map(drop)
     }
 
-    /// Makes the listener beside the group owner at `at`, and gives its number.
+    /// Makes the listener beside the group owner at `at`, with room for the link's longest frames,
+    /// and gives its number.
     ///
     /// # Errors
     /// The kernel's, the driver's among them.
@@ -443,6 +478,7 @@ pub fn addresses(ours: bool) -> Vec<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reims_vgpu_awdl::frame::{LONGEST_PACKET, write_data};
 
     #[test]
     fn a_scan_s_answer_has_an_access_point() {
@@ -473,6 +509,20 @@ mod tests {
         assert_eq!(at(BEACON, &heard), None, "another guest's");
         let short = a.nest(given::BSS, &Attributes::default().with(1, &[2, 0]));
         assert_eq!(access_point(short.bytes()), None);
+    }
+
+    #[test]
+    fn a_listener_has_room_for_the_link_s_longest_packet() {
+        let packet = [0x60; LONGEST_PACKET];
+        let one = Address([2, 0, 0, 0, 0, 1]);
+        let two = Address([2, 0, 0, 0, 0, 2]);
+        let sent = crate::radiotap::for_one(&write_data(one, two, 0, &packet));
+        assert_eq!(u32::try_from(sent.len()), Ok(LONGEST));
+        assert!(MTUS.into_iter().all(|mtu| mtu + ETHERNET >= LONGEST));
+        assert!(1500 + ETHERNET < LONGEST, "what an interface starts with is too little");
+        let message = resized(7, 2304);
+        assert_eq!(message[..16], [0, 7, 0, 0].map(u32::to_ne_bytes)[..].as_flattened()[..]);
+        assert_eq!(message[16..], [8, 0, 4, 0, 0, 9, 0, 0]);
     }
 
     #[test]
