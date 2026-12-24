@@ -1021,7 +1021,7 @@ pub(super) fn without_private(log: &[u8]) -> Vec<u8> {
         };
         let copied = lines::copied("qemu", said);
         let copied = copied.as_deref().unwrap_or(NOT_KNOWN);
-        out.extend_from_slice(text[..text.len() - said.len()].as_bytes());
+        out.extend_from_slice(&text.as_bytes()[..text.len() - said.len()]);
         out.extend_from_slice(copied.as_bytes());
         out.push(b'\n');
     }
