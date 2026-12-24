@@ -587,6 +587,7 @@ fn a_scan_that_fails_stops_or_never_ends() {
 #[test]
 fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {
     let mut played = Played::on(true);
+    played.reports();
     let asks = |played: &mut Played, name: Option<&[u8]>| {
         let name = name.map(|name| Name::new(name).unwrap());
         played.follower.scan(name.as_ref(), played.now);
@@ -650,6 +651,7 @@ fn a_host_on_no_network_scans_each_time() {
 #[test]
 fn a_scan_the_host_refused_is_asked_for_again() {
     let mut played = Played::on(true);
+    played.reports();
     for _ in 0..2 {
         played.follower.scan(None, played.now);
         let calls = played.calls();
