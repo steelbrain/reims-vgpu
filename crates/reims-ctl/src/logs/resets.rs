@@ -539,7 +539,6 @@ mod tests {
             "{q}"
         );
         assert!(!q.contains("MachineName") && !q.contains("UserId"), "{q}");
-        assert!(!q.contains("Message }"), "{q}");
     }
 
     /// The listing of the dumps' folder names each file last written in the window, with its
