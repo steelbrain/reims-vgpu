@@ -1640,7 +1640,7 @@ unfilteredResourceOptions implemented
 @x86_64 canGenerateMipmapLevels absent %spi-neither
 compressionMetadata absent %spi-neither (asked, tools/oracle/oracle_spi_members.m ask)
 generateMipmapLevel:slice: absent %spi-neither
-gpuAddress implemented
+gpuAddress gap 0: the host picks where a surface's bytes lie on the GPU, in place or in a copy, and tells the guest no address of them; the M3 Max answers one, the same for every texture over the surface (measured: macOS 27)
 newCompressedTextureViewWithPixelFormat:textureType:level:slice: absent %spi-neither
 sparseSurfaceDefaultValue absent %spi-neither
 writeAccessPattern absent %spi-neither
