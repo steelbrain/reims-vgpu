@@ -1,5 +1,5 @@
-// The requests macOS makes of an adapter's AWDL interface on macOS 13, by their numbers: on this
-// release they come to the controller, in one method (IO80211Controller::apple80211VirtualRequest),
+// The requests macOS makes of an adapter's AWDL interface on macOS 13, 12 and 11, by their numbers: on
+// these they come to the controller, in one method (IO80211Controller::apple80211VirtualRequest),
 // and not each in a slot of its own. The numbers and the blocks are macOS 15's.
 //
 // Each has what ReimsWlanAwdl does with it, as RequestsAwdl.h tells, its method, its block, its

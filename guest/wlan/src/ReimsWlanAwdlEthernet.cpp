@@ -1,6 +1,6 @@
 /*
- * awdl0 on macOS 13 (ReimsWlanAwdl.hpp): what differs from the later releases, whose interfaces are
- * another kind. macOS's Wi-Fi family has the whole of the interface here, its network interface,
+ * awdl0 on macOS 13, 12 and 11 (ReimsWlanAwdl.hpp): what differs from the later releases, whose
+ * interfaces are another kind. macOS's Wi-Fi family has the whole of the interface here, its network interface,
  * its queues and the keeper of its peers; the adapter makes one of a class of its own, and has its
  * requests by number, in one method. The frames are mbufs.
  *

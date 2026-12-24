@@ -176,9 +176,12 @@ EXPECTED["13"] = EXPECTED["12"] = {
         346: "__ZN16IO80211Interface14handleDebugCmdEP24apple80211_debug_command",
     }),
 }
-# Of macOS 13's kext with AWDL alone, whose interface's class leaves nothing open.
+# macOS 11's controller has 16 bytes more, and no other slots.
+EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
+# Of the kexts with AWDL alone, whose interface's class leaves nothing open. macOS 12's and 11's has
+# three methods more.
 P2P = "__ZN19IO80211P2PInterface"
-EXPECTED["13"] = {**EXPECTED["13"], "IO80211P2PInterface": (0x220, 320, {
+P2P_SLOTS = {
     18: VIRTUAL + "4freeEv",
     128: VIRTUAL + "13willTerminateEP9IOServicej",
     206: VIRTUAL + "6attachEP9IOService",
@@ -197,9 +200,16 @@ EXPECTED["13"] = {**EXPECTED["13"], "IO80211P2PInterface": (0x220, 320, {
     303: VIRTUAL + "34_RESERVEDIO80211VirtualInterface15Ev",
     304: P2P + "29_RESERVEDIO80211P2PInterface0Ev",
     319: P2P + "30_RESERVEDIO80211P2PInterface15Ev",
-})}
-# macOS 11's controller has 16 bytes more, and no other slots.
-EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
+}
+MORE = {
+    278: VIRTUAL + "16postPeerPresenceEP10ether_addriiiPc",
+    279: VIRTUAL + "15postPeerAbsenceEP10ether_addr",
+    280: VIRTUAL + "20postPeerPresenceIPv6EP10ether_addriiiPcPh",
+}
+EXPECTED["13"] = {**EXPECTED["13"], "IO80211P2PInterface": (0x220, 320, P2P_SLOTS)}
+for older in ("12", "11"):
+    EXPECTED[older] = {**EXPECTED[older], "IO80211P2PInterface": (0x228, 323, {
+        **{slot + 3 if slot >= 278 else slot: name for slot, name in P2P_SLOTS.items()}, **MORE})}
 # Methods that a kext cannot leave to the family. On macOS 14 its own answers nothing where it needs
 # something, and the kernel panics. On 13 and older its own has it do the handshake of a network with
 # a password, which the host's station does, and every such join fails.

@@ -1,14 +1,15 @@
-// IO80211VirtualInterface and the child of it that macOS 13.7 (x86-64) makes awdl0 of, IO80211P2PInterface,
-// classes of Apple's: their sizes, their virtual methods in their slots' order and the methods they
-// export that the kext calls. A number is a slot, counted from the class's first method. A return
-// type is not in a method's exported name, so those of methods we neither call nor override are a
-// guess.
+// IO80211VirtualInterface and the child of it that macOS 13.7, 12.7 and 11.7 (x86-64) make awdl0 of,
+// IO80211P2PInterface, classes of Apple's: their sizes, their virtual methods in their slots' order
+// and the methods they export that the kext calls. A number is a slot, counted from the class's
+// first method. A return type is not in a method's exported name, so those of methods we neither
+// call nor override are a guess.
 //
 // The two leave nothing open: the family makes the network interface, its queues and the keeper of
 // its peers. An adapter has the frames to send taken from it and gives it those that arrive, in
 // mbufs, and answers its requests by number (IO80211Controller::apple80211VirtualRequest).
 //
-// macOS 11's have 8 bytes more and three methods more, and macOS 12's have not been read.
+// macOS 12's and 11's have 8 bytes more, and three methods more from slot 278 on, so the numbers
+// after them are three higher there.
 
 #pragma once
 
@@ -81,6 +82,12 @@ public:
 	virtual IOReturn controllerDidChangePowerState(IO80211Controller *a1, unsigned long a2,
 	        uint32_t a3, IOService *a4);
 	virtual void handleDebugCmd(apple80211_debug_command *a1); // 277
+#if RWLN_MACOS < 13
+	virtual IOReturn postPeerPresence(ether_addr *a1, int a2, int a3, int a4, char *a5);
+	virtual IOReturn postPeerAbsence(ether_addr *a1);
+	virtual IOReturn postPeerPresenceIPv6(ether_addr *a1, int a2, int a3, int a4, char *a5,
+	        unsigned char *a6);
+#endif
 	virtual void signalOutputThread(); // 278
 	virtual bool isOutputFlowControlled(); // 279
 	virtual void setOutputFlowControlled(); // 280
@@ -123,10 +130,11 @@ public:
 	__ifnet *getIfnet();
 
 protected:
-	uint8_t opaqueIO80211VirtualInterface[0x220 - sizeof(IOService)];
+	uint8_t opaqueIO80211VirtualInterface[(RWLN_MACOS >= 13 ? 0x220 : 0x228) - sizeof(IOService)];
 };
 
-static_assert(sizeof(IO80211VirtualInterface) == 0x220, "IO80211VirtualInterface has another size");
+static_assert(sizeof(IO80211VirtualInterface) == (RWLN_MACOS >= 13 ? 0x220 : 0x228),
+              "IO80211VirtualInterface has another size");
 
 class IO80211P2PInterface : public IO80211VirtualInterface {
 	OSDeclareDefaultStructors(IO80211P2PInterface)

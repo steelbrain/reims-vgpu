@@ -18,14 +18,14 @@
 #define RWLN_SKYWALK (RWLN_MACOS >= 14)
 
 // Whether the kext has AWDL, the link between nearby Apple devices that AirDrop uses, which the
-// Makefile says: its interface's class is declared for macOS 26 and 15 to 13 on x86-64, and for 26 on
+// Makefile says: its interface's class is declared for macOS 26 and 15 to 11 on x86-64, and for 26 on
 // arm64, whose classes have x86-64's sizes and methods, six slots on. The kext that has it is one
 // beside the kext that has not, as Graft binds a kext as a whole: where macOS has AWDL's classes
 // otherwise, only this one is left out. A kernel takes no two classes of one name, so its own have
 // others.
 #ifndef RWLN_AWDL
 #define RWLN_AWDL 0
-#elif RWLN_AWDL && (RWLN_MACOS < 13 || ((defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS < 26))
+#elif RWLN_AWDL && (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS < 26
 #error "AWDL's classes are not declared for this release"
 #endif
 #if RWLN_AWDL

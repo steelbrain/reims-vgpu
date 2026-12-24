@@ -1,6 +1,6 @@
 /*
  * ReimsWlanAwdl: the interface macOS calls awdl0, for AWDL, the link between nearby Apple devices
- * that AirDrop uses (macOS 26, and 15 to 13 on x86-64). macOS makes it by a request to the station's
+ * that AirDrop uses (macOS 26, and 15 to 11 on x86-64). macOS makes it by a request to the station's
  * interface once the adapter says it can do AWDL, which it does where the host's radio can.
  *
  * macOS's Wi-Fi family runs the protocol. What it sets here goes to the device (reims_wlan_wire.h) as
@@ -12,7 +12,7 @@
  * (ReimsWlanInterface.hpp), whose interrupt is this one's too. The side of the device behind it is one
  * of its own: what goes wrong here ends AWDL and leaves the Wi-Fi alone.
  *
- * macOS 13's interface is another kind, with frames in mbufs and its requests by number, as the
+ * That of macOS 13 to 11 is another kind, with frames in mbufs and its requests by number, as the
  * station's is: what is its own is in ReimsWlanAwdlEthernet.cpp.
  */
 
@@ -46,7 +46,7 @@ class ReimsWlanAwdl : public RwlnAwdlBase {
 	OSDeclareDefaultStructors(ReimsWlanAwdl)
 
 public:
-	static constexpr uint32_t kInterfaceRole = 6; // of an AWDL interface, as macOS numbers them
+	static constexpr uint32_t kInterfaceRole = RWLN_MACOS >= 13 ? 6 : 4; // AWDL's, for macOS
 	// Made and attached to its controller, for an address macOS gave; not registered yet.
 	static ReimsWlanAwdl *withController(ReimsWlan *controller, RwlnSide *side,
 	                                     const uint8_t address[6]);
