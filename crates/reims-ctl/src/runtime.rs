@@ -1256,7 +1256,7 @@ pub fn map_count_note(n: u64, memory_mib: u64) -> Option<String> {
     ))
 }
 
-/// How macOS gets into an x86-64 VM that has an installer ([`install_guide`]).
+/// How macOS gets into an x86-64 VM that has an installer (`install_guide`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallGuide {
     /// The installer is an offline one, whose script installs its release, where any other boots
