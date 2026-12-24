@@ -459,6 +459,7 @@ fn a_take_or_restore_that_fails_at_the_second_disk_leaves_the_vm_as_it_was() {
         ],
         files: vec!["OVMF_VARS.fd".into()],
         left_out: Vec::new(),
+        memory: false,
     };
     let cancel = AtomicBool::new(false);
     FAIL.with(|f| *f.borrow_mut() = Some(("-c".into(), second.clone())));
@@ -525,6 +526,7 @@ fn a_restore_cut_off_at_any_step_is_refused_until_run_again_which_finishes_it() 
             "later.bin".into(),
         ],
         left_out: Vec::new(),
+        memory: false,
     };
     let cancel = AtomicBool::new(false);
     let s = take_parts(&vm, &p, Some("s"), &mut |_| {}, &cancel).unwrap();
