@@ -5,8 +5,26 @@
 
 #include <cstring>
 
+#if defined(RWLN_TEST_ARM64E)
+// An arm64 kernel has the version text of the x86-64 one of its build, up to the architecture's
+// name, and each architecture's kext a list of its own.
 int main()
 {
+	check(rwlnKernelKnown("Darwin Kernel Version 25.6.0: Fri Jul 31 2026; "
+	                      "root:xnu-12377.161.14~5/RELEASE_ARM64_VMAPPLE"),
+	      "macOS 26.6.2");
+	check(!rwlnKernelKnown("root:xnu-12377.161.14~51/RELEASE_ARM64_VMAPPLE"), "a longer build number");
+	check(!rwlnKernelKnown("root:xnu-12377.161.15.701.48~2/RELEASE_ARM64_VMAPPLE"), "macOS 26.7.2");
+	check(!rwlnKernelKnown("root:xnu-13432.61.2~6/RELEASE_ARM64_VMAPPLE"), "macOS 27.3");
+	check(!rwlnKernelKnown("root:xnu-10063.141.1~2/RELEASE_ARM64_VMAPPLE"), "macOS 14");
+	check(!rwlnKernelKnown(""), "nothing");
+	std::printf("build_test: OK (%d checks)\n", checks);
+	return 0;
+}
+#else
+int main()
+{
+	check(!rwlnKernelKnown("root:xnu-12377.161.14~5/RELEASE_X86_64"), "macOS 26.6.2, which no x86-64 guest has run");
 	check(rwlnKernelKnown("Darwin Kernel Version 25.6.0: Thu Oct  8 2026; "
 	                      "root:xnu-12377.161.15.701.48~2/RELEASE_X86_64") == (RWLN_MACOS == 26),
 	      "macOS 26.7.2");
@@ -51,3 +69,4 @@ int main()
 	std::printf("build_test: OK (%d checks)\n", checks);
 	return 0;
 }
+#endif

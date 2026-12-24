@@ -1,4 +1,4 @@
-# ReimsWlan, the guest's Wi-Fi kext for x86-64 macOS 26 and 15: an adapter of macOS's own Wi-Fi
+# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 on x86-64, and 26 on arm64: an adapter of macOS's own Wi-Fi
 # family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
 # ../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h). Builds on a Mac with Xcode's clang
 # and ld against the macOS SDK's Kernel.framework, and stages the kext with Graft's consumer rules
@@ -7,8 +7,7 @@
 #
 #   make        build/ReimsWlan.kext, for macOS 26, and build/15/ReimsWlan15.kext, for macOS 15
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
-#               macOS 26's for an arm64 guest, in a build directory of its own: it compiles and is
-#               staged, and no guest has run it, so it is in no set and starts on no kernel
+#               macOS 26's alone, for an arm64 guest, in a build directory of its own
 #   make test   both, with the layouts Graft holds a guest's classes to, and the native tests of
 #               the kext's own rules (tests/*.cpp, against the headers they test), for each
 #   make test-14  build/14/ReimsWlan14.kext, for macOS 14, and its tests: not finished
@@ -99,8 +98,9 @@ $(NOTICE): src/abi/NOTICE $(BINARY)
 # The native tests, in a file of their own, which nothing the kext is built from belongs in.
 include tests.mk
 
-# macOS 15's, with the tool that staged macOS 26's.
-ifeq ($(RWLN_MACOS),26)
+# macOS 15's, with the tool that staged macOS 26's: for x86-64 alone, as no arm64 guest has run
+# it.
+ifeq ($(RWLN_MACOS)-$(ARCH_NAME),26-x86_64)
 FOR_11 = RWLN_MACOS=11 BUILD=$(BUILD)/11 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_12 = RWLN_MACOS=12 BUILD=$(BUILD)/12 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)

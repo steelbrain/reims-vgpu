@@ -1,10 +1,11 @@
 # The kext's native tests (`make test`): its rules that need no kernel, built for this Mac, one
-# program a tests/*_test.cpp, with the release the kext is for in RWLN_MACOS. A test that reads the
+# program a tests/*_test.cpp, with the release the kext is for in RWLN_MACOS, and RWLN_TEST_ARM64E
+# where it is for arm64. A test that reads the
 # kext's sources finds them at RWLN_SRC. tests/layouts_check.py reads what Graft recorded of the
 # built kext's classes.
 
 TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' \
-	-DRWLN_MACOS=$(RWLN_MACOS) -Isrc -I$(WIRE)
+	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE)
 TEST_DEPS = $(HEADERS) $(WIRE)/reims_wlan_wire_sizes.h src/Info.plist tests/check.hpp Makefile \
 	tests.mk
 TESTS = $(patsubst tests/%.cpp,$(BUILD)/tests/%,$(wildcard tests/*_test.cpp))
