@@ -77,7 +77,8 @@ fn bluez(index: u16) -> bool {
 }
 
 /// Whether busctl's answer `said` is of an adapter with two sets at least: the channels, which
-/// BlueZ names only with LE Extended Advertising, and the sets in use and free, a line each.
+/// BlueZ names only with LE Extended Advertising, and the sets in use and free, a line each
+/// (**measured** with BlueZ 5.88 and an adapter of 12 sets).
 fn has_two_sets(said: &str) -> bool {
     let mut lines = said.lines();
     let channels = lines.next().and_then(|l| l.strip_prefix("as "));
