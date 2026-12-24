@@ -32,7 +32,8 @@ const REST: Duration = Duration::from_millis(120);
 /// The longest a key is held or a drag takes.
 pub const LONGEST: Duration = Duration::from_secs(10);
 
-/// What each caller says of the text it typed.
+/// What `reims-ctl type` says of the text it typed. The MCP server tells its client once, before
+/// any.
 pub const AS_US_KEYBOARD: &str = "typed as a US keyboard's keys. If other characters came out, \
                                   macOS has another keyboard layout: choose U.S. or ABC in its \
                                   input menu, near the right end of the menu bar, and type again";

@@ -19,7 +19,7 @@
 
 use crate::ask::{LIMIT, ask_within};
 use crate::film::{self, Film, How};
-use crate::hands::{self, AS_US_KEYBOARD, Button, Chord, Hands, Spot};
+use crate::hands::{self, Button, Chord, Hands, Spot};
 use crate::piece::{self, Piece};
 use crate::qmp::Qmp;
 use crate::screen::{self, Area, Cut, Displays, FrameDir, Picture, Shown, Target, Watch};
@@ -1257,7 +1257,7 @@ impl Server {
                 let vm = self.running(&a.vm)?;
                 self.look_before(&vm, 0);
                 let n = Hands::on(Target::of(&vm, 0), stop).text(&a.text)?;
-                let said = format!("{n} characters {AS_US_KEYBOARD}");
+                let said = format!("typed {n} characters");
                 self.acted(&vm, 0, (a.wait, a.picture), a.max_width, &said, stop)
             }
             "press_keys" => {
