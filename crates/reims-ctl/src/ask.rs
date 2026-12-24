@@ -14,7 +14,7 @@
 //! A program that does a user's work, as `qemu-img convert` or a build, is no question and has no
 //! limit.
 
-use crate::logs::{End, run_limited};
+use crate::logs::{End, run_keeping};
 use std::io::{Error, ErrorKind, Result};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -35,7 +35,7 @@ pub fn ask(command: &mut Command) -> Result<Output> {
 /// [`ask`], each of the two runs within `limit`.
 pub fn ask_within(command: &mut Command, limit: Duration) -> Result<Output> {
     for _ in 0..2 {
-        let run = run_limited(command, limit);
+        let run = run_keeping(command, limit, usize::MAX);
         match run.end {
             End::Exited(status) => {
                 return Ok(Output {

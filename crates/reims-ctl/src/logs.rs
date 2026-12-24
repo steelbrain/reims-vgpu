@@ -610,9 +610,9 @@ fn run(cmd: &str, args: &[&str]) -> String {
 /// A tool's run under a time limit ([`run_limited`]): what it wrote to each stream, and how it
 /// ended.
 pub struct Limited {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    end: End,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub end: End,
 }
 
 /// How a run under a time limit ended.
@@ -668,7 +668,12 @@ impl Limited {
 /// report goes on without it. The killed process is waited for on a thread of its own, which
 /// nothing joins, since a process stuck in a driver can outlive its kill; its streams' readers
 /// get a second more, and those of a run that ended what is left of `limit`.
-pub fn run_limited(cmd: &mut Command, limit: Duration) -> Limited {
+fn run_limited(cmd: &mut Command, limit: Duration) -> Limited {
+    run_keeping(cmd, limit, LOG_CAP as usize)
+}
+
+/// [`run_limited`], keeping the first `most` bytes of each stream.
+pub fn run_keeping(cmd: &mut Command, limit: Duration, most: usize) -> Limited {
     use std::process::Stdio;
     let child = cmd
         .stdin(Stdio::null())
@@ -686,8 +691,8 @@ pub fn run_limited(cmd: &mut Command, limit: Duration) -> Limited {
         }
     };
     let (done, drained) = mpsc::channel();
-    let stdout = drain(child.stdout.take(), done.clone());
-    let stderr = drain(child.stderr.take(), done);
+    let stdout = drain(child.stdout.take(), most, done.clone());
+    let stderr = drain(child.stderr.take(), most, done);
     let deadline = Instant::now() + limit;
     // A tool ends soon after its streams, so it is looked at often only from then on.
     let mut open = 2;
@@ -734,9 +739,10 @@ pub fn run_limited(cmd: &mut Command, limit: Duration) -> Limited {
 }
 
 /// Reads `pipe` to its end on a thread of its own, into the buffer it returns, which keeps its
-/// first [`LOG_CAP`] bytes, and then tells `done`.
+/// first `most` bytes, and then tells `done`.
 fn drain(
     pipe: Option<impl std::io::Read + Send + 'static>,
+    most: usize,
     done: mpsc::Sender<()>,
 ) -> Arc<Mutex<Vec<u8>>> {
     let buf = Arc::new(Mutex::new(Vec::new()));
@@ -752,7 +758,7 @@ fn drain(
                 Ok(0) => break,
                 Ok(n) => {
                     let mut b = kept.lock().unwrap_or_else(|e| e.into_inner());
-                    let room = (LOG_CAP as usize).saturating_sub(b.len());
+                    let room = most.saturating_sub(b.len());
                     b.extend_from_slice(&chunk[..n.min(room)]);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
