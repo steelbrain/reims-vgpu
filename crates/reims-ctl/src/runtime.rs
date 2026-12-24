@@ -2761,8 +2761,9 @@ const NOT_OPENED: &str = "'s window has not opened yet: ";
 pub struct Started {
     /// QEMU's pid.
     pub pid: i32,
-    /// Warnings about how QEMU runs ([`launch_note`]) and the memory its VM leaves the host
-    /// ([`short_host_note`]), for the start's output.
+    /// Warnings about how QEMU runs ([`launch_note`]), the memory its VM leaves the host
+    /// ([`short_host_note`]) and sound nobody hears ([`qemu::unheard_note`]), for the start's
+    /// output.
     pub notes: Vec<String>,
     /// Whether a window shows the VM's screen on the host ([`start_window`]).
     pub window: StartWindow,
@@ -3037,8 +3038,8 @@ fn bring_back(
 }
 
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
-/// start says of how it was launched ([`launch_note`]) and of the memory it leaves the host
-/// ([`short_host_note`]). A start Windows refused the VM's RAM runs once more after a wait
+/// start says of how it was launched ([`launch_note`]), of the memory it leaves the host
+/// ([`short_host_note`]) and of sound nobody hears ([`qemu::unheard_note`]). A start Windows refused the VM's RAM runs once more after a wait
 /// ([`retry_after`]), and one limited to its GPU's own Vulkan driver, on which the library opened
 /// no GPU, once more with every driver ([`every_driver_after`]).
 /// `left_copy` is [`Ready::left_copy`]. Where another QEMU runs the VM first
@@ -3130,7 +3131,8 @@ fn run_qemu(
                 }
                 #[cfg(target_os = "linux")]
                 crate::shutdown_lock::beside(vm, p, &launch, manager);
-                return Ok((p, note.into_iter().chain(short).collect()));
+                let unheard = qemu::unheard_note(&run_log(&vm.qemu_log()));
+                return Ok((p, note.into_iter().chain(short).chain(unheard).collect()));
             }
             CameUp::NotStarted => bail!(
                 "QEMU has been loading for {} s and has not started {} yet, which may still come \

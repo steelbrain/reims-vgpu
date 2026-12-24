@@ -1921,6 +1921,12 @@ server runs there.
 - `dsound` on Windows ("Windows hosts: sound", above).
 - Else `none`, and the start says so in one line.
 
+A PipeWire with no output device answers like any other and plays the guest's
+sound nowhere. QEMU's backend asks the server for its devices as it connects
+and warns in its log where it has no sink but PipeWire's own stand-in,
+`auto_null` (`on_global` in vendor/qemu's `audio/pwaudio.c`), and the start
+says so in one line (`unheard_note` in `crates/reims-ctl/src/qemu.rs`).
+
 A backend the VM names (`reims-ctl set NAME --audio-backend pa`, or `auto` for
 the default) is used as named. `pipewire` and `pa` end QEMU at its start where
 their server does not answer. `alsa` opens its device as each voice opens;

@@ -1080,6 +1080,18 @@ pub fn silent_note(chosen: &str, available: &[String]) -> Option<String> {
     )
 }
 
+/// What a start says where the VM's QEMU, whose log is `log`, found PipeWire with no sound output
+/// device since this start: the server takes the sound and nobody hears it. PipeWire itself knows
+/// its devices, so QEMU's backend asks it and warns in these words (vendor/qemu's
+/// `audio/pwaudio.c`).
+pub fn unheard_note(log: &str) -> Option<String> {
+    crate::runtime::last_run_has(log, "pipewire: no sound output device").then(|| {
+        "this computer has no sound output device, so the VM's sound plays nowhere: connect \
+         speakers or headphones, or see that the session's sound service (WirePlumber) runs"
+            .into()
+    })
+}
+
 /// What a start says of the VM's sound where [`sound_routing`] changes it.
 pub fn sound_note(backend: &str, devices: crate::os::SoundDevices) -> Option<String> {
     match sound_routing(backend, devices) {
@@ -3209,6 +3221,20 @@ pub(crate) mod tests {
         vm.config.audio.enabled = true;
         assert!(has_sound(&vm, arm_linux));
         assert!(!has_sound(&vm, mac()) && !has_sound(&vm, linux()));
+    }
+
+    /// A start whose QEMU found PipeWire with no output device says so in one line, and one whose
+    /// QEMU did not says nothing, whatever an earlier run in the log found.
+    #[test]
+    fn a_pipewire_with_no_output_is_said() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64 -display none\n----\n";
+        let warned = "qemu-system-x86_64: warning: pipewire: no sound output device: the guest's \
+                      sound plays nowhere\n";
+        let note = unheard_note(&format!("{head}{warned}")).unwrap();
+        assert!(note.contains("no sound output device"), "{note}");
+        assert!(!note.contains('\n'), "{note}");
+        assert_eq!(unheard_note(head), None);
+        assert_eq!(unheard_note(&format!("{head}{warned}{head}")), None);
     }
 
     /// `show` and the interface's details say that a VM with audio on has no sound where its host
