@@ -2845,21 +2845,26 @@ impl App {
                      recorded."
                 ),
             ));
-            let can_pin = crate::qemu::host_can_pin(&c.audio.backend, self.host);
+            // The rows are built for the backend the VM would have once Audio is On: its own, or,
+            // where it is silent (backend "none") or on default, the host's default backend. So a
+            // VM set to "On, but silent" on a Linux host still lists its pinnable devices, rather
+            // than reading as a host that can't pin.
+            let on_backend = match c.audio.backend.as_deref() {
+                Some(crate::vm::SILENT) | None => None,
+                Some(_) => c.audio.backend.clone(),
+            };
+            let can_pin = crate::qemu::host_can_pin(&on_backend, self.host);
             let devices = if can_pin {
-                let backend = c
-                    .audio
-                    .backend
-                    .clone()
-                    .unwrap_or_else(|| cli::host_audio_backend(self.host));
+                let backend = on_backend.unwrap_or_else(|| cli::host_audio_backend(self.host));
                 crate::os::pinnable_devices(&backend)
             } else {
                 crate::os::PinnableDevices::default()
             };
             let mic_help = if can_pin {
                 "Off (the microphone records silence), System default (the host's default recording \
-                 device), or a specific host device to pin it to. A pinned microphone can move to \
-                 the host's default device if it is unplugged while the VM runs."
+                 device), or a specific host device to pin it to. On PipeWire a pinned microphone \
+                 that is unplugged while the VM runs records silence until it is plugged back in, \
+                 never another device."
             } else {
                 "Off (the microphone records silence) or System default (the host's default \
                  recording device). Pinning a specific device needs a Linux host (PipeWire, \
@@ -2867,7 +2872,8 @@ impl App {
             };
             let speaker_help = if can_pin {
                 "Off (the speaker plays silence), System default (the host's default output \
-                 device), or a specific host device to pin it to."
+                 device), or a specific host device to pin it to. A pinned speaker whose device \
+                 is away uses the host's default, as a desktop does."
             } else {
                 "Off (the speaker plays silence) or System default (the host's default output \
                  device). Pinning a specific device needs a Linux host (PipeWire, PulseAudio or \
@@ -4021,7 +4027,7 @@ fn audio_stream_field(
             format!("{name} (this host can't pin a device)"),
         ));
     }
-    Field::choice(key, label, options, &current.to_string(), help).show_if("audio", &["yes"])
+    Field::choice(key, label, options, &current.to_string(), help).show_if("audio", &["on"])
 }
 
 /// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
@@ -7300,10 +7306,33 @@ mod tests {
             });
             assert_eq!(keys, want.collect::<Vec<_>>(), "{host:?}");
             assert!(f.is_shown("displays") && f.is_shown("resolution"));
+            // The Microphone and Speaker rows show only with Audio on (the VM has it on). The
+            // audio choice's ids are "on"/"silent"/"off", so a rename of them would hide the rows,
+            // as one did; this checks what is shown, not only that the fields are present.
+            assert_eq!(f.is_shown("audio_input"), audio, "{host:?}");
+            assert_eq!(f.is_shown("audio_output"), audio, "{host:?}");
             let mut saved = vm.clone();
             apply_edit(&mut saved, f, None).unwrap();
             assert_eq!(saved.config, vm.config, "{host:?}");
         }
+        // Audio off or silent hides the two rows; on shows them; a pick on them is saved.
+        app.host = host(Os::Mac, Arch::Aarch64);
+        app.overlay = None;
+        app.open_edit();
+        let mut af = form(&app).clone();
+        for v in ["off", "silent"] {
+            af.choose("audio", v);
+            assert!(
+                !af.is_shown("audio_input") && !af.is_shown("audio_output"),
+                "audio {v}"
+            );
+        }
+        af.choose("audio", "on");
+        assert!(af.is_shown("audio_input") && af.is_shown("audio_output"));
+        af.choose("audio_input", "off");
+        let mut saved = vm.clone();
+        apply_edit(&mut saved, &af, None).unwrap();
+        assert_eq!(saved.config.audio.input, crate::vm::AudioStream::Off);
         for _ in 0..form(&app).fields.len() {
             if form(&app).focused_key() == "displays" {
                 break;

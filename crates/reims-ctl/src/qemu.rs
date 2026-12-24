@@ -1304,7 +1304,12 @@ pub fn absent_pin_note(
 /// "microphone" or "speaker". None where the stream is off or follows the default, or where the
 /// backend can pin.
 pub fn stream_fallback(which: &str, backend: &str, s: &crate::vm::AudioStream) -> Option<String> {
-    let device = s.pinned().filter(|_| !backend_pins(backend))?;
+    // A `none` backend is a VM set silent, or a host with no sound server at all ([`silent_note`]
+    // says that one): nothing records or plays there, so a pin cannot "fall back" to anything and
+    // there is nothing to warn about -- least of all that a Linux host is needed, which it may be.
+    let device = s
+        .pinned()
+        .filter(|_| !backend_pins(backend) && backend != crate::vm::SILENT)?;
     let effect = if which == "microphone" {
         "so the microphone is off and the guest records silence rather than another device"
     } else {
@@ -3883,8 +3888,16 @@ pub(crate) mod tests {
         // audiodev, its name dropped; the speaker drops its name too.
         let a = args(gone(), Some("alsa"));
         assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
-        assert!(!a.iter().any(|x| x.contains("in.dev=") || x.contains("in.name=")), "{a:?}");
-        assert!(!a.iter().any(|x| x.contains("out.dev=") || x.contains("out.name=")), "{a:?}");
+        assert!(
+            !a.iter()
+                .any(|x| x.contains("in.dev=") || x.contains("in.name=")),
+            "{a:?}"
+        );
+        assert!(
+            !a.iter()
+                .any(|x| x.contains("out.dev=") || x.contains("out.name=")),
+            "{a:?}"
+        );
 
         // The host can't list its devices (no pactl): the pin is trusted and left to the session
         // manager, so the names are still emitted.

@@ -1666,11 +1666,14 @@ pub struct SetArgs {
     /// device), or the name of a host device to pin it to (reims-ctl audio-devices lists them).
     /// Pinning a device needs a Linux host (PipeWire, PulseAudio or ALSA); macOS and Windows
     /// always use the system default. A device named off or default can't be pinned. On PipeWire
-    /// a pinned microphone can move to the default device if it is unplugged while the VM runs
+    /// a pinned microphone unplugged while the VM runs records silence until it is back, never
+    /// another device; on PulseAudio or ALSA a microphone absent at the start stays silent until
+    /// the VM's next start
     #[arg(long, value_name = "off|default|DEVICE")]
     pub audio_input: Option<String>,
     /// The VM's speaker: off (it plays silence), default (the host's default output device), or
-    /// the name of a host device to pin it to. Pinning needs a Linux host, as --audio-input does
+    /// the name of a host device to pin it to. A pinned speaker whose device is away uses the
+    /// host's default, as a desktop does. Pinning needs a Linux host, as --audio-input does
     #[arg(long, value_name = "off|default|DEVICE")]
     pub audio_output: Option<String>,
     /// An arm64 VM's serial number, 1 to 31 letters and digits, or new for a random one: macOS and
@@ -3355,10 +3358,11 @@ fn resolve_audio_stream(
         // would make the guest record or play the host's default device. Rather than save such a
         // name with a false promise, refuse until the tool is there.
         bail!(
-            "{flag} {value:?} can't be checked here: {tool} is not installed, so the host's sound \
-             devices can't be listed, and a name that is not among them would fall back to the \
-             host's default device. Install {tool} (its PipeWire bridge is pipewire-pulse) to pin \
-             a device, or set {flag} to off or default."
+            "{flag} {value:?} can't be checked here: the host's sound devices could not be listed \
+             ({tool} is not installed, or is present but did not run -- a PipeWire or PulseAudio \
+             host without pipewire-pulse), and a name that is not among them would fall back to \
+             the host's default device. Install {tool} (in the package pulseaudio-utils or \
+             libpulse) and, with PipeWire, pipewire-pulse, or set {flag} to off or default."
         );
     }
     let have: Vec<String> = list
@@ -4081,9 +4085,10 @@ fn audio_devices(host: Host) -> Result<i32> {
         if devs.is_empty() {
             if let Some(tool) = devices.missing_tool {
                 println!(
-                    "  none found: {tool} is not installed, so the host's devices can't be \
-                          listed here. Install it (its PipeWire bridge, pipewire-pulse) to pin a \
-                          device."
+                    "  could not list the host's devices: {tool} is not installed, or is present \
+                          but did not run (a PipeWire or PulseAudio host without pipewire-pulse). \
+                          Install {tool} (in the package pulseaudio-utils or libpulse) and, with \
+                          PipeWire, pipewire-pulse, to pin a device."
                 );
             } else {
                 println!("  none found");

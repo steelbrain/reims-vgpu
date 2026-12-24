@@ -202,7 +202,9 @@ pub struct PinnableDevices {
     pub outputs: Vec<PinnableDevice>,
     /// The microphone devices.
     pub inputs: Vec<PinnableDevice>,
-    /// The sound tool that lists them, where it is not installed.
+    /// The sound tool that lists them, where they could not be listed: it is not installed, or it
+    /// is present but did not run (a pipewire/PulseAudio host without pipewire-pulse). Distinct
+    /// from `None` with empty lists, which is a host that ran the tool and genuinely has none.
     pub missing_tool: Option<&'static str>,
 }
 
@@ -248,22 +250,19 @@ fn sound_tool(program: &str) -> std::process::Command {
 /// result names it so a pipewire/PulseAudio host without pipewire-pulse is not mistaken for one
 /// with no devices.
 fn pactl_devices() -> PinnableDevices {
-    let sinks = match tool_output(sound_tool("pactl").args(["list", "sinks"])) {
-        Ok(text) => text,
-        Err(missing) => {
-            return PinnableDevices {
-                missing_tool: missing.then_some("pactl"),
-                ..PinnableDevices::default()
-            };
-        }
-    };
-    let sources = tool_output(sound_tool("pactl").args(["list", "sources"])).unwrap_or_default();
-    let mut inputs = parse_pactl_list(&sources);
+    let sinks = tool_output(sound_tool("pactl").args(["list", "sinks"]));
+    let sources = tool_output(sound_tool("pactl").args(["list", "sources"]));
+    let outputs = sinks.as_deref().map(parse_pactl_list).unwrap_or_default();
+    let mut inputs = sources.as_deref().map(parse_pactl_list).unwrap_or_default();
     inputs.retain(|d| !d.name.ends_with(".monitor"));
     PinnableDevices {
-        outputs: parse_pactl_list(&sinks),
+        outputs,
         inputs,
-        missing_tool: None,
+        // pactl missing, OR present but not running (a pipewire/PulseAudio host without
+        // pipewire-pulse: `pactl list` exits non-zero), both mean the host's devices could not be
+        // listed -- which a caller keeps apart from a host that genuinely has none, and treats the
+        // same as a missing tool: a pin is trusted as given, not dropped as "no such device".
+        missing_tool: (sinks.is_err() || sources.is_err()).then_some("pactl"),
     }
 }
 

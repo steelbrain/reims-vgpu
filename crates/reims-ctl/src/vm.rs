@@ -4299,6 +4299,7 @@ pub(crate) mod tests {
         let mut a = Audio {
             enabled: false,
             backend: Some("pa".into()),
+            ..Audio::default()
         };
         a.hear(Some(true));
         assert_eq!((a.enabled, a.backend.as_deref()), (true, Some("pa")));
