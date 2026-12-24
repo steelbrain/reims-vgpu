@@ -1942,9 +1942,8 @@ mod tests {
         let piece = server.views[0].piece(area(4, 4, 6, 4)).unwrap();
         let places = piece.places(&shown(40, 20));
         assert_eq!(places, [area(38, 18, 12, 8)]);
-        let said = |places: &[Area]| {
-            where_it_is(places, Duration::from_millis(1500), (64, 32), (32, 16))
-        };
+        let said =
+            |places: &[Area]| where_it_is(places, Duration::from_millis(1500), (64, 32), (32, 16));
         assert_eq!(
             said(&places),
             "found: its middle is at 22,11 (19,9 6x4) in this picture"

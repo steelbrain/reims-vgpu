@@ -1699,7 +1699,10 @@ pub fn main(cli: Cli) -> Result<i32> {
             let look = || screen::picture(&vm, display, &Cut::default(), &dir);
             let (_, places) = piece::find(&piece, seconds, &interrupted, look)?;
             if places.is_empty() {
-                bail!("it is not on the display, after {} s", seconds.as_secs_f64());
+                bail!(
+                    "it is not on the display, after {} s",
+                    seconds.as_secs_f64()
+                );
             }
             for p in places {
                 println!("{} {}", p.x + p.w / 2, p.y + p.h / 2);

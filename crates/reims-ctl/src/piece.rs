@@ -281,7 +281,10 @@ mod tests {
         assert_eq!(piece.places(&was), [button(10, 20)]);
         std::fs::write(&file, "a text").unwrap();
         let e = Piece::read(&file).err().unwrap().to_string();
-        assert!(e.ends_with("button.png is no PNG picture of colours"), "{e}");
+        assert!(
+            e.ends_with("button.png is no PNG picture of colours"),
+            "{e}"
+        );
     }
 
     /// A piece that comes is waited for until it stands, one that is there is found in two looks,
