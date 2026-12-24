@@ -13,9 +13,7 @@ an Intel Mac VM, and in macOS 14.6.1, 15.6.1 and 26.6.2 on an Apple silicon VM. 
 the VM shows no Wi-Fi, and stays online over its wired network. That's also so after you update
 macOS to a release this reims-vgpu doesn't know yet, until you update reims-vgpu.
 
-If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, run `reims-ctl report` with the VM's name
-and attach the zip it makes to an issue: its wireless.txt says how your computer's radios and the
-VM's stand, without the names or addresses of your networks and devices.
+If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, [send us a report](#send-us-a-report).
 
 An Apple silicon VM has these limits for now:
 
@@ -148,3 +146,24 @@ arrive.
 
 If your computer has only one of Wi-Fi and Bluetooth, the VM gets that one, and `reims-ctl show mac`
 says why it has no other. `reims-ctl set mac --wireless false` turns it off.
+
+## Send us a report
+
+When something here doesn't work, a report made while the VM runs tells us the most:
+
+1. Shut the VM down.
+2. Update: `reims-ctl update`. The nightly releases may have a fix sooner, and they say more in a
+   report: `reims-ctl update --channel nightly`, or with a source install `--channel development`.
+   `--channel stable` goes back ([Update](install.md#update)).
+3. If you haven't turned wireless on for this VM, do: `reims-ctl set mac --wireless`. Giving the VM
+   your Bluetooth adapter as a USB device doesn't give it Wi-Fi.
+4. Start it: `reims-ctl start mac`.
+5. In macOS, open System Settings > Wi-Fi and try to join your network once. For Bluetooth or
+   AirDrop, try once more what failed. If there's no Wi-Fi in System Settings, go on.
+6. While the VM still runs: `reims-ctl report mac`. It takes about 15 seconds and puts a zip into
+   your Downloads folder.
+7. Look through the zip, then attach it to an issue.
+
+Its wireless.txt says how your computer's radios and the VM's stand, without the names or addresses
+of your networks and devices. The logs in it have stand-ins for every address and, on Linux, for the
+names of the networks and Bluetooth devices your computer knows.
