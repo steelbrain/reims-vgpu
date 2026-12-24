@@ -70,19 +70,68 @@ pub struct Encoder {
     late: bool,
 }
 
-/// Where an encoder's pictures spent their time, all told, for the log.
+/// Where an encoder's pictures spent their time, for the log.
 #[derive(Clone, Copy, Debug, Default)]
 struct Times {
     /// The samples made for the pictures.
     samples: u32,
+    /// The pictures all told, the last one, and the one that took longest past the first.
+    all: Spent,
+    last: Spent,
+    slowest: Spent,
+}
+
+/// Where one picture spent its time, or several did.
+#[derive(Clone, Copy, Debug, Default)]
+struct Spent {
     /// The copy of the planes into the encoder's buffer.
     copied: Duration,
-    /// The wait for the encoder to ask for a picture, its settings and the call that gives it.
+    /// The wait for the encoder to ask for a picture.
+    asked: Duration,
+    /// Its settings, and the call that gives it.
     given: Duration,
     /// The wait for its access unit.
     coded: Duration,
     /// The access unit taken out, read and copied.
     read: Duration,
+    /// Of the waits: how often the encoder was asked for its events, the longest such question
+    /// and the longest pause between two.
+    polls: u32,
+    question: Duration,
+    pause: Duration,
+}
+
+impl Spent {
+    fn total(&self) -> Duration {
+        self.copied + self.asked + self.given + self.coded + self.read
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.copied += other.copied;
+        self.asked += other.asked;
+        self.given += other.given;
+        self.coded += other.coded;
+        self.read += other.read;
+        self.polls = self.polls.saturating_add(other.polls);
+        self.question = self.question.max(other.question);
+        self.pause = self.pause.max(other.pause);
+    }
+}
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |time: Duration| time.as_secs_f64() * 1e3;
+        write!(
+            f,
+            "{:.2} ms to copy in, {:.2} ms until it was asked for, {:.2} ms to give, {:.2} ms to \
+             code and {:.2} ms to read out",
+            ms(self.copied),
+            ms(self.asked),
+            ms(self.given),
+            ms(self.coded),
+            ms(self.read),
+        )
+    }
 }
 
 impl Encoder {
@@ -324,20 +373,24 @@ impl Encoder {
         key: bool,
         out: &mut Vec<u8>,
     ) -> Result<Picture, String> {
+        self.times.last = Spent::default();
         let start = self.runtime.now();
         let sample = self.sample(planes)?;
-        let copied = self.runtime.now();
+        self.times.last.copied = self.runtime.elapsed_since(start);
         self.give(&sample.sample, qp, key)?;
         let given = self.runtime.now();
         self.until_ready()?;
         let coded = self.runtime.now();
         let picture = self.take(out)?;
         self.keep(sample);
-        let read = self.runtime.now();
-        self.times.copied += copied.saturating_duration_since(start);
-        self.times.given += given.saturating_duration_since(copied);
-        self.times.coded += coded.saturating_duration_since(given);
-        self.times.read += read.saturating_duration_since(coded);
+        let last = &mut self.times.last;
+        last.coded = coded.saturating_duration_since(given);
+        last.read = self.runtime.elapsed_since(coded);
+        let last = *last;
+        self.times.all.add(&last);
+        if self.given > 1 && last.total() > self.times.slowest.total() {
+            self.times.slowest = last;
+        }
         if key && !picture.idr {
             return Err("the encoder made no key frame where one was asked".to_owned());
         }
@@ -347,9 +400,11 @@ impl Encoder {
     /// Hands the encoder its next picture, once it asks for one. A QP is its layer's until the
     /// next one set for that layer.
     fn give(&mut self, sample: &Sample, qp: u8, key: bool) -> Result<(), String> {
+        let start = self.runtime.now();
         if !self.wait(|encoder| encoder.asked > 0)? {
             return Err("the encoder asked for no picture in time".to_owned());
         }
+        let asked = self.runtime.now();
         let qp = qp.min(MOST_QP);
         let (layer, set) = if self.selects && !self.next_is_reference() {
             (1, &mut self.qps[1])
@@ -369,6 +424,8 @@ impl Encoder {
         self.asked = self.asked.saturating_sub(1);
         self.transform.input(self.streams.0, sample)?;
         self.given = self.given.saturating_add(1);
+        self.times.last.asked = asked.saturating_duration_since(start);
+        self.times.last.given = self.runtime.elapsed_since(asked);
         Ok(())
     }
 
@@ -458,20 +515,33 @@ impl Encoder {
     fn wait(&mut self, done: impl Fn(&Self) -> bool) -> Result<bool, String> {
         let runtime = Arc::clone(&self.runtime);
         let until = deadline(&*runtime);
+        let mut paused = runtime.now();
         let was = poll_until(&*runtime, until, || {
-            loop {
-                match next_event(&self.events) {
-                    Ok(Some(Event::NeedInput)) => self.asked = self.asked.saturating_add(1),
-                    Ok(Some(Event::HaveOutput)) => self.ready = self.ready.saturating_add(1),
-                    Ok(Some(Event::Other)) => {}
-                    Ok(None) => return done(self).then_some(Ok(true)),
-                    Err(why) => return Some(Err(why)),
-                }
-            }
+            let start = runtime.now();
+            let said = self.take_events(&done);
+            let last = &mut self.times.last;
+            last.polls = last.polls.saturating_add(1);
+            last.pause = last.pause.max(start.saturating_duration_since(paused));
+            paused = runtime.now();
+            last.question = last.question.max(paused.saturating_duration_since(start));
+            said
         })
         .unwrap_or(Ok(false));
         self.late |= was == Ok(false);
         was
+    }
+
+    /// Takes the events that are there: `None` where `done` does not hold after them.
+    fn take_events(&mut self, done: &impl Fn(&Self) -> bool) -> Option<Result<bool, String>> {
+        loop {
+            match next_event(&self.events) {
+                Ok(Some(Event::NeedInput)) => self.asked = self.asked.saturating_add(1),
+                Ok(Some(Event::HaveOutput)) => self.ready = self.ready.saturating_add(1),
+                Ok(Some(Event::Other)) => {}
+                Ok(None) => return done(self).then_some(Ok(true)),
+                Err(why) => return Some(Err(why)),
+            }
+        }
     }
 }
 
@@ -486,21 +556,23 @@ impl Drop for Encoder {
         }
         shut_down(&self.transform);
         let pictures = u32::try_from(self.given).unwrap_or(u32::MAX);
-        let ms = |all: Duration| {
-            let each = all.checked_div(pictures).unwrap_or_default();
-            each.as_secs_f64() * 1e3
+        let all = &self.times.all;
+        let each = |all: Duration| all.checked_div(pictures).unwrap_or_default();
+        let each = Spent {
+            copied: each(all.copied),
+            asked: each(all.asked),
+            given: each(all.given),
+            coded: each(all.coded),
+            read: each(all.read),
+            ..Spent::default()
         };
         log::info!(
             "hardware video: Media Foundation: an encoder of {}x{} ended after {pictures} \
-             pictures in {} samples; each took {:.2} ms to copy in, {:.2} ms to give, {:.2} ms \
-             to code and {:.2} ms to read out",
+             pictures in {} samples; each took {each}; the slowest past the first {}",
             self.size.0,
             self.size.1,
             self.times.samples,
-            ms(self.times.copied),
-            ms(self.times.given),
-            ms(self.times.coded),
-            ms(self.times.read),
+            self.times.slowest,
         );
     }
 }

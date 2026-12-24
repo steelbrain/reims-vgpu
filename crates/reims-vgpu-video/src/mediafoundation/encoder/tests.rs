@@ -306,6 +306,31 @@ fn two_layers_go_on_from_one_s_first_picture() {
     }
 }
 
+/// The pictures past the first that took over 50 ms, each with where its time went.
+#[derive(Default)]
+struct Slow(Vec<String>);
+
+impl Slow {
+    fn add(&mut self, i: usize, encoder: &Encoder) {
+        let last = &encoder.times.last;
+        if i > 0 && last.total() > Duration::from_millis(50) {
+            let (question, pause) = (last.question, last.pause);
+            self.0.push(format!(
+                "{i}: {last}, {} polls, one of {question:.1?}, a pause of {pause:.1?}",
+                last.polls
+            ));
+        }
+    }
+
+    fn print(&self, name: &str) {
+        eprintln!(
+            "mediafoundation: slow pictures of {name}: {} [{}]",
+            self.0.len(),
+            self.0.join("; ")
+        );
+    }
+}
+
 /// The QP each picture of two layers comes out at, and how near its source it is, where the QP
 /// asked changes from picture to picture, where it stays and where it steps, with each layer's QP
 /// set for it and with no layer selected: printed, for the arm's docs.
@@ -332,12 +357,14 @@ fn measure_the_qps_of_two_layers() {
         let mut decoder = H264Decoder::new_annex_b(&display);
         let mut source = TrialPicture::new(size[0], size[1]);
         let (mut said, mut frames) = (Vec::new(), Vec::new());
+        let mut slow = Slow::default();
         for (i, qp) in asked.into_iter().enumerate() {
             source.draw(i);
             let mut out = Vec::new();
             let picture = encoder
                 .encode(source.planes(), qp, false, &mut out)
                 .expect("a picture");
+            slow.add(i, &encoder);
             let layer = u8::from(!picture.reference);
             said.push(format!("{layer}/{qp}:{} {}", picture.qp, out.len()));
             frames.extend(decoder.decode(&out, i as u64).expect("a decode"));
@@ -352,6 +379,7 @@ fn measure_the_qps_of_two_layers() {
             "mediafoundation: two layers' QPs, a layer selected {selects} (taken {accepted}), \
              layer/asked:came bytes (error): {said}"
         );
+        slow.print("these");
     }
 }
 
@@ -376,6 +404,7 @@ fn measure_two_layers_beside_one() {
                 Encoder::new(first_adapter(), &settings, layers, &runtime).expect("an encoder");
             let mut source = TrialPicture::new(size[0], size[1]);
             let mut said = Vec::new();
+            let mut slow = Slow::default();
             for i in 0..24 {
                 source.draw(i * moves);
                 let mut out = Vec::new();
@@ -383,6 +412,7 @@ fn measure_two_layers_beside_one() {
                 let picture = encoder.encode(source.planes(), 28, i == 14, &mut out);
                 let took = runtime.elapsed_since(at).as_secs_f64() * 1e3;
                 let Picture { idr, reference, .. } = picture.expect("a picture");
+                slow.add(i, &encoder);
                 let mark = match (idr, reference) {
                     (true, _) => "I",
                     (false, true) => "P",
@@ -406,6 +436,7 @@ fn measure_two_layers_beside_one() {
                 "mediafoundation: layers {size:?} {layers:?} moving {moves}: {}; {late}",
                 said.join(", ")
             );
+            slow.print(&format!("{size:?} {layers:?} moving {moves}"));
         }
         eprintln!(
             "mediafoundation: layers {size:?}: the first picture is the same in one and two: {}, \
