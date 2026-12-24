@@ -31,6 +31,7 @@
 //! part way is continued by the next, and an installer already there is checked against Apple's
 //! chunklists and kept. One reims-util at a time writes there ([`lock`]).
 
+use crate::ask::ask;
 use crate::opencore::Identity;
 use crate::paths;
 use crate::prebuilt::{self, Kext};
@@ -138,7 +139,7 @@ pub fn before_update_opencore(stale: Option<&str>) -> String {
 
 /// `reims-util --version`: "reims-util 0.1.0".
 pub fn version(bin: &Path) -> Option<String> {
-    let o = Command::new(bin).arg("--version").output().ok()?;
+    let o = ask(Command::new(bin).arg("--version")).ok()?;
     let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
     (o.status.success() && !v.is_empty()).then_some(v)
 }

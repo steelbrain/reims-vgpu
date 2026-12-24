@@ -47,6 +47,7 @@
 //! two can: each writes a copy of its own name, and renames it only over the
 //! file it copied, so the disk is never one's unfinished copy, nor an older one of the other's.
 
+use crate::ask::{LIMIT, LONG, ask_within};
 #[cfg(not(test))]
 use crate::copy::file_system_of;
 use crate::paths;
@@ -55,7 +56,7 @@ use crate::vm::{ImageFormat, Vm};
 use crate::work::Count;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -433,11 +434,8 @@ impl Info {
 /// `-` is no option; its error where it fails.
 fn output(img: &Path, args: &[&str], path: &Path) -> Result<Vec<u8>> {
     let path = std::path::absolute(path)?;
-    let out = Command::new(img)
-        .args(args)
-        .arg(&path)
-        .stdin(Stdio::null())
-        .output()
+    let limit = if args[0] == "info" { LIMIT } else { LONG };
+    let out = ask_within(Command::new(img).args(args).arg(&path), limit)
         .with_context(|| format!("run {}", img.display()))?;
     if !out.status.success() {
         bail!(

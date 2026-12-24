@@ -267,7 +267,7 @@ fn events(root: &Path, w: &Window) -> String {
     let mut cmd = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     let query = events_query(w);
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &query]);
-    let said = first_lines(run_limited(cmd, EVENTS_LIMIT), "powershell");
+    let said = first_lines(run_limited(&mut cmd, EVENTS_LIMIT), "powershell");
     if said.is_empty() { "none".into() } else { said }
 }
 

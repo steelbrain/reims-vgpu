@@ -14,6 +14,7 @@
 //! nothing, to tell the user which package waits for which.
 
 use super::{Age, Kind, Site};
+use crate::ask::ask;
 use crate::install::Packaged;
 use crate::update::Outcome;
 use anyhow::{Context, Result, bail};
@@ -22,10 +23,7 @@ use std::process::Command;
 
 /// The releases the system follows, as its program `channels` says.
 pub fn follows(channels: &Path) -> Result<Kind> {
-    let out = Command::new(channels)
-        .arg("show")
-        .stdin(std::process::Stdio::null())
-        .output()
+    let out = ask(Command::new(channels).arg("show"))
         .with_context(|| format!("run {}", channels.display()))?;
     let said = String::from_utf8_lossy(&out.stdout);
     Kind::named(said.trim()).with_context(|| {
@@ -124,19 +122,16 @@ fn is_root() -> bool {
 
 /// The version that the reims-ctl at `exe` prints, `reims-ctl 2026-12-05.c5bc54c (...)`.
 fn installed(exe: &Path) -> Option<String> {
-    let out = Command::new(exe).arg("--version").output().ok()?;
+    let out = ask(Command::new(exe).arg("--version")).ok()?;
     let said = String::from_utf8_lossy(&out.stdout);
     said.split_whitespace().nth(1).map(str::to_owned)
 }
 
 /// What pacman says of the update of the system as its databases are now, changing nothing.
 fn would_do() -> Option<String> {
-    let out = Command::new("pacman")
-        .args(["-Su", "--print", "--noconfirm"])
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let mut pacman = Command::new("pacman");
+    let print = pacman.args(["-Su", "--print", "--noconfirm"]);
+    let out = ask(print.env("LC_ALL", "C")).ok()?;
     Some(String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout))
 }
 

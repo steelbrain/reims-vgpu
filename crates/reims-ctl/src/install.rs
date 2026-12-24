@@ -23,6 +23,7 @@
 //! reims-ctl builds no update of its own, and `update` names that command ([`packaged`]), or runs
 //! the system's program that follows the releases, where the file names one.
 
+use crate::ask::ask;
 use crate::host::Profile;
 use crate::paths;
 use crate::update::Source;
@@ -331,8 +332,9 @@ pub fn qemu_img(profile: Profile) -> Result<PathBuf> {
 }
 
 /// What `qemu ARGS` printed on its standard output and whether it ended well; None where QEMU does
-/// not run. A process asks each QEMU a question once: an answer is kept by the binary's path and
-/// modification time, which an update, or a build over it, changes, and by `args`.
+/// not run, or does not answer ([`ask`]). A process asks each QEMU a question once: an answer is
+/// kept by the binary's path and modification time, which an update, or a build over it, changes,
+/// and by `args`.
 fn asked(qemu: &Path, args: &[&str]) -> Option<(bool, String)> {
     type Question = (PathBuf, Option<std::time::SystemTime>, Vec<String>);
     type Answers = HashMap<Question, Option<(bool, String)>>;
@@ -344,16 +346,11 @@ fn asked(qemu: &Path, args: &[&str]) -> Option<(bool, String)> {
     if let Some(answer) = answers.lock().unwrap().get(&question) {
         return answer.clone();
     }
-    let answer = std::process::Command::new(qemu)
-        .args(&question.2)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .map(|o| {
-            let text = String::from_utf8_lossy(&o.stdout).into_owned();
-            (o.status.success(), text)
-        });
+    let answer = ask(std::process::Command::new(qemu).args(&question.2));
+    let answer = answer.ok().map(|o| {
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        (o.status.success(), text)
+    });
     answers.lock().unwrap().insert(question, answer.clone());
     answer
 }
@@ -579,10 +576,7 @@ fn alsa_playback(dir: &Path, may_open: fn(&Path) -> bool) -> bool {
 /// What the program at `p` prints of its version; an error with what it says where it fails.
 pub fn says_version(p: &Path) -> Result<String> {
     let name = p.file_name().unwrap_or_default().to_string_lossy();
-    let out = std::process::Command::new(p)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output()
+    let out = ask(std::process::Command::new(p).arg("--version"))
         .with_context(|| format!("run {name}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
@@ -642,10 +636,7 @@ fn libraries_not_found(program: &Path) -> Vec<String> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    let out = std::process::Command::new(program)
-        .env("LD_TRACE_LOADED_OBJECTS", "1")
-        .stdin(std::process::Stdio::null())
-        .output();
+    let out = ask(std::process::Command::new(program).env("LD_TRACE_LOADED_OBJECTS", "1"));
     let said = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     not_found(&said.unwrap_or_default())
 }

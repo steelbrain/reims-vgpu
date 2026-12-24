@@ -116,7 +116,7 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str) -> Result<PathBuf> {
     // counts, the build and the pacing line of the 10 s between the two asks.
     let running = runtime::pid(vm);
     let run = the_run(vm, PACING_SPAN, COUNTS_WAIT);
-    let vulkaninfo = run_limited(Command::new(vulkaninfo), VULKANINFO_LIMIT);
+    let vulkaninfo = run_limited(&mut Command::new(vulkaninfo), VULKANINFO_LIMIT);
     let command = match &run.running {
         Some(qemu) if host.os == Os::Linux => Some(command_section(vm, host, qemu)),
         _ => None,
@@ -595,7 +595,7 @@ fn sh(script: &str) -> String {
 }
 
 fn run(cmd: &str, args: &[&str]) -> String {
-    match Command::new(cmd).args(args).output() {
+    match crate::ask::ask(Command::new(cmd).args(args)) {
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
             if !o.status.success() {
@@ -609,7 +609,7 @@ fn run(cmd: &str, args: &[&str]) -> String {
 
 /// A tool's run under a time limit ([`run_limited`]): what it wrote to each stream, and how it
 /// ended.
-struct Limited {
+pub struct Limited {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     end: End,
@@ -617,7 +617,7 @@ struct Limited {
 
 /// How a run under a time limit ended.
 #[derive(Debug)]
-enum End {
+pub enum End {
     /// It exited, with this status.
     Exited(std::process::ExitStatus),
     /// It still ran at its limit, this long, and was killed.
@@ -667,8 +667,8 @@ impl Limited {
 /// what it wrote until then is kept: a GPU driver that hangs can hold a tool forever, and the
 /// report goes on without it. The killed process is waited for on a thread of its own, which
 /// nothing joins, since a process stuck in a driver can outlive its kill; its streams' readers
-/// get a second more.
-fn run_limited(mut cmd: Command, limit: Duration) -> Limited {
+/// get a second more, and those of a run that ended what is left of `limit`.
+pub fn run_limited(cmd: &mut Command, limit: Duration) -> Limited {
     use std::process::Stdio;
     let child = cmd
         .stdin(Stdio::null())
@@ -689,10 +689,18 @@ fn run_limited(mut cmd: Command, limit: Duration) -> Limited {
     let stdout = drain(child.stdout.take(), done.clone());
     let stderr = drain(child.stderr.take(), done);
     let deadline = Instant::now() + limit;
+    // A tool ends soon after its streams, so it is looked at often only from then on.
+    let mut open = 2;
     let end = loop {
         match child.try_wait() {
             Ok(Some(status)) => break End::Exited(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => {
+                if open == 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                } else if drained.recv_timeout(Duration::from_millis(20)).is_ok() {
+                    open -= 1;
+                }
+            }
             waited => {
                 let _ = child.kill();
                 std::thread::spawn(move || {
@@ -706,9 +714,9 @@ fn run_limited(mut cmd: Command, limit: Duration) -> Limited {
         }
     };
     // Its streams end with it, unless a process it started holds them open: their readers get
-    // a second more.
-    let by = Instant::now() + Duration::from_secs(1);
-    for _ in 0..2 {
+    // what is left of the limit, and a second at the least.
+    let by = deadline.max(Instant::now() + Duration::from_secs(1));
+    for _ in 0..open {
         if drained
             .recv_timeout(by.saturating_duration_since(Instant::now()))
             .is_err()
@@ -770,7 +778,10 @@ fn vulkan_summary(whole: &End) -> String {
     }
     let mut cmd = Command::new("vulkaninfo");
     cmd.arg("--summary");
-    first_lines(run_limited(cmd, VULKANINFO_LIMIT), "vulkaninfo --summary")
+    first_lines(
+        run_limited(&mut cmd, VULKANINFO_LIMIT),
+        "vulkaninfo --summary",
+    )
 }
 
 /// A tool's run as a section of system.txt: the first 80 lines it wrote, stdout then stderr,
@@ -798,7 +809,7 @@ fn powershell(query: &str) -> String {
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut cmd = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", query]);
-    first_lines(run_limited(cmd, POWERSHELL_LIMIT), "powershell")
+    first_lines(run_limited(&mut cmd, POWERSHELL_LIMIT), "powershell")
 }
 
 /// system.txt's Vulkan GPUs, those of `gpus` ([`crate::gpu::list`]): each on a line, its label,
@@ -1812,7 +1823,7 @@ mod tests {
     /// title, below a first line that says how it exited.
     #[test]
     fn a_tool_that_exits_is_kept_whole_below_its_exit_status() {
-        let run = run_limited(tool("write"), Duration::from_secs(60));
+        let run = run_limited(&mut tool("write"), Duration::from_secs(60));
         assert!(
             matches!(run.end, End::Exited(s) if s.code() == Some(3)),
             "{:?}",
@@ -1837,7 +1848,7 @@ mod tests {
     #[test]
     fn a_tool_past_its_limit_is_stopped_and_what_it_wrote_kept() {
         let started = Instant::now();
-        let run = run_limited(tool("hang"), Duration::from_secs(3));
+        let run = run_limited(&mut tool("hang"), Duration::from_secs(3));
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",
@@ -1860,7 +1871,7 @@ mod tests {
     #[test]
     fn a_tool_not_installed_says_so_in_one_line() {
         let run = run_limited(
-            Command::new("reims-ctl-test-no-such-tool"),
+            &mut Command::new("reims-ctl-test-no-such-tool"),
             Duration::from_secs(10),
         );
         assert_eq!(

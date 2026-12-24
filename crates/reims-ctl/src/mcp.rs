@@ -17,6 +17,7 @@
 //! What the guest shows is the guest's: a picture can hold words meant to steer the client, and
 //! [`INSTRUCTIONS`] says so to it.
 
+use crate::ask::{LIMIT, ask_within};
 use crate::film::{self, Film, How};
 use crate::hands::{self, AS_US_KEYBOARD, Button, Chord, Hands, Spot};
 use crate::piece::{self, Piece};
@@ -1266,11 +1267,10 @@ impl Server {
     /// The VMs' names and states, one a line, or `one`'s alone.
     fn list(&self, one: Option<&str>) -> Result<String> {
         // Read apart from its stderr, whose warnings are no part of the list.
-        let listed = std::process::Command::new(&self.ctl)
-            .args(["list", "--json"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .context("run reims-ctl")?;
+        // It asks QEMU and the system in its turn, so it gets longer than one question.
+        let mut list = std::process::Command::new(&self.ctl);
+        let listed =
+            ask_within(list.args(["list", "--json"]), 4 * LIMIT).context("run reims-ctl")?;
         if !listed.status.success() {
             bail!("{}", String::from_utf8_lossy(&listed.stderr).trim());
         }

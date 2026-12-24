@@ -21,6 +21,7 @@
 //! [`crate::install::packaged`]) with no program that follows the releases updates nothing: the
 //! system's updates replace it, and `update` names the command that runs them.
 
+use crate::ask::{LIMIT, LONG, ask_within};
 use crate::host::{Host, Os};
 use crate::install::Install;
 use crate::install::Packaged;
@@ -451,7 +452,8 @@ fn git(repo: &Path, args: &[&str]) -> Result<()> {
 
 /// `git args`' output, trimmed; None where it fails or prints nothing.
 fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
-    let o = git_command(repo).args(args).output().ok()?;
+    let limit = if args[0] == "ls-remote" { LONG } else { LIMIT };
+    let o = ask_within(git_command(repo).args(args), limit).ok()?;
     let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
     (o.status.success() && !out.is_empty()).then_some(out)
 }

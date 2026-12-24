@@ -37,6 +37,7 @@
 //! is refused where one of them can't be opened. An encrypted qcow2 disk, which no VM can open, is
 //! refused.
 
+use crate::ask::{LIMIT, LONG, ask, ask_within};
 use crate::copy;
 use crate::gpu;
 use crate::host::{Host, Profile};
@@ -1156,7 +1157,7 @@ pub fn check_disk_format(path: &Path, profile: Profile, then: &str) -> Result<()
     let Ok(img) = install::qemu_img(profile) else {
         return Ok(());
     };
-    let Some(Probe { format, .. }) = probe(&img, path) else {
+    let Some(Probe { format, .. }) = probe(&img, path)? else {
         return Ok(());
     };
     if format == "qcow2" || format == "raw" {
@@ -1197,42 +1198,48 @@ struct Probe {
 }
 
 /// What QEMU's probe reads of the image at `path` ([`Probe`]): none where qemu-img doesn't open
-/// it. qemu-img opens no backing file of it (BDRV_O_NO_BACKING).
-fn probe(img: &Path, path: &Path) -> Option<Probe> {
+/// it, and an error where it doesn't answer. qemu-img opens no backing file of it
+/// (BDRV_O_NO_BACKING).
+fn probe(img: &Path, path: &Path) -> Result<Option<Probe>> {
     let info = qemu_img_json(img, &["info", "--output=json", "-U"], path)?;
-    Some(Probe {
-        format: info.get("format")?.as_str()?.to_owned(),
-        virtual_size: info.get("virtual-size").and_then(|v| v.as_u64()),
-        encrypted: info.get("encrypted").and_then(|v| v.as_bool()) == Some(true),
-        backing: info
-            .get("backing-filename")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned),
-        snapshots: info
-            .get("snapshots")
-            .and_then(|v| v.as_array())
-            .map_or(0, Vec::len),
-    })
+    Ok(info.and_then(|info| Probe::of(&info)))
+}
+
+impl Probe {
+    /// What `info`, `qemu-img info`'s JSON, says of the image.
+    fn of(info: &serde_json::Value) -> Option<Probe> {
+        let text = |k: &str| info.get(k).and_then(|v| v.as_str());
+        Some(Probe {
+            format: text("format")?.to_owned(),
+            virtual_size: info.get("virtual-size").and_then(|v| v.as_u64()),
+            encrypted: info.get("encrypted").and_then(|v| v.as_bool()) == Some(true),
+            backing: text("backing-filename").map(str::to_owned),
+            snapshots: info
+                .get("snapshots")
+                .and_then(|v| v.as_array())
+                .map_or(0, Vec::len),
+        })
+    }
 }
 
 /// Runs the qemu-img at `img` with `args` then `path`, made absolute so that a name starting with
 /// `-` is no option.
 fn ask_img(img: &Path, args: &[&str], path: &Path) -> std::io::Result<std::process::Output> {
     let path = std::path::absolute(path)?;
-    Command::new(img)
-        .args(args)
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
+    let limit = if args[0] == "info" { LIMIT } else { LONG };
+    ask_within(Command::new(img).args(args).arg(path), limit)
 }
 
-/// What qemu-img at `img` answers in JSON to `args` then `path`: none where it fails.
-fn qemu_img_json(img: &Path, args: &[&str], path: &Path) -> Option<serde_json::Value> {
-    let out = ask_img(img, args, path).ok()?;
-    if !out.status.success() {
-        return None;
+/// What qemu-img at `img` answers in JSON to `args` then `path`: none where it fails, and an error
+/// where it doesn't answer ([`ask_within`]), as a disk it can't tell of is not one it refused.
+fn qemu_img_json(img: &Path, args: &[&str], path: &Path) -> Result<Option<serde_json::Value>> {
+    match ask_img(img, args, path) {
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(e).with_context(|| format!("read {}", paths::tilde(path)))
+        }
+        Ok(o) if o.status.success() => Ok(serde_json::from_slice(&o.stdout).ok()),
+        _ => Ok(None),
     }
-    serde_json::from_slice(&out.stdout).ok()
 }
 
 /// A disk image a create writes anew as a qcow2 disk in the VM's directory: one QEMU's probe reads
@@ -1264,7 +1271,7 @@ pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<O
     let Ok(img) = install::qemu_img(profile) else {
         return Ok(None);
     };
-    let Some(p) = probe(&img, path) else {
+    let Some(p) = probe(&img, path)? else {
         return Ok(None);
     };
     let what = format!("{} is a {} image", paths::tilde(path), p.format);
@@ -1310,7 +1317,7 @@ pub fn foreign_disk(path: &Path, mode: ImportMode, profile: Profile) -> Result<O
         &img,
         &["measure", "--output=json", "-U", "-O", "qcow2"],
         path,
-    )
+    )?
     .and_then(|m| m.get("required")?.as_u64());
     Ok(Some(Foreign {
         format: p.format,
@@ -2262,12 +2269,8 @@ fn convert_percent(line: &str) -> Option<u64> {
 
 /// The size of the raw image of the DMG `src`, as qemu-img reads it, or None where it reads none.
 fn raw_size(img: &Path, src: &Path) -> Option<u64> {
-    let out = Command::new(img)
-        .args(["info", "--output=json", "-f", "dmg"])
-        .arg(src)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let info = ["info", "--output=json", "-f", "dmg"];
+    let out = ask(Command::new(img).args(info).arg(src)).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -3363,7 +3366,7 @@ esac
             read.as_ref(),
         ]);
         assert!(std::fs::read(&read).unwrap() == bytes);
-        let made = probe(&img, &disk).unwrap();
+        let made = probe(&img, &disk).unwrap().unwrap();
         assert!(made.backing.is_none() && made.format == "qcow2");
     }
 

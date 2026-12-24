@@ -227,11 +227,7 @@ mod linux {
         {
             return d;
         }
-        Command::new("systemctl")
-            .args(["--user", "show-environment"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
+        crate::ask::ask(Command::new("systemctl").args(["--user", "show-environment"]))
             .ok()
             .and_then(|o| {
                 String::from_utf8_lossy(&o.stdout)
@@ -314,11 +310,8 @@ mod linux {
         let Some(unit) = unit_of(&cgroup) else {
             return false;
         };
-        Command::new("systemctl")
-            .args(["--user", "show", "--value", "--property=ActiveState", unit])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
+        let show = ["--user", "show", "--value", "--property=ActiveState", unit];
+        crate::ask::ask(Command::new("systemctl").args(show))
             .is_ok_and(|o| o.stdout.trim_ascii() == b"deactivating")
     }
 

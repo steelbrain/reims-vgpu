@@ -6,6 +6,7 @@
 mod ambrosia;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod app_entry;
+mod ask;
 mod awake;
 mod bluetooth_address;
 mod bluetooth_sharing;

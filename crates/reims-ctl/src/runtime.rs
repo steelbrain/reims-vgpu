@@ -758,16 +758,14 @@ fn scope_journal(vm: &Vm) -> Option<String> {
     let log = std::fs::metadata(vm.qemu_log()).ok()?;
     let start = log.created().or_else(|_| log.modified()).ok()?;
     let start = start.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    let out = std::process::Command::new("journalctl")
+    let mut journalctl = std::process::Command::new("journalctl");
+    journalctl
         .args(["--user", "--quiet", "--no-pager"])
         .args(["--output=json", "--output-fields=MESSAGE_ID"])
         .arg(format!("--unit={}", scope_unit(vm.name())))
         .arg(format!("--since=@{start}"))
-        .arg("--lines=50")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .arg("--lines=50");
+    let out = crate::ask::ask(&mut journalctl).ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -2468,11 +2466,7 @@ impl UserManager {
     #[cfg(target_os = "linux")]
     pub fn current() -> UserManager {
         let ok = |program: &str, args: &[&str]| {
-            std::process::Command::new(program)
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
+            crate::ask::ask(std::process::Command::new(program).args(args))
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -2683,12 +2677,9 @@ fn scope_weight_line(cgroup: Option<&str>, weight: impl Fn(&str) -> Option<Strin
 
 /// Whether the user's systemd unit `unit` is active.
 fn unit_active(unit: &str) -> bool {
-    std::process::Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", unit])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let asked = ["--user", "is-active", "--quiet", unit];
+    crate::ask::ask(std::process::Command::new("systemctl").args(asked))
+        .is_ok_and(|o| o.status.success())
 }
 
 /// How long a start waits for a VM's systemd scope to end where its pid file names no running
