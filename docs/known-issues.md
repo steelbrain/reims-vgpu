@@ -441,6 +441,8 @@ VM](wireless.md)):
 - Your computer saves a network you join in the guest, and may join it by itself later.
 - On a busy or slow computer, the guest's Wi-Fi can go off and on for up to two minutes after you log
   in, and connections can break meanwhile. If it's off after that, turn Wi-Fi off and on in the guest.
+- When you save another Wi-Fi network in the guest, the guest can leave your computer's network and go
+  over to its wired one. Turn Wi-Fi off and on in the guest, and it's back on your computer's network.
 - If you disconnect in the guest soon after logging in or waking it, the connection can come back.
   Wait 30 seconds, then disconnect again, or turn Wi-Fi off in the guest.
 - Networks that ask for a user name and password aren't in the guest's list. Join one on your
