@@ -46,6 +46,8 @@ pub struct Filling {
     pub form: Form,
     /// As it opened, which tells what was changed.
     pub was: Form,
+    /// What was wrong with it as last submitted.
+    error: Option<String>,
     pub step: Step,
 }
 
@@ -87,6 +89,8 @@ pub enum Message {
     Key(Key),
     Focused(bool),
     Resized(Size),
+    /// The mouse came to the window.
+    Entered,
     CloseAsked,
 }
 
@@ -189,7 +193,7 @@ impl App {
                     self.ask(Ask::Close);
                 }
                 self.ask(Ask::Select(name.clone()));
-                self.ask(Ask::Picture(name));
+                self.picture_of(name);
             }
             Message::Text(key, text) => {
                 if let Some(f) = &mut self.filling {
@@ -254,16 +258,22 @@ impl App {
                     && let Some(b) = &self.board
                     && let Some(vm) = &b.selected
                 {
-                    self.ask(Ask::Picture(vm.clone()));
+                    self.picture_of(vm.clone());
                 }
             }
             Message::Resized(s) => self.size = s,
+            Message::Entered => self.ask(Ask::Look),
             Message::CloseAsked => match &self.session {
                 Some(s) => s.ask(Ask::Quit),
                 None => return iced::exit(),
             },
         }
         Task::none()
+    }
+
+    /// Has the screen of the VM `vm` taken, with no word where that can't be.
+    fn picture_of(&self, vm: String) {
+        self.ask(Ask::Picture { vm, asked: false });
     }
 
     fn key(&mut self, k: Key) -> Task<Message> {
@@ -304,9 +314,11 @@ impl App {
             }) => match &mut self.filling {
                 Some(f) if f.id == *id => {
                     f.form.renew_choices(form);
-                    if error.is_some() {
+                    // A new error alone: the person may be back at an earlier step to mend it.
+                    if error.is_some() && f.error != *error {
                         f.step = Step::Check;
                     }
+                    f.error.clone_from(error);
                 }
                 _ => {
                     self.filling = Some(Filling {
@@ -314,6 +326,7 @@ impl App {
                         purpose: purpose.clone(),
                         form: (**form).clone(),
                         was: (**form).clone(),
+                        error: error.clone(),
                         // One that opens with an error is a create's that failed while it was
                         // closed.
                         step: match error {
@@ -366,7 +379,7 @@ impl App {
                 self.picture = None;
             }
             if let Some(vm) = now {
-                self.ask(Ask::Picture(vm));
+                self.picture_of(vm);
             }
         }
         self.board = Some(board);
@@ -441,6 +454,8 @@ fn session() -> impl iced::futures::Stream<Item = Message> {
         while let Some(update) = rx.next().await {
             let _ = out.send(Message::Told(update)).await;
         }
+        // The session told its end already, but where it failed: the window closes then too.
+        let _ = out.send(Message::Told(desktop::Update::Ended(None))).await;
     })
 }
 
@@ -455,11 +470,14 @@ fn heard(event: Event, status: event::Status, _: window::Id) -> Option<Message> 
         Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
             Some(Message::Resized(size))
         }
+        Event::Mouse(iced::mouse::Event::CursorEntered) => Some(Message::Entered),
         Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
             let key = match key.as_ref() {
                 keyboard::Key::Named(Named::Tab) if modifiers.shift() => Key::Previous,
                 keyboard::Key::Named(Named::Tab) => Key::Next,
-                keyboard::Key::Named(Named::Escape) => Key::Escape,
+                keyboard::Key::Named(Named::Escape) if status == event::Status::Ignored => {
+                    Key::Escape
+                }
                 keyboard::Key::Character("n")
                     if modifiers.command() && status == event::Status::Ignored =>
                 {

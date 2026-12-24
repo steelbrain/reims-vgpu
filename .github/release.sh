@@ -245,14 +245,15 @@ rust_licences() {
   ) || die "cargo or rustc could not say what the programs are built with"
   cp "$notices/COPYRIGHT-library.html" "$dir/"
   for m in "$dirs"/*.json; do files+=("$(native "$m")"); done
-  python3 -I - "$(native "$dir/crates.txt")" "$(native "$notices/licenses")" "${files[@]}" <<'EOF' || die "a crate has no licence text"
+  python3 -I - "$(native "$dir/crates.txt")" "$(native "$notices/licenses")" "$(native "$ROOT/.github/third-party/clipboard-win")" "${files[@]}" <<'EOF' || die "a crate has no licence text"
 import json, os, re, sys
 NAMED = re.compile(r"licen[cs]e|^(copying|copyright|notice|unlicense)", re.I)
 CODE = re.compile(r"\.(rs|c|cc|cpp|h|hpp|m|py|sh|js|json|toml|ya?ml|html?|cmake)$", re.I)
-# The licences whose text stands for a crate that ships none, in Rust's own copies.
-COMMON = ("MIT", "Apache-2.0", "BSD-2-Clause", "ISC")
+# The licences whose text stands for a crate that ships none, in Rust's own copies, and one that
+# Rust has no copy of, in ours.
+COMMON = ("MIT", "Apache-2.0", "BSD-2-Clause", "ISC", "BSL-1.0")
 crates, texts, bad = {}, {}, []
-for path in sys.argv[3:]:
+for path in sys.argv[4:]:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     package = {p["id"]: p for p in d["packages"]}
@@ -286,7 +287,8 @@ for (name, version, source), p in sorted(crates.items()):
             bad.append(f"{name} {version} ({p['license']}) ships no licence text")
             continue
         who = ", ".join(re.sub(r" *<[^>]*>", "", a) for a in p["authors"]) or f"the authors of {name}"
-        with open(os.path.join(sys.argv[2], choice + ".txt"), encoding="utf-8") as t:
+        folder = sys.argv[3] if choice == "BSL-1.0" else sys.argv[2]
+        with open(os.path.join(folder, choice + ".txt"), encoding="utf-8") as t:
             text = f"Copyright holders, by the crates that ship no text of their own: {who}\n\n{t.read()}"
         numbers.append(texts.setdefault(text, len(texts) + 1))
     lines.append(f"{name} {version}\n    {p['license'] or 'the licence of its text'}; "
@@ -379,6 +381,9 @@ third_party() { # PLATFORM ARCHIVE-ROOT
       # fails where a program needs a glibc newer than the floor.
       echo "- glibc $GLIBC_FLOOR or later, Ubuntu 24.04's. The programs were built on Debian 13, against"
       echo "  its releases of the libraries above."
+      echo "- For reims-ctl-gui, which opens them as it runs: on Wayland libwayland-client.so.0 and"
+      echo "  libxkbcommon.so.0; on X11 libX11.so.6, libX11-xcb.so.1, libxcb.so.1, libXcursor.so.1,"
+      echo "  libXi.so.6, libxkbcommon.so.0 and libxkbcommon-x11.so.0. A desktop has its own of these."
       echo "- A Vulkan loader and driver, and for the guest's video VA-API's libva or NVIDIA's"
       echo "  driver: the library opens them as it runs."
       ;;

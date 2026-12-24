@@ -7,13 +7,14 @@
 //! to show, each time that differs from the last. Texts that name the terminal interface's keys
 //! come without them ([`plain`]).
 //!
-//! The thread sleeps until something happens. It reads the VMs' states each second while the
-//! window has the focus and there is a VM, and each 5 s without the focus while a VM runs or work
-//! is under way; else nothing wakes it, and a window that gets the focus has it read at once.
+//! The thread sleeps until something happens. While a VM runs or work is under way it reads the
+//! VMs' states each second, and each 5 s where the window is without the focus. Else nothing wakes
+//! it: what was changed from elsewhere is read as the window gets the focus or the mouse.
 
 use super::*;
 use crate::screen;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Condvar, Mutex};
 
 pub use runtime::InstallGuide;
 
@@ -28,15 +29,22 @@ pub use crate::form::{Field, Form, Value};
 pub enum Ask {
     /// The window got the focus, or lost it.
     Focus(bool),
+    /// The person turned to the window, as by the mouse: the VMs' states are read, but where they
+    /// just were.
+    Look,
     Select(String),
     /// Does a command to the VM of that name.
     Vm(String, VmCommand),
     /// Takes the installer out of the VM's settings, and turns its network on again where its
     /// offline installer was used without one.
     Eject(String),
-    /// A picture of the VM's first display, as an [`Update::Picture`], where one can be taken;
-    /// the command [`VmCommand::View`] takes one too, and says why not.
-    Picture(String),
+    /// A picture of the VM's first display, as an [`Update::Picture`]. Where none can be taken,
+    /// the status says why if the person `asked` for it.
+    Picture { vm: String, asked: bool },
+    /// Starts the VM whose start gives back its disk's space first ([`Card::start_now`]) at once.
+    StartNow,
+    /// Writes the open QEMU command to launch.sh in the VM's directory.
+    SaveScript,
     /// Opens the form of a new VM of the [`Kind`] of that id.
     Create(&'static str),
     /// Submits the open form, as it was filled in.
@@ -162,6 +170,8 @@ pub struct Card {
     /// It is not made yet: the work under way is its create.
     pub making: bool,
     pub running: bool,
+    /// Its start gives back its disk's space first, and [`Ask::StartNow`] ends that.
+    pub start_now: bool,
     pub cpus: u32,
     pub memory: String,
     /// What can be done with it now, each with its label.
@@ -298,8 +308,14 @@ impl Session {
         update::note_binary();
         let (tx, rx) = channel();
         let session = Session(tx.clone());
+        *lock(&RUNS) = Some(tx.clone());
+        end_at_exit();
         std::thread::spawn(crate::app_entry::keep);
-        std::thread::spawn(move || run(&tx, &rx, Box::new(sink)));
+        std::thread::spawn(move || {
+            // Dropped where the session panics, too.
+            let _ends = Ends;
+            run(&tx, &rx, Box::new(sink));
+        });
         session
     }
 
@@ -309,8 +325,55 @@ impl Session {
     }
 }
 
+/// The way into the session that runs, where one does.
+static RUNS: Mutex<Option<Sender<Event>>> = Mutex::new(None);
+static ENDED: Condvar = Condvar::new();
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Says that the session ended, as it drops.
+struct Ends;
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        *lock(&RUNS) = None;
+        ENDED.notify_all();
+    }
+}
+
+/// Ends the session that runs, and waits until it has finished or undone the work under way: for
+/// a window that is gone with no question asked, as where the desktop ended.
+pub fn finish() {
+    let mut runs = lock(&RUNS);
+    if let Some(tx) = &*runs {
+        let _ = tx.send(Event::End);
+    }
+    while runs.is_some() {
+        runs = ENDED.wait(runs).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Has the process's exit [`finish`] first. On macOS the app menu's Quit ends the process with no
+/// word to the window.
+fn end_at_exit() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" fn at_exit() {
+            finish();
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: at_exit takes nothing, and touches statics alone.
+        ONCE.call_once(|| unsafe {
+            libc::atexit(at_exit);
+        });
+    }
+}
+
 /// What wakes the session's thread.
 enum Event {
+    End,
     Ask(Ask),
     /// A work's message to the App.
     Msg(Msg),
@@ -326,8 +389,10 @@ struct Desk {
     app: App,
     tx: Sender<Event>,
     focused: bool,
-    /// The open form's number, from the first.
-    form: u64,
+    /// What was open where a question of the window's closing took its place.
+    under: Option<Overlay>,
+    /// The person was asked whether to run an updated reims-ctl in this one's place.
+    offered: bool,
     /// A picture is being taken: a process takes one at a time ([`screen::FrameDir`]).
     picturing: bool,
     checks: Option<Vec<Check>>,
@@ -385,6 +450,12 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Event>, mut sink: Sink) {
         }
         desk.read_if_due();
     }
+    if !desk.app.activity.is_empty() {
+        desk.app.overlay = None;
+        let said = "Finishing or undoing the work under way; then reims-ctl closes";
+        desk.app.say(said, Level::Info);
+        sink(Update::Board(Box::new(desk.board())));
+    }
     crate::suspend::finish_all();
     stop_restores();
     stop_snapshots();
@@ -409,7 +480,8 @@ impl Desk {
             app,
             tx,
             focused: true,
-            form: 0,
+            under: None,
+            offered: false,
             picturing: false,
             checks: None,
         }
@@ -424,7 +496,7 @@ impl Desk {
         );
         let live = !self.app.activity.is_empty() || self.app.rows.iter().any(|r| r.pid.is_some());
         let every = match self.focused {
-            true if lists || live || !self.app.rows.is_empty() => Duration::from_secs(1),
+            true if lists || live => Duration::from_secs(1),
             false if live => Duration::from_secs(5),
             _ => return None,
         };
@@ -434,15 +506,24 @@ impl Desk {
     fn read_if_due(&mut self) {
         let due = self.reads_after().is_some_and(|t| t.is_zero());
         if due && self.app.last_registry.elapsed() > Duration::from_secs(5) {
-            let _ = self.app.reload();
+            self.reload();
         } else if due {
             self.app.refresh_state();
         }
     }
 
+    /// Reads the VMs anew, or says why the list of them can't be read.
+    fn reload(&mut self) {
+        if let Err(e) = self.app.reload() {
+            self.app.say(&format!("{e:#}"), Level::Error);
+            self.app.last_registry = Instant::now();
+            self.app.last_state = Instant::now();
+        }
+    }
+
     fn event(&mut self, event: Event, sink: &mut Sink) {
-        let had_form = matches!(self.app.overlay, Some(Overlay::Form(..)));
         match event {
+            Event::End => self.app.quit = true,
             Event::Msg(m) => {
                 self.app.message(m);
                 self.select_made();
@@ -458,18 +539,54 @@ impl Desk {
             }
             Event::Checks(c) => self.checks = Some(c),
             Event::Ask(ask) => {
-                if matches!(
-                    ask,
-                    Ask::Create(_) | Ask::Vm(..) | Ask::TakeSnapshot | Ask::RenameSnapshot(_)
-                ) {
-                    self.form += 1;
-                }
                 self.ask(ask);
                 self.on_no_terminal();
             }
         }
-        if !had_form && matches!(self.app.overlay, Some(Overlay::Form(..))) {
-            self.form += 1;
+    }
+
+    /// Closes what is open. A form whose work runs is kept, which opens again where that fails.
+    fn put_away(&mut self) {
+        if let Some(Overlay::Form(kind, f)) = self.app.overlay.take()
+            && let Some((id, _)) = f.busy
+        {
+            self.app.closed_forms.insert(id, (kind, f));
+        }
+    }
+
+    /// Opens the form that makes the VM `name`, whose work runs; whether there was one.
+    fn open_making(&mut self, name: &str) -> bool {
+        let app = &mut self.app;
+        let Some(step) = app.activity.get(name).cloned() else {
+            return false;
+        };
+        let made_by = |f: &(FormKind, Form)| {
+            matches!(f.0, FormKind::Create(_)) && f.1.text("name") == name
+        };
+        let Some(id) = (app.closed_forms.iter()).find_map(|(id, f)| made_by(f).then_some(*id))
+        else {
+            return false;
+        };
+        if let Some((kind, mut f)) = app.closed_forms.remove(&id) {
+            f.busy = Some((id, step));
+            app.overlay = Some(Overlay::Form(kind, f));
+        }
+        true
+    }
+
+    /// Goes on where the question whether to close the window took the place of something.
+    fn go_back(&mut self) {
+        match self.under.take() {
+            // Its work may have ended meanwhile.
+            Some(Overlay::Form(kind, f)) => match f.busy {
+                Some((id, _)) => {
+                    if let Some((kind, f)) = self.app.closed_forms.remove(&id) {
+                        self.app.overlay = Some(Overlay::Form(kind, f));
+                    }
+                }
+                None => self.app.overlay = Some(Overlay::Form(kind, f)),
+            },
+            other => self.app.overlay = other,
         }
     }
 
@@ -484,31 +601,66 @@ impl Desk {
     }
 
     fn ask(&mut self, ask: Ask) {
-        let app = &mut self.app;
-        match ask {
+        match &ask {
             Ask::Focus(on) => {
-                let came = on && !self.focused;
-                self.focused = on;
+                let came = *on && !self.focused;
+                self.focused = *on;
                 if came {
-                    let _ = app.reload();
-                    if app.overlay.is_none()
+                    self.reload();
+                    if self.app.overlay.is_none()
+                        && !self.offered
                         && let Some(exe) = update::binary_replaced()
                     {
-                        app.restart_offer(exe);
+                        self.offered = true;
+                        self.app.restart_offer(exe);
                     }
                 }
+                return;
             }
+            Ask::Look if self.app.last_state.elapsed() > Duration::from_secs(1) => {
+                return self.reload();
+            }
+            Ask::Reload => self.reload(),
+            Ask::Create(_) | Ask::Downloads => self.put_away(),
+            Ask::Quit if !self.app.activity.is_empty() && self.under.is_none() => {
+                let open = self.app.overlay.take();
+                if let Some(Overlay::Form(kind, f)) = &open
+                    && let Some((id, _)) = f.busy
+                {
+                    self.app.closed_forms.insert(id, (kind.clone(), f.clone()));
+                }
+                self.under = open;
+            }
+            Ask::Select(name) if self.open_making(name) => return,
+            _ => {}
+        }
+        let app = &mut self.app;
+        match ask {
+            Ask::Focus(_) | Ask::Look => {}
             Ask::Select(name) => {
                 if let Some(i) = app.rows.iter().position(|r| r.name == name) {
                     app.table.select(Some(i));
                     app.read_problems();
                 }
             }
-            Ask::Vm(name, VmCommand::View) => self.picture(name, true),
+            Ask::Vm(name, VmCommand::View) => self.in_terminal(&["view", &name]),
             Ask::Vm(name, VmCommand::ViewLogs) => app.open_log(&name, false),
             Ask::Vm(name, c) => app.menu_command(&name, c),
             Ask::Eject(name) => self.eject(&name),
-            Ask::Picture(name) => self.picture(name, false),
+            Ask::Picture { vm, asked } => self.picture(vm, asked),
+            // The one Ctrl-C the terminal interface has for it.
+            Ask::StartNow => {
+                crate::os::take_first_interrupt();
+            }
+            Ask::SaveScript => match app.overlay.take() {
+                Some(Overlay::Text {
+                    title,
+                    lines,
+                    scroll,
+                    kind: kind @ TextKind::Command { .. },
+                }) => app.text_key(KeyCode::Char('w').into(), title, lines, scroll, kind),
+                other => app.overlay = other,
+            },
             Ask::Create(kind) => {
                 let profile = Profile::supported_on(app.host)
                     .iter()
@@ -521,12 +673,9 @@ impl Desk {
             }
             Ask::Submit(form) => self.submit(form),
             Ask::Close => {
-                if let Some(Overlay::Form(kind, f)) = app.overlay.take()
-                    && let Some((id, _)) = f.busy
-                {
-                    app.closed_forms.insert(id, (kind, f));
-                }
-                app.open_waiting();
+                self.put_away();
+                self.go_back();
+                self.app.open_waiting();
             }
             Ask::Answer(i) => {
                 if let Some(Overlay::Confirm { options, .. }) = &app.overlay
@@ -534,7 +683,11 @@ impl Desk {
                 {
                     app.overlay = None;
                     app.act(action);
-                    app.open_waiting();
+                    if self.app.overlay.is_none() {
+                        self.go_back();
+                    }
+                    self.under = None;
+                    self.app.open_waiting();
                 }
             }
             Ask::Give(i) => match app.overlay.take() {
@@ -570,7 +723,6 @@ impl Desk {
                 }
             }
             Ask::Reload => {
-                let _ = app.reload();
                 match &app.overlay {
                     Some(Overlay::Snapshots { vm, .. }) => {
                         let vm = vm.clone();
@@ -599,10 +751,23 @@ impl Desk {
         match app.overlay.take() {
             Some(Overlay::Form(kind, open)) if open.busy.is_none() => {
                 f.error = None;
+                // A name for a VM that was given none, by which its form is found again too.
+                let unnamed = matches!(kind, FormKind::Create(_)) && f.text("name").is_empty();
+                if unnamed {
+                    let macos = match f.is_shown("macos") && f.choice("source") == "download" {
+                        true => f.choice("macos"),
+                        false => String::new(),
+                    };
+                    let base = if macos.is_empty() { UNNAMED } else { &macos };
+                    f.set_text("name", &app.free_name(base));
+                }
                 match app.submit(&kind, &mut f) {
                     Ok(()) if f.busy.is_none() => {}
                     Ok(()) => app.overlay = Some(Overlay::Form(kind, f)),
                     Err(e) => {
+                        if unnamed {
+                            f.set_text("name", "");
+                        }
                         f.error = Some(format!("{e:#}"));
                         app.overlay = Some(Overlay::Form(kind, f));
                     }
@@ -703,9 +868,16 @@ impl Desk {
         if let Some((vm, _)) = app.pending_page.take() {
             app.open_log(&vm, false);
         }
-        let Some(args) = args else { return };
+        if let Some(args) = args {
+            self.in_terminal(&args);
+        }
+    }
+
+    /// Runs `reims-ctl` with `args` in a terminal window, or shows what to run in one.
+    fn in_terminal(&mut self, args: &[&str]) {
+        let app = &mut self.app;
         let said = format!("reims-ctl {}", args.join(" "));
-        match terminal::run(&args) {
+        match terminal::run(args) {
             Ok(()) => app.say(&format!("{said} runs in a terminal window"), Level::Info),
             Err(e) => {
                 app.overlay = Some(Overlay::Text {
@@ -789,10 +961,10 @@ impl Desk {
             word,
             making: false,
             running: r.pid.is_some(),
+            start_now: step.is_some_and(|s| s.contains(crate::compact::NOW)),
             cpus: config.map_or(0, |c| c.cpus),
             memory: config.map_or(String::new(), |c| format_mib(c.memory_mib)),
             menu: (vm_menu(r, false, app.host).into_iter())
-                .filter(|(c, _)| *c != VmCommand::View)
                 .map(|(c, label)| (c, label.to_string()))
                 .collect(),
             more: selected.then(|| self.more(r)),
@@ -834,7 +1006,7 @@ impl Desk {
                     field.help = plain(&field.help);
                 }
                 Dialog::Form {
-                    id: self.form,
+                    id: f.id,
                     purpose: match kind {
                         FormKind::Create(p) => Purpose::Create(p.id()),
                         FormKind::Edit(vm) => Purpose::Edit(vm.clone()),
@@ -887,11 +1059,21 @@ impl Desk {
             }
             Overlay::Disks { vm, found, own, at } => {
                 let rows = app.disks_rows(vm, found);
-                let i = row_of(&rows, at, disks::Row::same);
+                // What lets QEMU open each disk that this user can't, not the selected one's alone.
+                let _ = at;
                 let most = (app.vm_named(vm))
                     .and_then(|vm| vm.config.q35)
                     .map_or(0, |q| q.host_disk_ports().len());
-                given(vm, true, disks_view(vm, app.runs(vm), &rows, own, most, i))
+                let running = app.runs(vm);
+                let mut view = disks_view(vm, running, &rows, own, most, None);
+                for i in 0..rows.len() {
+                    for hint in disks_view(vm, running, &rows, own, most, Some(i)).hints {
+                        if !view.hints.contains(&hint) {
+                            view.hints.push(hint);
+                        }
+                    }
+                }
+                given(vm, true, view)
             }
             Overlay::Snapshots { vm, items, .. } => Dialog::Snapshots {
                 vm: vm.clone(),
@@ -942,6 +1124,10 @@ fn given(vm: &str, disks: bool, v: GivenView) -> Dialog {
     }
 }
 
+/// The name of a new VM that was given none, where its macOS is not named either, as of an IPSW or
+/// a disk; [`App::free_name`] adds a number where a VM has it.
+const UNNAMED: &str = "macos";
+
 /// The answer `label` of a question, which does `action`.
 fn answer(label: &str, action: &Action) -> Answer {
     Answer {
@@ -991,6 +1177,14 @@ fn checks_of(lines: &[String]) -> Vec<Check> {
 
 /// What the terminal interface's texts say of its keys, and what a window says in its place.
 const KEYED: &[(&str, &str)] = &[
+    (" (Ctrl-C starts the VM now)", ""),
+    (" Ctrl-C starts the VM now, on its disk as it is", ""),
+    ("; v shows its screen in this terminal", ""),
+    (
+        "(in the interface, clear Installer image in its edit form, e)",
+        "(or clear Installer image in the VM's settings)",
+    ),
+    ("the build's output shows here", "the build's output shows in a terminal window"),
     (" (Tab completes)", ""),
     (" · s starts it, and its first start", ". Its first start"),
     (" · s starts it", ". Start it when you're ready"),
@@ -1061,13 +1255,16 @@ pub fn every_option() -> bool {
         .unwrap_or(false)
 }
 
-/// Keeps whether the window shows every option; one that can't be written is not kept.
+/// Keeps whether the window shows every option, from a thread of its own, as a write to a disk
+/// can take its time; one that can't be written is not kept.
 pub fn remember_every_option(on: bool) {
     let file = choices_file();
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = crate::record::replace(&file, format!("every_option = {on}\n").as_bytes());
+    std::thread::spawn(move || {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = crate::record::replace(&file, format!("every_option = {on}\n").as_bytes());
+    });
 }
 
 /// Has the programs a window's program runs open no console window each: on Windows it gets a

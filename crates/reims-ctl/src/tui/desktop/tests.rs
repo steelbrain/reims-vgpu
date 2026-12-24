@@ -196,3 +196,79 @@ fn the_doctor_s_lines_are_checks() {
     assert_eq!(checks[1].detail, "7.1\nmore");
     assert_eq!(checks[2].detail, "a: b");
 }
+
+fn told(desk: &mut Desk, event: Event) {
+    desk.event(event, &mut (Box::new(|_| {}) as Sink));
+}
+
+/// The open form's number and error.
+fn open_form(desk: &Desk) -> Option<(u64, Option<String>)> {
+    match desk.board().dialog {
+        Some(Dialog::Form { id, error, .. }) => Some((id, error)),
+        _ => None,
+    }
+}
+
+/// A create form whose work `id` makes the VM `name`.
+fn making(desk: &mut Desk, name: &str, id: u64) -> u64 {
+    told(desk, Event::Ask(Ask::Create("vmapple-arm64")));
+    let Some(Overlay::Form(_, f)) = &mut desk.app.overlay else {
+        panic!("no form");
+    };
+    f.set_text("name", name);
+    f.busy = Some((id, "restoring".into()));
+    let number = f.id;
+    desk.app.activity.insert(name.into(), "restoring".into());
+    number
+}
+
+/// The question whether to close the window while a VM is made gives way to its form again, and
+/// so does a click on that VM in the list; another form in its place is another one.
+#[test]
+fn a_form_whose_work_runs_is_found_again() {
+    let _env = Env::new("desktop-found");
+    let (mut desk, _rx) = session(linux());
+    let form = making(&mut desk, "mac", 7);
+    told(&mut desk, Event::Ask(Ask::Quit));
+    assert!(matches!(
+        desk.board().dialog,
+        Some(Dialog::Question { .. })
+    ));
+    told(&mut desk, Event::Ask(Ask::Answer(0)));
+    assert_eq!(open_form(&desk).unwrap().0, form);
+
+    told(&mut desk, Event::Ask(Ask::Create("vmapple-arm64")));
+    assert_ne!(open_form(&desk).unwrap().0, form);
+    told(&mut desk, Event::Ask(Ask::Close));
+    assert_eq!(open_form(&desk), None);
+    told(&mut desk, Event::Ask(Ask::Select("mac".into())));
+    assert_eq!(open_form(&desk).unwrap().0, form);
+
+    // Its work fails while another form is open: it opens after that one, as itself.
+    told(&mut desk, Event::Ask(Ask::Create("vmapple-arm64")));
+    let failed = Msg::Done("mac".into(), 7, Err("no room".into()));
+    told(&mut desk, Event::Msg(failed));
+    assert_ne!(open_form(&desk).unwrap().0, form);
+    told(&mut desk, Event::Ask(Ask::Close));
+    assert_eq!(open_form(&desk), Some((form, Some("no room".into()))));
+}
+
+/// A new VM that was given no name gets one where its macOS names none either.
+#[test]
+fn a_vm_without_a_name_is_not_refused_for_it() {
+    let _env = Env::new("desktop-unnamed");
+    let (mut desk, _rx) = session(linux());
+    told(&mut desk, Event::Ask(Ask::Create("vmapple-arm64")));
+    let Some(Dialog::Form { form, .. }) = desk.board().dialog else {
+        panic!("no form");
+    };
+    let mut form = *form;
+    form.set_text("name", "");
+    form.set_text("cpus", "many");
+    told(&mut desk, Event::Ask(Ask::Submit(form)));
+    let Some(Dialog::Form { form, error, .. }) = desk.board().dialog else {
+        panic!("no form");
+    };
+    assert_eq!(error.as_deref(), Some("CPU cores: a number"));
+    assert_eq!(form.text("name"), "");
+}

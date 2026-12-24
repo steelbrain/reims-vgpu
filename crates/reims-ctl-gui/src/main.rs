@@ -17,7 +17,10 @@ fn main() {
         return;
     }
     reims_ctl::desktop::hide_consoles();
-    if let Err(e) = reims_ctl_gui::run() {
+    let ran = reims_ctl_gui::run();
+    // The window may be gone with work under way, as where the desktop ended.
+    reims_ctl::desktop::finish();
+    if let Err(e) = ran {
         eprintln!("reims-ctl-gui: {e}");
         std::process::exit(1);
     }

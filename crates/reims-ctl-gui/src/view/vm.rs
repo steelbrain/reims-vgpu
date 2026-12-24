@@ -38,7 +38,14 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let more = card.more.as_ref().unwrap_or(&NONE);
     let mut all = column![].spacing(18);
     if card.look == Look::Busy {
-        all = all.push(super::card(progress(&card.word)));
+        let mut work = column![progress(&card.word)].spacing(12);
+        if card.start_now {
+            work = work.push(
+                button(Button::Plain, Some(icon::PLAY), "Start now")
+                    .on(Message::Ask(Ask::StartNow)),
+            );
+        }
+        all = all.push(super::card(work));
     }
     if card.look == Look::Broken {
         all = all.push(error(more.state.as_str()));
@@ -86,7 +93,7 @@ fn has(card: &Card, c: VmCommand) -> bool {
     card.menu.iter().any(|(m, _)| *m == c)
 }
 
-fn told<'a>(card: &Card, c: VmCommand) -> Message {
+fn told(card: &Card, c: VmCommand) -> Message {
     Message::Ask(Ask::Vm(card.name.clone(), c))
 }
 
@@ -119,7 +126,7 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
             .into(),
         None => {
             let said = match card.look {
-                Look::Running => "Running in its own window",
+                Look::Running => "Running",
                 Look::Suspended => "Suspended: it goes on where it was",
                 Look::Paused => "Paused",
                 Look::Busy => "",
@@ -146,12 +153,19 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
             ..container::Style::default()
         });
     let mut all = column![framed].spacing(8);
-    if picture.is_some() {
+    if card.running && matches!(card.look, Look::Running | Look::Paused) {
+        let said = match picture {
+            Some(_) => "Its screen, as it was when you came to this page. You use it in its own window.",
+            None => "You use it in its own window.",
+        };
+        let refresh = Ask::Picture {
+            vm: card.name.clone(),
+            asked: true,
+        };
         all = all.push(
             row![
-                small("Its screen, as it was when you came to this page.").width(Fill),
-                button(Button::Quiet, Some(icon::REFRESH), "Refresh")
-                    .on(told(card, VmCommand::View)),
+                small(said).width(Fill),
+                button(Button::Quiet, Some(icon::REFRESH), "Refresh").on(Message::Ask(refresh)),
             ]
             .align_y(Center),
         );

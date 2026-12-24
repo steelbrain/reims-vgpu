@@ -27,6 +27,7 @@ const OURS: &str = "# Written by reims-ctl";
 const ICON: &[u8] = include_bytes!("../../reims-vgpu-window/icon/reims-vgpu-256.png");
 
 /// What an entry opens.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Opens {
     /// reims-ctl, in a terminal; `hidden` from menus where the desktop interface is there.
@@ -37,6 +38,7 @@ enum Opens {
 
 /// The programs of the install that this one is of.
 struct Programs {
+    #[cfg(target_os = "linux")]
     ctl: PathBuf,
     /// The desktop interface, where it is there.
     gui: Option<PathBuf>,
@@ -48,6 +50,7 @@ impl Programs {
         let named =
             |name: &str| exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         Some(Programs {
+            #[cfg(target_os = "linux")]
             ctl: named("reims-ctl"),
             gui: Some(named("reims-ctl-gui")).filter(|g| g.is_file()),
         })
@@ -151,7 +154,6 @@ fn write(file: &Path, bin: &Path, new: Option<String>, take: bool) -> std::io::R
 }
 
 /// Writes `bytes` to `file` where it holds others.
-#[cfg_attr(windows, allow(dead_code))]
 fn put(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if std::fs::read(file).is_ok_and(|old| old == bytes) {
         return Ok(());
@@ -287,13 +289,18 @@ fn write_app(app: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
 }
 
 /// Makes `link`, a shortcut to the program at `gui`, through Windows' own maker of them, and says
-/// whether it is there now.
+/// whether it is there now. One made for that program stays, by the note of it in `made`: a
+/// shortcut's own file is not for another program to read.
 #[cfg(windows)]
-fn write_shortcut(link: &Path, gui: &Path) -> std::io::Result<bool> {
+fn write_shortcut(link: &Path, gui: &Path, made: &Path) -> std::io::Result<bool> {
+    let target = gui.to_string_lossy();
+    if link.is_file() && std::fs::read(made).is_ok_and(|m| m == target.as_bytes()) {
+        return Ok(true);
+    }
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let shell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     // The paths by the environment, where no character of theirs is PowerShell's to read.
-    let made = std::process::Command::new(shell)
+    let run = std::process::Command::new(shell)
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(
             "$ErrorActionPreference = 'Stop'; \
@@ -305,7 +312,11 @@ fn write_shortcut(link: &Path, gui: &Path) -> std::io::Result<bool> {
         .env("REIMS_CTL_LINK_TO", gui)
         .stdin(std::process::Stdio::null())
         .output()?;
-    Ok(made.status.success() && link.is_file())
+    let done = run.status.success() && link.is_file();
+    if done {
+        put(made, target.as_bytes())?;
+    }
+    Ok(done)
 }
 
 /// Puts the reims-ctl an install put here among the system's apps, over another install's too,
@@ -383,11 +394,10 @@ fn app(dir: &Path) -> (PathBuf, &'static str) {
 #[cfg(not(target_os = "linux"))]
 fn write_one(file: &Path, gui: &Path, take: bool) -> std::io::Result<bool> {
     #[cfg(windows)]
-    if !take && file.exists() {
-        return Ok(true);
+    {
+        let _ = take;
+        write_shortcut(file, gui, &crate::paths::data_dir().join("shortcut.txt"))
     }
-    #[cfg(windows)]
-    return write_shortcut(file, gui);
     #[cfg(not(windows))]
     write_app(file, gui, take)
 }

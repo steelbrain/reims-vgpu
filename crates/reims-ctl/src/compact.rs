@@ -77,7 +77,7 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// What a line says that tells how far a disk's space is given back: how the VM starts at once
 /// ([`Until::not_now`]).
-const NOW: &str = "Ctrl-C starts the VM now";
+pub const NOW: &str = "Ctrl-C starts the VM now";
 
 /// What ends the giving back of a disk's space before it is done.
 struct Until {

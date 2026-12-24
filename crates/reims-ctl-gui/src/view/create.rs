@@ -201,7 +201,12 @@ fn check<'a>(f: &'a Filling, kind: &str) -> E<'a> {
         let mut value = shown_value(&field.value);
         if value.is_empty() {
             value = match field.key {
-                "name" => format!("Named after its macOS, such as {}", f.form.choice("macos")),
+                "name" => match f.form.choice("macos") {
+                    m if m.is_empty() || f.form.choice("source") != "download" => {
+                        "Automatic, such as macos".into()
+                    }
+                    m => format!("Named after its macOS, such as {m}"),
+                },
                 _ => "Automatic".into(),
             };
         }

@@ -13,10 +13,8 @@ const X86_64: &str = "q35-x86_64";
 
 /// An App that shows `board`, in the theme of `mode`.
 pub fn app(board: Board, mode: Mode) -> App {
-    let mut app = App {
-        size: crate::app::WINDOW,
-        ..App::default()
-    };
+    let mut app = App::default();
+    app.size = crate::app::WINDOW;
     let _ = app.update(Message::Mode(mode));
     app.told(board);
     app

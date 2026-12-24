@@ -188,6 +188,11 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
     };
     let mut tools =
         row![button(Look::Plain, None, "Copy all").on(Message::Copy(whole.clone()))].spacing(8);
+    if kind == TextOf::Command {
+        tools = tools.push(
+            button(Look::Plain, None, "Save as launch.sh").on(Message::Ask(Ask::SaveScript)),
+        );
+    }
     if let TextOf::Log { serial } = kind {
         let other = if serial { "QEMU log" } else { "Serial console" };
         tools = tools
@@ -200,8 +205,12 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
     tools = tools
         .push(space().width(Fill))
         .push(button(Look::Main, None, "Done").on(Message::Ask(Ask::Close)));
+    let about = match kind {
+        TextOf::Log { .. } => "Its last 2000 lines.",
+        _ => "What reims-ctl starts for this VM. launch.sh goes into the VM's folder.",
+    };
     column![
-        title(name),
+        column![title(name), quiet(about)].spacing(3),
         tools,
         text_editor(content)
             .font(MONO)

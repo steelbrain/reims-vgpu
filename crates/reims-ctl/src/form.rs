@@ -139,6 +139,8 @@ pub fn opts(list: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Form {
+    /// Another for each form made, by which one is told from the next.
+    pub id: u64,
     pub title: String,
     pub fields: Vec<Field>,
     pub focus: usize,
@@ -159,7 +161,9 @@ pub enum Event {
 
 impl Form {
     pub fn new(title: &str, submit: &str, fields: Vec<Field>) -> Form {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Form {
+            id: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             title: title.into(),
             fields,
             focus: 0,
