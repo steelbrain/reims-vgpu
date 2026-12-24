@@ -12,12 +12,13 @@
 #                and the module as Drivers/ReimsGraphics.elf, in the cpio "newc" format with
 #                config.plist first, as Ambrosia reads it
 #   make config-bundle GRAFT=<Graft.kext> REIMS_GRAPHICS=<ReimsGraphics.kext>
-#                      RGFXGATE=<RgfxGate.kext>
+#                      RGFXGATE=<RgfxGate.kext> [REIMS_WLAN=<ReimsWlan.kext>]
 #                build/Config.cpio, our configuration: the bundle's config.plist with a
 #                Kernel > Add entry for each kext, in that order, and the displays' nodes
 #                (Graphics > DisplayNode, a list of names, which Ambrosia takes from its
 #                interface's revision 2 on and refuses before), and the kexts under Kexts/
-#                (tools/stage-config.py). Each must be given, and be a kext bundle
+#                (tools/stage-config.py). Each but REIMS_WLAN, for a guest with
+#                QEMU's Wi-Fi card, must be given, and each must be a kext bundle
 #                with the identifier its role expects and an arm64e executable; where one
 #                is not, the target names it and why, and writes no bundle. KVM=1 adds
 #                kvm.plist's Kernel > Patch, which a guest under KVM on an arm64 Linux host
@@ -68,7 +69,7 @@ config-bundle: $(BUILD)/ReimsGraphics.elf
 	rm -f $(BUILD)/Config.cpio
 	python3 -I -B tools/stage-config.py $(if $(filter 1,$(KVM)),--patches kvm.plist) \
 		$(BUILD)/config config.plist $(BUILD)/ReimsGraphics.elf \
-		"$(GRAFT)" "$(REIMS_GRAPHICS)" "$(RGFXGATE)"
+		"$(GRAFT)" "$(REIMS_GRAPHICS)" "$(RGFXGATE)" $(if $(REIMS_WLAN),"$(REIMS_WLAN)")
 	cd $(BUILD)/config && { echo config.plist; echo Drivers/ReimsGraphics.elf; \
 		find Kexts -type f | LC_ALL=C sort; } | cpio -o -H newc > ../Config.cpio
 

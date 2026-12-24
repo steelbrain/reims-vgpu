@@ -559,7 +559,7 @@ code:
 
 ### 9.1 The guest's Wi-Fi kext
 
-`guest/wlan` is ReimsWlan, an x86-64 macOS guest's driver of the reims-wlan device: QEMU's
+`guest/wlan` is ReimsWlan, a macOS guest's driver of the reims-wlan device: QEMU's
 `hw/net/reims-wlan.c`, over `reims-vgpu-wireless`'s `station`, which defines the wire. The host
 scans and joins; the kext turns macOS's requests into the device's and the device's events into the
 messages an adapter's firmware causes.
@@ -570,7 +570,12 @@ messages an adapter's firmware causes.
   has 190 requests for 26's 199, which a class derived from them has compiled in. `RWLN_MACOS`
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
-  to 24.99.99); no older release has a kext.
+  to 24.99.99); no older release has a kext. An arm64 guest has macOS 26's alone, built for arm64e:
+  Ambrosia places it on any macOS, so it must link on each, and Graft keeps it off the others.
+- **An arm64 kernel checks each call** through a class's table by a number made of the method's name
+  and class, so a declaration with another name than the kernel's own panics at its first call, where
+  an x86-64 guest runs. `make -C guest/wlan kernel-check` holds an arm64e build to a table of one
+  release's numbers and class sizes (guest/tools/kc-signing.py says how).
 - **6 GHz is for macOS 26.** `ReimsWlan.kext` names the band's channels to macOS, and says so to the
   device as it turns the radio on (`RWL_POWER_SIX`). For a kext that does not, the host's side tells
   of an access point on 6 GHz as one on 5 GHz: the one the host is on, and any whose network is heard
@@ -583,7 +588,8 @@ messages an adapter's firmware causes.
   builds `src/RwlnBuild.hpp` lists. A build is listed once a guest has run on it: macOS 26.6.1,
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
   wake; macOS 15.8.2 through the same, and 15.7.9 through a login, a join, and Wi-Fi off and on,
-  both on made-up networks and with no real radio. On another one, Graft refuses it by name where a
+  both on made-up networks and with no real radio; and arm64 macOS 26.6.2 through a login and joins,
+  on made-up networks too. On another one, Graft refuses it by name where a
   class has another size or slot count, or its unanswered requests are in another order than in
   Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of that is
   the same the kext refuses by itself, as neither can tell that a request's data is laid out the

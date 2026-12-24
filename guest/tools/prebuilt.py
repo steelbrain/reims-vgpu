@@ -8,8 +8,8 @@
 
 The x86-64 set (stage, guest/prebuilt) includes the vendored Graft build, dormant
 ReimsGraphics, RgfxGate and the two dormant builds of ReimsWlan, one a macOS release. The arm64e
-set (stage-arm64e, guest/prebuilt-arm64e) is the vendored arm64e Graft build, dormant ReimsGraphics and RgfxGate for the arm64
-guests Ambrosia boots.
+set (stage-arm64e, guest/prebuilt-arm64e) is the vendored arm64e Graft build, dormant ReimsGraphics,
+RgfxGate and dormant ReimsWlan for the arm64 guests Ambrosia boots.
 No kernel-range gate, KDK, loader, shim or downloaded build input is used.
 check also verifies guest/graft against the record Graft's tools/vendor.py
 wrote beside it. stage and check both fail a set where a kext leaves one of our
@@ -55,13 +55,16 @@ SET = (
 )
 # The arm64e set, for the arm64 guests Ambrosia boots: from macOS 14 (Darwin 23). arm64 macOS 11
 # to 13 are not supported for now: 13.6 offers the device no MSI, and the kexts have no INTx
-# path. Ambrosia's config bundle places these kexts.
+# path. Ambrosia's config bundle places these kexts, each on every release: its Kernel > Add has no
+# kernel bounds. ReimsWlan declares macOS 26's Wi-Fi classes, and Graft keeps it off a release that
+# has others.
 MIN_KERNEL_ARM64E = "23.0.0"
 EVERY_ARM64E = (MIN_KERNEL_ARM64E, MAX_KERNEL)
 SET_ARM64E = (
     ("Graft-arm64e.kext", "Binds and routes the owned guest kexts", EVERY_ARM64E),
     ("kext/ReimsGraphics.kext", "The reims-graphics display and accelerator", EVERY_ARM64E),
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY_ARM64E),
+    ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", EVERY_ARM64E),
 )
 # The kexts Graft binds, and the libraries of the System kernel collection each names in its
 # sources, which staging takes out: OpenCore links a kext against the Boot collection alone.
@@ -80,9 +83,9 @@ HEADER_ARM64E = (
     "# The kexts an arm64 macOS guest's Ambrosia config places for the reims-graphics",
     "# device: one [[kext]] per Kernel > Add entry, in order, each the bundle",
 )
-# What the set is built from, below the repository's root: what each part's
-# build reads (guest/kext, guest/bundle, guest/rgfxgate, guest/graft and the
-# wire header), and the files that build and stage it. A part's tests.mk, the
+# What a set is built from, below the repository's root: what each part's
+# build reads (guest/kext, guest/bundle, guest/rgfxgate, guest/wlan, guest/graft and the
+# wire headers), and the files that build and stage it. A part's tests.mk, the
 # rules of its tests and tools, builds nothing of the set and is not among them.
 INPUTS = (
     "crates/reims-vgpu-graphics/include",
@@ -92,10 +95,9 @@ INPUTS = (
     "guest/bundle/Makefile", "guest/bundle/Info.plist", "guest/bundle/src",
     "guest/rgfxgate/Makefile", "guest/rgfxgate/Info.plist", "guest/rgfxgate/src",
     "guest/rgfxgate/tools",
+    "crates/reims-vgpu-wireless/include", "guest/wlan/Makefile", "guest/wlan/src",
     "guest/graft",
 )
-# What the x86-64 set alone is built from as well.
-INPUTS_X86_64 = ("crates/reims-vgpu-wireless/include", "guest/wlan/Makefile", "guest/wlan/src")
 IGNORED = (".DS_Store", "__pycache__")
 # Our own names: a symbol with one of these in it is the set's own code, which a kext of the set
 # defines, never the kernel or Apple's kexts. A boot linker (OpenCore's for an x86-64 guest,
@@ -126,19 +128,18 @@ def files_under(top):
     return sorted(out)
 
 
-def sources(arm64e):
+def sources():
     """{path: sha256} of the set's inputs' files that git tracks or would add (their
     contents in the work tree); every file below them where git cannot list
     them."""
-    inputs = INPUTS if arm64e else INPUTS + INPUTS_X86_64
     try:
         listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others",
-                                 "--exclude-standard", "--", *inputs],
+                                 "--exclude-standard", "--", *INPUTS],
                                 capture_output=True, check=True).stdout.decode().split("\0")
         paths = sorted(p for p in listed if p)
     except (OSError, subprocess.CalledProcessError):
         paths = []
-        for top in inputs:
+        for top in INPUTS:
             if (ROOT / top).is_file():
                 paths.append(top)
             else:
@@ -319,7 +320,7 @@ def record(out):
         f"clang = {quote(tool('xcrun', 'clang', '--version').splitlines()[0])}",
         "",
         "[sources]",
-        *(f"{quote(p)} = {quote(h)}" for p, h in sources(out.name.endswith("arm64e")).items()),
+        *(f"{quote(p)} = {quote(h)}" for p, h in sources().items()),
         "",
         "[outputs]",
         *(f"{quote(p)} = {quote(sha256(out / p))}" for p in files_under(out) if p != RECORD),
@@ -376,7 +377,7 @@ def check(top):
     tables = read_record(path)
     errors = check_graft()
     arm64e = top.name.endswith("arm64e")
-    want, have = tables.get("sources", {}), sources(arm64e)
+    want, have = tables.get("sources", {}), sources()
     errors += [f"source changed since the set was built: {p}" for p in sorted(want.keys() & have.keys())
                if want[p] != have[p]]
     errors += [f"source added since the set was built: {p}" for p in sorted(have.keys() - want.keys())]

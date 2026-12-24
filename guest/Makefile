@@ -5,10 +5,10 @@
 # Graft (graft/, vendored from Graft's repository with its record),
 # ReimsGraphics (kext/), injected dormant for Graft to bind against the
 # System kernel collection's libraries, and RgfxGate (rgfxgate/), a Graft
-# client that carries the Metal bundle (bundle/). The x86-64 set holds
+# client that carries the Metal bundle (bundle/). Both sets hold
 # ReimsWlan (wlan/) too, the driver of QEMU's Wi-Fi device reims-wlan, dormant
-# as well: a kext for macOS 26 and one for macOS 15; reims-ctl leaves them out
-# of the image of a VM without that device. Builds on a Mac with Xcode alone: no KDK and nothing
+# as well: a kext for macOS 26, and in the x86-64 set one for macOS 15 too;
+# reims-ctl gives them to no VM without that device. Builds on a Mac with Xcode alone: no KDK and nothing
 # fetched.
 #
 #   make set [OUT=build/set]
@@ -20,8 +20,9 @@
 #       record of the sources it was built from; commit prebuilt/ with the
 #       change to those sources
 #   make set-arm64e [OUT64=build/set-arm64e]
-#       the arm64e set: Graft's arm64e build, and ReimsGraphics and RgfxGate
-#       for arm64e, with the Metal bundle for arm64e and arm64 inside RgfxGate
+#       the arm64e set: Graft's arm64e build, and ReimsGraphics, RgfxGate and
+#       ReimsWlan for arm64e, with the Metal bundle for arm64e and arm64
+#       inside RgfxGate
 #   make prebuilt-arm64e
 #       that set built afresh into prebuilt-arm64e/ with its own sources.toml
 #   make prebuilt-check
@@ -98,6 +99,7 @@ set-arm64e:
 	$(MAKE) -C kext ARCH_NAME=arm64e BUILD=$(WORK64)/kext
 	$(MAKE) -C bundle ARCH=arm64e PACKAGE_ARCHS="arm64e arm64" BUILD=$(WORK64)/bundle package
 	$(MAKE) -C rgfxgate ARCH_NAME=arm64e BUILD=$(WORK64)/rgfxgate BUNDLE_DIR=$(BUNDLE64)
+	$(MAKE) -C wlan ARCH_NAME=arm64e BUILD=$(WORK64)/wlan
 	ditto graft/Graft-arm64e.kext $(WORK64)/Graft-arm64e.kext
 	python3 -I -B tools/prebuilt.py stage-arm64e $(OUT64) $(WORK64)
 

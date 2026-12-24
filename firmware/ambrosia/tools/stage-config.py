@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Stage our configuration's bundle for Ambrosia, which the Makefile's config-bundle target packs.
 
-    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE
+    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [REIMS_WLAN]
     stage-config.py --identifiers
 
 OUT is written afresh: CONFIG, the config.plist that names the module, with a Kernel > Add entry
 for each kext and the displays' nodes (Graphics > DisplayNode) as OUT/config.plist; MODULE as
 OUT/Drivers/ReimsGraphics.elf; and each kext as OUT/Kexts/<its name>.kext. The entries list the
-kexts in KEXTS' order, Graft before the two kexts that run on it. With --patches, the Kernel > Patch
+kexts in KEXTS' order, Graft before those that run on it, and WLAN last where REIMS_WLAN is given,
+for a guest with QEMU's Wi-Fi card (reims-wlan). With --patches, the Kernel > Patch
 of PATCHES, a property list of that alone (kvm.plist, for a guest under KVM), is appended to
 CONFIG's.
 
@@ -23,7 +24,7 @@ Each kext must be a bundle whose Contents/Info.plist names the identifier KEXTS 
 and whose executable has an arm64e slice, the architecture of an arm64 guest's kernel. Every kext
 that is not given or not usable is named, with why, and nothing is written.
 
---identifiers prints the kexts' identifiers, one a line, for check-boot.sh's kexts check.
+--identifiers prints the identifiers of KEXTS, one a line, for check-boot.sh's kexts check.
 """
 import os
 import plistlib
@@ -38,6 +39,8 @@ KEXTS = [
     ("REIMS_GRAPHICS", "ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RGFXGATE", "RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ]
+# The Wi-Fi card's driver, which only a guest that has the card is given.
+WLAN = ("REIMS_WLAN", "ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan")
 
 # The names of the displays' nodes under /arm-io, display i's the i-th, the ones ReimsGraphics looks
 # for (ReimsGraphicsMobile.cpp, attachMobileNode): one for each display a device can have
@@ -118,22 +121,23 @@ def main(argv):
     patches = None
     if argv[1:2] == ["--patches"] and len(argv) > 2:
         patches, argv = argv[2], argv[:1] + argv[3:]
-    if len(argv) != 4 + len(KEXTS):
+    kexts = KEXTS + ([WLAN] if len(argv) == 5 + len(KEXTS) else [])
+    if len(argv) != 4 + len(kexts):
         print("usage: " + __doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     out, config, module = argv[1:4]
     paths = argv[4:]
     errors = [e for e in (check(var, path, name, identifier)
-                          for (var, name, identifier), path in zip(KEXTS, paths)) if e]
+                          for (var, name, identifier), path in zip(kexts, paths)) if e]
     if errors:
         for e in errors:
             print(f"stage-config: {e}", file=sys.stderr)
-        print(f"stage-config: no bundle written: {len(errors)} of {len(KEXTS)} kexts are missing "
+        print(f"stage-config: no bundle written: {len(errors)} of {len(kexts)} kexts are missing "
               "or not usable", file=sys.stderr)
         return 1
     with open(config, "rb") as f:
         plist = plistlib.load(f)
-    plist.setdefault("Kernel", {})["Add"] = [{"BundlePath": f"Kexts/{name}"} for _, name, _ in KEXTS]
+    plist.setdefault("Kernel", {})["Add"] = [{"BundlePath": f"Kexts/{name}"} for _, name, _ in kexts]
     plist.setdefault("Graphics", {})["DisplayNode"] = DISPLAY_NODES
     if patches:
         with open(patches, "rb") as f:
@@ -148,7 +152,7 @@ def main(argv):
     with open(os.path.join(out, "config.plist"), "wb") as f:
         plistlib.dump(plist, f, fmt=plistlib.FMT_XML)
     shutil.copy(module, os.path.join(out, "Drivers", "ReimsGraphics.elf"))
-    for (_, name, _), path in zip(KEXTS, paths):
+    for (_, name, _), path in zip(kexts, paths):
         shutil.copytree(path, os.path.join(out, "Kexts", name))
     return 0
 

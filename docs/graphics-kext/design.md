@@ -382,7 +382,9 @@ It was built in stages, which the sections are named after:
     guest boots on. The image carries the set `make -C guest set` builds,
     in this order: Graft.kext, ReimsGraphics.kext and RgfxGate.kext, and
     the driver of the Wi-Fi device where the VM has one, ReimsWlan.kext for
-    macOS 26 and ReimsWlan15.kext for macOS 15.
+    macOS 26 and ReimsWlan15.kext for macOS 15. An arm64 VM's Ambrosia
+    bundle has the arm64e set's in the same order, ReimsWlan.kext alone for
+    the Wi-Fi device.
     OpenCore injects it from Darwin 20 (macOS 11), the releases whose
     x86-64 matrix row passes in full (`MIN_KERNEL` in
     guest/tools/prebuilt.py); a release joins once its row passes.
