@@ -921,36 +921,36 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if let Some(s) = selected {
-                    if !self.runs_first(&vm, "restore the snapshot") {
-                        let copy = self
-                            .vm_named(&vm)
-                            .and_then(|v| crate::snapshot::restore_copy(&v, &s))
-                            .map(|c| format!("\n\nThis takes a while: {}.", c.line))
-                            .unwrap_or_default();
-                        self.overlay = Some(Overlay::Confirm {
-                            title: format!("Restore {vm} to {:?}?", s.name),
-                            body: format!(
-                                "{vm} goes back to the way it was when {:?} was taken, {}: its \
-                                 disks, firmware variables and settings. Whatever changed since \
-                                 is lost, unless you take a snapshot first (t). The snapshot \
-                                 stays, and so do the others.{copy}",
-                                s.name, s.taken
+                if let Some(s) = selected
+                    && !self.runs_first(&vm, "restore the snapshot")
+                {
+                    let copy = self
+                        .vm_named(&vm)
+                        .and_then(|v| crate::snapshot::restore_copy(&v, &s))
+                        .map(|c| format!("\n\nThis takes a while: {}.", c.line))
+                        .unwrap_or_default();
+                    self.overlay = Some(Overlay::Confirm {
+                        title: format!("Restore {vm} to {:?}?", s.name),
+                        body: format!(
+                            "{vm} goes back to the way it was when {:?} was taken, {}: its \
+                             disks, firmware variables and settings. Whatever changed since \
+                             is lost, unless you take a snapshot first (t). The snapshot \
+                             stays, and so do the others.{copy}",
+                            s.name, s.taken
+                        ),
+                        options: vec![
+                            ("Cancel", Action::Snapshots(vm.clone())),
+                            (
+                                "Restore",
+                                Action::RestoreSnapshot {
+                                    vm,
+                                    snapshot: s.name,
+                                },
                             ),
-                            options: vec![
-                                ("Cancel", Action::Snapshots(vm.clone())),
-                                (
-                                    "Restore",
-                                    Action::RestoreSnapshot {
-                                        vm,
-                                        snapshot: s.name,
-                                    },
-                                ),
-                            ],
-                            choice: 0,
-                        });
-                        return;
-                    }
+                        ],
+                        choice: 0,
+                    });
+                    return;
                 }
             }
             KeyCode::Char('d') | KeyCode::Delete => {
