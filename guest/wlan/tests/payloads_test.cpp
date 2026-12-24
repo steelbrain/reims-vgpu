@@ -137,9 +137,15 @@ void networks()
 	          std::memcmp(&m[0x29], n.bssid, 6) == 0,
 	      "its network");
 	check(rwlnGet<int32_t>(m.data(), 0x30) == -52 && rwlnGet<int16_t>(m.data(), 0x34) == -95 &&
+	          rwlnGet<int16_t>(m.data(), 0x36) == 43 &&
 	          rwlnGet<uint16_t>(m.data(), 0x38) == 100 && rwlnGet<uint16_t>(m.data(), 0x3a) == 0x411 &&
+	          rwlnGet<uint32_t>(m.data(), kIs.beaconFlags) == 0x7082,
+	      "its signal and noise, and that both are given");
+	n.noise = 0;
+	rwlnPutBeacon(m.data(), n, elements);
+	check(rwlnGet<uint32_t>(m.data(), 0x34) == 0 &&
 	          rwlnGet<uint32_t>(m.data(), kIs.beaconFlags) == 0x4082,
-	      "its signal and flags");
+	      "and no noise where the host knows none");
 	check(m[kIs.elements] == 0 && m[kIs.elements + 2] == 'x' && m[kIs.elements + 3] == 0xee,
 	      "its elements, and nothing past them");
 

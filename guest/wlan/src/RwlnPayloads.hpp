@@ -244,11 +244,18 @@ inline size_t rwlnPutBeacon(void *message, const RwlNetwork &network, const void
 	rwlnPut<uint8_t>(message, 0x27, network.channel);
 	memcpy(static_cast<uint8_t *>(message) + 0x29, network.bssid, 6);
 	rwlnPut<int32_t>(message, 0x30, network.signal);
-	rwlnPut<int16_t>(message, 0x34, network.noise);
+	// macOS takes the noise and the signal's distance to it only where both are marked as given.
+	const bool noise = network.noise != 0;
+	if (noise) {
+		rwlnPut<int16_t>(message, 0x34, network.noise);
+		rwlnPut<int16_t>(message, 0x36, static_cast<int16_t>(network.signal - network.noise));
+	}
 	rwlnPut<uint16_t>(message, 0x38, network.beacon_interval);
 	rwlnPut<uint16_t>(message, 0x3a, network.capability);
-	// 0x80: heard in a beacon; 0x4000: the signal is given; 2: the name is.
-	rwlnPut<uint32_t>(message, kRwlnBeaconFlags, 0x4080u | (network.ssid_length ? 2u : 0u));
+	// 0x80: heard in a beacon; 0x4000: the signal is given; 0x1000: the noise is; 0x2000: the
+	// distance is; 2: the name is.
+	rwlnPut<uint32_t>(message, kRwlnBeaconFlags,
+	                  0x4080u | (noise ? 0x3000u : 0u) | (network.ssid_length ? 2u : 0u));
 	memcpy(static_cast<uint8_t *>(message) + kRwlnBeaconHeader, elements, network.elements_length);
 	return kRwlnBeaconHeader + network.elements_length;
 }

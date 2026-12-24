@@ -1119,6 +1119,7 @@ void ReimsWlanInterface::onQuality(const RwlQuality &now)
 	quality = now;
 	IOLockLock(linkLock);
 	network.signal = now.signal;
+	network.noise = now.noise;
 	IOLockUnlock(linkLock);
 	if (!hostLink.told)
 		return;

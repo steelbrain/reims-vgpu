@@ -43,9 +43,10 @@ void results()
 	check(rwlnGet<uint32_t>(d.data(), 0) == 1 && rwlnGet<uint32_t>(d.data(), 4) == 1 &&
 	          rwlnGet<uint32_t>(d.data(), 8) == 44 && rwlnGet<uint32_t>(d.data(), 0xc) == 0x410,
 	      "a result's channel");
-	check(rwlnGet<int16_t>(d.data(), 0x12) == -95 && rwlnGet<int16_t>(d.data(), 0x16) == -52 &&
+	check(rwlnGet<int16_t>(d.data(), 0x10) == 1 && rwlnGet<int16_t>(d.data(), 0x12) == -95 &&
+	          rwlnGet<int16_t>(d.data(), 0x14) == 43 && rwlnGet<int16_t>(d.data(), 0x16) == -52 &&
 	          rwlnGet<uint16_t>(d.data(), 0x18) == 100 && rwlnGet<uint16_t>(d.data(), 0x1a) == 0x411,
-	      "its signal and beacon");
+	      "its signal, its noise and beacon");
 	check(d[0x1c] == 2 && d[0x21] == 9 && d[0x60] == 7 && std::memcmp(&d[0x61], "made up", 7) == 0,
 	      "its address and name");
 	check(d[0x22] == 3 && rwlnGet<uint32_t>(d.data(), 0x24) == 6 &&
@@ -58,6 +59,12 @@ void results()
 	check(rwlnGet<uint8_t *>(d.data(), 0x90) == &d[kAt], "by their address");
 #endif
 	check(d[kResult - 1] == 0 && d[kResult] == 0xee, "the result, and nothing past it");
+
+	RwlNetwork quiet = network(0);
+	quiet.noise = 0;
+	rwlnPutScanResult(d.data(), quiet, nullptr);
+	check(rwlnGet<uint32_t>(d.data(), 0x10) == 0 && rwlnGet<int16_t>(d.data(), 0x14) == 0,
+	      "no noise where the host knows none");
 
 	// More elements than there is room for, and more rates.
 	std::vector<uint8_t> many;
