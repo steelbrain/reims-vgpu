@@ -351,10 +351,10 @@ mod tests {
         };
         assert_eq!(all[0].hear(), Some(sent));
         for (guest, n) in all.iter_mut().zip(1..).skip(1) {
-            let Some(Report::Heard { bytes, .. }) = guest.hear() else {
-                panic!("nothing heard");
-            };
-            assert_eq!(bytes, to(node(n)));
+            // Each hears the others' too, as a radio would, and leaves them.
+            let copy = to(node(n));
+            let mut heard = (0..2).filter_map(|_| guest.hear());
+            assert!(heard.any(|r| matches!(r, Report::Heard { bytes, .. } if bytes == copy)));
         }
     }
 
