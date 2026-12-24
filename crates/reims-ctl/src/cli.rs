@@ -183,6 +183,20 @@ pub enum Cmd {
         #[arg(long, value_enum)]
         protocol: Option<view::Protocol>,
     },
+    /// Save what a running VM's screen shows as a PNG file
+    ///
+    /// Save what a running VM's screen shows as a PNG file, display 0 by default. It works on a
+    /// VM started headless too. With reims-vgpu's graphics, the picture has no mouse pointer.
+    Screenshot {
+        name: String,
+        /// The display to save, 0 to 3
+        #[arg(long, value_name = "N", default_value_t = 0,
+              value_parser = clap::value_parser!(u32).range(..i64::from(vm::DISPLAYS_MAX)))]
+        display: u32,
+        /// Write it to this file, replacing it, instead of one in the Downloads folder
+        #[arg(long, short, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
     /// Print a shell script that starts a VM as reims-ctl start does: it has reims-ctl ready the
     /// VM first, as a start does (its OpenCore image's drivers, its logs), then runs the QEMU
     /// command start runs, its output going to the VM's logs/qemu.log. Where the command start
@@ -1291,6 +1305,20 @@ pub fn main(cli: Cli) -> Result<i32> {
             if let Some(m) = view::run(&vm, &opts)? {
                 println!("{m}");
             }
+        }
+        Cmd::Screenshot {
+            name,
+            display,
+            output,
+        } => {
+            let vm = Registry::load()?.open(&name)?;
+            let out = output.unwrap_or_else(|| {
+                let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
+                let file = format!("reims-ctl-{}-display{display}-{stamp}.png", vm.name());
+                paths::downloads_dir().join(file)
+            });
+            view::screenshot(&vm, display, &out)?;
+            println!("wrote {}", out.display());
         }
         Cmd::Command {
             name,
@@ -4393,6 +4421,27 @@ mod tests {
         assert_eq!(report_aes_line(&vm, Some(false)), Some(told));
         assert_eq!(report_aes_line(&vm, Some(true)), None);
         assert_eq!(report_aes_line(&vm, None), None);
+    }
+
+    /// `screenshot` takes display 0 and no file unless told, and refuses a display past the
+    /// device's four.
+    #[test]
+    fn screenshot_takes_a_display_and_a_file() {
+        let parse = |args: &str| {
+            Cli::try_parse_from(args.split(' ')).map(|c| match c.command {
+                Some(Cmd::Screenshot {
+                    name,
+                    display,
+                    output,
+                }) => (name, display, output),
+                _ => unreachable!(),
+            })
+        };
+        let got = parse("reims-ctl screenshot t").unwrap();
+        assert_eq!(got, ("t".into(), 0, None));
+        let got = parse("reims-ctl screenshot t --display 3 -o x.png").unwrap();
+        assert_eq!(got, ("t".into(), 3, Some("x.png".into())));
+        assert!(parse("reims-ctl screenshot t --display 4").is_err());
     }
 
     /// `__prepare-start` takes a script's QEMU command after `--`, with the environment the

@@ -247,6 +247,7 @@ reims-ctl suspend mac           # save it to disk with its open apps and end it;
 reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
 reims-ctl command mac           # a shell script that starts it as start does, with the QEMU command it runs
+reims-ctl screenshot mac        # save what its screen shows as a PNG
 reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
 reims-ctl update                # see "Update" above
 ```

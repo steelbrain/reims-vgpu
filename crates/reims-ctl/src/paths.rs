@@ -163,7 +163,7 @@ pub fn short_runtime_dir() -> PathBuf {
     std::env::temp_dir().join("reims-ctl")
 }
 
-/// Where a bug report's zip goes: `$XDG_DOWNLOAD_DIR`, else `~/Downloads`, else the home.
+/// Where a bug report's zip and a screenshot go: `$XDG_DOWNLOAD_DIR`, else `~/Downloads`, else the home.
 pub fn downloads_dir() -> PathBuf {
     if let Some(v) = std::env::var_os("XDG_DOWNLOAD_DIR").filter(|v| Path::new(v).is_absolute()) {
         return native(PathBuf::from(v));
