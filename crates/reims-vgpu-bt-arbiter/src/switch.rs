@@ -11,7 +11,7 @@
 //! The kernel gives a new switch the last state that was set for every Bluetooth controller at
 //! once (rfkill_sync), which can still be blocked where the user has since switched R alone back
 //! on. R was on as A took it, so A unblocks H's switch before it watches it
-//! ([`crate::ends::switches`]).
+//! (`ends::switches`).
 //!
 //! /dev/rfkill gives one event a read: first each switch there is, then each change
 //! (net/rfkill/core.c). H's comes once the host's stack has powered H off, through A. A ends

@@ -377,8 +377,8 @@ const LE_FEATURES: [(u8, &[u16]); 36] = [
 /// The guest is told no LE feature without the commands the specification ties to it, whatever
 /// R has: a controller with every feature and command there is, one with every feature and the
 /// commands a Bluetooth 5.2 adapter for laptops named, and that adapter's own features, with
-/// which macOS asked for LE Read Buffer Size [v2] and, not told of it, left the adapter off. The
-/// host is told R's own.
+/// which macOS asked for `LE Read Buffer Size [v2]` and, not told of it, left the adapter off.
+/// The host is told R's own.
 #[test]
 fn the_guest_is_told_an_le_feature_with_its_commands_alone() {
     let laptop = [0xfd, 0xfd, 0xff, 0xff, 0x0e, 0, 0, 0];

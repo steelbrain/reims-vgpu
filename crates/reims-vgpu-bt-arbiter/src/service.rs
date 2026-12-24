@@ -20,7 +20,7 @@
 //!   as failed. A guest left waiting in the socket would have systemd start the service again
 //!   at once, for as long as it fails.
 //! - **Stop.** systemd ends the service with SIGTERM, a user at a terminal with SIGINT.
-//!   [`stop_signals`] turns both into a descriptor that is readable once one came, the runner's
+//!   `stop_signals` turns both into a descriptor that is readable once one came, the runner's
 //!   stop end, so that A ends its links before it goes ([`crate::runner`]).
 //!
 //! The variables' values come from the caller, so the parsing is tested without them.
