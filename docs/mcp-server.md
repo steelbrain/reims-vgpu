@@ -43,7 +43,8 @@ new pictures and recordings, where the client says; it replaces none.
 ## Good to know
 
 - **You share the mouse and keyboard.** If you use the VM's window while the client works, you can
-  disturb each other. After each action the client gets a new picture, so it can see what happened.
+  disturb each other. After each action the client gets a new picture, so it can see what happened,
+  and is told which parts of the screen changed, or that nothing did.
 - **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
   out different. Text with a character that a US keyboard doesn't have, such as é, isn't typed at
   all, and the client is told which one.

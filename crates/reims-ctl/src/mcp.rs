@@ -152,6 +152,7 @@ pub fn run(names: Vec<String>) -> Result<()> {
         dir: FrameDir::new()?,
         views: VecDeque::new(),
         taken: 0,
+        before: None,
     };
     let input = std::io::BufReader::new(std::io::stdin());
     let call = move |name: &str, args, stop: &dyn Fn() -> bool| server.call(name, args, stop);
@@ -342,8 +343,9 @@ fn tools() -> Vec<Value> {
     let vm = json!({ "type": "string", "description": "The VM's name, as list_vms gives it" });
     let after = json!({
         "type": "boolean",
-        "description": "Answer with a picture of the display after it (default true). Pass false \
-                        for every step but the last of a sequence you know"
+        "description": "Answer with a picture of the display after it, and which parts of it \
+                        changed (default true). Pass false for every step but the last of a \
+                        sequence you know"
     });
     let width = json!({
         "type": "integer", "minimum": 1,
@@ -925,6 +927,8 @@ struct Server {
     /// The latest pictures given, the last last, and how many there were.
     views: VecDeque<View>,
     taken: u64,
+    /// The whole display before the action under way, for what it changed.
+    before: Option<Picture>,
 }
 
 impl Server {
@@ -1002,6 +1006,7 @@ impl Server {
                     bail!("text is at most {MOST_TEXT} characters a call, not {n}");
                 }
                 let vm = self.running(&a.vm)?;
+                self.look_before(&vm, 0, a.picture);
                 let n = Hands::on(Target::of(&vm, 0), stop).text(&a.text)?;
                 let said = format!("{n} characters {AS_US_KEYBOARD}");
                 self.after(&vm, 0, a.picture, a.max_width, &said, stop)
@@ -1012,6 +1017,7 @@ impl Server {
                 let times = within("times", a.times, 1, 50)?;
                 let hold = seconds("hold", a.hold, 0.0, hands::LONGEST)?;
                 let vm = self.running(&a.vm)?;
+                self.look_before(&vm, 0, a.picture);
                 Hands::on(Target::of(&vm, 0), stop).press(chord, times, hold)?;
                 self.after(&vm, 0, a.picture, a.max_width, "pressed", stop)
             }
@@ -1231,6 +1237,7 @@ impl Server {
             area: a.area.map(Area::from),
             max: (None, None),
         };
+        self.look_before(&vm, a.display, a.picture);
         let look = || screen::picture(&vm, a.display, &cut, &self.dir);
         let took = screen::wait(a.until, limit, stop, look)?;
         let said = match (a.until, took) {
@@ -1261,8 +1268,12 @@ impl Server {
             Some(to) => Some(create(&save_to(to, &vm, display)?)?),
             None => None,
         };
+        self.look_before(&vm, display, a.picture);
+        // Each step looks for itself.
+        let before = self.before.take();
         let Some(to) = to else {
             let said = self.run_steps(steps, stop)?;
+            self.before = before;
             return self.after(&vm, display, a.picture, a.max_width, &said, stop);
         };
         let how = How {
@@ -1288,6 +1299,7 @@ impl Server {
         match said {
             Ok(said) => {
                 let said = format!("{said}\n{film}");
+                self.before = before;
                 self.after(&vm, display, a.picture, a.max_width, &said, stop)
             }
             Err(e) => bail!("{e:#}\n{film}"),
@@ -1388,16 +1400,29 @@ impl Server {
 
     /// Hands on the display `view` shows, the guest's cursor brought there; an error where a point
     /// of it is no longer that point.
-    fn hands<'a>(&self, vm: &Vm, view: &View, stop: &'a dyn Fn() -> bool) -> Result<Hands<'a>> {
+    fn hands<'a>(
+        &mut self,
+        vm: &Vm,
+        view: &View,
+        stop: &'a dyn Fn() -> bool,
+    ) -> Result<Hands<'a>> {
         let target = Target::of(vm, view.display);
-        let now = screen::picture(vm, view.display, &Cut::default(), &self.dir)?.of;
-        view.refuse_resized(now)?;
+        let now = screen::picture(vm, view.display, &Cut::default(), &self.dir)?;
+        view.refuse_resized(now.of)?;
+        self.before = Some(now);
         screen::bring_pointer(&target, vm.name(), stop)?;
         Ok(Hands::on(target, stop))
     }
 
-    /// The answer to an action that did what `said` says: that, and a picture unless the call
-    /// wants none.
+    /// Looks at `vm`'s display `display` before an action, for what the action changes there,
+    /// unless its call wants no `picture` after it. One that can't be had is done without.
+    fn look_before(&mut self, vm: &Vm, display: u32, picture: Option<bool>) {
+        let look = || screen::picture(vm, display, &Cut::default(), &self.dir).ok();
+        self.before = if picture == Some(false) { None } else { look() };
+    }
+
+    /// The answer to an action that did what `said` says: that, and, unless the call wants none, a
+    /// picture and what changed on the display since before the action.
     fn after(
         &mut self,
         vm: &Vm,
@@ -1408,6 +1433,7 @@ impl Server {
         stop: &dyn Fn() -> bool,
     ) -> Result<Vec<Value>> {
         let mut content = vec![text(said)];
+        let before = self.before.take();
         if picture == Some(false) {
             return Ok(content);
         }
@@ -1418,14 +1444,52 @@ impl Server {
         let max = (Some(max_width.unwrap_or(WIDTH_AFTER)), None);
         let own = max_width.is_none();
         // The action is done, whatever became of its picture: a click may have shut the VM down.
-        match screen::picture(vm, display, &Cut::default(), &self.dir)
-            .and_then(|p| self.show(vm, display, &p, max, own))
-        {
-            Ok(p) => content.splice(0..0, p).for_each(drop),
+        let shown = screen::picture(vm, display, &Cut::default(), &self.dir)
+            .and_then(|p| Ok((self.show(vm, display, &p, max, own)?, p)));
+        match shown {
+            Ok((picture, now)) => {
+                content.splice(0..0, picture).for_each(drop);
+                if let (Some(was), Some(view)) = (before, self.views.back()) {
+                    content.push(text(what_changed(&was, &now, view.size)));
+                }
+            }
             Err(e) => content.push(text(format!("no picture of it: {e:#}"))),
         }
         Ok(content)
     }
+}
+
+/// The most changed parts an answer names.
+const TOLD_PARTS: usize = 4;
+
+/// What a display shows differently in `now` than in `was`, both the whole of it, in the pixels of
+/// a picture of it of `size`.
+fn what_changed(was: &Picture, now: &Picture, size: (u32, u32)) -> String {
+    if was.of != now.of {
+        let ((w, h), (was_w, was_h)) = (now.of, was.of);
+        return format!("the display's size changed from {was_w}x{was_h} to {w}x{h}");
+    }
+    let parts = screen::changes(was, now);
+    if parts.is_empty() {
+        return "nothing on the display has changed yet".into();
+    }
+    // From its first pixel to past its last, in whole pixels of the picture.
+    let along = |at: u32, long: u32, size: u32, of: u32| {
+        let scaled = |n: u32| u64::from(n) * u64::from(size);
+        let from = scaled(at) / u64::from(of);
+        (from, scaled(at + long).div_ceil(u64::from(of)) - from)
+    };
+    let told = parts.iter().take(TOLD_PARTS).map(|p| {
+        let (x, w) = along(p.x, p.w, size.0, now.of.0);
+        let (y, h) = along(p.y, p.h, size.1, now.of.1);
+        format!("{x},{y} {w}x{h}")
+    });
+    let told = told.collect::<Vec<_>>().join(" and ");
+    let rest = match parts.len().saturating_sub(TOLD_PARTS) {
+        0 => String::new(),
+        n => format!(", and {n} smaller"),
+    };
+    format!("changed since before it, in this picture's pixels: {told}{rest}")
 }
 
 /// A call's arguments, those of the tool `name`.
@@ -1511,6 +1575,7 @@ mod tests {
             dir: FrameDir::new().unwrap(),
             views: VecDeque::new(),
             taken: 0,
+            before: None,
         }
     }
 
@@ -1892,6 +1957,42 @@ mod tests {
         last.refuse_resized((8, 4)).unwrap();
         let e = last.refuse_resized((16, 8)).unwrap_err().to_string();
         assert!(e.starts_with("display 0 is 16x8 now, and was 8x4"), "{e}");
+    }
+
+    /// An answer names what an action changed in the pixels of the picture it gives, grown to
+    /// whole ones, says so where that is nothing, and names a few parts alone of many.
+    #[test]
+    fn an_answer_says_what_changed() {
+        let (w, h) = (640u32, 320u32);
+        let picture = |changed: &[(u32, u32)]| {
+            let mut rgb = vec![7; (w * h * 3) as usize];
+            for (x, y) in changed {
+                rgb[((y * w + x) * 3) as usize] = 8;
+            }
+            Picture {
+                w,
+                h,
+                rgb,
+                area: Area { x: 0, y: 0, w, h },
+                of: (w, h),
+            }
+        };
+        let was = picture(&[]);
+        let said = |changed: &[(u32, u32)], size| what_changed(&was, &picture(changed), size);
+        assert_eq!(said(&[], (w, h)), "nothing on the display has changed yet");
+        let told = "changed since before it, in this picture's pixels:";
+        let line = [(100, 51), (120, 58)];
+        assert_eq!(said(&line, (w, h)), format!("{told} 100,51 21x8"));
+        assert_eq!(said(&line, (320, 160)), format!("{told} 50,25 11x5"));
+        let many: Vec<_> = (0..6).map(|n| (n * 100, 10)).collect();
+        let many = said(&many, (w, h));
+        assert!(many.ends_with("300,10 1x1, and 2 smaller"), "{many}");
+        let smaller = Picture {
+            of: (320, 320),
+            ..picture(&[])
+        };
+        let resized = what_changed(&smaller, &picture(&[]), (w, h));
+        assert_eq!(resized, "the display's size changed from 320x320 to 640x320");
     }
 
     /// A picture that would come past what clients take is given smaller, but not one whose size

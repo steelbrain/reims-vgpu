@@ -194,6 +194,70 @@ fn changed(a: &Picture, b: &Picture) -> bool {
     (a.w, a.h) != (b.w, b.h) || differ() * 1000 > pixels(a)
 }
 
+/// The side, in pixels, of the squares a display is looked at in for its [`changes`].
+const SQUARE: usize = 16;
+/// Changed squares with fewer than this many between them are of one part.
+const APART: usize = 2;
+
+/// The parts of a display that `b` shows differently than `a`, two pictures of one size: each the
+/// smallest box round its changed pixels, the largest first. Changes near each other, as the
+/// letters of a line are, are one part.
+pub fn changes(a: &Picture, b: &Picture) -> Vec<Area> {
+    let w = b.w as usize;
+    let (across, down) = (w.div_ceil(SQUARE), (b.h as usize).div_ceil(SQUARE));
+    // Each square's changed pixels: the first and last column, the first and last row.
+    let mut squares: Vec<Option<[usize; 4]>> = vec![None; across * down];
+    let was = a.rgb.as_chunks::<3>().0.chunks_exact(w);
+    let is = b.rgb.as_chunks::<3>().0.chunks_exact(w);
+    for (y, (was, is)) in was.zip(is).enumerate() {
+        if was == is {
+            continue;
+        }
+        for x in (0..w).filter(|&x| was[x] != is[x]) {
+            let square = &mut squares[y / SQUARE * across + x / SQUARE];
+            *square = Some(square.map_or([x, x, y, y], |s| joined(s, [x, x, y, y])));
+        }
+    }
+    let mut parts = Vec::new();
+    for first in 0..squares.len() {
+        let Some(mut part) = squares[first].take() else {
+            continue;
+        };
+        let mut round = vec![first];
+        while let Some(at) = round.pop() {
+            let near = |at: usize, all: usize| at.saturating_sub(APART)..(at + APART + 1).min(all);
+            for y in near(at / across, down) {
+                for x in near(at % across, across) {
+                    if let Some(more) = squares[y * across + x].take() {
+                        part = joined(part, more);
+                        round.push(y * across + x);
+                    }
+                }
+            }
+        }
+        let [left, right, top, bottom] = part.map(|n| n as u32);
+        parts.push(Area {
+            x: left,
+            y: top,
+            w: right - left + 1,
+            h: bottom - top + 1,
+        });
+    }
+    parts.sort_by_key(|p| std::cmp::Reverse(u64::from(p.w) * u64::from(p.h)));
+    parts
+}
+
+/// The box round two boxes, each its first and last column and its first and last row.
+fn joined(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {
+    let [left, right, top, bottom] = a;
+    [
+        left.min(b[0]),
+        right.max(b[1]),
+        top.min(b[2]),
+        bottom.max(b[3]),
+    ]
+}
+
 /// The name of a picture of `vm`'s display `display` that its user gave none.
 pub fn picture_name(vm: &Vm, display: u32) -> String {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
@@ -670,6 +734,33 @@ mod tests {
         assert_eq!(run(Until::Settle, 1500, &film), None);
         let e = wait(Until::Settle, STILL, &|| true, || Ok(film(0))).unwrap_err();
         assert_eq!(e.to_string(), "cancelled");
+    }
+
+    /// The parts of a display that changed are told apart where they lie apart: each to the pixel,
+    /// the largest first, changes near each other as one, and none where nothing changed.
+    #[test]
+    fn the_changed_parts_of_a_display_are_found() {
+        let (w, h) = (200u32, 100u32);
+        let picture = |changed: &[(u32, u32)]| {
+            let mut rgb = vec![7; (w * h * 3) as usize];
+            for (x, y) in changed {
+                rgb[((y * w + x) * 3 + 1) as usize] = 8;
+            }
+            Picture {
+                w,
+                h,
+                rgb,
+                area: Area { x: 0, y: 0, w, h },
+                of: (w, h),
+            }
+        };
+        let since = |changed: &[(u32, u32)]| changes(&picture(&[]), &picture(changed));
+        assert!(since(&[]).is_empty());
+        let area = |x, y, w, h| Area { x, y, w, h };
+        assert_eq!(since(&[(199, 99)]), [area(199, 99, 1, 1)]);
+        // Two letters of a line, then a part far from them.
+        let far = [(150, 80), (10, 20), (40, 25)];
+        assert_eq!(since(&far), [area(10, 20, 31, 6), area(150, 80, 1, 1)]);
     }
 
     /// The pointer goes to a display once macOS's cursor is on it: nothing is asked of a VM with
