@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use reims_vgpu_wireless::bluetooth::h4::{Limits, Split, Splitter};
 use reims_vgpu_wireless::bluetooth::sharing;
 
-use super::saves::{HELD_LONG, HOLD_MS, Save, Writer};
+use super::saves::{HELD_LONG, HOLD_MS, Save, Saver, Writer};
 use super::{
     Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT, Loaded,
     RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SETS_UNSAVED, SWITCH_UNREAD, files,
@@ -971,6 +971,43 @@ fn a_disk_that_answers_no_sync_holds_up_neither_stack() {
     let bytes = std::fs::read(dir.records()).unwrap();
     assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(a.records()));
     assert!(sets.exists());
+}
+
+/// The records of one file are saved in the order they were made, one save at a time: those that
+/// change while the disk is busy wait, the newest in place of the older, and as A ends the newest
+/// are written last, so they are what the file holds.
+#[test]
+fn the_newest_records_are_saved_last_as_a_ends() {
+    let dir = Dir::new();
+    let mut a = Arbiter::new(Config::default());
+    a.load_records(Records::new([0x5c; 16]));
+    let (writes, written) = mpsc::channel();
+    let mut to = files(Some(dir.records()), None);
+    let log: Writer = Box::new(move |save| {
+        if let Save::Records(bytes) = &save {
+            writes.send(bytes.clone()).unwrap();
+        }
+        to(save)
+    });
+    let (writer, began, disk) = on_a_stuck_disk(log, |_| true);
+    let mut saver = Saver::start(writer, true, None, false, HOLD_MS).unwrap();
+    let mut made = Vec::new();
+    for (now, peer) in (0..).zip([HEADSET, SPEAKER, KEYBOARD]) {
+        let mut records = a.records().clone();
+        records.guest_paired(GUEST, peer, None);
+        made.push(records.to_bytes());
+        a.load_records(records);
+        saver.turn(&mut a, now);
+        saver.ended(&mut a);
+    }
+    began.recv_timeout(PATIENCE).unwrap();
+    assert!(!dir.records().exists(), "the first save has not ended");
+    drop(disk);
+    saver.finish(&mut a);
+    let written: Vec<_> = written.iter().collect();
+    assert_eq!(written, [made[0].clone(), made[2].clone()]);
+    assert_eq!(std::fs::read(dir.records()).unwrap(), made[2]);
+    assert_eq!(a.count(RECORDS_UNSAVED), 0);
 }
 
 /// A save that fails is counted, and what waits after it is saved.
