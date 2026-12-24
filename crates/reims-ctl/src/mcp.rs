@@ -22,7 +22,7 @@ use crate::film::{self, Film, How};
 use crate::hands::{self, AS_US_KEYBOARD, Button, Chord, Hands, Spot};
 use crate::piece::{self, Piece};
 use crate::qmp::Qmp;
-use crate::screen::{self, Area, Cut, Displays, FrameDir, Picture, Target, Until};
+use crate::screen::{self, Area, Cut, Displays, FrameDir, Picture, Shown, Target, Watch};
 use crate::view::encode::{base64, png};
 use crate::view::keys::Mods;
 use crate::vm::{Registry, Vm};
@@ -90,8 +90,14 @@ const STEPS: [&str; 7] = [
 const ALL_BLACK: &str = ". It is black all over: macOS may have turned the display off, which \
                          pressing shift ends, or may still be starting";
 
-/// How long the guest has to show what an action did, before its picture.
+/// How long the guest has to show what an action did, before its picture, where the call waits for
+/// nothing.
 const TO_SHOW: Duration = Duration::from_millis(400);
+
+/// How long an action has to begin to show on the display, and how long until it is shown whole. An
+/// action that shows nothing, as a copy, costs the first.
+const TO_BEGIN: Duration = Duration::from_secs(2);
+const TO_END: Duration = Duration::from_secs(20);
 
 /// How long a start or a suspend may take: a start can make the VM's OpenCore image again, and
 /// a suspend writes the guest's memory to disk.
@@ -110,9 +116,10 @@ and stopping them.
 Take a screenshot first. Its answer has a view number; pass it as `view` with x and y in that \
 picture's pixels, whatever its size, and the click lands on the same spot of the display. Look at \
 the picture an action answers with before the next one: a person may be using the same mouse and \
-keyboard at the VM's window. Where you know the next steps, give them to `do` in one call, with a \
-`wait` where the screen takes time, rather than looking after each. Pass an area where one part of \
-the screen matters. To wait for a button you saw before, or to learn where it is now, use find.
+keyboard at the VM's window. Where you know the next steps, give them to `do` in one call rather \
+than looking after each. An action answers once what it did is shown, so `wait` is for what comes \
+later, such as a download's end. Pass an area where one part of the screen matters. To wait for a \
+button you saw before, or to learn where it is now, use find.
 
 Text is typed as a US keyboard's keys, so on a VM with another keyboard layout some characters \
 come out different: check the picture. If they do, choose U.S. or ABC in macOS's input menu, near \
@@ -179,6 +186,7 @@ pub fn run(names: Vec<String>) -> Result<()> {
         views: VecDeque::new(),
         taken: 0,
         before: None,
+        seen: None,
     };
     let input = std::io::BufReader::new(std::io::stdin());
     let call = move |name: &str, args, stop: &dyn Fn() -> bool| server.call(name, args, stop);
@@ -373,6 +381,13 @@ fn tools() -> Vec<Value> {
                         changed (default true). Pass false for every step but the last of a \
                         sequence you know"
     });
+    let wait = json!({
+        "type": "boolean",
+        "description": "Go on only once what it does is shown: the display has changed and then \
+                        stood still for a second, or a part of it alone goes on changing, as a \
+                        video does (default true). It takes 2 seconds where nothing changes, and \
+                        20 at most"
+    });
     let width = json!({
         "type": "integer", "minimum": 1,
         "description": "The picture's most pixels across (default 1024). Small text needs more"
@@ -532,7 +547,7 @@ fn tools() -> Vec<Value> {
                 "vm": vm, "view": view, "x": x, "y": y, "button": button,
                 "count": { "type": "integer", "minimum": 1, "maximum": 3, "description":
                     "2 for a double click, 3 for a triple one" },
-                "modifiers": modifiers, "picture": after, "max_width": width
+                "modifiers": modifiers, "wait": wait, "picture": after, "max_width": width
             }),
             &["vm", "view", "x", "y"],
         ),
@@ -560,7 +575,8 @@ fn tools() -> Vec<Value> {
                 },
                 "seconds": { "type": "number", "minimum": 0, "maximum": 10, "description":
                     "How long it takes (default 0.5)" },
-                "button": button, "modifiers": modifiers, "picture": after, "max_width": width
+                "button": button, "modifiers": modifiers,
+                "wait": wait, "picture": after, "max_width": width
             }),
             &["vm", "view", "path"],
         ),
@@ -573,7 +589,7 @@ fn tools() -> Vec<Value> {
                 "vm": vm, "view": view, "x": x, "y": y,
                 "down": { "type": "integer", "minimum": -100, "maximum": 100, "description":
                     "Wheel steps towards the end of the page; less than 0 towards its start" },
-                "modifiers": modifiers, "picture": after, "max_width": width
+                "modifiers": modifiers, "wait": wait, "picture": after, "max_width": width
             }),
             &["vm", "view", "x", "y", "down"],
         ),
@@ -587,7 +603,7 @@ fn tools() -> Vec<Value> {
             json!({
                 "vm": vm,
                 "text": { "type": "string", "maxLength": MOST_TEXT },
-                "picture": after, "max_width": width
+                "wait": wait, "picture": after, "max_width": width
             }),
             &["vm", "text"],
         ),
@@ -603,26 +619,24 @@ fn tools() -> Vec<Value> {
                 "times": { "type": "integer", "minimum": 1, "maximum": 50 },
                 "hold": { "type": "number", "minimum": 0, "maximum": 10, "description":
                     "How many seconds it is held down each time" },
-                "picture": after, "max_width": width
+                "wait": wait, "picture": after, "max_width": width
             }),
             &["vm", "keys"],
         ),
         tool(
             "wait",
             true,
-            "Wait until the display changes, or until it has stood still for a second (settle), as \
-             for a page that loads or an app that opens. After an action wait for settle: its \
-             change may have come before this call. A change of less than a thousandth of the \
-             picture, as a clock's, does not count",
+            "Wait until a display shows something new since your last picture of it or action on \
+             it, and has then stood still for a second: for what comes later, such as a download's \
+             end, as each action waits for what it does by itself. A blinking caret or a clock is \
+             nothing new, and a video that plays does not keep it waiting",
             json!({
-                "vm": vm, "display": display,
-                "for": { "type": "string", "enum": ["change", "settle"] },
-                "area": area,
+                "vm": vm, "display": display, "area": area,
                 "seconds": { "type": "number", "minimum": 0, "maximum": 120, "description":
                     "The longest to wait (default 10)" },
                 "picture": after, "max_width": width
             }),
-            &["vm", "for"],
+            &["vm"],
         ),
         tool(
             "find",
@@ -800,6 +814,7 @@ struct Click {
     button: Button,
     count: Option<u32>,
     modifiers: Option<String>,
+    wait: Option<bool>,
     picture: Option<bool>,
     max_width: Option<u32>,
 }
@@ -825,6 +840,7 @@ struct Drag {
     #[serde(default)]
     button: Button,
     modifiers: Option<String>,
+    wait: Option<bool>,
     picture: Option<bool>,
     max_width: Option<u32>,
 }
@@ -838,6 +854,7 @@ struct Scroll {
     y: f64,
     down: i32,
     modifiers: Option<String>,
+    wait: Option<bool>,
     picture: Option<bool>,
     max_width: Option<u32>,
 }
@@ -847,6 +864,7 @@ struct Scroll {
 struct TypeText {
     vm: String,
     text: String,
+    wait: Option<bool>,
     picture: Option<bool>,
     max_width: Option<u32>,
 }
@@ -858,6 +876,7 @@ struct PressKeys {
     keys: String,
     times: Option<u32>,
     hold: Option<f64>,
+    wait: Option<bool>,
     picture: Option<bool>,
     max_width: Option<u32>,
 }
@@ -868,8 +887,6 @@ struct Wait {
     vm: String,
     #[serde(default)]
     display: u32,
-    #[serde(rename = "for")]
-    until: Until,
     area: Option<AskedArea>,
     seconds: Option<f64>,
     picture: Option<bool>,
@@ -1121,6 +1138,9 @@ struct Server {
     taken: u64,
     /// The whole display before the action under way, for what it changed.
     before: Option<Picture>,
+    /// The display the client last saw or acted on, as it was then: its VM, its number and the
+    /// whole of it.
+    seen: Option<(String, u32, Picture)>,
 }
 
 impl Server {
@@ -1178,7 +1198,8 @@ impl Server {
                 let at = view.spot(a.x, a.y)?;
                 self.hands(&vm, &view, stop)?
                     .click(at, a.button, count, mods)?;
-                self.after(&vm, view.display, a.picture, a.max_width, "clicked", stop)
+                let (then, max) = ((a.wait, a.picture), a.max_width);
+                self.acted(&vm, view.display, then, max, "clicked", stop)
             }
             "move" => {
                 let a: Move = read(name, args)?;
@@ -1199,7 +1220,8 @@ impl Server {
                 let path = path.collect::<Result<Vec<_>>>()?;
                 self.hands(&vm, &view, stop)?
                     .drag(&path, a.button, time, mods)?;
-                self.after(&vm, view.display, a.picture, a.max_width, "dragged", stop)
+                let (then, max) = ((a.wait, a.picture), a.max_width);
+                self.acted(&vm, view.display, then, max, "dragged", stop)
             }
             "scroll" => {
                 let a: Scroll = read(name, args)?;
@@ -1210,7 +1232,8 @@ impl Server {
                 let (view, vm) = self.view(a.view, &a.vm)?;
                 let at = view.spot(a.x, a.y)?;
                 self.hands(&vm, &view, stop)?.scroll(at, a.down, mods)?;
-                self.after(&vm, view.display, a.picture, a.max_width, "scrolled", stop)
+                let (then, max) = ((a.wait, a.picture), a.max_width);
+                self.acted(&vm, view.display, then, max, "scrolled", stop)
             }
             "type_text" => {
                 let a: TypeText = read(name, args)?;
@@ -1219,10 +1242,10 @@ impl Server {
                     bail!("text is at most {MOST_TEXT} characters a call, not {n}");
                 }
                 let vm = self.running(&a.vm)?;
-                self.look_before(&vm, 0, a.picture);
+                self.look_before(&vm, 0);
                 let n = Hands::on(Target::of(&vm, 0), stop).text(&a.text)?;
                 let said = format!("{n} characters {AS_US_KEYBOARD}");
-                self.after(&vm, 0, a.picture, a.max_width, &said, stop)
+                self.acted(&vm, 0, (a.wait, a.picture), a.max_width, &said, stop)
             }
             "press_keys" => {
                 let a: PressKeys = read(name, args)?;
@@ -1230,9 +1253,9 @@ impl Server {
                 let times = within("times", a.times, 1, 50)?;
                 let hold = seconds("hold", a.hold, 0.0, hands::LONGEST)?;
                 let vm = self.running(&a.vm)?;
-                self.look_before(&vm, 0, a.picture);
+                self.look_before(&vm, 0);
                 Hands::on(Target::of(&vm, 0), stop).press(chord, times, hold)?;
-                self.after(&vm, 0, a.picture, a.max_width, "pressed", stop)
+                self.acted(&vm, 0, (a.wait, a.picture), a.max_width, "pressed", stop)
             }
             "wait" => self.wait(read(name, args)?, stop),
             "find" => self.find(read(name, args)?, stop),
@@ -1481,26 +1504,34 @@ impl Server {
         if content.is_empty() {
             bail!("nothing to do: picture is false and save names no file");
         }
+        if area.is_none() {
+            self.seen = Some((a.vm, a.display, p));
+        }
         Ok(content)
     }
 
     fn wait(&mut self, a: Wait, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         let limit = seconds("seconds", a.seconds, 10.0, screen::LONGEST_WAIT)?;
         let vm = self.running(&a.vm)?;
-        let cut = Cut {
-            area: a.area.map(Area::from),
-            max: (None, None),
+        let seen = self.seen.take();
+        let seen = seen.filter(|(of, n, _)| (of.as_str(), *n) == (vm.name(), a.display));
+        self.before = seen.map(|(_, _, p)| p);
+        let area = a.area.map(Area::from);
+        if let Some(area) = area {
+            // An area past the display's edge is refused.
+            let cut = Cut {
+                area: Some(area),
+                max: (Some(1), None),
+            };
+            screen::picture(&vm, a.display, &cut, &self.dir)?;
+        }
+        let watch = Watch {
+            area,
+            quiet: limit,
+            limit,
         };
-        self.look_before(&vm, a.display, a.picture);
-        let look = || screen::picture(&vm, a.display, &cut, &self.dir);
-        let took = screen::wait(a.until, limit, stop, look)?;
-        let said = match (a.until, took) {
-            (Until::Change, Some(t)) => format!("changed after {:.1} s", t.as_secs_f64()),
-            (Until::Settle, Some(t)) => format!("stands still after {:.1} s", t.as_secs_f64()),
-            (Until::Change, None) => format!("nothing changed in {} s", limit.as_secs_f64()),
-            (Until::Settle, None) => format!("still changing after {} s", limit.as_secs_f64()),
-        };
-        self.after(&vm, a.display, a.picture, a.max_width, &said, stop)
+        let (said, now) = self.shown(&vm, a.display, watch, stop)?;
+        self.answer(&vm, a.display, (a.picture, a.max_width), &said, Ok(now))
     }
 
     fn find(&mut self, a: Find, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
@@ -1513,8 +1544,10 @@ impl Server {
         let max = (Some(a.max_width.unwrap_or(WIDTH_AFTER)), None);
         let own = a.max_width.is_none();
         let mut content = self.show(&vm, view.display, &now, max, own)?;
-        let size = self.views.back().map_or(now.of, |v| v.size);
-        content.push(text(where_it_is(&places, limit, now.of, size)));
+        let of = now.of;
+        let size = self.views.back().map_or(of, |v| v.size);
+        content.push(text(where_it_is(&places, limit, of, size)));
+        self.seen = Some((a.vm, view.display, now));
         Ok(content)
     }
 
@@ -1537,7 +1570,7 @@ impl Server {
             Some(to) => Some(create(&save_to(to, &vm, display)?)?),
             None => None,
         };
-        self.look_before(&vm, display, a.picture);
+        self.look_before(&vm, display);
         // Each step looks for itself.
         let before = self.before.take();
         let Some(to) = to else {
@@ -1687,15 +1720,66 @@ impl Server {
         Ok(Hands::on(target, stop))
     }
 
-    /// Looks at `vm`'s display `display` before an action, for what the action changes there,
-    /// unless its call wants no `picture` after it. One that can't be had is done without.
-    fn look_before(&mut self, vm: &Vm, display: u32, picture: Option<bool>) {
-        let look = || screen::picture(vm, display, &Cut::default(), &self.dir).ok();
-        self.before = if picture == Some(false) { None } else { look() };
+    /// Looks at `vm`'s display `display` before an action, for what the action changes there. A
+    /// picture that can't be had is done without.
+    fn look_before(&mut self, vm: &Vm, display: u32) {
+        self.before = screen::picture(vm, display, &Cut::default(), &self.dir).ok();
     }
 
-    /// The answer to an action that did what `said` says: that, and, unless the call wants none, a
-    /// picture and what changed on the display since before the action.
+    /// Waits, as `watch` has it, for what was begun since the picture kept of `vm`'s display
+    /// `display` to be shown: what came of it in words, and the picture at its end.
+    fn shown(
+        &self,
+        vm: &Vm,
+        display: u32,
+        watch: Watch,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(String, Picture)> {
+        let look = || screen::picture(vm, display, &Cut::default(), &self.dir);
+        let began = Instant::now();
+        let (shown, now) = screen::done(self.before.as_ref(), watch, stop, look)?;
+        let s = began.elapsed().as_secs_f64();
+        let said = match shown {
+            Shown::All => format!("shown after {s:.1} s"),
+            Shown::Plays => format!(
+                "after {s:.1} s only the same part of the display still changes, as a video's does"
+            ),
+            Shown::Changing => format!("the display is still changing after {s:.1} s"),
+            Shown::Nothing => format!("hardly anything changed in {s:.1} s"),
+        };
+        Ok((said, now))
+    }
+
+    /// The answer to an action on `vm`'s display `display` that did what `said` says: once it is
+    /// shown, unless the call waits for nothing, and with a picture, unless the call wants none
+    /// (`wait` and `picture`).
+    fn acted(
+        &mut self,
+        vm: &Vm,
+        display: u32,
+        (wait, picture): (Option<bool>, Option<bool>),
+        max_width: Option<u32>,
+        said: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<Value>> {
+        if wait == Some(false) {
+            return self.after(vm, display, picture, max_width, said, stop);
+        }
+        let watch = Watch {
+            area: None,
+            quiet: TO_BEGIN,
+            limit: TO_END,
+        };
+        // The action is done, whatever became of its picture: a click may have shut the VM down.
+        let (said, now) = match self.shown(vm, display, watch, stop) {
+            Ok((shown, now)) => (format!("{said}: {shown}"), Ok(now)),
+            Err(e) => (said.to_string(), Err(e)),
+        };
+        self.answer(vm, display, (picture, max_width), &said, now)
+    }
+
+    /// The answer to what did what `said` says and is not waited for, but for [`TO_SHOW`] before a
+    /// picture.
     fn after(
         &mut self,
         vm: &Vm,
@@ -1705,28 +1789,47 @@ impl Server {
         said: &str,
         stop: &dyn Fn() -> bool,
     ) -> Result<Vec<Value>> {
-        let mut content = vec![text(said)];
-        let before = self.before.take();
         if picture == Some(false) {
-            return Ok(content);
+            // What it changes is new to a `wait`.
+            if let Some(before) = self.before.take() {
+                self.seen = Some((vm.name().to_string(), display, before));
+            }
+            return Ok(vec![text(said)]);
         }
         let shown = Instant::now() + TO_SHOW;
         while Instant::now() < shown && !stop() {
             std::thread::sleep(Duration::from_millis(50));
         }
+        let now = screen::picture(vm, display, &Cut::default(), &self.dir);
+        self.answer(vm, display, (picture, max_width), said, now)
+    }
+
+    /// What `said` says and, unless the call wants no `picture`, the picture `now` of the whole of
+    /// `vm`'s display `display` and what changed there since the picture kept from before.
+    fn answer(
+        &mut self,
+        vm: &Vm,
+        display: u32,
+        (picture, max_width): (Option<bool>, Option<u32>),
+        said: &str,
+        now: Result<Picture>,
+    ) -> Result<Vec<Value>> {
+        let mut content = vec![text(said)];
+        let before = self.before.take();
         let max = (Some(max_width.unwrap_or(WIDTH_AFTER)), None);
-        let own = max_width.is_none();
-        // The action is done, whatever became of its picture: a click may have shut the VM down.
-        let shown = screen::picture(vm, display, &Cut::default(), &self.dir)
-            .and_then(|p| Ok((self.show(vm, display, &p, max, own)?, p)));
-        match shown {
-            Ok((picture, now)) => {
-                content.splice(0..0, picture).for_each(drop);
+        let given = now.and_then(|now| {
+            if picture != Some(false) {
+                let shown = self.show(vm, display, &now, max, max_width.is_none())?;
+                content.splice(0..0, shown).for_each(drop);
                 if let (Some(was), Some(view)) = (before, self.views.back()) {
                     content.push(text(what_changed(&was, &now, view.size)));
                 }
             }
-            Err(e) => content.push(text(format!("no picture of it: {e:#}"))),
+            self.seen = Some((vm.name().to_string(), display, now));
+            Ok(())
+        });
+        if let Err(e) = given {
+            content.push(text(format!("no picture of it: {e:#}")));
         }
         Ok(content)
     }
@@ -1875,6 +1978,7 @@ mod tests {
             views: VecDeque::new(),
             taken: 0,
             before: None,
+            seen: None,
         }
     }
 
@@ -2021,7 +2125,6 @@ mod tests {
                     ("path", _) => json!([[1, 2], [3, 4]]),
                     ("area", _) => json!({ "x": 0, "y": 0, "width": 1, "height": 1 }),
                     ("button", _) => json!("left"),
-                    ("for", _) => json!("settle"),
                     ("log", _) => json!("serial"),
                     ("files", _) => json!(["/a"]),
                     ("steps", _) => json!([{ "tool": "press_keys", "keys": "tab" }]),
@@ -2158,11 +2261,7 @@ mod tests {
             (json!({ "x": 1 }), "one of click, move"),
             (json!({ "tool": "do", "steps": [] }), "one of click, move"),
             (json!({ "tool": "stop_vm" }), "one of click, move"),
-            (
-                json!({ "tool": "wait", "for": "change", "vm": "b" }),
-                "vm is do's",
-            ),
-            (json!({ "tool": "wait" }), "missing field `for`"),
+            (json!({ "tool": "wait", "vm": "b" }), "vm is do's"),
             (
                 json!({ "tool": "press_keys", "keys": "hyper+a" }),
                 "no modifier",
@@ -2394,6 +2493,70 @@ mod tests {
         assert!(second);
         let refused = refused.unwrap_err();
         assert!(refused.contains("macOS isn't up yet"), "{refused}");
+    }
+
+    /// An action answers once what it did is shown, however late that begins, and without waiting
+    /// where the call says so. A `wait` after it is for what is new since: nothing, or what came
+    /// between the calls, or what an action that did not wait has done.
+    #[cfg(unix)]
+    #[test]
+    fn an_action_answers_once_it_is_shown() {
+        let env = Env::new("mcp-acted");
+        let vm = register(&env, "mac");
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let socket = vm.qmp_socket_made();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        // The display's grey, and what a key makes it after three more pictures.
+        let grey = Arc::new(Mutex::new((1u8, 0u32)));
+        let shows = grey.clone();
+        fake_qmp(&socket, move |asked| {
+            let mut now = shows.lock().unwrap();
+            match asked["execute"].as_str().unwrap() {
+                "screendump" => {
+                    if now.1 > 0 {
+                        now.1 -= 1;
+                        now.0 += u8::from(now.1 == 0);
+                    }
+                    let mut ppm = b"P6\n80 40\n255\n".to_vec();
+                    ppm.resize(ppm.len() + 80 * 40 * 3, now.0);
+                    std::fs::write(asked["arguments"]["filename"].as_str().unwrap(), ppm).unwrap();
+                }
+                "input-send-event" => now.1 = 4,
+                _ => {}
+            }
+            json!({ "return": {} })
+        });
+        let mut server = server(&["mac"]);
+        let mut said = |tool: &str, mut args: Value| {
+            args["vm"] = json!("mac");
+            let c = server.call(tool, args, &|| false);
+            c.map(|c| c.last().unwrap()["text"].as_str().unwrap().to_string())
+        };
+        let press = |more: Value| {
+            let mut args = json!({ "keys": "tab", "picture": false });
+            args.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            args
+        };
+        let short = json!({ "seconds": 0.5, "picture": false });
+        let waited = said("press_keys", press(json!({})));
+        let after = said("wait", short.clone());
+        grey.lock().unwrap().0 = 9;
+        let between = said("wait", json!({ "seconds": 5, "picture": false }));
+        let quick = said("press_keys", press(json!({ "wait": false })));
+        let later = said("wait", json!({ "seconds": 5, "picture": false }));
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let _ = std::fs::remove_file(&socket);
+        let waited = waited.unwrap();
+        assert!(waited.starts_with("pressed: shown after "), "{waited}");
+        let after = after.unwrap();
+        assert!(after.starts_with("hardly anything changed in "), "{after}");
+        assert_eq!(quick.unwrap(), "pressed");
+        for new in [between.unwrap(), later.unwrap()] {
+            assert!(new.starts_with("shown after "), "{new}");
+        }
     }
 
     /// A display's picture comes at the size asked, with the view number a click on it takes, and

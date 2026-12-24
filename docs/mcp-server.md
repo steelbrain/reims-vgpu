@@ -32,7 +32,7 @@ prints (`where.exe reims-ctl` on Windows).
 | `screenshot` | a picture of a display, at the size the client asks for, or of one part of it. It can also save one to a new PNG file |
 | `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
-| `wait` | waits until the screen changes, or stands still for a second |
+| `wait` | waits for what comes later, such as a download's end: until the screen shows something new and stands still |
 | `find` | finds a button, an icon or a word from an earlier picture again, wherever it is now, or waits for it |
 | `send_files` | gives the VM copies of files the client names, on a read-only disc that shows up in Finder |
 | `do` | several of the steps above in one call, with one picture at the end |
@@ -60,6 +60,9 @@ to ask you first where someone is logged in.
   disturb each other, and so can two clients that use one VM. After each action the client gets a
   new picture, so it can see what happened, and is told which parts of the screen changed, or that
   nothing did.
+- **An action answers once you could see what it did**: the screen has changed and then stood still
+  for a second, or only a part of it goes on changing, as a video does. That takes 2 seconds where
+  nothing changes and 20 at most, and the client can ask not to wait.
 - **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
   out different, and the client is told to choose U.S. or ABC in macOS's input menu. That menu is
   near the right end of the menu bar once macOS has more than one layout. Accented letters such as

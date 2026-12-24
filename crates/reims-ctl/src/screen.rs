@@ -128,8 +128,7 @@ pub fn picture_by(vm: &Vm, display: u32, cut: &Cut, ppm: &Path) -> Result<Pictur
 }
 
 /// What a wait is for: that a picture changes, or that it has stood still for [`STILL`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Until {
     /// It shows something else than when the wait began
     Change,
@@ -174,6 +173,125 @@ pub fn wait(
             return Ok(None);
         }
     }
+}
+
+/// How long what changes on a display changes in the same places alone before it is taken for
+/// something that plays on, as a video or a spinner does.
+const PLAYS: Duration = Duration::from_secs(4);
+
+/// What [`done`] looks at, and for how long.
+#[derive(Clone, Copy)]
+pub struct Watch {
+    /// The whole display where `None`.
+    pub area: Option<Area>,
+    /// How long something has to begin to change.
+    pub quiet: Duration,
+    /// The longest it all takes.
+    pub limit: Duration,
+}
+
+/// How a display was when [`done`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// It had changed, and stood still for [`STILL`].
+    All,
+    /// It had changed, and one part of it went on changing for [`PLAYS`].
+    Plays,
+    /// It was changing in new places still.
+    Changing,
+    /// Nothing had changed but what is as small as a caret or a clock.
+    Nothing,
+}
+
+/// Waits until a display shows what was begun after the picture `was` of it, in the pictures `look`
+/// takes of the whole of it: until it shows something else than `was`, and then stands still. Where
+/// there is no `was`, or one of another size, it shows something else from the start. Gives the
+/// last picture too; an error where `cut` ends it.
+pub fn done(
+    was: Option<&Picture>,
+    watch: Watch,
+    cut: &dyn Fn() -> bool,
+    mut look: impl FnMut() -> Result<Picture>,
+) -> Result<(Shown, Picture)> {
+    let began = Instant::now();
+    // More than a caret or a clock, which `was` may be older than by minutes.
+    let differs = |now: &Picture| {
+        was.is_none_or(|was| {
+            let parts = squares(was, now, watch.area);
+            parts.is_none_or(|n| 5000 * n.iter().sum::<usize>() > pixels(now, watch.area))
+        })
+    };
+    let mut last = look()?;
+    let mut come = differs(&last);
+    let mut still = began;
+    // The squares that changed so far, and when the last of them first did.
+    let (mut known, mut newest) = (Vec::new(), began);
+    loop {
+        let shown = match come {
+            true if still.elapsed() >= STILL => Some(Shown::All),
+            true if newest.elapsed() >= PLAYS => Some(Shown::Plays),
+            true if began.elapsed() >= watch.limit => Some(Shown::Changing),
+            false if began.elapsed() >= watch.quiet.min(watch.limit) => Some(Shown::Nothing),
+            _ => None,
+        };
+        if let Some(shown) = shown {
+            return Ok((shown, last));
+        }
+        rest(LOOK, cut)?;
+        let now = look()?;
+        match squares(&last, &now, watch.area) {
+            Some(n) if n.iter().sum::<usize>() * 1000 <= pixels(&now, watch.area) => {}
+            changed => {
+                still = Instant::now();
+                let changed = changed.unwrap_or_default();
+                if known.len() != changed.len() {
+                    known = vec![false; changed.len()];
+                }
+                for (known, _) in known.iter_mut().zip(&changed).filter(|(_, n)| **n > 0) {
+                    if !std::mem::replace(known, true) {
+                        newest = still;
+                    }
+                }
+            }
+        }
+        if !come && differs(&now) {
+            come = true;
+            (still, newest) = (Instant::now(), Instant::now());
+        }
+        last = now;
+    }
+}
+
+/// How many pixels `area` of `p` has, or all of it.
+fn pixels(p: &Picture, area: Option<Area>) -> usize {
+    let (w, h) = area.map_or((p.w, p.h), |a| (a.w, a.h));
+    w as usize * h as usize
+}
+
+/// How many pixels of each square of a display, within `area` where there is one, `b` shows
+/// differently than `a`, two pictures of the whole of it; `None` where their sizes differ.
+fn squares(a: &Picture, b: &Picture, area: Option<Area>) -> Option<Vec<usize>> {
+    if (a.w, a.h) != (b.w, b.h) {
+        return None;
+    }
+    let w = b.w as usize;
+    let (columns, rows) = area.map_or((0..w, 0..b.h as usize), |a| {
+        let (x, y) = (a.x as usize, a.y as usize);
+        (x..x + a.w as usize, y..y + a.h as usize)
+    });
+    let across = w.div_ceil(SQUARE);
+    let mut n = vec![0; across * (b.h as usize).div_ceil(SQUARE)];
+    let was = a.rgb.as_chunks::<3>().0.chunks_exact(w);
+    let is = b.rgb.as_chunks::<3>().0.chunks_exact(w);
+    for (y, (was, is)) in was.zip(is).enumerate() {
+        if !rows.contains(&y) || was == is {
+            continue;
+        }
+        for x in columns.clone().filter(|&x| was.get(x) != is.get(x)) {
+            n[y / SQUARE * across + x / SQUARE] += 1;
+        }
+    }
+    Some(n)
 }
 
 /// Waits for `time`; an error where `cut` ends it.
@@ -739,6 +857,85 @@ mod tests {
         let film = |n: u32| of(&[n as u8; 1600]);
         assert_eq!(run(Until::Settle, 1500, &film), None);
         let e = wait(Until::Settle, STILL, &|| true, || Ok(film(0))).unwrap_err();
+        assert_eq!(e.to_string(), "cancelled");
+    }
+
+    /// What was begun is shown once the display, changed since the picture before, stands still: a
+    /// change that came before the first look counts, one that comes late is waited for, and so is
+    /// one after another in places that had not changed. A caret, a clock and what is outside the
+    /// area looked at are no change, and a video that plays on ends the wait with a word for it.
+    #[test]
+    fn what_was_begun_is_waited_for_until_it_is_shown() {
+        // A display of 160x160: `grey` in the rows of `at`, and a caret of 4 pixels while `caret`.
+        let of = |w: u32, at: std::ops::Range<u32>, grey: u8, caret: bool| {
+            let lit =
+                |x: u32, y: u32| (at.contains(&y) && x < 80) || (caret && (x, y / 4) == (99, 0));
+            let row = |y: u32| (0..w).flat_map(move |x| [x, y]).collect::<Vec<_>>();
+            let points = (0..160).flat_map(row).collect::<Vec<_>>();
+            let rgb = points.as_chunks::<2>().0.iter();
+            Picture {
+                w,
+                h: 160,
+                rgb: rgb
+                    .flat_map(|p| [if lit(p[0], p[1]) { grey } else { 0 }; 3])
+                    .collect(),
+                area: Area {
+                    x: 0,
+                    y: 0,
+                    w,
+                    h: 160,
+                },
+                of: (w, 160),
+            }
+        };
+        type Looks<'a> = &'a (dyn Fn(u32) -> Picture + Sync);
+        let side = Area {
+            x: 80,
+            y: 0,
+            w: 80,
+            h: 160,
+        };
+        let s = Duration::from_secs;
+        let still = |_: u32| of(160, 0..9, 5, false);
+        let late = |n: u32| of(160, 0..n.saturating_sub(2).min(3) * 40, 5, n % 2 > 0);
+        let blinks = |n: u32| of(160, 0..0, 5, n % 2 > 0);
+        let plays = |n: u32| of(160, 0..30, n as u8, false);
+        let grows = |n: u32| of(160, 0..n * 16, 5, false);
+        let resized = |_: u32| of(170, 0..0, 5, false);
+        // The pictures, the area, the longest, then what came of it and the least it takes.
+        let cases: [(Looks, Option<Area>, Duration, Shown, Duration); 7] = [
+            (&still, None, s(20), Shown::All, STILL),
+            (&late, None, s(20), Shown::All, STILL + 4 * LOOK),
+            (&blinks, None, s(20), Shown::Nothing, s(2)),
+            (&still, Some(side), s(20), Shown::Nothing, s(2)),
+            (&plays, None, s(20), Shown::Plays, PLAYS),
+            (&grows, None, s(1), Shown::Changing, s(1)),
+            (&resized, None, s(20), Shown::All, STILL),
+        ];
+        let was = of(160, 0..0, 5, false);
+        std::thread::scope(|t| {
+            for (i, (looks, area, limit, shown, least)) in cases.into_iter().enumerate() {
+                let was = &was;
+                t.spawn(move || {
+                    let (mut n, quiet) = (0, s(2));
+                    let look = || {
+                        n += 1;
+                        Ok(looks(n))
+                    };
+                    let began = Instant::now();
+                    let watch = Watch { area, quiet, limit };
+                    let (came, _) = done(Some(was), watch, &|| false, look).unwrap();
+                    assert_eq!(came, shown, "{i}");
+                    assert!(began.elapsed() >= least, "{i}");
+                });
+            }
+        });
+        let watch = Watch {
+            area: None,
+            quiet: s(2),
+            limit: s(2),
+        };
+        let e = done(None, watch, &|| true, || Ok(still(0))).unwrap_err();
         assert_eq!(e.to_string(), "cancelled");
     }
 
