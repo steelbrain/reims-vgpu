@@ -1,0 +1,575 @@
+//! A running VM's displays from the host: a picture of one ([`grab`], [`picture`]), and the
+//! keyboard's and pointer's events into it ([`send_input`]). `reims-ctl view`, `screenshot` and
+//! the input commands ([`crate::hands`]), and the MCP server ([`crate::mcp`]) take both from here.
+//!
+//! Each goes through the VM's QMP socket in an exchange of its own ([`exchange`]), so it works on
+//! any running VM, one started headless too.
+
+use crate::qmp::Qmp;
+use crate::runtime;
+use crate::view::encode::{self, Frame};
+use crate::view::keys::Ev;
+use crate::vm::Vm;
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Scancodes the guest's keyboard may have queued, of QEMU's 16.
+pub const KEY_QUEUE: f64 = 12.0;
+/// Scancodes the guest takes from the queue a second, at most.
+pub const KEYS_PER_SEC: f64 = 100.0;
+
+/// A part of a display, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// What of a display a picture shows, and how large it may be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// The whole display where `None`.
+    pub area: Option<Area>,
+    /// The most pixels across and down. A picture keeps its part's shape and is never enlarged.
+    pub max: (Option<u32>, Option<u32>),
+}
+
+/// A picture of a display, and where it lies on it.
+#[derive(Debug)]
+pub struct Picture {
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<u8>,
+    pub area: Area,
+    /// The display's own size.
+    pub of: (u32, u32),
+}
+
+impl Picture {
+    /// What `cut` takes of `f`; an error where its area is not on the display.
+    pub fn of(f: &Frame, cut: &Cut) -> Result<Picture> {
+        let whole = Area {
+            x: 0,
+            y: 0,
+            w: f.w,
+            h: f.h,
+        };
+        let a = cut.area.unwrap_or(whole);
+        let past = |at: u32, size: u32, all: u32| u64::from(at) + u64::from(size) > u64::from(all);
+        if a.w == 0 || a.h == 0 || past(a.x, a.w, f.w) || past(a.y, a.h, f.h) {
+            bail!(
+                "the area {},{},{},{} is not on the display, which is {}x{}",
+                a.x,
+                a.y,
+                a.w,
+                a.h,
+                f.w,
+                f.h
+            );
+        }
+        let (w, h) = shrunk(a.w, a.h, cut.max);
+        let rgb = if a == whole {
+            encode::scale(f.rgb(), a.w, a.h, w, h)
+        } else {
+            let row = |y: u32| {
+                let at = (y as usize * f.w as usize + a.x as usize) * 3;
+                &f.rgb()[at..at + a.w as usize * 3]
+            };
+            let part: Vec<u8> = (a.y..a.y + a.h).flat_map(row).copied().collect();
+            encode::scale(&part, a.w, a.h, w, h)
+        };
+        Ok(Picture {
+            w,
+            h,
+            rgb,
+            area: a,
+            of: (f.w, f.h),
+        })
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>> {
+        encode::png(&self.rgb, self.w, self.h)
+    }
+}
+
+/// The largest size of `w`x`h`'s shape within `max`, each side of it at least 1 pixel, and no
+/// larger than it.
+pub fn shrunk(w: u32, h: u32, max: (Option<u32>, Option<u32>)) -> (u32, u32) {
+    let share = |most: Option<u32>, of: u32| most.map_or(1.0, |m| f64::from(m) / f64::from(of));
+    let by = share(max.0, w).min(share(max.1, h)).min(1.0);
+    let side = |s: u32| ((f64::from(s) * by).round() as u32).clamp(1, s);
+    (side(w), side(h))
+}
+
+/// Saves what `cut` takes of `vm`'s display `display` as a PNG at `out`.
+pub fn screenshot(vm: &Vm, display: u32, cut: &Cut, out: &Path) -> Result<()> {
+    let png = picture(vm, display, cut, &FrameDir::new()?)?.png()?;
+    std::fs::write(out, png).with_context(|| format!("write {}", out.display()))
+}
+
+/// What `cut` takes of `vm`'s display `display`, by way of `dir`.
+pub fn picture(vm: &Vm, display: u32, cut: &Cut, dir: &FrameDir) -> Result<Picture> {
+    runtime::refuse_silent(vm)?;
+    let ppm = dir.frame();
+    let f = grab(&Target::of(vm, display), vm.name(), &ppm);
+    // Up to some MB, in memory where it is under `/dev/shm`: the server keeps its directory.
+    let _ = std::fs::remove_file(&ppm);
+    Picture::of(&f?, cut)
+}
+
+/// The name of a picture of `vm`'s display `display` that its user gave none.
+pub fn picture_name(vm: &Vm, display: u32) -> String {
+    let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
+    format!("reims-ctl-{}-display{display}-{stamp}.png", vm.name())
+}
+
+/// What the display `t` names shows, by way of a screendump into `ppm`. A display that is
+/// unplugged is refused, and so is one the device does not have: on a screendump of a head no
+/// console has, a QEMU of the user's own (`REIMS_CTL_QEMU`) can abort, and the VM with it, as
+/// Debian's 10.0.13 does where it has a text console too.
+pub fn grab(t: &Target, name: &str, ppm: &Path) -> Result<Frame> {
+    let mut q = Qmp::connect(&t.socket, Duration::from_secs(5))
+        .with_context(|| format!("take a screendump of {name}"))?;
+    // Every device has display 0, which stays plugged in.
+    if t.head > 0 {
+        Displays::of(&mut q)?.refuse_missing(t.head, name)?;
+    }
+    q.execute("screendump", Some(t.screendump(ppm)))
+        .with_context(|| format!("take a screendump of {name}"))?;
+    let data = std::fs::read(ppm).with_context(|| format!("read {}", ppm.display()))?;
+    encode::parse_ppm(Arc::new(data))
+}
+
+/// Refuses `vm`'s display `display` for the pointer where it is missing, and any display of a VM
+/// with several plugged in: a VM has one pointer device, whose position macOS takes on the display
+/// its cursor is on, and only a display's own window tells macOS to move the cursor to another
+/// (docs/graphics-kext/design.md, "The pointer across displays").
+pub fn refuse_pointer(t: &Target, name: &str) -> Result<()> {
+    let d = Displays::of(&mut Qmp::connect(&t.socket, Duration::from_secs(5))?)?;
+    d.refuse_missing(t.head, name)?;
+    if d.plugged() > 1 {
+        bail!(
+            "{name} has {} displays plugged in, and the pointer can't be put on the right one from \
+             here yet: use the VM's own windows, or unplug the others (reims-ctl displays {name} \
+             --disconnect N). Keys and pictures work",
+            d.plugged()
+        );
+    }
+    Ok(())
+}
+
+/// A display device's displays.
+pub struct Displays {
+    /// How many it has.
+    pub count: u32,
+    /// Those plugged in, display i at bit i, where they can be plugged.
+    connected: Option<u32>,
+}
+
+impl Displays {
+    /// Those of the VM on `q`. The device's properties are listed first, so that an error reading
+    /// one is never taken for a device without it.
+    pub fn of(q: &mut Qmp) -> Result<Displays> {
+        let at = json!({ "path": crate::qmp::DISPLAY_PATH });
+        let listed = q.execute("qom-list", Some(at))?;
+        let mut property = |p: &str| -> Result<Option<u32>> {
+            let has = |l: &Vec<Value>| l.iter().any(|x| x["name"] == p);
+            if !listed.as_array().is_some_and(has) {
+                return Ok(None);
+            }
+            Ok(q.display(p)?.as_u64().and_then(|n| u32::try_from(n).ok()))
+        };
+        Ok(Displays {
+            // vmware-svga has no `displays`, and one display.
+            count: property("displays")?.unwrap_or(1),
+            // 0 on an arm64 VM, whose displays are all plugged in.
+            connected: property("connected")?.filter(|m| *m != 0),
+        })
+    }
+
+    pub fn is_plugged(&self, n: u32) -> bool {
+        n < self.count && self.connected.is_none_or(|m| m >> n & 1 != 0)
+    }
+
+    pub fn plugged(&self) -> usize {
+        (0..self.count).filter(|n| self.is_plugged(*n)).count()
+    }
+
+    /// Refuses display `n` of the VM `name` where it is unplugged or the device does not have it.
+    fn refuse_missing(&self, n: u32, name: &str) -> Result<()> {
+        if n >= self.count {
+            bail!("{name} has no display {n}");
+        }
+        if !self.is_plugged(n) {
+            bail!(
+                "display {n} of {name} is unplugged: reims-ctl displays {name} --connect {n} plugs \
+                 it in"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Where QMP finds the display.
+#[derive(Clone)]
+pub struct Target {
+    pub socket: PathBuf,
+    /// The display device's id: qemu.rs gives reims-graphics-pci or vmware-svga the id gfx.
+    pub device: &'static str,
+    /// The display's console: the device's head.
+    pub head: u32,
+}
+
+impl Target {
+    /// `vm`'s display `head`.
+    pub fn of(vm: &Vm, head: u32) -> Target {
+        Target {
+            socket: vm.qmp_socket(),
+            device: "gfx",
+            head,
+        }
+    }
+
+    fn with_device(&self, mut v: Value) -> Value {
+        v["device"] = json!(self.device);
+        v["head"] = json!(self.head);
+        v
+    }
+
+    pub fn screendump(&self, file: &Path) -> Value {
+        self.with_device(json!({ "filename": file, "format": "ppm" }))
+    }
+}
+
+/// The directory QEMU writes frames into, removed when the viewer or the MCP server ends or the
+/// screenshot is taken. One that a signal ended (killed, or its terminal closed) leaves its
+/// directory, a frame of up to some MB, in memory where it is under `/dev/shm`; the next removes
+/// it ([`sweep_frame_dirs`]). It is named for its process, which has one at a time.
+pub struct FrameDir(PathBuf);
+
+impl FrameDir {
+    pub fn new() -> Result<FrameDir> {
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| Some(PathBuf::from("/dev/shm")).filter(|p| p.is_dir()))
+            .unwrap_or_else(std::env::temp_dir);
+        sweep_frame_dirs(&base);
+        let dir = base.join(format!("{FRAME_DIR_PREFIX}{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::os::create_private_dir(&dir).with_context(|| format!("create {}", dir.display()))?;
+        Ok(FrameDir(dir))
+    }
+
+    /// The file QEMU writes a frame into.
+    pub fn frame(&self) -> PathBuf {
+        self.0.join("frame.ppm")
+    }
+}
+
+impl Drop for FrameDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A frame directory's name, before its viewer's pid.
+const FRAME_DIR_PREFIX: &str = "reims-ctl-view-";
+
+/// Removes the frame directories in `base` that viewers which no longer run left: those of this
+/// user's named for a pid no process has. A running viewer's stays, as does any other entry.
+fn sweep_frame_dirs(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let pid = e.file_name().to_str().and_then(|n| {
+            n.strip_prefix(FRAME_DIR_PREFIX)
+                .and_then(|p| p.parse::<i32>().ok())
+        });
+        let Some(pid) = pid.filter(|p| *p > 0) else {
+            continue;
+        };
+        // The entry itself, not what a link names.
+        if !e
+            .metadata()
+            .is_ok_and(|m| m.is_dir() && crate::os::owned_by_me(&m))
+        {
+            continue;
+        }
+        if crate::os::gone(pid) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The next `input-send-event`'s events, from the front of `pending`: as many groups as the
+/// keyboard's queue takes on top of the `queued` scancodes, which they add to, up to and with
+/// the first that presses or releases a button.
+pub fn take_batch(pending: &mut VecDeque<Vec<Ev>>, queued: &mut f64) -> Vec<Ev> {
+    let mut batch = Vec::new();
+    while let Some(g) = pending.front() {
+        let k = f64::from(g.iter().map(|e| e.slots()).sum::<u32>());
+        // A tap with every modifier (14) goes alone into an empty queue.
+        if *queued + k > KEY_QUEUE && *queued > 0.0 {
+            break;
+        }
+        *queued += k;
+        let g = pending.pop_front().unwrap();
+        let click = g.iter().any(|e| e.is_click());
+        batch.extend(g);
+        if click {
+            break;
+        }
+    }
+    batch
+}
+
+/// Runs `command` on the VM's QMP socket in an exchange of its own: connected for it alone, and
+/// closed once QEMU answers. QEMU serves the socket one client at a time (qmp.rs), so a
+/// connection a viewer kept between its exchanges would keep every other client out while it
+/// views: a report's ask for the counts, a stop's keys and power button, a resume, a USB
+/// device's attach, the interface's probe for a pause.
+pub fn exchange(t: &Target, command: &str, arguments: Value) -> Result<Value> {
+    Qmp::connect(&t.socket, Duration::from_secs(5))?.execute(command, Some(arguments))
+}
+
+pub fn send_input(t: &Target, evs: Vec<Ev>) -> Result<()> {
+    let mut events = Vec::new();
+    for e in evs {
+        e.json(&mut events);
+    }
+    exchange(
+        t,
+        "input-send-event",
+        t.with_device(json!({ "events": events })),
+    )
+    .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::keys::{self, Mods};
+    use std::sync::Mutex;
+
+    /// The next viewer removes the frame directory a killed one left, and keeps a running
+    /// viewer's and every other entry
+    #[test]
+    fn a_killed_viewers_frame_dir_is_removed_by_the_next() {
+        let base = std::env::temp_dir().join(format!("reims-ctl-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let dir = |name: String| {
+            let d = base.join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("frame.ppm"), "P6").unwrap();
+            d
+        };
+        let killed = dir(format!("{FRAME_DIR_PREFIX}{}", ended.id()));
+        let running = dir(format!("{FRAME_DIR_PREFIX}{}", std::process::id()));
+        let others = [
+            dir(format!("{FRAME_DIR_PREFIX}x")),
+            dir(format!("{FRAME_DIR_PREFIX}0")),
+            dir(format!("{FRAME_DIR_PREFIX}-1")),
+            dir("reims-ctl-qmp".into()),
+        ];
+        sweep_frame_dirs(&base);
+        let left = (
+            killed.exists(),
+            running.exists(),
+            others.iter().all(|d| d.exists()),
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(left, (false, true, true), "(killed, running, others)");
+    }
+
+    /// The commands a fake QMP saw, or the screendumps' arguments.
+    type Noted<T> = Arc<Mutex<Vec<T>>>;
+
+    /// A fake QMP whose display device has `properties` alone, and whose screendump writes a 2x1
+    /// PPM, red then blue, noting the arguments it was asked with.
+    fn screen(sock: &Path, properties: Value) -> (Noted<String>, Noted<Value>) {
+        let dumps = Arc::new(Mutex::new(Vec::new()));
+        let record = dumps.clone();
+        let seen = crate::testenv::fake_qmp(sock, move |asked| {
+            if asked["execute"] == "qom-list" {
+                let names = properties.as_object().unwrap().keys();
+                return json!({ "return": names.map(|n| json!({ "name": n })).collect::<Vec<_>>() });
+            }
+            if asked["execute"] == "qom-get" {
+                return match &properties[asked["arguments"]["property"].as_str().unwrap()] {
+                    Value::Null => json!({ "error": { "class": "GenericError", "desc": "late" } }),
+                    v => json!({ "return": v }),
+                };
+            }
+            let args = asked["arguments"].clone();
+            let file = args["filename"].as_str().unwrap();
+            std::fs::write(file, b"P6\n2 1\n255\n\xff\0\0\0\0\xff").unwrap();
+            record.lock().unwrap().push(args);
+            json!({ "return": {} })
+        });
+        (seen, dumps)
+    }
+
+    fn decode(png: &[u8]) -> ((u32, u32), Vec<u8>) {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut px = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut px).unwrap();
+        px.truncate(info.buffer_size());
+        ((info.width, info.height), px)
+    }
+
+    /// A screenshot is the asked display's screendump as a PNG of the same pixels, and an
+    /// unplugged display is refused, naming how to plug it in; a device with no displays to plug
+    /// gives the pictures of those it has, and no screendump is asked of one it has not. An error
+    /// reading the device's displays is told as it is, not as a display the VM lacks.
+    #[test]
+    fn a_screenshot_is_the_asked_displays_picture() {
+        let dir = crate::testenv::SocketDir::new("view-still");
+        let target = |sock: &str, head| Target {
+            socket: dir.0.join(sock),
+            device: "gfx",
+            head,
+        };
+        let ppm = dir.0.join("frame.ppm");
+        let still = |t: &Target| -> Result<Vec<u8>> {
+            Picture::of(&grab(t, "mac", &ppm)?, &Cut::default())?.png()
+        };
+        let picture = ((2, 1), vec![255, 0, 0, 0, 0, 255]);
+
+        let (seen, dumps) = screen(
+            &dir.0.join("masked"),
+            json!({ "connected": 0b0011, "displays": 4 }),
+        );
+        let png = still(&target("masked", 1)).unwrap();
+        assert_eq!(decode(&png), picture);
+        {
+            let dumps = dumps.lock().unwrap();
+            assert_eq!(dumps.len(), 1);
+            assert_eq!(dumps[0]["device"], "gfx");
+            assert_eq!(dumps[0]["head"], 1);
+        }
+
+        seen.lock().unwrap().clear();
+        let refused = still(&target("masked", 2)).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("--connect 2"),
+            "{refused:#}"
+        );
+        assert!(!seen.lock().unwrap().iter().any(|c| c == "screendump"));
+
+        for (sock, properties, has) in [
+            ("svga", json!({}), 1),
+            ("arm64", json!({ "connected": 0, "displays": 2 }), 2),
+        ] {
+            let (seen, _) = screen(&dir.0.join(sock), properties);
+            for head in 0..has {
+                let png = still(&target(sock, head)).unwrap();
+                assert_eq!(decode(&png), picture, "{sock} {head}");
+            }
+            seen.lock().unwrap().clear();
+            let refused = still(&target(sock, has)).unwrap_err();
+            assert_eq!(refused.to_string(), format!("mac has no display {has}"));
+            assert!(!seen.lock().unwrap().iter().any(|c| c == "screendump"));
+        }
+
+        screen(&dir.0.join("failing"), json!({ "displays": null }));
+        let failed = still(&target("failing", 1)).unwrap_err();
+        assert_eq!(failed.to_string(), "QMP qom-get: late");
+    }
+
+    /// A picture keeps its part's shape within the size asked and is never enlarged, an area is
+    /// cut out at the display's own pixels, and one past the display's edge is refused.
+    #[test]
+    fn a_picture_is_the_area_asked_at_most_the_size_asked() {
+        // Each pixel its own colour: x, y, 0.
+        let rgb: Vec<u8> = (0..4u8)
+            .flat_map(|y| (0..8u8).flat_map(move |x| [x, y, 0]))
+            .collect();
+        let f = Frame {
+            w: 8,
+            h: 4,
+            data: Arc::new(rgb),
+            off: 0,
+        };
+        let cut = |area: Option<[u32; 4]>, w, h| Cut {
+            area: area.map(|[x, y, w, h]| Area { x, y, w, h }),
+            max: (w, h),
+        };
+        let size = |c: Cut| Picture::of(&f, &c).map(|p| (p.w, p.h)).unwrap();
+        assert_eq!(size(cut(None, None, None)), (8, 4));
+        assert_eq!(size(cut(None, Some(4), None)), (4, 2));
+        assert_eq!(size(cut(None, Some(4), Some(1))), (2, 1));
+        assert_eq!(size(cut(None, Some(100), Some(100))), (8, 4));
+        let part = Picture::of(&f, &cut(Some([6, 3, 2, 1]), None, None)).unwrap();
+        assert_eq!(part.rgb, [6, 3, 0, 7, 3, 0]);
+        assert_eq!(part.of, (8, 4));
+        for past in [[7, 0, 2, 1], [0, 4, 1, 1], [0, 0, 0, 1], [u32::MAX, 0, 2, 1]] {
+            let e = Picture::of(&f, &cut(Some(past), None, None)).unwrap_err();
+            assert!(e.to_string().contains("which is 8x4"), "{e}");
+        }
+    }
+
+    /// The pointer goes to a VM's one display alone: with a second plugged in, macOS would take a
+    /// position on the display its cursor is on.
+    #[test]
+    fn the_pointer_is_refused_where_two_displays_are_plugged_in() {
+        let dir = crate::testenv::SocketDir::new("screen-pointer");
+        for (i, (properties, refusal)) in [
+            (json!({}), None),
+            (json!({ "connected": 0b0001, "displays": 4 }), None),
+            (json!({ "connected": 0b0101, "displays": 4 }), Some("2 displays")),
+            (json!({ "connected": 0, "displays": 2 }), Some("2 displays")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sock = dir.0.join(i.to_string());
+            screen(&sock, properties);
+            let t = Target {
+                socket: sock,
+                device: "gfx",
+                head: 0,
+            };
+            let said = refuse_pointer(&t, "mac").err().map(|e| e.to_string());
+            match refusal {
+                None => assert_eq!(said, None, "{i}"),
+                Some(words) => assert!(said.is_some_and(|s| s.contains(words)), "{i}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_ends_its_batch_and_keys_fill_the_queue() {
+        let press = vec![Ev::Abs(5, 5), Ev::Btn("left", true)];
+        let release = vec![Ev::Abs(5, 5), Ev::Btn("left", false)];
+        let mut q = VecDeque::from(vec![press.clone(), release.clone(), vec![Ev::Abs(6, 6)]]);
+        let mut queued = 0.0;
+        assert_eq!(take_batch(&mut q, &mut queued), press);
+        assert_eq!(take_batch(&mut q, &mut queued), release);
+        assert_eq!(take_batch(&mut q, &mut queued), vec![Ev::Abs(6, 6)]);
+        assert_eq!(queued, 0.0);
+        // Two Cmd taps of 6 scancodes fill the 12; the third waits.
+        let cmd_z = keys::tap(Mods::CMD, "z");
+        let mut q = VecDeque::from(vec![cmd_z.clone(), cmd_z.clone(), cmd_z.clone()]);
+        assert_eq!(take_batch(&mut q, &mut queued).len(), 8);
+        assert_eq!((queued, q.len()), (12.0, 1));
+        assert!(take_batch(&mut q, &mut queued).is_empty());
+        // A tap bigger than the allowance goes once the queue is empty.
+        let all = keys::tap(Mods::CMD | Mods::OPT | Mods::CTRL | Mods::SHIFT, "left");
+        let mut q = VecDeque::from(vec![all.clone()]);
+        queued = 0.0;
+        assert_eq!(take_batch(&mut q, &mut queued), all);
+    }
+}

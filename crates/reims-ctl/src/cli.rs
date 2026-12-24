@@ -1,8 +1,11 @@
 //! The commands. With none, reims-ctl opens its interactive interface (tui.rs).
 
 use crate::create::{self, DiskSource, ImportMode, Spec};
+use crate::hands::{self, Button, Chord, Hands, Spot};
 use crate::host::{Host, Profile};
 use crate::runtime::State;
+use crate::screen::{self, Area, Cut, FrameDir, Target};
+use crate::view::keys::Mods;
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
 use crate::{
     bluetooth_sharing, cells, gpu, install, logs, opencore, paths, qemu, reims_util, runtime,
@@ -13,6 +16,8 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// What `reims-ctl --help` ends with: where VMs live, in the host's own form (paths.rs).
 const AFTER_HELP: &str = if cfg!(windows) {
@@ -196,6 +201,106 @@ pub enum Cmd {
         /// Write it to this file, replacing it, instead of one in the Downloads folder
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
+        /// Only this part of the display, in its pixels
+        #[arg(long, value_name = "X,Y,WIDTH,HEIGHT", value_parser = area)]
+        area: Option<Area>,
+        /// At most this many pixels across; the picture keeps its shape and is never enlarged
+        #[arg(long, value_name = "WIDTH", value_parser = clap::value_parser!(u32).range(1..))]
+        max_width: Option<u32>,
+        /// At most this many pixels down
+        #[arg(long, value_name = "HEIGHT", value_parser = clap::value_parser!(u32).range(1..))]
+        max_height: Option<u32>,
+    },
+    /// Click a spot of a running VM's screen
+    #[command(after_help = HANDS_HELP)]
+    Click {
+        name: String,
+        /// Pixels across
+        x: u32,
+        /// Pixels down
+        y: u32,
+        #[arg(long, value_enum, default_value_t)]
+        button: Button,
+        /// 2 for a double click, 3 for a triple one
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
+        count: u32,
+        #[command(flatten)]
+        held: Held,
+        #[command(flatten)]
+        of: OfPicture,
+    },
+    /// Move a running VM's mouse pointer to a spot of its screen
+    #[command(after_help = HANDS_HELP)]
+    Move {
+        name: String,
+        /// Pixels across
+        x: u32,
+        /// Pixels down
+        y: u32,
+        #[command(flatten)]
+        of: OfPicture,
+    },
+    /// Drag the mouse across a running VM's screen, from the first point through the others
+    #[command(after_help = HANDS_HELP)]
+    Drag {
+        name: String,
+        /// The points, in pixels across and down
+        #[arg(value_name = "X,Y", num_args = 2.., required = true, value_parser = point)]
+        path: Vec<(u32, u32)>,
+        /// How long it takes, up to 10 s
+        #[arg(long, value_name = "SECONDS", default_value = "0.5", value_parser = up_to_longest)]
+        seconds: Duration,
+        #[arg(long, value_enum, default_value_t)]
+        button: Button,
+        #[command(flatten)]
+        held: Held,
+        #[command(flatten)]
+        of: OfPicture,
+    },
+    /// Turn the mouse wheel at a spot of a running VM's screen
+    #[command(after_help = HANDS_HELP)]
+    Scroll {
+        name: String,
+        /// Pixels across
+        x: u32,
+        /// Pixels down
+        y: u32,
+        /// Wheel steps towards the end of the page; less than 0 towards its start
+        #[arg(long, value_name = "STEPS", default_value_t = 0, allow_negative_numbers = true,
+              value_parser = clap::value_parser!(i32).range(-100..=100))]
+        down: i32,
+        /// Wheel steps to the right; less than 0 to the left
+        #[arg(long, value_name = "STEPS", default_value_t = 0, allow_negative_numbers = true,
+              value_parser = clap::value_parser!(i32).range(-100..=100))]
+        right: i32,
+        #[command(flatten)]
+        held: Held,
+        #[command(flatten)]
+        of: OfPicture,
+    },
+    /// Type text into a running VM, where its keyboard's focus is
+    ///
+    /// Type text into a running VM, where its keyboard's focus is; a line's end presses Return.
+    /// It is typed as a US keyboard's keys, so where macOS has another keyboard layout some
+    /// characters come out different. Text with a character no such key types is not typed.
+    Type {
+        name: String,
+        /// The text; read from stdin where it is left out, which keeps a password out of the
+        /// shell's history
+        text: Option<String>,
+    },
+    /// Press a key or a shortcut on a running VM's keyboard, such as return, cmd+c or cmd+shift+4
+    ///
+    /// Press keys on a running VM's keyboard, one after another: each a character or a name
+    /// (return, tab, space, backspace, forward_delete, escape, left, right, up, down, home, end,
+    /// page_up, page_down, f1 to f12), with cmd, opt, ctrl and shift before it, joined with +.
+    Key {
+        name: String,
+        #[arg(required = true, value_name = "KEY")]
+        keys: Vec<Chord>,
+        /// How long each is held down, up to 10 s
+        #[arg(long, value_name = "SECONDS", default_value = "0", value_parser = up_to_longest)]
+        seconds: Duration,
     },
     /// Print a shell script that starts a VM as reims-ctl start does: it has reims-ctl ready the
     /// VM first, as a start does (its OpenCore image's drivers, its logs), then runs the QEMU
@@ -443,6 +548,92 @@ keyboard's and a tablet's. On a VM with several displays it shows the first.
 
 Ctrl-] disconnects; the VM keeps running. Alt+key is Cmd+key. The Cmd, Opt, Ctrl and Shift \
 buttons on the top row hold that key for the next key or click.";
+
+/// What `reims-ctl click --help` and its like end with.
+const HANDS_HELP: &str = "\
+The spot is in the pixels of the display, as reims-ctl screenshot saves them, or of a smaller \
+picture of the whole display whose size --size gives. A person at the VM's window has the same \
+mouse. A VM with two displays or more plugged in is refused: macOS moves the pointer on the \
+display it is on, which can't be chosen from here yet.";
+
+/// The modifiers held during an action of the mouse.
+#[derive(clap::Args)]
+pub struct Held {
+    /// Hold these meanwhile: cmd, opt, ctrl, shift, joined with +
+    #[arg(long, value_name = "MODIFIERS", value_parser = hands::mods)]
+    hold: Option<Mods>,
+}
+
+/// What a spot's pixels are of.
+#[derive(clap::Args)]
+pub struct OfPicture {
+    /// The size of the picture the spot is in, where it is not the display's own
+    #[arg(long, value_name = "WIDTHxHEIGHT", value_parser = pixels)]
+    size: Option<(u32, u32)>,
+}
+
+/// `s` as whole numbers joined with `by`.
+fn numbers<const N: usize>(s: &str, by: char, form: &str) -> Result<[u32; N], String> {
+    let all: Option<Vec<u32>> = s.split(by).map(|n| n.trim().parse().ok()).collect();
+    all.and_then(|v| v.try_into().ok())
+        .ok_or_else(|| format!("give it as {form}"))
+}
+
+fn point(s: &str) -> Result<(u32, u32), String> {
+    numbers(s, ',', "X,Y").map(|[x, y]| (x, y))
+}
+
+fn pixels(s: &str) -> Result<(u32, u32), String> {
+    match numbers(s, 'x', "WIDTHxHEIGHT")? {
+        [0, _] | [_, 0] => Err("a picture is at least 1x1".into()),
+        [w, h] => Ok((w, h)),
+    }
+}
+
+fn area(s: &str) -> Result<Area, String> {
+    numbers(s, ',', "X,Y,WIDTH,HEIGHT").map(|[x, y, w, h]| Area { x, y, w, h })
+}
+
+fn up_to_longest(s: &str) -> Result<Duration, String> {
+    let most = hands::LONGEST.as_secs_f64();
+    match s.parse::<f64>() {
+        Ok(n) if (0.0..=most).contains(&n) => Ok(Duration::from_secs_f64(n)),
+        _ => Err(format!("give it in seconds, 0 to {most}")),
+    }
+}
+
+/// Whether Ctrl-C asked an action to end, which then lets go of the keys and buttons it holds.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
+/// Hands on the running VM `name`'s display.
+fn hands_on(name: &str) -> Result<(Vm, Hands<'static>)> {
+    let vm = Registry::load()?.open(name)?;
+    runtime::refuse_silent(&vm)?;
+    crate::os::set_at_interrupt(&INTERRUPTED);
+    let hands = Hands::on(Target::of(&vm, 0), &interrupted);
+    Ok((vm, hands))
+}
+
+/// Hands on the display of the VM `name`, and the `spots` on it, which are in the pixels `of`
+/// says.
+fn pointer_at(
+    name: &str,
+    spots: &[(u32, u32)],
+    of: &OfPicture,
+) -> Result<(Hands<'static>, Vec<Spot>)> {
+    let (vm, hands) = hands_on(name)?;
+    screen::refuse_pointer(&Target::of(&vm, 0), name)?;
+    let size = match of.size {
+        Some(size) => size,
+        None => screen::picture(&vm, 0, &Cut::default(), &FrameDir::new()?)?.of,
+    };
+    let spots = spots.iter().map(|&(x, y)| Spot::of(x, y, size));
+    Ok((hands, spots.collect::<Result<_>>()?))
+}
 
 /// What `reims-ctl report --help` ends with: what the zip holds.
 fn report_help() -> String {
@@ -1310,15 +1501,80 @@ pub fn main(cli: Cli) -> Result<i32> {
             name,
             display,
             output,
+            area,
+            max_width,
+            max_height,
         } => {
             let vm = Registry::load()?.open(&name)?;
             let out = output.unwrap_or_else(|| {
-                let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
-                let file = format!("reims-ctl-{}-display{display}-{stamp}.png", vm.name());
-                paths::downloads_dir().join(file)
+                paths::downloads_dir().join(screen::picture_name(&vm, display))
             });
-            view::screenshot(&vm, display, &out)?;
+            let cut = Cut {
+                area,
+                max: (max_width, max_height),
+            };
+            screen::screenshot(&vm, display, &cut, &out)?;
             println!("wrote {}", out.display());
+        }
+        Cmd::Click {
+            name,
+            x,
+            y,
+            button,
+            count,
+            held,
+            of,
+        } => {
+            let (mut hands, at) = pointer_at(&name, &[(x, y)], &of)?;
+            hands.click(at[0], button, count, held.hold.unwrap_or_default())?;
+        }
+        Cmd::Move { name, x, y, of } => {
+            let (mut hands, at) = pointer_at(&name, &[(x, y)], &of)?;
+            hands.hover(at[0])?;
+        }
+        Cmd::Drag {
+            name,
+            path,
+            seconds,
+            button,
+            held,
+            of,
+        } => {
+            let (mut hands, path) = pointer_at(&name, &path, &of)?;
+            hands.drag(&path, button, seconds, held.hold.unwrap_or_default())?;
+        }
+        Cmd::Scroll {
+            name,
+            x,
+            y,
+            down,
+            right,
+            held,
+            of,
+        } => {
+            if (down, right) == (0, 0) {
+                bail!("say how far: --down STEPS or --right STEPS");
+            }
+            let (mut hands, at) = pointer_at(&name, &[(x, y)], &of)?;
+            hands.scroll(at[0], down, right, held.hold.unwrap_or_default())?;
+        }
+        Cmd::Type { name, text } => {
+            let text = match text {
+                Some(t) => t,
+                None => std::io::read_to_string(std::io::stdin()).context("read stdin")?,
+            };
+            let n = hands_on(&name)?.1.text(&text)?;
+            println!("{n} characters {}", hands::AS_US_KEYBOARD);
+        }
+        Cmd::Key {
+            name,
+            keys,
+            seconds,
+        } => {
+            let (_, mut hands) = hands_on(&name)?;
+            for k in keys {
+                hands.press(k, 1, seconds)?;
+            }
         }
         Cmd::Command {
             name,
@@ -4433,22 +4689,71 @@ mod tests {
     /// `screenshot` takes display 0 and no file unless told, and refuses a display past the
     /// device's four.
     #[test]
-    fn screenshot_takes_a_display_and_a_file() {
+    fn screenshot_takes_a_display_a_file_and_a_size() {
         let parse = |args: &str| {
             Cli::try_parse_from(args.split(' ')).map(|c| match c.command {
                 Some(Cmd::Screenshot {
                     name,
                     display,
                     output,
-                }) => (name, display, output),
+                    area,
+                    max_width,
+                    ..
+                }) => (name, display, output, area, max_width),
                 _ => unreachable!(),
             })
         };
         let got = parse("reims-ctl screenshot t").unwrap();
-        assert_eq!(got, ("t".into(), 0, None));
+        assert_eq!(got, ("t".into(), 0, None, None, None));
         let got = parse("reims-ctl screenshot t --display 3 -o x.png").unwrap();
-        assert_eq!(got, ("t".into(), 3, Some("x.png".into())));
+        assert_eq!(got, ("t".into(), 3, Some("x.png".into()), None, None));
+        let got = parse("reims-ctl screenshot t --area 1,2,30,40 --max-width 640").unwrap();
+        let (x, y, w, h) = (1, 2, 30, 40);
+        let area = Some(Area { x, y, w, h });
+        assert_eq!(got, ("t".into(), 0, None, area, Some(640)));
         assert!(parse("reims-ctl screenshot t --display 4").is_err());
+        assert!(parse("reims-ctl screenshot t --area 1,2,3").is_err());
+    }
+
+    /// The mouse's and keyboard's commands take their spots, steps, keys and times, and refuse
+    /// those they can't do.
+    #[test]
+    fn the_input_commands_take_spots_steps_and_keys() {
+        let parse = |args: &str| Cli::try_parse_from(args.split(' ')).map(|c| c.command.unwrap());
+        let Cmd::Drag { path, seconds, .. } =
+            parse("reims-ctl drag t 1,2 3,4 5,6 --seconds 1.5").unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(path, [(1, 2), (3, 4), (5, 6)]);
+        assert_eq!(seconds, Duration::from_millis(1500));
+        let Cmd::Scroll { down, right, .. } =
+            parse("reims-ctl scroll t 1 2 --down -3 --right 4").unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((down, right), (-3, 4));
+        let Cmd::Click { held, of, count, .. } =
+            parse("reims-ctl click t 1 2 --hold cmd+shift --size 640x400 --count 2").unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(held.hold, Some(Mods::CMD | Mods::SHIFT));
+        assert_eq!((of.size, count), (Some((640, 400)), 2));
+        let Cmd::Key { keys, .. } = parse("reims-ctl key t cmd+c return").unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(keys.len(), 2);
+        for refused in [
+            "reims-ctl click t 1 2 --count 4",
+            "reims-ctl click t 1 2 --size 0x4",
+            "reims-ctl drag t 1,2",
+            "reims-ctl drag t 1,2 3,4 --seconds 11",
+            "reims-ctl key t",
+            "reims-ctl key t hyper+c",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
     }
 
     /// `__prepare-start` takes a script's QEMU command after `--`, with the environment the

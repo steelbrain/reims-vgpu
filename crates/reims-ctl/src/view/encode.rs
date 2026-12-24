@@ -278,7 +278,7 @@ pub fn encode(
     })
 }
 
-pub(super) fn png(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+pub fn png(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(rgb.len() / 8);
     let mut e = png::Encoder::new(&mut out, w, h);
     e.set_color(png::ColorType::Rgb);

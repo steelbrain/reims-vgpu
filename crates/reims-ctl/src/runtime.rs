@@ -7731,7 +7731,7 @@ mod tests {
         );
         let out = f.vm.dir.join("screen.png");
         for refused in [
-            crate::view::screenshot(&f.vm, 0, &out),
+            crate::screen::screenshot(&f.vm, 0, &Default::default(), &out),
             crate::view::run(&f.vm, &Default::default()).map(drop),
             displays(&f.vm, &[1], &[]).map(drop),
         ] {

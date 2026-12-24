@@ -24,6 +24,7 @@ mod firmware_vars;
 mod first_boot;
 mod form;
 mod gpu;
+mod hands;
 mod hold;
 mod host;
 mod install;
@@ -43,6 +44,7 @@ mod reims_util;
 mod release;
 mod restore;
 mod runtime;
+mod screen;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod shutdown_lock;
 mod snapshot;
