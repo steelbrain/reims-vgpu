@@ -38,6 +38,7 @@ use crate::airdrop::{self, AirDrop};
 use crate::bluetooth_address::{self, Address};
 use crate::bluetooth_sharing::{self, State};
 use crate::host::{Host, Os, Profile};
+use crate::macos::Macos;
 use crate::prebuilt::WifiDrivers;
 use crate::vm::{Graphics, Vm};
 use std::io::{BufRead, BufReader};
@@ -654,7 +655,10 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
         Some(Ok(halves)) => {
             let renewal = halves.bluetooth.is_ok().then(bluetooth_sharing::renewal);
             let mut said = missing(halves);
-            said.extend(arm64_macos(vm.config.profile, halves));
+            if halves.wifi.is_ok() {
+                let held = crate::macos::lately_on(vm);
+                said.extend(no_driver(vm.config.profile, held.as_deref()));
+            }
             // The one install that renews the service puts AirDrop's there too.
             let airdrop = || airdrop_lacks(vm, halves, host).map(|no| format!("No AirDrop: {no}"));
             said.extend(renewal.flatten().or_else(airdrop));
@@ -670,11 +674,44 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
     said
 }
 
-/// What an arm64 VM with the Wi-Fi card is told of the macOS it needs, as reims-ctl does not know
-/// which one the VM has now: the ones its drivers start on (guest/wlan/src/RwlnBuild.hpp).
-const ARM64_MACOS: &str = "Its Wi-Fi card works in macOS 26.6.2, 15.6.1 and 14.6.1 only. macOS 27 \
-                           and the others have no driver for it yet: they show no Wi-Fi and stay \
-                           on the wired network";
+/// The macOS releases a driver of the VM's Wi-Fi card starts on, as docs/wireless.md has them
+/// (guest/wlan/src/RwlnBuild.hpp): on an x86-64 VM and on an arm64 one.
+const X86_64_MACOS: [&str; 9] = [
+    "11.7.11", "12.7.6", "13.7.8", "14.8.9", "15.7.9", "15.8.2", "26.6.1", "26.7.2", "26.7.5",
+];
+const ARM64_MACOS: [&str; 3] = ["14.6.1", "15.6.1", "26.6.2"];
+
+/// The releases of macOS in which a VM of `profile` can have Wi-Fi, the oldest first.
+pub fn macos_with_wifi(profile: Profile) -> &'static [&'static str] {
+    match profile {
+        Profile::VmappleArm64 => &ARM64_MACOS,
+        _ => &X86_64_MACOS,
+    }
+}
+
+/// What a VM of `profile` that has the Wi-Fi card is told of the macOS its disk holds, `held`: that
+/// no driver starts in one of another release than [`macos_with_wifi`]'s. Where its disk doesn't say
+/// which it holds, an x86-64 VM is told nothing, and an arm64 one, whose newest macOS has no driver,
+/// which ones have.
+fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
+    let releases = macos_with_wifi(profile);
+    let (last, before) = releases.split_last()?;
+    let works = format!("Wi-Fi works in macOS {} and {last}", before.join(", "));
+    let without: Vec<&str> = (held.unwrap_or_default().iter())
+        .map(|m| m.version.as_str())
+        .filter(|v| !releases.contains(v))
+        .collect();
+    if !without.is_empty() {
+        return Some(format!(
+            "No Wi-Fi in macOS {}: we have no driver for its Wi-Fi card yet, so the VM stays online \
+             over its wired network. {works}",
+            without.join(" and ")
+        ));
+    }
+    (held.is_none() && profile == Profile::VmappleArm64).then(|| {
+        format!("{works}. Any other macOS, 27 too, shows no Wi-Fi and stays on the wired network")
+    })
+}
 
 /// The halves a VM does without, a sentence each, but for the Bluetooth no VM has on Windows, which
 /// is told as wireless is turned on ([`told_once`]).
@@ -686,11 +723,6 @@ fn missing(halves: Halves) -> Vec<String> {
         .filter(|&no| no != NoBluetooth::Windows);
     let bluetooth = bluetooth.map(|no| format!("No Bluetooth: {no}"));
     wifi.into_iter().chain(bluetooth).collect()
-}
-
-/// [`ARM64_MACOS`], for a VM of `profile` that has the card.
-fn arm64_macos(profile: Profile, halves: Halves) -> Option<String> {
-    (profile == Profile::VmappleArm64 && halves.wifi.is_ok()).then(|| ARM64_MACOS.into())
 }
 
 /// What QEMU's log has, from the library, once Windows has refused it the networks, and once it

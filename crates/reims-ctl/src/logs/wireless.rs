@@ -32,13 +32,6 @@ const JOURNAL_LIMIT: Duration = Duration::from_secs(10);
 /// How many of a service's last lines are read.
 const JOURNAL_LINES: &str = "500";
 
-/// The macOS releases the drivers of the VM's Wi-Fi card start on, as docs/wireless.md has them: on
-/// an x86-64 VM and on an arm64 one.
-const X86_64_MACOS: [&str; 9] = [
-    "11.7.11", "12.7.6", "13.7.8", "14.8.9", "15.7.9", "15.8.2", "26.6.1", "26.7.2", "26.7.5",
-];
-const ARM64_MACOS: [&str; 3] = ["14.6.1", "15.6.1", "26.6.2"];
-
 /// The computer the report is of, as this module and [`super::private`] read it: this one, or a
 /// test's.
 pub(super) struct Host {
@@ -274,10 +267,7 @@ fn the_vm(vm: &Vm, os: Os, running: Option<i32>) -> String {
 
 /// Which macOS the VM's disk holds, `found`, and whether a driver of its Wi-Fi card starts on it.
 fn guest(profile: Profile, found: Option<Vec<Macos>>) -> String {
-    let known: &[&str] = match profile {
-        Profile::VmappleArm64 => &ARM64_MACOS,
-        _ => &X86_64_MACOS,
-    };
+    let known = crate::wireless::macos_with_wifi(profile);
     let releases: Vec<String> = (found.unwrap_or_default().iter())
         .map(|m| version(&m.version))
         .map(|v| match known.contains(&v.as_str()) {

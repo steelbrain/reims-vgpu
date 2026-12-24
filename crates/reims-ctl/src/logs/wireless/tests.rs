@@ -141,8 +141,14 @@ fn the_macos_releases_are_the_documents() {
         let number = |w: &&str| w.starts_with(|c: char| c.is_ascii_digit());
         words.filter(number).map(str::to_owned).collect()
     };
-    assert_eq!(releases(x86), X86_64_MACOS);
-    assert_eq!(releases(arm), ARM64_MACOS);
+    assert_eq!(
+        releases(x86),
+        crate::wireless::macos_with_wifi(Profile::Q35X86_64)
+    );
+    assert_eq!(
+        releases(arm),
+        crate::wireless::macos_with_wifi(Profile::VmappleArm64)
+    );
     let of = |version: &str| {
         let found = Macos {
             version: version.into(),

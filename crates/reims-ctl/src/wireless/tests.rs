@@ -206,10 +206,7 @@ fn an_arm64_vm_has_the_wifi_alone() {
                 missing(halves),
                 ["No Bluetooth: arm64 VMs don't have it yet"]
             );
-            assert_eq!(arm64_macos(arm64, halves), Some(ARM64_MACOS.into()));
-            assert_eq!(arm64_macos(Profile::Q35X86_64, halves), None);
         } else {
-            assert_eq!(arm64_macos(arm64, halves), None);
             let (wifi, bluetooth) = (NoWifi::NoRadio, NoBluetooth::Arm64);
             assert_eq!(refused(halves), Err(Refusal::Neither(wifi, bluetooth)));
         }
@@ -434,4 +431,38 @@ fn a_command_that_hangs_is_given_up() {
     assert_eq!(sh("echo running; exit 8", long), Answer::Failed);
     let none = answer(&mut Command::new("/no/such/nmcli"), long);
     assert_eq!(none, Answer::NotInstalled);
+}
+
+/// A VM whose disk holds a macOS that no driver of the card starts in is told so, with the releases
+/// that have one; and one whose disk doesn't say, an x86-64 one, is told nothing.
+#[test]
+fn a_macos_without_a_driver_is_named() {
+    let held = |versions: &[&str]| -> Vec<Macos> {
+        let of = |v: &&str| Macos {
+            version: (*v).into(),
+            build: None,
+        };
+        versions.iter().map(of).collect()
+    };
+    let (x86, arm64) = (Profile::Q35X86_64, Profile::VmappleArm64);
+    let says = |profile, versions: &[&str]| no_driver(profile, Some(&held(versions)));
+    assert_eq!(
+        says(x86, &["26.6.2"]).unwrap(),
+        "No Wi-Fi in macOS 26.6.2: we have no driver for its Wi-Fi card yet, so the VM stays online \
+         over its wired network. Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, \
+         15.8.2, 26.6.1, 26.7.2 and 26.7.5"
+    );
+    assert_eq!(
+        says(arm64, &["26.7.2", "26.6.2", "27.0"]).unwrap(),
+        "No Wi-Fi in macOS 26.7.2 and 27.0: we have no driver for its Wi-Fi card yet, so the VM \
+         stays online over its wired network. Wi-Fi works in macOS 14.6.1, 15.6.1 and 26.6.2"
+    );
+    assert_eq!(says(x86, &["26.7.2"]), None);
+    assert_eq!(says(arm64, &["26.6.2"]), None);
+    assert_eq!(no_driver(x86, None), None);
+    assert_eq!(
+        no_driver(arm64, None).unwrap(),
+        "Wi-Fi works in macOS 14.6.1, 15.6.1 and 26.6.2. Any other macOS, 27 too, shows no Wi-Fi \
+         and stays on the wired network"
+    );
 }

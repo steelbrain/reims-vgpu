@@ -17,8 +17,9 @@ use anyhow::{Context, Result, ensure};
 use reims_apfs::ondisk::apfs;
 use reims_apfs::{Container, Volume};
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// A macOS release a disk holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +38,26 @@ impl Macos {
             None => self.version.clone(),
         }
     }
+}
+
+/// Each macOS `vm`'s disk holds, as it was found at most a minute ago, as an interface asks at each
+/// draw; None where the disk can't be read or holds none.
+pub fn lately_on(vm: &Vm) -> Option<Vec<Macos>> {
+    const KEPT_FOR: Duration = Duration::from_secs(60);
+    type Kept = (Instant, PathBuf, Option<Vec<Macos>>);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let disk = vm.disk();
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, of, found)) = &*kept
+        && at.elapsed() < KEPT_FOR
+        && *of == disk
+    {
+        return found.clone();
+    }
+    let found = on_disk(&disk, vm.config.disk_format).ok();
+    let found = found.filter(|held| !held.is_empty());
+    *kept = Some((Instant::now(), disk, found.clone()));
+    found
 }
 
 /// Whether `vm`'s disk holds a macOS, and none but of `releases`, each a version or the first
