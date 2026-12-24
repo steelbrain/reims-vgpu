@@ -6,9 +6,9 @@
 //! copied.
 //!
 //! **What it shares with the Vulkan platform's swapchain** (`crate::swapchain`, whose module doc
-//! has the reasons and the measurements): the surface's checks (`B8G8R8A8_UNORM` in
-//! `SRGB_NONLINEAR`), the present mode (MAILBOX where offered, else FIFO) and the images asked
-//! for ([`images_for`]), their usage ([`image_usage`]), the size ([`extent_for`]), the take of an
+//! has the reasons and the measurements): the surface's checks and its images' format
+//! ([`format_of`]), the present mode (MAILBOX where offered, else FIFO) and the images asked for
+//! ([`images_for`]), their usage ([`image_usage`]), the size ([`extent_for`]), the take of an
 //! image in calls of 1 ms for up to 33 ms ([`take_image`]), the wait for its fence, the remake that
 //! hands the old swapchain over as `oldSwapchain` ([`remake`]), the retired swapchains destroyed
 //! once their presents are known complete, from present fences or Vulkan's rules ([`Presents`],
@@ -138,8 +138,8 @@ use crate::core::present_call;
 use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
-    Acquired, COLOR_SPACE, END_WAIT_NS, Early, FORMAT, Fences, Frame, Present, Presents, RETIRED,
-    Refused, Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
+    Acquired, COLOR_SPACE, END_WAIT_NS, Early, Fences, Frame, Present, Presents, RETIRED, Refused,
+    Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, extent_for, format_of,
     image_usage, images_for, present_mode, refused, remake, take_image, takes_turns,
 };
 
@@ -183,7 +183,7 @@ fn retire_clear(texture: &RtObj<RtTexture>) -> Flight {
 /// Whether queue family `family` of `physical` presents to `surface` as a swapchain over it asks
 /// ([`RtSwapchain::new`], and [`RtSwapchain::presents_to`] before any window opens): the surface
 /// supports presenting from the family (`vkGetPhysicalDeviceSurfaceSupportKHR`), and offers
-/// `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`; why not where it does not.
+/// a format the display draws into ([`format_of`]), which is the answer; why not where it does not.
 ///
 /// # Safety
 ///
@@ -193,7 +193,7 @@ unsafe fn presents(
     physical: vk::PhysicalDevice,
     family: u32,
     surface: vk::SurfaceKHR,
-) -> Result<(), Refused> {
+) -> Result<vk::Format, Refused> {
     // SAFETY: the caller's.
     let presents = unsafe { api.get_physical_device_surface_support(physical, family, surface) }
         .map_err(|e| refused("vkGetPhysicalDeviceSurfaceSupportKHR", e))?;
@@ -205,15 +205,13 @@ unsafe fn presents(
     // SAFETY: as above.
     let formats = unsafe { api.get_physical_device_surface_formats(physical, surface) }
         .map_err(|e| refused("vkGetPhysicalDeviceSurfaceFormatsKHR", e))?;
-    if !formats
-        .iter()
-        .any(|f| f.format == FORMAT && f.color_space == COLOR_SPACE)
-    {
-        return Err(Refused(
-            "the window's surface offers no B8G8R8A8_UNORM in SRGB_NONLINEAR".to_owned(),
-        ));
-    }
-    Ok(())
+    format_of(&formats).ok_or_else(|| {
+        let offered: Vec<i32> = formats.iter().map(|f| f.format.as_raw()).collect();
+        Refused(format!(
+            "the window's surface offers no format the display draws into in SRGB_NONLINEAR, of \
+             its VkFormats {offered:?}"
+        ))
+    })
 }
 
 /// [`RtSwapchain::presents_to`]'s question, on the instance whose commands `entry` and `instance`
@@ -258,7 +256,7 @@ unsafe fn presents_to_window(
     let answer = unsafe { presents(&api, physical, family, surface) };
     // SAFETY: the surface is this call's, and nothing was made of it.
     unsafe { api.destroy_surface(surface, None) };
-    answer
+    answer.map(|_| ())
 }
 
 /// A wait for an image's fence, from its first call on.
@@ -349,6 +347,8 @@ pub struct RtSwapchain {
     swapchain_api: khr::swapchain::Device,
     /// The surface, owned.
     surface: vk::SurfaceKHR,
+    /// Its images' format, the first of the display's that the surface offers ([`format_of`]).
+    format: vk::Format,
     /// The present mode.
     mode: vk::PresentModeKHR,
     /// The fence each image is taken with.
@@ -455,7 +455,7 @@ impl Remaking for Remake<'_> {
 impl RtSwapchain {
     /// A swapchain over `surface`, presented on `device`'s presenting queue, made at the first
     /// draw. Refused, with the surface destroyed, where the device's queue family does not
-    /// present to the surface, or it offers no `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`.
+    /// present to the surface, or it offers no format the display draws into ([`format_of`]).
     ///
     /// # Safety
     ///
@@ -480,7 +480,7 @@ impl RtSwapchain {
             reason
         };
         // SAFETY: `surface` and `physical` are live, of one instance.
-        unsafe { presents(&surface_api, physical, family, surface) }.map_err(destroy)?;
+        let format = unsafe { presents(&surface_api, physical, family, surface) }.map_err(destroy)?;
         // SAFETY: as above.
         let modes =
             unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
@@ -503,6 +503,7 @@ impl RtSwapchain {
             surface_api,
             swapchain_api,
             surface,
+            format,
             mode,
             fence,
             chain: None,
@@ -1504,7 +1505,7 @@ impl RtSwapchain {
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(count)
-            .image_format(FORMAT)
+            .image_format(self.format)
             .image_color_space(COLOR_SPACE)
             .image_extent(extent)
             .image_array_layers(1)
@@ -1571,7 +1572,8 @@ impl RtSwapchain {
                 refused("vkGetSwapchainImagesKHR", e)
             })?;
         let extent = info.image_extent;
-        let descriptor = texture::drawable_descriptor(extent.width, extent.height);
+        let descriptor =
+            texture::drawable_descriptor(info.image_format, extent.width, extent.height);
         let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
         let mut images: Vec<Image> = Vec::with_capacity(raw_images.len());
         let undo = |images: Vec<Image>, e: Refused| {
@@ -1747,6 +1749,67 @@ mod tests {
         Some(surface)
     }
 
+    /// Frame `n` of the test's, `swapchain`'s of `size` pixels: its image taken, its drawable
+    /// cleared to opaque red and copied out in a command buffer of `queue`'s that presents it; the
+    /// copy's bytes, four a pixel.
+    fn red_frame(
+        device: &RtObj<RtDevice>,
+        queue: &RtObj<super::super::queue::RtQueue>,
+        swapchain: &mut RtSwapchain,
+        size: (u32, u32),
+        n: usize,
+    ) -> Vec<u8> {
+        let (width, height) = size;
+        let size = (u64::from(width), u64::from(height));
+        let frame = take(swapchain, size);
+        assert_eq!(swapchain.extent(), Some(size), "frame {n}");
+        let texture = swapchain.texture(frame).expect("the frame's drawable");
+        let length = size.0 * size.1 * 4;
+        let buffer = device.new_buffer_of_length(length, 0);
+        let buffer = buffer.expect("a Shared buffer");
+        let made = queue.command_buffer();
+        let made = made.expect("a command buffer");
+        let mut pass = rt::RenderPassDescriptor::default();
+        let attachment = &mut pass.color_attachments[0];
+        attachment.texture = Some(texture.rt().clone());
+        attachment.load_action = rt::LoadAction::Clear;
+        attachment.clear_color = rt::ClearColor {
+            red: 1.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 1.0,
+        };
+        let clear = made.rt().render_command_encoder(&pass);
+        clear.expect("a clear of the drawable").end_encoding();
+        let mut blit = made.rt().blit_command_encoder().expect("a blit encoder");
+        let layout = rt::BufferLayout {
+            offset: 0,
+            bytes_per_row: size.0 * 4,
+            bytes_per_image: length,
+        };
+        let from = rt::TexturePlace::default();
+        let copied = blit.copy_from_texture_to_buffer(
+            texture.rt(),
+            from,
+            [width, height, 1],
+            buffer.rt(),
+            layout,
+        );
+        copied.expect("a copy out of the drawable");
+        blit.end_encoding();
+        assert!(swapchain.encode_ready(frame, &made), "frame {n}");
+        assert_eq!(made.commit(), Ok(()));
+        assert_eq!(present_call::made_and_returned(), n > 0, "frame {n}");
+        assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
+        assert!(present_call::made_and_returned(), "frame {n}");
+        made.wait_until_completed();
+        assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
+        let at: HostPtr = buffer.contents();
+        let length = usize::try_from(length).expect("a small frame");
+        // SAFETY: a live Shared buffer's contents, `length` bytes long.
+        unsafe { std::slice::from_raw_parts(at.as_ptr::<u8>(), length) }.to_vec()
+    }
+
     /// A window's swapchain on rt's device over a headless surface (`VK_EXT_headless_surface`,
     /// where the device's driver presents to one): each frame takes an image, clears its
     /// drawable and copies it out in a command buffer that presents it, and the copy holds the
@@ -1770,54 +1833,8 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let sizes = [(64, 48), (64, 48), (64, 48), (80, 40), (80, 40)];
         for (n, (width, height)) in sizes.into_iter().enumerate() {
-            let size = (u64::from(width), u64::from(height));
-            let frame = take(&mut swapchain, size);
-            assert_eq!(swapchain.extent(), Some(size), "frame {n}");
-            let texture = swapchain.texture(frame).expect("the frame's drawable");
-            let length = size.0 * size.1 * 4;
-            let buffer = device.new_buffer_of_length(length, 0);
-            let buffer = buffer.expect("a Shared buffer");
-            let made = queue.command_buffer();
-            let made = made.expect("a command buffer");
-            let mut pass = rt::RenderPassDescriptor::default();
-            let attachment = &mut pass.color_attachments[0];
-            attachment.texture = Some(texture.rt().clone());
-            attachment.load_action = rt::LoadAction::Clear;
-            attachment.clear_color = rt::ClearColor {
-                red: 1.0,
-                green: 0.0,
-                blue: 0.0,
-                alpha: 1.0,
-            };
-            let clear = made.rt().render_command_encoder(&pass);
-            clear.expect("a clear of the drawable").end_encoding();
-            let mut blit = made.rt().blit_command_encoder().expect("a blit encoder");
-            let layout = rt::BufferLayout {
-                offset: 0,
-                bytes_per_row: size.0 * 4,
-                bytes_per_image: length,
-            };
-            let from = rt::TexturePlace::default();
-            let copied = blit.copy_from_texture_to_buffer(
-                texture.rt(),
-                from,
-                [width, height, 1],
-                buffer.rt(),
-                layout,
-            );
-            copied.expect("a copy out of the drawable");
-            blit.end_encoding();
-            assert!(swapchain.encode_ready(frame, &made), "frame {n}");
-            assert_eq!(made.commit(), Ok(()));
-            assert_eq!(present_call::made_and_returned(), n > 0, "frame {n}");
-            assert_eq!(swapchain.present(frame, &made), Present::Taken, "frame {n}");
-            assert!(present_call::made_and_returned(), "frame {n}");
-            made.wait_until_completed();
-            assert_eq!(made.status(), CommandBufferStatus::COMPLETED, "frame {n}");
-            let at: HostPtr = buffer.contents();
-            let length = usize::try_from(length).expect("a small frame");
-            // SAFETY: a live Shared buffer's contents, `length` bytes long.
-            let bytes = unsafe { std::slice::from_raw_parts(at.as_ptr::<u8>(), length) };
+            let size = (width, height);
+            let bytes = red_frame(&device, &queue, &mut swapchain, size, n);
             // `BGRA8Unorm`: opaque red.
             assert!(bytes.chunks(4).all(|p| p == [0, 0, 255, 255]), "frame {n}");
         }
@@ -1841,6 +1858,54 @@ mod tests {
         );
         drop(swapchain);
         assert_eq!(refusals(), before);
+    }
+
+    /// A window whose surface offers 10 bits a channel and no `B8G8R8A8_UNORM`, as an X11 window's
+    /// of a screen of 30 bits does, is drawn into in that format: each frame clears its drawable
+    /// and copies it out, and the copy holds the clear in the format's bits. Over a headless
+    /// surface, whose list the test narrows to each such format it offers; none tested where it
+    /// offers none.
+    #[test]
+    fn a_window_of_10_bits_a_channel_presents_rt_drawables_on_vulkan() {
+        let Some((_platform, device, first)) = over_headless() else {
+            return;
+        };
+        // SAFETY: the surface and the physical device are live, of one instance.
+        let offered = unsafe {
+            (first.surface_api).get_physical_device_surface_formats(first.physical, first.surface)
+        };
+        let offered = offered.expect("the surface's formats");
+        drop(first);
+        let queue = device.new_command_queue().expect("a command queue");
+        let mut tested = 0;
+        for (format, red) in [
+            (vk::Format::A2R10G10B10_UNORM_PACK32, 0xfff0_0000_u32),
+            (vk::Format::A2B10G10R10_UNORM_PACK32, 0xc000_03ff),
+        ] {
+            let narrowed: Vec<_> = (offered.iter().copied())
+                .filter(|o| o.format == format)
+                .collect();
+            let Some(format) = format_of(&narrowed) else {
+                eprintln!("skipped: the headless surface offers no VkFormat {}", format.as_raw());
+                continue;
+            };
+            let surface = headless_surface(&device).expect("a second headless surface");
+            // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
+            let made = unsafe { RtSwapchain::new(&device, surface) };
+            let mut swapchain = made.expect("a swapchain over the headless surface");
+            swapchain.format = format;
+            for (n, size) in [(64, 48), (80, 40)].into_iter().enumerate() {
+                let bytes = red_frame(&device, &queue, &mut swapchain, size, 2 * tested + n);
+                assert!(
+                    bytes.chunks(4).all(|p| p == red.to_le_bytes()),
+                    "VkFormat {}, frame {n}: {:x?}",
+                    format.as_raw(),
+                    &bytes[..4]
+                );
+            }
+            tested += 1;
+        }
+        eprintln!("10-bit formats tested: {tested}");
     }
 
     /// A traced frame of a window's swapchain over a headless surface, on the GPU the test holds:
@@ -2716,13 +2781,19 @@ mod tests {
     /// The fake driver's Xlib surface, which its queue family 0 presents to.
     const FAKE_XLIB: u64 = 0x5801;
 
+    /// Its Xlib surface of [`DEEP_WINDOW`], which that family presents to as well.
+    const FAKE_DEEP: u64 = 0x5802;
+
+    /// The X window of a screen of 30 bits, whose surface offers `A2R10G10B10_UNORM_PACK32` alone.
+    const DEEP_WINDOW: std::ffi::c_ulong = 0x40_0030;
+
     /// A driver answering as the user's report's did (an RTX 4060 Laptop GPU beside the Intel GPU
     /// KWin composites on, NVIDIA 620.73.04): yes to Vulkan's per-platform questions, of Wayland
     /// and of Xlib, which name no window; no for a Wayland window's surface and yes for an X11
     /// window's (`vkGetPhysicalDeviceSurfaceSupportKHR`, as vulkaninfo's per-surface lists showed),
-    /// each surface offering `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`. Its `vkGetInstanceProcAddr`,
-    /// answering those commands and no others; it counts the surfaces made and destroyed
-    /// ([`FAKE_SURFACES`]).
+    /// each surface offering `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`, but [`DEEP_WINDOW`]'s, which
+    /// offers what Mesa's of a screen of 30 bits does. Its `vkGetInstanceProcAddr`, answering those
+    /// commands and no others; it counts the surfaces made and destroyed ([`FAKE_SURFACES`]).
     unsafe extern "system" fn refusing_driver(
         _instance: vk::Instance,
         name: *const std::ffi::c_char,
@@ -2764,12 +2835,14 @@ mod tests {
         }
         unsafe extern "system" fn create_xlib(
             _: vk::Instance,
-            _: *const vk::XlibSurfaceCreateInfoKHR<'_>,
+            info: *const vk::XlibSurfaceCreateInfoKHR<'_>,
             _: *const vk::AllocationCallbacks<'_>,
             surface: *mut vk::SurfaceKHR,
         ) -> vk::Result {
+            // SAFETY: the command's create info.
+            let deep = unsafe { (*info).window } == DEEP_WINDOW;
             // SAFETY: the command's out pointer.
-            unsafe { create(FAKE_XLIB, surface) }
+            unsafe { create(if deep { FAKE_DEEP } else { FAKE_XLIB }, surface) }
         }
         unsafe extern "system" fn support(
             _: vk::PhysicalDevice,
@@ -2778,17 +2851,20 @@ mod tests {
             supported: *mut vk::Bool32,
         ) -> vk::Result {
             // SAFETY: the command's out pointer.
-            unsafe { supported.write(vk::Bool32::from(surface.as_raw() == FAKE_XLIB)) };
+            unsafe { supported.write(vk::Bool32::from(surface.as_raw() != FAKE_WAYLAND)) };
             vk::Result::SUCCESS
         }
         unsafe extern "system" fn formats(
             _: vk::PhysicalDevice,
-            _: vk::SurfaceKHR,
+            surface: vk::SurfaceKHR,
             count: *mut u32,
             formats: *mut vk::SurfaceFormatKHR,
         ) -> vk::Result {
             let format = vk::SurfaceFormatKHR {
-                format: FORMAT,
+                format: match surface.as_raw() {
+                    FAKE_DEEP => vk::Format::A2R10G10B10_UNORM_PACK32,
+                    _ => vk::Format::B8G8R8A8_UNORM,
+                },
                 color_space: COLOR_SPACE,
             };
             // SAFETY: the command's out pointers, `formats` of `*count` entries where given.
@@ -2828,8 +2904,9 @@ mod tests {
     /// laptop's NVIDIA GPU under KWin, whose window opened through Wayland on that yes and stayed
     /// empty, its swapchain refused ([`refusing_driver`]). Asked of a window before any display's
     /// window opens, it presents to no Wayland window, saying why as the swapchain does, and to
-    /// X11 windows, so the windows open through X11; each surface the question made is destroyed,
-    /// the refused one too. Fake commands: no GPU
+    /// X11 windows, so the windows open through X11, those of a screen of 30 bits too, whose
+    /// surface offers 10 bits a channel alone; each surface the question made is destroyed, the
+    /// refused one too. Fake commands: no GPU
     #[test]
     fn a_device_whose_queue_family_a_wayland_surface_refuses_presents_to_x11_windows_alone() {
         use ash::vk::Handle as _;
@@ -2859,9 +2936,11 @@ mod tests {
             ))
         );
         assert_eq!(asked(x11), Ok(()));
+        let window = DEEP_WINDOW;
+        assert_eq!(asked(WindowSystem::Xlib { display, window }), Ok(()));
         let counted = FAKE_SURFACES
             .each_ref()
             .map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
-        assert_eq!(counted, [2, 2], "surfaces made, destroyed");
+        assert_eq!(counted, [3, 3], "surfaces made, destroyed");
     }
 }

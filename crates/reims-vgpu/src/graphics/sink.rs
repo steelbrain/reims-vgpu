@@ -5134,7 +5134,7 @@ mod tests {
     #[test]
     fn on_vulkan_a_smaller_frame_fills_its_place() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|| a_frame_fills_its_place(&platform, 2, 8));
+        crate::entry::run(|| a_frame_fills_its_place(&platform, 2, 8, 80));
     }
 
     /// On the Vulkan platform a frame larger than its place, a HiDPI mode's backing at 4/3 of the
@@ -5145,16 +5145,36 @@ mod tests {
     #[test]
     fn on_vulkan_a_larger_frame_fills_its_place() {
         let platform = crate::rt_test_end::platform();
-        crate::entry::run(|| a_frame_fills_its_place(&platform, 8, 6));
+        crate::entry::run(|| a_frame_fills_its_place(&platform, 8, 6, 80));
     }
 
-    /// [`on_vulkan_a_smaller_frame_fills_its_place`]'s and
-    /// [`on_vulkan_a_larger_frame_fills_its_place`]'s body, inside the library's entry: a `side`
-    /// x `side` frame of four blocks, red, green, blue and white, as the scanout and as a BGRA8
-    /// surface, each drawn over a `place` x `place` drawable, whose corners are the blocks'
-    /// colours; where the frame is larger, each quarter of the drawable is its block's colour, and
-    /// otherwise no pixel of it is black.
-    fn a_frame_fills_its_place<P: ApiPlatform>(platform: &Arc<P>, side: usize, place: usize) {
+    /// On the Vulkan platform a frame is drawn into a drawable of 10 bits a channel, the window's
+    /// on an X11 screen of 30 bits, in its own colours: into each of `BGR10A2Unorm` and
+    /// `RGB10A2Unorm`, smaller than its place, of its size and larger
+    #[test]
+    fn on_vulkan_a_drawable_of_10_bits_a_channel_takes_the_frame_s_colours() {
+        let platform = crate::rt_test_end::platform();
+        crate::entry::run(|| {
+            for format in [94, 90] {
+                for (side, place) in [(2, 8), (8, 8), (8, 6)] {
+                    a_frame_fills_its_place(&platform, side, place, format);
+                }
+            }
+        });
+    }
+
+    /// The body of [`on_vulkan_a_smaller_frame_fills_its_place`] and of the two tests after it,
+    /// inside the library's entry: a `side` x `side` frame of four blocks, red, green, blue and
+    /// white, as the scanout and as a BGRA8 surface, each drawn over a `place` x `place` drawable
+    /// of the `MTLPixelFormat` `format`, whose corners are the blocks' colours; where the frame is
+    /// larger, each quarter of the drawable is its block's colour, and otherwise no pixel of it is
+    /// black.
+    fn a_frame_fills_its_place<P: ApiPlatform>(
+        platform: &Arc<P>,
+        side: usize,
+        place: usize,
+        format: u64,
+    ) {
         use reims_vgpu_graphics::wire::{RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_STRIDE_ALIGN};
 
         // Red, green, blue and white, BGRA8: the blocks' colours, row by row.
@@ -5190,9 +5210,9 @@ mod tests {
         });
         let presented = Arc::new(Presented::<P>::default());
         let draw = ScanoutDraw::new(Arc::clone(platform), &region, &shown, &presented).unwrap();
-        let new_texture = |usage: u64, side: u64| {
+        let new_texture = |format: u64, usage: u64, side: u64| {
             let descriptor = platform.texture_descriptor(&TextureDesc {
-                pixel_format: 80,
+                pixel_format: format,
                 width: side,
                 height: side,
                 usage,
@@ -5203,7 +5223,7 @@ mod tests {
                 .new_texture(&descriptor)
                 .unwrap()
         };
-        let surface = new_texture(0x1, side as u64);
+        let surface = new_texture(80, 0x1, side as u64);
         let pixels: Vec<u8> = (0..side).flat_map(row_bytes).collect();
         // SAFETY: the bytes live across the call, which copies them out.
         let range = unsafe {
@@ -5243,7 +5263,7 @@ mod tests {
                     handed: Default::default(),
                 }),
             });
-            let target = new_texture(0x1 | 0x4, place as u64);
+            let target = new_texture(format, 0x1 | 0x4, place as u64);
             let (command_buffer, hold) = drawn_shown(&draw, &target, rect).expect(source);
             command_buffer.commit().unwrap();
             command_buffer.wait_until_completed();
@@ -5256,23 +5276,31 @@ mod tests {
             let mut bytes = vec![0; place * place * 4];
             platform.read_pixels(&target, &mut bytes, place * 4);
             let at = |x: usize, y: usize| -> [u8; 4] {
-                bytes[(y * place + x) * 4..][..4].try_into().unwrap()
+                let px: [u8; 4] = bytes[(y * place + x) * 4..][..4].try_into().unwrap();
+                // Of 10 bits a channel, each channel's upper 8, and its alpha of 2 bits in 8.
+                let channel = |at: u32| (u32::from_le_bytes(px) >> at >> 2) as u8;
+                let alpha = px[3] >> 6;
+                match format {
+                    94 => [channel(0), channel(10), channel(20), alpha * 85],
+                    90 => [channel(20), channel(10), channel(0), alpha * 85],
+                    _ => px,
+                }
             };
             let last = place - 1;
             assert_eq!(
                 [at(0, 0), at(last, 0), at(0, last), at(last, last)],
                 COLOURS,
-                "{source}: the corners"
+                "{source}, format {format}: the corners"
             );
             let mut pixels = (0..place * place).map(|p| (p % place, p / place));
             if side > place {
                 let unlike = pixels
                     .map(|(x, y)| (x, y, at(x, y)))
                     .find(|&(x, y, px)| px != block(x, y, place));
-                assert_eq!(unlike, None, "{source}: a pixel unlike its block");
+                assert_eq!(unlike, None, "{source}, format {format}: a pixel unlike its block");
             } else {
                 let black = pixels.find(|&(x, y)| at(x, y) == [0, 0, 0, 255]);
-                assert_eq!(black, None, "{source}: a black pixel in its place");
+                assert_eq!(black, None, "{source}, format {format}: a black pixel in its place");
             }
         }
     }

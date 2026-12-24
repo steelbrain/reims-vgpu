@@ -6,12 +6,16 @@
 //! (`VK_KHR_win32_surface`), on macOS one over the window's `CAMetalLayer`
 //! (`VK_EXT_metal_surface`).
 //!
-//! **Making it.** The presenting queue's family must present to the surface, which must offer
-//! `B8G8R8A8_UNORM` in `SRGB_NONLINEAR` ([`FORMAT`], [`COLOR_SPACE`]): the format the display
-//! draws into, which the compositor reads as sRGB. Otherwise there is no swapchain, and the window
-//! stays empty; the reason is logged. Its images take the usages of [`USAGE`] that the surface
-//! lists (`supportedUsageFlags`), and no other ([`image_usage`]): Vulkan's create takes no usage
-//! the surface does not list (`VUID-VkSwapchainCreateInfoKHR-presentMode-01427`). The input
+//! **Making it.** The presenting queue's family must present to the surface, which must offer one
+//! of [`FORMATS`] in `SRGB_NONLINEAR` ([`COLOR_SPACE`]): the format the display draws into, the
+//! first of them offered ([`format_of`]), which the compositor reads as sRGB. That is
+//! `B8G8R8A8_UNORM` wherever a surface offers it, and 10 bits a channel where it offers that alone:
+//! an X11 window of a screen of 30 bits (`DefaultDepth 30`), whose surface Mesa gives the format of
+//! its visual and no other (**measured**, Mesa 26.3.3 on X.Org's Xvfb at depth 30, which had no
+//! visual of 24 bits to open the window with instead). Otherwise there is no swapchain, and the
+//! window stays empty; the reason is logged. Its images take the usages of [`USAGE`] that the
+//! surface lists (`supportedUsageFlags`), and no other ([`image_usage`]): Vulkan's create takes no
+//! usage the surface does not list (`VUID-VkSwapchainCreateInfoKHR-presentMode-01427`). The input
 //! attachment usage is one of them, taken on every surface that lists it, whatever the device:
 //! with it rt can read a drawable as an input attachment of the pass that renders it, where the
 //! device has no attachment feedback loop, rather than through an image of its own.
@@ -187,10 +191,25 @@ const FIFO_IMAGES: u32 = 3;
 /// With FIFO on Windows.
 const WINDOWS_FIFO_IMAGES: u32 = 2;
 
-/// The format the display draws into, and its colour space.
-pub(crate) const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
-/// The colour space the compositor reads it in.
+/// The formats the display draws into, the one it would rather have first (the module doc, "Making
+/// it"): each has a `MTLPixelFormat` of its bytes, `BGRA8Unorm`, `BGR10A2Unorm` and `RGB10A2Unorm`.
+pub(crate) const FORMATS: [vk::Format; 3] = [
+    vk::Format::B8G8R8A8_UNORM,
+    vk::Format::A2R10G10B10_UNORM_PACK32,
+    vk::Format::A2B10G10R10_UNORM_PACK32,
+];
+/// The colour space the compositor reads them in.
 pub(crate) const COLOR_SPACE: vk::ColorSpaceKHR = vk::ColorSpaceKHR::SRGB_NONLINEAR;
+
+/// The format a swapchain over a surface that offers `offered` has: the first of [`FORMATS`] it
+/// offers in [`COLOR_SPACE`]; `None` where it offers none of them.
+pub(crate) fn format_of(offered: &[vk::SurfaceFormatKHR]) -> Option<vk::Format> {
+    let offers = |format: &vk::Format| {
+        (offered.iter()).any(|o| o.format == *format && o.color_space == COLOR_SPACE)
+    };
+    FORMATS.into_iter().find(offers)
+}
+
 /// The usages a swapchain asks its images for, of those the surface supports ([`image_usage`]):
 /// a colour attachment, transfers both ways, sampling, and an input attachment (the module doc,
 /// "Making it").
@@ -806,6 +825,34 @@ mod tests {
     /// The pixels of an extent, for comparing.
     fn pixels(extent: Option<vk::Extent2D>) -> Option<(u32, u32)> {
         extent.map(|e| (e.width, e.height))
+    }
+
+    /// A surface's images are BGRA8 wherever it offers that, whatever it lists first, and 10 bits a
+    /// channel where it offers no BGRA8, as an X11 window's of a screen of 30 bits; a surface that
+    /// offers neither in the colour space the compositor reads as sRGB gets no swapchain
+    #[test]
+    fn a_surface_of_10_bits_alone_is_drawn_into_at_10_bits() {
+        use vk::{ColorSpaceKHR as C, Format as F};
+        let of = |offered: &[(F, C)]| {
+            let offered: Vec<_> = (offered.iter())
+                .map(|&(format, color_space)| vk::SurfaceFormatKHR {
+                    format,
+                    color_space,
+                })
+                .collect();
+            format_of(&offered)
+        };
+        let (bgra, bgr10, rgb10) = (
+            F::B8G8R8A8_UNORM,
+            F::A2R10G10B10_UNORM_PACK32,
+            F::A2B10G10R10_UNORM_PACK32,
+        );
+        let srgb = C::SRGB_NONLINEAR;
+        assert!(of(&[(bgr10, srgb), (F::B8G8R8A8_SRGB, srgb), (bgra, srgb)]) == Some(bgra));
+        assert!(of(&[(bgr10, srgb)]) == Some(bgr10));
+        assert!(of(&[(rgb10, srgb)]) == Some(rgb10));
+        assert!(of(&[(bgra, C::HDR10_ST2084_EXT), (bgr10, C::HDR10_ST2084_EXT)]).is_none());
+        assert!(of(&[(F::B8G8R8A8_SRGB, srgb)]).is_none());
     }
 
     /// MAILBOX where the surface offers it, else FIFO; never a mode that tears
