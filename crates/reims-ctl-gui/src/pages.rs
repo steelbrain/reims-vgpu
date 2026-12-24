@@ -42,6 +42,7 @@ fn checks() -> Vec<Check> {
         ok: true,
         what: what.into(),
         detail: detail.into(),
+        can_turn_on: false,
     };
     vec![
         check(
@@ -136,8 +137,20 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         detail: "Linux 7.1.3: a VM on reims-vgpu needs Linux 7.2 or later, as an older one hands \
                  an AMD GPU the wrong pages of the guest's memory"
             .into(),
+        can_turn_on: false,
     });
     add("03-welcome-problem", wrong.clone(), &same);
+    let mut windows = empty.clone();
+    windows.checks = Some(vec![Check {
+        ok: false,
+        what: "hypervisor platform".into(),
+        detail: "the Windows Hypervisor Platform, which x86-64 VMs run on, is off: turn it on in \
+                 Windows Features (optionalfeatures), then restart Windows. If you have just \
+                 turned it on, it works after the restart"
+            .into(),
+        can_turn_on: true,
+    }]);
+    add("04-welcome-windows", windows, &same);
 
     add("10-create-macos", samples::create(X86_64), &same);
     add("11-create-macos-more", samples::create(X86_64), &every);

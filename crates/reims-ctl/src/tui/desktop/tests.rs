@@ -358,3 +358,38 @@ fn a_device_that_is_gone_is_not_given_nor_its_neighbour() {
     assert!(usb.is_empty(), "{usb:?}");
     assert!(matches!(desk.board().dialog, Some(Dialog::Given { .. })));
 }
+
+/// Where the Windows Hypervisor Platform is off, a button turns it on, once; what comes of it is
+/// said, and it is not offered again before the restart that it needs.
+#[test]
+fn the_hypervisor_platform_is_turned_on_once() {
+    let _env = Env::new("desktop-platform");
+    let (mut desk, _rx) = session(linux());
+    let off = format!(
+        "FAIL hypervisor platform: {}",
+        crate::host::whpx_problem(None).unwrap()
+    );
+    let restart = format!(
+        "FAIL hypervisor platform: {}",
+        crate::host::whpx_problem(Some(false)).unwrap()
+    );
+    assert!(!checks_of(&[restart])[0].can_turn_on);
+    told(&mut desk, Event::Ask(Ask::TurnOn));
+    assert!(!desk.board().turning_on, "nothing is off");
+    told(&mut desk, Event::Checks(checks_of(std::slice::from_ref(&off))));
+    assert!(desk.board().checks.unwrap()[0].can_turn_on);
+    told(&mut desk, Event::Ask(Ask::TurnOn));
+    assert!(desk.board().turning_on);
+
+    told(&mut desk, Event::TurnedOn(Err("it is still off".into())));
+    let board = desk.board();
+    assert!(!board.turning_on && board.checks.unwrap()[0].can_turn_on);
+    assert!(board.status.unwrap().0.ends_with("it is still off"));
+
+    told(&mut desk, Event::TurnedOn(Ok(())));
+    let board = desk.board();
+    assert!(board.status.unwrap().0.contains("restart Windows"));
+    assert!(!board.checks.unwrap()[0].can_turn_on);
+    told(&mut desk, Event::Checks(checks_of(&[off])));
+    assert!(!desk.board().checks.unwrap()[0].can_turn_on);
+}

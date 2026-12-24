@@ -74,6 +74,8 @@ pub enum Ask {
     Reload,
     /// Checks the host again.
     Check,
+    /// Has Windows turn its Hypervisor Platform on ([`Check::can_turn_on`]).
+    TurnOn,
     Update,
     /// Ends, once the person agreed where work runs.
     Quit,
@@ -131,6 +133,8 @@ pub struct Board {
     pub dialog: Option<Dialog>,
     /// What reims-ctl doctor finds, once it has looked.
     pub checks: Option<Vec<Check>>,
+    /// Windows is asked to turn its Hypervisor Platform on, or does.
+    pub turning_on: bool,
 }
 
 /// A kind of VM.
@@ -150,6 +154,8 @@ pub struct Check {
     pub ok: bool,
     pub what: String,
     pub detail: String,
+    /// It is the Windows Hypervisor Platform, which is off: [`Ask::TurnOn`] turns it on.
+    pub can_turn_on: bool,
 }
 
 /// What a VM is doing.
@@ -392,6 +398,8 @@ enum Event {
     /// The one of the VM, or why there is none, which the person who asked for it is told.
     Picture(String, bool, Result<Screen, String>),
     Checks(Vec<Check>),
+    /// Windows turned its Hypervisor Platform on, or why not.
+    TurnedOn(Result<(), String>),
 }
 
 type Sink = Box<dyn FnMut(Update) + Send>;
@@ -413,6 +421,9 @@ struct Desk {
     /// but told to.
     stopping: BTreeMap<String, (Instant, Duration)>,
     checks: Option<Vec<Check>>,
+    turning_on: bool,
+    /// Windows turned its Hypervisor Platform on, which works after a restart.
+    turned_on: bool,
 }
 
 /// The session: until the App quits.
@@ -503,6 +514,8 @@ impl Desk {
             picture_next: None,
             stopping: BTreeMap::new(),
             checks: None,
+            turning_on: false,
+            turned_on: false,
         }
     }
 
@@ -560,10 +573,31 @@ impl Desk {
                 }
             }
             Event::Checks(c) => self.checks = Some(c),
+            Event::TurnedOn(r) => {
+                self.turning_on = false;
+                match r {
+                    Ok(()) => {
+                        self.turned_on = true;
+                        self.app.say(
+                            "the Windows Hypervisor Platform is turned on: restart Windows, and \
+                             VMs start",
+                            Level::Ok,
+                        );
+                    }
+                    Err(e) => (self.app).say(
+                        &format!("the Windows Hypervisor Platform: {e}"),
+                        Level::Warn,
+                    ),
+                }
+            }
             Event::Ask(ask) => {
                 self.ask(ask);
                 self.on_no_terminal();
             }
+        }
+        if self.turned_on {
+            let checks = self.checks.iter_mut().flatten();
+            checks.for_each(|c| c.can_turn_on = false);
         }
         let works = &self.app.activity;
         self.stopping.retain(|vm, _| works.contains_key(vm));
@@ -787,6 +821,7 @@ impl Desk {
                 _ => {}
             },
             Ask::Check => self.check_host(),
+            Ask::TurnOn => self.turn_on(),
             Ask::Update => app.ask_update(),
             Ask::Quit => app.try_quit(),
         }
@@ -919,6 +954,23 @@ impl Desk {
         });
     }
 
+    /// Has a thread wait for Windows, which asks for an administrator first.
+    fn turn_on(&mut self) {
+        let offered = |c: &Check| c.can_turn_on;
+        if self.turning_on || !self.checks.iter().flatten().any(offered) {
+            return;
+        }
+        self.turning_on = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            #[cfg(windows)]
+            let r = hypervisor::turn_on().map_err(|e| format!("{e:#}"));
+            #[cfg(not(windows))]
+            let r = Err("this isn't Windows".to_string());
+            let _ = tx.send(Event::TurnedOn(r));
+        });
+    }
+
     /// Does what the App left for a terminal: a command that asks there, or shows its work there,
     /// runs in a terminal of its own, or is told, to run by hand, where none opens.
     fn on_no_terminal(&mut self) {
@@ -999,6 +1051,7 @@ impl Desk {
                 .map(|(s, level)| (plain(s), tone(*level))),
             dialog: self.dialog(),
             checks: self.checks.clone(),
+            turning_on: self.turning_on,
         }
     }
 
@@ -1222,9 +1275,13 @@ fn answer(label: &str, action: &Action) -> Answer {
     }
 }
 
+/// The Windows Hypervisor Platform's line in reims-ctl doctor.
+const PLATFORM: &str = "hypervisor platform";
+
 /// reims-ctl doctor's `lines`: "ok   qemu: …" and "FAIL qemu: …"; a line that is neither belongs
 /// to the one before it.
 fn checks_of(lines: &[String]) -> Vec<Check> {
+    let off = crate::host::whpx_problem(None);
     let mut checks: Vec<Check> = Vec::new();
     for line in lines {
         let (ok, rest) = match (line.strip_prefix("ok  "), line.strip_prefix("FAIL")) {
@@ -1243,6 +1300,7 @@ fn checks_of(lines: &[String]) -> Vec<Check> {
             ok,
             what: what.trim().to_string(),
             detail: detail.to_string(),
+            can_turn_on: !ok && what.trim() == PLATFORM && off == Some(detail),
         });
     }
     checks
@@ -1355,6 +1413,8 @@ pub fn hide_consoles() {
 
 #[cfg(windows)]
 mod console;
+#[cfg(windows)]
+mod hypervisor;
 #[cfg(any(test, feature = "samples"))]
 pub mod samples;
 mod terminal;

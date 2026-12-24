@@ -24,7 +24,10 @@ pub fn welcome(board: &Board) -> E<'_> {
     .max_width(560);
     // What stands in a VM's way comes before the button that makes one.
     if !bad.is_empty() {
-        let list = (bad.iter()).map(|c| problem(format!("{}: {}", named(&c.what), c.detail)));
+        let list = (bad.iter()).map(|c| {
+            let said = problem(format!("{}: {}", named(&c.what), c.detail));
+            column![said].spacing(10).push(turn_on(board, c)).into()
+        });
         all = all
             .push(heading("Look at this first"))
             .push(column(list).spacing(10));
@@ -63,7 +66,7 @@ pub fn page(board: &Board) -> E<'_> {
     all = all.push(match &board.checks {
         None => small("Checking this computer…").into(),
         Some(checks) => {
-            let rows = checks.iter().map(check);
+            let rows = checks.iter().map(|c| check(board, c));
             let list: E = card(column(rows).spacing(13)).into();
             list
         }
@@ -87,7 +90,28 @@ pub fn page(board: &Board) -> E<'_> {
     )
 }
 
-fn check(c: &Check) -> E<'_> {
+/// The button that turns the Windows Hypervisor Platform on, where `c` is that it is off.
+fn turn_on<'a>(board: &Board, c: &Check) -> Option<E<'a>> {
+    let (label, note) = match board.turning_on {
+        true => ("Turning it on…", "Windows can take a few minutes."),
+        false => (
+            "Turn it on",
+            "Windows asks for an administrator. Restart Windows after it.",
+        ),
+    };
+    c.can_turn_on.then(|| {
+        row![
+            button(Look::Plain, None, label)
+                .on_maybe((!board.turning_on).then_some(Message::Ask(Ask::TurnOn))),
+            small(note),
+        ]
+        .spacing(12)
+        .align_y(Center)
+        .into()
+    })
+}
+
+fn check<'a>(board: &'a Board, c: &'a Check) -> E<'a> {
     let (i, color): (_, fn(&crate::theme::Tones) -> iced::Color) = if c.ok {
         (icon::CHECK, |t| t.good)
     } else {
@@ -100,7 +124,10 @@ fn check(c: &Check) -> E<'_> {
     row![
         icon::small(i, 18.0, color),
         text(named(&c.what)).font(STRONG).size(13).width(170),
-        column![detail].spacing(10).push(commands),
+        column![detail]
+            .spacing(10)
+            .push(commands)
+            .push(turn_on(board, c)),
         space(),
     ]
     .spacing(12)
