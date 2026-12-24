@@ -814,7 +814,8 @@ void ReimsWlanInterface::tell(uint32_t code, void *data, size_t length)
 		memcpy(said, data, length < sizeof(said) ? length : sizeof(said));
 	noted('m', code, said[0], said[1]);
 #if RWLN_SKYWALK
-	controller->postMessage(code, data, length, getInterfaceId(), nullptr);
+	// The interface's: the controller's own does nothing here but write to the log.
+	super::postMessage(code, data, length, true);
 #else
 	postMessage(code, data, length);
 #endif
