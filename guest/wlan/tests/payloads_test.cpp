@@ -300,7 +300,7 @@ void link()
 	check(can[0x18] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past macOS 15's block");
 	const auto does = [&](uint32_t bit) { return (can[4 + bit / 8] >> bit % 8 & 1) != 0; };
 	check(does(14) && !does(7) && !does(33), "WPA2, but no hotspot and none of WPA3's fast roaming");
-	check(does(48) == (RWLN_MACOS >= 26) && does(75) == (RWLN_MACOS >= 26),
+	check(does(52) == (RWLN_MACOS >= 26) && does(75) == (RWLN_MACOS >= 26),
 	      "WPA3's protected management frames and its password, on macOS 26");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");

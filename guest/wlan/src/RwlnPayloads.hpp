@@ -503,7 +503,7 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 // both, macOS finds no way into a network of WPA3 alone and says so to its user before it asks the
 // driver; the host's adapter does what they promise. The block is 0x18 bytes on macOS 15 and four
 // more on 26, which stay as the caller has them.
-static constexpr uint32_t kRwlnProtectedFrames = 48; // protected management frames
+static constexpr uint32_t kRwlnProtectedFrames = 52; // protected management frames
 static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
 inline void rwlnPutCapabilities(void *data)
 {
