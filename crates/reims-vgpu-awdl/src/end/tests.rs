@@ -96,6 +96,35 @@ fn a_burst_stops_before_the_node_leaves_and_goes_on_a_round_later() {
 }
 
 #[test]
+fn slots_in_a_row_are_one_stay() {
+    let mut end = End::new(ME, ALL, 0);
+    let slots = Slots(0b111 << 8);
+    let mut out = Vec::new();
+    let mut busy = 0;
+    for now in (0..12 * SLOT).step_by(100) {
+        if now % (2 * SLOT) == 0 {
+            end.heard(&peer_says(slots, 0, now), now, true, None);
+        }
+        if end.waiting.len() < 4 {
+            end.packet(PEER, &[0x60; 1400], now);
+        }
+        if now >= busy
+            && let Some(s) = end.next_frame(now)
+        {
+            out.push(now);
+            busy = now + airtime(s.bytes.len());
+            end.sent(s.number, true);
+        }
+    }
+    let frame = airtime(1500);
+    assert!((8 * SLOT + GUARD..8 * SLOT + GUARD + frame).contains(&out[0]));
+    let last = *out.last().unwrap();
+    assert!((11 * SLOT - GUARD - 3 * frame..11 * SLOT - GUARD).contains(&last));
+    let most = out.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+    assert!(most < 2 * frame, "no pause between two slots, {most}");
+}
+
+#[test]
 fn the_radio_is_given_no_more_than_it_may_hold() {
     let mut end = End::new(ME, ALL, 0);
     end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);

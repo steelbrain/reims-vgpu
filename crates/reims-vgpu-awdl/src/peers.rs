@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::bytes::Address;
-use crate::clock::{Clock, Moment, Timers};
+use crate::clock::{Clock, Stay, Timers};
 use crate::element::{self, Element};
 use crate::sequence::{Sequence, Slots};
 
@@ -100,18 +100,18 @@ impl Peers {
         twice
     }
 
-    /// The moment of `to`'s own time, where it is on this radio's channel now.
-    pub fn here(&self, to: Address, now: u64) -> Option<Moment> {
+    /// How long `to` has been on this radio's channel and stays there, by its own time. None
+    /// where it isn't there now.
+    pub fn here(&self, to: Address, now: u64) -> Option<Stay> {
         let peer = self.peers.get(&to)?;
-        let m = peer.clock.at(now);
         let known = now.saturating_sub(peer.heard) < SILENT;
-        (known && peer.here.has(m.slot())).then_some(m)
+        known.then(|| peer.clock.at(now).stay(peer.here)).flatten()
     }
 
     /// As [`Peers::here`], of the node that is here longest from now on.
-    pub fn any_here(&self, now: u64) -> Option<Moment> {
+    pub fn any_here(&self, now: u64) -> Option<Stay> {
         let here = self.peers.keys().filter_map(|to| self.here(*to, now));
-        here.max_by_key(|m| m.to_next())
+        here.max_by_key(|stay| stay.left)
     }
 
     /// How many are known.

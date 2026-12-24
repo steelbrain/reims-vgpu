@@ -8,15 +8,15 @@
 use std::collections::VecDeque;
 
 use crate::bytes::Address;
-use crate::clock::{Clock, Followed, Moment, ROUND, SLOT, TU, Timers, WINDOWS};
+use crate::clock::{Clock, Followed, ROUND, SLOT, Stay, TU, Timers, WINDOWS};
 use crate::election::Standing;
 use crate::element;
 use crate::frame::{self, Is, Refused};
 use crate::peers::Peers;
 use crate::template::{Served, Template};
 
-/// How long a frame keeps clear of a slot's start and end, in which nodes are still changing
-/// channel (owly's specification, AWDL-16).
+/// How long a frame keeps clear of the start and end of a node's stay, slots in a row on one
+/// channel, as nodes are still changing channel then (owly's specification, AWDL-16).
 pub const GUARD: u64 = 3 * TU;
 /// The most frames that wait for their time: a busy TCP connection's window of some 256 KiB, in
 /// frames of 1,428 bytes, with room for the guest's own frames.
@@ -552,11 +552,11 @@ impl End {
         }
     }
 
-    /// Whether a frame that lasts `lasts` can go out within the slot at `m`, clear of its two
-    /// guards, behind those the radio has.
-    fn fits(&self, m: Moment, lasts: u64) -> bool {
+    /// Whether a frame that lasts `lasts` can go out within `stay`, clear of its two guards,
+    /// behind those the radio has.
+    fn fits(&self, stay: Stay, lasts: u64) -> bool {
         let before: u64 = self.with_radio.iter().map(|w| w.lasts).sum();
-        m.into_slot() >= GUARD && m.to_next() >= GUARD.saturating_add(before).saturating_add(lasts)
+        stay.since >= GUARD && stay.left >= GUARD.saturating_add(before).saturating_add(lasts)
     }
 
     /// The next frame for the radio, where one's time is now.
@@ -566,9 +566,8 @@ impl End {
             return None;
         }
         let m = self.clock.at(now);
-        let on_channel = self.served.slots.has(m.slot());
-        if on_channel
-            && let Some(p) = &mut self.periodic
+        let own = m.stay(self.served.slots)?;
+        if let Some(p) = &mut self.periodic
             && p.next <= now
         {
             p.next = now.saturating_add(p.every);
@@ -580,7 +579,7 @@ impl End {
         if let Some(r) = &self.repeated {
             let number = m.window / WINDOWS;
             let due = r.last != Some(number) && m.into_slot() >= r.offset;
-            if on_channel && due && r.slots.has(m.slot()) && self.fits(m, 0) {
+            if due && r.slots.has(m.slot()) && self.fits(own, 0) {
                 let body = r.template.at(now, &self.clock, &self.standing);
                 if let Some(r) = &mut self.repeated {
                     r.last = Some(number);
@@ -596,20 +595,19 @@ impl End {
                 What::Data(packet) => packet.len(),
                 What::Action(..) => frame::LONGEST_BODY,
             });
-            on_channel
-                && match w.due {
-                    Due::From(time) => time <= now,
-                    Due::WithPeer => {
-                        let here = if w.to.is_group() {
-                            // With no node known, a group's frame has no better time than now.
-                            let any = self.peers.any_here(now);
-                            any.or(self.peers.is_empty().then_some(m))
-                        } else {
-                            self.peers.here(w.to, now)
-                        };
-                        here.is_some_and(|here| self.fits(here, lasts))
-                    }
+            match w.due {
+                Due::From(time) => time <= now,
+                Due::WithPeer => {
+                    let here = if w.to.is_group() {
+                        // With no node known, a group's frame has no better time than now.
+                        let any = self.peers.any_here(now);
+                        any.or(self.peers.is_empty().then_some(own))
+                    } else {
+                        self.peers.here(w.to, now)
+                    };
+                    here.is_some_and(|here| self.fits(here.with(own), lasts))
                 }
+            }
         })?;
         let w = self.waiting.remove(at)?;
         Some(match w.what {

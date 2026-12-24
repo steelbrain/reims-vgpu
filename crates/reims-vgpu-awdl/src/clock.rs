@@ -9,7 +9,7 @@
 //! 3.7 ms at most between one frame and the next.
 
 use crate::bytes::{Address, Reader, put};
-use crate::sequence::Sequence;
+use crate::sequence::{SLOTS, Sequence, Slots};
 
 /// 802.11's time unit, in microseconds.
 pub const TU: u64 = 1024;
@@ -85,7 +85,7 @@ pub struct Moment {
 impl Moment {
     /// The slot of the round.
     pub fn slot(self) -> usize {
-        usize::from(self.window / WINDOWS) % crate::sequence::SLOTS
+        usize::from(self.window / WINDOWS) % SLOTS
     }
 
     /// How long ago the slot started, in microseconds.
@@ -98,6 +98,45 @@ impl Moment {
     /// How long it is to the next slot, in microseconds.
     pub fn to_next(self) -> u64 {
         SLOT.saturating_sub(self.into_slot())
+    }
+
+    /// The stay on one channel it is in, for a node that is there in `slots`: a node changes
+    /// nothing between two slots in a row. None where it is in none of them.
+    pub fn stay(self, slots: Slots) -> Option<Stay> {
+        let slot = self.slot();
+        if !slots.has(slot) {
+            return None;
+        }
+        let round = || 1..SLOTS;
+        let of = |n: usize| slots.has(slot.wrapping_add(n) % SLOTS);
+        let before = round().take_while(|n| of(SLOTS.wrapping_sub(*n))).count();
+        let after = round().take_while(|n| of(*n)).count();
+        let lasts = |n: usize| u64::try_from(n).unwrap_or(0).saturating_mul(SLOT);
+        Some(Stay {
+            since: self.into_slot().saturating_add(lasts(before)),
+            left: self.to_next().saturating_add(lasts(after)),
+        })
+    }
+}
+
+/// How long a node has been on a channel and how long it stays, in microseconds, each a round at
+/// most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stay {
+    /// Since it came.
+    pub since: u64,
+    /// Until it goes.
+    pub left: u64,
+}
+
+impl Stay {
+    /// The time that two nodes are there together.
+    #[must_use]
+    pub fn with(self, other: Stay) -> Stay {
+        Stay {
+            since: self.since.min(other.since),
+            left: self.left.min(other.left),
+        }
     }
 }
 
@@ -267,6 +306,24 @@ mod tests {
             window,
             master: Address([2, 0, 0, 0, 0, 1]),
         }
+    }
+
+    #[test]
+    fn a_stay_is_the_slots_in_a_row_across_the_round_s_end() {
+        let clock = Clock::new(0);
+        let at = |slot: u64, slots| clock.at(slot * SLOT + 1000).stay(Slots(slots));
+        let stay = |before: u64, after: u64| {
+            Some(Stay {
+                since: before * SLOT + 1000,
+                left: (after + 1) * SLOT - 1000,
+            })
+        };
+        assert_eq!(at(3, 0b1000), stay(0, 0));
+        assert_eq!(at(3, 0b1_1100), stay(1, 1));
+        assert_eq!(at(3, 0b1_0100), None);
+        assert_eq!(at(15, 0xc003), stay(1, 2));
+        assert_eq!(at(0, 0xc003), stay(2, 1));
+        assert_eq!(at(5, 0xffff), stay(15, 15));
     }
 
     #[test]
