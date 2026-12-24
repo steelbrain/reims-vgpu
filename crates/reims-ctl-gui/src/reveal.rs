@@ -1,8 +1,9 @@
 //! Scrolls what has the keyboard into view: iced moves the focus at Tab, and leaves it out of
 //! sight where it lands below the edge of a page.
 
-use iced::advanced::widget::operation::{self, AbsoluteOffset, Focusable, Operation, Scrollable};
+use iced::advanced::widget::operation::{self, Focusable, Operation, Scrollable};
 use iced::advanced::widget::{Id, operate};
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::{Rectangle, Task, Vector};
 
 /// The room left between what is shown and the page's edge.
