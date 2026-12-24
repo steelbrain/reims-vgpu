@@ -115,11 +115,15 @@ pub fn screenshot(vm: &Vm, display: u32, cut: &Cut, out: &Path) -> Result<()> {
 
 /// What `cut` takes of `vm`'s display `display`, by way of `dir`.
 pub fn picture(vm: &Vm, display: u32, cut: &Cut, dir: &FrameDir) -> Result<Picture> {
+    picture_by(vm, display, cut, &dir.frame())
+}
+
+/// [`picture`], by way of the file `ppm`.
+pub fn picture_by(vm: &Vm, display: u32, cut: &Cut, ppm: &Path) -> Result<Picture> {
     runtime::refuse_silent(vm)?;
-    let ppm = dir.frame();
-    let f = grab(&Target::of(vm, display), vm.name(), &ppm);
+    let f = grab(&Target::of(vm, display), vm.name(), ppm);
     // Up to some MB, in memory where it is under `/dev/shm`: the server keeps its directory.
-    let _ = std::fs::remove_file(&ppm);
+    let _ = std::fs::remove_file(ppm);
     Picture::of(&f?, cut)
 }
 
@@ -336,6 +340,11 @@ impl FrameDir {
     /// The file QEMU writes a frame into.
     pub fn frame(&self) -> PathBuf {
         self.0.join("frame.ppm")
+    }
+
+    /// The file for a recording's frames, which are taken beside others.
+    pub fn film_frame(&self) -> PathBuf {
+        self.0.join("film.ppm")
     }
 }
 

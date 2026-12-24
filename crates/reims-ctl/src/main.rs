@@ -21,6 +21,7 @@ mod create;
 mod disks;
 mod downloads;
 mod firmware_vars;
+mod film;
 mod first_boot;
 mod form;
 mod gpu;

@@ -9,13 +9,14 @@
 //!
 //! **What a client can't do.** The tools are all it has. None changes a VM's settings, makes or
 //! deletes one, powers one off or runs a command on this host, and with names after `mcp-server`
-//! a client sees those VMs alone. The one file a tool writes is a new picture the client named
-//! ([`save`]). The state tools run this reims-ctl's own commands as a user does ([`Server::ctl`]),
-//! with the words a person at a terminal would read.
+//! a client sees those VMs alone. The only files a tool writes are new pictures and recordings the
+//! client named ([`create`]). The state tools run this reims-ctl's own commands as a user does
+//! ([`Server::ctl`]), with the words a person at a terminal would read.
 //!
 //! What the guest shows is the guest's: a picture can hold words meant to steer the client, and
 //! [`INSTRUCTIONS`] says so to it.
 
+use crate::film::{self, Film, How};
 use crate::hands::{self, AS_US_KEYBOARD, Button, Chord, Hands, Spot};
 use crate::qmp::Qmp;
 use crate::screen::{self, Area, Cut, Displays, FrameDir, Picture, Target, Until};
@@ -28,6 +29,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +59,9 @@ const WIDTH_AFTER: u32 = 1024;
 /// The most steps of one `do`, and the pause between two, in which macOS takes the first.
 const MOST_STEPS: usize = 50;
 const BETWEEN: Duration = Duration::from_millis(100);
+
+/// How long a recording of a `do` goes on before its first step and after its last.
+const LEAD: Duration = Duration::from_millis(500);
 
 /// The tools a step of `do` can be.
 const STEPS: [&str; 7] = [
@@ -580,9 +585,32 @@ fn tools() -> Vec<Value> {
                         "required": ["tool"]
                     }
                 },
+                "record": { "type": "string", "description":
+                    "Also record the display meanwhile, for at most 60 s: the file, as record's \
+                     save" },
                 "picture": after, "max_width": width
             }),
             &["vm", "steps"],
+        ),
+        tool(
+            "record",
+            true,
+            "Record a display to a file on this computer: an animated PNG, which browsers play, \
+             without sound or mouse pointer. Nothing else is done meanwhile: to record what you \
+             do, give do a record. You get no picture of it",
+            json!({
+                "vm": vm, "display": display,
+                "seconds": { "type": "number", "minimum": 0, "maximum": 60, "description":
+                    "How long (default 10)" },
+                "fps": { "type": "integer", "minimum": 1, "maximum": film::MOST_FPS, "description":
+                    "Pictures a second (default 5)" },
+                "max_width": { "type": "integer", "minimum": 1, "description":
+                    "The most pixels across (default 1024)" },
+                "save": { "type": "string", "description":
+                    "The absolute path of a new file ending in .png, or of a folder, where it gets \
+                     a name of its own. No file is replaced" }
+            }),
+            &["vm", "save"],
         ),
         tool(
             "vm_logs",
@@ -758,8 +786,21 @@ struct Do {
     vm: String,
     view: Option<u64>,
     steps: Vec<Value>,
+    record: Option<String>,
     picture: Option<bool>,
     max_width: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    vm: String,
+    #[serde(default)]
+    display: u32,
+    seconds: Option<f64>,
+    fps: Option<u32>,
+    max_width: Option<u32>,
+    save: String,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -980,6 +1021,19 @@ impl Server {
             }
             "wait" => self.wait(read(name, args)?, stop),
             "do" => self.steps(read(name, args)?, stop),
+            "record" => {
+                let a: Record = read(name, args)?;
+                let how = How {
+                    display: a.display,
+                    time: seconds("seconds", a.seconds, 10.0, film::LONGEST)?,
+                    fps: within("fps", a.fps, film::FPS, film::MOST_FPS)?,
+                    width: within("max_width", a.max_width, film::WIDTH, u32::MAX)?,
+                };
+                let vm = self.running(&a.vm)?;
+                let to = create(&save_to(&a.save, &vm, a.display)?)?;
+                let made = filmed(&vm, how, to, stop, &self.dir.film_frame())?;
+                Ok(vec![text(made)])
+            }
             "vm_logs" => {
                 let a: Logs = read(name, args)?;
                 let lines = within("lines", a.lines, 100, 500)?;
@@ -1206,6 +1260,46 @@ impl Server {
             Some(v) => self.view(v, &a.vm)?.0.display,
             None => 0,
         };
+        let to = match &a.record {
+            Some(to) => Some(create(&save_to(to, &vm, display)?)?),
+            None => None,
+        };
+        let Some(to) = to else {
+            let said = self.run_steps(steps, stop)?;
+            return self.after(&vm, display, a.picture, a.max_width, &said, stop);
+        };
+        let how = How {
+            display,
+            time: film::LONGEST,
+            fps: film::FPS,
+            width: film::WIDTH,
+        };
+        let (done, ppm) = (AtomicBool::new(false), self.dir.film_frame());
+        let cut = || done.load(Ordering::SeqCst);
+        let (said, film) = std::thread::scope(|s| {
+            let film = s.spawn(|| filmed(&vm, how, to, &cut, &ppm));
+            std::thread::sleep(LEAD);
+            let said = self.run_steps(steps, stop);
+            std::thread::sleep(LEAD);
+            done.store(true, Ordering::SeqCst);
+            let film = film.join().unwrap_or_else(|_| bail!("it failed"));
+            (said, film.unwrap_or_else(|e| format!("no recording: {e:#}")))
+        });
+        match said {
+            Ok(said) => {
+                let said = format!("{said}\n{film}");
+                self.after(&vm, display, a.picture, a.max_width, &said, stop)
+            }
+            Err(e) => bail!("{e:#}\n{film}"),
+        }
+    }
+
+    /// Runs `steps` one after another, up to the first that fails, and gives what they said.
+    fn run_steps(
+        &mut self,
+        steps: Vec<(String, Value)>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<String> {
         let mut said = Vec::new();
         for (i, (tool, args)) in steps.into_iter().enumerate() {
             if i > 0 {
@@ -1228,8 +1322,7 @@ impl Server {
                 }
             }
         }
-        let said = said.join("\n");
-        self.after(&vm, display, a.picture, a.max_width, &said, stop)
+        Ok(said.join("\n"))
     }
 
     /// The content that shows `p`, taken at the display's own pixels, at most `max` in size, with
@@ -1356,15 +1449,41 @@ fn save_to(named: &str, vm: &Vm, display: u32) -> Result<PathBuf> {
 /// Writes `png` to `to`, a new file: one that is there, a link too, is neither replaced nor
 /// followed.
 fn save(to: &Path, png: &[u8]) -> Result<PathBuf> {
+    let (to, mut f) = create(to)?;
+    f.write_all(png)
+        .with_context(|| format!("write {}", to.display()))?;
+    Ok(to)
+}
+
+/// Makes the new file `to`, as [`save`] has it.
+fn create(to: &Path) -> Result<(PathBuf, File)> {
     let to = paths::native(to.to_path_buf());
-    let mut f = std::fs::OpenOptions::new()
+    let f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&to)
         .with_context(|| format!("make {}", to.display()))?;
-    f.write_all(png)
-        .with_context(|| format!("write {}", to.display()))?;
-    Ok(to)
+    Ok((to, f))
+}
+
+/// Records `vm` into the new file `to` ([`film::of`]), and gives what it came to. A recording that
+/// fails leaves no file.
+fn filmed(
+    vm: &Vm,
+    how: How,
+    (to, mut f): (PathBuf, File),
+    cut: &dyn Fn() -> bool,
+    ppm: &Path,
+) -> Result<String> {
+    let made: Result<Film> = film::of(vm, how, &mut f, cut, ppm);
+    drop(f);
+    match made {
+        Ok(film) => Ok(format!("recorded {film}, to {}", to.display())),
+        Err(e) => {
+            let _ = std::fs::remove_file(&to);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]

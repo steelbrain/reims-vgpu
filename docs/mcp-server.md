@@ -33,11 +33,12 @@ prints (`where.exe reims-ctl` on Windows).
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
 | `wait` | waits until the screen changes, or stands still for a second |
 | `do` | several of the steps above in one call, with one picture at the end |
+| `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
 | `vm_logs` | the end of a VM's log, with your user name, home folder, addresses and serial numbers replaced |
 
 It can't change a VM's settings, make or delete a VM, or run a command on your computer.
-`stop_vm` asks macOS to shut down and never cuts its power. The only file it writes is a new
-picture, where the client says; it replaces none.
+`stop_vm` asks macOS to shut down and never cuts its power. The only files it writes are
+new pictures and recordings, where the client says; it replaces none.
 
 ## Good to know
 
@@ -64,6 +65,7 @@ reims-ctl drag mac 100,100 400,300
 reims-ctl scroll mac 640 400 --down 5
 reims-ctl type mac "hello"
 reims-ctl key mac cmd+space
+reims-ctl record mac --seconds 20 -o demo.png  # an animated PNG: open it in a browser
 reims-ctl wait mac settle --seconds 30         # until the screen stands still
 ```
 

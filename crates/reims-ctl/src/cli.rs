@@ -1,6 +1,7 @@
 //! The commands. With none, reims-ctl opens its interactive interface (tui.rs).
 
 use crate::create::{self, DiskSource, ImportMode, Spec};
+use crate::film;
 use crate::hands::{self, Button, Chord, Hands, Spot};
 use crate::host::{Host, Profile};
 use crate::runtime::State;
@@ -325,6 +326,31 @@ pub enum Cmd {
         #[arg(long, value_name = "SECONDS", default_value = "10", value_parser = up_to_a_wait)]
         seconds: Duration,
     },
+    /// Record a running VM's screen, without sound, as an animated PNG, which browsers play
+    ///
+    /// Record a running VM's screen as an animated PNG, which browsers and most picture viewers
+    /// play. It has no sound and doesn't show the mouse pointer. Ctrl-C ends it early and keeps it.
+    Record {
+        name: String,
+        /// The display to record, 0 to 3
+        #[arg(long, value_name = "N", default_value_t = 0,
+              value_parser = clap::value_parser!(u32).range(..i64::from(vm::DISPLAYS_MAX)))]
+        display: u32,
+        /// Write it to this file, replacing it, instead of one in the Downloads folder
+        #[arg(long, short, value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// How long, up to 60 s
+        #[arg(long, value_name = "SECONDS", default_value = "10", value_parser = up_to_a_film)]
+        seconds: Duration,
+        /// Pictures a second, up to 10
+        #[arg(long, value_name = "N", default_value_t = film::FPS,
+              value_parser = clap::value_parser!(u32).range(1..=i64::from(film::MOST_FPS)))]
+        fps: u32,
+        /// At most this many pixels across
+        #[arg(long, value_name = "WIDTH", default_value_t = film::WIDTH,
+              value_parser = clap::value_parser!(u32).range(1..))]
+        max_width: u32,
+    },
     /// Let an AI client see and work the VMs' screens, over the Model Context Protocol on stdin
     /// and stdout
     ///
@@ -634,6 +660,10 @@ fn up_to_longest(s: &str) -> Result<Duration, String> {
 
 fn up_to_a_wait(s: &str) -> Result<Duration, String> {
     seconds(s, screen::LONGEST_WAIT)
+}
+
+fn up_to_a_film(s: &str) -> Result<Duration, String> {
+    seconds(s, film::LONGEST)
 }
 
 fn seconds(s: &str, most: Duration) -> Result<Duration, String> {
@@ -1638,6 +1668,33 @@ pub fn main(cli: Cli) -> Result<i32> {
                     seconds.as_secs_f64()
                 );
             }
+        }
+        Cmd::Record {
+            name,
+            display,
+            output,
+            seconds,
+            fps,
+            max_width,
+        } => {
+            let vm = Registry::load()?.open(&name)?;
+            // Before the file there is replaced.
+            runtime::refuse_silent(&vm)?;
+            let dir = FrameDir::new()?;
+            screen::picture(&vm, display, &Cut::default(), &dir)?;
+            let out = output
+                .unwrap_or_else(|| paths::downloads_dir().join(screen::picture_name(&vm, display)));
+            let mut file = std::fs::File::create(&out)
+                .with_context(|| format!("write {}", out.display()))?;
+            crate::os::set_at_interrupt(&INTERRUPTED);
+            let how = film::How {
+                display,
+                time: seconds,
+                fps,
+                width: max_width,
+            };
+            let made = film::of(&vm, how, &mut file, &interrupted, &dir.film_frame())?;
+            println!("wrote {}: {made}", out.display());
         }
         Cmd::McpServer { names } => crate::mcp::run(names)?,
         Cmd::Command {
@@ -4825,6 +4882,8 @@ mod tests {
             "reims-ctl drag t 1,2 3,4 --seconds 11",
             "reims-ctl key t",
             "reims-ctl wait t",
+            "reims-ctl record t --fps 11",
+            "reims-ctl record t --seconds 61",
             "reims-ctl wait t change --seconds 121",
             "reims-ctl key t hyper+c",
         ] {
