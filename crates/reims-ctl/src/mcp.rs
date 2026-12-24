@@ -186,10 +186,14 @@ type Waiting = Vec<Under>;
 /// the protocol's SDKs give a call up after 60 s, and some count from the last progress.
 const PROGRESS: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
+/// What the call that runs last said of itself, empty where that is nothing.
+type Doing = Arc<Mutex<String>>;
+
 /// Tells the client of each of `waiting` that asked for it that its call goes on, every
-/// [`PROGRESS`]. The lock keeps this from coming after a call's answer.
-fn tell_progress(out: &Out, waiting: &Mutex<Waiting>) {
-    for call in waiting.lock().unwrap().iter_mut() {
+/// [`PROGRESS`], and what the first of them, which runs, is `doing`. The lock keeps this from
+/// coming after a call's answer.
+fn tell_progress(out: &Out, waiting: &Mutex<Waiting>, doing: &Mutex<String>) {
+    for (i, call) in waiting.lock().unwrap().iter_mut().enumerate() {
         let Some(token) = &call.progress else {
             continue;
         };
@@ -197,10 +201,15 @@ fn tell_progress(out: &Out, waiting: &Mutex<Waiting>) {
         let due = for_now.as_millis() / PROGRESS.as_millis();
         if due > call.told && !call.cancelled.load(Ordering::SeqCst) {
             call.told = due;
+            let doing = doing.lock().unwrap().clone();
+            let what = match i {
+                0 if !doing.is_empty() => doing,
+                _ => "still at it".to_string(),
+            };
             let progress = json!({
                 "progressToken": token,
                 "progress": for_now.as_secs_f64(),
-                "message": format!("still at it after {} s", for_now.as_secs()),
+                "message": format!("{what}, after {} s", for_now.as_secs()),
             });
             let method = "notifications/progress";
             say(
@@ -227,7 +236,9 @@ pub fn run(names: Vec<String>) -> Result<()> {
     }
     // A client that ends the server with a signal has what a call holds let go of too.
     let _at_close = crate::os::at_close_while()?;
+    let doing = Doing::default();
     let mut server = Server {
+        doing: doing.clone(),
         ctl: crate::update::restart_path(std::env::current_exe()?),
         only: names,
         dir: FrameDir::new()?,
@@ -238,14 +249,16 @@ pub fn run(names: Vec<String>) -> Result<()> {
     };
     let input = std::io::BufReader::new(std::io::stdin());
     let call = move |name: &str, args, stop: &dyn Fn() -> bool| server.call(name, args, stop);
-    serve(call, input, Box::new(std::io::stdout()));
+    serve(call, &doing, input, Box::new(std::io::stdout()));
     Ok(())
 }
 
 /// Answers the messages of `input` on `output` until it ends, and runs each tool's call with
-/// `run`: the tool's name, its arguments, and whether to end it now.
+/// `run`: the tool's name, its arguments, and whether to end it now. It says in `doing` what it is
+/// at.
 fn serve(
     mut run: impl FnMut(&str, Value, &dyn Fn() -> bool) -> Result<Vec<Value>> + Send + 'static,
+    doing: &Mutex<String>,
     input: impl BufRead + Send + 'static,
     output: Box<dyn Write + Send>,
 ) {
@@ -272,7 +285,7 @@ fn serve(
     };
     let next = |lines: &Receiver<Line>| {
         loop {
-            tell_progress(&out, &waiting);
+            tell_progress(&out, &waiting, doing);
             match lines.recv_timeout(Duration::from_millis(250)) {
                 Err(RecvTimeoutError::Timeout) if !crate::os::closed() => {}
                 l => return l.ok(),
@@ -1263,6 +1276,8 @@ fn seconds(what: &str, s: Option<f64>, default: f64, most: Duration) -> Result<D
 }
 
 struct Server {
+    /// What it is at, for the client's progress.
+    doing: Doing,
     /// This reims-ctl.
     ctl: PathBuf,
     /// The VMs a client sees; all where empty.
@@ -1702,6 +1717,8 @@ impl Server {
             if let Some(s) = child.try_wait()? {
                 break Some(s.success());
             }
+            let said = std::fs::read(&path).unwrap_or_default();
+            *self.doing.lock().unwrap() = last_line(&said);
             if began.elapsed() >= limit || stop() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1709,8 +1726,9 @@ impl Server {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
+        self.doing.lock().unwrap().clear();
         let said = std::fs::read(&path)?;
-        Ok((ended, String::from_utf8_lossy(&said).trim().to_string()))
+        Ok((ended, once_done(&String::from_utf8_lossy(&said))))
     }
 
     fn screenshot(&mut self, a: Screenshot) -> Result<Vec<Value>> {
@@ -2208,6 +2226,21 @@ fn where_it_is(places: &[Area], of: (u32, u32), size: (u32, u32)) -> String {
     }
 }
 
+/// The last whole line of what a reims-ctl `said` so far.
+fn last_line(said: &[u8]) -> String {
+    let end = said.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    let said = String::from_utf8_lossy(&said[..end]);
+    said.lines().last().unwrap_or_default().trim().to_string()
+}
+
+/// What a reims-ctl `said`, without the counts of what it had written so far, which are its
+/// progress alone ([`crate::suspend::suspend`]).
+fn once_done(said: &str) -> String {
+    let count = |l: &&str| l.contains(": saving: ") && l.ends_with(" written");
+    let kept: Vec<_> = said.trim().lines().filter(|l| !count(l)).collect();
+    kept.join("\n")
+}
+
 /// A call's arguments, those of the tool `name`.
 fn read<T: DeserializeOwned>(name: &str, args: Value) -> Result<T> {
     let args = if args.is_null() { json!({}) } else { args };
@@ -2286,6 +2319,7 @@ mod tests {
     /// frame directory.
     fn server(only: &[&str]) -> Server {
         Server {
+            doing: Doing::default(),
             ctl: PathBuf::from("no reims-ctl in a test"),
             only: only.iter().map(|s| s.to_string()).collect(),
             dir: FrameDir::new().unwrap(),
@@ -2330,10 +2364,19 @@ mod tests {
         fn of(
             run: impl FnMut(&str, Value, &dyn Fn() -> bool) -> Result<Vec<Value>> + Send + 'static,
         ) -> Client {
+            Client::doing(Doing::default(), run)
+        }
+
+        /// A client of `run`, which says in `doing` what it is at.
+        fn doing(
+            doing: Doing,
+            run: impl FnMut(&str, Value, &dyn Fn() -> bool) -> Result<Vec<Value>> + Send + 'static,
+        ) -> Client {
             let (input, to) = pipe().unwrap();
             let (from, output) = pipe().unwrap();
             let input = BufReader::new(input);
-            let server = std::thread::spawn(move || serve(run, input, Box::new(output)));
+            let serve = move || serve(run, &doing, input, Box::new(output));
+            let server = std::thread::spawn(serve);
             Client {
                 to: Some(to),
                 from: BufReader::new(from),
@@ -3203,10 +3246,13 @@ mod tests {
 
     /// A client that asks for a call's progress is told every while that the call goes on, by the
     /// name it gave, with a number that rises, and no more once the call is answered. One that
-    /// does not ask is told nothing.
+    /// does not ask is told nothing. What it is told is what the call says of itself, where it does.
     #[test]
     fn a_long_call_tells_that_it_goes_on() {
-        let mut c = Client::of(|_, args, stop| {
+        let doing = Doing::default();
+        let says = doing.clone();
+        let mut c = Client::doing(doing, move |_, args, stop| {
+            *says.lock().unwrap() = args["says"].as_str().unwrap_or_default().to_string();
             let ends = Instant::now() + Duration::from_millis(args["ms"].as_u64().unwrap());
             while Instant::now() < ends && !stop() {
                 std::thread::sleep(Duration::from_millis(5));
@@ -3214,7 +3260,8 @@ mod tests {
             Ok(vec![text("done")])
         });
         let call = |ms: u32, meta: Value| {
-            let arguments = json!({ "ms": ms });
+            let says = if ms == 1500 { "mac: saving" } else { "" };
+            let arguments = json!({ "ms": ms, "says": says });
             json!({ "name": "list_vms", "arguments": arguments, "_meta": meta })
         };
         c.ask(1, "tools/call", call(1500, json!({ "progressToken": "a" })));
@@ -3227,6 +3274,8 @@ mod tests {
             }
             assert_eq!(m["method"], "notifications/progress");
             assert_eq!(m["params"]["progressToken"], "a");
+            let message = m["params"]["message"].as_str().unwrap();
+            assert!(message.starts_with("mac: saving, after "), "{message}");
             let now = m["params"]["progress"].as_f64().unwrap();
             assert!(now > last, "{m}");
             (last, told) = (now, told + 1);
@@ -3236,6 +3285,20 @@ mod tests {
         c.ask(2, "tools/call", call(1000, Value::Null));
         assert_eq!(c.read()["id"], 2);
         assert_eq!(c.close(), "");
+    }
+
+    /// A reims-ctl's last whole line is what it is at, and the counts of what it had saved by then
+    /// are in no answer.
+    #[test]
+    fn a_count_of_what_is_saved_is_progress_alone() {
+        let said = "mac: saving: leave it on\nmac: saving: 1.5 GB written\n";
+        let at = |part: &str| last_line(format!("{said}{part}").as_bytes());
+        assert_eq!(at("mac: sav"), "mac: saving: 1.5 GB written");
+        assert_eq!(at("mac: saved: ending QEMU\n"), "mac: saved: ending QEMU");
+        assert_eq!(last_line(b""), "");
+        let whole = format!("{said}mac: saving: writing it to the disk\nmac: running\n");
+        let kept = "mac: saving: leave it on\nmac: saving: writing it to the disk\nmac: running";
+        assert_eq!(once_done(&whole), kept);
     }
 
     /// While a call runs a ping is answered; the call, cancelled, ends without an answer, and the
