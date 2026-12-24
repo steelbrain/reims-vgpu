@@ -434,7 +434,8 @@ VM](wireless.md)):
   26.6.2 on Apple silicon guests. In any other macOS, macOS 27 among them, the guest shows no Wi-Fi,
   and stays online over its wired network. If you update macOS to a release this reims-vgpu doesn't
   know yet, the guest has Wi-Fi again once you update reims-vgpu.
-- Apple silicon guests have no Bluetooth, for now.
+- Apple silicon guests have no Bluetooth, for now. Their Wi-Fi has been tried on an emulated
+  processor only, not yet on an arm64 computer.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
   computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
   network your computer joined stays when the guest leaves it.

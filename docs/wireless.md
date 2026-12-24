@@ -29,7 +29,9 @@ computer's:
 - If you join another network in the VM, your computer moves to it too. It saves the network, and may
   join it by itself later.
 - If you disconnect in the VM from a network you joined there, your computer disconnects too. A
-  network your computer joined stays, and the VM is back on it within a few seconds.
+  network your computer joined stays, and the VM is back on it, usually within a few seconds. It can
+  take up to half a minute when macOS leaves it several times in a row, as after you log in on a slow
+  computer.
 - If you turn Wi-Fi off in the VM, your computer stays connected, and the VM stays off its network.
 - When you turn it on again, or restart the VM, the VM is on whatever network your computer is on, and
   from then on treats it as one your computer joined, even if you had joined it in the VM.
