@@ -208,7 +208,7 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     for number in 0..4 {
         let one = write_data(nobody, own, number, &[0x60; 40]);
         taken &= packets.send(&group) && packets.send(&radiotap::write(&one, false));
-        radio.flights.add(number.into(), one, 0);
+        radio.flights.add(Some(number.into()), one, 0);
     }
     let end = serve::after(FRAMES);
     let mut buffer = [0; LONGEST];

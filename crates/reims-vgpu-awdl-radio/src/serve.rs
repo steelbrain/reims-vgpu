@@ -79,6 +79,8 @@ struct Counts {
     unsent: u64,
     /// Those for a node the card would not know.
     unknown: u64,
+    /// Those for a node that acknowledged none of the last ones.
+    absent: u64,
     /// Frames heard that no message can carry.
     long: u64,
 }
@@ -238,11 +240,12 @@ pub fn run(given: Given) -> io::Result<()> {
     let c = service.counts;
     log::info!(
         "left out: {} refused, {} past the share, {} not sent, {} to nodes the card won't know, \
-         {} too long",
+         {} to nodes that aren't there, {} too long",
         c.refused,
         c.crowded,
         c.unsent,
         c.unknown,
+        c.absent,
         c.long
     );
     result
@@ -303,7 +306,7 @@ impl Service {
             let count = libc::nfds_t::try_from(waits.len()).unwrap_or(0);
             // Until the next frame's turn, rounded up.
             let turn = self.radio.as_ref();
-            let turn = turn.and_then(|r| r.radio.pace.wait(self.now()));
+            let turn = turn.and_then(|r| r.radio.wait(self.now()));
             let turn = turn.map_or(1000, |us| (us / 1000).saturating_add(1).min(1000));
             let until = libc::c_int::try_from(turn).unwrap_or(1000);
             // SAFETY: the list is live and of the length given.
@@ -759,7 +762,10 @@ impl Service {
         }
         let bytes = gate::cleared(frame.bytes);
         let frame = Frame { bytes, ..frame };
-        match radio.pace.given(frame, now) {
+        // What the card never said anything of makes room.
+        radio.count_the_lost(now);
+        let takes = !frame.one || radio.takes(frame.to());
+        match radio.pace.given(frame, takes, now) {
             Turn::Now(frame) => self.transmit(frame),
             Turn::Later => None,
             Turn::Never => {
@@ -781,7 +787,7 @@ impl Service {
         loop {
             let now = self.now();
             let radio = self.radio.as_mut();
-            let Some((frame, goes)) = radio.and_then(|r| r.radio.pace.next(now)) else {
+            let Some((frame, goes)) = radio.and_then(|r| r.radio.next(now)) else {
                 return;
             };
             let number = frame.number;
@@ -802,34 +808,49 @@ impl Service {
     /// Gives a frame to the card. Its outcome, None for one node's: the card tells that later. No
     /// node acknowledges a group's frame, and some drivers never say that it is out.
     fn transmit(&mut self, frame: Frame) -> Option<bool> {
+        let to = frame.to();
         let Frame { number, one, bytes } = frame;
         let now = self.now();
         let Some(InUse { radio, .. }) = &mut self.radio else {
             return Some(false);
         };
-        // A group's data goes to each node near. Where there is none, or the air has no time for
-        // more, it goes as it is.
-        let near = if one { Vec::new() } else { radio.near.now(now) };
+        // A group's data goes to each node near, and only so: some cards never send it. It is paid
+        // for by the copy.
+        let data = !one && !Frame::acts(&bytes);
+        if data {
+            let share = &mut radio.pace.share;
+            share.settle(gate::airtime(bytes.len()), 0, now);
+        }
+        let near = if data {
+            radio.near.now(now)
+        } else {
+            Vec::new()
+        };
         let mut copied = false;
         for node in near {
+            if !radio.takes(node) || !radio.answers(node, now) {
+                continue;
+            }
             let Some(copy) = copy_for(&bytes, node) else {
                 break;
             };
             let lasts = gate::airtime(copy.len());
-            copied |= radio.pace.share.take_ahead(lasts, now)
+            if radio.pace.share.take_ahead(lasts, now)
                 && radio.know(node, now).is_ok()
-                && self.given.packets.send(&radiotap::write(&copy, false));
+                && self.given.packets.send(&radiotap::write(&copy, false))
+            {
+                radio.flights.add(None, copy, now);
+                copied = true;
+            }
         }
-        if copied {
-            return Some(true);
+        if data {
+            return Some(copied);
         }
         if one {
-            if !radio.flights.room(now) {
-                self.crowded();
+            if !radio.answers(to, now) {
+                self.counts.absent = self.counts.absent.saturating_add(1);
                 return Some(false);
             }
-            let to = bytes.get(4..10).and_then(|to| to.try_into().ok());
-            let to = Address(to.unwrap_or_default());
             if let Err(e) = radio.know(to, now) {
                 count(
                     &mut self.counts.unknown,
@@ -843,7 +864,7 @@ impl Service {
             return Some(false);
         }
         if one {
-            radio.flights.add(number, bytes, now);
+            radio.flights.add(Some(number), bytes, now);
             return None;
         }
         Some(true)
@@ -864,7 +885,7 @@ impl Service {
             };
             let from = got.frame.get(10..16);
             let report = if let Some(heard) = got.sent {
-                let Some(number) = radio.flights.back(got.frame) else {
+                let Some(number) = radio.outcome(&got, now).and_then(|f| f.number) else {
                     continue;
                 };
                 Report::Sent { number, heard }
@@ -877,6 +898,7 @@ impl Service {
                 }
                 if let Some(from) = from.and_then(|a| a.try_into().ok()) {
                     radio.near.heard(Address(from), got.signal, now);
+                    radio.heard(Address(from));
                 }
                 Report::Heard {
                     ago: got.time.map_or(0, |time| radio.stamp.ago(time, now)),
@@ -901,6 +923,7 @@ impl Service {
             return;
         }
         radio.looked = now;
+        radio.count_the_lost(now);
         let stands = radio.stands(now);
         match radio.cost_the_connection(now) {
             Some(true) if stands.is_err() => self.costs = self.costs.saturating_add(1),

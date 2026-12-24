@@ -28,8 +28,10 @@ const FIELDS: [(usize, usize); 18] = [
 /// The bits of the fields that are read.
 const TIME: usize = 0;
 const FLAGS: usize = 1;
+const RATE: usize = 2;
 const SIGNAL: usize = 5;
 const SENT: usize = 15;
+const RETRIES: usize = 17;
 /// The word of what is there goes on in the next word.
 const MORE: u32 = 1 << 31;
 /// Of the flags: the frame's check sequence is at its end, and it was wrong.
@@ -51,6 +53,10 @@ pub struct Got<'a> {
     /// Of a frame that was sent here: whether a node acknowledged it, or whether it went out where
     /// it was for a group.
     pub sent: Option<bool>,
+    /// Of a frame at one of the older rates, that rate in halves of a Mbit/s.
+    pub rate: Option<u8>,
+    /// Of a frame that was sent here, how many more times it was.
+    pub retries: Option<u8>,
     /// The frame, without its check sequence.
     pub frame: &'a [u8],
 }
@@ -106,6 +112,8 @@ pub fn read(bytes: &[u8]) -> Option<Got<'_>> {
         signal: first(SIGNAL).map(u8::cast_signed),
         sent: (whole(SENT).and_then(<[u8]>::first_chunk).copied())
             .map(|flags| u16::from_le_bytes(flags) & FAILED == 0),
+        rate: first(RATE),
+        retries: first(RETRIES),
         frame,
     })
 }
@@ -173,7 +181,9 @@ mod tests {
     fn a_sent_frame_has_its_outcome() {
         for (flags, heard) in [(0, true), (FAILED as u8, false), (2, true)] {
             let b = header(&[1 << 2 | 1 << 15 | 1 << 17], &[24, 0, flags, 0, 3]);
-            assert_eq!(read(&b).unwrap().sent, Some(heard));
+            let got = read(&b).unwrap();
+            assert_eq!(got.sent, Some(heard));
+            assert_eq!((got.rate, got.retries), (Some(24), Some(3)));
         }
     }
 

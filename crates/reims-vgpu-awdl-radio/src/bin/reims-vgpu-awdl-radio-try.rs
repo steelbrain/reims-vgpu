@@ -7,7 +7,9 @@
 //! says which channels the radio may be on, joins and says the answer. `node SOCKET one|two SECONDS` is
 //! one of two whole nodes on two computers, started within 20 s of each other: they meet, `one` sends
 //! `two` 2 MB, then `two` sends as much back, and each sends a packet to a group twice a second. It
-//! ends after SECONDS, and says counts and times, and no address. `reach SOCKET CARD OTHER-CARD
+//! ends after SECONDS, and says counts and times, and no address. `flood SOCKET SOCKET` has the first
+//! guest send all it can to a node that isn't there, and then to the second, and leave while the card
+//! still has some. `reach SOCKET CARD OTHER-CARD
 //! HOST-ADDRESS`, as root, has a guest on the first card, and on the second a node that sends the
 //! host at that address, and another node, what a client of an access point's would. Each line begins
 //! with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
@@ -335,11 +337,11 @@ mod unix {
                 true,
             ),
             (
-                "data for a group",
+                "data for a group, with no node heard yet",
                 write_data(Address([0x33, 0x33, 0, 0, 0, 1]), ONE, 2, &[0x60; 90]),
                 false,
-                true,
-                true,
+                false,
+                false,
             ),
             (
                 "data for nobody",
@@ -493,6 +495,69 @@ mod unix {
         drop((one, two));
         std::thread::sleep(Duration::from_secs(1));
         nodes(a, b, &mut said);
+        said.red
+    }
+
+    /// A guest that sends all it can.
+    fn flood(sockets: &[String]) -> u32 {
+        let mut said = Said { red: 0 };
+        let [a, b] = sockets else {
+            panic!("two sockets")
+        };
+        let (mut one, mut two) = (Guest::at(a), Guest::at(b));
+        let joined = [one.join(ONE), two.join(TWO)];
+        if !joined.iter().all(|j| matches!(j, Some(Report::Joined(_)))) {
+            said.is(false, &format!("both have a radio: {joined:?}"));
+            return said.red;
+        }
+        let to = |to: Address| move |r: &Report| matches!(r, Report::Heard { bytes, .. } if bytes[4..10] == to.0);
+        let send = |guest: &mut Guest, number: u64, to: Address| {
+            guest.say(&Order::Send {
+                number,
+                one: true,
+                bytes: write_data(to, ONE, 1, &[0x60; 1400]),
+            })
+        };
+        all(&mut two, Duration::from_millis(200));
+        // As many at once as a guest's end gives, and the next as each comes back.
+        let end = Instant::now() + Duration::from_secs(5);
+        let (mut number, mut back) = (0, 0);
+        let mut came = Vec::new();
+        while Instant::now() < end {
+            while number < back + 16 {
+                send(&mut one, number, NOBODY);
+                number += 1;
+            }
+            if let Ok(Some(Report::Sent { heard, .. })) = one.hear(Duration::from_millis(1)) {
+                assert!(!heard);
+                back += 1;
+            }
+            came.extend(two.hear(Duration::from_micros(100)).ok().flatten());
+        }
+        let out = came.iter().filter(|r| to(NOBODY)(r)).count();
+        // The first ones, and then five each second.
+        said.is(
+            (10..=60).contains(&out) && back > 200,
+            &format!("a node that isn't there: {back} frames for it, {out} on the air in 5 s"),
+        );
+        for number in number..number + 500 {
+            send(&mut one, number, TWO);
+        }
+        all(&mut two, Duration::from_millis(100));
+        drop(one);
+        let left = Instant::now();
+        let (mut after, mut last) = (0, Duration::ZERO);
+        while left.elapsed() < Duration::from_secs(3) {
+            if let Ok(Some(r)) = two.hear(Duration::from_millis(50))
+                && to(TWO)(&r)
+            {
+                (after, last) = (after + 1, left.elapsed());
+            }
+        }
+        said.is(
+            after <= 40 && last < Duration::from_millis(500),
+            &format!("a guest that leaves as it sends: {after} frames after, the last at {last:?}"),
+        );
         said.red
     }
 
@@ -784,6 +849,7 @@ mod unix {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let red = match args.first().map(String::as_str) {
             Some("talk") => talk(&args[1..]),
+            Some("flood") => flood(&args[1..]),
             Some("node") if args.len() == 4 => node(
                 &args[1],
                 args[2] == "one",
@@ -839,6 +905,7 @@ mod unix {
                 eprintln!(
                     "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44] | \
                      ask SOCKET | node SOCKET one|two SECONDS | \
+                     flood SOCKET SOCKET | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS"
                 );
                 2

@@ -6,15 +6,30 @@ use std::io;
 use reims_vgpu_awdl::Address;
 
 use crate::card::{Card, Interface, STATION, keeps};
-use crate::flights::Flights;
+use crate::flights::{Flight, Flights};
+use crate::gate;
 use crate::kernel::Wifi;
 use crate::near::Near;
-use crate::pace::Pace;
+use crate::pace::{Frame, Pace};
 use crate::packet::Packets;
+use crate::radiotap::Got;
 use crate::stamp::Stamp;
 
 /// The most nodes the card knows for the guest at once, the most a guest's end keeps.
 const MOST_KNOWN: usize = 16;
+/// How many frames in a row a node may leave without an acknowledgement before it counts as not
+/// there, as the card sends each of them many times over.
+const MISSES: u8 = 6;
+/// The most frames the card has for a node at once, where their outcomes come soon, and where they
+/// come late: a card may keep what it has for seconds, and goes on with it although the guest has
+/// long given it up.
+const MANY: usize = 8;
+const FEW: usize = 2;
+/// How long an outcome may take, in microseconds, before it is late. They come within a few
+/// thousand from a card that sends at once.
+const LATE: u64 = 100_000;
+/// How often such a node gets a frame still, in microseconds.
+const ASKS: u64 = 200_000;
 /// How long the host's connection may be away, in microseconds, before the card is asked whether
 /// it still works. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
@@ -28,6 +43,46 @@ struct Known {
     address: Address,
     place: u16,
     used: u64,
+    /// How many frames in a row it didn't acknowledge.
+    misses: u8,
+    /// Whether the last outcome of a frame for it came late.
+    late: bool,
+    /// When it last got one although it didn't.
+    asked: u64,
+}
+
+impl Known {
+    /// Whether it is to get a frame at `now`.
+    fn answers(&mut self, now: u64) -> bool {
+        if self.misses < MISSES {
+            return true;
+        }
+        let asks = now.saturating_sub(self.asked) >= ASKS;
+        if asks {
+            self.asked = now;
+        }
+        asks
+    }
+
+    /// It acknowledged a frame, or didn't.
+    fn outcome(&mut self, heard: bool) {
+        self.misses = if heard {
+            0
+        } else {
+            self.misses.saturating_add(1)
+        };
+    }
+
+    /// It was heard: it is there, and gets one more frame at least.
+    fn heard(&mut self) {
+        self.misses = self.misses.min(MISSES.saturating_sub(1));
+    }
+}
+
+/// Whether the card may have one more frame for `to`.
+fn takes(flights: &Flights, known: &[Known], to: Address) -> bool {
+    let late = known.iter().any(|k| k.address == to && k.late);
+    flights.room() && flights.of(to) < if late { FEW } else { MANY }
 }
 
 /// Why a radio doesn't stand any more.
@@ -163,8 +218,70 @@ impl Radio {
             address: to,
             place,
             used: now,
+            misses: 0,
+            late: false,
+            asked: 0,
         });
         Ok(())
+    }
+
+    /// Whether a frame for the node at `to` may go at `now`: not where it left the last ones
+    /// without an acknowledgement, but for one now and then.
+    pub fn answers(&mut self, to: Address, now: u64) -> bool {
+        let mut known = self.known.iter_mut();
+        let known = known.find(|k| k.address == to);
+        known.is_none_or(|k| k.answers(now))
+    }
+
+    /// A frame of the link's came from the node at `from`.
+    pub fn heard(&mut self, from: Address) {
+        let known = self.known.iter_mut().find(|k| k.address == from);
+        known.into_iter().for_each(Known::heard);
+    }
+
+    /// The frame that came back with the outcome `got`, which is paid for as it was sent.
+    pub fn outcome(&mut self, got: &Got<'_>, now: u64) -> Option<Flight> {
+        let flight = self.flights.back(got.frame)?;
+        self.settle(&flight, Some(got), now);
+        Some(flight)
+    }
+
+    /// Whether the card may have one more frame for the node at `to`.
+    pub fn takes(&self, to: Address) -> bool {
+        takes(&self.flights, &self.known, to)
+    }
+
+    /// The next of the guest's frames that waited, where its turn is now, and whether it may still
+    /// go.
+    pub fn next(&mut self, now: u64) -> Option<(Frame, bool)> {
+        let (flights, known) = (&self.flights, &self.known);
+        self.pace.next(|f| takes(flights, known, f.to()), now)
+    }
+
+    /// How long until that, in microseconds.
+    pub fn wait(&self, now: u64) -> Option<u64> {
+        self.pace.wait(|f| self.takes(f.to()), now)
+    }
+
+    /// Lets go of the frames the card never said anything of. They are paid for as ones no node
+    /// heard.
+    pub fn count_the_lost(&mut self, now: u64) {
+        while let Some(flight) = self.flights.lost(now) {
+            self.settle(&flight, None, now);
+        }
+    }
+
+    fn settle(&mut self, flight: &Flight, got: Option<&Got<'_>>, now: u64) {
+        let (len, to) = (flight.frame.len(), flight.to());
+        let heard = got.and_then(|g| g.sent) == Some(true);
+        let (rate, retries) = got.map_or((None, None), |g| (g.rate, g.retries));
+        let kept = gate::kept(len, rate, retries, heard);
+        self.pace.share.settle(gate::airtime(len), kept, now);
+        let known = self.known.iter_mut().find(|k| k.address == to);
+        known.into_iter().for_each(|k| {
+            k.outcome(heard);
+            k.late = now.saturating_sub(flight.since) >= LATE;
+        });
     }
 
     /// The first number no node has.
@@ -217,8 +334,11 @@ impl Radio {
         }
     }
 
-    /// Deletes both interfaces, the listener first. The kernel does so too as `wifi` goes.
+    /// Deletes both interfaces, the listener first. The kernel does so too as `wifi` goes. The card
+    /// is to forget the nodes before that: with a node goes what still waits for it, which a card
+    /// else goes on sending for seconds.
     pub fn end(mut self) {
+        while let Ok(true) = self.forget_one() {}
         for index in [self.listener, self.owner] {
             if let Err(e) = self.wifi.delete(index)
                 && e.raw_os_error() != Some(libc::ENODEV)
@@ -253,6 +373,65 @@ pub fn connected(card: &Card, there: &[Interface]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_has_few_frames_for_a_node_and_fewer_for_a_slow_one() {
+        let (one, two) = (Address([2, 0, 0, 0, 0, 1]), Address([2, 0, 0, 0, 0, 2]));
+        let mut known = vec![Known {
+            address: one,
+            place: 1,
+            used: 0,
+            misses: 0,
+            late: false,
+            asked: 0,
+        }];
+        let mut flights = Flights::default();
+        let frame = |to: Address| [&[0x08, 0, 0, 0][..], &to.0, &[0; 30]].concat();
+        for n in 0..MANY {
+            assert!(takes(&flights, &known, one), "{n}");
+            flights.add(None, frame(one), 0);
+        }
+        assert!(!takes(&flights, &known, one));
+        assert!(takes(&flights, &known, two));
+        for _ in 0..MANY - FEW {
+            flights.back(&frame(one));
+        }
+        assert!(takes(&flights, &known, one));
+        known[0].late = true;
+        assert!(!takes(&flights, &known, one));
+        flights.back(&frame(one));
+        assert!(takes(&flights, &known, one));
+    }
+
+    #[test]
+    fn a_node_that_is_not_there_gets_few_frames() {
+        let mut node = Known {
+            address: Address::default(),
+            place: 1,
+            used: 0,
+            misses: 0,
+            late: false,
+            asked: 0,
+        };
+        let mut go = |from: u64, heard: bool| {
+            let mut sent = 0;
+            for now in (from..from + 10_000_000).step_by(1_000) {
+                if node.answers(now) {
+                    sent += 1;
+                    node.outcome(heard);
+                }
+            }
+            sent
+        };
+        assert_eq!(go(1_000_000, false), u32::from(MISSES) + 50);
+        // The next that is due finds it, and all go from then on.
+        assert!(go(11_000_000, true) > 9_700);
+        assert_eq!(go(21_000_000, false), u32::from(MISSES) + 50);
+        node.heard();
+        assert!(node.answers(31_000_000), "one for each that is heard of it");
+        node.outcome(false);
+        assert!(!node.answers(31_000_001));
+    }
 
     #[test]
     fn a_made_up_address_is_one_a_guest_may_have() {

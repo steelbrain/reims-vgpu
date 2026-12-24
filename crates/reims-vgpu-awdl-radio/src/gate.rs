@@ -50,11 +50,35 @@ pub fn carried(frame: &[u8]) -> bool {
     frame.len() <= LONGEST_BODY.saturating_add(24)
 }
 
-/// About how long a frame of `len` bytes keeps the air, with its acknowledgement, in microseconds:
-/// at 12 Mbit/s, the rate frames for a group go out at.
-pub fn airtime(len: usize) -> u64 {
+/// The rate frames for a group go out at, 12 Mbit/s in halves of one.
+const RATE: u8 = 24;
+/// How many times a card sends a frame that no node acknowledges, where it doesn't say: more than
+/// most do.
+const TRIES: u64 = 10;
+
+/// About how long a frame of `len` bytes keeps the air at `rate`, in halves of a Mbit/s, with its
+/// acknowledgement, in microseconds.
+fn once(len: usize, rate: u8) -> u64 {
     let bits = u64::try_from(len).unwrap_or(u64::MAX).saturating_mul(8);
-    (bits / 12).saturating_add(150)
+    let bits = bits.saturating_mul(2);
+    let rate = u64::from(rate.max(2));
+    bits.checked_div(rate).unwrap_or(bits).saturating_add(150)
+}
+
+/// The same at the rate frames for a group go out at, which is taken for one that is still to go.
+pub fn airtime(len: usize) -> u64 {
+    once(len, RATE)
+}
+
+/// How long a frame of `len` bytes kept the air once its outcome is there: every time that it was
+/// sent, at the rate the card says. Where a card gives no number for one that no node `heard`, or
+/// no outcome at all, it was sent as often as cards do.
+pub fn kept(len: usize, rate: Option<u8>, retries: Option<u8>, heard: bool) -> u64 {
+    let tries = match retries.unwrap_or(0) {
+        0 if !heard => TRIES,
+        more => u64::from(more).saturating_add(1),
+    };
+    once(len, rate.unwrap_or(RATE)).saturating_mul(tries)
 }
 
 /// A guest's share of the air: half of the time.
@@ -89,6 +113,17 @@ impl Share {
     fn after(&self, lasts: u64, now: u64) -> u64 {
         let paid = self.paid.max(now);
         paid.saturating_add(lasts.saturating_mul(2))
+    }
+
+    /// A frame that was taken for lasting `taken` lasted `kept`, as is known at `now`.
+    pub fn settle(&mut self, taken: u64, kept: u64, now: u64) {
+        let twice = |lasts: u64| lasts.saturating_mul(2);
+        self.paid = if kept >= taken {
+            let paid = self.paid.max(now);
+            paid.saturating_add(twice(kept.saturating_sub(taken)))
+        } else {
+            self.paid.saturating_sub(twice(taken.saturating_sub(kept)))
+        };
     }
 
     /// How long from `now` until a frame that lasts `lasts` may go.
@@ -208,5 +243,39 @@ mod tests {
         // It saves nothing up in a quiet time but one burst.
         let burst = (0..1_000).filter(|_| share.take(1_000, 60_000_000)).count();
         assert_eq!(burst, 125);
+    }
+
+    #[test]
+    fn a_frame_costs_what_the_card_sent_for_it() {
+        assert_eq!(kept(1400, None, None, true), airtime(1400));
+        assert_eq!(kept(1400, Some(24), Some(2), true), 3 * airtime(1400));
+        assert_eq!(kept(1400, None, Some(6), false), 7 * airtime(1400));
+        for unsaid in [None, Some(0)] {
+            assert_eq!(kept(1400, None, unsaid, false), 10 * airtime(1400));
+        }
+        assert!(kept(1400, Some(108), None, true) < airtime(1400) / 2);
+        assert!(kept(1400, Some(0), None, true) > 0);
+    }
+
+    #[test]
+    fn frames_that_no_node_hears_have_half_of_the_time_too() {
+        // Each lasts ten times what it is taken for, and its outcome comes that much later.
+        let (mut share, mut free, mut sent) = (Share::default(), 0, 0);
+        let (taken, kept) = (airtime(1400), kept(1400, None, None, false));
+        for now in (0..20_000_000).step_by(100) {
+            if now >= free && share.take(taken, now) {
+                sent += kept;
+                free = now + kept;
+                share.settle(taken, kept, now);
+            }
+        }
+        assert!((10_000_000..10_400_000).contains(&sent), "{sent}");
+        // What cost less gives the rest back, and saves nothing up.
+        let mut share = Share::default();
+        assert!(share.take(100_000, 0));
+        share.settle(100_000, 10_000, 0);
+        assert_eq!(share.after(0, 0), 20_000);
+        share.settle(100_000, 0, 1_000_000);
+        assert_eq!(share.after(0, 1_000_000), 1_000_000);
     }
 }
