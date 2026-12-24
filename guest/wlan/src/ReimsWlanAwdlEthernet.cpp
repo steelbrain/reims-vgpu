@@ -198,6 +198,9 @@ void ReimsWlanAwdl::setEnabled(bool now)
 			giveBackTaken();
 			stalled = false;
 		}
+		// The keeper of the peers sets AWDL up once the interface's link is up, and until then takes
+		// no service of any program's. On the later releases the family sees to it.
+		setLinkState(static_cast<IO80211LinkState>(now ? 2 : 1), 0);
 		return kIOReturnSuccess;
 	});
 }
