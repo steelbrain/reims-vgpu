@@ -232,12 +232,23 @@ fn tool_output(command: &mut std::process::Command) -> std::result::Result<Strin
     }
 }
 
+/// A sound tool (`pactl`, `aplay`, `arecord`) to ask, in a fixed locale. Their field names are
+/// translated — on a German desktop `pactl list sinks` writes `Beschreibung:` for `Description:`,
+/// which the parser, keyed on the English names, would miss — so the locale is forced to `C.UTF-8`:
+/// it gives the English field names while keeping each device's own description in UTF-8 (accents,
+/// CJK); where `C.UTF-8` is not built, glibc falls back to the C locale, still with English names.
+fn sound_tool(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env("LC_ALL", "C.UTF-8");
+    command
+}
+
 /// The sinks and sources `pactl list sinks`/`pactl list sources` describe, monitor sources left
 /// out (a playback device's loopback, not a real microphone). Where `pactl` is not installed, the
 /// result names it so a pipewire/PulseAudio host without pipewire-pulse is not mistaken for one
 /// with no devices.
 fn pactl_devices() -> PinnableDevices {
-    let sinks = match tool_output(std::process::Command::new("pactl").args(["list", "sinks"])) {
+    let sinks = match tool_output(sound_tool("pactl").args(["list", "sinks"])) {
         Ok(text) => text,
         Err(missing) => {
             return PinnableDevices {
@@ -246,8 +257,7 @@ fn pactl_devices() -> PinnableDevices {
             };
         }
     };
-    let sources = tool_output(std::process::Command::new("pactl").args(["list", "sources"]))
-        .unwrap_or_default();
+    let sources = tool_output(sound_tool("pactl").args(["list", "sources"])).unwrap_or_default();
     let mut inputs = parse_pactl_list(&sources);
     inputs.retain(|d| !d.name.ends_with(".monitor"));
     PinnableDevices {
@@ -290,7 +300,7 @@ fn parse_pactl_list(text: &str) -> Vec<PinnableDevice> {
 /// The devices `aplay -L`/`arecord -L` lists. A PCM name is a line with no leading space; the
 /// indented lines that follow are its description, of which the first is kept.
 fn alsa_devices(tool: &str) -> Vec<PinnableDevice> {
-    parse_alsa_pcms(&tool_output(std::process::Command::new(tool).arg("-L")).unwrap_or_default())
+    parse_alsa_pcms(&tool_output(sound_tool(tool).arg("-L")).unwrap_or_default())
 }
 
 /// The devices of `aplay -L`/`arecord -L` output.
@@ -318,7 +328,24 @@ fn parse_alsa_pcms(text: &str) -> Vec<PinnableDevice> {
 
 #[cfg(test)]
 mod sound_device_tests {
-    use super::{PinnableDevice, parse_alsa_pcms, parse_pactl_list};
+    use super::{PinnableDevice, parse_alsa_pcms, parse_pactl_list, sound_tool};
+
+    #[test]
+    fn a_sound_tool_is_asked_in_a_fixed_locale() {
+        // Forced so the English `Name:`/`Description:` field names the parser keys on come out
+        // whatever the host's language; the parser finds nothing in a translated dump, which the
+        // forced locale keeps it from ever seeing.
+        let command = sound_tool("pactl");
+        let locale = command
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("LC_ALL"))
+            .and_then(|(_, v)| v);
+        assert_eq!(locale, Some(std::ffi::OsStr::new("C.UTF-8")));
+
+        // A German dump (what an un-forced locale would give) parses to no devices.
+        let german = "Sink #42\n\tStatus: SUSPENDED\n\tBeschreibung: Eingebaute Audiogeräte\n";
+        assert!(parse_pactl_list(german).is_empty());
+    }
 
     fn device(name: &str, description: &str) -> PinnableDevice {
         PinnableDevice {
