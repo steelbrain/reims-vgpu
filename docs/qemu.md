@@ -996,6 +996,16 @@ last:
 | a snapshot | 33 a second | 31 MiB/s | 4.07 s |
 | a snapshot, `lazy-refcounts=on` | 11,546 a second | 374 MiB/s | 1.48 s |
 
+The table is of a QEMU that lowered a replaced cluster's use at once. Ours keeps
+such clusters in a list and lowers their uses together after a flush
+(`qcow2_co_flush_replaced`), and before a write that needs a new L2 table or
+refcount block it flushes the image with its other requests going on. Small
+writes over a snapshot then ran at 12,000 to 13,000 a second there without the
+option too. **Measured** on one NVMe SSD under btrfs (2026-12-23), 8 GiB of
+512 KiB writes to new space, 8 at a time, without a snapshot, and a 4 KiB read
+every 20 ms beside them, four runs of each QEMU in turn: the longest read of a
+run was 0.39 to 1.45 s before and 0.01 to 0.08 s now.
+
 With it QEMU writes how often each cluster is used as it closes the image. An
 image whose QEMU was killed is marked, and the next QEMU counts its clusters
 again before the VM starts: a 100 GiB image with a snapshot answered its first

@@ -411,13 +411,14 @@ also can't find them by itself, so printers and file servers don't show up in it
 that end in `.local` don't work. Use their IP addresses instead. AirDrop, AirPlay, Handoff, Sidecar
 and Continuity Camera don't work either, because they find your other devices the same way.
 
-## An Intel Mac VM's disk can stall for seconds while macOS writes a lot of new data
+## An Intel Mac VM's disk can still pause for a moment while macOS writes a lot of new data
 
-While macOS writes several gigabytes of new data, as it does when it installs or downloads
-something large, whatever else it reads from the disk can wait 1 to 4 seconds, about once for every
-512 MB written. An app that needs that data stands still meanwhile. Nothing is lost, and the VM goes
-on by itself. We measured this on a VM's disk alone, without macOS, on a Linux host's NVMe SSD; a
-slower drive can take longer.
+While macOS writes several gigabytes, as it does when it installs or downloads something large, the
+VM saves what is written to your computer's drive now and then. Reads normally go on meanwhile: on a
+VM's disk alone, without macOS, on a Linux host's NVMe SSD, none waited longer than 0.08 seconds in
+four runs of 8 GB each. Seldom, where macOS writes very much at just the wrong moment, a read can
+still wait until a save is done, which took up to 1.6 seconds there. Nothing is lost, and the VM goes
+on by itself.
 
 ## Your Wi-Fi and Bluetooth in a VM have limits
 
