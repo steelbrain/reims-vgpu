@@ -777,6 +777,11 @@ mod unix {
         for number in number..number + 500 {
             send(&mut one, number, TWO);
         }
+        // What the second heard while the first still sent, which waits to be read, is not after.
+        let read = Instant::now();
+        while read.elapsed() < Duration::from_millis(1) {
+            let _ = two.hear(Duration::ZERO);
+        }
         // At once, with most of them still on their way.
         drop(one);
         let left = Instant::now();
