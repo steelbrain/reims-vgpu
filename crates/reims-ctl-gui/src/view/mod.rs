@@ -475,6 +475,8 @@ fn named(what: &str) -> String {
         "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
         "cpus" => "CPU cores".into(),
         "opencore" => "OpenCore".into(),
+        // A setting of the system's, by its own name: vm.max_map_count.
+        _ if what.contains(['_', '.']) => what.into(),
         _ => match what.strip_prefix("qemu ") {
             Some(rest) => format!("QEMU {rest}"),
             None => capital(what),
