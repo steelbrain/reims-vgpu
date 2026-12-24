@@ -168,6 +168,93 @@ impl SoundHost {
     }
 }
 
+/// The host sound devices a VM's microphone and speaker can be pinned to
+/// (`crate::vm::AudioStream::Device`), as `(outputs, inputs)`: the speaker devices and the
+/// microphone devices, by the names QEMU's audiodev takes for `out.name`/`in.name` (pipewire,
+/// pa) or `out.dev`/`in.dev` (alsa). The host's own sound tools list them: `pactl` for pipewire
+/// and PulseAudio, `aplay`/`arecord` for ALSA. Empty on a backend that can't pin
+/// ([`crate::qemu::backend_pins`]), or where the tools are not installed. macOS (coreaudio) and
+/// Windows (dsound) always use the system default, so this is empty there.
+pub fn sound_device_names(backend: &str) -> (Vec<String>, Vec<String>) {
+    match backend {
+        "pipewire" | "pa" => (pactl_names("sinks"), pactl_names("sources")),
+        "alsa" => (alsa_pcms("aplay"), alsa_pcms("arecord")),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// The output of `command`, run bounded like any other question ([`crate::ask::ask`]), as text
+/// where it answered without failing; empty where it is not installed or failed.
+fn tool_output(command: &mut std::process::Command) -> String {
+    crate::ask::ask(command)
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The sink or source names `pactl list short <kind>` lists, monitor sources left out, which are
+/// a playback device's loopback and not a real microphone.
+fn pactl_names(kind: &str) -> Vec<String> {
+    let text = tool_output(std::process::Command::new("pactl").args(["list", "short", kind]));
+    let mut names = parse_pactl_short(&text);
+    if kind == "sources" {
+        names.retain(|n| !n.ends_with(".monitor"));
+    }
+    names
+}
+
+/// The name column (the second, tab-separated) of each line of `pactl list short` output.
+fn parse_pactl_short(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split('\t').nth(1))
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The ALSA PCM names `aplay -L` or `arecord -L` lists: a name is a line with no leading space (an
+/// indented line is its description).
+fn alsa_pcms(tool: &str) -> Vec<String> {
+    parse_alsa_pcms(&tool_output(std::process::Command::new(tool).arg("-L")))
+}
+
+/// The PCM names of `aplay -L`/`arecord -L` output: the lines that start no space.
+fn parse_alsa_pcms(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with(char::is_whitespace))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod sound_device_tests {
+    use super::{parse_alsa_pcms, parse_pactl_short};
+
+    #[test]
+    fn pactl_short_names_are_the_second_column_without_monitors() {
+        // `pactl list short sources` has the name in the second, tab-separated column.
+        let text = "42\talsa_input.pci-0000_00_1f.3.analog-stereo\tmodule\ts16le 2ch\tSUSPENDED\n\
+                    43\talsa_output.pci-0000_00_1f.3.analog-stereo.monitor\tmodule\ts16le\tIDLE\n";
+        assert_eq!(
+            parse_pactl_short(text),
+            [
+                "alsa_input.pci-0000_00_1f.3.analog-stereo",
+                "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+            ]
+        );
+        // The caller drops the monitor; parse keeps the column as-is.
+        assert!(parse_pactl_short("").is_empty());
+    }
+
+    #[test]
+    fn alsa_names_are_the_unindented_lines() {
+        let text = "default\n    Default Audio Device\nhw:CARD=PCH,DEV=0\n    HDA Intel PCH\n";
+        assert_eq!(parse_alsa_pcms(text), ["default", "hw:CARD=PCH,DEV=0"]);
+    }
+}
+
 /// A way to end a process, by its pid (`ENDS`).
 pub struct End {
     /// Sends it to the process.

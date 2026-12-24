@@ -1443,6 +1443,7 @@ fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
             &backend,
             crate::os::sound_devices(),
         ));
+        w.extend(crate::qemu::stream_notes(&backend, &vm.config.audio));
     }
     let graphics = vm.config.graphics();
     if !graphics.library() {

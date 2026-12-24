@@ -2845,6 +2845,28 @@ impl App {
                      recorded."
                 ),
             ));
+            fields.push(
+                Field::text(
+                    "audio_input",
+                    "Microphone",
+                    &c.audio.input.to_string(),
+                    "off (the VM's own microphone records silence), default (the host's default \
+                     recording device), or a host device's name to pin it to. Pinning a device \
+                     needs a Linux host (PipeWire, PulseAudio or ALSA); macOS and Windows use the \
+                     system default.",
+                )
+                .show_if("audio", &["yes"]),
+            );
+            fields.push(
+                Field::text(
+                    "audio_output",
+                    "Speaker",
+                    &c.audio.output.to_string(),
+                    "off (the speaker plays silence), default (the host's default output device), \
+                     or a host device's name to pin it to, as the microphone is.",
+                )
+                .show_if("audio", &["yes"]),
+            );
         }
         // Not on a Mac, where no VM is given one.
         if crate::webcam::available(c.profile, self.host).is_ok() {
@@ -3892,7 +3914,7 @@ fn webcam_field(current: &Webcam, devices: &[usb::HostDevice]) -> Field {
         options,
         &selected,
         "A USB webcam of this host's. The VM has it alone while it runs, and hears the microphone \
-         built into it, whatever Audio says. It changes at once in a running VM.",
+         built into it, even with Microphone off. It changes at once in a running VM.",
     )
 }
 
@@ -4103,6 +4125,12 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
             "silent" => Some(false),
             _ => Some(true),
         });
+    }
+    if f.is_shown("audio_input") {
+        c.audio.input = f.text("audio_input").trim().parse().unwrap();
+    }
+    if f.is_shown("audio_output") {
+        c.audio.output = f.text("audio_output").trim().parse().unwrap();
     }
     // Hidden on a Mac.
     if f.is_shown("webcam") {
@@ -7141,6 +7169,8 @@ mod tests {
                 "refresh_rate",
                 "gpu",
                 "audio",
+                "audio_input",
+                "audio_output",
                 "webcam",
                 "logs",
                 "log_level",
@@ -7155,7 +7185,7 @@ mod tests {
             ];
             let want = all.into_iter().filter(|k| match *k {
                 "gpu" => gpu,
-                "audio" => audio,
+                "audio" | "audio_input" | "audio_output" => audio,
                 "wireless" => wireless,
                 "webcam" => host.os == Os::Linux,
                 _ => true,

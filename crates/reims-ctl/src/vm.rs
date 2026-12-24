@@ -712,6 +712,16 @@ pub struct Audio {
     /// (`install::default_audio_backend`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// How the VM's microphone (the input stream) is routed on the host ([`AudioStream`]): the
+    /// host's default device by default, the behaviour a VM with audio on has, so the setting adds
+    /// to it and changes nothing on its own. [`AudioStream::Off`] is the user's choice, for the
+    /// person's privacy, where the guest is to record silence.
+    #[serde(default)]
+    pub input: AudioStream,
+    /// How the VM's speaker (the output stream) is routed on the host ([`AudioStream`]): the
+    /// host's default device by default, so the VM is heard.
+    #[serde(default)]
+    pub output: AudioStream,
 }
 
 /// The backend that plays and records nothing: the guest has its sound devices all the same.
@@ -735,7 +745,85 @@ impl Default for Audio {
         Audio {
             enabled: true,
             backend: None,
+            // Both streams follow the host's default device, the behaviour a VM with audio on had
+            // before the setting existed; the setting only adds off and a pinned device to it.
+            input: AudioStream::Default,
+            output: AudioStream::Default,
         }
+    }
+}
+
+/// How one of a VM's sound streams, its microphone or its speaker, is routed on the host. The
+/// virtio sound device stays present in each case (so an x86-64 macOS guest's Safari still finds
+/// an audio device, [`VmConfig::incompatibilities`]); the setting chooses only where its samples
+/// come from or go to.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum AudioStream {
+    /// The stream is routed to a `none` audiodev: the device is there but it records or plays
+    /// silence. The host's microphone is never read, and the guest's output is never heard.
+    Off,
+    /// The stream follows the host's default device, on the chosen audio backend. The default, the
+    /// behaviour a VM with audio on had before the setting existed, so a VM saved then keeps it.
+    #[default]
+    Default,
+    /// The stream is pinned to the named host device. Only the Linux backends (`pipewire`, `pa`,
+    /// `alsa`) can pin a device; `coreaudio` (macOS) and `dsound` (Windows) always follow the
+    /// system default, so a start on them falls back to the default, with a warning
+    /// ([`crate::qemu::stream_fallback`]).
+    Device(String),
+}
+
+impl AudioStream {
+    /// Whether the stream is off: the device records or plays silence.
+    pub fn is_off(&self) -> bool {
+        matches!(self, AudioStream::Off)
+    }
+
+    /// The host device this stream is pinned to, where it is pinned.
+    pub fn pinned(&self) -> Option<&str> {
+        match self {
+            AudioStream::Device(d) => Some(d),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for AudioStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AudioStream::Off => f.write_str("off"),
+            AudioStream::Default => f.write_str("default"),
+            AudioStream::Device(d) => f.write_str(d),
+        }
+    }
+}
+
+impl std::str::FromStr for AudioStream {
+    type Err = std::convert::Infallible;
+
+    /// `off` and `default` are the two words; anything else is a device name. A host device named
+    /// `off` or `default` cannot be pinned, which the `set` command's help says.
+    fn from_str(s: &str) -> std::result::Result<AudioStream, Self::Err> {
+        Ok(match s {
+            "off" => AudioStream::Off,
+            "default" => AudioStream::Default,
+            other => AudioStream::Device(other.to_string()),
+        })
+    }
+}
+
+impl Serialize for AudioStream {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for AudioStream {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<AudioStream, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(s.parse().unwrap())
     }
 }
 
@@ -2258,6 +2346,57 @@ pub(crate) mod tests {
             std::os::unix::fs::symlink(env.root.join("not-attached"), &link).unwrap();
             assert!(gone(&link.join("vms/x")) && away(&link.join("vms/x")));
         }
+    }
+
+    /// A sound stream reads back from its word: `off`, `default`, or a device name; anything that
+    /// is not one of the two words is a device, round-tripping through the config unchanged. A
+    /// device named `off` or `default` cannot be written, which is why the two words win.
+    #[test]
+    fn an_audio_stream_is_off_default_or_a_device_name() {
+        let roundtrip = |s: AudioStream| {
+            let toml = toml::to_string(&Audio {
+                input: s.clone(),
+                ..Audio::default()
+            })
+            .unwrap();
+            let back: Audio = toml::from_str(&toml).unwrap();
+            back.input
+        };
+        assert_eq!("off".parse::<AudioStream>().unwrap(), AudioStream::Off);
+        assert_eq!(
+            "default".parse::<AudioStream>().unwrap(),
+            AudioStream::Default
+        );
+        assert_eq!(
+            "USB Audio".parse::<AudioStream>().unwrap(),
+            AudioStream::Device("USB Audio".into())
+        );
+        assert_eq!(AudioStream::Off.to_string(), "off");
+        assert_eq!(AudioStream::Default.to_string(), "default");
+        assert_eq!(AudioStream::Device("hw:0".into()).to_string(), "hw:0");
+        for s in [
+            AudioStream::Off,
+            AudioStream::Default,
+            AudioStream::Device("alsa_output.pci".into()),
+        ] {
+            assert_eq!(roundtrip(s.clone()), s);
+        }
+        assert_eq!(AudioStream::Off.pinned(), None);
+        assert_eq!(AudioStream::Device("x".into()).pinned(), Some("x"));
+        assert!(AudioStream::Off.is_off() && !AudioStream::Default.is_off());
+    }
+
+    /// A new VM's microphone and speaker both follow the host's default device, the behaviour a VM
+    /// with audio on had before the setting existed, so the setting changes nothing on its own; a
+    /// VM saved then, whose `vm.toml` names neither stream, reads back the same, not off.
+    #[test]
+    fn audio_streams_default_to_following_the_host_default() {
+        assert_eq!(Audio::default().input, AudioStream::Default);
+        assert_eq!(Audio::default().output, AudioStream::Default);
+        assert_eq!(AudioStream::default(), AudioStream::Default);
+        let old: Audio = toml::from_str("enabled = true\n").unwrap();
+        assert_eq!(old.input, AudioStream::Default);
+        assert_eq!(old.output, AudioStream::Default);
     }
 
     /// A qcow2 image's version is read from its header, 2 or 3; a raw image, a file shorter than

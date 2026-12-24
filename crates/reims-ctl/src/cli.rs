@@ -554,6 +554,11 @@ pub enum Cmd {
     },
     /// Check the host and the install
     Doctor,
+    /// List the host sound devices a VM's microphone or speaker can be pinned to
+    /// (set VM --audio-input/--audio-output). Pinning needs a Linux host with PipeWire,
+    /// PulseAudio or ALSA; on macOS and Windows a stream always uses the system default
+    #[command(name = "audio-devices")]
+    AudioDevices,
     /// The interactive interface (what reims-ctl runs with no command)
     Tui,
     #[command(name = "__vulkan-probe", hide = true)]
@@ -1657,6 +1662,16 @@ pub struct SetArgs {
     /// running VM (Linux hosts; x86-64 VMs on Windows)
     #[arg(long, value_name = "off|default|WEBCAM")]
     pub webcam: Option<String>,
+    /// The VM's microphone: off (it records silence), default (the host's default recording
+    /// device), or the name of a host device to pin it to (reims-ctl audio-devices lists them).
+    /// Pinning a device needs a Linux host (PipeWire, PulseAudio or ALSA); macOS and Windows
+    /// always use the system default. A device named off or default can't be pinned
+    #[arg(long, value_name = "off|default|DEVICE")]
+    pub audio_input: Option<String>,
+    /// The VM's speaker: off (it plays silence), default (the host's default output device), or
+    /// the name of a host device to pin it to. Pinning needs a Linux host, as --audio-input does
+    #[arg(long, value_name = "off|default|DEVICE")]
+    pub audio_output: Option<String>,
     /// An arm64 VM's serial number, 1 to 31 letters and digits, or new for a random one: macOS and
     /// the apps in it then take the VM for another Mac
     #[arg(long, value_name = "SERIAL|new")]
@@ -2103,6 +2118,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             }
         }
         Cmd::Doctor => return doctor(host),
+        Cmd::AudioDevices => return audio_devices(host),
         Cmd::Tui => unreachable!(),
         Cmd::VulkanProbe => return Ok(gpu::probe_main()),
         Cmd::FetchAmbrosia => {
@@ -3060,7 +3076,17 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             _ if !c.audio.enabled => "off".into(),
             Some(why) => format!("off: {why}"),
             None => {
-                let on = c.audio.backend.clone().unwrap_or_else(|| "on".into());
+                let mut on = c.audio.backend.clone().unwrap_or_else(|| "on".into());
+                // The microphone and speaker are said only where one is not the default, to keep
+                // the usual line short.
+                let say = |s: &vm::AudioStream| match s.pinned() {
+                    Some(d) => format!("{d:?}"),
+                    None => s.to_string(),
+                };
+                let a = &c.audio;
+                if a.input != vm::AudioStream::Default || a.output != vm::AudioStream::Default {
+                    on = format!("{on}; mic {}, speaker {}", say(&a.input), say(&a.output));
+                }
                 match crate::qemu::refused_note(&runtime::run_log(&vm.qemu_log())) {
                     Some(refused) => format!("{on}; {refused}"),
                     None => on,
@@ -3314,6 +3340,12 @@ fn apply_set(vm: &mut Vm, a: &SetArgs, gpu: Option<vm::Gpu>, backends: &[String]
     }
     if let Some(b) = &a.audio_backend {
         c.audio.backend = (b != "auto" && !b.is_empty()).then(|| b.clone());
+    }
+    if let Some(s) = &a.audio_input {
+        c.audio.input = s.parse().expect("AudioStream::from_str is infallible");
+    }
+    if let Some(s) = &a.audio_output {
+        c.audio.output = s.parse().expect("AudioStream::from_str is infallible");
     }
     if let Some(b) = given.network {
         c.network.enabled = b;
@@ -3895,6 +3927,49 @@ fn doctor(host: Host) -> Result<i32> {
             println!("     {}", offer_min_ttl_off(min_ttl));
         }
     })
+}
+
+/// The host's audio backend, as a VM that names none takes it at a start
+/// ([`install::default_audio_backend`]): the first QEMU on this host that answers gives the
+/// backends it was built with; where none does, the default decides among the usual ones.
+fn host_audio_backend(host: Host) -> String {
+    let backends = Profile::supported_on(host)
+        .iter()
+        .find_map(|&p| install::qemu_binary(p).ok())
+        .map(|q| install::audio_backends(&q))
+        .unwrap_or_default();
+    install::default_audio_backend(&backends, &crate::os::SoundHost::current())
+}
+
+/// `reims-ctl audio-devices`: the host sound devices a VM's microphone and speaker can be pinned
+/// to. Only the Linux backends pin a device ([`qemu::backend_pins`]); macOS and Windows always
+/// use the system default, which this says.
+fn audio_devices(host: Host) -> Result<i32> {
+    let backend = host_audio_backend(host);
+    if !qemu::backend_pins(&backend) {
+        println!(
+            "this host's audio ({backend}) follows the system default; a specific device can't \
+             be pinned here. Set a VM's microphone or speaker to off or default, such as\n  \
+             reims-ctl set VM --audio-input off\nPinning a device needs a Linux host with \
+             PipeWire, PulseAudio or ALSA."
+        );
+        return Ok(0);
+    }
+    let (outputs, inputs) = crate::os::sound_device_names(&backend);
+    println!("host audio backend: {backend}");
+    let show = |title: &str, which: &str, devs: &[String]| {
+        println!("\n{title} (reims-ctl set VM --audio-{which} NAME):");
+        if devs.is_empty() {
+            println!("  none found");
+        }
+        for d in devs {
+            println!("  {d}");
+        }
+    };
+    show("microphones", "input", &inputs);
+    show("speakers", "output", &outputs);
+    println!("\noff records or plays silence; default follows the host's default device.");
+    Ok(0)
 }
 
 /// [`doctor`]'s lines, on a host whose GPUs are `gpus`, for a report: it offers nothing.
@@ -5081,6 +5156,48 @@ mod tests {
             Some(Cmd::Set(a)) => *a,
             _ => unreachable!(),
         }
+    }
+
+    /// `set --audio-input`/`--audio-output` take off, default, or a device name, and leave a
+    /// stream alone where the flag is not given. `--audio false` stays the master switch.
+    #[test]
+    fn set_takes_the_microphone_and_speaker_off_default_or_a_device() {
+        use vm::AudioStream::{Default, Device, Off};
+        let apply = |argv: &[&str]| {
+            let a = set_args(argv);
+            let mut vm = Vm {
+                dir: "/vms/t".into(),
+                config: toml::from_str(&config("")).unwrap(),
+            };
+            apply_set(&mut vm, &a, None, &[]).unwrap();
+            vm.config.audio
+        };
+        // Nothing given: the streams keep the config's defaults (both follow the host default).
+        let a = apply(&["reims-ctl", "set", "t"]);
+        assert_eq!((a.input, a.output), (Default, Default));
+        // Each word and a device name.
+        let a = apply(&["reims-ctl", "set", "t", "--audio-input", "off"]);
+        assert_eq!((a.input, a.output), (Off, Default));
+        let a = apply(&[
+            "reims-ctl",
+            "set",
+            "t",
+            "--audio-input",
+            "default",
+            "--audio-output",
+            "off",
+        ]);
+        assert_eq!((a.input, a.output), (Default, Off));
+        let a = apply(&[
+            "reims-ctl",
+            "set",
+            "t",
+            "--audio-output",
+            "alsa_output.pci-0000_00_1f.3",
+        ]);
+        assert_eq!(a.output, Device("alsa_output.pci-0000_00_1f.3".into()));
+        // The master switch is separate and keeps working.
+        assert!(!apply(&["reims-ctl", "set", "t", "--audio", "false"]).enabled);
     }
 
     /// `start --headless` is the start's alone, off unless given; its help names the viewer, the

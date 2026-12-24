@@ -2175,6 +2175,31 @@ macOS does for every sound, and QEMU's log says once that the guest's sound
 goes nowhere and once that it plays again (`audio_get_silent` in vendor/qemu's
 `audio/audio-mixeng-be.c`).
 
+**The microphone and the speaker, each on its own.** With audio on, the VM's
+microphone (the input stream) and its speaker (the output stream) are each set
+on their own (`reims-ctl set NAME --audio-input` and `--audio-output`, or the
+Microphone and Speaker rows in the interface): `off`, `default`, or a named host
+device (`reims-ctl audio-devices` lists them). Both follow the host's default
+device by default, the behaviour a VM with audio on had before the setting
+existed, so it adds to that and changes nothing on its own; `--audio false`
+stays the master switch that gives the VM no sound devices at all.
+
+- `off` routes that stream to a `none` audiodev: the virtio device stays present,
+  so the guest sees the same sound hardware (an x86-64 macOS guest's Safari still
+  finds an audio device), but the microphone records silence, or the speaker and
+  OpenCore's boot chime play silence. The speaker off makes `snd0` the `none`
+  audiodev, shared by the output device and the chime; the microphone off gives
+  the input device its own `none` audiodev, `sndin`.
+- `default` follows the host's default device on the chosen backend, as a
+  live stream does.
+- a named device pins the stream to it (`in.name`/`out.name` on pipewire and pa,
+  `in.dev`/`out.dev` on alsa). Only the Linux backends name a device; `coreaudio`
+  (macOS) and `dsound` (Windows) always follow the system default, so a start on
+  them uses the default and warns (`stream_fallback` in
+  `crates/reims-ctl/src/qemu.rs`). Where the speaker is live, the input shares
+  `snd0`; where the speaker is off, a live microphone gets a backend audiodev of
+  its own, `sndin`.
+
 **Why two devices.** macOS's plug-in makes one Core Audio device of each
 virtio-snd device, with all of its streams, and starts them together. On one
 device of both streams (**measured**, 2026-11-12 and 13, QEMU's `virtio_snd_*`

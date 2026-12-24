@@ -1071,6 +1071,26 @@ pub fn input_apart(backend: &str, devices: crate::os::SoundDevices) -> bool {
     backend == "dsound" && !devices.input
 }
 
+/// Whether `backend` can pin the host device a stream uses ([`crate::vm::AudioStream::Device`]):
+/// the Linux backends name a device (pipewire and pa by `name`, alsa by `dev`); `coreaudio`
+/// (macOS) and `dsound` (Windows) always follow the system default, so a start on them falls back
+/// to it, with a warning ([`stream_fallback`]).
+pub fn backend_pins(backend: &str) -> bool {
+    matches!(backend, "pipewire" | "pa" | "alsa")
+}
+
+/// The audiodev option that pins direction `dir` (`in` or `out`) to host device `name` on
+/// `backend`: `in.name`/`out.name` for pipewire and pa, `in.dev`/`out.dev` for alsa; empty for a
+/// backend that cannot pin ([`backend_pins`]), so the stream follows the system default there.
+fn pin_opt(backend: &str, dir: &str, name: &str) -> String {
+    let key = match backend {
+        "pipewire" | "pa" => "name",
+        "alsa" => "dev",
+        _ => return String::new(),
+    };
+    format!(",{dir}.{key}={}", opt(name))
+}
+
 /// The `-audiodev` of `snd0` on `backend`. The backends that take float samples open each voice at
 /// the rate and in the format of the guest's stream (`fixed-settings=off`), so that a host at the
 /// guest's rate gets the guest's samples as they are, those over full scale among them. QEMU's
@@ -1091,22 +1111,81 @@ fn audiodev(backend: &str) -> String {
     format!("{},id=snd0{own}", opt(backend))
 }
 
-/// The codec OpenCore's boot chime plays on (`ahead-ms` is reims-vgpu's QEMU's).
+/// The `-audiodev` of `sndin`, a backend audiodev carrying the input stream alone: used where the
+/// speaker is off, so `snd0` is `none`, but the microphone is live. It opens its capture voice at
+/// the guest's rate and format, as [`audiodev`]'s does.
+fn in_audiodev(backend: &str) -> String {
+    let own = match backend {
+        "pipewire" | "pa" | "alsa" | "dsound" | "sdl" | "none" | "coreaudio" => {
+            ",in.fixed-settings=off"
+        }
+        _ => "",
+    };
+    format!("{},id=sndin{own}", opt(backend))
+}
+
+/// The codec OpenCore's boot chime plays on (`ahead-ms` is reims-vgpu's QEMU's). It plays on
+/// `snd0`, the output audiodev, so the chime is silent where the speaker is off, as the guest's
+/// own output is.
 const CHIME_CODEC: &str = "hda-output,bus=hda.0,audiodev=snd0,ahead-ms=4000";
 
-/// The VM's audio backend and its two virtio sound devices (the module doc): one with an output
-/// stream alone and one with an input stream alone, which records from an audiodev of its own,
-/// `none`, where [`input_apart`] says so. At `slots`, the output's and the input's, where given
-/// (q35's); where QEMU puts them otherwise (vmapple's).
+/// The VM's audio backend and its two virtio sound devices (the module doc): one output device on
+/// `snd0`, and one input device whose audiodev the VM's settings choose. Each of the speaker
+/// ([`crate::vm::Audio::output`]) and the microphone ([`crate::vm::Audio::input`]) is off, follows
+/// the host's default device, or is pinned to a named one ([`crate::vm::AudioStream`]):
+/// - the speaker off makes `snd0` a `none` audiodev, so the output device and the chime are
+///   silent; else `snd0` is the backend's, with the pinned device where there is one;
+/// - the microphone off, or [`input_apart`] on DirectSound, gives the input device its own `none`
+///   audiodev, `sndin`, so it records silence; else, where the speaker is on, the input shares
+///   `snd0`; where the speaker is off, the input gets a backend audiodev of its own, `sndin`.
+///
+/// A device pinned on a backend that cannot pin ([`backend_pins`]) follows the system default
+/// instead, which [`pin_opt`] gives as the empty option; the start warns of it ([`stream_fallback`]).
+/// At `slots`, the output's and the input's, where given (q35's); where QEMU puts them otherwise
+/// (vmapple's).
 fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> {
     let backend = audio_backend(vm, ctx);
-    let input_apart = input_apart(backend, ctx.sound);
-    let mut a = vec!["-audiodev".to_string(), audiodev(backend)];
-    if input_apart {
+    let audio = &vm.config.audio;
+    let output_off = audio.output.is_off();
+    // The input records silence where the microphone is off, or on DirectSound with no recording
+    // device.
+    let input_none = audio.input.is_off() || input_apart(backend, ctx.sound);
+    let pin = |dir: &str, s: &crate::vm::AudioStream| {
+        s.pinned()
+            .map_or(String::new(), |d| pin_opt(backend, dir, d))
+    };
+
+    let mut a = Vec::new();
+    // snd0: the guest's output and OpenCore's chime; `none`, silent, where the speaker is off.
+    let snd0 = if output_off {
+        "none,id=snd0".to_string()
+    } else {
+        // The input shares snd0 where it is live, so its pin goes on snd0 too.
+        let in_pin = if input_none {
+            String::new()
+        } else {
+            pin("in", &audio.input)
+        };
+        format!("{}{}{in_pin}", audiodev(backend), pin("out", &audio.output))
+    };
+    a.extend(["-audiodev".to_string(), snd0]);
+
+    // The input device's audiodev: its own `none` where it records silence; a backend audiodev of
+    // its own where the speaker is off (snd0 is then `none`); else snd0, shared with the output.
+    let input = if input_none {
         a.extend(["-audiodev".to_string(), "none,id=sndin".to_string()]);
-    }
+        "sndin"
+    } else if output_off {
+        a.extend([
+            "-audiodev".to_string(),
+            format!("{}{}", in_audiodev(backend), pin("in", &audio.input)),
+        ]);
+        "sndin"
+    } else {
+        "snd0"
+    };
+
     let at = |slot: Option<&str>| slot.map_or(String::new(), |s| format!(",addr={s}"));
-    let input = if input_apart { "sndin" } else { "snd0" };
     a.extend([
         "-device".to_string(),
         format!(
@@ -1120,6 +1199,27 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
         ),
     ]);
     a
+}
+
+/// The warning a start and `show` give where a stream `s` is pinned to a host device but the VM's
+/// audio `backend` cannot pin one ([`backend_pins`]): the stream follows the system default
+/// instead. `which` names the stream to the user ("microphone" or "speaker"). None where the
+/// stream is off or follows the default, or where the backend can pin.
+pub fn stream_fallback(which: &str, backend: &str, s: &crate::vm::AudioStream) -> Option<String> {
+    let device = s.pinned().filter(|_| !backend_pins(backend))?;
+    Some(format!(
+        "this host's {backend} audio backend can't pin a device, so the VM's {which} uses the \
+         system default, not {device:?}; a Linux host with PipeWire, PulseAudio or ALSA can pin one"
+    ))
+}
+
+/// The warnings a start and `show` give of a VM's audio streams on `backend`: each pinned stream
+/// the backend can't honour ([`stream_fallback`]).
+pub fn stream_notes(backend: &str, audio: &crate::vm::Audio) -> Vec<String> {
+    [("microphone", &audio.input), ("speaker", &audio.output)]
+        .into_iter()
+        .filter_map(|(which, s)| stream_fallback(which, backend, s))
+        .collect()
 }
 
 /// What a start and `show` say where macOS refused the VM's QEMU, whose log is `log`, the
@@ -3472,6 +3572,187 @@ pub(crate) mod tests {
             assert!(!input_apart(other, devices(false, false)));
             assert!(sound_note(other, devices(false, false)).is_none());
         }
+    }
+
+    /// The default microphone and speaker, both following the host's default, build the audiodevs
+    /// a VM had before the setting existed: one backend `snd0` the output and the input share, and
+    /// no `sndin`. The setting adds to the old behaviour and changes nothing on its own.
+    #[test]
+    fn the_default_streams_keep_the_old_audiodevs() {
+        let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
+        assert!(
+            has(
+                &a,
+                &[
+                    "-audiodev",
+                    "pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off"
+                ]
+            ),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x.contains("sndin")), "{a:?}");
+        assert!(has(
+            &a,
+            &[
+                "-device",
+                "virtio-sound-pci,id=audioin,audiodev=snd0,addr=0x8,streams=1,input-streams=1"
+            ]
+        ));
+    }
+
+    /// Each of the microphone and the speaker is off (silent on a `none` audiodev), follows the
+    /// host's default, or is pinned to a named device. The device and the chime stay present in
+    /// every case, so the guest sees the same sound hardware; only where their samples come from
+    /// or go to changes.
+    #[test]
+    fn the_microphone_and_speaker_are_off_default_or_pinned() {
+        use crate::vm::AudioStream::{Default, Device, Off};
+        let args = |input, output| {
+            let mut vm = q35_vm();
+            vm.config.audio.input = input;
+            vm.config.audio.output = output;
+            invocation(&vm, &ctx(linux())).unwrap().args
+        };
+        let out_dev =
+            |id: &str| format!("virtio-sound-pci,id=audio,audiodev={id},addr=0x7,streams=1");
+        let in_dev = |id: &str| {
+            format!("virtio-sound-pci,id=audioin,audiodev={id},addr=0x8,streams=1,input-streams=1")
+        };
+        let snd0 = "pipewire,id=snd0,out.fixed-settings=off,out.voices=2,in.fixed-settings=off";
+
+        // Microphone off: its device records silence on a `none` audiodev of its own; the speaker
+        // keeps snd0, and the chime plays on snd0.
+        let a = args(Off, Default);
+        assert!(has(&a, &["-audiodev", snd0]), "{a:?}");
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
+        assert!(has(&a, &["-device", &in_dev("sndin")]), "{a:?}");
+        assert!(has(&a, &["-device", &out_dev("snd0")]), "{a:?}");
+        assert!(
+            a.iter().any(|x| x.contains("audiodev=snd0,ahead-ms")),
+            "{a:?}"
+        );
+
+        // Speaker off: snd0 is `none`, so the output device and the chime are silent; the
+        // microphone, still live, gets a backend audiodev of its own.
+        let a = args(Default, Off);
+        assert!(has(&a, &["-audiodev", "none,id=snd0"]), "{a:?}");
+        assert!(
+            has(
+                &a,
+                &["-audiodev", "pipewire,id=sndin,in.fixed-settings=off"]
+            ),
+            "{a:?}"
+        );
+        assert!(has(&a, &["-device", &in_dev("sndin")]), "{a:?}");
+        assert!(has(&a, &["-device", &out_dev("snd0")]), "{a:?}");
+
+        // Both off: snd0 is `none` and the microphone records silence on its own `none`.
+        let a = args(Off, Off);
+        assert!(has(&a, &["-audiodev", "none,id=snd0"]), "{a:?}");
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
+
+        // Both pinned: pipewire names the device on each direction; the input shares snd0, so its
+        // name goes on snd0 too, and there is no sndin.
+        let a = args(Device("usb-mic".into()), Device("hdmi-out".into()));
+        assert!(
+            has(
+                &a,
+                &[
+                    "-audiodev",
+                    &format!("{snd0},out.name=hdmi-out,in.name=usb-mic")
+                ]
+            ),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x.contains("sndin")), "{a:?}");
+
+        // Speaker pinned, microphone off: out.name on snd0, input on its own `none`.
+        let a = args(Off, Device("hdmi-out".into()));
+        assert!(
+            has(&a, &["-audiodev", &format!("{snd0},out.name=hdmi-out")]),
+            "{a:?}"
+        );
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
+
+        // Speaker off, microphone pinned: snd0 none, input on its own backend audiodev with the
+        // pinned device named.
+        let a = args(Device("usb-mic".into()), Off);
+        assert!(has(&a, &["-audiodev", "none,id=snd0"]), "{a:?}");
+        assert!(
+            has(
+                &a,
+                &[
+                    "-audiodev",
+                    "pipewire,id=sndin,in.fixed-settings=off,in.name=usb-mic"
+                ]
+            ),
+            "{a:?}"
+        );
+    }
+
+    /// ALSA names a device with `dev`, not `name`; a comma in a device name is doubled, as any
+    /// QEMU option value is ([`opt`]).
+    #[test]
+    fn alsa_pins_by_dev_and_a_comma_is_doubled() {
+        use crate::vm::AudioStream::{Default, Device};
+        let mut vm = q35_vm();
+        vm.config.audio.backend = Some("alsa".into());
+        vm.config.audio.output = Device("hw:CARD=PCH,DEV=0".into());
+        vm.config.audio.input = Default;
+        let a = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(
+            a.iter()
+                .any(|x| x.contains("alsa,id=snd0") && x.contains("out.dev=hw:CARD=PCH,,DEV=0")),
+            "{a:?}"
+        );
+    }
+
+    /// A device pinned on a backend that can't pin (coreaudio, dsound) names no device: the stream
+    /// follows the system default, and the start warns of it ([`stream_fallback`]). The backends
+    /// that pin build the name.
+    #[test]
+    fn a_pin_the_backend_cannot_honour_falls_back_to_the_default() {
+        use crate::vm::AudioStream::Device;
+        for backend in ["coreaudio", "dsound"] {
+            assert!(!backend_pins(backend));
+            assert_eq!(pin_opt(backend, "out", "thing"), "");
+            let note = stream_fallback("speaker", backend, &Device("thing".into())).unwrap();
+            assert!(
+                note.contains("system default") && note.contains(backend),
+                "{note}"
+            );
+        }
+        for backend in ["pipewire", "pa", "alsa"] {
+            assert!(backend_pins(backend));
+            assert!(stream_fallback("speaker", backend, &Device("thing".into())).is_none());
+        }
+        // Off and default never warn, on any backend.
+        assert!(stream_fallback("speaker", "coreaudio", &crate::vm::AudioStream::Off).is_none());
+        assert!(
+            stream_fallback("speaker", "coreaudio", &crate::vm::AudioStream::Default).is_none()
+        );
+    }
+
+    /// A speaker pinned on a Mac's coreaudio builds snd0 with no device name (the fallback), and
+    /// coreaudio keeps its one output voice, as an arm64 VM has.
+    #[test]
+    fn coreaudio_ignores_a_pin_and_follows_the_default() {
+        let mut vm = arm64_vm();
+        vm.config.audio.enabled = true;
+        vm.config.audio.backend = Some("coreaudio".into());
+        vm.config.audio.output = crate::vm::AudioStream::Device("Studio Display".into());
+        let a = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
+        assert!(
+            has(
+                &a,
+                &[
+                    "-audiodev",
+                    "coreaudio,id=snd0,out.fixed-settings=off,in.fixed-settings=off"
+                ]
+            ),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x.contains("name=")), "{a:?}");
     }
 
     /// Where its VM names no backend and the default is `none` though QEMU has a backend for a
