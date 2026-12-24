@@ -53,12 +53,13 @@ On a Windows host, the same command gives an Intel Mac VM a Wi-Fi card that uses
 through Windows' own Wi-Fi service. Bluetooth stays with your PC, and an Apple silicon VM can't have
 wireless yet.
 
-**We haven't seen a VM on Windows find or join a real Wi-Fi network yet.** We've tried both on
-simulated networks only, in macOS 15.8.2 and 26.7.2.
+**We haven't joined a real Wi-Fi network from a VM on Windows yet.** macOS 26.7.2 found the real ones
+around a Windows 11 PC. Joining we've tried on simulated networks only, in macOS 15.8.2 and 26.7.2.
 
 Wi-Fi networks tell where a PC is, so Windows 11, from version 24H2 on, shows them only to programs
-that may use your location. Windows may ask whether QEMU, which runs the VM, may use it. While
-location is off, or QEMU may not use it:
+that may use your location. Windows may ask whether QEMU, which runs the VM, may use it; on the PC we
+tried, it showed the VM the networks without asking, as location was on. While location is off, or
+QEMU may not use it:
 
 - macOS finds no networks and can't join one. It doesn't show the network your PC is on either.
 - The VM stays online over its wired network.
