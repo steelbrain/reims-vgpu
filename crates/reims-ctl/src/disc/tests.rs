@@ -122,6 +122,44 @@ fn what_a_disc_cannot_hold_is_refused() {
     assert!(said(&[]).ends_with("not 0"));
 }
 
+/// A file whose bytes aren't those its length says is not sent, longer or shorter, and neither is
+/// a pipe, on which a read would wait for ever, nor what the disk has no room for.
+#[test]
+fn a_file_that_is_not_whole_is_refused() {
+    let env = Env::new("disc-changing");
+    let dir = env.root.clone();
+    let file = dir.join("log.txt");
+    let disc = |then: &str| {
+        std::fs::write(&file, "four").unwrap();
+        let mut files = opened(std::slice::from_ref(&file)).unwrap();
+        std::fs::write(&file, then).unwrap();
+        let to = File::create(dir.join("disc.iso")).unwrap();
+        write(&mut files, to, 0, &|| false).map_err(|e| e.to_string())
+    };
+    disc("FOUR").unwrap();
+    assert_eq!(disc("three").unwrap_err(), "log.txt is longer than its length says");
+    assert_eq!(disc("one").unwrap_err(), "log.txt is shorter than its length says");
+    #[cfg(target_os = "linux")]
+    {
+        let mut proc = opened(&[PathBuf::from("/proc/version")]).unwrap();
+        let to = File::create(dir.join("disc.iso")).unwrap();
+        let e = write(&mut proc, to, 0, &|| false).unwrap_err().to_string();
+        assert_eq!(e, "version is longer than its length says");
+    }
+    #[cfg(unix)]
+    {
+        let pipe = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let e = opened(&[pipe]).err().unwrap().to_string();
+        assert!(e.ends_with("pipe is not a file"), "{e}");
+    }
+    let files = opened(std::slice::from_ref(&file)).unwrap();
+    refuse_no_room(&files, &dir, 2 << 20).unwrap();
+    let e = refuse_no_room(&files, &dir, 1 << 20).unwrap_err().to_string();
+    assert!(e.starts_with("not enough space to send them: the copy takes"), "{e}");
+}
+
 /// A VM gets a drive with its first disc, whole before macOS sees it, and each further disc in
 /// that drive: once macOS has ejected the last, by itself or as it is asked, and not while it is
 /// in use there. A suspend takes the drive out where it is empty alone.

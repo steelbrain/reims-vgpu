@@ -69,6 +69,9 @@ fn opened(paths: &[PathBuf]) -> Result<Vec<Sent>> {
         }
         let file = File::open(path).with_context(|| format!("read {shown}"))?;
         let is = file.metadata()?;
+        if !is.is_file() {
+            bail!("{shown} is not a file");
+        }
         let name = path.file_name().and_then(|n| n.to_str());
         let name = name.with_context(|| format!("{shown} has a name that is no text"))?;
         let bad = |c: char| c.is_control() || "*/:;?\\".contains(c);
@@ -256,7 +259,23 @@ fn head(files: &[(&str, u64, i64)], now: i64) -> Result<(Vec<u8>, Vec<u32>)> {
     Ok((out, starts))
 }
 
-/// Writes a disc of `files` to `to`. An error where a file is cut short meanwhile, or `cut` ends it.
+/// Refuses a disc of `files` past the space `free` that `dir` has for it.
+fn refuse_no_room(files: &[Sent], dir: &Path, free: u64) -> Result<()> {
+    let need = (files.iter()).map(|f| f.bytes.next_multiple_of(SECTOR as u64) + SECTOR as u64);
+    let need = need.sum::<u64>() + (1 << 20);
+    if need > free {
+        bail!(
+            "not enough space to send them: the copy takes {}, and {} has {} free",
+            crate::reims_util::size(need),
+            crate::paths::tilde(dir),
+            crate::reims_util::size(free)
+        );
+    }
+    Ok(())
+}
+
+/// Writes a disc of `files` to `to`. An error where a file holds less or more by then than its
+/// length said, as those of `/proc` do, whose length is 0, or where `cut` ends it.
 fn write(files: &mut [Sent], to: File, now: i64, cut: &dyn Fn() -> bool) -> Result<()> {
     let of = |f: &Sent| (f.name.clone(), f.bytes, f.changed);
     let named: Vec<_> = files.iter().map(of).collect();
@@ -272,9 +291,12 @@ fn write(files: &mut [Sent], to: File, now: i64, cut: &dyn Fn() -> bool) -> Resu
             }
             let n = some.len().min(left as usize);
             let read = f.file.read_exact(&mut some[..n]);
-            read.with_context(|| format!("{} changed as it was read", f.name))?;
+            read.with_context(|| format!("{} is shorter than its length says", f.name))?;
             to.write_all(&some[..n])?;
             left -= n as u64;
+        }
+        if f.file.read(&mut some[..1])? != 0 {
+            bail!("{} is longer than its length says", f.name);
         }
         let after = f.bytes.next_multiple_of(SECTOR as u64) - f.bytes;
         to.write_all(&vec![0; after as usize])?;
@@ -391,6 +413,7 @@ pub fn send(vm: &Vm, paths: &[PathBuf], cut: &dyn Fn() -> bool) -> Result<String
             let _ = std::fs::remove_dir_all(old.path());
         }
     }
+    refuse_no_room(&files, dir, reims_restore::pipeline::free_space(dir)?)?;
     let now = std::time::SystemTime::now();
     let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let own = dir.join(format!("{IMAGE}{}", now.as_millis()));
