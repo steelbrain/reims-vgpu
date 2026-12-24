@@ -307,9 +307,15 @@ jobs:
               for c in $("./tests/$t" -l | sed -n 's,^# \(/.*/nvme/nvme-tests/.*\),\1,p'); do cases+=(-p "$c"); done
               [ ${#cases[@]} -gt 0 ] || { echo "::error::$t lists no nvme case"; failed+=("$t"); continue; }
             fi
-            rc=0
-            timeout 900 "./tests/$t" --tap -k "${cases[@]}" > "$out" 2>&1 || rc=$?
-            cat "$out"
+            for try in 1 2; do
+              rc=0
+              timeout 900 "./tests/$t" --tap -k "${cases[@]}" > "$out" 2>&1 || rc=$?
+              cat "$out"
+              # The runner is a VM itself, and its KVM once refused to enter a guest's vCPU
+              # ("hardware error 0x7", 2026-12-23), which says nothing of QEMU: run once more.
+              [ "$rc" != 0 ] && [ "$try" = 1 ] && grep -q '^KVM: entry failed, hardware error' "$out" || break
+              echo "::warning::$t: the runner's KVM entered no guest; it runs again"
+            done
             # A program whose every case is skipped, or that has none, still ends with 0.
             if [ "$rc" != 0 ]; then
               failed+=("$t")
