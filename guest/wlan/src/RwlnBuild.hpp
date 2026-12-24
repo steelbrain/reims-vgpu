@@ -20,8 +20,10 @@
 // An arm64 kernel has the version text of the x86-64 one of its build, up to the architecture's
 // name, so each architecture has a list of its own, and so has the kext with AWDL.
 static constexpr const char *kRwlnKernels[] = {
-#if defined(__arm64e__) || defined(RWLN_TEST_ARM64E)
+#if (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 26
     "xnu-12377.161.14~5", // macOS 26.6.2 (25G83)
+#elif defined(__arm64e__) || defined(RWLN_TEST_ARM64E)
+    "xnu-10063.141.2~1", // macOS 14.6.1 (23G93)
 #elif RWLN_AWDL && RWLN_MACOS >= 26
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332)
 #elif RWLN_AWDL

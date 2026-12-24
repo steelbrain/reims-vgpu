@@ -10,7 +10,7 @@ The x86-64 set (stage, guest/prebuilt) includes the vendored Graft build, dorman
 ReimsGraphics, RgfxGate and the dormant builds of ReimsWlan, one a macOS release
 and for macOS 26 and 15 one more with AWDL. The arm64e set (stage-arm64e,
 guest/prebuilt-arm64e) is the vendored arm64e Graft build, dormant ReimsGraphics,
-RgfxGate and dormant ReimsWlan for the arm64 guests Ambrosia boots.
+RgfxGate and two dormant builds of ReimsWlan for the arm64 guests Ambrosia boots.
 No kernel-range gate, KDK, loader, shim or downloaded build input is used.
 check also verifies guest/graft against the record Graft's tools/vendor.py
 wrote beside it. stage and check both fail a set where a kext leaves one of our
@@ -68,16 +68,18 @@ SET = (
 # to 13 are not supported for now: 13.6 offers the device no MSI, and the kexts have no INTx
 # path. Ambrosia's config bundle places these kexts, each on every release: its Kernel > Add has no
 # kernel bounds. So the releases of a kext here are those Graft is to take it on, and its imports must
-# resolve on all (kc-imports.py checks both). ReimsWlan is for macOS 26.6 (Darwin 25.6.0): others,
-# 26.0 among them, have other Wi-Fi classes than it declares.
+# resolve on all (kc-imports.py checks both). ReimsWlan is for macOS 26.6 (Darwin 25.6.0) and
+# ReimsWlan14 for 14.6 (Darwin 23.6.0): others, 26.0 among them, have other Wi-Fi classes than they
+# declare.
 MIN_KERNEL_ARM64E = "23.0.0"
 EVERY_ARM64E = (MIN_KERNEL_ARM64E, MAX_KERNEL)
-WLAN_26_ARM64E = ("25.6.0", "25.6.99")
+WLAN_26_ARM64E, WLAN_14_ARM64E = ("25.6.0", "25.6.99"), ("23.6.0", "23.6.99")
 SET_ARM64E = (
     ("Graft-arm64e.kext", "Binds and routes the owned guest kexts", EVERY_ARM64E),
     ("kext/ReimsGraphics.kext", "The reims-graphics display and accelerator", EVERY_ARM64E),
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY_ARM64E),
     ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26_ARM64E),
+    ("wlan/14/ReimsWlan14.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14", WLAN_14_ARM64E),
 )
 # The kexts Graft binds, and the libraries of the System kernel collection each names in its
 # sources, which staging takes out: OpenCore links a kext against the Boot collection alone.

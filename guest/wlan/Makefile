@@ -1,4 +1,4 @@
-# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 to 11 on x86-64, and 26 on arm64: an
+# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 to 11 on x86-64, and 26 and 14 on arm64: an
 # adapter of macOS's own Wi-Fi family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
 # ../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h). Builds on a Mac with Xcode's clang
 # and ld against the macOS SDK's Kernel.framework, and stages the kext with Graft's consumer rules
@@ -9,7 +9,7 @@
 #               build/15/ReimsWlan15.kext and so on, and with AWDL (AWDL below) macOS 26's,
 #               build/awdl/ReimsWlanAwdl.kext, and 15's, build/15/awdl/ReimsWlan15Awdl.kext
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
-#               macOS 26's alone, for an arm64 guest, in a build directory of its own
+#               macOS 26's and 14's alone, for an arm64 guest, in a build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
 #   make test-15  one release's alone, or test-awdl, or test-15-awdl
@@ -108,9 +108,9 @@ $(NOTICE): src/abi/NOTICE $(BINARY)
 # The native tests, in a file of their own, which nothing the kext is built from belongs in.
 include tests.mk
 
-# The older releases', with the tool that staged macOS 26's: for x86-64 alone, as no arm64 guest
-# has run them.
-ifeq ($(RWLN_MACOS)-$(ARCH_NAME)$(AWDL),26-x86_64)
+# The older releases', and macOS 26's with AWDL, with the tool that staged macOS 26's. For arm64
+# macOS 14's alone, as no arm64 guest has run another.
+ifeq ($(RWLN_MACOS)$(AWDL),26)
 FOR_11 = RWLN_MACOS=11 BUILD=$(BUILD)/11 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_12 = RWLN_MACOS=12 BUILD=$(BUILD)/12 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
@@ -120,7 +120,7 @@ FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15-awdl = RWLN_MACOS=15 AWDL=1 BUILD=$(BUILD)/15/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 
-OLDER = 15 14 13 12 11 awdl 15-awdl
+OLDER = $(if $(filter arm64e,$(ARCH_NAME)),14,15 14 13 12 11 awdl 15-awdl)
 all: $(OLDER:%=all-%)
 $(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all

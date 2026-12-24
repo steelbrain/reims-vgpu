@@ -11,12 +11,18 @@
 int main()
 {
 	check(rwlnKernelKnown("Darwin Kernel Version 25.6.0: Fri Jul 31 2026; "
-	                      "root:xnu-12377.161.14~5/RELEASE_ARM64_VMAPPLE"),
+	                      "root:xnu-12377.161.14~5/RELEASE_ARM64_VMAPPLE") == (RWLN_MACOS == 26),
 	      "macOS 26.6.2");
+	check(rwlnKernelKnown("Darwin Kernel Version 23.6.0: Mon Jul 29 2024; "
+	                      "root:xnu-10063.141.2~1/RELEASE_ARM64_VMAPPLE") == (RWLN_MACOS == 14),
+	      "macOS 14.6.1");
+	check(!rwlnKernelKnown("root:xnu-10063.141.2~12/RELEASE_ARM64_VMAPPLE"),
+	      "a longer build number of 14's");
 	check(!rwlnKernelKnown("root:xnu-12377.161.14~51/RELEASE_ARM64_VMAPPLE"), "a longer build number");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.701.48~2/RELEASE_ARM64_VMAPPLE"), "macOS 26.7.2");
 	check(!rwlnKernelKnown("root:xnu-13432.61.2~6/RELEASE_ARM64_VMAPPLE"), "macOS 27.3");
-	check(!rwlnKernelKnown("root:xnu-10063.141.1~2/RELEASE_ARM64_VMAPPLE"), "macOS 14");
+	check(!rwlnKernelKnown("root:xnu-10063.141.1~2/RELEASE_ARM64_VMAPPLE"), "another 14");
+	check(!rwlnKernelKnown("root:xnu-10063.141.1.713.39~1/RELEASE_ARM64_VMAPPLE"), "macOS 14.8.9");
 	check(!rwlnKernelKnown(""), "nothing");
 	std::printf("build_test: OK (%d checks)\n", checks);
 	return 0;
