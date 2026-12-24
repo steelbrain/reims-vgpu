@@ -2,6 +2,9 @@
 //! reims-vgpu: x86-64 VMs on Linux and Windows, and arm64 VMs, restored from an IPSW (restore.rs)
 //! and booted by Ambrosia (ambrosia.rs), on arm64 Macs, arm64 Linux and Linux on x86-64. With no
 //! command it opens its interactive interface.
+//!
+//! The library holds all of it, so that a program beside `reims-ctl` runs the same code: the
+//! binary (src/bin/reims-ctl.rs) calls [`main`] alone.
 
 mod airdrop;
 mod ambrosia;
@@ -68,7 +71,8 @@ mod vm;
 mod wireless;
 mod work;
 
-fn main() {
+/// The program `reims-ctl`: runs the command its arguments name, and exits with its status.
+pub fn main() {
     quiet_on_closed_stdout();
     update::note_binary();
     let cli = cli::parse();
