@@ -680,8 +680,8 @@ fn a_source_whose_copy_out_has_no_blit_encoder_fails_its_frame() {
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
     assert_eq!(
         p.call_log().calls_to(COPY).len(),
-        32,
-        "the next frame's copy, one a row"
+        1,
+        "the next frame's copy, one of all the plane's rows"
     );
     assert_eq!(result_in(&bytes(&next)).status, RGFX_VIDEO_ENCODE_OK);
     drop(s);
