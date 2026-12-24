@@ -3162,7 +3162,27 @@ one last took sound, the guest's sound is dropped at its rate, and a device
 that comes is taken. `tests/unit/test-coreaudio-voice.c` holds that without a
 Mac's audio service. The Mac converts the guest's rate and channels, and the
 device keeps its own. The driver's traces (`coreaudio_*`) say how long each
-call took. No run has opened a real device yet, so its sound is **unknown**.
+call took.
+
+**Measured** on 2026-12-24 on GitHub's hosted Mac (macOS 26.7.3), where
+BlackHole's loopback driver gives back each sample it was given and nobody
+hears one. QEMU's AC'97 card, with no guest, was fed a sine at 48 kHz, and the
+first channel was recorded:
+- Each of seven recordings, with 32 s of sound in all, holds one run of sound.
+  Between its first and last 64 frames each sample fits its two neighbours to
+  0.0002 of the sine's height; one lost sample would be 0.003 or more off.
+  They are of a device that came while the voice had none, two tones from end
+  to end, 15 s of one tone, both sides of a change of the default device, and
+  a tone after the Mac's audio service was killed and came back.
+- At the change, the voice had started at the new device 51 ms after it began
+  to stop at the old one.
+- The longest call into the audio service took 175 ms, on the driver's own
+  queue.
+- Twice, outside the recordings, QEMU's audio timer ran only after 234 and
+  351 ms, with no call of the driver's under way. QEMU's slowest answer to its
+  test socket took 242 ms. A voice holds 46 ms, so a sound breaks there. The
+  cause is **unknown**.
+What a Bluetooth output does, and how the sound is to the ear, is **unknown**.
 
 ### arm64 guests: a request to a running vCPU
 

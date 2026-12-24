@@ -364,10 +364,11 @@ says so as it starts one.
 On a Mac, an Apple silicon VM plays its sound on the Mac's sound output, in stereo, and has no
 microphone, as QEMU can't record sound on a Mac: apps in the VM find no input device. A VM you made
 before it had sound gets it at its next start, unless you turned its audio off (`reims-ctl set mac
---audio false`). We tested it with macOS 27.3 and the sound recorded to a file, and haven't listened
-to it on a Mac's speakers. On an arm64 Linux host the VM has a speaker and a microphone, and we
-haven't tried to record there. Emulated on an x86-64 host, it has neither. `reims-ctl show` says
-what a VM has.
+--audio false`). We tested the VM's part with macOS 27.3 and its sound in a file, and the Mac's part
+through macOS's sound service on a virtual output, sample by sample. We haven't listened to it on
+speakers or headphones. On an arm64 Linux host the VM has a speaker and a microphone, and we haven't
+tried to record there. Emulated on an x86-64 host, it has neither. `reims-ctl show` says what a VM
+has.
 
 ## With a VPN's DNS on, an online macOS install can fail to find Apple's servers
 
