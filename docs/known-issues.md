@@ -409,8 +409,8 @@ VM](wireless.md)):
 - When you disconnect from Wi-Fi on your computer, the guest's Wi-Fi disconnects too, and the guest
   can't join any network. Join one on your computer again, or turn Wi-Fi off and on in the guest. A
   connection that was only lost comes back by itself.
-- When you switch your computer to another network, the guest follows. For 15 seconds after that, it
-  can't join a different one.
+- When you switch your computer to another network, the guest follows. It can't join a different one
+  for about half a minute. If you try sooner, wait half a minute before you try again.
 - Your computer saves a network you join in the guest, and may join it by itself later.
 - If you disconnect in the guest shortly after logging in or waking the guest, the connection comes
   back. Wait 30 seconds, then disconnect again, or turn Wi-Fi off in the guest.
