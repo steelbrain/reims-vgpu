@@ -19453,7 +19453,8 @@ void test_private_objects_with_no_block_lie_at_the_host_s_address()
 		host.status = RGFX_STATUS_OK;
 		host.at = 2 * lies;
 		RgfxHeap *over = heap();
-		CHECK(over != nil && over.gpuAddress == 2 * lies && host.asked.size() == 4);
+		CHECK(over != nil && [(id<RgfxMetalHeapInternals>)over gpuAddress] == 2 * lies);
+		CHECK(host.asked.size() == 4);
 		RgfxBuffer *placed =
 		    (RgfxBuffer *)[over newBufferWithLength:0x1000
 		                                    options:MTLResourceStorageModePrivate

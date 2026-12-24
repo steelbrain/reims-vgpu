@@ -420,7 +420,7 @@ use reims_vgpu_vulkan::core::memory::mapping::Mapping;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
-use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Heap as _};
 use reims_vgpu_vulkan::core::platform::values::{BufferDesc, OptionSet, PagesAccess, PagesPlane};
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::refusals;
@@ -3245,19 +3245,15 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         {
             escape.hand(super::escape::HandedTo::Guest);
         }
-        Some(
-            match entry.map(|e| &e.handle) {
-                Some(super::ObjHandle::Refused(refused)) => {
-                    refused.used(m.obj_id);
-                    answer(RGFX_STATUS_REFUSED, 0)
-                }
-                Some(super::ObjHandle::Buffer(buffer)) => {
-                    answer(RGFX_STATUS_OK, buffer.gpu_address())
-                }
-                Some(super::ObjHandle::Heap(heap)) => answer(RGFX_STATUS_OK, heap.gpu_address()),
-                _ => answer(RGFX_STATUS_NOT_FOUND, 0),
-            },
-        )
+        Some(match entry.map(|e| &e.handle) {
+            Some(super::ObjHandle::Refused(refused)) => {
+                refused.used(m.obj_id);
+                answer(RGFX_STATUS_REFUSED, 0)
+            }
+            Some(super::ObjHandle::Buffer(buffer)) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
+            Some(super::ObjHandle::Heap(heap)) => answer(RGFX_STATUS_OK, heap.gpu_address()),
+            _ => answer(RGFX_STATUS_NOT_FOUND, 0),
+        })
     }
 
     /// Whether a `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` `message` is answered by a
