@@ -3779,6 +3779,8 @@ fn stop_qemu(
                          a forced stop powers it off",
                         vm.name()
                     ),
+                    // QEMU removes its socket as it ends: the guest did what the keys asked.
+                    Err(_) if asked && std::fs::symlink_metadata(&sock).is_err() => {}
                     Err(e) => {
                         progress(&button_unsent(&e, asked));
                         unasked = !asked;
@@ -8239,6 +8241,33 @@ mod tests {
                 "quit"
             ]
         );
+    }
+
+    /// Where the guest has shut down and QEMU, its socket removed, is still ending a third of the
+    /// timeout in, when the power button's time comes, the stop says nothing of the button.
+    #[test]
+    fn a_stop_says_nothing_of_the_button_while_qemu_ends() {
+        let f = FakeQemu::new("stop-ending", "running", false);
+        let sock = f.vm.qmp_socket();
+        let mut ends = None;
+        let mut steps = Vec::new();
+        stop(&f.vm, false, Some(Duration::from_secs(6)), |s| {
+            if s == KEYS_SENT {
+                std::fs::remove_file(&sock).unwrap();
+                let qemu = f.qemu.clone();
+                ends = Some(std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(3));
+                    let mut q = qemu.lock().unwrap().take().unwrap();
+                    let _ = q.kill();
+                    let _ = q.wait();
+                }));
+            }
+            steps.push(s.to_string());
+        })
+        .unwrap();
+        ends.unwrap().join().unwrap();
+        assert_eq!(steps, [KEYS_SENT, "shut down"]);
+        assert_eq!(f.commands(), ["query-status", "send-key"]);
     }
 
     /// A stop with a timeout asks the guest's drivers to shut it down a third of the timeout in,
