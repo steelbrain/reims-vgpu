@@ -241,7 +241,11 @@
 //! **Which buffers.** One of a context, whose walk is not ordered on its queue (a video buffer's
 //! is), that waits for no event and is behind no buffer of its queue that does ([`super::cmdbuf`]'s
 //! `Held`), and whose queue holds room for another command buffer, so the platform's make of the
-//! next part waits for none.
+//! next part waits for none. One that uses an IOSurface and waits for a pipeline's compile alone
+//! ([`super::tables::QueueCounts::compiles`]) gets its records as late as one that waits for an
+//! event, but is cut as any other: the compile ends by the host's work, and its records are its
+//! last part's either way. Uncut, a guest's image analysis of 795 dispatches ran 192 ms on an Iris
+//! Xe in one submission, every other queue's work behind it (measured).
 //!
 //! **Two threads at once.** A walk in parts still runs on one thread, and the runtime's lowering
 //! is most of it: WindowServer's frame in Launchpad's open view, one command buffer of about 107

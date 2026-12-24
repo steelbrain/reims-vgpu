@@ -75,8 +75,13 @@ use super::{Drain, ObjHandle, TableObject, drop_refused};
 /// lane ([`super::lane`]), which closes as the queue's entry goes.
 pub(crate) struct QueueCounts {
     /// How many of its command buffers that wait for an event are begun and not yet scheduled. A
-    /// buffer committed behind one is not submitted until it is, as Metal's is not.
+    /// buffer committed behind one is not submitted until it is, as Metal's is not. Those that
+    /// wait for a pipeline's compile alone are among them ([`Self::compiles`]).
     pub(crate) held: Arc<AtomicUsize>,
+    /// How many of those wait for more than a compile: an event, or a deferred copy of a device
+    /// cache. Such a buffer, and one behind it, is not committed in parts ([`super::split`],
+    /// "Which buffers").
+    pub(crate) held_whole: Arc<AtomicUsize>,
     /// Cloned for each of its command buffers that waits, or is to wait, for a pipeline's compile
     /// before its walk, until that wait ends, or at a dispatch, until its work here ends
     /// ([`Self::compiles`]).
@@ -118,6 +123,7 @@ impl QueueCounts {
     pub(crate) fn on(lane: Arc<Lane>, order: Arc<super::surface_order::Marks>) -> QueueCounts {
         QueueCounts {
             held: Arc::default(),
+            held_whole: Arc::default(),
             compiling: Arc::default(),
             in_flight: Arc::default(),
             out: Arc::default(),

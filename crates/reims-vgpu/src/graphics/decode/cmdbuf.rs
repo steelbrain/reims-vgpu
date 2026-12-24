@@ -983,6 +983,9 @@ pub(crate) struct Begun<P: Platform> {
     held: Option<Arc<Held>>,
     /// A buffer before it on its queue holds the queue.
     behind: bool,
+    /// It is walked whole: it, or a buffer before it on its queue, waits for an event or a
+    /// deferred copy of a device cache ([`super::split`], "Which buffers").
+    whole: bool,
     /// Its context's drain.
     drain: Option<Arc<Drain>>,
     /// It holds a video encoder, so it is walked in its turn: its session's work starts as it is
@@ -1207,14 +1210,20 @@ fn commit_holding(
 struct Held {
     /// The queue's count of such buffers not yet taken.
     queue: Arc<AtomicUsize>,
-    /// Whether it has left the count.
+    /// The queue's count of those that wait for more than a compile, where it is one
+    /// ([`QueueCounts`]'s `held_whole`).
+    whole: Option<Arc<AtomicUsize>>,
+    /// Whether it has left the counts.
     released: AtomicBool,
 }
 
 impl Held {
-    /// Takes the buffer out of its queue's count, once.
+    /// Takes the buffer out of its queue's counts, once.
     fn release(&self) {
         if !self.released.swap(true, Ordering::AcqRel) {
+            if let Some(whole) = &self.whole {
+                whole.fetch_sub(1, Ordering::AcqRel);
+            }
             self.queue.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -1259,17 +1268,24 @@ fn submission_handler(
 /// keeps it and the queue's later buffers from being submitted before it is scheduled, as Metal
 /// submits a queue's buffers in order. It is counted at the buffer's begin, not its commit, so a
 /// buffer of the queue begun before this one commits (its lane walks several at once,
-/// [`super::lane`]) is behind it, as one begun after its commit is.
-fn hold(counts: &QueueCounts, waits: bool) -> (bool, Option<Arc<Held>>) {
+/// [`super::lane`]) is behind it, as one begun after its commit is. One that waits for a
+/// pipeline's compile alone (`compiles`) holds the queue so too, but keeps no buffer whole: last,
+/// whether this one is, as it or one before it waits for more.
+fn hold(counts: &QueueCounts, waits: bool, compiles: bool) -> (bool, Option<Arc<Held>>, bool) {
     let behind = counts.held.load(Ordering::Acquire) > 0;
-    let held = waits.then(|| {
+    let whole = waits || counts.held_whole.load(Ordering::Acquire) > 0;
+    let held = (waits || compiles).then(|| {
         counts.held.fetch_add(1, Ordering::AcqRel);
         Arc::new(Held {
             queue: Arc::clone(&counts.held),
+            whole: waits.then(|| {
+                counts.held_whole.fetch_add(1, Ordering::AcqRel);
+                Arc::clone(&counts.held_whole)
+            }),
             released: AtomicBool::new(false),
         })
     });
-    (behind, held)
+    (behind, held, whole)
 }
 
 /// The event ops of the op stream `ops`, in stream order: whether each signals (else it waits),
@@ -2343,7 +2359,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             let unmade = read.as_ref().is_none_or(|read| read.unmade);
             (read, unmade.then(|| Arc::clone(&counts.compiling)))
         });
-        let waits = take.pending_wait || (take.order.is_some() && counts.compiles());
+        let compiles = take.order.is_some() && counts.compiles();
+        let waits = take.pending_wait || compiles;
         let early = submitted.is_some() && !waits && counts.held.load(Ordering::Acquire) == 0;
         let mut answer = || {
             self.issue_ticket();
@@ -2391,7 +2408,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         *self.order_waits.borrow_mut() = order_waits;
         // Those GPU waits hold back none of its records, nor its queue ([`Line`]), and nor do the
         // fills of caches made at its begin: only an event's wait, or a deferred copy's, does.
-        let (behind, held) = hold(counts, follows || waits);
+        let (behind, held, whole) = hold(counts, follows || take.pending_wait, compiles);
         // A decode alone over device caches may post its completion at its decode.
         let ahead = (ahead_at_decode(&take))
             .filter(|_| uses.is_some() && self.sinks.ahead.is_some())
@@ -2416,6 +2433,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             first,
             held,
             behind,
+            whole,
             drain,
             ordered: take.video,
             completions: Arc::clone(&counts.completions),
@@ -2471,7 +2489,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             submitted,
             scheduled,
             held,
-            behind,
+            whole,
             drain,
             ordered,
             completions,
@@ -2521,7 +2539,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         // Committed in parts as it is walked, where it may be ([`super::split`]): a buffer of a
         // context whose walk is not ordered, that waits for no event and is behind none that does.
-        let mut split = (!ordered && held.is_none() && !behind)
+        let mut split = (!ordered && !whole)
             .then_some(self.context)
             .flatten()
             .map(|context| Splitting {
@@ -2947,7 +2965,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         drop(handed);
         // It holds its queue as the buffer would have.
-        let (_, held) = hold(counts, !events.waits.is_empty());
+        let (_, held, _) = hold(counts, !events.waits.is_empty(), false);
         if let Some(held) = &held {
             let held = Arc::clone(held);
             cb.add_submission_handler(Box::new(move || held.release()));
@@ -15363,6 +15381,56 @@ mod tests {
         assert!(ticket.lock().is_none());
         assert!(p.call_log().calls_to("split").is_empty());
         assert_eq!(p.world().committed().len(), 1, "its order not yet reached");
+    }
+
+    /// A command buffer that uses an IOSurface while a pipeline of its queue still compiles is
+    /// committed in parts as any other, with one `CB_SCHEDULED` and one `CB_COMPLETE`; one that
+    /// waits for an event is committed whole, and so is one behind it on its queue.
+    #[test]
+    fn a_surface_s_buffer_that_waits_for_a_compile_alone_is_committed_in_parts() {
+        let passes = [render_ops(), render_ops(), render_ops()].concat();
+        let Split {
+            p,
+            mut dec,
+            posted,
+            ..
+        } = splitting();
+        let device = p.device();
+        let compile = dec.compiling(1).expect("the queue is held");
+        let ops = [op(RGFX_OP_SURFACE_ORDER, &[]), passes.clone()].concat();
+        let message = command_buffer_message(312, 42, &ops);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        assert_eq!(p.call_log().calls_to("split").len(), 2);
+        assert_eq!(p.world().committed().len(), 3, "committed in its parts");
+        p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(
+            *posted.lock(),
+            [
+                (RGFX_EVT_CB_SCHEDULED, 312, RGFX_CB_OK),
+                (RGFX_EVT_CB_COMPLETE, 312, RGFX_CB_OK)
+            ]
+        );
+        drop(compile);
+        let counts = dec.queue_counts(1).expect("the queue is held");
+        let counts = [Arc::clone(&counts.held), Arc::clone(&counts.held_whole)];
+        let held = counts.each_ref().map(|c| c.load(Ordering::Acquire));
+        assert_eq!(held, [0, 0], "scheduled, it holds its queue no more");
+
+        // A buffer of its queue that waits for an event, not yet scheduled.
+        for count in &counts {
+            count.fetch_add(1, Ordering::AcqRel);
+        }
+        let message = command_buffer_message(313, 43, &passes);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        assert_eq!(p.call_log().calls_to("split").len(), 2, "behind it, whole");
+
+        let Split { p, mut dec, .. } = splitting();
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let ops = [event_op(RGFX_OP_WAIT_EVENT, 7, 1), passes].concat();
+        let message = command_buffer_message(314, 44, &ops);
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        assert!(p.call_log().calls_to("split").is_empty(), "it waits, whole");
     }
 
     /// While a command buffer's parts are out, a command buffer of another queue of its context,
