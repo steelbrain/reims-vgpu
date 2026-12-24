@@ -452,8 +452,15 @@ A VM is behind your host, the way your computers are behind your router. It reac
 and the machines on your network, but they can't reach it, except at a port you forward to it. It
 also can't find them by itself, so printers and file servers don't show up in its lists, and names
 that end in `.local` don't work. Use their IP addresses instead. AirPlay, Handoff, Sidecar and
-Continuity Camera don't work either, because they find your other devices the same way. AirDrop
-works only in some VMs with wireless on ([AirDrop](wireless.md#airdrop)).
+Continuity Camera don't work either, because they find your other devices the same way. An iPhone's
+Screen Mirroring to the VM is AirPlay too, so it doesn't work. AirDrop works only in some VMs with
+wireless on ([AirDrop](wireless.md#airdrop)).
+
+## Apple's iPhone Mirroring doesn't work in a VM
+
+The iPhone Mirroring app opens in an Intel Mac VM, but it says "Unable to Connect to iPhone". Apple
+allows it only on Macs with Apple silicon or a T2 chip. The app opens because the VM has the model
+of an iMac with a T2 chip, but the VM has no such chip.
 
 ## An Intel Mac VM's disk can still pause for a moment while macOS writes a lot of new data
 
@@ -543,6 +550,8 @@ VM](wireless.md)):
   for VMs you trust.
 - The guest can't connect to a Bluetooth device that your computer has connected. Disconnect it there
   first.
+- You can't connect an iPhone from its own Bluetooth list. When you tap the VM there, it says that
+  the VM isn't supported. People report the same with real Macs.
 - The guest's Bluetooth devices stop working while your computer's Bluetooth adapter is off or
   unplugged, and while you install the Bluetooth sharing service again. macOS shows Bluetooth as on
   meanwhile. They come back by themselves, often within seconds and at most about 5 minutes after
