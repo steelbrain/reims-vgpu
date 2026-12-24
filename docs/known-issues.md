@@ -786,8 +786,8 @@ move: when you lift them, scrolling stops at once, and pages don't stretch past 
 host it coasts and stretches.
 
 In the same three cases, the VM's window tells a touchpad from a mouse wheel by its steps: a wheel
-turns by whole lines, and fingers move by parts of one. If every step of a swipe is a whole number of
-lines, the guest takes it for a wheel and speeds it up, so the page goes much further than your
+turns by whole lines, and fingers move by parts of one. If every step of a swipe is a whole number
+of lines, the guest takes it for a wheel and speeds it up, so the page goes much further than your
 fingers. Most swipes have a step that isn't, and scroll as they should.
 
 On any host, swiping sideways scrolls sideways, but doesn't go back or forward in Safari or Chrome.
