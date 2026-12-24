@@ -217,9 +217,8 @@ pub fn choose(arg: &str, devices: &[HostDevice]) -> Result<Webcam> {
     let cams = cameras(devices);
     // As the settings hold it, without the device's name: a save reads back what it wrote, and is
     // refused where that is not what it was given.
-    let choice = |d: &HostDevice| {
-        Webcam::parse(&Webcam::Device(usb::choice_of(d, devices)).to_string())
-    };
+    let choice =
+        |d: &HostDevice| Webcam::parse(&Webcam::Device(usb::choice_of(d, devices)).to_string());
     if let Ok(w @ (Webcam::Off | Webcam::Default)) = written {
         return Ok(w);
     }
