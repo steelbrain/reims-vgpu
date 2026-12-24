@@ -7332,10 +7332,9 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   rewrites for no other reason than the last-vertex convention it draws, under
   the Apple and AMD settings, from its own indices, and GL's restart state and
   index are then the encoder's (`setPrimitiveRestartEnabled:index:`, sent for
-  each encoder under every settings). Metal restarts strips alone, so a list with
-  GL's restart index in it no longer restarts there, which GL asks for: it draws
-  the index as a vertex, as on every Apple silicon Mac (gl_cases'
-  restart-list; read from the renderer of macOS 26.7.2).
+  each encoder under every settings; read from the renderer of macOS 26.7.2).
+  Metal restarts strips alone, and GL's lists restart all the same: the M3 Max
+  passes gl_cases' restart-list (measured, macOS 27.0.1).
 - Whether GL's `GL_POINT` polygon mode goes to the encoder as
   `setTriangleFillMode:` 2, which no public `MTLTriangleFillMode` names. The
   Apple, AMD and Intel settings send it, and draw its points without
