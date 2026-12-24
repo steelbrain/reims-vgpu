@@ -32,8 +32,9 @@ computer's:
 - If your computer is on a Wi-Fi network, the VM shows that one.
 - If you join another network in the VM, your computer moves to it too. It saves the network, and may
   join it by itself later.
-- If you type a wrong password in the VM, macOS still joins the network when your computer is already
-  on it, or has its password saved. That opens no network your computer couldn't use anyway.
+- While your computer is on a network, the VM joins that same network without its password being
+  checked. A wrong password also joins a network whose password your computer has saved. Neither
+  opens a network your computer couldn't use anyway.
 - If you disconnect in the VM from a network you joined there, your computer disconnects too. A
   network your computer joined stays, and the VM is back on it, usually within a few seconds. It can
   take up to half a minute when macOS leaves it several times in a row, as after you log in on a slow
