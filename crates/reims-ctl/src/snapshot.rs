@@ -478,12 +478,10 @@ fn tags(disk: &Path) -> Result<Vec<String>> {
 /// Its price is a mark in the image while it is open: where QEMU ended without closing it, on a
 /// kill or a power cut, the next QEMU or qemu-img that opens it to write counts its clusters again
 /// first (block/qcow2.c, "Repair image if dirty"), and one that only reads it reads it as it is.
-/// So a disk without snapshots, which gains little, does without. So does one with a compressed
-/// cluster, which no disk of reims-ctl's has: once written again, its place is free at once,
-/// before the drive has the table that no longer names it. And so does one of version 2, where
+/// So a disk without snapshots, which gains little, does without. So does one of version 2, where
 /// QEMU refuses the option, and one that can't be read.
 pub fn counts_lazily(disk: &Path) -> bool {
-    qcow2::snapshots_and_no_compressed(disk).unwrap_or(false)
+    qcow2::v3_with_snapshots(disk).unwrap_or(false)
 }
 
 /// Deletes the internal snapshots reims-ctl kept in the qcow2 image at `disk`, a copy of another

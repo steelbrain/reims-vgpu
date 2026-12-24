@@ -982,13 +982,12 @@ flushes a boot. On NVMe it went on reading and writing during its flushes
 (4,870 to 17,485 commands a boot).
 
 A disk that holds a snapshot of `reims-ctl snapshot take` also has
-`lazy-refcounts=on`, unless a cluster of it is compressed
-(`crates/reims-ctl/src/snapshot.rs`, `counts_lazily`). Without it QEMU flushed
-the image's file twice for each of the guest's writes to a cluster the
-snapshot shares, with the guest's other reads and writes waiting. **Measured**
-on an NVMe SSD under btrfs (2026-12-23), QEMU's storage daemon with the disk
-as reims-ctl gives it, one run a way, the disk without a snapshot first and
-last:
+`lazy-refcounts=on` (`crates/reims-ctl/src/snapshot.rs`, `counts_lazily`).
+Without it QEMU flushed the image's file twice for each of the guest's writes
+to a cluster the snapshot shares, with the guest's other reads and writes
+waiting. **Measured** on an NVMe SSD under btrfs (2026-12-23), QEMU's storage
+daemon with the disk as reims-ctl gives it, one run a way, the disk without a
+snapshot first and last:
 
 | the disk | 4 KiB writes, one at a time | 512 KiB writes, 8 at a time | longest read beside these |
 |---|---|---|---|

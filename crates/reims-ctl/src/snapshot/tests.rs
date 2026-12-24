@@ -678,11 +678,11 @@ fn a_take_after_a_cut_off_one_frees_the_clusters_it_left_in_use() {
     assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
 
-/// A disk counts its clusters lazily once it holds a snapshot, and no longer once that is deleted.
-/// One with a compressed cluster never does, whether the disk or only its snapshot reads it, with
-/// extended L2 entries too; nor does one of version 2, a raw one, or one that isn't there.
+/// A disk counts its clusters lazily once it holds a snapshot, and no longer once that is deleted,
+/// with extended L2 entries or compressed clusters as without: its header alone is read. One of
+/// version 2 never does, nor a raw one, or one that isn't there.
 #[test]
-fn only_a_disk_with_snapshots_and_nothing_compressed_counts_lazily() {
+fn only_a_disk_with_snapshots_counts_lazily() {
     let env = Env::new("snap-lazy");
     let Some(img) = qemu_img_for(&env, "only_a_disk_with_snapshots") else {
         return;
@@ -716,17 +716,13 @@ fn only_a_disk_with_snapshots_and_nothing_compressed_counts_lazily() {
     let old = image("old.qcow2", &["-o", "compat=0.10"]);
     snapshot("-c", &old);
     assert!(!counts_lazily(&old));
-    for (name, args) in [
-        ("compressed.qcow2", &["-c"][..]),
-        ("both.qcow2", &["-c", "-o", "extended_l2=on"]),
-    ] {
-        let disk = image(name, args);
-        snapshot("-c", &disk);
-        assert!(!counts_lazily(&disk), "{name}");
-        // The disk's own clusters written again: the snapshot alone still has the old ones.
-        write_qcow2(&img, &disk, b'b');
-        assert!(!counts_lazily(&disk), "{name}");
-    }
+    let compressed = image("compressed.qcow2", &["-c"]);
+    assert!(!counts_lazily(&compressed));
+    snapshot("-c", &compressed);
+    assert!(counts_lazily(&compressed));
+    let header = env.root.join("header.qcow2");
+    std::fs::write(&header, &std::fs::read(&compressed).unwrap()[..104]).unwrap();
+    assert!(counts_lazily(&header));
 }
 
 /// A disk with snapshots counts its clusters lazily ([`counts_lazily`]), so where its QEMU was
