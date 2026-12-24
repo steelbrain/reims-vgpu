@@ -29,10 +29,10 @@
 //!   same [`crate::scroll::POINTS_PER_LINE`], and so one in whole lines right after it
 //!   ([`PRECISE_NS`]). Its notches glide there while no modifier is held; a key or a button down
 //!   ends the glide. Where the host says which scrolls are a touchpad's fingers' and when they
-//!   lift (a Wayland session, `super::super::fingers_scrolled`), the guest gets them as one
-//!   gesture, with its beginning and its end, and coasts on from the speed they lifted at
-//!   ([`Swipe`]), which the compositor leaves to its client. A key or a button down cancels a
-//!   gesture under way and ends the coast; the pointer leaving the window ends it with none.
+//!   lift (`super::super::fingers_scrolled`: a Wayland session, or an X server on libinput), the
+//!   guest gets them as one gesture, with its beginning and its end, and coasts on from the speed
+//!   they lifted at ([`Swipe`]), which either leaves to its client. A key or a button down cancels
+//!   a gesture under way and ends the coast; the pointer leaving the window ends it with none.
 //! - **Keys** by position ([`super::keymap`]), one down and one up each: the host's repeats are
 //!   dropped, since the guest repeats a held key itself. With no menu of the host's to drive,
 //!   every key goes to the guest while the window has the keyboard, and the window holds the
@@ -124,7 +124,7 @@ pub(crate) struct Wheel {
     /// The event's time, in ns (`timestamp`).
     pub(crate) at: u64,
     /// Whether a touchpad's fingers scrolled it, where the host says so
-    /// (`super::super::fingers_scrolled`, a Wayland session).
+    /// (`super::super::fingers_scrolled`).
     pub(crate) fingers: bool,
 }
 
@@ -454,7 +454,7 @@ impl Input {
     }
 
     /// The touchpad's fingers lifted at `at`, in ns: the guest's gesture ends, and coasts on at the
-    /// speed they had, which a Wayland compositor leaves to its client.
+    /// speed they had, which Linux's window systems leave to their client.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn fingers_lifted(&mut self, at: u64) {
         self.end_swipe(Some(at));

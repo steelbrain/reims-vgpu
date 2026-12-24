@@ -4368,13 +4368,17 @@ instead:
   |---|---|---|---|
   | macOS | the gesture's phases, and the system's own momentum with its phases | AppKit's `NSEvent` (`phase`, `momentumPhase`) | only arm64 guests run there, and get both through their virtual tablet, not through this kext |
   | Linux, Wayland | that the fingers scroll and that they lift (`wl_pointer.axis_source`, `axis_stop`); no momentum, which is left to the client | the protocol's text (`wayland.xml`, version 5). SDL 3.4.22 drops both events (read, `SDL_waylandevents.c`), so the window listens beside it (`native/linux/fingers.rs`) | the gesture, then the guest's own coast |
-  | Linux, X11 | distance alone, as SDL's event has it | read: SDL 3.4.22 sends on each change of the device's scroll valuators and nothing else (`SDL_x11xinput2.c`) | the distance |
+  | Linux, an X server's touchpad on libinput | that a touchpad scrolls (the driver's `libinput Tapping Enabled` property, which it gives no other device) and that the fingers lift (a scroll event whose valuators have not changed); no momentum | read, not run with fingers on a touchpad: the X server's libinput driver posts libinput's last event of a scroll as it is (`xf86libinput_handle_axis`), and GTK 3 takes it for the end. SDL 3.4.22 sends on each change of the valuators and nothing else (`SDL_x11xinput2.c`), so the window reads the events in SDL's hook ahead of it (`native/linux/x11_fingers.rs`) | the gesture, then the guest's own coast |
+  | Linux, XWayland, or an X server's touchpad on another driver | distance alone, as SDL's event has it | read: XWayland sends the event of the lift too, but shows every pointer as one device of its own, a wheel among them, without the property (`xwayland-input.c`) | the distance |
   | Windows | distance alone, as SDL's event has it | read: `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` carry an amount (`SDL_windowsevents.c`). That the system's coasting comes as more of them is taken from its documented behaviour: the lab's Windows host has no touchpad to measure with | the distance |
 
   The coast begins at the speed of the last 80 ms, and there is none where
   the fingers had stopped for 50 ms or went slower than 50 points a second.
-  Not done: some X servers' drivers may send an end SDL drops, which could
-  give an X11 host the gesture too.
+  A touchpad on an X server that has not sent a lift yet has its gesture
+  ended by a second without a scroll, with no coast, so that a driver that
+  never sends one leaves no fingers resting in the guest; the next scroll
+  begins another gesture. Once it has sent one, fingers rest as long as they
+  like.
 - **Compatibility.** A guest that does not send `SCROLL_DEVICES` (the arm64e
   kext, a kext built before it, the option ROM, Ambrosia's module) is sent no
   `SCROLL`, and its scrolling reaches the tablet as before. One that sends it

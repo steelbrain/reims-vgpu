@@ -58,7 +58,9 @@
 //!
 //! **X11's events** go through a hook of SDL's on Linux (`x11_event`): another client's grab of
 //! the keyboard, which SDL passes over, lifts what the focused window's input holds once the batch
-//! of events it came in has been handed over (`super::sdl`'s module doc).
+//! of events it came in has been handed over (`super::sdl`'s module doc). An X server's
+//! touchpad's scrolling says there when its fingers lift, which SDL drops
+//! (`super::super::x11_fingers_event`).
 //!
 //! **The window system** the windows open through on Linux is chosen as SDL's video starts, by the
 //! GPU of the sink of the window whose opening starts the UI thread (`crate::winsys`,
@@ -568,9 +570,12 @@ static KEYBOARD_TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// SDL's hook of every X11 event, on this thread, before SDL handles it (the module doc): a
 /// window's `FocusOut` in `NotifyGrab` mode, which SDL passes over as a global hot key's, marks
-/// the keyboard taken. Every event goes on to SDL.
+/// the keyboard taken, and a touchpad's scrolling tells of its fingers
+/// (`super::super::x11_fingers_event`). Every event goes on to SDL.
 #[cfg(target_os = "linux")]
 unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEvent) -> bool {
+    // SAFETY: SDL's event, with a generic one's data fetched, on the thread SDL runs on.
+    unsafe { super::super::x11_fingers_event(event.cast()) };
     // SAFETY: SDL hands an Xlib `XEvent`, a union whose every member starts with the event's type
     // and which is larger than a focus event, so a focus event's fields are in it.
     let focus = unsafe { &*event.cast::<FocusChange>() };

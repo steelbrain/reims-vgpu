@@ -10,7 +10,7 @@
 //! `super::plane`). SDL's thread reads the connection, which queues each event on its proxy's
 //! queue, this one's among them; [`take`] hands them to [`Fingers`] and waits for none. Where a
 //! step has no answer (SDL is not on Wayland, a call is missing, the seat's version is below 5),
-//! nothing is known of fingers and a touchpad's scrolling is its distance alone, as on X11.
+//! nothing is known of fingers here. An X server's scrolling is `super::x11_fingers`'s.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};

@@ -6,8 +6,8 @@
 //! borderless window's screen takes where SDL lists its own rate alone (`connectors`), a plane
 //! over a Wayland window that the compositor shows a presented surface's own buffer on (`plane`,
 //! on the timelines of `syncobj`), which a window's render thread asks for (`direct_plane`), where a
-//! touchpad's scrolling is in its gesture on Wayland (`fingers`), and Linux's names for the release
-//! chord's keys in the title ([`HOST_OS`]).
+//! touchpad's scrolling is in its gesture on Wayland (`fingers`) and on an X server
+//! (`x11_fingers`), and Linux's names for the release chord's keys in the title ([`HOST_OS`]).
 
 mod connectors;
 mod feedback;
@@ -15,15 +15,15 @@ mod fingers;
 mod plane;
 mod syncobj;
 mod winsys;
+mod x11_fingers;
 mod x11_steps;
 
 pub(super) use connectors::connector_rates;
 pub(super) use feedback::main_device_of as compositor_device;
-pub(super) use fingers::{
-    lifted as fingers_lifted, listen as listen_to_fingers, scrolled as fingers_scrolled,
-};
+pub(super) use fingers::listen as listen_to_fingers;
 pub(super) use plane::plane_of as direct_plane;
 pub(super) use winsys::window_system;
+pub(super) use x11_fingers::event as x11_fingers_event;
 pub(super) use x11_steps::ask_steps as ask_x11_steps;
 
 use crate::grab::HostOs;
@@ -31,3 +31,13 @@ use crate::grab::HostOs;
 /// The OS whose names the title gives the release chord's keys: Ctrl+Alt+Super, SDL's GUI key
 /// being the Super key on Linux.
 pub(super) const HOST_OS: HostOs = HostOs::Linux;
+
+/// Whether the scroll SDL hands over now is a touchpad's fingers', where the window system says so.
+pub(super) fn fingers_scrolled() -> bool {
+    fingers::scrolled() || x11_fingers::scrolled()
+}
+
+/// Whether the fingers lifted since it was last asked.
+pub(super) fn fingers_lifted() -> bool {
+    fingers::lifted() || x11_fingers::lifted()
+}

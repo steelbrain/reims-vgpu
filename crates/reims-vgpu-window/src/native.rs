@@ -25,7 +25,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 use linux::{
     HOST_OS, ask_x11_steps, compositor_device, connector_rates, direct_plane, fingers_lifted,
-    fingers_scrolled, listen_to_fingers, window_system,
+    fingers_scrolled, listen_to_fingers, window_system, x11_fingers_event,
 };
 #[cfg(target_os = "windows")]
 use windows::{HOST_OS, compositor_device, window_system};

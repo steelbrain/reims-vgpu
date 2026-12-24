@@ -876,7 +876,7 @@ pub(crate) fn full_screen_changed(shell: &mut Shell, entered: bool) {
 }
 
 /// Whether the wheel event handed over now is a touchpad's fingers', where the host says so
-/// (`super::super::fingers_scrolled`): on a Wayland session.
+/// (`super::super::fingers_scrolled`): on a Wayland session, or an X server on libinput.
 fn fingers_scrolled() -> bool {
     #[cfg(target_os = "linux")]
     return super::super::fingers_scrolled();

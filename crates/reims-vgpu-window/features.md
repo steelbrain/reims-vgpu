@@ -813,22 +813,28 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: native::sdl_thread::input::whole_lines_among_a_touchpad_s_parts_are_its_distance`,
   `test: native::macos::input::the_guest_s_own_devices_take_scrolling_where_they_scroll`,
   `manual` (a touchpad on a Linux host)
-- On a Mac, and on Linux under Wayland, the guest gets a touchpad's gesture as
-  it begins, goes on and ends, so a page stretches past its edge and springs
-  back. A Mac's own momentum follows it. A Wayland compositor sends none, so
-  the guest coasts on from the speed the fingers lifted at, until a key, a
-  button, another scroll or a captured pointer ends it; fingers that had
-  stopped leave nothing to coast, nor does a pointer that left the window
-  before they lifted, which ends the gesture. A sideways gesture moves pages and coasts,
-  but the guest gets it as no gesture, so a page doesn't stretch sideways and
-  a browser doesn't go back. On X11 and on Windows SDL's events carry
-  the distance alone, Windows' own coasting included, and so does the guest's
-  scrolling there (docs/known-issues.md; design.md, "Scrolling", has each
-  host's source). On Windows this is read from the code: the lab's Windows
-  host has no touchpad.
+- On a Mac, and on Linux under Wayland or on an X server whose touchpad is on
+  libinput, the guest gets a touchpad's gesture as it begins, goes on and
+  ends, so a page stretches past its edge and springs back. A Mac's own
+  momentum follows it. Linux's window systems send none, so the guest coasts
+  on from the speed the fingers lifted at, until a key, a button, another
+  scroll or a captured pointer ends it; fingers that had stopped leave
+  nothing to coast, nor does a pointer that left the window before they
+  lifted, which ends the gesture. On an X server a touchpad that has not said
+  yet that its fingers lift has its gesture ended by a second without a
+  scroll. A sideways gesture moves pages and coasts, but the guest gets it as
+  no gesture, so a page doesn't stretch sideways and a browser doesn't go
+  back. Through XWayland, on an X server's other touchpad drivers and on
+  Windows the guest's scrolling is the distance alone, Windows' own coasting
+  included (docs/known-issues.md; design.md, "Scrolling", has each host's
+  source). On Windows and on an X server this is read from the code: no
+  touchpad has been tried on either.
   `test: native::linux::fingers::the_fingers_lift_once_all_they_scrolled_has_stopped`,
   `test: native::linux::fingers::fingers_that_scroll_again_have_not_lifted`,
   `test: native::linux::fingers::a_pointer_that_left_leaves_no_gesture_behind`,
+  `test: native::linux::x11_fingers::an_event_of_no_distance_is_the_fingers_lift`,
+  `test: native::linux::x11_fingers::a_wheel_has_no_fingers_and_ends_a_touchpad_s_gesture`,
+  `test: native::linux::x11_fingers::a_gesture_whose_lift_never_comes_ends_by_itself`,
   `test: native::sdl_thread::input::a_touchpad_s_gesture_begins_goes_on_and_ends_with_its_speed`,
   `test: native::sdl_thread::input::a_pointer_that_leaves_ends_the_gesture`,
   `test: native::sdl_thread::input::a_gesture_that_stopped_does_not_coast`,
