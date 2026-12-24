@@ -499,13 +499,22 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 }
 
 // The capability bits WTLWireless reports (abi/NOTICE), which hold for any adapter: those that come
-// of a chip's or its firmware's features stay clear. The block is 0x18 bytes on macOS 15 and four
+// of a chip's or its firmware's features stay clear, but on macOS 26 for the two named here. Without
+// both, macOS finds no way into a network of WPA3 alone and says so to its user before it asks the
+// driver; the host's adapter does what they promise. The block is 0x18 bytes on macOS 15 and four
 // more on 26, which stay as the caller has them.
+static constexpr uint32_t kRwlnProtectedFrames = 48; // protected management frames
+static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
 inline void rwlnPutCapabilities(void *data)
 {
 	static constexpr uint8_t kBits[0x14] = {0x6f, 0xe6, 0x73, 0x04, 0, 0x41, 0x04, 0, 0x01, 0x02};
+	auto *bits = static_cast<uint8_t *>(data) + 4;
 	rwlnPut<uint32_t>(data, 0, 1);
-	memcpy(static_cast<uint8_t *>(data) + 4, kBits, sizeof(kBits));
+	memcpy(bits, kBits, sizeof(kBits));
+	if (RWLN_MACOS >= 26) {
+		bits[kRwlnProtectedFrames / 8] |= 1u << kRwlnProtectedFrames % 8;
+		bits[kRwlnPasswordKey / 8] |= 1u << kRwlnPasswordKey % 8;
+	}
 }
 
 // The adapter is there and on.

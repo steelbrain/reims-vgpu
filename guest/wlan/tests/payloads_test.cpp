@@ -168,6 +168,9 @@ void joins()
 	check(Request(1u << 12, 10, 9).read(j) && j.security == RWL_SECURITY_WPA3 &&
 	          j.key_kind == RWL_KEY_PASSWORD && j.key_length == 9,
 	      "WPA3's password");
+	check(Request(1u << 12 | 1u << 3, 10, 13).read(j) && j.security == RWL_SECURITY_WPA3 &&
+	          j.key_kind == RWL_KEY_PASSWORD && j.key_length == 13,
+	      "a network of WPA2 and WPA3 by its password");
 	check(!Request(1u << 0, 8, 32).read(j), "a company's login");
 	check(!Request(1u << 3, 8, 16).read(j), "a key of another length");
 	check(!Request(1u << 3, 1, 5).read(j), "WEP");
@@ -294,6 +297,10 @@ void link()
 	rwlnPutCapabilities(can.data());
 	check(can[0] == 1 && can[4] == 0x6f && can[0xd] == 0x02 && can[0x17] == 0, "what the adapter can do");
 	check(can[0x18] == 0xee && can[kIs.capabilities] == 0xee, "and nothing past macOS 15's block");
+	const auto does = [&](uint32_t bit) { return (can[4 + bit / 8] >> bit % 8 & 1) != 0; };
+	check(does(14) && !does(7) && !does(33), "WPA2, but no hotspot and none of WPA3's fast roaming");
+	check(does(48) == (RWLN_MACOS >= 26) && does(75) == (RWLN_MACOS >= 26),
+	      "WPA3's protected management frames and its password, on macOS 26");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }
