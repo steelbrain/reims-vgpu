@@ -638,6 +638,49 @@ fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {
 }
 
 #[test]
+fn a_scan_that_breaks_the_hosts_link_is_the_last_for_ten_minutes() {
+    let mut played = Played::on(true);
+    let up = [("InterfaceFlags", Arg::Word(0x1_0003))];
+    let lost = [("InterfaceFlags", Arg::Word(1))];
+    played.change(RADIO, DEVICE, &up);
+    played.reports();
+    // Asks for a scan after so many seconds, and says whether the radio was asked.
+    let asks = |played: &mut Played, seconds| {
+        played.now += Duration::from_secs(seconds);
+        played.follower.scan(None, played.now);
+        let (names, calls) = played.named();
+        let asked = names.iter().any(|name| name == "RequestScan");
+        if asked {
+            played.answer(&calls, "RequestScan", &[]);
+        }
+        asked
+    };
+    let ends = [("LastScan", Arg::Long(6000))];
+    // The host tells the scan's end before the link's.
+    assert!(asks(&mut played, 0));
+    played.change(RADIO, WIRELESS, &ends);
+    played.change(RADIO, DEVICE, &lost);
+    played.change(RADIO, DEVICE, &up);
+    assert_eq!(played.reports(), ["heard Attic Loft"], "and no end");
+    assert!(!asks(&mut played, 599) && asks(&mut played, 1));
+    // Or after it.
+    played.change(RADIO, DEVICE, &lost);
+    played.change(RADIO, WIRELESS, &ends);
+    played.change(RADIO, DEVICE, &up);
+    assert!(!asks(&mut played, 1199) && asks(&mut played, 1));
+    // The host's user ends the connection: the radio's state changes first. The next network's
+    // scans come as before, here half as rarely after one that broke nothing.
+    played.state(110, 39);
+    played.change(RADIO, DEVICE, &lost);
+    played.change(RADIO, WIRELESS, &ends);
+    played.change(RADIO, DEVICE, &up);
+    played.state(100, 0);
+    assert!(!asks(&mut played, 1199) && asks(&mut played, 1));
+    played.change(RADIO, WIRELESS, &ends);
+    assert!(!asks(&mut played, 599) && asks(&mut played, 1));
+}
+
+#[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);
     for _ in 0..3 {

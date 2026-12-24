@@ -136,40 +136,96 @@ impl<T: Word> Drop for Asker<T> {
 }
 
 /// While the host is on a network, its radio leaves the channel for each scan, and some lose the
-/// link by it: an MT7921 did again and again, and had it back 7 s later each time. macOS asks for
-/// scans at short intervals and in parts, so for this long after one it is answered with what is
-/// known.
+/// link by it: an MT7921 did by 10 scans of 11, and had it back 7 s later each time. macOS asks
+/// for scans at short intervals and in parts, so for this long after one it is answered with what
+/// is known.
 const SCANS_APART: Duration = Duration::from_secs(60);
+/// And for this long after one that broke the link, twice as long after the next, and so on. Each
+/// one that does not break it halves the time again, so that a link lost by chance is made up for.
+const BROKEN_APART: Duration = Duration::from_secs(10 * 60);
+const BROKEN_APART_MAX: Duration = Duration::from_secs(4 * 60 * 60);
+/// A link that breaks this long after a scan's end was broken by it: which of the two a host tells
+/// first is not known.
+const BREAKS_WITHIN: Duration = Duration::from_secs(2);
+
+/// What became of the last scan for the guest while the host was on a network.
+enum Last {
+    Runs,
+    Ended(Instant),
+    /// It broke the host's link.
+    Broke,
+}
 
 /// When the radio scans for the guest.
-#[derive(Default)]
 pub(super) struct Scans {
+    /// How long the radio is left alone after a scan while the host is on a network.
+    apart: Duration,
     /// When the radio was last asked for a scan or ended one, whoever wanted it.
     scanned: Option<Instant>,
-    /// The names the radio was asked to look for in the last [`SCANS_APART`], and when.
+    /// The names the radio was asked to look for in the time `apart`, and when.
     sought: Vec<(Name, Instant)>,
-    /// A scan has been answered with what is known, which the log says once.
+    last: Option<Last>,
+    /// What the log says once: a scan has been answered with what is known, and one has broken
+    /// the host's link.
     spared: bool,
+    broke: bool,
+}
+
+impl Default for Scans {
+    fn default() -> Scans {
+        Scans {
+            apart: SCANS_APART,
+            scanned: None,
+            sought: Vec::new(),
+            last: None,
+            spared: false,
+            broke: false,
+        }
+    }
 }
 
 impl Scans {
     /// The radio has ended a scan, whoever wanted it.
     pub(super) fn ended(&mut self, now: Instant) {
         self.scanned = Some(now);
+        if matches!(self.last, Some(Last::Runs)) {
+            self.last = Some(Last::Ended(now));
+        }
+    }
+
+    /// The host's link has broken, which neither its user nor the guest asked for.
+    pub(super) fn broken(&mut self, now: Instant) {
+        let by_it = match self.last {
+            Some(Last::Runs) => true,
+            Some(Last::Ended(end)) => now.duration_since(end) <= BREAKS_WITHIN,
+            Some(Last::Broke) | None => false,
+        };
+        if !by_it {
+            return;
+        }
+        self.last = Some(Last::Broke);
+        self.apart = (2 * self.apart).clamp(BROKEN_APART, BROKEN_APART_MAX);
+        if !std::mem::replace(&mut self.broke, true) {
+            log::info!(target: "reims_vgpu::station",
+                "station: a scan for the guest broke the host's Wi-Fi link: it scans for the guest \
+                 much less often while the host is on a network");
+        }
     }
 
     /// The radio did not take the last scan, or is another now: the next is asked for again.
     pub(super) fn forget(&mut self) {
         self.scanned = None;
         self.sought.clear();
+        self.last = None;
     }
 
     /// Whether the radio is to scan for the guest, which then counts as asked for. Where not, the
-    /// answer is what is known. While the host is `on` a network that is so for [`SCANS_APART`]
-    /// after the last scan, unless the name is one that was neither `heard` nor looked for in that
-    /// time: a person who joins a network that hides its name does not wait.
+    /// answer is what is known. While the host is `on` a network that is so for [`SCANS_APART`] or
+    /// longer after the last scan, unless the name is one that was neither `heard` nor looked for
+    /// in that time: a person who joins a network that hides its name does not wait.
     pub(super) fn due(&mut self, on: bool, name: Option<&Name>, heard: bool, now: Instant) -> bool {
-        let recent = |then: Instant| now.duration_since(then) < SCANS_APART;
+        let apart = self.apart;
+        let recent = |then: Instant| now.duration_since(then) < apart;
         self.sought.retain(|(_, sought)| recent(*sought));
         let new = name.is_some_and(|name| {
             let sought = self.sought.iter().any(|(sought, _)| sought == name);
@@ -182,6 +238,10 @@ impl Scans {
             }
             return false;
         }
+        if matches!(self.last, Some(Last::Runs | Last::Ended(_))) {
+            self.apart = (self.apart / 2).max(SCANS_APART);
+        }
+        self.last = on.then_some(Last::Runs);
         self.scanned = Some(now);
         self.sought.extend(name.map(|name| (name.clone(), now)));
         true
@@ -289,6 +349,111 @@ pub(super) fn coding(generation: Generation, width: u16, kbps: u32) -> (u8, u8) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const fn minutes(minutes: u64) -> Duration {
+        Duration::from_secs(60 * minutes)
+    }
+
+    /// Measured on an MT7921 whose host was on a network: when macOS asked for each scan, by the
+    /// second, and when the scan broke the link where it did, or else ended. It broke by 11.
+    #[test]
+    fn a_radio_that_loses_its_link_by_each_scan_loses_it_once() {
+        const ASKED: [(f64, bool, f64); 23] = [
+            (52.4, true, 58.3),
+            (58.3, false, 64.9),
+            (64.9, false, 77.9),
+            (80.9, true, 88.2),
+            (88.3, false, 92.4),
+            (92.4, false, 97.8),
+            (102.1, true, 109.8),
+            (109.8, false, 116.2),
+            (116.3, false, 129.0),
+            (133.3, true, 138.6),
+            (138.7, false, 145.1),
+            (145.2, true, 154.0),
+            (158.4, false, 160.6),
+            (160.6, true, 169.5),
+            (169.6, false, 177.1),
+            (181.4, true, 186.5),
+            (195.1, true, 199.5),
+            (199.6, false, 206.1),
+            (210.5, true, 215.9),
+            (216.0, false, 222.5),
+            (222.6, true, 230.9),
+            (235.2, false, 237.4),
+            (237.4, true, 248.1),
+        ];
+        let start = now();
+        let at = |second| start + Duration::from_secs_f64(second);
+        // The scan's end is told before the link's or after it.
+        for end_first in [true, false] {
+            let mut scans = Scans::default();
+            let (mut asked, mut broken) = (0, 0);
+            for (ask, breaks, end) in ASKED {
+                if !scans.due(true, None, false, at(ask)) {
+                    continue;
+                }
+                asked += 1;
+                if end_first {
+                    scans.ended(at(end));
+                }
+                if breaks {
+                    broken += 1;
+                    scans.broken(at(end));
+                }
+                if !end_first {
+                    scans.ended(at(end));
+                }
+            }
+            assert_eq!((asked, broken), (1, 1));
+        }
+    }
+
+    /// Asks at each minute from `now` on until a scan is due, and says after how many.
+    fn wait(scans: &mut Scans, now: &mut Instant) -> u64 {
+        let mut waited = 0;
+        while !scans.due(true, None, false, *now) {
+            *now += minutes(1);
+            waited += 1;
+        }
+        waited
+    }
+
+    #[test]
+    fn each_scan_that_breaks_the_link_doubles_the_wait_and_each_other_one_halves_it() {
+        let mut scans = Scans::default();
+        let mut time = now();
+        assert_eq!(wait(&mut scans, &mut time), 0);
+        for minutes in [10, 20, 40, 80, 160, 240, 240] {
+            scans.broken(time);
+            assert_eq!(wait(&mut scans, &mut time), minutes);
+        }
+        for minutes in [240, 120, 60, 30, 15] {
+            scans.ended(time);
+            assert_eq!(wait(&mut scans, &mut time), minutes);
+        }
+        // What nobody has asked the radio about before is looked for at once.
+        let name = Name::new(b"Cellar").unwrap();
+        assert!(scans.due(true, Some(&name), false, time));
+        assert!(!scans.due(true, Some(&name), false, time + minutes(1)));
+        // And a host on no network scans each time.
+        assert!(scans.due(false, None, false, time) && scans.due(false, None, false, time));
+    }
+
+    #[test]
+    fn a_link_that_breaks_by_itself_makes_no_scan_wait() {
+        let mut scans = Scans::default();
+        let mut time = now();
+        scans.broken(time);
+        assert!(scans.due(true, None, false, time));
+        scans.ended(time);
+        scans.broken(time + Duration::from_secs(3));
+        assert_eq!(wait(&mut scans, &mut time), 1);
+        // One that began on no network has no link to break.
+        assert!(scans.due(false, None, false, time));
+        scans.broken(time);
+        assert_eq!(wait(&mut scans, &mut time), 1);
+    }
 
     #[test]
     fn channels_of_the_three_bands() {

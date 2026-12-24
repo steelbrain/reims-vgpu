@@ -211,6 +211,8 @@ pub(super) struct Follower {
     /// good, but waits longer each time a join fails.
     addressless: Vec<Name>,
     quality: Option<Instant>,
+    /// The host's Wi-Fi link is up ([`Follower::linked`]).
+    link: bool,
     scan: Option<Scan>,
     scans: Scans,
     join: Option<Joining>,
@@ -247,6 +249,7 @@ impl Follower {
             early: None,
             addressless: Vec::new(),
             quality: None,
+            link: false,
             scan: None,
             scans: Scans::default(),
             join: None,
@@ -755,6 +758,11 @@ impl Follower {
             return;
         }
         self.choose();
+        // A link its user ends, or that makes way for another, has the radio's state change first.
+        let had = std::mem::replace(&mut self.link, self.linked());
+        if had && !self.link && self.device("State") == CONNECTED {
+            self.scans.broken(now);
+        }
         if let Some(Joining {
             step: Step::Answered,
             active: Some(active),

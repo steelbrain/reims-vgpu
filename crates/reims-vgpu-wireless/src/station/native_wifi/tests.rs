@@ -428,6 +428,23 @@ fn a_host_on_a_network_scans_for_the_guest_once_a_minute_at_most() {
 }
 
 #[test]
+fn a_scan_that_breaks_the_hosts_link_is_the_last_for_ten_minutes() {
+    // The link is lost, and the host's user ends it.
+    for (reason, waits) in [(LOST, 10), (0, 1)] {
+        let mut played = Played::on(true);
+        played.scan();
+        assert_eq!(played.asked(), ["scan"]);
+        played.ended("Attic", reason);
+        played.connected("Attic", "Attic", Mode::Auto);
+        for minute in 1..=waits {
+            played.now += Duration::from_secs(60);
+            played.scan();
+            assert_eq!(played.asked().len(), usize::from(minute == waits));
+        }
+    }
+}
+
+#[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);
     for _ in 0..3 {

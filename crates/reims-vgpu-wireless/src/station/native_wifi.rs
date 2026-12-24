@@ -19,7 +19,7 @@
 //!
 //! **A scan** is the radio's own once a minute at most while the host is on a network, and else
 //! answered with the networks Windows knows (`host`'s `Scans`): a scan costs some radios their
-//! link, which was measured on a Linux host alone.
+//! link, which was measured on a Linux host alone. Where one does here, the next waits much longer.
 //!
 //! **Which radio.** The first, a connected one before an idle one. It is kept while it is there,
 //! unless it is idle and another is connected.

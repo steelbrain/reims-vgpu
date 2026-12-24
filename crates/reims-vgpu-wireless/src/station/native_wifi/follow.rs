@@ -402,7 +402,7 @@ impl Follower {
                 }
             }
             Notice::Completed(attempt) => self.completed(&attempt, now),
-            Notice::Disconnected(attempt) => self.disconnected(&attempt),
+            Notice::Disconnected(attempt) => self.disconnected(&attempt, now),
             Notice::Came => {}
             Notice::Went => {
                 self.lose();
@@ -483,7 +483,7 @@ impl Follower {
         }
     }
 
-    fn disconnected(&mut self, attempt: &Attempt) {
+    fn disconnected(&mut self, attempt: &Attempt, now: Instant) {
         let Some(told) = &self.told else {
             return;
         };
@@ -494,7 +494,9 @@ impl Follower {
         self.down();
         if !ours {
             self.earlier = None;
-            if !is_loss(attempt.reason) {
+            if is_loss(attempt.reason) {
+                self.scans.broken(now);
+            } else {
                 self.report(Report::Left);
             }
         }
