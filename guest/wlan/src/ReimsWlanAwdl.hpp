@@ -127,7 +127,6 @@ private:
 	IOSkywalkTxCompletionQueue *sentQueue;
 	IOSkywalkRxCompletionQueue *receivedQueue;
 	IOTimerEventSource *passTimer, *windowTimer, *retryTimer, *reportTimer;
-	IO80211DynamicBufferPool *heardPool; // made once, and kept: the family gives its buffers back late
 
 	IOSkywalkPacket *sent[kDepth]; // copied to the device and not yet given back to macOS
 	uint32_t sentCount;

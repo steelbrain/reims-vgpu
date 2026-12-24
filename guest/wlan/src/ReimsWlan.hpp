@@ -25,6 +25,7 @@
 #include "abi/macos13/IO80211Controller.h"
 #endif
 
+class IO80211DynamicBufferPool;
 class ReimsWlanAwdl;
 class ReimsWlanInterface;
 
@@ -73,6 +74,9 @@ public:
 	// macOS asks for its AWDL interface, under an address of its own: the interface's name.
 	IOReturn makeAwdl(const uint8_t address[6], char *name, size_t size);
 	void dropAwdl();
+	// The buffers of the frames AWDL hears, under the gate. They are the adapter's, one pool for all
+	// the interfaces macOS makes and ends, and kept: the family gives them back late.
+	IO80211DynamicBufferPool *awdlHeard();
 	void interrupted(); // the device interrupted, for either of its sides
 #endif
 
@@ -101,6 +105,7 @@ private:
 #if RWLN_AWDL
 	ReimsWlanAwdl *awdl;
 	bool awdlGoes; // its rings are being freed
+	IO80211DynamicBufferPool *heardPool;
 #endif
 
 	uint32_t power;     // as macOS last set it

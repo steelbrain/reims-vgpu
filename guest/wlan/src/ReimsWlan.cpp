@@ -435,6 +435,18 @@ void ReimsWlan::dropAwdl()
 		gone->release();
 }
 
+IO80211DynamicBufferPool *ReimsWlan::awdlHeard()
+{
+	if (!heardPool) {
+		IO80211BufferPoolOptions options = {};
+		options.buffers = 32;
+		options.size = RWL_AWDL_BODY_MAX;
+		options.name = "ReimsWlanAwdl";
+		heardPool = IO80211DynamicBufferPool::withOptions(&options);
+	}
+	return heardPool;
+}
+
 void ReimsWlan::interrupted()
 {
 	if (awdl)

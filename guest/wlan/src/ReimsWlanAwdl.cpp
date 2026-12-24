@@ -529,13 +529,7 @@ void ReimsWlanAwdl::onFrame(const RwlHeader &header)
 		counters.bad++;
 		return;
 	}
-	if (!heardPool) {
-		IO80211BufferPoolOptions options = {};
-		options.buffers = 32;
-		options.size = RWL_AWDL_BODY_MAX;
-		options.name = "ReimsWlanAwdl";
-		heardPool = IO80211DynamicBufferPool::withOptions(&options);
-	}
+	IO80211DynamicBufferPool *const heardPool = controller->awdlHeard();
 	IO80211Buffer *const buffer = heardPool ? heardPool->getBuffer() : nullptr;
 	if (!buffer) {
 		counters.unheld++;
