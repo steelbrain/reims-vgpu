@@ -3802,7 +3802,7 @@ fn wireless_field(on: bool, os: Os) -> Field {
              15 and 26, or in an arm64 VM's 14.6.1, 15.6.1 and 26.6.2, where NetworkManager runs \
              it, and in x86-64 VMs Bluetooth through a sharing service, which reims-ctl offers to \
              install where it is missing, and with it AirDrop in macOS 11.7.11, 12.7.6, 13.7.8, \
-             14.8.9, 15.8.2, 15.8.5 and 26.7.2, where the Wi-Fi card can do it."
+             14.8.9, 14.8.10, 15.8.2, 15.8.5 and 26.7.2, where the Wi-Fi card can do it."
         }
     };
     Field::toggle("wireless", "Wireless", on, help)
