@@ -46,7 +46,7 @@ class ReimsWlanAwdl : public RwlnAwdlBase {
 	OSDeclareDefaultStructors(ReimsWlanAwdl)
 
 public:
-	static constexpr uint32_t kRole = 6; // of an AWDL interface, as macOS numbers them
+	static constexpr uint32_t kInterfaceRole = 6; // of an AWDL interface, as macOS numbers them
 	// Made and attached to its controller, for an address macOS gave; not registered yet.
 	static ReimsWlanAwdl *withController(ReimsWlan *controller, RwlnSide *side,
 	                                     const uint8_t address[6]);
@@ -139,6 +139,8 @@ private:
 #else
 	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
 	mbuf_t packetOf(const uint8_t *bytes, uint32_t length);
+	bool sendTaken(); // false: the device has no room for all of them
+	void giveBackTaken();
 #endif
 	void completeSent();
 	void restartTransmit();
@@ -179,6 +181,13 @@ private:
 	IOSkywalkPacket *sent[kDepth]; // copied to the device and not yet given back to macOS
 #endif
 	uint32_t sentCount; // of them; macOS 13's go back at once
+#if !RWLN_SKYWALK
+	// Taken from the family's queues, in their order, and not given to the device yet.
+	static constexpr uint32_t kOfOneClass = 8, kForGroups = 8;
+	static constexpr uint32_t kTaken = 4 * kOfOneClass + kForGroups;
+	mbuf_t takenFrames[kTaken];
+	uint32_t takenAt, takenCount;
+#endif
 	bool stalled; // the submission queue waits for room
 
 	bool published, enabled;

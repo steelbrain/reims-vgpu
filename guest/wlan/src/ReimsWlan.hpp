@@ -201,6 +201,7 @@ public:
 	                                  void *data) override;
 	IO80211VirtualInterface *createVirtualInterface(ether_addr *address, uint32_t role) override;
 	IOReturn setVirtualHardwareAddress(IO80211VirtualInterface *which, ether_addr *address) override;
+	IOReturn requestPacketTx(void *which, uint32_t count) override; // it has frames to send
 	IOReturn enableVirtualInterface(IO80211VirtualInterface *which) override;
 	IOReturn disableVirtualInterface(IO80211VirtualInterface *which) override;
 

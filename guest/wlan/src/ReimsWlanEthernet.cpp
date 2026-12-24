@@ -260,8 +260,12 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 	void *const room = IOMallocZero(kRwlnBlockMax);
 	if (!room)
 		return ENOMEM;
-	// What sets something with an answer is copied both ways.
-	const IOReturn result = rwlnInBlock(data, size, set && !block->back, room, [this, number, set](void *own) {
+#if RWLN_AWDL
+	const bool in = set && number != kMakeInterface; // which has an answer too, and is copied both ways
+#else
+	const bool in = set;
+#endif
+	const IOReturn result = rwlnInBlock(data, size, in, room, [this, number, set](void *own) {
 		return take(number, set, own);
 	});
 	if (!powerSet && interface && result != EOPNOTSUPP) // which refuse() lists
@@ -288,7 +292,7 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 #if RWLN_AWDL
 	case kMakeInterface: { // the address it is to have, its kind, and room for the name it got
 		auto *const bytes = static_cast<uint8_t *>(data);
-		if (!set || rwlnGet<uint32_t>(data, 0x0c) != ReimsWlanAwdl::kRole)
+		if (!set || rwlnGet<uint32_t>(data, 0x0c) != ReimsWlanAwdl::kInterfaceRole)
 			break;
 		return rwlnErrnoOf(makeAwdl(bytes + 4, reinterpret_cast<char *>(bytes) + 0x10, 15));
 	}

@@ -21,7 +21,6 @@ struct RwlnBlock {
 	uint16_t number;
 	uint16_t get, set; // 0 where the kext does not take the request that way
 	bool bare;         // it sets something with no data to read, and may come with no block
-	bool back = false; // what it sets has an answer in the same block
 };
 
 // A Wi-Fi driver of these releases keeps a scan's result itself: its block has room for the
@@ -60,7 +59,7 @@ static constexpr RwlnBlock kRwlnBlocks[] = {
     {0x67, 0x48c, 0, false}, // CURRENT_NETWORK
 #endif
 #if RWLN_AWDL
-    {0x5e, 0, 0x20, false, true}, // VIRTUAL_IF_CREATE, which gets the new interface's name
+    {0x5e, 0, 0x20, false}, // VIRTUAL_IF_CREATE, which gets the new interface's name
 #endif
     {0x9c, 0x20, 0, false},  // LINK_CHANGED_EVENT_DATA
     {0xc3, 0x14, 0, false},  // MCS_VHT

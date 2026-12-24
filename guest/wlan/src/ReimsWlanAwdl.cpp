@@ -79,7 +79,7 @@ ReimsWlanAwdl *ReimsWlanAwdl::withController(ReimsWlan *controller, RwlnSide *si
 	memcpy(made->role.master, address, 6);
 	memcpy(made->role.top, address, 6);
 	// Its own requests come from here on. macOS 13's family attaches what it had made itself.
-	if (!made->init(controller, &own, kRole, "awdl")
+	if (!made->init(controller, &own, kInterfaceRole, "awdl")
 #if RWLN_SKYWALK
 	    || !made->attach(controller)
 #endif
@@ -226,6 +226,8 @@ void ReimsWlanAwdl::unpublish()
 		while (sentCount && sentQueue &&
 		       sentQueue->enqueuePackets(&sent[sentCount - 1], 1, 0) == kIOReturnSuccess)
 			sentCount--;
+#else
+		giveBackTaken();
 #endif
 		sentCount = 0;
 		return kIOReturnSuccess;
@@ -448,8 +450,12 @@ bool ReimsWlanAwdl::takeFrames()
 	}
 	if (ring.giveBack())
 		side->ring(1u << RWL_RING_RECEIVE);
+#if RWLN_SKYWALK // macOS 13's family sees it itself
 	if (IO80211PeerManager *const peers = one ? getPeerManager() : nullptr)
 		peers->setLastUnicastRxLinkActivity(uptime());
+#else
+	(void)one;
+#endif
 	return more;
 }
 

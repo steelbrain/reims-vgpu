@@ -16,6 +16,8 @@
 #include "RwlnBlocks.hpp"
 
 #include <IOKit/IOLib.h>
+#include <net/ethernet.h>
+#include <net/kpi_interface.h>
 #include <string.h>
 #include <sys/errno.h>
 
@@ -23,7 +25,7 @@
 
 IO80211VirtualInterface *ReimsWlan::createVirtualInterface(ether_addr *address, uint32_t role)
 {
-	if (role != ReimsWlanAwdl::kRole)
+	if (role != ReimsWlanAwdl::kInterfaceRole)
 		return IO80211Controller::createVirtualInterface(address, role);
 	return address ? ReimsWlanAwdl::withController(this, &device.awdl, address->octet) : nullptr;
 }
@@ -48,7 +50,7 @@ IOReturn ReimsWlan::makeAwdl(const uint8_t address[6], char *name, size_t size)
 		// The family has createVirtualInterface() make it, attaches it and makes its network
 		// interface.
 		IO80211VirtualInterface *made = nullptr;
-		if (!attachVirtualInterface(&made, &own, ReimsWlanAwdl::kRole, false) || !made) {
+		if (!attachVirtualInterface(&made, &own, ReimsWlanAwdl::kInterfaceRole, false) || !made) {
 			device.awdl.drop();
 			return kIOReturnError;
 		}
@@ -94,6 +96,8 @@ void ReimsWlan::dropAwdl()
 	ReimsWlanAwdl *const gone = awdl;
 	if (gone) {
 		gone->unpublish();
+		if (!gone->isInactive())
+			detachVirtualInterface(gone, false);
 		device.awdl.drop();
 		loop->runAction(
 		    [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
@@ -113,23 +117,37 @@ void ReimsWlan::interrupted()
 		awdl->serviceSoon();
 }
 
+// On the family's gate, which is the adapter's work loop's.
+IOReturn ReimsWlan::requestPacketTx(void *which, uint32_t count)
+{
+	if (!awdl || which != static_cast<IO80211VirtualInterface *>(awdl))
+		return IO80211Controller::requestPacketTx(which, count);
+	awdl->send();
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlan::setVirtualHardwareAddress(IO80211VirtualInterface *which, ether_addr *address)
+{
+	ReimsWlanAwdl *const own = OSDynamicCast(ReimsWlanAwdl, which);
+	return own && address ? own->setAddress(*address) : kIOReturnUnsupported;
+}
+
 IOReturn ReimsWlan::enableVirtualInterface(IO80211VirtualInterface *which)
 {
-	const IOReturn result = IO80211Controller::enableVirtualInterface(which);
-	if (ReimsWlanAwdl *const own = OSDynamicCast(ReimsWlanAwdl, which)) {
-		own->setEnabled(true);
-		return kIOReturnSuccess;
-	}
-	return result;
+	ReimsWlanAwdl *const own = OSDynamicCast(ReimsWlanAwdl, which);
+	if (!own)
+		return IO80211Controller::enableVirtualInterface(which);
+	own->setEnabled(true);
+	return kIOReturnSuccess;
 }
 
 IOReturn ReimsWlan::disableVirtualInterface(IO80211VirtualInterface *which)
 {
-	if (ReimsWlanAwdl *const own = OSDynamicCast(ReimsWlanAwdl, which)) {
-		own->setEnabled(false);
-		return kIOReturnSuccess;
-	}
-	return IO80211Controller::disableVirtualInterface(which);
+	ReimsWlanAwdl *const own = OSDynamicCast(ReimsWlanAwdl, which);
+	if (!own)
+		return IO80211Controller::disableVirtualInterface(which);
+	own->setEnabled(false);
+	return kIOReturnSuccess;
 }
 
 // The requests of awdl0, as apple80211Request() takes the station's: in a block of the kext's own,
@@ -152,7 +170,8 @@ IOReturn ReimsWlan::apple80211VirtualRequest(uint32_t command, int number,
 		of->refuse(number, set);
 		return EFAULT;
 	}
-	const size_t size = set ? block->set : block->get;
+	// The family asks what the adapter can do as it makes the interface, with a block on its stack.
+	const size_t size = station ? kRwlnCapabilitiesTold : set ? block->set : block->get;
 	void *const room = IOMallocZero(kRwlnBlockMax);
 	if (!room)
 		return ENOMEM;
@@ -190,6 +209,8 @@ void ReimsWlanAwdl::setEnabled(bool now)
 			serviceSoon();
 		} else {
 			stopOutputQueues();
+			giveBackTaken();
+			stalled = false;
 		}
 		return kIOReturnSuccess;
 	});
@@ -267,7 +288,9 @@ bool ReimsWlanAwdl::deliver(const uint8_t *frame, uint32_t length)
 	mbuf_t made = packetOf(frame, length);
 	if (!made)
 		return false;
-	inputPacket(made, nullptr);
+	// What the family is told of a frame beside it, with nothing in it.
+	alignas(8) uint8_t about[0x80] = {};
+	inputPacket(made, reinterpret_cast<packet_info_tag *>(about));
 	return true;
 }
 
@@ -307,7 +330,86 @@ void ReimsWlanAwdl::restartTransmit()
 	send();
 }
 
-// The family's queues are not taken from yet: what macOS sends stays in them.
-void ReimsWlanAwdl::send() {}
+// Those taken last, as far as the device has room for them: each is copied, and goes back to the
+// family at once.
+bool ReimsWlanAwdl::sendTaken()
+{
+	RwlnProducer &ring = side->transmit;
+	const bool carries = on && side->running();
+	for (; takenAt < takenCount; takenAt++) {
+		if (carries && ring.room() == 0)
+			break;
+		mbuf_t const frame = takenFrames[takenAt];
+		const size_t length = mbuf_pkthdr_len(frame);
+		const bool sends = carries && length >= RWL_FRAME_MIN && length <= RWL_FRAME_MAX &&
+		                   mbuf_copydata(frame, 0, length, side->transmitBuffer(ring.slot())) == 0;
+		if (sends) {
+			if (!(side->transmitBuffer(ring.slot())[0] & 1))
+				counters.sentToOne++;
+			ring.filled(static_cast<uint32_t>(length));
+			counters.sent++;
+		} else {
+			counters.dropped++;
+		}
+		reportTransmitStatus(frame, sends ? 0 : ENXIO, nullptr);
+	}
+	if (ring.publish())
+		side->ring(1u << RWL_RING_TRANSMIT);
+	return takenAt == takenCount;
+}
+
+// Takes what waits in the family's queues, in runs, until there is nothing more or no room for it.
+void ReimsWlanAwdl::send()
+{
+	if (!enabled || stalled)
+		return;
+	for (;;) {
+		if (!sendTaken()) {
+			// It goes on once the device has taken some, which it interrupts for.
+			stalled = true;
+			if (side->transmit.waitForRoom())
+				serviceSoon();
+			return;
+		}
+		TxPacketRequest request = {};
+		request.frames = kTaken;
+		request.unicast = 4 * kOfOneClass;
+		request.multicast = kForGroups;
+		for (uint32_t i = 0; i < 4; i++)
+			request.classes[i] = kOfOneClass;
+		dequeueTxPackets(&request);
+		takenAt = takenCount = 0;
+		for (__mbuf *list : request.lists) {
+			while (list) {
+				mbuf_t const frame = list;
+				list = mbuf_nextpkt(frame);
+				mbuf_setnextpkt(frame, nullptr);
+				if (takenCount < kTaken)
+					takenFrames[takenCount++] = frame;
+				else // more than were asked for
+					reportTransmitStatus(frame, ENXIO, nullptr);
+			}
+		}
+		if (takenCount == 0)
+			return;
+	}
+}
+
+// What was taken and not sent goes back as not sent.
+void ReimsWlanAwdl::giveBackTaken()
+{
+	for (; takenAt < takenCount; takenAt++)
+		reportTransmitStatus(takenFrames[takenAt], ENXIO, nullptr);
+	takenAt = takenCount = 0;
+}
+
+IOReturn ReimsWlanAwdl::setAddress(ether_addr &address)
+{
+	const IOReturn result = setMacAddress(address);
+	return result != kIOReturnSuccess ? result
+	       : ifnet_set_lladdr(getIfnet(), address.octet, sizeof(address.octet)) == 0
+	           ? kIOReturnSuccess
+	           : kIOReturnError;
+}
 
 #endif

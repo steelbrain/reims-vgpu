@@ -21,11 +21,24 @@
 
 #include <sys/kpi_mbuf.h>
 
-struct TxPacketRequest;
 struct ifnet_init_eparams;
 struct packet_info_tag;
 struct packet_info_tx;
 class IO80211PeerManager;
+enum IOMbufServiceClass : uint32_t;
+
+// What an adapter asks an interface's queues for, and is given: how many frames in all, how many of
+// them for one peer and how many for a group, and of the first how many of each of the four classes
+// of traffic. Afterwards each class has the number of its frames, and its list has them, each on
+// the one before; those for a group are in the first list.
+struct TxPacketRequest {
+	uint16_t field_00;
+	uint16_t frames, unicast, multicast;
+	uint16_t classes[8];
+	__mbuf *lists[8];
+	uint16_t field_58[4];
+};
+static_assert(sizeof(TxPacketRequest) == 0x60, "TxPacketRequest has another size");
 
 class IO80211VirtualInterface : public IOService {
 	OSDeclareDefaultStructors(IO80211VirtualInterface)
@@ -60,7 +73,7 @@ public:
 	virtual uint32_t outputPacket(__mbuf *a1, void *a2); // 271
 	virtual void setEnabledBySystem(bool a1); // 272
 	virtual IOReturn handleIoctl(unsigned long a1, void *a2); // 273
-	virtual uint32_t inputPacket(__mbuf *a1, packet_info_tag *a2); // 274
+	virtual uint32_t inputPacket(__mbuf *a1, packet_info_tag *a2); // 274: the frame is the family's
 	// 275
 	virtual IOReturn controllerWillChangePowerState(IO80211Controller *a1, unsigned long a2,
 	        uint32_t a3, IOService *a4);
@@ -97,13 +110,17 @@ public:
 
 	void postMessage(uint32_t code, void *data, unsigned long length);
 	// A frame of kind 12 is an action frame, which the interface's keeper of its peers takes: `body`
-	// holds what follows its header, `about` says where it was heard (RwlnAwdl.hpp).
+	// holds what follows its header and is the family's from here on, `about` says where it was
+	// heard (RwlnAwdl.hpp).
 	void bpfTapInput(__mbuf *body, unsigned int kind, void *about, unsigned long length);
+	// Each frame taken is to be reported, which gives it back to the family: status 0 says that it
+	// went out. The family gives none once too many are not reported.
 	void dequeueTxPackets(TxPacketRequest *request);
 	void reportTransmitStatus(__mbuf *frame, int status, packet_info_tx *about);
 	void startOutputQueues();
 	void stopOutputQueues();
 	const char *getBSDName();
+	__ifnet *getIfnet();
 
 protected:
 	uint8_t opaqueIO80211VirtualInterface[0x220 - sizeof(IOService)];
