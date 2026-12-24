@@ -3,8 +3,9 @@
 //! buttons.
 //!
 //! A terminal reports a key press as the text it types, not as a key going down and up, so each
-//! press is a tap: its modifiers down, the key down and up, its modifiers up. A character no key
-//! of a US keyboard types (é, ü) has no tap.
+//! press is a tap: its modifiers down, the key down and up, its modifiers up. A character macOS
+//! gives a US keyboard with Option (é, ß, €) goes the same way ([`typed`]). Any other (ő) has no
+//! tap.
 //!
 //! Most terminals cannot send Command, so the terminal's Alt (and Super, where the terminal
 //! reports it) is the guest's Command; the viewer's toolbar holds Option, Control, Command or
@@ -194,11 +195,102 @@ pub fn char_key(c: char) -> Option<(&'static str, bool)> {
     })
 }
 
+/// What Option types with each key on macOS's U.S. and ABC layouts, without Shift and with it: a
+/// space is a dead key's. The two layouts are the same in this (read from macOS 27's).
+const OPTION: [(&str, &str); 47] = [
+    ("1", "¡⁄"),
+    ("2", "™€"),
+    ("3", "£‹"),
+    ("4", "¢›"),
+    ("5", "∞ﬁ"),
+    ("6", "§ﬂ"),
+    ("7", "¶‡"),
+    ("8", "•°"),
+    ("9", "ª·"),
+    ("0", "º‚"),
+    ("minus", "–—"),
+    ("equal", "≠±"),
+    ("q", "œŒ"),
+    ("w", "∑„"),
+    ("e", " ´"),
+    ("r", "®‰"),
+    ("t", "†ˇ"),
+    ("y", "¥Á"),
+    ("u", " ¨"),
+    ("i", " ˆ"),
+    ("o", "øØ"),
+    ("p", "π∏"),
+    ("bracket_left", "“”"),
+    ("bracket_right", "‘’"),
+    ("backslash", "«»"),
+    ("a", "åÅ"),
+    ("s", "ßÍ"),
+    ("d", "∂Î"),
+    ("f", "ƒÏ"),
+    ("g", "©˝"),
+    ("h", "˙Ó"),
+    ("j", "∆Ô"),
+    ("k", "˚\u{f8ff}"),
+    ("l", "¬Ò"),
+    ("semicolon", "…Ú"),
+    ("apostrophe", "æÆ"),
+    ("z", "Ω¸"),
+    ("x", "≈˛"),
+    ("c", "çÇ"),
+    ("v", "√◊"),
+    ("b", "∫ı"),
+    ("n", " ˜"),
+    ("m", "µÂ"),
+    ("comma", "≤¯"),
+    ("dot", "≥˘"),
+    ("slash", "÷¿"),
+    ("spc", "\u{a0}\u{a0}"),
+];
+
+/// Those layouts' dead keys: the key that Option makes one, the letters it takes, and what each
+/// becomes.
+const DEAD: [(&str, &str, &str); 5] = [
+    ("grave_accent", "aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+    ("e", "aeiouAEIOU", "áéíóúÁÉÍÓÚ"),
+    ("u", "aeiouyAEIOUY", "äëïöüÿÄËÏÖÜŸ"),
+    ("i", "aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+    ("n", "anoANO", "ãñõÃÑÕ"),
+];
+
+/// The events that type `c` on a US keyboard under macOS's U.S. or ABC layout. A dead key's tap
+/// and its letter's are one group: what sends them sends both or neither, so none is left waiting
+/// for a letter.
+pub fn typed(c: char) -> Option<Vec<Ev>> {
+    let plain = |c| {
+        let (key, shift) = char_key(c)?;
+        Some(tap(if shift { Mods::SHIFT } else { Mods::NONE }, key))
+    };
+    if let Some(t) = plain(c) {
+        return Some(t);
+    }
+    for (dead, letters, made) in DEAD {
+        if let Some((letter, _)) = letters.chars().zip(made.chars()).find(|(_, m)| *m == c) {
+            let mut t = tap(Mods::OPT, dead);
+            t.extend(plain(letter)?);
+            return Some(t);
+        }
+    }
+    OPTION.iter().find_map(|(key, two)| {
+        let shift = two.chars().position(|t| t == c)? == 1;
+        let mods = if shift {
+            Mods::OPT | Mods::SHIFT
+        } else {
+            Mods::OPT
+        };
+        Some(tap(mods, key))
+    })
+}
+
 /// What a terminal key press sends the guest.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Key {
     Tap(Vec<Ev>),
-    /// A character no US key types.
+    /// A character no US key types, or not with the modifiers held.
     Untypable(char),
     /// A key the guest is not sent (Caps Lock, media keys, a modifier alone).
     Ignored,
@@ -215,7 +307,13 @@ pub fn key(k: &KeyEvent, extra: Mods) -> Key {
                 }
                 q
             }
-            None => return Key::Untypable(c),
+            // Option is part of how the character is typed, and no shortcut has one.
+            None => {
+                return match typed(c) {
+                    Some(evs) if Mods::SHIFT.contains(mods) => Key::Tap(evs),
+                    _ => Key::Untypable(c),
+                };
+            }
         },
         KeyCode::Enter => "ret",
         KeyCode::Tab => "tab",
@@ -248,14 +346,14 @@ pub fn is_disconnect(k: &KeyEvent, enhanced: bool) -> bool {
         && (k.code == KeyCode::Char(']') || (!enhanced && k.code == KeyCode::Char('5')))
 }
 
-/// Pasted text as taps, a character each, and the characters no US key types.
+/// Pasted text as groups of events, a character each, and the characters no US key types.
 pub fn paste(s: &str) -> (Vec<Vec<Ev>>, Vec<char>) {
     let s = s.replace("\r\n", "\n").replace('\r', "\n");
     let mut taps = Vec::new();
     let mut untypable = Vec::new();
     for c in s.chars() {
-        match char_key(c) {
-            Some((q, shift)) => taps.push(tap(if shift { Mods::SHIFT } else { Mods::NONE }, q)),
+        match typed(c) {
+            Some(t) => taps.push(t),
             None => untypable.push(c),
         }
     }
@@ -362,7 +460,16 @@ mod tests {
     #[test]
     fn keys_without_a_us_key_are_reported_or_ignored() {
         assert_eq!(
-            key(&press(KeyCode::Char('é'), KeyModifiers::NONE), Mods::NONE),
+            key(&press(KeyCode::Char('ő'), KeyModifiers::NONE), Mods::NONE),
+            Key::Untypable('ő')
+        );
+        // É with Shift, as some terminals report it, is É; with Command it is no shortcut.
+        assert_eq!(
+            key(&press(KeyCode::Char('É'), KeyModifiers::SHIFT), Mods::NONE),
+            Key::Tap(typed('É').unwrap())
+        );
+        assert_eq!(
+            key(&press(KeyCode::Char('é'), KeyModifiers::NONE), Mods::CMD),
             Key::Untypable('é')
         );
         assert_eq!(
@@ -394,12 +501,58 @@ mod tests {
 
     #[test]
     fn paste_types_each_character_and_lists_the_rest() {
-        let (taps, bad) = paste("sudo ls\r\nÅ!");
+        let (taps, bad) = paste("sudo ls\r\nő!");
         assert_eq!(taps.len(), 9);
         assert_eq!(taps[4], tap(Mods::NONE, "spc"));
         assert_eq!(taps[7], tap(Mods::NONE, "ret"));
         assert_eq!(taps[8], tap(Mods::SHIFT, "1"));
-        assert_eq!(bad, vec!['Å']);
+        assert_eq!(bad, vec!['ő']);
+    }
+
+    /// A character has one way to be typed, a dead key goes with its letter, and none is typed as
+    /// another: what a dead key does alone is in no row, and what looks alike (Greek Μ, the Ohm
+    /// sign, an e with its accent apart) is not taken for it.
+    #[test]
+    fn option_types_what_macos_has_on_it() {
+        let keys = |c| {
+            let evs = typed(c).unwrap_or_else(|| panic!("{c:?}"));
+            let words = evs.iter().map(|e| match e {
+                Ev::Key(k, down) => format!("{k}{}", if *down { '+' } else { '-' }),
+                e => panic!("{e:?}"),
+            });
+            words.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(keys('ß'), "alt+ s+ s- alt-");
+        assert_eq!(keys('€'), "alt+ shift+ 2+ 2- shift- alt-");
+        assert_eq!(keys('é'), "alt+ e+ e- alt- e+ e-");
+        assert_eq!(keys('Ü'), "alt+ u+ u- alt- shift+ u+ u- shift-");
+        assert_eq!(keys('Á'), "alt+ e+ e- alt- shift+ a+ a- shift-");
+        assert_eq!(keys('´'), "alt+ shift+ e+ e- shift- alt-");
+        let all = beyond_ascii();
+        assert_eq!(all.len(), 128);
+        let ways: std::collections::HashSet<String> = all.iter().map(|c| keys(*c)).collect();
+        assert_eq!(ways.len(), all.len());
+        for (dead, letters, made) in DEAD {
+            assert_eq!(letters.chars().count(), made.chars().count());
+            let row = OPTION.iter().find(|(k, _)| *k == dead);
+            assert!(row.is_none_or(|(_, two)| two.starts_with(' ')), "{dead}");
+        }
+        assert!(OPTION.iter().all(|(_, two)| two.chars().count() == 2));
+        for c in ['Μ', '\u{2126}', '\u{301}', 'ő', 'ž', '\u{202f}', '😀'] {
+            assert_eq!(typed(c), None, "{c:?}");
+        }
+    }
+
+    /// Every character past ASCII that has its keys, each once.
+    fn beyond_ascii() -> Vec<char> {
+        let made = DEAD.iter().flat_map(|(_, _, made)| made.chars());
+        let mut all: Vec<char> = made
+            .chain(OPTION.iter().flat_map(|(_, two)| two.chars()))
+            .filter(|c| !c.is_ascii())
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     #[test]

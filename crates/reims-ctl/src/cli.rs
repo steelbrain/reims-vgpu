@@ -283,8 +283,9 @@ pub enum Cmd {
     ///
     /// Type text into a running VM, where its keyboard's focus is; a line's end presses Return.
     /// It is typed as a US keyboard's keys, so where macOS has another keyboard layout some
-    /// characters come out different: choose U.S. or ABC in macOS's input menu first. Text with a
-    /// character no such key types is not typed.
+    /// characters come out different: choose U.S. or ABC in macOS's input menu first. What those
+    /// layouts have on Option is typed too, such as é, ß and €. Text with a character they don't
+    /// have, such as ő, is not typed.
     Type {
         name: String,
         /// The text; read from stdin where it is left out, which keeps a password out of the

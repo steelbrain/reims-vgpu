@@ -561,7 +561,8 @@ fn tools() -> Vec<Value> {
             "type_text",
             false,
             "Type text where the keyboard's focus is; a line's end presses Return. It is typed as \
-             a US keyboard's keys: text with a character no such key types is not typed at all, \
+             a US keyboard's keys, with what macOS has there on Option: accented letters such as \
+             é, ü and ñ, ß, €, curly quotes. Text with any other character is not typed at all, \
              and on a VM with another keyboard layout some characters come out different",
             json!({
                 "vm": vm,

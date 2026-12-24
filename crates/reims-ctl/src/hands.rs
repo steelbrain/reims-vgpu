@@ -9,8 +9,8 @@
 //! variables for it, but in macOS 26.7.2 not at a switch to U.S. or ABC, and the variables' file on
 //! the host had the first of seven switches alone, the later ones not within 12 s each (measured).
 //! So what types text says that it typed a US keyboard's keys and how to choose that layout
-//! ([`AS_US_KEYBOARD`]), and text with a character no such key types is refused whole, before a key
-//! of it is pressed.
+//! ([`AS_US_KEYBOARD`]), and text with a character no such key types, with Option or without, is
+//! refused whole, before a key of it is pressed.
 //!
 //! A person at the VM's window has the same pointer and keyboard. A press goes out in one report
 //! with its position, so it lands where it was meant to; a drag or a long text can be disturbed.
@@ -559,12 +559,12 @@ mod tests {
         let (_dir, t, seen) = noted("hands-text");
         let mut hands = Hands::on(t, NEVER);
         let e = hands
-            .text("caf\u{e9} \u{e9}\u{1f600}")
+            .text("caf\u{e9} \u{151}\u{1f600}")
             .unwrap_err()
             .to_string();
         assert_eq!(
             e,
-            "nothing was typed: no key of a US keyboard types 'é', '😀'"
+            "nothing was typed: no key of a US keyboard types 'ő', '😀'"
         );
         assert!(seen.lock().unwrap().is_empty());
         assert_eq!(hands.text("Hi\r\n").unwrap(), 3);
@@ -572,6 +572,13 @@ mod tests {
             seen.lock().unwrap().join(" "),
             "shift+ h+ h- shift- i+ i- ret+ ret-"
         );
+        // A character is one, whatever its keys, and a dead key goes out with its letter.
+        seen.lock().unwrap().clear();
+        assert_eq!(hands.text("\u{e9}\u{fc}\u{20ac}").unwrap(), 3);
+        for batch in seen.lock().unwrap().iter() {
+            assert!(!batch.ends_with("e- alt-"), "{batch}");
+            assert!(!batch.ends_with("u- alt-"), "{batch}");
+        }
     }
 
     #[test]

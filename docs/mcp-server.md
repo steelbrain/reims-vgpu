@@ -53,8 +53,10 @@ where the client says; it replaces none. The only ones it reads are those the cl
   and is told which parts of the screen changed, or that nothing did.
 - **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
   out different, and the client is told to choose U.S. or ABC in macOS's input menu. That menu is
-  near the right end of the menu bar once macOS has more than one layout. Text with a character that
-  a US keyboard doesn't have, such as é, isn't typed at all, and the client is told which one.
+  near the right end of the menu bar once macOS has more than one layout. Accented letters such as
+  é, ü and ñ work, and so do ß, € and curly quotes: a Mac's U.S. keyboard has them on Option. Text
+  with any other character, such as ő or an emoji, isn't typed at all, and the client is told which
+  one.
 - **Scrolling follows macOS's natural scrolling**, which is on unless you turned it off. With it off
   in the VM, pages scroll the other way. The wheel goes up and down only, not sideways.
 - **What the VM shows can mislead the client.** A web page or a mail can hold text written to make an
