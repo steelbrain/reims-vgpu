@@ -2727,7 +2727,8 @@ one ("arm64 guests: the boot check of our configuration", below), with:
   the VM's own kernel patches added, the `config.cpio` reims-restore writes
   beside its disks. While the VM's first boot is left, the bundle's
   `BootArgs` are `serial=3`, which keeps that boot's race from failing it
-  (crates/reims-restore/docs/design.md, "The Data volume, by EACS").
+  (crates/reims-restore/docs/design.md, "The Data volume, by EACS"), and
+  its serial port goes nowhere, so the guest's console is in no log.
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
 `kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux and Windows.

@@ -91,7 +91,7 @@ pub static AMBROSIA_KVM: &[u8] = include_bytes!("../../../firmware/ambrosia/kvm.
 /// refuses a Data volume whose root lists no entry yet, some 50 ms after its mount, and `fseventsd`
 /// makes the first entry at the same time; writing the console slows the check enough that
 /// `fseventsd` comes first (crates/reims-restore/docs/design.md, "The Data volume, by EACS", which
-/// has the rates). The port need go nowhere, as with the VM's logs off. No later boot has it.
+/// has the rates). The port goes nowhere (crate::qemu). No later boot has it.
 const FIRST_BOOT_ARGS: &str = "serial=3";
 
 /// Each kext of the arm64 guest's configuration, in `Kernel > Add` order, Graft before the two

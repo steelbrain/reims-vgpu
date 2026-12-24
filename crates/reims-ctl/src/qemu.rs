@@ -1128,11 +1128,17 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     let qemu_window = !c.graphics().library() && ctx.screen && !ctx.headless;
     push(&["-display", if qemu_window { "gtk" } else { "none" }]);
-    if c.logs.enabled {
+    // At an arm64 VM's first boot the guest's kernel writes its console to the serial port
+    // (crate::prebuilt), which goes nowhere: a report takes every log of the VM's
+    // (crate::logs::bundle).
+    let first_boot = c.profile == Profile::VmappleArm64 && crate::first_boot::left(vm);
+    if c.logs.enabled && !first_boot {
         push(&["-serial", &format!("file:{}", vm.serial_log().display())]);
-        push(&["-msg", "timestamp=on"]);
     } else {
         push(&["-serial", "none"]);
+    }
+    if c.logs.enabled {
+        push(&["-msg", "timestamp=on"]);
     }
     push(&["-monitor", "none"]);
     push(&[
@@ -1141,7 +1147,7 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     ]);
     // An arm64 VM's first boot ends at the guest's reset, which its start waits for on a socket
     // of its own (crate::first_boot).
-    if c.profile == Profile::VmappleArm64 && crate::first_boot::left(vm) {
+    if first_boot {
         push(&[
             "-qmp",
             &format!(
@@ -2403,6 +2409,28 @@ pub(crate) mod tests {
             qmps(&first.args),
             [qmp(&vm.qmp_socket_made()), qmp(&waiter)]
         );
+    }
+
+    /// The console the guest's kernel writes at an arm64 VM's first boot is in no log of the VM's,
+    /// so in no report: that boot's serial port goes nowhere with the VM's logs on too, whose
+    /// other lines stay as they are. The boots after it write serial.log.
+    #[test]
+    fn an_arm64_first_boot_writes_no_serial_log() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+        let dir = crate::testenv::SocketDir::new("first-boot-serial");
+        let mut vm = arm64_vm();
+        vm.dir = dir.0.clone();
+        vm.config.logs.enabled = true;
+        let file = format!("file:{}", vm.serial_log().display());
+        let after = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
+        assert!(has(&after, &["-serial", &file]), "{after:?}");
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::write(vm.dir.join(f), "").unwrap();
+        }
+        let first = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
+        assert!(has(&first, &["-serial", "none"]), "{first:?}");
+        assert!(!first.iter().any(|a| a.contains("serial.log")), "{first:?}");
+        assert!(has(&first, &["-msg", "timestamp=on"]), "{first:?}");
     }
 
     #[test]
