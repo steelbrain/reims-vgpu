@@ -51,6 +51,17 @@ On Linux, start the VM from your computer's own desktop: over SSH, the system do
 networks. If NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you start it
 again.
 
+On some Linux computers NetworkManager runs its Wi-Fi on iwd instead of wpa_supplicant, by a setting
+of the distribution's or your own. In macOS 26 you can then join networks with a password as
+elsewhere. macOS 15 and earlier give your computer only a key made of the password, and iwd wants the
+password itself in these cases:
+
+- the network offers WPA3, alone or beside WPA2,
+- or your user may not save networks for everyone in NetworkManager.
+
+Join such a network on your computer first, and the VM uses it too. `reims-ctl show mac` says when
+this applies. We've tried iwd with simulated networks only.
+
 The first start after you turn wireless on makes an Intel Mac VM a new OpenCore image, which adds the
 Wi-Fi driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own,
 what you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
@@ -91,6 +102,11 @@ We haven't tried a mouse or headset from a shop in a VM yet. A mouse that a seco
 played over real Bluetooth works, and so does a simulated headset, though we haven't listened to it.
 The [known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits) list what else to
 expect.
+
+Don't give the VM your Bluetooth adapter as a USB device as well: while the VM runs, your computer
+can't use the adapter then, and there is none to share. `reims-ctl show mac` says so, with the
+command that takes it away. The USB device alone is no Wi-Fi: without `--wireless` macOS then has
+Bluetooth and no Wi-Fi card.
 
 ```sh
 reims-ctl bluetooth-sharing           # whether the service is installed, and AirDrop's

@@ -505,6 +505,9 @@ VM](wireless.md)):
 - In macOS 15 and older the guest can't join a network that uses WPA3 only. Networks that offer WPA2
   and WPA3 work. Join a WPA3-only one on your computer instead, and the guest uses it too. The same
   goes for networks on 6 GHz alone, which don't offer WPA2. These releases show them as 5 GHz ones.
+- On a Linux host whose NetworkManager runs its Wi-Fi on iwd, macOS 15 and older can't join a new
+  network that offers WPA3, also beside WPA2 ([why](wireless.md)). Join it on your computer instead.
+  In a reims-vgpu from before December 25, 2026, the guest can join no new network there at all.
 - In macOS 11, System Information doesn't show the network's name and channel.
 - On some Wi-Fi cards your computer's connection drops for about 7 seconds when the guest looks for
   networks. We saw it on a computer with a MediaTek MT7921 card. After such a drop, and as long as
