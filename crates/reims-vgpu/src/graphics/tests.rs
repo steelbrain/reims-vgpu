@@ -3779,6 +3779,8 @@ fn a_buffer_its_context_s_close_leaves_no_pipeline_fails_quietly() {
             }
         },
     );
+    // The buffer's lane says why it failed after its stand-in is committed, so maybe after that.
+    lines.wait_for("faulted as its context closed");
     let lines = lines.end();
     device.control.pool.release();
     let holding = |text: &str| lines.iter().filter(|line| line.contains(text)).count();

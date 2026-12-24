@@ -116,6 +116,20 @@ pub fn written(level: LevelFilter) -> Written {
 }
 
 impl Written {
+    /// Waits until a message written since the hook was set holds `text`, for one that another
+    /// thread writes after what the test saw of its work. Panics after 10 s without it.
+    pub fn wait_for(&self, text: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let lines = self.lines.lock().clone();
+            if lines.iter().any(|line| line.contains(text)) {
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "no {text:?} in {lines:?}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Takes the hook out: the messages written since it was set, in order.
     pub fn end(self) -> Vec<String> {
         logging::clear_hook();
