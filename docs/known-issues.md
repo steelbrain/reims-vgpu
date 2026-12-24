@@ -359,6 +359,16 @@ desktop started there, as sway often is and as Reims OS's is, unless your user l
 (`loginctl enable-linger`), and one on a Linux with no systemd user session. `reims-ctl start`
 says so as it starts one.
 
+## macOS can ask for the microphone when a VM plays sound
+
+Some headsets and audio interfaces are one device to macOS, with a sound output and a microphone. If
+that is your Mac's sound output, macOS asks at a VM's first sound whether the program you started the
+VM from, such as Terminal, may use the microphone. The VM isn't recording: macOS asks this of other
+programs that play to such a device too. You can answer Don't Allow, and it costs nothing. The VM's
+sound isn't heard until you answer, and then it plays either way. macOS doesn't ask again. With the
+Mac's own speakers it doesn't ask at all. We tested this on macOS 26 with virtual sound devices, not
+with a real headset.
+
 ## An Apple silicon VM has no microphone on a Mac, and no sound on an x86-64 host
 
 On a Mac, an Apple silicon VM plays its sound on the Mac's sound output, in stereo, and has no
