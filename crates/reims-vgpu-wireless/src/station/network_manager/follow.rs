@@ -819,8 +819,8 @@ impl Follower {
             .is_some_and(|(early, _)| early == active)
     }
 
-    /// Whether the network has let the host in for the join that runs. NetworkManager tells that from
-    /// its next step alone: a link whose key is being checked looks as one that does not come up.
+    /// Whether the network has let the host in for the join that runs. NetworkManager tells that
+    /// from its next step alone: a link whose key is checked looks as one that does not come up.
     fn has_let_in(&self) -> bool {
         let active = self.join.as_ref().and_then(|join| join.active.as_deref());
         active.is_some()

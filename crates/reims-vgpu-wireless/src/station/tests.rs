@@ -1089,8 +1089,8 @@ fn what_is_lost_or_left_by_the_guest_can_be_joined_at_once() {
     joins_cafe(&p);
 }
 
-/// What a radio that hangs leaves unanswered: `by` is how long ago the station's own time for it was
-/// up, as its clock finds it.
+/// What a radio that hangs leaves unanswered: the station's own time for it was up `by` ago, as
+/// its clock finds it.
 fn passes(p: &Played, by: Duration) {
     let mut state = p.station.shared.state.lock();
     let due = super::now() - by;

@@ -809,6 +809,52 @@ fn a_station_with_a_password() {
     say("nothing is left");
 }
 
+/// The access point is heard and answers nobody, for as long as whoever started this holds it from
+/// one line of the two to the other: the join has its end in time, and the next one works.
+#[test]
+#[ignore = "joins the trial's access point, which falls silent, by the host's idle Wi-Fi"]
+fn a_station_of_a_silent_network() {
+    let Given { key, names, .. } = given();
+    let name = &names[0];
+    let (key, _) = keys(&key);
+    let mut caller = Caller::new();
+    let (radio, profiles) = caller.idle();
+    watch(&radio);
+    let mut station = Station::new();
+    station.find(name);
+    say("the network is to fall silent");
+    std::thread::sleep(Duration::from_secs(3));
+    for _ in 0..2 {
+        station.join(name, &key);
+        station.wait(9, "the join had its end", |report| match report {
+            Report::JoinFailed(reason) => {
+                say(match reason {
+                    JoinFailure::Timeout => "it was not answered in time",
+                    JoinFailure::NotFound => "the network was not found",
+                    JoinFailure::Key => "the key was refused",
+                    JoinFailure::Security | JoinFailure::Other => "for another reason",
+                });
+                Some(())
+            }
+            Report::Connection(Some(_)) => panic!("it joined"),
+            _ => None,
+        });
+    }
+    station.find(name);
+    say("the network is to answer again");
+    std::thread::sleep(Duration::from_secs(3));
+    station.join(name, &key);
+    station.up(name, 9, "joined");
+    addressed(&mut caller, &radio);
+    station.radio.leave();
+    station.down(10, "left");
+    drop(station);
+    // NetworkManager drops the last profile as its connection ends.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(caller.idle().1, profiles, "as many profiles as before");
+    say("nothing is left");
+}
+
 /// The host is on the trial's network already as the radio starts.
 #[test]
 #[ignore = "reads the connection the host has to the trial's network, and scans"]
