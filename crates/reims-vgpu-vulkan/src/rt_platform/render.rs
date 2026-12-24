@@ -2117,6 +2117,140 @@ mod tests {
         words.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
+    /// On the GPU the test holds: a pass that clears a new depth texture to 1 and draws over a part
+    /// of the target, then a pass that loads that depth and draws behind it over the whole. The
+    /// second draw covers every pixel the first left, in the tiles the first one's edges cross too,
+    /// at one sample a pixel and at four. A driver that codes the first pass's depths one way and
+    /// reads them another in the second loses whole tiles of it (RADV on Polaris).
+    #[test]
+    fn a_pass_that_loads_a_new_textures_depth_draws_every_tile_on_vulkan() {
+        const SIDE: u64 = 256;
+        // The first draw's rectangle, whose edges lie inside tiles of 8 x 8 pixels.
+        const FRONT: MtlScissorRect = MtlScissorRect {
+            x: 13,
+            y: 21,
+            width: 150,
+            height: 130,
+        };
+        let (green, blue) = ([0, 255, 0, 255], [0, 0, 255, 255]);
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().expect("a Vulkan device");
+        let queue = device.new_command_queue().expect("a command queue");
+        let color = function(&device, COLOR, "render_color");
+        let depth_state = device.new_depth_stencil_state(&DepthStencilDesc {
+            // `MTLCompareFunctionLess`.
+            depth_compare_function: Some(1),
+            depth_write_enabled: Some(true),
+            ..DepthStencilDesc::default()
+        });
+        let depth_state = depth_state.expect("a depth state");
+        let vertices = shared(&device, &vertices(&[green, blue]));
+        for samples in [1, 4] {
+            let state = vdesc_state_with(&device, &color, 12, |desc| {
+                // `MTLPixelFormatDepth32Float`.
+                desc.depth_pixel_format = 252;
+                desc.raster_sample_count = samples;
+            });
+            let texture = |pixel_format, samples| {
+                let desc = platform.texture_descriptor(&TextureDesc {
+                    pixel_format,
+                    width: SIDE,
+                    height: SIDE,
+                    // `ShaderRead` and `RenderTarget`.
+                    usage: 5,
+                    // `MTLTextureType2DMultisample`, or `2D`.
+                    texture_type: if samples > 1 { 4 } else { 2 },
+                    sample_count: samples,
+                    resource_options: (pixel_format == 252 || samples > 1).then_some(2 << 4),
+                    ..TextureDesc::default()
+                });
+                device.new_texture(&desc).expect("a target")
+            };
+            let (target, depth) = (texture(70, samples), texture(252, samples));
+            let resolved = (samples > 1).then(|| texture(70, 1));
+            // A pass of `load`, whose one draw is colour `n` at `at`, `z` deep.
+            let draw = |load: u32, n: u64, at: MtlScissorRect, z: f64| {
+                let color = AttachmentDesc {
+                    load_action: load,
+                    // Stored, and the second pass's samples resolved too.
+                    store_action: if load == 1 && samples > 1 { 3 } else { 1 },
+                    resolve: (resolved.as_ref().filter(|_| load == 1)).map(|texture| ResolveDesc {
+                        texture,
+                        level: 0,
+                        slice: 0,
+                        depth_plane: 0,
+                    }),
+                    ..AttachmentDesc::color(&target)
+                };
+                let pass = RenderPassDesc {
+                    depth: Some(AttachmentDesc {
+                        load_action: load,
+                        store_action: 1,
+                        ..AttachmentDesc::depth(&depth)
+                    }),
+                    ..RenderPassDesc::of_color(color)
+                };
+                let made = queue.command_buffer().expect("a command buffer");
+                let done = run(
+                    &made,
+                    &pass,
+                    vec![
+                        RenderCmd::SetRenderPipelineState {
+                            pipeline_state: Some(&state),
+                        },
+                        RenderCmd::SetDepthStencilState {
+                            depth_stencil_state: Some(&depth_state),
+                        },
+                        RenderCmd::SetVertexBuffer {
+                            buffer: Some(&vertices),
+                            offset: n * 36,
+                            index: 0,
+                        },
+                        RenderCmd::SetViewport {
+                            viewport: MtlViewport {
+                                origin_x: at.x as f64,
+                                origin_y: at.y as f64,
+                                width: at.width as f64,
+                                height: at.height as f64,
+                                znear: z,
+                                zfar: 1.0,
+                            },
+                        },
+                        RenderCmd::Draw(Draw {
+                            primitive_type: TRIANGLE,
+                            vertices: Vertices::Run { start: 0, count: 3 },
+                            instances: Instances::One,
+                        }),
+                    ],
+                );
+                assert_eq!(done, CommandBufferStatus::COMPLETED);
+            };
+            let whole = MtlScissorRect {
+                x: 0,
+                y: 0,
+                width: SIDE,
+                height: SIDE,
+            };
+            // `MTLLoadActionClear`, then `Load`.
+            draw(2, 0, FRONT, 0.5);
+            draw(1, 1, whole, 0.75);
+            let mut pixels = vec![0; (SIDE * SIDE * 4) as usize];
+            let from = resolved.as_ref().unwrap_or(&target);
+            from.read_pixels(&mut pixels, (SIDE * 4) as usize);
+            let front = |x: u64, y: u64| {
+                (FRONT.x..FRONT.x + FRONT.width).contains(&x)
+                    && (FRONT.y..FRONT.y + FRONT.height).contains(&y)
+            };
+            let wrong = (pixels.as_chunks::<4>().0.iter().zip(0u64..))
+                .filter(|&(pixel, at)| {
+                    let shown = if front(at % SIDE, at / SIDE) { green } else { blue };
+                    *pixel != shown
+                })
+                .count();
+            assert_eq!(wrong, 0, "pixels of {samples} samples each");
+        }
+    }
+
     /// On the GPU the test holds: a render pass cut in two and in three draws what it draws whole,
     /// byte for byte, over a colour and a depth attachment, both cleared and both loaded, each
     /// draw blended over those before it and tested against their depths, and the depth
