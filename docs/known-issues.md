@@ -392,6 +392,20 @@ microphone.
 Emulated on an x86-64 host, an Apple silicon VM has neither a speaker nor a microphone. On an arm64
 Linux host it has both, and we haven't tried to record there. `reims-ctl show` says what a VM has.
 
+## Safari pages can hang in an Apple silicon VM on an x86-64 host
+
+Safari draws and plays media in a separate process, and stops that process when it hasn't answered
+for three seconds. An x86-64 host emulates an Apple silicon VM's CPU, and there the process can take
+longer than that to start. Safari then stops it, sometimes twice in a row, and the page stays empty
+or its video never plays.
+
+In one macOS 26 VM this happened on each of the four video pages we opened. On another computer,
+Safari played video to the end in such a VM. The time goes to macOS's own work, setting up sound and
+starting the process: our driver's part was at most a quarter of a second of the three. Safari has no
+setting for the limit. Loading the page again starts the process anew, but Safari can stop it again,
+and we haven't measured how often that helps. Keeping other heavy work off the host's CPU may help
+too.
+
 ## An online macOS install can fail while your host can't look up names
 
 The online macOS installer looks up Apple's servers again and again: when it opens, when you click
