@@ -196,6 +196,31 @@ impl HostDevice {
     }
 }
 
+/// Whether a driver of the host's own has `d` now, as uvcvideo has a camera no VM was given. QEMU
+/// takes a device from the host's drivers as it opens it, before the guest first uses it. False
+/// on Windows, which reims-ctl doesn't ask.
+pub fn hosts_own(d: &HostDevice) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = d;
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        hosts_own_in(Path::new(SYSFS), d)
+    }
+}
+
+#[cfg(not(windows))]
+fn hosts_own_in(sysfs: &Path, d: &HostDevice) -> bool {
+    let interface = format!("{}:", d.port);
+    let entries = std::fs::read_dir(sysfs).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&interface))
+        .filter_map(|e| std::fs::read_link(e.path().join("driver")).ok())
+        .any(|t| t.file_name().is_some_and(|n| n != "usbfs"))
+}
+
 /// What reims-ctl says where the host has no USB device to list but hubs.
 pub const NONE_PLUGGED_IN: &str = "No USB devices are plugged into this host, other than hubs.";
 
@@ -2407,6 +2432,8 @@ mod tests {
         assert_eq!(ports, ["1-2", "1-3", "1-4"]);
         let held: Vec<bool> = devices.iter().map(|d| d.held).collect();
         assert_eq!(held, [true, true, false]);
+        let hosts: Vec<bool> = devices.iter().map(|d| hosts_own_in(&s.0, d)).collect();
+        assert_eq!(hosts, [true, false, true]);
 
         let iphone = choice("05ac:12a8", None, "iPhone");
         let key = choice("1050:0407", None, "YubiKey");

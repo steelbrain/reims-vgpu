@@ -259,51 +259,88 @@ pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
     }
     let devices = usb::host_devices();
     let running = runtime::running(vm);
-    said(c, &devices, running, HostDevice::usable, usb::unusable)
+    let usable = HostDevice::usable;
+    said(c, &devices, running, usable, usb::unusable, usb::hosts_own)
         .into_iter()
         .collect()
 }
 
 /// [`problems`] among `devices`, which `usable` says this user may open, and `why` why not, of a
-/// VM that is `running` or not.
+/// VM that is `running` or not. A driver of the host's own has those `hosts_own` says, which no
+/// VM has then.
 fn said(
     c: &VmConfig,
     devices: &[HostDevice],
     running: bool,
     usable: impl Fn(&HostDevice) -> bool,
     why: impl Fn(&HostDevice) -> String,
+    hosts_own: impl Fn(&HostDevice) -> bool,
 ) -> Option<String> {
     let cams = cameras(devices);
+    let later = format!(
+        "from the VM's next start, or once you run reims-ctl set {} --webcam {}",
+        c.name, c.webcam
+    );
+    // Whether a running VM has none of `of`, though it could.
+    let without = |of: &[&HostDevice]| running && !of.is_empty() && of.iter().all(|d| hosts_own(d));
+    let moved = |d: &HostDevice| {
+        format!(
+            "The guest doesn't have the webcam {}, which was plugged in, or moved to another port, \
+             while the VM ran: it is the guest's {later}.",
+            d.name
+        )
+    };
     match &c.webcam {
         Webcam::Off => None,
         Webcam::Device(u) => match pinned_to(u, devices, &[]) {
-            None => Some(format!(
-                "The VM's webcam ({u}) isn't plugged in: the guest gets it when it is.",
-                u = c.webcam
-            )),
-            Some(Ok(d)) if !usable(d) => Some(format!("The guest has no webcam: {}.", why(d))),
-            // A running VM keeps the one it has.
-            Some(Err(n)) if !running => Some(format!(
-                "The guest has no webcam: {n} webcams like its own ({}) are plugged in. Choose one \
-                 by its number (reims-ctl webcams).",
+            None if running => Some(format!(
+                "The VM's webcam ({}) isn't plugged in. At the port it was at, it is the guest's \
+                 again as you plug it in. At another, it is the guest's {later}.",
                 c.webcam
             )),
-            Some(_) => None,
+            None => Some(format!(
+                "The VM's webcam ({}) isn't plugged in: the guest gets it when it is.",
+                c.webcam
+            )),
+            Some(Ok(d)) if !usable(d) => Some(format!("The guest has no webcam: {}.", why(d))),
+            Some(Ok(d)) => without(&[d]).then(|| moved(d)),
+            Some(Err(n)) => {
+                let alike: Vec<&HostDevice> = devices.iter().filter(|d| d.is(u)).collect();
+                // A running VM keeps the one it has.
+                (!running || without(&alike)).then(|| {
+                    format!(
+                        "The guest has no webcam: {n} webcams like its own ({}) are plugged in. \
+                         Choose one by its number (reims-ctl webcams).",
+                        c.webcam
+                    )
+                })
+            }
         },
         Webcam::Default if cams.iter().any(|d| c.usb.iter().any(|u| d.is(u))) => None,
         Webcam::Default => match cams.first() {
+            None if running => Some(format!(
+                "The guest has no webcam: no USB camera is plugged into this host. The one it had \
+                 is the guest's again as you plug it in at the same port. Any other is {later}."
+            )),
             None => Some(
                 "The guest has no webcam: no USB camera is plugged into this host. One plugged in \
                  now is the guest's from the VM's next start."
                     .into(),
             ),
-            // A running VM's own QEMU is one that has a camera.
-            Some(_) if cams.iter().any(|d| usable(d) && (running || !held(d))) => None,
-            Some(d) if usable(d) => Some(format!(
-                "The guest has no webcam: another VM or program has {}.",
-                d.name
-            )),
-            Some(d) => Some(format!("The guest has no webcam: {}.", why(d))),
+            Some(first) => {
+                let usable: Vec<&HostDevice> = cams.iter().filter(|d| usable(d)).collect();
+                match usable.first() {
+                    None => Some(format!("The guest has no webcam: {}.", why(first))),
+                    // A running VM's own QEMU is one that has a camera.
+                    Some(d) if running => without(&usable).then(|| moved(d)),
+                    Some(d) => usable.iter().all(|d| held(d)).then(|| {
+                        format!(
+                            "The guest has no webcam: another VM or program has {}.",
+                            d.name
+                        )
+                    }),
+                }
+            }
         },
     }
 }
@@ -543,14 +580,15 @@ mod tests {
         ds.push(device("046d:0825", "3-2", "Desk Webcam", &["camera"]));
         assert_eq!(id(&c, &ds, &[]), None);
         assert_eq!(id(&c, &ds, std::slice::from_ref(&given)), Some(given));
-        let say = |c: &VmConfig, running| {
-            said(c, &ds, running, |_| true, |_| String::new()).unwrap_or_default()
+        let say = |c: &VmConfig, ds: &[HostDevice], running: bool| {
+            let its_own = |d: &HostDevice| d.port != "3-1";
+            said(c, ds, running, |_| true, |_| String::new(), its_own).unwrap_or_default()
         };
-        assert!(say(&c, false).contains("2 webcams like its own (046d:0825)"));
-        assert_eq!(say(&c, true), "");
+        assert!(say(&c, &ds, false).contains("2 webcams like its own (046d:0825)"));
+        assert_eq!(say(&c, &ds, true), "");
         c.webcam = choose("3-2", &ds).unwrap();
         assert_eq!(id(&c, &ds, &[]).unwrap(), "usb-046d-0825-3-2");
-        assert_eq!(say(&c, false), "");
+        assert_eq!(say(&c, &ds, false), "");
     }
 
     /// Each reason the guest has no webcam is said, and nothing where it has one.
@@ -560,7 +598,7 @@ mod tests {
         let mut c = q35_vm().config;
         let why = |_: &HostDevice| "you can't open it".to_string();
         let say = |c: &VmConfig, ds: &[HostDevice], usable: bool| {
-            said(c, ds, false, |_| usable, why).unwrap_or_default()
+            said(c, ds, false, |_| usable, why, |_| false).unwrap_or_default()
         };
         assert_eq!(say(&c, &[], true), "");
         c.webcam = Webcam::Default;
@@ -572,12 +610,36 @@ mod tests {
             let mut held = ds.clone();
             held.iter_mut().for_each(|d| d.held = true);
             assert!(say(&c, &held, true).contains("another VM or program has FHD Camera"));
-            assert_eq!(said(&c, &held, true, |_| true, why), None);
+            // A running VM has one of them, or waits for its own.
+            assert_eq!(said(&c, &held, true, |_| true, why, |_| false), None);
         }
         c.webcam = Webcam::parse("046d:0825").unwrap();
         assert_eq!(say(&c, &ds, true), "");
         assert!(say(&c, &ds[..2], true).contains("(046d:0825) isn't plugged in"));
         assert!(say(&c, &ds, false).contains("you can't open it"));
+    }
+
+    /// A running VM whose webcam was pulled out, or is plugged in where its QEMU doesn't look for
+    /// it, says how the guest gets it back.
+    #[test]
+    fn a_running_vm_says_how_it_gets_a_moved_webcam_back() {
+        let ds = devices();
+        let mut c = q35_vm().config;
+        let say = |c: &VmConfig, ds: &[HostDevice], taken: bool| {
+            let hosts_own = |d: &HostDevice| !(taken && d.port == "3-1");
+            said(c, ds, true, |_| true, |_| String::new(), hosts_own).unwrap_or_default()
+        };
+        for w in ["046d:0825", "default"] {
+            c.webcam = Webcam::parse(w).unwrap();
+            let again = format!("once you run reims-ctl set {} --webcam {w}", c.name);
+            let gone = say(&c, &ds[..1], false);
+            assert!(gone.contains("again as you plug it in"), "{gone}");
+            assert!(gone.contains(&again), "{gone}");
+            let moved = say(&c, &ds, false);
+            assert!(moved.contains("moved to another port"), "{moved}");
+            assert!(moved.contains(&again), "{moved}");
+            assert_eq!(say(&c, &ds, true), "");
+        }
     }
 
     /// A VM can't be given one camera twice, and its webcam counts among the USB devices its
