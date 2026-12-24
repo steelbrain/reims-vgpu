@@ -738,7 +738,9 @@ impl Desk {
                 Some(Overlay::Disks { vm, found, own, at }) => {
                     let mut rows = app.disks_rows(&vm, &found).into_iter();
                     match rows.find(|r| r.key() == key) {
-                        Some(r) => app.disks_key(KeyCode::Char(' ').into(), vm, found, own, Some(r)),
+                        Some(r) => {
+                            app.disks_key(KeyCode::Char(' ').into(), vm, found, own, Some(r))
+                        }
                         None => app.overlay = Some(Overlay::Disks { vm, found, own, at }),
                     }
                 }
@@ -848,7 +850,8 @@ impl Desk {
     /// asks of unsaved work, while that is to come.
     fn save_within(&self, name: &str) -> Option<u64> {
         let (began, after) = self.stopping.get(name)?;
-        (self.app.activity.contains_key(name) && began.elapsed() < *after).then(|| after.as_secs())
+        (self.app.activity.contains_key(name) && began.elapsed() < *after)
+            .then_some(after.as_secs())
     }
 
     fn eject(&mut self, name: &str) {

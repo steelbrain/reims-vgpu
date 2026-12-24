@@ -50,9 +50,13 @@ impl Field {
         self.key == o.key
             && match (&self.value, &o.value) {
                 (Value::Text { text: a, .. }, Value::Text { text: b, .. }) => a.trim() == b.trim(),
-                (Value::Choice { options, index }, Value::Choice { options: o, index: i }) => {
-                    options.get(*index).map(|o| &o.0) == o.get(*i).map(|o| &o.0)
-                }
+                (
+                    Value::Choice { options, index },
+                    Value::Choice {
+                        options: o,
+                        index: i,
+                    },
+                ) => options.get(*index).map(|o| &o.0) == o.get(*i).map(|o| &o.0),
                 (a, b) => a == b,
             }
     }

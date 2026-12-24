@@ -25,7 +25,7 @@ pub fn window(app: &App) -> E<'_> {
     };
     let page = row![
         sidebar(app, board),
-        column![main(app, board), status(app, board)]
+        column![main(app, board), status(board)]
     ];
     let over = match &board.dialog {
         _ if app.leaving.is_some() => Some(leaving()),
@@ -196,7 +196,7 @@ fn short(word: &str) -> &str {
 }
 
 /// The strip at the bottom that says what was done, until it is closed.
-fn status<'a>(app: &'a App, board: &'a Board) -> E<'a> {
+fn status(board: &Board) -> E<'_> {
     let Some((said, tone)) = &board.status else {
         return space().into();
     };

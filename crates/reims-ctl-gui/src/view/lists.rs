@@ -66,8 +66,7 @@ pub fn snapshots<'a>(
                         .width(Fill),
                         button(Look::Plain, None, "Go back to it")
                             .on_maybe((!running).then(|| named(Ask::RestoreSnapshot))),
-                        button(Look::Quiet, None, "Rename")
-                            .on(named(Ask::RenameSnapshot)),
+                        button(Look::Quiet, None, "Rename").on(named(Ask::RenameSnapshot)),
                         press(Look::Quiet, icon::small(icon::TRASH, 18.0, |t| t.bad))
                             .on(named(Ask::DeleteSnapshot)),
                     ]
