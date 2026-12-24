@@ -85,8 +85,9 @@ pub const HELD_FILE: std::time::Duration = std::time::Duration::from_secs(2);
 pub const HELD_FOLDER: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Renames `from` to `to`. Windows refuses to rename a file another program holds open, and a
-/// folder that holds one, and a virus scanner opens files just after they are written: there a
-/// rename refused so is tried again until `bound` has passed, and gives the last refusal then. It
+/// folder that holds one, and a virus scanner opens files just after they are written; and it
+/// refuses a rename onto a file that another reims-ctl is replacing at the time. There a rename
+/// refused so is tried again until `bound` has passed, and gives the last refusal then. It
 /// refuses a move onto a folder that is there in the same words, which no wait changes: that
 /// refusal comes at once.
 pub fn rename_held(
@@ -103,22 +104,29 @@ pub fn rename_held(
     while_held(
         || std::fs::rename(from, to),
         || start.elapsed() < bound && !to.is_dir(),
-        std::time::Duration::from_millis(250),
+        std::thread::sleep,
     )
 }
 
 /// Runs `rename` until it gives anything but Windows' refusal of a file held open, or `again`
-/// says not to try once more, `pause` between two tries.
+/// says not to try once more. Between two tries it calls `pause`, first with 2 ms, then with twice
+/// the time before, up to 50 ms. Two savers of one file meet for a moment only, but meet again at
+/// many of their tries: with 250 ms between them [`HELD_FILE`] held nine tries, and a save was
+/// refused at all nine (seen on Windows Server 2025).
 fn while_held(
     mut rename: impl FnMut() -> std::io::Result<()>,
     again: impl Fn() -> bool,
-    pause: std::time::Duration,
+    mut pause: impl FnMut(std::time::Duration),
 ) -> std::io::Result<()> {
     // ERROR_ACCESS_DENIED, a folder's refusal, and ERROR_SHARING_VIOLATION, a file's.
     let held = |e: &std::io::Error| matches!(e.raw_os_error(), Some(5 | 32));
+    let mut next = std::time::Duration::from_millis(2);
     loop {
         match rename() {
-            Err(e) if held(&e) && again() => std::thread::sleep(pause),
+            Err(e) if held(&e) && again() => {
+                pause(next);
+                next = (next * 2).min(std::time::Duration::from_millis(50));
+            }
             done => return done,
         }
     }
@@ -242,16 +250,19 @@ pub struct LocalTime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
     /// A rename Windows refuses while another program holds the file goes through once it lets
-    /// go; one held past the bound gives the refusal, and any other error comes at once.
+    /// go; one held past the bound gives the refusal, and any other error comes at once. The
+    /// pauses start short and none is over 50 ms, so a save among others' gets many tries.
     #[test]
     fn a_rename_is_tried_again_while_the_file_is_held() {
         let tries = Cell::new(0);
+        let pauses = RefCell::new(Vec::new());
         let run = |refused: i32, times: u32, bound: u32| {
             tries.set(0);
+            pauses.borrow_mut().clear();
             let rename = || {
                 tries.set(tries.get() + 1);
                 if tries.get() > times {
@@ -259,12 +270,14 @@ mod tests {
                 }
                 Err(std::io::Error::from_raw_os_error(refused))
             };
-            let done = while_held(rename, || tries.get() < bound, Duration::ZERO);
+            let pause = |p: Duration| pauses.borrow_mut().push(p.as_millis());
+            let done = while_held(rename, || tries.get() < bound, pause);
             (done.map_err(|e| e.raw_os_error().unwrap()), tries.get())
         };
         assert_eq!(run(5, 3, 10), (Ok(()), 4));
         assert_eq!(run(32, 3, 10), (Ok(()), 4));
         assert_eq!(run(32, 99, 10), (Err(32), 10));
+        assert_eq!(*pauses.borrow(), [2, 4, 8, 16, 32, 50, 50, 50, 50]);
         assert_eq!(run(2, 1, 10), (Err(2), 1));
     }
 
