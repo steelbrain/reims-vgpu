@@ -19,6 +19,9 @@ pub const RVG_STATION_RADIO_MADE_UP: u32 = 1;
 /// A station's radio: the host's own, which its NetworkManager manages. Linux hosts alone have it.
 pub const RVG_STATION_RADIO_NETWORK_MANAGER: u32 = 2;
 
+/// A station's radio: the host's own, by Windows' Native Wifi API. Windows hosts alone have it.
+pub const RVG_STATION_RADIO_NATIVE_WIFI: u32 = 3;
+
 /// `wake(ctx)`: events for the guest wait, and none did before, or a network the guest left is due
 /// to end; the host calls rvg_station_next_event until it gives none, once the VM runs. On any
 /// thread, one call at a time: a thread of the library's, or the host's own inside
@@ -49,7 +52,8 @@ unsafe impl sized::HostStruct for RvgStationCallbacks {}
 pub struct RvgStationConfig {
     /// sizeof(RvgStationConfig) as the host was compiled.
     pub struct_size: u32,
-    /// The radio: RVG_STATION_RADIO_MADE_UP or RVG_STATION_RADIO_NETWORK_MANAGER.
+    /// The radio: RVG_STATION_RADIO_MADE_UP, or the host's own, RVG_STATION_RADIO_NETWORK_MANAGER
+    /// or RVG_STATION_RADIO_NATIVE_WIFI.
     pub radio: u32,
     /// The callbacks; required.
     pub callbacks: *const RvgStationCallbacks,
@@ -82,7 +86,8 @@ unsafe fn live<'a>(station: *const RvgStation, call: &'static str) -> &'a Inner 
 /// A new station, whose Wi-Fi the guest has not turned on yet. Refusals: RVG_ERR_INVALID_ARGUMENT
 /// (no config or out-pointer, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
 /// thread for the radio; or no radio of the host's that this process may use, which a line of the
-/// log says why). It waits for the host's NetworkManager, 10 s at the most. Calls back: never.
+/// log says why). It waits for the host's NetworkManager or Windows' Wi-Fi service, 10 s at the
+/// most. Calls back: never.
 ///
 /// # Safety
 /// `config` is NULL or a live config; `station` is NULL or writable.
@@ -114,7 +119,8 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
         Err(s) => return s,
     };
     let known = c.radio == RVG_STATION_RADIO_MADE_UP
-        || cfg!(target_os = "linux") && c.radio == RVG_STATION_RADIO_NETWORK_MANAGER;
+        || cfg!(target_os = "linux") && c.radio == RVG_STATION_RADIO_NETWORK_MANAGER
+        || cfg!(windows) && c.radio == RVG_STATION_RADIO_NATIVE_WIFI;
     let (Some(wake), true, false) = (callbacks.wake, known, station.is_null()) else {
         return RVG_ERR_INVALID_ARGUMENT;
     };
@@ -128,7 +134,7 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
             ffi::host_call("wake", || unsafe { wake(ctx) });
         },
         |reports| {
-            if c.radio == RVG_STATION_RADIO_NETWORK_MANAGER {
+            if c.radio != RVG_STATION_RADIO_MADE_UP {
                 return host_radio(reports);
             }
             let (radio, made_up) = MadeUp::start(reports)?;
@@ -159,8 +165,14 @@ fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
     reims_vgpu_wireless::station::network_manager::NetworkManager::start(reports)
 }
 
+/// The host's own radio.
+#[cfg(windows)]
+fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
+    reims_vgpu_wireless::station::native_wifi::NativeWifi::start(reports)
+}
+
 /// No radio of the host's is built for here, and `create` has refused it.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn host_radio(_: Reports) -> std::io::Result<Box<dyn Radio>> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
@@ -351,8 +363,8 @@ mod tests {
         }
     }
 
-    /// A config with no wake, with an unknown radio or of another size than the library's is
-    /// refused, and so is none
+    /// A config with no wake, with an unknown radio, another host's among them, or of another size
+    /// than the library's is refused, and so is none
     #[test]
     fn refusals() {
         let wakes = AtomicUsize::new(0);
@@ -361,12 +373,19 @@ mod tests {
         let silent = config(&silent);
         let mut unknown = config(&cb);
         unknown.radio = 0;
+        let mut elsewhere = config(&cb);
+        elsewhere.radio = if cfg!(windows) {
+            RVG_STATION_RADIO_NETWORK_MANAGER
+        } else {
+            RVG_STATION_RADIO_NATIVE_WIFI
+        };
         let mut long = config(&cb);
         long.struct_size += 8;
         let mut s = std::ptr::null_mut();
         for config in [
             &raw const silent,
             &raw const unknown,
+            &raw const elsewhere,
             &raw const long,
             std::ptr::null(),
         ] {

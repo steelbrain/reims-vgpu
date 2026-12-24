@@ -12,8 +12,9 @@ Its objects are three devices:
 - the Wi-Fi station (`rvg_station_*`), the host side of the reims-wlan device, whose guest driver
   is this repository's own kext (`guest/wlan`): it answers the guest's scans, joins and leaves on
   a radio (`crates/reims-vgpu-wireless`'s `station` module), a Linux host's own through its
-  NetworkManager or one with made-up networks. QEMU's `reims-wlan` (`vendor/qemu/hw/net/reims-wlan.c`) is its host: it works the
-  device's rings, and carries the frames on its own network backend;
+  NetworkManager, a Windows host's through its Native Wifi API, or one with made-up networks.
+  QEMU's `reims-wlan` (`vendor/qemu/hw/net/reims-wlan.c`) is its host: it works the device's rings,
+  and carries the frames on its own network backend;
 - the Bluetooth controller model (`rvg_bluetooth_device_*`), the controller of a USB Bluetooth
   adapter that the guest's own Bluetooth stack drives, with the controller's answers given by the
   library (`crates/reims-vgpu-wireless`'s `bluetooth` module). Where the host gives
@@ -321,7 +322,7 @@ host stays on that network after the guest turned its Wi-Fi off or the VM ended.
 
 A join is over for the guest once the network has let the host in, while the host may still wait for
 its own address: the guest has its address from the VM's network at once, and reaches the internet
-once the host does. A host that gets no address there leaves the network after NetworkManager's
+once the host does. A Linux host that gets no address there leaves the network after NetworkManager's
 45 s, and the guest is told that the link ended. Until a connection to that network stands once, or
 the guest leaves a network, a later join of it is told only once the host has an address.
 
@@ -474,8 +475,9 @@ with and what it may call. Across the callbacks:
 Threads are named `reims-vgpu.<role>`: those the header names, `reims-vgpu.display` (the display
 thread), `reims-vgpu.window` (a window's drawing thread), `reims-vgpu.ui` (on Linux and Windows, the
 thread every window's events and callbacks run on), `reims-vgpu.awake` (which watches for the end of
-a video the guest plays, while a window is open), `reims-vgpu.station-made-up` and
-`reims-vgpu.station-network-manager` (the Wi-Fi station's radio), `reims-vgpu.station-bus` (which
+a video the guest plays, while a window is open), `reims-vgpu.station-made-up`,
+`reims-vgpu.station-network-manager` and `reims-vgpu.station-native-wifi` (the Wi-Fi station's
+radio), `reims-vgpu.station-bus` (which
 reads the system bus for it), `reims-vgpu.station-hold` (which calls the station's `wake` as a
 leave's hold ends), and `reims-vgpu.graphics-video-<i>`,
 `reims-vgpu.graphics-let-go-<i>` and

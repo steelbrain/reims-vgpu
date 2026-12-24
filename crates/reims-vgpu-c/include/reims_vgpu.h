@@ -195,6 +195,9 @@
 // A station's radio: the host's own, which its NetworkManager manages. Linux hosts alone have it.
 #define RVG_STATION_RADIO_NETWORK_MANAGER 2
 
+// A station's radio: the host's own, by Windows' Native Wifi API. Windows hosts alone have it.
+#define RVG_STATION_RADIO_NATIVE_WIFI 3
+
 // The Bluetooth device.
 typedef struct RvgBluetoothDevice RvgBluetoothDevice;
 
@@ -863,7 +866,8 @@ typedef struct {
 typedef struct {
   // sizeof(RvgStationConfig) as the host was compiled.
   uint32_t struct_size;
-  // The radio: RVG_STATION_RADIO_MADE_UP or RVG_STATION_RADIO_NETWORK_MANAGER.
+  // The radio: RVG_STATION_RADIO_MADE_UP, or the host's own, RVG_STATION_RADIO_NETWORK_MANAGER
+  // or RVG_STATION_RADIO_NATIVE_WIFI.
   uint32_t radio;
   // The callbacks; required.
   const RvgStationCallbacks *callbacks;
@@ -1428,7 +1432,8 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
 // A new station, whose Wi-Fi the guest has not turned on yet. Refusals: RVG_ERR_INVALID_ARGUMENT
 // (no config or out-pointer, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
 // thread for the radio; or no radio of the host's that this process may use, which a line of the
-// log says why). It waits for the host's NetworkManager, 10 s at the most. Calls back: never.
+// log says why). It waits for the host's NetworkManager or Windows' Wi-Fi service, 10 s at the
+// most. Calls back: never.
 //
 // # Safety
 // `config` is NULL or a live config; `station` is NULL or writable.
