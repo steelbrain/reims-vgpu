@@ -2342,62 +2342,63 @@ pub(crate) fn write_back_on<P: Platform>(
     (ids, whole)
 }
 
-/// Encodes on `blit` a copy of each shape of `table` that `pick` picks straight into `targets`,
-/// with none into the cache's buffer (`super`'s module doc, "Straight downloads"): the staging
-/// pieces the cache's pages take its bytes from, each holding the
-/// surface's bytes of its range at its offset there, at the surface's pitch. A shape's rows go in
-/// runs, each of the rows that lie whole in one target, at their places, so the bytes beside them
-/// are left as the target holds them; the caller made sure that each row lies in one target
-/// (`SurfaceCache::straight_out`). The ids of the shapes copied whole, and whether every copy was
-/// recorded; a row no target holds whole refuses its shape's copy. Refused where the platform
-/// refused a command (`super`'s module doc, "Refused copies"), the shape not among the ids.
+/// Encodes on `blit` a copy of the texels of `image`, the image of a shape of `key`, that lie in
+/// the surface's bytes `target` holds, straight into it, with none into the cache's buffer
+/// (`super`'s module doc, "Straight downloads"): a staging piece the cache's pages take its bytes
+/// from, at the surface's pitch. The rows that lie whole in it go in one run at their places, so
+/// the bytes beside them are left as the target holds them; of a row that crosses either of its
+/// ends the part inside goes, the ends lying between texels (`SurfaceCache::straight_out`).
+/// Nothing where none lies in it. Whether the platform recorded every copy (`super`'s module doc,
+/// "Refused copies").
 pub(crate) fn download_into<P: Platform>(
     blit: &P::BlitEncoder,
-    targets: &[Source<'_, P::Buffer>],
-    table: &ShapeTable<P::Texture>,
-    pick: &dyn Fn(&Shape<P::Texture>) -> bool,
-) -> (Vec<u64>, Encoded) {
-    let mut ids = Vec::new();
+    (buffer, held, at): &Source<'_, P::Buffer>,
+    key: &ShapeKey,
+    image: &P::Texture,
+) -> Encoded {
     let mut whole = Encoded::RECORDED;
-    for shape in table.iter().filter(|s| pick(s)) {
-        let key = shape.key;
-        let mut took = Encoded::RECORDED;
-        let row = key.width.saturating_mul(key.texel_bytes);
-        let mut y = 0;
-        while y < key.height {
-            let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
-            let end = start.saturating_add(row);
-            let target =
-                (targets.iter()).find(|(_, held, _)| held.start <= start && end <= held.end);
-            let Some(&(buffer, ref held, at)) = target else {
-                took = Encoded::REFUSED;
-                break;
-            };
-            // The rows from `y` that end in this target.
-            let rows = ((held.end - end).checked_div(key.bytes_per_row))
-                .map_or(1, |more| more.saturating_add(1))
-                .min(key.height - y);
-            let encoded = blit.encode(BlitCmd::CopyTextureToBuffer {
-                source_texture: Some(&shape.image),
-                source_slice: 0,
-                source_level: 0,
-                source_origin: MtlOrigin { x: 0, y, z: 0 },
-                source_size: MtlSize::new(key.width, rows, 1),
-                destination_buffer: Some(buffer),
-                destination_offset: at + (start - held.start),
-                destination_bytes_per_row: key.bytes_per_row,
-                destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
-                options: None,
-            });
-            fold(&mut took, encoded);
-            y += rows;
+    let row = key.width.saturating_mul(key.texel_bytes);
+    let before = held.start.saturating_sub(key.offset);
+    let mut y = before.checked_div(key.bytes_per_row).unwrap_or(0);
+    while y < key.height {
+        let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
+        if start >= held.end {
+            break;
         }
-        fold(&mut whole, took);
-        if took.recorded() {
-            ids.push(shape.id());
+        let end = start.saturating_add(row);
+        let (from, to) = (start.max(held.start), end.min(held.end));
+        if from >= to {
+            y += 1;
+            continue;
         }
+        // The rows from `y` that end in the target, or the part of one that lies in it.
+        let (rows, width, pitch) = if (from, to) == (start, end) {
+            let more = (held.end - end).checked_div(key.bytes_per_row);
+            let rows = more.map_or(1, |more| more.saturating_add(1));
+            (rows.min(key.height - y), key.width, key.bytes_per_row)
+        } else {
+            (1, (to - from) / key.texel_bytes, to - from)
+        };
+        let encoded = blit.encode(BlitCmd::CopyTextureToBuffer {
+            source_texture: Some(image),
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin {
+                x: (from - start) / key.texel_bytes,
+                y,
+                z: 0,
+            },
+            source_size: MtlSize::new(width, rows, 1),
+            destination_buffer: Some(*buffer),
+            destination_offset: *at + (from - held.start),
+            destination_bytes_per_row: pitch,
+            destination_bytes_per_image: pitch.saturating_mul(rows),
+            options: None,
+        });
+        fold(&mut whole, encoded);
+        y += rows;
     }
-    (ids, whole)
+    whole
 }
 
 /// Encodes in `cb` rule 1's copy of the shape `source` of `table`, which the encoder just ended

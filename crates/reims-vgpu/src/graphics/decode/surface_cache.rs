@@ -472,10 +472,13 @@
 //!   ([`SurfaceCache::life`]), no texture lives over it now ([`SurfaceCache::unshaped_live`]), the
 //!   record of what the host's copies wrote into the buffer is empty ([`SurfaceCache::changed`]),
 //!   and each dirty shape owes no fill and lies in the surface's texels, its byte and pitch whole
-//!   texels apart. The GPU copies them into one piece that holds the shapes' extent from 16 bytes
-//!   below its first byte, at the surface's pitch, and the host's CPU moves the rows alone into the
+//!   texels apart. The GPU copies them into pieces that hold the shapes' extent from 16 bytes
+//!   below its first byte, at the surface's pitch, a row that crosses a piece's end split there,
+//!   and the host's CPU moves the rows alone into the
 //!   pages, so no other byte of the pages changes, as a copy out of the buffer narrowed to the
-//!   shapes' write-backs leaves them; a copy whose extent no piece holds goes through the buffer. A
+//!   shapes' write-backs leaves them. One whose extent takes more pieces than it circulates goes in
+//!   rounds as a copy out of the buffer does ("Staged copies"), each later round out of the shapes'
+//!   images, which it holds till it lands ([`RoundsFrom`]). A
 //!   copy out of the buffer moves one GPU copy more of each byte (the write-back, then the copy
 //!   out), and makes the buffer's memory where it holds none. The shapes then hold no write the
 //!   next copy out must take, and the buffer lacks the pages ([`SurfaceCache::lacks`]), as after a
@@ -1438,12 +1441,13 @@ impl<P: Platform> SurfaceCache<P> {
     /// The bytes a copy of the cache out to its pages moves where it goes straight from its dirty
     /// shapes, with none through its buffer (the module doc, "Straight downloads"): the rows of
     /// the dirty shapes, sorted and apart, which the pages take; and the bytes of the surface the
-    /// GPU's copies write, which a copy through pieces of `piece` bytes lays in one piece: the
-    /// shapes' extent from 16 bytes below its first byte. `None` where the copy goes through the
+    /// GPU's copies write, laid back to back in the copy's pieces: the shapes' extent from
+    /// [`TEXEL_MOST`] bytes below its first byte, so a row crosses a piece's end only between
+    /// texels. `None` where the copy goes through the
     /// buffer: no shape is dirty, the buffer may hold a byte the pages lack beyond their writes,
-    /// a dirty shape owes a fill or lies outside the texels, a row of one would start inside a
-    /// texel of the piece, or the extent is longer than a piece.
-    fn straight_out(&self, piece: u64) -> Option<StraightOut> {
+    /// a dirty shape owes a fill or lies outside the texels, or a row of one would start inside a
+    /// texel of the pieces.
+    fn straight_out(&self) -> Option<StraightOut> {
         self.pages.as_ref()?;
         let empty = matches!(&self.changed, Changed::Spans(spans) if spans.is_empty());
         if !empty || self.life.is_some() || self.carried.is_some() || self.unshaped_live() {
@@ -1480,16 +1484,14 @@ impl<P: Platform> SurfaceCache<P> {
         let extent = extent?;
         let cpu = merged(rows);
         let gpu = extent.start - extent.start % TEXEL_MOST..extent.end.min(self.length);
-        if gpu.end - gpu.start > piece {
-            return None;
-        }
         Some(StraightOut { cpu, gpu })
     }
 }
 
 /// The largest texel's bytes: a piece's bytes from a multiple of it keep every shape's rows whole
-/// texels from the piece's first byte.
+/// texels from the piece's first byte, and, a whole piece's length being one, to its last.
 const TEXEL_MOST: u64 = 16;
+const _: () = assert!(PIECE.is_multiple_of(TEXEL_MOST));
 
 /// `ranges` sorted, those that meet or overlap made one and the empty ones left out.
 fn merged(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
@@ -1518,7 +1520,7 @@ enum FillOf<'a> {
 struct StraightOut {
     /// The dirty shapes' rows, sorted and apart: what the pages take.
     cpu: Vec<Range<u64>>,
-    /// The surface's bytes the GPU's copies lie in, those one piece holds.
+    /// The surface's bytes the GPU's copies lie in, those the pieces hold.
     gpu: Range<u64>,
 }
 
@@ -8032,16 +8034,22 @@ impl<P: Platform> SurfaceCaches<P> {
     /// The lengths of the pieces a staged copy `way` of the block at `block`'s cache lays all of
     /// the bytes it may move in, a fill's `of` its shapes, a copy out's fill of a buffer that lacks
     /// the pages first ([`refill`], none where the copy moves none,
-    /// [`SurfaceCache::moves_none_out`]), and whether it is the cache's first staged copy; `None`
-    /// where it has none that way.
+    /// [`SurfaceCache::moves_none_out`], or goes straight, [`SurfaceCache::straight_out`], whose
+    /// pieces hold its shapes' extent alone), and whether it is the cache's first staged copy;
+    /// `None` where it has none that way.
     fn staged_lens(&self, block: u64, way: Way, of: FillOf<'_>) -> Option<(Vec<u64>, bool)> {
         let cache = self.by_block.get(&block)?;
+        let straight = (way == Way::Out && self.straight && !cache.moves_none_out())
+            .then(|| cache.straight_out())
+            .flatten();
+        let through = straight.is_none();
         let extents = match (&cache.pages, way) {
             (Some(_), Way::In) => cache.fill_extents(self.spares.piece, of, &self.ends),
-            _ => None,
+            _ => straight.map(|out| vec![out.gpu]),
         };
         let lens = match (&cache.pages, way, &cache.carried) {
-            // A straight fill's, the extents of the shapes it fills ("Straight fills").
+            // A straight copy's, the extents of the shapes it copies ("Straight fills",
+            // "Straight downloads").
             (Some(_), _, _) => {
                 let extents = extents.unwrap_or_else(|| std::iter::once(0..cache.length).collect());
                 pack(extents, self.spares.piece).lens
@@ -8062,7 +8070,7 @@ impl<P: Platform> SurfaceCaches<P> {
         // A copy out of a buffer that lacks the pages fills it from them first, in pieces of its
         // own ([`refill`]), but for one that moves none of its bytes.
         let lens = match (&cache.pages, way) {
-            (Some(_), Way::Out) if cache.lacks && !cache.moves_none_out() => {
+            (Some(_), Way::Out) if cache.lacks && through && !cache.moves_none_out() => {
                 let mut both = pack(std::iter::once(0..cache.length), self.spares.piece).lens;
                 both.extend(lens);
                 both
@@ -8336,8 +8344,7 @@ impl<P: Platform> SurfaceCaches<P> {
         // a copy that moves none of its bytes, which reads nothing of the buffer, nor for one
         // that goes straight from the dirty shapes into the pages ("Straight downloads").
         let moves_none = cache.moves_none_out();
-        let straight =
-            self.straight && !moves_none && cache.straight_out(self.spares.piece).is_some();
+        let straight = self.straight && !moves_none && cache.straight_out().is_some();
         let Some(cb) = transfer.queue.command_buffer() else {
             self.not_copied_out(block, answers, "no command buffer");
             return Ok(());
@@ -10326,6 +10333,7 @@ impl<P: Platform> Caches<P> {
     /// kept spare.
     #[cfg(test)]
     pub(crate) fn set_staging_piece(&self, piece: u64) {
+        assert!(piece.is_multiple_of(TEXEL_MOST), "as PIECE is");
         let mut state = self.lock();
         let spares = Spares::new(TEST_SPARE_PIECES * piece, piece);
         let was = std::mem::replace(&mut state.spares, Arc::new(spares));
@@ -10356,9 +10364,7 @@ impl<P: Platform> Caches<P> {
     /// would be.
     #[cfg(test)]
     pub(crate) fn straight_spans(&self, block: u64) -> Option<Vec<Range<u64>>> {
-        let state = self.lock();
-        let piece = state.spares.piece;
-        Some(state.by_block.get(&block)?.straight_out(piece)?.cpu)
+        Some(self.lock().by_block.get(&block)?.straight_out()?.cpu)
     }
 
     /// The guest presented a surface: counted ([`PRESENTS`]), which the staged copies' share of a
@@ -12289,9 +12295,9 @@ impl<P: Platform> Caches<P> {
         // its pages ([`SurfaceCache::straight_out`]), as they are now.
         let buffer = {
             let mut state = self.lock();
-            let (piece, on) = (state.spares.piece, state.straight);
+            let on = state.straight;
             state.deferred_buffer(block, MemoryFor::Download, |c| {
-                c.holds_write() && !c.moves_none_out() && !(on && c.straight_out(piece).is_some())
+                c.holds_write() && !c.moves_none_out() && !(on && c.straight_out().is_some())
             })
         };
         self.make_memory(buffer.into_iter().collect(), MemoryFor::Download);
@@ -12391,12 +12397,12 @@ impl<P: Platform> Caches<P> {
         let (done, failed, may_copy, lacks) = {
             let mut state = self.lock();
             let may_copy = state.release_may_copy(block, unheld);
-            let (piece, on) = (state.spares.piece, state.straight);
+            let on = state.straight;
             let buffer = state.deferred_buffer(block, MemoryFor::Release, |c| {
                 may_copy
                     && !c.device.memory_made()
                     && !c.moves_none_out()
-                    && !(on && c.straight_out(piece).is_some())
+                    && !(on && c.straight_out().is_some())
             });
             let lacking = may_copy.then(|| state.lacking(block, Way::Out)).flatten();
             let pieces = lacking.map(|(lens, first)| Reserve {
@@ -13672,8 +13678,8 @@ struct Rounds<P: Platform> {
     later: Vec<Vec<Place>>,
     queue: P::CommandQueue,
     own: P::SharedEvent,
-    /// The cache's buffer, which the later rounds copy out of.
-    cache: P::Buffer,
+    /// What the later rounds copy out of.
+    from: RoundsFrom<P>,
     /// The deferred copy's event and number the last round signals ([`signal_after`]).
     signal: Option<(P::SharedEvent, u64)>,
     /// How many rounds the copy makes: fewer than its pieces' where the platform made a later
@@ -13683,6 +13689,38 @@ struct Rounds<P: Platform> {
     /// ([`Staging::past_reset`]): no round from it on moves its bytes into the pages (the module
     /// doc, "Refused copies").
     failed: bool,
+}
+
+/// What a circulating copy's later rounds copy out of ([`Rounds`]): the cache's buffer, or, where
+/// it goes straight, the images of the shapes it copies, each at its place (the module doc,
+/// "Straight downloads"). The images live until the copy lands, whatever becomes of their shapes
+/// meanwhile, and hold the bytes the first round found: a writer of the cache and a fill of its
+/// shapes wait for the copy's own event at [`ROUNDS_DRAINED`], and a promotion or a move in place
+/// leaves the image it takes a shape from unwritten.
+enum RoundsFrom<P: Platform> {
+    Buffer(P::Buffer),
+    Shapes(Vec<(shapes::ShapeKey, P::Texture)>),
+}
+
+impl<P: Platform> RoundsFrom<P> {
+    /// Encodes on `blit` the copy of `place`'s bytes into `piece`, the piece of the copy's staging
+    /// they lie in; whether the platform recorded it.
+    fn copy_into(&self, blit: &P::BlitEncoder, piece: &P::Buffer, place: &Place) -> Encoded {
+        match self {
+            Self::Buffer(cache) => between::<P>(blit, (cache, piece), place, Way::Out),
+            Self::Shapes(shapes) => {
+                let mut whole = Encoded::RECORDED;
+                for (key, image) in shapes {
+                    let target = (piece, place.bytes.clone(), place.at);
+                    fold(
+                        &mut whole,
+                        shapes::download_into::<P>(blit, &target, key, image),
+                    );
+                }
+                whole
+            }
+        }
+    }
 }
 
 /// The lengths of the pieces a copy circulates for pieces of `lens` ([`Rounds`]): each the
@@ -13858,7 +13896,7 @@ impl<P: Platform> Circulation<P> {
         }
     }
 
-    /// Commits round `round` on the rounds' queue: a copy of its parts out of the cache into its
+    /// Commits round `round` on the rounds' queue: a copy of its parts ([`RoundsFrom`]) into its
     /// piece of `pieces`, after the copy's first rounds, its completion handled as each round's
     /// ([`round_ended`]); the last round signals the deferred copy's number. False where the
     /// platform made its command buffer or its encoder not, or refused a command of it, which
@@ -13884,8 +13922,7 @@ impl<P: Platform> Circulation<P> {
         };
         let mut copied = Encoded::RECORDED;
         for part in parts {
-            let part = between::<P>(&blit, (&rounds.cache, &**piece), part, Way::Out);
-            fold(&mut copied, part);
+            fold(&mut copied, rounds.from.copy_into(&blit, piece, part));
         }
         let ended = blit.encode(BlitCmd::EndEncoding);
         if !copied.recorded() || !ended.recorded() {
@@ -14516,7 +14553,7 @@ fn copy_on<P: Platform>(
     // ([`SurfaceCache::past_in_place`]).
     let out = match (&cache.pages, way) {
         (Some(_), Way::Out) => match straight {
-            Some(_) => (cache.straight_out(spares.piece)).map(|o| (o.cpu, Some(vec![o.gpu]))),
+            Some(_) => cache.straight_out().map(|o| (o.cpu, Some(vec![o.gpu]))),
             None => Some(cache.out_bytes(counts)),
         },
         _ => None,
@@ -14605,21 +14642,23 @@ fn copy_on<P: Platform>(
             let filled = shapes::fill_from::<P>(blit, &sources, table, pick, &mut counts.shapes);
             fold(&mut whole, filled);
         }
-        // A straight download's shapes put their rows into the pieces, the buffer nothing.
-        if let Some(pick) = straight.filter(|_| way == Way::Out) {
-            let targets: Vec<shapes::Source<'_, P::Buffer>> = (packed.places.iter())
-                .map(|p| (&*pieces[p.piece], p.bytes.clone(), p.at))
-                .collect();
-            let table = &cache.shapes;
-            let (_, copied) = shapes::download_into::<P>(blit, &targets, table, pick);
-            fold(&mut whole, copied);
-        }
+        // What a copy out reads: the cache's buffer, or the shapes a straight download takes,
+        // which put their rows into the pieces, the buffer nothing.
+        let from = match straight.filter(|_| way == Way::Out) {
+            Some(pick) => RoundsFrom::Shapes(
+                (cache.shapes.iter())
+                    .filter(|s| pick(s))
+                    .map(|s| (s.key, s.image.clone_ref()))
+                    .collect(),
+            ),
+            None => RoundsFrom::Buffer(cache.device.clone_ref()),
+        };
         // The GPU's copy moves each place's bytes between its piece and the cache, the CPU's the
         // surface's between it and the pages; a copy out's CPU copy takes the texels of those
         // bytes. A circulating copy's round `k` goes into piece `k % ROUND_PIECES`: its second on
         // the second round's command buffer, each later one kept for its own.
         let mut later = vec![Vec::new(); packed.lens.len().saturating_sub(ROUND_PIECES)];
-        for place in (packed.places.iter()).filter(|_| straight.is_none()) {
+        for place in (packed.places.iter()).filter(|_| into_shapes.is_none()) {
             let on = match (&rounds, place.piece) {
                 (Some(_), round) if round >= ROUND_PIECES => {
                     later[round - ROUND_PIECES].push(place.clone());
@@ -14629,10 +14668,11 @@ fn copy_on<P: Platform>(
                 _ => blit,
             };
             let piece = &*pieces[place.piece];
-            fold(
-                &mut whole,
-                between::<P>(on, (&cache.device, piece), place, way),
-            );
+            let copied = match way {
+                Way::In => between::<P>(on, (&cache.device, piece), place, way),
+                Way::Out => from.copy_into(on, piece, place),
+            };
+            fold(&mut whole, copied);
         }
         let rounds = match rounds.take() {
             Some((own, queue, second, encoder)) => {
@@ -14644,7 +14684,7 @@ fn copy_on<P: Platform>(
                     later,
                     queue,
                     own,
-                    cache: cache.device.clone_ref(),
+                    from,
                     signal: None,
                     failed: false,
                 })
@@ -23257,7 +23297,7 @@ pub(super) mod tests {
 
     /// Writes `bytes` over the Shared buffer of id `id` from its byte `at`, as a GPU copy into it
     /// would.
-    fn write_buffer(r: &Rig, id: u64, at: u64, bytes: &[u8]) {
+    pub(crate) fn write_buffer(r: &Rig, id: u64, at: u64, bytes: &[u8]) {
         use reims_vgpu_vulkan::core::platform::ObjId;
         use reims_vgpu_vulkan::core::testkit::objects::kind;
         let buffer = (r.p.world().find(ObjId(id)))

@@ -520,6 +520,7 @@ mod tests {
         encoder_message, encoder_with, eventually, fail_one, fail_staged, failed, idle_pieces,
         lock_while_read, pages_id, queues, ram_at, ram_bytes, reading, release, surface_texture,
         surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces, ways,
+        write_buffer,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, rig};
     use super::*;
@@ -5811,6 +5812,140 @@ mod tests {
         assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
     }
 
+    /// The parts a straight download copies of [`writable_at`]'s texture 25, 1 KiB at the
+    /// surface's first byte, in `calls`: of each, the surface's byte it starts at, the image, the
+    /// piece, the byte of the piece and its size in texels.
+    fn parts_of_1k(calls: &[Call]) -> Vec<(u64, u64, u64, u64, Arg)> {
+        use reims_vgpu_vulkan::core::platform::types::MtlOrigin;
+        let at_byte = |origin: &Arg| {
+            (0..8u64)
+                .flat_map(|y| (0..32u64).map(move |x| (x, y)))
+                .find(|&(x, y)| *origin == Arg::val(&MtlOrigin { x, y, z: 0 }))
+                .map(|(x, y)| y * 128 + x * 4)
+                .expect("a texel of the shape")
+        };
+        (calls.iter())
+            .filter(|c| c.sel == TO_BUFFER)
+            .map(|c| {
+                let id = |i: usize| c.args[i].as_obj().map_or(0, |o| o.0);
+                (
+                    at_byte(&c.args[3]),
+                    id(0),
+                    id(5),
+                    c.args[6].as_u64().unwrap_or(u64::MAX),
+                    c.args[4].clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// [`shaped_staged`]'s rig in pieces of 208 bytes, a row and five eighths of its texture 25,
+    /// which a shader wrote: its image.
+    fn written_over_pieces(r: &mut Rig) -> u64 {
+        r.dec.surface_caches.set_staging_piece(208);
+        let image = writable_at(r, 25, 0);
+        shader_writes(r, 0x100, 25);
+        complete_staged(r);
+        image
+    }
+
+    /// A straight download whose shapes' extent takes more pieces than a copy circulates goes in
+    /// rounds, each out of the shape's image into its piece: whole rows in one run, and of a row
+    /// that crosses a piece's end each part in its own round, split between texels. The pages
+    /// then hold the shape's bytes, each at its place, and those beside it as they were, and no
+    /// memory was made for the cache's buffer (`surface_cache`'s module doc, "Straight
+    /// downloads")
+    #[test]
+    fn a_long_straight_download_goes_in_rounds_out_of_the_shapes_image() {
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        let mut r = shaped_staged();
+        let image = written_over_pieces(&mut r);
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let before = ram_bytes(&r, 1, length, Some(0x5a));
+        let texel_bytes: Vec<u8> = (0..1024u32).map(|at| (at * 7 % 253) as u8).collect();
+
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        // Each part's bytes into its piece as the GPU would copy them, a round at a time.
+        let mut seen = 0;
+        let mut rounds = 0;
+        let mut into = Vec::new();
+        while let Some(&round) = r.p.world().committed().first() {
+            let parts = parts_of_1k(&r.p.call_log().since(mark));
+            for &(from, _, piece, at, _) in &parts[seen..] {
+                let end = (from - from % 208 + 208).min(1024);
+                let bytes = &texel_bytes[from.to_usize()..end.to_usize()];
+                write_buffer(&r, piece, at, bytes);
+                into.push(piece);
+            }
+            seen = parts.len();
+            assert!(!done.load(Ordering::SeqCst), "round {rounds}: not answered");
+            complete_round(&r, round);
+            rounds += 1;
+        }
+        assert_eq!(rounds, 5, "1 KiB in pieces of 208 bytes");
+        assert!(done.load(Ordering::SeqCst), "answered");
+        into.sort_unstable();
+        into.dedup();
+        assert_eq!(into.len(), 2, "two pieces circulate");
+        let calls = r.p.call_log().since(mark);
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
+        let parts = parts_of_1k(&calls);
+        assert!(parts.iter().all(|p| p.1 == image), "out of the image");
+        // (the surface's byte, the piece's, the texels) of each part, in the rounds' order.
+        let got: Vec<(u64, u64, Arg)> =
+            (parts.iter().map(|p| (p.0, p.3, p.4.clone()))).collect();
+        assert_eq!(
+            got,
+            [
+                (0, 0, texels(32, 1)),
+                (128, 128, texels(20, 1)),
+                (208, 0, texels(12, 1)),
+                (256, 48, texels(32, 1)),
+                (384, 176, texels(8, 1)),
+                (416, 0, texels(24, 1)),
+                (512, 96, texels(28, 1)),
+                (624, 0, texels(4, 1)),
+                (640, 16, texels(32, 1)),
+                (768, 144, texels(16, 1)),
+                (832, 0, texels(16, 1)),
+                (896, 64, texels(32, 1)),
+            ]
+        );
+        let pages = ram_bytes(&r, 1, length, None);
+        assert_eq!(pages[..1024], texel_bytes[..], "the shape's bytes");
+        assert_eq!(pages[1024..], before[1024..], "the rest as it was");
+        let made = r.dec.caches().buffer(BLOCK).unwrap().memory_made();
+        assert!(!made, "no memory made for the buffer");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
+    }
+
+    /// A long straight download the platform refuses a later round of is answered refused, and
+    /// its shape is dirty again: the next download copies all of it
+    /// (`surface_cache`'s module doc, "Refused copies")
+    #[test]
+    fn a_long_straight_download_refused_at_a_later_round_takes_its_shape_again() {
+        let mut r = shaped_staged();
+        written_over_pieces(&mut r);
+        let (done, refused) = download_answered(&r, BLOCK);
+        r.p.script().push(TO_BUFFER, Step::Nil);
+        complete_staged(&r);
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+        let parts = parts_of_1k(&r.p.call_log().since(mark));
+        assert_eq!(parts.len(), 12, "every part again: {parts:?}");
+    }
+
     /// Where the caches' copies are staged, a straight download whose copy's command buffer ends
     /// in error, as the Vulkan platform ends each once its device is lost, moves none of its
     /// piece's bytes into the pages and is answered refused; the dirty shape it took is dirty
@@ -8890,7 +9025,8 @@ mod tests {
 
     /// On the Vulkan platform the first download of a fresh deferred surface gives its pages the
     /// texels the GPU wrote, every row at its pitch, for rows narrower than the pitch and for
-    /// whole ones, of 4 and of 8 bytes a texel, and leaves as it was each byte between the rows
+    /// whole ones, of 4 and of 8 bytes a texel, in one piece and in rounds of several, whose ends
+    /// lie inside a row, and leaves as it was each byte between the rows
     /// and past the last, those a writer that takes no lock put there; no memory is made for the
     /// cache's buffer. As through the buffer, which every texel's bytes are the same as
     #[test]
@@ -8905,10 +9041,12 @@ mod tests {
             plane(80, 4, (30, 9), 256),
             plane(80, 4, (1920, 1080), 7680),
             plane(115, 8, (500, 301), 4096),
+            plane(115, 8, (3840, 2160), 30720),
+            plane(80, 4, (2000, 2100), 8192),
         ];
         for plane in planes {
             for straight in [true, false] {
-                let mut v = FreshOnVulkan::of_bytes(16 << 20);
+                let mut v = FreshOnVulkan::of_bytes(plane.pitch * plane.rows() + (1 << 20));
                 if !straight {
                     v.dec.surface_caches.set_no_straight_downloads();
                 }
