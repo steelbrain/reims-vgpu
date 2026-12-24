@@ -24,6 +24,7 @@ pub mod fletcher;
 pub mod fs;
 pub mod gpt;
 pub mod keep;
+pub mod keybag;
 pub mod names;
 pub mod ondisk;
 pub mod read;
@@ -40,6 +41,9 @@ pub use read::{Container, Volume};
 /// What goes wrong reading a disk.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A container whose Data volume can't be kept, and what of it ([`keep::data`]).
+    #[error("{what}")]
+    NotKept { why: keep::Why, what: String },
     #[error("{0}")]
     Io(#[from] std::io::Error),
     /// An object whose checksum does not match its bytes.

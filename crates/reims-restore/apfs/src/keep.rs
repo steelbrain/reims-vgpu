@@ -8,9 +8,16 @@
 //! every block of it used. On the disks of macOS 26.6.2 guests the walk of every volume without
 //! snapshots found exactly as many blocks as its superblock counts **\[measured\]**.
 //!
-//! The new container keeps those blocks, and the container's keybags where it has any. The other
-//! volumes' are free in it.
+//! The volume has one more block that neither its trees nor its count of blocks has: its keybag,
+//! where macOS keeps its users' unlock records, and which only the container's keybag names
+//! ([`crate::keybag`]). An upgrade that left it out gave it to a log file in macOS's first minutes,
+//! and its users lost their secure tokens **\[measured, 27.3.1\]**. So that no other such block
+//! is lost, every block the container marks used must have an owner known here ([`accounted`]).
+//!
+//! The new container keeps the volume's blocks, its keybag's and the container's keybag's. The
+//! other volumes' are free in it.
 
+use crate::keybag::{self, Entry};
 use crate::ondisk::{NxSuperblock, ObjHeader, apfs, nx, obj, omap};
 use crate::read::{Addressing, Container, Tree};
 use crate::write::geometry::Geometry;
@@ -41,8 +48,26 @@ pub struct Data {
     pub blocks: Vec<Run>,
 }
 
+/// Why a container's Data volume can't be kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Its guest was not shut down.
+    Unclean,
+    /// The Data volume is encrypted, or is being encrypted or decrypted.
+    Encrypted,
+    /// The Data volume has snapshots.
+    Snapshots,
+    /// Anything else that this does not know.
+    Unknown,
+}
+
+fn not_kept(why: Why, what: impl Into<String>) -> Error {
+    let what = what.into();
+    Error::NotKept { why, what }
+}
+
 fn refused(what: impl Into<String>) -> Error {
-    Error::Unsupported(what.into())
+    not_kept(Why::Unknown, what)
 }
 
 /// How many blocks `runs` hold.
@@ -150,6 +175,74 @@ pub fn blocks(v: &Volume<'_>) -> Result<Vec<Run>> {
     Ok(runs)
 }
 
+/// The blocks of `c`'s keybag and of the keybag it names for the volume `uuid`.
+fn keybags(c: &Container, sb: &[u8], uuid: &[u8; 16]) -> Result<Vec<Run>> {
+    let place = |at: usize| (crate::le::u64_at(sb, at), crate::le::u64_at(sb, at + 8));
+    let run = |(first, blocks): (u64, u64)| first..first.saturating_add(blocks);
+    if place(nx::MKB_LOCKER) != (0, 0) {
+        return Err(refused("a container with a media keybag"));
+    }
+    let own = place(nx::KEYLOCKER);
+    if own == (0, 0) {
+        return Ok(Vec::new());
+    }
+    let container = crate::le::uuid_at(sb, nx::UUID);
+    let mut runs = vec![run(own)];
+    for e in keybag::read(c, own, &container, keybag::CONTAINER)? {
+        let of_data = e.uuid == *uuid;
+        if of_data && e.tag == keybag::VOLUME_KEY {
+            return Err(not_kept(Why::Encrypted, "a Data volume with a key"));
+        }
+        let at = match e.place() {
+            Some(at) if of_data => at,
+            _ => {
+                return Err(refused(format!(
+                    "a container's keybag with an entry of tag {} for {} volume",
+                    e.tag,
+                    if of_data { "the Data" } else { "another" }
+                )));
+            }
+        };
+        let users = keybag::read(c, at, uuid, keybag::VOLUME)?;
+        let known = |e: &Entry| e.tag == keybag::UNLOCK_RECORDS;
+        if let Some(e) = users.iter().find(|e| !known(e)) {
+            return Err(refused(format!(
+                "the Data volume's keybag with an entry of tag {}",
+                e.tag
+            )));
+        }
+        runs.push(run(at));
+    }
+    Ok(runs)
+}
+
+/// Checks that each of the `used` blocks of `c` has an owner known here: the container's own
+/// structures, its object map, a volume or its superblock, a volume's snapshot, one of the
+/// `keybags`, or the queue of those being freed. On every disk of a 26.6.2, 27.3 or 27.3.1 guest
+/// shut down cleanly they add up **\[measured\]**.
+fn accounted(
+    c: &Container,
+    used: &[Run],
+    first_free: u64,
+    volumes: &[Volume<'_>],
+    keybags: &[Run],
+) -> Result<()> {
+    let mut map = 1; // its object, then its tree's
+    physical(c, c.omap.tree, obj::PHYSICAL, obj::OMAP)?.node_blocks(&mut |_| map += 1)?;
+    let volumes: u64 = volumes
+        .iter()
+        .map(|v| 1 + v.sb.alloc_count + v.sb.num_snapshots)
+        .sum();
+    let owned = first_free + map + volumes + count(keybags) + c.blocks_being_freed()?;
+    let used = count(used);
+    if used != owned {
+        return Err(refused(format!(
+            "a container that uses {used} blocks, of which {owned} have an owner known here"
+        )));
+    }
+    Ok(())
+}
+
 /// Reads what it takes to keep the Data volume of `c`, a guest's main container.
 ///
 /// # Errors
@@ -162,7 +255,8 @@ pub fn data(c: &Container) -> Result<Data> {
     let live = NxSuperblock::parse(&sb);
     // A clean unmount writes the newest superblock to block 0 too.
     if ObjHeader::parse(&zero).xid != c.xid() || c.newest_xid()? != c.xid() {
-        return Err(refused(
+        return Err(not_kept(
+            Why::Unclean,
             "a container that was not shut down cleanly: its first block is not its newest state",
         ));
     }
@@ -208,10 +302,15 @@ pub fn data(c: &Container) -> Result<Data> {
         one(apfs::ROLE_DATA, "Data")?,
     );
     if d.sb.fs_flags != apfs::FS_UNENCRYPTED {
-        return Err(refused(format!(
-            "a Data volume that is encrypted, or of unknown flags ({:#x})",
-            d.sb.fs_flags
-        )));
+        let encrypted = d.sb.fs_flags & apfs::FS_UNENCRYPTED == 0;
+        let why = if encrypted { Why::Encrypted } else { Why::Unknown };
+        return Err(not_kept(
+            why,
+            format!(
+                "a Data volume that is encrypted, or of unknown flags ({:#x})",
+                d.sb.fs_flags
+            ),
+        ));
     }
     if d.sb.incompat & !KNOWN_INCOMPAT != 0 {
         return Err(refused(format!(
@@ -220,13 +319,16 @@ pub fn data(c: &Container) -> Result<Data> {
         )));
     }
     if d.sb.num_snapshots != 0 {
-        return Err(refused(format!(
-            "a Data volume with {} snapshots",
-            d.sb.num_snapshots
-        )));
+        return Err(not_kept(
+            Why::Snapshots,
+            format!("a Data volume with {} snapshots", d.sb.num_snapshots),
+        ));
     }
     if d.sb.er_state_oid != 0 {
-        return Err(refused("a Data volume whose encryption is changing"));
+        return Err(not_kept(
+            Why::Encrypted,
+            "a Data volume whose encryption is changing",
+        ));
     }
     if d.sb.volume_group_id != system.sb.volume_group_id || d.sb.volume_group_id == [0; 16] {
         return Err(refused("a Data volume outside the System volume's group"));
@@ -251,11 +353,8 @@ pub fn data(c: &Container) -> Result<Data> {
     let mut own = blocks(d)?;
     own.push(v.paddr..v.paddr + 1);
     let own = merged(own);
-    // The container's keybag and its media keybag, each a first block and a count.
-    let keybags = [nx::KEYLOCKER, nx::MKB_LOCKER].map(|at| {
-        let first = field(at);
-        first..first.saturating_add(field(at + 8))
-    });
+    let keybags = keybags(c, &sb, &d.sb.uuid)?;
+    accounted(c, &used, g.first_free, &volumes, &keybags)?;
     let kept = merged([&own[..], &keybags[..]].concat());
     if kept.first().is_none_or(|r| r.start < g.first_free) {
         return Err(corrupt(
@@ -275,7 +374,6 @@ pub fn data(c: &Container) -> Result<Data> {
             max_volumes: u64::from(live.max_file_systems),
             flags: field(nx::FLAGS),
             keylocker: sixteen(nx::KEYLOCKER),
-            media_keylocker: sixteen(nx::MKB_LOCKER),
             volumes: vec![KeptVolume {
                 slot: d.index,
                 oid: d.oid,

@@ -32,7 +32,7 @@ pub struct OmapVal {
 /// An object map: the root of its tree from (identifier, transaction) to [`OmapVal`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Omap {
-    tree: u64,
+    pub(crate) tree: u64,
     /// The transaction the map was read at; no node of its tree is newer.
     xid: u64,
 }
@@ -426,10 +426,8 @@ impl Container {
     }
 
     /// Every block the container marks used, as runs in order and apart from each other, read
-    /// from its space manager's main device (its chunk-info blocks and chunk bitmaps). A new
-    /// container formed around kept volumes keeps exactly this set, so the gate is exact by
-    /// construction: the kept blocks are the old container's used set, and the new volumes take
-    /// only blocks it marks free.
+    /// from its space manager's main device (its chunk-info blocks and chunk bitmaps). Each chunk's
+    /// bitmap marks as many as the chunk-info says.
     ///
     /// # Errors
     ///
@@ -437,33 +435,7 @@ impl Container {
     /// checks, or the container uses a chunk-info address block (over ~1.3 TiB), which this does
     /// not yet read.
     pub fn used_runs(&self) -> Result<Vec<std::ops::Range<u64>>> {
-        let sm_oid = self.nx.spaceman_oid;
-        // The space manager is ephemeral: find its data block from the live checkpoint's maps.
-        let (base, n) = (self.nx.xp_desc_base, u64::from(self.nx.xp_desc_blocks));
-        let mut sm_paddr = None;
-        for k in 0..u64::from(self.nx.xp_desc_len) {
-            let at = base + (u64::from(self.nx.xp_desc_index) + k) % n;
-            let m = self.read_block(at)?;
-            if ObjHeader::parse(&m).kind() != obj::CHECKPOINT_MAP {
-                continue;
-            }
-            let count = u32_at(&m, cpm::COUNT) as usize;
-            for i in 0..count {
-                let e = cpm::MAP + i * cpm::ENTRY_SIZE;
-                if u64_at(&m, e + 24) == sm_oid {
-                    sm_paddr = Some(u64_at(&m, e + 32));
-                }
-            }
-        }
-        let sm_paddr =
-            sm_paddr.ok_or_else(|| corrupt(0, "no space manager in the live checkpoint"))?;
-        let sm = self.read_block(sm_paddr)?;
-        if !fletcher::verify(&sm) {
-            return Err(corrupt(sm_paddr, "space manager checksum mismatch"));
-        }
-        if ObjHeader::parse(&sm).kind() != obj::SPACEMAN {
-            return Err(corrupt(sm_paddr, "space manager block is not one"));
-        }
+        let (sm_paddr, sm) = self.space_manager()?;
         // Main device: block/chunk/cib/cab counts at offset 48, the address array at the offset
         // the spaceman records (its trailing array of chunk-info-block, or cab, addresses).
         let block_count = u64_at(&sm, 48);
@@ -532,6 +504,44 @@ impl Container {
             ));
         }
         Ok(used)
+    }
+
+    /// The space manager's block, and its bytes.
+    fn space_manager(&self) -> Result<(u64, Vec<u8>)> {
+        let sm_oid = self.nx.spaceman_oid;
+        // The space manager is ephemeral: find its data block from the live checkpoint's maps.
+        let (base, n) = (self.nx.xp_desc_base, u64::from(self.nx.xp_desc_blocks));
+        let mut sm_paddr = None;
+        for k in 0..u64::from(self.nx.xp_desc_len) {
+            let at = base + (u64::from(self.nx.xp_desc_index) + k) % n;
+            let m = self.read_block(at)?;
+            if ObjHeader::parse(&m).kind() != obj::CHECKPOINT_MAP {
+                continue;
+            }
+            let count = u32_at(&m, cpm::COUNT) as usize;
+            for i in 0..count {
+                let e = cpm::MAP + i * cpm::ENTRY_SIZE;
+                if u64_at(&m, e + 24) == sm_oid {
+                    sm_paddr = Some(u64_at(&m, e + 32));
+                }
+            }
+        }
+        let sm_paddr =
+            sm_paddr.ok_or_else(|| corrupt(0, "no space manager in the live checkpoint"))?;
+        let sm = self.read_block(sm_paddr)?;
+        if !fletcher::verify(&sm) {
+            return Err(corrupt(sm_paddr, "space manager checksum mismatch"));
+        }
+        if ObjHeader::parse(&sm).kind() != obj::SPACEMAN {
+            return Err(corrupt(sm_paddr, "space manager block is not one"));
+        }
+        Ok((sm_paddr, sm))
+    }
+
+    /// How many blocks marked used are free already, and wait in the main device's free queue for
+    /// a later transaction to mark them so.
+    pub(crate) fn blocks_being_freed(&self) -> Result<u64> {
+        Ok(u64_at(&self.space_manager()?.1, 240))
     }
 
     /// The volume holding the operating system: the one whose role is System, or else the

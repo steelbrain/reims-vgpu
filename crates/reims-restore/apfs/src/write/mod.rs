@@ -97,10 +97,9 @@ pub struct Kept {
     pub next_oid: u64,
     /// The volume slots the old container had room for, which its layout follows from.
     pub max_volumes: u64,
-    /// The container's flags, and where its keybag and its media keybag are.
+    /// The container's flags, and where its keybag is.
     pub flags: u64,
     pub keylocker: [u8; 16],
-    pub media_keylocker: [u8; 16],
     pub volumes: Vec<KeptVolume>,
     /// Every block that must stay as it is.
     pub blocks: Vec<tree::Run>,
@@ -728,12 +727,90 @@ mod tests {
         .expect("open the container")
     }
 
+    /// Forms a container around what `kept` names in `blocks`, with a new System volume.
+    fn form_around(
+        block_count: u64,
+        blocks: &mut HashMap<u64, Vec<u8>>,
+        kept: &super::Kept,
+        items: &[super::fsbuild::Item],
+        bytes: &[Vec<u8>],
+    ) {
+        use crate::ondisk::apfs;
+        let built = super::fsbuild::build(items, super::FORMAT_TIME).unwrap();
+        let of = built.stream_items.clone();
+        let mut new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
+        (new.system, new.group) = (true, [0x77; 16]);
+        let (time, vols) = (super::FORMAT_TIME, vec![new]);
+        let formed =
+            super::container(block_count, [0; 16], time, OS, vols, Some(kept)).unwrap();
+        blocks.extend(formed.blocks);
+        put(blocks, &formed.stream_blocks[0], &of, bytes);
+    }
+
+    // The Data volume's keybag, which only the container's keybag names, is kept with the volume,
+    // and a container using a block of no known owner, or with a keybag entry not known here, is
+    // refused.
+    #[test]
+    fn a_kept_volume_keeps_its_users_unlock_records() {
+        use crate::keep::Why;
+        use crate::keybag::{self, Entry};
+        let block_count = 128_000;
+        let (items, bytes) = many_files(50);
+        let first = guests(block_count, &items, &bytes, |_| {});
+        let d = crate::keep::data(&opened(block_count, &first)).unwrap();
+        let (own, users) = (block_count - 10, block_count - 8);
+        let entry = |uuid: u8, tag: u16, data: Vec<u8>| Entry {
+            uuid: [uuid; 16],
+            tag,
+            data,
+        };
+        let at = |b: u64| [b.to_le_bytes(), 1u64.to_le_bytes()].concat();
+        // A guest's disk with those entries in its two keybags, the blocks `used` marked used.
+        let with = |container: &[Entry], volume: &[Entry], used: &[u64]| {
+            let mut kept = d.kept.clone();
+            kept.keylocker = at(own).try_into().unwrap();
+            kept.blocks.extend(used.iter().map(|b| *b..*b + 1));
+            kept.blocks = super::tree::merged(kept.blocks);
+            let mut blocks = first.clone();
+            let uuid = kept.uuid;
+            blocks.insert(own, keybag::write(own, 1, &uuid, keybag::CONTAINER, container));
+            blocks.insert(users, keybag::write(users, 1, &[0x22; 16], keybag::VOLUME, volume));
+            form_around(block_count, &mut blocks, &kept, &items, &bytes);
+            crate::keep::data(&opened(block_count, &blocks))
+        };
+        let records = entry(0x22, keybag::UNLOCK_RECORDS, at(users));
+        let user = entry(9, keybag::UNLOCK_RECORDS, vec![5; 162]);
+        let kept = with(&[records.clone()], &[user.clone()], &[own, users]).unwrap();
+        assert_eq!(kept.kept.keylocker[..], at(own));
+        for b in [own, users] {
+            assert!(kept.kept.blocks.iter().any(|r| r.contains(&b)));
+            assert!(!kept.blocks.iter().any(|r| r.contains(&b)));
+        }
+
+        let refused = |r: crate::Result<crate::keep::Data>| match r.map(|_| ()) {
+            Err(crate::Error::NotKept { why, what }) => (why, what),
+            r => panic!("{r:?}"),
+        };
+        for used in [&[own][..], &[own, users, users + 3]] {
+            let (why, what) = refused(with(&[records.clone()], &[user.clone()], used));
+            assert_eq!(why, Why::Unknown);
+            assert!(what.contains("have an owner known here"), "{what}");
+        }
+        let key = entry(0x22, keybag::VOLUME_KEY, vec![1; 100]);
+        let (why, _) = refused(with(&[key, records.clone()], &[], &[own, users]));
+        assert_eq!(why, Why::Encrypted);
+        let other = entry(0x11, keybag::UNLOCK_RECORDS, at(users));
+        let (why, what) = refused(with(&[other], &[], &[own, users]));
+        assert!(why == Why::Unknown && what.contains("another volume"), "{what}");
+        let (_, what) = refused(with(&[records], &[entry(9, 7, vec![])], &[own, users]));
+        assert!(what.contains("tag 7"), "{what}");
+    }
+
     // A new container formed around a guest's Data volume: the volume's blocks are as they were,
     // its files and the new volume's read back, and the space of both is accounted for.
     #[test]
     fn a_container_formed_around_a_kept_volume_holds_both() {
         use super::fsbuild::Kind;
-        use crate::ondisk::apfs;
         let block_count = 128_000;
         let (items, bytes) = many_files(1500);
         let mut blocks = guests(block_count, &items, &bytes, |_| {});
@@ -742,22 +819,7 @@ mod tests {
         let before = crate::keep::digest(&old, &d.blocks).unwrap();
         let was = blocks.clone();
 
-        let built = super::fsbuild::build(&items, super::FORMAT_TIME).unwrap();
-        let of = built.stream_items.clone();
-        let mut new = super::VolumeDef::of("New", [0x44; 16], apfs::ROLE_SYSTEM, built);
-        (new.system, new.group) = (true, [0x77; 16]);
-        let kept = Some(&d.kept);
-        let formed = super::container(
-            block_count,
-            [0; 16],
-            super::FORMAT_TIME,
-            OS,
-            vec![new],
-            kept,
-        )
-        .unwrap();
-        blocks.extend(formed.blocks);
-        put(&mut blocks, &formed.stream_blocks[0], &of, &bytes);
+        form_around(block_count, &mut blocks, &d.kept, &items, &bytes);
         for at in d.kept.blocks.iter().cloned().flatten() {
             assert_eq!(was.get(&at), blocks.get(&at), "kept block {at} was written");
         }

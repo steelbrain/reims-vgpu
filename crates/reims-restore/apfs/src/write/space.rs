@@ -133,7 +133,6 @@ pub fn scaffold(g: &Geometry, s: &Scaffold) -> Vec<(u64, Vec<u8>)> {
         if let Some(k) = s.kept {
             b.u64(nx::FLAGS, k.flags);
             b.0[nx::KEYLOCKER..nx::KEYLOCKER + 16].copy_from_slice(&k.keylocker);
-            b.0[nx::MKB_LOCKER..nx::MKB_LOCKER + 16].copy_from_slice(&k.media_keylocker);
         }
         b.seal()
     };
