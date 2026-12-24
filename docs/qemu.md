@@ -2520,6 +2520,30 @@ virtio it took 25 us in another boot that day.
 lost at depth 32 in that other boot, on images 17 % of the reads and 20 % of the
 writes, so a command starts in QEMU's main loop, beside the guest's vCPU.
 
+**The doorbell without QEMU's lock, and 1 MiB a command.** The doorbell that
+starts a command used to take QEMU's big lock, which the main loop holds while
+it carries out the commands before, so with many commands under way the vCPUs
+waited for it at each one. An I/O submission queue's doorbell now leaves the
+tail for the main loop and takes no lock (`nvme_sq_doorbell_write`). A command
+may move 1 MiB in place of 512 KiB (`mdts`), which is the most macOS sends in
+one. **Measured** on 2026-12-24, one boot of macOS 26.7.2 on a Radeon 780M host,
+each change by itself against the last column of the table above, medians of
+five rounds; the images are in the host's cache:
+
+| | before | the doorbell without the lock | 1 MiB a command | virtio |
+|---|---|---|---|---|
+| `null-co`: random reads, depth 1 and 32 | 22,606, 73,186 IOPS | 22,927, 109,751 IOPS | 22,616, 73,716 IOPS | 40,225, 145,394 IOPS |
+| `null-co`: random writes, depth 1 and 32 | 22,166, 74,102 IOPS | 22,442, 110,118 IOPS | 21,872, 73,664 IOPS | 40,059, 140,165 IOPS |
+| `null-co`: sequential reads, writes | 6,138, 6,783 MiB/s | 6,251, 6,969 MiB/s | 10,130, 12,517 MiB/s | 11,630, 14,660 MiB/s |
+| image: random reads, depth 1 and 32 | 18,022, 68,441 IOPS | 18,264, 109,326 IOPS | 18,228, 73,104 IOPS | 27,848, 125,304 IOPS |
+| image: random writes, depth 1 and 32 | 17,431, 69,978 IOPS | 17,420, 108,338 IOPS | 17,498, 68,682 IOPS | 26,750, 128,659 IOPS |
+| image: sequential reads, writes | 4,239, 3,839 MiB/s | 4,156, 3,923 MiB/s | 6,156, 5,161 MiB/s | 6,647, 6,062 MiB/s |
+
+Walking 6,000 small files took as long with both changes as before: 0.87 s cold
+and 0.71 s warm, and 0.64 s and 0.50 s on virtio. Mapping a command's neighbouring
+pages as one piece gained nothing beyond the rounds' spread in the same boot, as
+only a quarter of macOS's pages follow the one before.
+
 **The guest's TRIMs**, **measured** on 2026-12-13 on the same SSD, two cold boots
 a way, each writing and deleting a 4 GiB file while a 4 KiB write with an
 `fsync` every 100 ms timed the guest's disk (a wait as in "Linux hosts: the
