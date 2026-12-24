@@ -177,19 +177,15 @@ fn download_with(
     }
     let mut part = match std::fs::metadata(&part_path) {
         Ok(m) if m.len() > total => {
-            // longer than the file: start over
-            std::fs::remove_file(&part_path)
-                .with_context(|| format!("remove {}", part_path.display()))?;
-            new_part(&part_path)?
+            // longer than the file
+            replace_part(&part_path)?
         }
         Ok(_) if another(kept_validator(&kept_path).as_deref(), validator.as_deref()) => {
             events(Event::Note(format!(
                 "the IPSW on Apple's CDN changed since its part was downloaded: downloading {name} \
                  from its start"
             )));
-            std::fs::remove_file(&part_path)
-                .with_context(|| format!("remove {}", part_path.display()))?;
-            new_part(&part_path)?
+            replace_part(&part_path)?
         }
         Ok(_) => OpenOptions::new()
             .append(true)
@@ -231,16 +227,12 @@ fn download_with(
                 continue;
             }
             Ok((_, r)) => r,
-            Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
-            Err(err) if is_outage(&err) => {
-                wait_out(&mut outage, began, err, events, cancel)?;
+            Err(err) => {
+                unanswered(err, &mut tries, |err| {
+                    wait_out(&mut outage, began, err, events, cancel)
+                })?;
                 continue;
             }
-            Err(err) if is_network(&err) => {
-                retry(&mut tries, err)?;
-                continue;
-            }
-            Err(err) => return Err(err),
         };
         match r.status().as_u16() {
             206 => {
@@ -359,16 +351,10 @@ fn length(
         let (c, u) = (client.clone(), url.to_owned());
         let (_, r) = match unless_stopped(cancel, move || c.get(&u, Some("bytes=0-0")))? {
             Ok(a) => a,
-            Err(err) if is_bad_certificate(&err) => return Err(err.context(BAD_CERTIFICATE)),
-            Err(err) if is_outage(&err) => {
-                outage(began, err)?;
+            Err(err) => {
+                unanswered(err, &mut tries, |err| outage(began, err))?;
                 continue;
             }
-            Err(err) if is_network(&err) => {
-                retry(&mut tries, err)?;
-                continue;
-            }
-            Err(err) => return Err(err),
         };
         let total = match r.status().as_u16() {
             206 => header(&r, "content-range")
@@ -451,11 +437,18 @@ fn new_part(path: &Path) -> Result<File> {
 
 /// Unlinks the `.part` at `path` and makes a new one in its place, to download the file from
 /// its start: the old file is never truncated, so another name for it keeps what it holds.
-fn start_over(path: &Path, have: &mut u64, hash: &mut Sha1) -> Result<File> {
+fn replace_part(path: &Path) -> Result<File> {
     std::fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
+    new_part(path)
+}
+
+/// Replaces the `.part` at `path` ([`replace_part`]) with a download under way: `have` and
+/// `hash`, its bytes held and their digest, start over too.
+fn start_over(path: &Path, have: &mut u64, hash: &mut Sha1) -> Result<File> {
+    let part = replace_part(path)?;
     *have = 0;
     *hash = Sha1::new();
-    new_part(path)
+    Ok(part)
 }
 
 /// What downloading `e`'s IPSW into `dir` still takes: the file's length on Apple's CDN, and how
@@ -534,6 +527,25 @@ fn hash_prefix(path: &Path, have: u64, hash: &mut Sha1, cancel: &AtomicBool) -> 
             return Ok(());
         }
         hash.update(&buf[..n]);
+    }
+}
+
+/// What follows a request that ended in `err` with no answer: an outage goes to `outage`, which
+/// waits or gives up, and another failure of the network's is counted in `tries` ([`retry`]).
+/// Anything else ends the download, a certificate that isn't valid among it.
+fn unanswered(
+    err: anyhow::Error,
+    tries: &mut u32,
+    outage: impl FnOnce(anyhow::Error) -> Result<()>,
+) -> Result<()> {
+    if is_bad_certificate(&err) {
+        Err(err.context(BAD_CERTIFICATE))
+    } else if is_outage(&err) {
+        outage(err)
+    } else if is_network(&err) {
+        retry(tries, err)
+    } else {
+        Err(err)
     }
 }
 
