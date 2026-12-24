@@ -647,9 +647,10 @@ messages an adapter's firmware causes.
   14.8.9 and 14.8.10, 15.8.2 and 15.8.5, and 26.6.2, 26.7.2 and 26.7.5): within a release all the
   records are the same. Of the Wi-Fi family's functions none differ in the two of 14, two do in the
   last two of 15 and of 26 (`bpfTapInput` and `updateCountryCodeProperty`), and 36 from 26.6.2 to
-  26.7.2, nearly all of Wi-Fi Aware and none of a join. Between releases dozens of records differ: from 14 to 15 there are 74 changed, 6 gone and 123 new, from 15
-  to 26 67 changed, 1 gone and 4 new. So a new build of a release we have is likely to need only its
-  place in the list. It gets that after a comparison of the records and of the code, and boots.
+  26.7.2, nearly all of Wi-Fi Aware and none of a join. Between releases dozens of records differ:
+  from 14 to 15 there are 74 changed, 6 gone and 123 new, from 15 to 26 67 changed, 1 gone and 4
+  new. So a new build of a release we have is likely to need only its place in the list. It gets
+  that after a comparison of the records and of the code, and boots.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
