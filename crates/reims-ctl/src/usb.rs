@@ -2415,7 +2415,9 @@ mod tests {
         });
         let mut vm = crate::qemu::tests::q35_vm();
         vm.dir = dir.0.clone();
-        vm.config.usb = ["1050:0407", "0403:6001"].map(|id| choice(id, None, "")).into();
+        vm.config.usb = ["1050:0407", "0403:6001"]
+            .map(|id| choice(id, None, ""))
+            .into();
         let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
         take_out(&vm, &mut q).unwrap();
         assert!(given(&mut q).unwrap().is_empty());
