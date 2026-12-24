@@ -2007,6 +2007,346 @@ void test_stage_in_specialized()
 	}
 }
 
+// A vertex function in the shape of the one the GL renderer draws its own vertices through, with a
+// function it calls, written here: three float4 attributes to two float4 varyings and the position.
+std::string passVertex()
+{
+	return std::string(kStageInModuleHead) + R"AIR(define { <4 x float>, <4 x float>, <4 x float> } @__main(<4 x float> %0, <4 x float> %1, <4 x float> %2) {
+entry:
+  %r = call { <4 x float>, <4 x float>, <4 x float> } @body(<4 x float> %0, <4 x float> %1, <4 x float> %2)
+  ret { <4 x float>, <4 x float>, <4 x float> } %r
+}
+
+define internal { <4 x float>, <4 x float>, <4 x float> } @body(<4 x float> %0, <4 x float> %1, <4 x float> %2) {
+entry:
+  %a = insertvalue { <4 x float>, <4 x float>, <4 x float> } undef, <4 x float> %1, 0
+  %b = insertvalue { <4 x float>, <4 x float>, <4 x float> } %a, <4 x float> %2, 1
+  %c = insertvalue { <4 x float>, <4 x float>, <4 x float> } %b, <4 x float> %0, 2
+  ret { <4 x float>, <4 x float>, <4 x float> } %c
+}
+
+!air.vertex = !{!0}
+!air.version = !{!9}
+!air.language_version = !{!10}
+!0 = !{{ <4 x float>, <4 x float>, <4 x float> } (<4 x float>, <4 x float>, <4 x float>)* @__main, !1, !5}
+!1 = !{!2, !3, !4}
+!2 = !{!"air.vertex_output", !"user(slot8)", !"air.arg_type_name", !"float4", !"air.arg_name", !"user(slot8)"}
+!3 = !{!"air.vertex_output", !"user(slot9)", !"air.arg_type_name", !"float4", !"air.arg_name", !"user(slot9)"}
+!4 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"#air_position"}
+!5 = !{!6, !7, !8}
+!6 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"attrib_0"}
+!7 = !{i32 1, !"air.vertex_input", !"air.location_index", i32 1, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"attrib_1"}
+!8 = !{i32 2, !"air.vertex_input", !"air.location_index", i32 2, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"attrib_2"}
+!9 = !{i32 2, i32 3, i32 0}
+!10 = !{!"Metal", i32 2, i32 3, i32 0}
+)AIR";
+}
+
+// A vertex function that reads an integer and an unsigned attribute, and gives its primitive an ID,
+// as the GL generator writes one a geometry shader's primitives are drawn through; written here.
+std::string integerVertex()
+{
+	return std::string(kStageInModuleHead) + R"AIR(define { <4 x float>, <4 x i32>, <2 x i32>, i32 } @__main(<4 x float> %0, <4 x i32> %1, <2 x i32> %2) {
+entry:
+  %x = extractelement <4 x i32> %1, i32 0
+  %a = insertvalue { <4 x float>, <4 x i32>, <2 x i32>, i32 } undef, <4 x float> %0, 0
+  %b = insertvalue { <4 x float>, <4 x i32>, <2 x i32>, i32 } %a, <4 x i32> %1, 1
+  %c = insertvalue { <4 x float>, <4 x i32>, <2 x i32>, i32 } %b, <2 x i32> %2, 2
+  %d = insertvalue { <4 x float>, <4 x i32>, <2 x i32>, i32 } %c, i32 %x, 3
+  ret { <4 x float>, <4 x i32>, <2 x i32>, i32 } %d
+}
+
+!air.vertex = !{!0}
+!air.version = !{!10}
+!air.language_version = !{!11}
+!0 = !{{ <4 x float>, <4 x i32>, <2 x i32>, i32 } (<4 x float>, <4 x i32>, <2 x i32>)* @__main, !1, !6}
+!1 = !{!2, !3, !4, !5}
+!2 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"#air_position"}
+!3 = !{!"air.vertex_output", !"user(slot8)", !"air.arg_type_name", !"uint4", !"air.arg_name", !"user(slot8)"}
+!4 = !{!"air.vertex_output", !"user(slot9)", !"air.arg_type_name", !"uint2", !"air.arg_name", !"user(slot9)"}
+!5 = !{!"air.primitive_id", !"air.arg_type_name", !"uint", !"air.arg_name", !"#air_primitive_id"}
+!6 = !{!7, !8, !9}
+!7 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float4", !"air.arg_name", !"attrib_0"}
+!8 = !{i32 1, !"air.vertex_input", !"air.location_index", i32 1, i32 1, !"air.arg_type_name", !"int4", !"air.arg_name", !"attrib_1"}
+!9 = !{i32 2, !"air.vertex_input", !"air.location_index", i32 2, i32 1, !"air.arg_type_name", !"uint2", !"air.arg_name", !"attrib_2"}
+!10 = !{i32 2, i32 3, i32 0}
+!11 = !{!"Metal", i32 2, i32 3, i32 0}
+)AIR";
+}
+
+// A fragment function, written here, that answers two varyings' bits in a uint4 target: a flat
+// `one` (its first two lanes) from slot8 and a flat `two` from slot9, each a Metal type of 2 to 4
+// lanes; or, where `two` is empty, its primitive's ID after slot8's first lane.
+std::string bitsFragment(const std::string &one, const std::string &two)
+{
+	auto llvm = [](const std::string &t) {
+		return std::string("<") + t.back() + " x " + (t.rfind("float", 0) == 0 ? "float" : "i32") + ">";
+	};
+	auto lane = [&](const std::string &t, const char *arg, unsigned k, const std::string &to) {
+		const bool isFloat = t.rfind("float", 0) == 0;
+		const std::string read = "  %" + to + (isFloat ? "f" : "") + " = extractelement " + llvm(t) + " " + arg +
+		                         ", i32 " + std::to_string(k) + "\n";
+		return isFloat ? read + "  %" + to + " = bitcast float %" + to + "f to i32\n" : read;
+	};
+	const std::string second = two.empty() ? "i32" : llvm(two);
+	std::string t = std::string(kStageInModuleHead) + "define { <4 x i32> } @__main(" + llvm(one) + " %0, " + second +
+	                " %1) {\nentry:\n" + lane(one, "%0", 0, "a") + lane(one, "%0", 1, "b");
+	t += two.empty() ? std::string("  %c = add i32 %1, 0\n  %d = add i32 0, 0\n")
+	                 : lane(two, "%1", 0, "c") + lane(two, "%1", 1, "d");
+	t += "  %v0 = insertelement <4 x i32> undef, i32 %a, i32 0\n"
+	     "  %v1 = insertelement <4 x i32> %v0, i32 %b, i32 1\n"
+	     "  %v2 = insertelement <4 x i32> %v1, i32 %c, i32 2\n"
+	     "  %v3 = insertelement <4 x i32> %v2, i32 %d, i32 3\n"
+	     "  %r = insertvalue { <4 x i32> } undef, <4 x i32> %v3, 0\n"
+	     "  ret { <4 x i32> } %r\n"
+	     "}\n\n"
+	     "!air.fragment = !{!0}\n"
+	     "!air.version = !{!6}\n"
+	     "!air.language_version = !{!7}\n"
+	     "!0 = !{{ <4 x i32> } (" +
+	     llvm(one) + ", " + second +
+	     ")* @__main, !1, !3}\n"
+	     "!1 = !{!2}\n"
+	     "!2 = !{!\"air.render_target\", i32 0, i32 0, !\"air.arg_type_name\", !\"uint4\"}\n"
+	     "!3 = !{!4, !5}\n"
+	     "!4 = !{i32 0, !\"air.fragment_input\", !\"user(slot8)\", !\"air.flat\", !\"air.arg_type_name\", !\"" +
+	     one + "\", !\"air.arg_name\", !\"user(slot8)\"}\n";
+	t += two.empty() ? std::string("!5 = !{i32 1, !\"air.primitive_id\", !\"air.arg_type_name\", !\"int\"}\n")
+	                 : "!5 = !{i32 1, !\"air.fragment_input\", !\"user(slot9)\", !\"air.flat\", "
+	                   "!\"air.arg_type_name\", !\"" +
+	                       two + "\", !\"air.arg_name\", !\"user(slot9)\"}\n";
+	return t + "!6 = !{i32 2, i32 3, i32 0}\n!7 = !{!\"Metal\", i32 2, i32 3, i32 0}\n";
+}
+
+RgfxAirEntry entryOf(const RgfxGLLowered &lowered)
+{
+	const uint8_t *bitcode = nullptr;
+	size_t size = 0;
+	RgfxAirEntries read;
+	const bool ok = rgfxMetallibBitcode(lowered.metallib.data(), lowered.metallib.size(), lowered.entry, &bitcode, &size) &&
+	                rgfxReadAirEntries(bitcode, size, read) && read.entries.size() == 1;
+	CHECK(ok);
+	return ok ? read.entries[0] : RgfxAirEntry();
+}
+
+// What `metal` draws at a pixel with a triangle over the whole target through `vertex` and
+// `fragment` (modules' texts), each vertex of attributes 1 and 2 of `formats` holding `words`;
+// empty, with the reason in `why`, where it makes no pipeline.
+std::vector<uint32_t> drawnBits(id<MTLDevice> metal, const std::string &vertex, const std::string &fragment,
+                                const uint32_t formats[31], const std::vector<uint32_t> &words, std::string &why)
+{
+	auto function = [&](const std::string &text, RgfxMetallibStage stage) -> id<MTLFunction> {
+		RgfxGLLowered made;
+		if (!RgfxGLMetallibOfText(text, stage, made, why))
+			return nil;
+		dispatch_data_t bytes = dispatch_data_create(made.metallib.data(), made.metallib.size(), nullptr,
+		                                             DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+		NSError *error = nil;
+		id<MTLFunction> f = [[metal newLibraryWithData:bytes error:&error] newFunctionWithName:@(made.entry.c_str())];
+		if (f == nil)
+			why = error != nil ? error.localizedDescription.UTF8String : "no function";
+		return f;
+	};
+	MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+	d.vertexFunction = function(vertex, RgfxMetallibStage::Vertex);
+	d.fragmentFunction = function(fragment, RgfxMetallibStage::Fragment);
+	if (d.vertexFunction == nil || d.fragmentFunction == nil)
+		return {};
+	d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Uint;
+	d.vertexDescriptor.attributes[0].format = MTLVertexFormatFloat4;
+	d.vertexDescriptor.attributes[0].bufferIndex = 1;
+	for (NSUInteger i = 1; i < 3; i++) {
+		d.vertexDescriptor.attributes[i].format = static_cast<MTLVertexFormat>(formats[i]);
+		d.vertexDescriptor.attributes[i].offset = 16 * i;
+		d.vertexDescriptor.attributes[i].bufferIndex = 1;
+	}
+	d.vertexDescriptor.layouts[1].stride = 48;
+	NSError *error = nil;
+	id<MTLRenderPipelineState> pipeline = [metal newRenderPipelineStateWithDescriptor:d error:&error];
+	if (pipeline == nil) {
+		why = error.localizedDescription.UTF8String;
+		return {};
+	}
+	const float corners[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+	std::vector<uint32_t> data(36);
+	for (unsigned v = 0; v < 3; v++) {
+		std::memcpy(&data[12 * v], corners[v], 16);
+		std::copy(words.begin(), words.end(), data.begin() + 12 * v + 4);
+	}
+	MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Uint
+	                                                                             width:4
+	                                                                            height:4
+	                                                                         mipmapped:NO];
+	t.usage = MTLTextureUsageRenderTarget;
+	t.storageMode = MTLStorageModePrivate;
+	id<MTLTexture> target = [metal newTextureWithDescriptor:t];
+	id<MTLBuffer> out = [metal newBufferWithLength:256 options:MTLResourceStorageModeShared];
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture = target;
+	pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+	id<MTLCommandBuffer> commands = [[metal newCommandQueue] commandBuffer];
+	id<MTLRenderCommandEncoder> render = [commands renderCommandEncoderWithDescriptor:pass];
+	[render setRenderPipelineState:pipeline];
+	[render setVertexBytes:data.data() length:4 * data.size() atIndex:1];
+	[render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[render endEncoding];
+	id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+	[blit copyFromTexture:target
+	                 sourceSlice:0
+	                 sourceLevel:0
+	                sourceOrigin:MTLOriginMake(1, 1, 0)
+	                  sourceSize:MTLSizeMake(1, 1, 1)
+	                    toBuffer:out
+	           destinationOffset:0
+	      destinationBytesPerRow:256
+	    destinationBytesPerImage:256];
+	[blit endEncoding];
+	[commands commit];
+	[commands waitUntilCompleted];
+	const uint32_t *read = static_cast<const uint32_t *>(out.contents);
+	return {read, read + 4};
+}
+
+// Two GL functions and a vertex descriptor that do not agree, which Metal's devices take of the
+// renderer and refuse of functions `metal` compiled: RgfxGLLinksOf says what each is asked, and
+// RgfxGLLinkText makes the vertex or fragment function do it. This Mac's Metal refuses each pair as
+// it is, and draws the made pair's values.
+void test_gl_functions_linked()
+{
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+	CHECK(metal != nil);
+	std::string why;
+	auto lowered = [&](const std::string &text, RgfxMetallibStage stage) {
+		RgfxGLLowered made;
+		CHECK(RgfxGLMetallibOfText(text, stage, made, why));
+		return made;
+	};
+	auto bits = [](float f) {
+		uint32_t b;
+		std::memcpy(&b, &f, 4);
+		return b;
+	};
+	const uint32_t kFloat4 = MTLVertexFormatFloat4;
+	// Integers' bits in float4 varyings, as the renderer's own vertices carry them, to an integer
+	// input of fewer lanes, NaN patterns among them; and a float2 of a float4.
+	{
+		const std::string vertex = passVertex(), fragment = bitsFragment("uint3", "float2");
+		uint32_t formats[31] = {kFloat4, kFloat4, kFloat4};
+		RgfxGLLink v, f;
+		const RgfxAirEntry fragmentEntry = entryOf(lowered(fragment, RgfxMetallibStage::Fragment));
+		RgfxGLLinksOf(entryOf(lowered(vertex, RgfxMetallibStage::Vertex)), &fragmentEntry, formats, v, f);
+		CHECK(f.empty() && v.attributes.empty() && v.varyings.size() == 2);
+		CHECK(v.key() == "v11:user(slot8)uint3;v11:user(slot9)float2;");
+		const std::vector<uint32_t> words = {0xfffffffb, 7, 1000, 0, bits(1.5f), bits(-2), bits(3), bits(4)};
+		CHECK(drawnBits(metal, vertex, fragment, formats, words, why).empty());
+		std::string text = vertex;
+		CHECK(RgfxGLLinkText(text, v, why));
+		CHECK(has(text, "define internal { <4 x float>, <4 x float>, <4 x float> } @__main.rgfx_gl(<4 x float> %0, "));
+		CHECK(has(text, "!0 = !{{ <3 x i32>, <2 x float>, <4 x float> } (<4 x float>, <4 x float>, <4 x float>)* @__main, "
+		                "!1, !5}\n"));
+		CHECK(has(text, "!2 = !{!\"air.vertex_output\", !\"user(slot8)\", !\"air.arg_type_name\", !\"uint3\", "));
+		CHECK(drawnBits(metal, text, fragment, formats, words, why) ==
+		      (std::vector<uint32_t>{0xfffffffb, 7, bits(1.5f), bits(-2)}));
+		// A pair that agrees asks nothing.
+		const RgfxAirEntry same = entryOf(lowered(bitsFragment("float4", "float4"), RgfxMetallibStage::Fragment));
+		RgfxGLLink none, noneOf;
+		RgfxGLLinksOf(entryOf(lowered(vertex, RgfxMetallibStage::Vertex)), &same, formats, none, noneOf);
+		CHECK(none.empty() && noneOf.empty() && formats[1] == kFloat4 && none.key().empty());
+		// More lanes than the vertex function writes: 0 in the rest.
+		RgfxGLLink wide;
+		wide.varyings = {{"user(slot9)", "uint2"}};
+		std::string narrowed = vertex;
+		CHECK(RgfxGLLinkText(narrowed, wide, why));
+		wide.varyings = {{"user(slot9)", "uint3"}};
+		CHECK(RgfxGLLinkText(narrowed, wide, why) && has(narrowed, ", i32 0, i32 2\n"));
+	}
+	// 32-bit integer attributes read as floats: their values.
+	{
+		const std::string fragment = bitsFragment("float4", "float4");
+		uint32_t formats[31] = {kFloat4, MTLVertexFormatInt4, MTLVertexFormatUInt2};
+		RgfxGLLink v, f;
+		RgfxGLLinksOf(entryOf(lowered(passVertex(), RgfxMetallibStage::Vertex)), nullptr, formats, v, f);
+		CHECK(v.key() == "a1sa2u" && f.empty() && formats[1] == MTLVertexFormatInt4);
+		const std::vector<uint32_t> words = {static_cast<uint32_t>(-2), 0x7fffffff, 0, 0, 5, 0xfffffffe, 0, 0};
+		CHECK(drawnBits(metal, passVertex(), fragment, formats, words, why).empty());
+		std::string text = passVertex();
+		CHECK(RgfxGLLinkText(text, v, why));
+		CHECK(has(text, "!7 = !{i32 1, !\"air.vertex_input\", !\"air.location_index\", i32 1, i32 1, "
+		                "!\"air.arg_type_name\", !\"int4\", "));
+		CHECK(drawnBits(metal, text, fragment, formats, words, why) ==
+		      (std::vector<uint32_t>{bits(-2), 0x4f000000, bits(5), 0x4f800000}));
+	}
+	// Float attributes read as integers: their values toward zero, held to the integer's range; a
+	// primitive ID the vertex function gives, which the fragment function reads as it is given; and
+	// normalized formats, whose codes' format the pipeline takes.
+	{
+		RgfxGLSignature signature;
+		std::string vertex = integerVertex();
+		CHECK(RgfxGLNormalizeStageText(vertex, signature));
+		CHECK(has(vertex, "!5 = !{!\"air.vertex_output\", !\"user(rgfx_primitive_id)\", !\"air.arg_type_name\", "
+		                  "!\"uint\", !\"air.arg_name\", !\"user(rgfx_primitive_id)\"}\n"));
+		uint32_t formats[31] = {kFloat4, kFloat4, MTLVertexFormatFloat2};
+		RgfxGLLink v, f;
+		const std::string byID = bitsFragment("uint4", "");
+		const RgfxAirEntry fragmentEntry = entryOf(lowered(byID, RgfxMetallibStage::Fragment));
+		const RgfxAirEntry vertexEntry = entryOf(lowered(vertex, RgfxMetallibStage::Vertex));
+		RgfxGLLinksOf(vertexEntry, &fragmentEntry, formats, v, f);
+		CHECK(v.key() == "a1fa2f" && f.key() == "p");
+		std::string text = vertex, fragment = byID;
+		CHECK(RgfxGLLinkText(text, v, why) && RgfxGLLinkText(fragment, f, why));
+		CHECK(has(text, "@air.convert.s.v4i32.f.v4f32(") && has(text, "@air.convert.u.v2i32.f.v2f32("));
+		const std::vector<uint32_t> words = {bits(41.9f), bits(-1e10f), 0, 0, bits(-3), bits(1e10f), 0, 0};
+		CHECK(drawnBits(metal, text, fragment, formats, words, why) ==
+		      (std::vector<uint32_t>{41, 0x80000000, 41, 0}));
+		CHECK(drawnBits(metal, text, bitsFragment("uint4", "uint2"), formats, words, why) ==
+		      (std::vector<uint32_t>{41, 0x80000000, 0, 0xffffffff}));
+
+		uint32_t codes[31] = {kFloat4, MTLVertexFormatUChar4Normalized, MTLVertexFormatShort2Normalized};
+		RgfxGLLink n, nf;
+		RgfxGLLinksOf(vertexEntry, nullptr, codes, n, nf);
+		CHECK(n.empty() && codes[1] == MTLVertexFormatUChar4 && codes[2] == MTLVertexFormatShort2);
+	}
+	// The formats' classes and codes.
+	CHECK(RgfxGLFormatClass(MTLVertexFormatShort4) == 'i' && RgfxGLFormatClass(MTLVertexFormatUChar) == 'i');
+	CHECK(RgfxGLFormatClass(MTLVertexFormatInt) == 's' && RgfxGLFormatClass(MTLVertexFormatUInt3) == 'u');
+	CHECK(RgfxGLFormatClass(MTLVertexFormatHalf4) == 'f' && RgfxGLFormatClass(MTLVertexFormatFloat) == 'f');
+	CHECK(RgfxGLFormatClass(MTLVertexFormatChar2Normalized) == 'n' && RgfxGLFormatClass(MTLVertexFormatInvalid) == 0);
+	const uint32_t kCodes[][2] = {{MTLVertexFormatUChar2Normalized, MTLVertexFormatUChar2},
+	                              {MTLVertexFormatChar4Normalized, MTLVertexFormatChar4},
+	                              {MTLVertexFormatUShort3Normalized, MTLVertexFormatUShort3},
+	                              {MTLVertexFormatShort4Normalized, MTLVertexFormatShort4},
+	                              {MTLVertexFormatUCharNormalized, MTLVertexFormatUChar},
+	                              {MTLVertexFormatCharNormalized, MTLVertexFormatChar},
+	                              {MTLVertexFormatUShortNormalized, MTLVertexFormatUShort},
+	                              {MTLVertexFormatShortNormalized, MTLVertexFormatShort},
+	                              {MTLVertexFormatInt1010102Normalized, MTLVertexFormatUInt},
+	                              {MTLVertexFormatUInt1010102Normalized, MTLVertexFormatUInt},
+	                              {MTLVertexFormatUChar4Normalized_BGRA, MTLVertexFormatUChar4},
+	                              {MTLVertexFormatHalf2, MTLVertexFormatHalf2}};
+	for (const auto &c : kCodes)
+		CHECK(RgfxGLCodesFormat(c[0]) == c[1]);
+	// Refusals, the text as it was.
+	{
+		std::string text = passVertex();
+		RgfxGLLink link;
+		link.attributes = {{5, 's'}};
+		CHECK(!RgfxGLLinkText(text, link, why) && text == passVertex());
+		CHECK(why == "attribute 5 is no input of a class to convert");
+		link.attributes.clear();
+		link.varyings = {{"user(slot12)", "uint"}};
+		CHECK(!RgfxGLLinkText(text, link, why) && text == passVertex());
+		CHECK(why == "the vertex function has no output user(slot12) to make a uint");
+		link.varyings.clear();
+		link.primitiveID = true;
+		CHECK(!RgfxGLLinkText(text, link, why) && text == passVertex());
+		CHECK(why == "the module has no entry point of the stage");
+	}
+	// A pipeline of functions that are no GL variant is the descriptor's own.
+	MTLRenderPipelineDescriptor *plain = [MTLRenderPipelineDescriptor new];
+	CHECK(RgfxGLLinkedDescriptor(plain) == nil);
+}
+
 } // namespace
 
 void rgfxGLTests()
@@ -2020,6 +2360,7 @@ void rgfxGLTests()
 		test_reflection_answers_return_data();
 		test_stage_metadata_normalized();
 		test_stage_in_specialized();
+		test_gl_functions_linked();
 		test_declarations_sorted();
 		test_stage_in_matches_metal();
 		rgfxGLStoreTests();

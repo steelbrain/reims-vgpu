@@ -173,6 +173,9 @@ void test_keys()
 	CHECK(RgfxGLStageInKey(v, "d1") == RgfxGLStageInKey(v, "d1"));
 	CHECK(RgfxGLStageInKey(v, "d1") != RgfxGLStageInKey(v, "d2"));
 	CHECK(RgfxGLStageInKey(v, "d1") != v);
+	// A variant made to agree with a pipeline has a key of its own, of what is asked of it.
+	CHECK(RgfxGLLinkKey(v, "d1") == RgfxGLLinkKey(v, "d1") && RgfxGLLinkKey(v, "d1") != RgfxGLLinkKey(v, "d2"));
+	CHECK(RgfxGLLinkKey(v, "d1") != v && RgfxGLLinkKey(v, "d1") != RgfxGLStageInKey(v, "d1"));
 	CHECK(RgfxGLStageInKey(v, "d1") != RgfxGLStageInKey(RgfxGLVariantKey(id, a, 1, bc, 2, 2, 1), "d1"));
 	RgfxGLStore s("/nonexistent", 1);
 	CHECK(s.pathOf(v) == s.pathOf(v) && s.pathOf(v) != s.pathOf(RgfxGLStageInKey(v, "d1")));

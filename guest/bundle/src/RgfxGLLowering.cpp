@@ -291,6 +291,9 @@ RgfxGLSignature signatureOf(const Libraries &l, Ref module, const std::string &e
 	return s;
 }
 
+// The varying a vertex function's air.primitive_id output becomes, and the input that reads it.
+constexpr char kPrimitiveID[] = "!\"user(rgfx_primitive_id)\"";
+
 // A metadata node's line of a module's text, "!N = [distinct ]!{op, op, ...}", split into what
 // comes before its "!{" and its operands at the top level. A string operand is !"..." with no
 // raw quote inside (LLVM writes one as \22).
@@ -935,6 +938,12 @@ bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signatur
 	    refOp(e.ops[2], inputsAt) && node(outputsAt, outputs) && node(inputsAt, inputs)) {
 		for (size_t i = 0; i < outputs.ops.size(); i++) {
 			unsigned n = 0;
+			NodeText out;
+			if (refOp(outputs.ops[i], n) && node(n, out) && !out.ops.empty() && out.ops[0] == "!\"air.primitive_id\"") {
+				lines[nodeLine[n]] = out.prefix + "!{!\"air.vertex_output\", " + kPrimitiveID +
+				                     ", !\"air.arg_type_name\", !\"uint\", !\"air.arg_name\", " + kPrimitiveID + "}";
+				changed = true;
+			}
 			if (refOp(outputs.ops[i], n) && n < nodeLine.size() && nodeLine[n] < lines.size())
 				changed |= normalizeNode(lines[nodeLine[n]], false,
 				                         i < signature.outputs.size() ? signature.outputs[i] : std::string());
@@ -1293,35 +1302,90 @@ std::string laneOf(Emitter &e, const std::string &type, const std::string &v, un
 	return e.emit("extractelement " + type + " " + v + ", i32 " + std::to_string(lane));
 }
 
+// A module's text by its lines, and the line of each numbered metadata node (`lines`' size for a
+// number no node has).
+struct ModuleText {
+	std::vector<std::string> lines;
+	std::vector<size_t> nodeLine;
+
+	explicit ModuleText(const std::string &text)
+	{
+		for (size_t at = 0; at <= text.size();) {
+			size_t end = text.find('\n', at);
+			if (end == std::string::npos)
+				end = text.size();
+			lines.push_back(text.substr(at, end - at));
+			at = end + 1;
+		}
+		for (size_t i = 0; i < lines.size(); i++) {
+			unsigned n = 0;
+			if (refOp(lines[i], n) && lines[i].find(" = ") != std::string::npos) {
+				if (nodeLine.size() <= n)
+					nodeLine.resize(n + 1, lines.size());
+				nodeLine[n] = i;
+			}
+		}
+	}
+
+	bool node(unsigned n, NodeText &out) const
+	{
+		return n < nodeLine.size() && nodeLine[n] < lines.size() && splitNode(lines[nodeLine[n]], out);
+	}
+
+	// The first line that starts with `start`; `lines`' size where none does.
+	size_t lineOf(const char *start) const
+	{
+		size_t i = 0;
+		while (i < lines.size() && lines[i].compare(0, std::strlen(start), start) != 0)
+			i++;
+		return i;
+	}
+};
+
+// The LLVM type of a Metal type name a link converts: a float, an int or a uint, or a vector of
+// one. "" for any other.
+std::string linkedType(std::string name)
+{
+	const char lanes = !name.empty() && name.back() >= '2' && name.back() <= '4' ? name.back() : '1';
+	if (lanes != '1')
+		name.pop_back();
+	const std::string element = name == "float" ? "float" : name == "int" || name == "uint" ? "i32" : "";
+	return element.empty() || lanes == '1' ? element : std::string("<") + lanes + " x " + element + ">";
+}
+
+// `v` of LLVM type `from` as `to`, each a type linkedType answers: the bits of the lanes both have,
+// 0 in any past `from`'s.
+std::string bitsAs(Emitter &e, const std::string &v, const std::string &from, const std::string &to)
+{
+	std::string fromElement, toElement;
+	unsigned fromLanes = 1, toLanes = 1;
+	splitVector(from, fromElement, fromLanes);
+	splitVector(to, toElement, toLanes);
+	std::string out = "undef";
+	for (unsigned c = 0; c < toLanes; c++) {
+		std::string lane = constantOf(toElement, 0);
+		if (c < fromLanes) {
+			lane = fromLanes == 1 ? v : e.emit("extractelement " + from + " " + v + ", i32 " + std::to_string(c));
+			if (fromElement != toElement)
+				lane = e.emit("bitcast " + fromElement + " " + lane + " to " + toElement);
+		}
+		if (toLanes == 1)
+			return lane;
+		out = e.emit("insertelement " + to + " " + out + ", " + toElement + " " + lane + ", i32 " + std::to_string(c));
+	}
+	return out;
+}
+
 } // namespace
 
 bool RgfxGLSpecializeStageInText(std::string &text, const RgfxGLStageIn &in, std::string &why)
 {
-	std::vector<std::string> lines;
-	for (size_t at = 0; at <= text.size();) {
-		size_t end = text.find('\n', at);
-		if (end == std::string::npos)
-			end = text.size();
-		lines.push_back(text.substr(at, end - at));
-		at = end + 1;
-	}
-	std::vector<size_t> nodeLine;
-	size_t kernelList = lines.size();
-	unsigned nextNode = 0;
-	for (size_t i = 0; i < lines.size(); i++) {
-		unsigned n = 0;
-		if (refOp(lines[i], n) && lines[i].find(" = ") != std::string::npos) {
-			if (nodeLine.size() <= n)
-				nodeLine.resize(n + 1, lines.size());
-			nodeLine[n] = i;
-			nextNode = std::max(nextNode, n + 1);
-		} else if (kernelList == lines.size() && lines[i].compare(0, 14, "!air.kernel = ") == 0) {
-			kernelList = i;
-		}
-	}
-	auto node = [&](unsigned n, NodeText &out) {
-		return n < nodeLine.size() && nodeLine[n] < lines.size() && splitNode(lines[nodeLine[n]], out);
-	};
+	ModuleText m(text);
+	std::vector<std::string> &lines = m.lines;
+	std::vector<size_t> &nodeLine = m.nodeLine;
+	unsigned nextNode = static_cast<unsigned>(nodeLine.size());
+	const size_t kernelList = m.lineOf("!air.kernel = ");
+	auto node = [&m](unsigned n, NodeText &out) { return m.node(n, out); };
 	NodeText named, entry, inputs;
 	unsigned entryNode = 0, inputsNode = 0;
 	if (kernelList == lines.size() || !splitNode(lines[kernelList], named) || named.ops.empty() ||
@@ -1693,12 +1757,8 @@ bool RgfxGLSpecializeStageInText(std::string &text, const RgfxGLStageIn &in, std
 	return true;
 }
 
-bool RgfxGLSpecializeStageIn(const std::string &stageInText, const RgfxGLStageIn &in, RgfxGLLowered &out,
-                             std::string &why)
+bool RgfxGLMetallibOfText(const std::string &text, RgfxMetallibStage stage, RgfxGLLowered &out, std::string &why)
 {
-	std::string text = stageInText;
-	if (!RgfxGLSpecializeStageInText(text, in, why))
-		return false;
 	Libraries &l = libraries();
 	if (!l.loaded) {
 		why = l.why;
@@ -1707,26 +1767,259 @@ bool RgfxGLSpecializeStageIn(const std::string &stageInText, const RgfxGLStageIn
 	Ref context = l.contextCreate();
 	Ref module = nullptr;
 	char *message = nullptr;
-	Ref buffer = l.bufferCopy(text.data(), text.size(), "rgfx-gl-stage-in");
+	Ref buffer = l.bufferCopy(text.data(), text.size(), "rgfx-gl-text");
 	bool ok = l.parseIR(context, buffer, &module, &message) == 0 && module != nullptr;
 	if (!ok)
-		why = std::string("the system's LLVM refused the kernel's specialized text: ") +
+		why = std::string("the system's LLVM refused the module's text: ") +
 		      (message != nullptr ? message : "no message");
 	if (message != nullptr)
 		l.disposeMessage(message);
 	if (ok) {
 		RgfxMetallibFunction f;
-		std::vector<Ref> named = firstNode(l, module, "air.kernel");
+		std::vector<Ref> named = firstNode(l, module,
+		                                   stage == RgfxMetallibStage::Vertex     ? "air.vertex"
+		                                   : stage == RgfxMetallibStage::Fragment ? "air.fragment"
+		                                                                          : "air.kernel");
 		size_t length = 0;
 		const char *name = !named.empty() && named[0] != nullptr ? l.valueName(named[0], &length) : nullptr;
 		f.name = name != nullptr ? std::string(name, length) : std::string();
-		f.stage = RgfxMetallibStage::Kernel;
+		f.stage = stage;
 		writeMetallib(l, module, f, out);
 	}
 	if (module != nullptr)
 		l.disposeModule(module);
 	l.contextDispose(context);
 	return ok;
+}
+
+bool RgfxGLSpecializeStageIn(const std::string &stageInText, const RgfxGLStageIn &in, RgfxGLLowered &out,
+                             std::string &why)
+{
+	std::string text = stageInText;
+	return RgfxGLSpecializeStageInText(text, in, why) &&
+	       RgfxGLMetallibOfText(text, RgfxMetallibStage::Kernel, out, why);
+}
+
+char RgfxGLFormatClass(uint32_t format)
+{
+	AttributeLayout f;
+	if (!attributeLayout(format, f))
+		return 0;
+	if (f.normalized)
+		return 'n';
+	if (f.packed != AttributeLayout::None || f.kind == 'h' || f.kind == 'f')
+		return 'f';
+	return f.bits == 32 ? f.kind : 'i';
+}
+
+uint32_t RgfxGLCodesFormat(uint32_t format)
+{
+	// MTLVertexFormat's values: each run of normalized formats, and the first of its codes' run.
+	static const struct {
+		uint32_t first, last, codes;
+	} kRuns[] = {{7, 9, 1},     // UChar2Normalized to UChar4Normalized
+	             {10, 12, 4},   // Char2Normalized to Char4Normalized
+	             {19, 21, 13},  // UShort2Normalized to UShort4Normalized
+	             {22, 24, 16},  // Short2Normalized to Short4Normalized
+	             {40, 40, 36},  // Int1010102Normalized, UInt
+	             {41, 41, 36},  // UInt1010102Normalized
+	             {42, 42, 3},   // UChar4Normalized_BGRA
+	             {47, 48, 45},  // UCharNormalized, CharNormalized
+	             {51, 52, 49}}; // UShortNormalized, ShortNormalized
+	for (const auto &r : kRuns)
+		if (format >= r.first && format <= r.last)
+			return r.codes + (format - r.first);
+	return format;
+}
+
+std::string RgfxGLLink::key() const
+{
+	std::string k = primitiveID ? "p" : "";
+	for (const Attribute &a : attributes)
+		k += "a" + std::to_string(a.index) + a.format;
+	for (const Varying &v : varyings)
+		k += "v" + std::to_string(v.key.size()) + ":" + v.key + v.type + ";";
+	return k;
+}
+
+bool RgfxGLLinkText(std::string &text, const RgfxGLLink &link, std::string &why)
+{
+	ModuleText m(text);
+	const bool fragment = link.primitiveID;
+	const size_t list = m.lineOf(fragment ? "!air.fragment = " : "!air.vertex = ");
+	NodeText named, entry, outputs, inputs;
+	unsigned entryNode = 0, outputsNode = 0, inputsNode = 0;
+	const bool found = list < m.lines.size() && splitNode(m.lines[list], named) && !named.ops.empty() &&
+	                   refOp(named.ops[0], entryNode) && m.node(entryNode, entry) && entry.ops.size() >= 3 &&
+	                   refOp(entry.ops[1], outputsNode) && m.node(outputsNode, outputs) &&
+	                   refOp(entry.ops[2], inputsNode) && m.node(inputsNode, inputs);
+	const size_t at = found ? entry.ops[0].rfind(" @") : std::string::npos;
+	if (at == std::string::npos) {
+		why = "the module has no entry point of the stage";
+		return false;
+	}
+	// The input node of the function's inputs that `is` takes, and its argument.
+	auto inputWhere = [&](const std::function<bool(const NodeText &)> &is, unsigned &n, NodeText &in, unsigned &arg) {
+		for (const std::string &op : inputs.ops)
+			if (refOp(op, n) && m.node(n, in) && in.ops.size() >= 2 && intOp(in.ops[0], arg) && is(in))
+				return true;
+		return false;
+	};
+	auto retype = [](NodeText &n, const std::string &type) {
+		std::string key;
+		for (size_t i = 0; i + 1 < n.ops.size(); i++)
+			if (stringOp(n.ops[i], key) && key == "air.arg_type_name")
+				n.ops[i + 1] = "!\"" + type + "\"";
+	};
+	auto joined = [&m] {
+		std::string all;
+		for (size_t i = 0; i < m.lines.size(); i++)
+			all += (i != 0 ? "\n" : "") + m.lines[i];
+		return all;
+	};
+	if (fragment) {
+		unsigned n = 0, arg = 0;
+		NodeText in;
+		if (!inputWhere([](const NodeText &t) { return t.ops[1] == "!\"air.primitive_id\""; }, n, in, arg)) {
+			why = "the fragment function reads no primitive ID";
+			return false;
+		}
+		in.ops = {in.ops[0], "!\"air.fragment_input\"", kPrimitiveID, "!\"air.flat\"", "!\"air.arg_type_name\"",
+		          "!\"uint\"", "!\"air.arg_name\"", kPrimitiveID};
+		m.lines[m.nodeLine[n]] = joinNode(in);
+		text = joined();
+		return true;
+	}
+
+	const std::string name = entry.ops[0].substr(at + 2);
+	const std::string resultType = entry.ops[0].substr(0, entry.ops[0].find(" ("));
+	const std::vector<std::string> params = parameterTexts(entry.ops[0]);
+	std::vector<std::string> members = resultMembers(entry.ops[0]);
+	for (std::string &t : members) {
+		t.erase(0, t.find_first_not_of(' '));
+		t.erase(t.find_last_not_of(' ') + 1);
+	}
+	if (!link.varyings.empty() && (resultType.front() != '{' || members.size() != outputs.ops.size())) {
+		why = "the vertex function's result is not its outputs";
+		return false;
+	}
+
+	// The entry point's own function, called by one of the same name with the types asked for.
+	const std::string inner = name + ".rgfx_gl";
+	std::vector<std::string> taken = params, answered = members;
+	Emitter w;
+	std::vector<std::string> given(params.size());
+	std::string declared; // the AIR functions the conversions call that the module does not declare
+	for (size_t k = 0; k < params.size(); k++)
+		given[k] = "%rgfx.a" + std::to_string(k);
+	for (const RgfxGLLink::Attribute &a : link.attributes) {
+		unsigned n = 0, arg = 0;
+		NodeText in;
+		const std::string location = "i32 " + std::to_string(a.index);
+		const bool there = inputWhere(
+		    [&](const NodeText &t) {
+			    return t.ops[1] == "!\"air.vertex_input\"" && t.ops.size() > 3 &&
+			           t.ops[2] == "!\"air.location_index\"" && t.ops[3] == location;
+		    },
+		    n, in, arg);
+		std::string element;
+		unsigned lanes = 1;
+		if (!there || arg >= params.size() || !splitVector(params[arg], element, lanes) ||
+		    element != (a.format == 'f' ? "i32" : "float")) {
+			why = "attribute " + std::to_string(a.index) + " is no input of a class to convert";
+			return false;
+		}
+		const std::string wide = lanes > 1 ? std::to_string(lanes) : "";
+		const std::string type = (a.format == 'f' ? "float" : a.format == 's' ? "int" : "uint") + wide;
+		taken[arg] = linkedType(type);
+		if (a.format == 'f') {
+			// AIR's own conversion, which holds a value to the integer's range as Metal's does.
+			const std::string v = lanes > 1 ? "v" + wide : "";
+			const bool isUnsigned = std::find(in.ops.begin(), in.ops.end(), "!\"uint" + wide + "\"") != in.ops.end();
+			const std::string callee =
+			    std::string("@air.convert.") + (isUnsigned ? "u." : "s.") + v + "i32.f." + v + "f32(" + taken[arg];
+			given[arg] = w.emit("call " + params[arg] + " " + callee + " " + given[arg] + ")");
+			const std::string declare = "declare " + params[arg] + " " + callee + ")";
+			if (m.lineOf(declare.c_str()) == m.lines.size() && declared.find(declare) == std::string::npos)
+				declared += "\n" + declare + "\n";
+		} else {
+			given[arg] = w.emit((a.format == 's' ? "sitofp " : "uitofp ") + taken[arg] + " " + given[arg] + " to " +
+			                    params[arg]);
+		}
+		retype(in, type);
+		m.lines[m.nodeLine[n]] = joinNode(in);
+	}
+	for (const RgfxGLLink::Varying &v : link.varyings) {
+		bool written = false;
+		for (size_t i = 0; i < outputs.ops.size() && !written; i++) {
+			unsigned n = 0;
+			NodeText out;
+			std::string key;
+			if (!refOp(outputs.ops[i], n) || !m.node(n, out) || out.ops.size() < 2 ||
+			    out.ops[0] != "!\"air.vertex_output\"" || !stringOp(out.ops[1], key) || key != v.key)
+				continue;
+			std::string element;
+			unsigned lanes = 1;
+			answered[i] = linkedType(v.type);
+			if (answered[i].empty() || !splitVector(members[i], element, lanes) ||
+			    (element != "float" && element != "i32"))
+				break;
+			retype(out, v.type);
+			m.lines[m.nodeLine[n]] = joinNode(out);
+			written = true;
+		}
+		if (!written) {
+			why = "the vertex function has no output " + v.key + " to make a " + v.type;
+			return false;
+		}
+	}
+	std::string result = resultType;
+	if (resultType.front() == '{') {
+		result = "{ ";
+		for (size_t i = 0; i < answered.size(); i++)
+			result += (i != 0 ? ", " : "") + answered[i];
+		result += " }";
+	}
+	std::string types, arguments, call;
+	for (size_t k = 0; k < params.size(); k++) {
+		const char *comma = k != 0 ? ", " : "";
+		types += comma + taken[k];
+		arguments += comma + taken[k] + " %rgfx.a" + std::to_string(k);
+		call += comma + params[k] + " " + given[k];
+	}
+	const std::string called = "call " + resultType + " @" + inner + "(" + call + ")";
+	if (resultType == "void") {
+		w.line(called);
+		w.line("ret void");
+	} else {
+		const std::string r = w.emit(called);
+		std::string made = r;
+		if (result != resultType) {
+			made = "undef";
+			for (size_t i = 0; i < members.size(); i++) {
+				std::string v = w.emit("extractvalue " + resultType + " " + r + ", " + std::to_string(i));
+				if (answered[i] != members[i])
+					v = bitsAs(w, v, members[i], answered[i]);
+				made = w.emit("insertvalue " + result + " " + made + ", " + answered[i] + " " + v + ", " +
+				              std::to_string(i));
+			}
+		}
+		w.line("ret " + result + " " + made);
+	}
+	const std::string define = "define " + resultType + " @" + name + "(";
+	const size_t defined = m.lineOf(define.c_str());
+	if (defined == m.lines.size()) {
+		why = "the module defines no function @" + name + " to call";
+		return false;
+	}
+	m.lines[defined] = "define internal " + resultType + " @" + inner + "(" + m.lines[defined].substr(define.size());
+	entry.ops[0] = result + " (" + types + ")* @" + name;
+	m.lines[m.nodeLine[entryNode]] = joinNode(entry);
+	text = joined();
+	if (text.empty() || text.back() != '\n')
+		text += "\n";
+	text += declared + "\ndefine " + result + " @" + name + "(" + arguments + ") {\nentry:\n" + w.body + "}\n";
+	return true;
 }
 
 namespace {
@@ -1809,7 +2102,7 @@ bool RgfxGLIRPayload(const void *ir, const uint8_t **payload, size_t *length)
 }
 
 bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, size_t pluginLength,
-                   RgfxGLLowered &out, std::string &why)
+                   RgfxGLLowered &out, std::string &why, const RgfxGLLink *link)
 {
 	Libraries &l = libraries();
 	if (!l.loaded) {
@@ -1859,10 +2152,12 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
 			l.disposeMessage(printed);
 		const bool sorted = RgfxGLSortDeclarations(text);
 		const bool normalized = RgfxGLNormalizeStageText(text, signatureOf(l, module, f.name)) || sorted;
+		if (link != nullptr)
+			ok = RgfxGLLinkText(text, *link, why);
 		// A kernel of a patch control point input is made per stage input descriptor, from its text.
 		if (f.stage == RgfxMetallibStage::Kernel && text.find("!\"air.patch_control_point_input\"") != std::string::npos)
 			out.stageInText = text;
-		if (normalized) {
+		if (ok && (normalized || link != nullptr)) {
 			Ref parsed = nullptr;
 			char *message = nullptr;
 			Ref buffer = l.bufferCopy(text.data(), text.size(), "rgfx-gl");

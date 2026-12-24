@@ -89,6 +89,28 @@
  * and control stages in software. The variant keeps its module's normalized text
  * (RgfxGLLowered::stageInText), and its pipeline is one of the kernel made a kernel without the
  * input under the pipeline's descriptor (RgfxGLSpecializeStageIn).
+ * Metal's own devices take two GL functions, and a vertex descriptor, that do not agree, where a
+ * pipeline of functions `metal` compiled must (measured: macOS 27.0.1, the M3 Max, every one of
+ * 166 pipelines the renderer asked for was made), and the renderer relies on it. OpenGL lets a
+ * program read an attribute as another class than its pointer's, glVertexAttribPointer of GL_INT
+ * among them; and the renderer draws the vertices it computes itself through one vertex function
+ * whose varyings are all float4, whatever the fragment function reads, their bits an integer
+ * varying's where it reads one. The host refuses such a pipeline, as Metal refuses `metal`'s, and
+ * the renderer then drew it in software (measured: macOS 26.7.2, a Radeon 780M). So a function
+ * that a pipeline's other parts disagree with is made again to agree (RgfxGLLink): its entry point
+ * becomes an internal function, called by one of the same name that takes and answers the
+ * pipeline's types.
+ * What an attribute of another class reads as is Metal's own answer (measured: macOS 27.0.1, the
+ * M3 Max, glVertexAttribPointer and glVertexAttribIPointer of each class into inputs of the other):
+ * an integer its value as a float; a float or half its value toward zero, held to the integer's
+ * range; a component the format lacks 0, 0, 0 and 1. A normalized format of 8-bit components read by
+ * an integer input is its codes, and the pipeline takes the format of the codes (RgfxGLCodesFormat).
+ * So it does for the wider ones, for which the M3 Max reads the attribute's words as they are:
+ * OpenGL leaves every value of a float pointer an integer input reads undefined.
+ * A vertex function that gives each primitive its ID, as the one the renderer draws a geometry
+ * shader's primitives through does, has an output of air.primitive_id, which `metal` writes in no
+ * vertex function. It is made the varying user(rgfx_primitive_id), and the fragment function of a
+ * pipeline with it reads that varying in place of the rasterizer's ID.
  * The generator declares the AIR functions a variant calls in an order that can change from one
  * lowering of the variant to the next, in one process and across runs (measured: macOS 26.7.2,
  * Heaven run twice in one boot on an RTX 3090: 24 of its 135 fragment variants, their
@@ -140,12 +162,58 @@ struct RgfxGLStageIn {
 	std::string key() const;
 };
 
+/// What a render pipeline asks of a GL variant that its own module does not do.
+struct RgfxGLLink {
+	/// A vertex function's attribute whose vertex format is of another class than the input that
+	/// reads it (RgfxGLFormatClass): 's' or 'u' for a 32-bit integer format a float input reads,
+	/// 'f' for a float format an integer input reads.
+	struct Attribute {
+		uint32_t index = 0;
+		char format = 0;
+	};
+	/// A vertex function's output of the user key `key` ("user(slot8)") that the fragment function
+	/// reads as another type, `type` ("float2", "uint3").
+	struct Varying {
+		std::string key, type;
+	};
+	std::vector<Attribute> attributes;
+	std::vector<Varying> varyings;
+	/// A fragment function that reads its primitive's ID, of a pipeline whose vertex function
+	/// writes it.
+	bool primitiveID = false;
+
+	bool empty() const { return attributes.empty() && varyings.empty() && !primitiveID; }
+	/// Every field above, as one string: a variant made again under equal keys is the same one.
+	std::string key() const;
+};
+
+/// How a vertex format's (MTLVertexFormat) components meet an input: 's' and 'u' for a signed and
+/// an unsigned 32-bit integer format, 'i' for a narrower integer one, which a float input reads as
+/// it is, 'f' for a float one, 'n' for a normalized one, 0 for none the fetch reads.
+char RgfxGLFormatClass(uint32_t format);
+
+/// The integer format of a normalized vertex format's codes: its components' as they are stored,
+/// and the word a packed 10:10:10:2 one is. `format` itself for any other.
+uint32_t RgfxGLCodesFormat(uint32_t format);
+
+/// Makes `text`, a GL vertex or fragment variant's normalized module, do what `link` asks:
+///   - an attribute's input takes the format's class, and the entry point converts it by value: an
+///     integer to the nearest float, a float to the integer toward zero, held to its range;
+///   - an output of a varying is of the type asked for: the bits of the lanes it had, 0 in any past
+///     them;
+///   - a fragment function's air.primitive_id input is user(rgfx_primitive_id), flat.
+/// False, with `why` and `text` unchanged, where the module has no such input or output, or one of
+/// a type that is not a float, int or uint, or a vector of one.
+bool RgfxGLLinkText(std::string &text, const RgfxGLLink &link, std::string &why);
+
 /// Lowers the `irLength` bytes of GL IR at `ir` (the renderer's IR after its u32 length) with
-/// the `pluginLength` bytes of plugin data at `plugin` to `out`. False, with `why`, where the
-/// system's libraries are not there, the generator makes no module, the module names no entry
-/// point, or the system's LLVM refuses the module's normalized text. Calls are serialised: the generator is one per process.
+/// the `pluginLength` bytes of plugin data at `plugin` to `out`, made to do what `link` asks where
+/// it is given (RgfxGLLinkText). False, with `why`, where the system's libraries are not there, the
+/// generator makes no module, the module names no entry point or does not take `link`, or the
+/// system's LLVM refuses the module's normalized text. Calls are serialised: the generator is one
+/// per process.
 bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, size_t pluginLength,
-                   RgfxGLLowered &out, std::string &why);
+                   RgfxGLLowered &out, std::string &why, const RgfxGLLink *link = nullptr);
 
 /// The Metal type names (as `metal` writes air.arg_type_name: "float", "half4", "uint2", "bool";
 /// integers unsigned; "" for a type with none) of an AIR entry point's outputs, its result's
@@ -162,13 +230,19 @@ struct RgfxGLSignature {
 /// type name), a flat fragment input no sampling key, a buffer input its address space and
 /// pointee size, and an output or input node without air.arg_type_name gets the name
 /// `signature` gives its value (an input's by its parameter index), and an air.arg_name where it
-/// has none. True where it changed `text`; `text` is unchanged otherwise.
+/// has none. A vertex function's air.primitive_id output is the varying user(rgfx_primitive_id).
+/// True where it changed `text`; `text` is unchanged otherwise.
 bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signature);
 
 /// Puts the function declarations of `text`, a module as LLVM prints it (its lines that start
 /// "declare "), in the order of their names, each in the place of one of them, and leaves every
 /// other line where it was. True where it changed `text`; `text` is unchanged otherwise.
 bool RgfxGLSortDeclarations(std::string &text);
+
+/// The .metallib of the entry point of `stage` in `text`, a module's text, in `out` (its metallib,
+/// entry and stage). False, with `why`, where the system's libraries are not there or its LLVM
+/// refuses the text.
+bool RgfxGLMetallibOfText(const std::string &text, RgfxMetallibStage stage, RgfxGLLowered &out, std::string &why);
 
 /// Makes `text`, a GL kernel variant's normalized module (RgfxGLLowered::stageInText), a kernel
 /// that takes no patch control point input, under the stage input descriptor `in`, as the rules

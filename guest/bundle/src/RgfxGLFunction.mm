@@ -25,6 +25,7 @@
 #import "RgfxMetalError.h"
 #import "RgfxUnsupported.h"
 
+#include "RgfxAirArguments.hpp"
 #include "RgfxGLLowering.hpp"
 #include "RgfxGLStore.hpp"
 #include "RgfxLog.hpp"
@@ -43,6 +44,7 @@ namespace {
 
 char kReturnDataKey;
 char kStageInKey;
+char kVariantKey;
 
 // Logs `why` once, after `what`.
 void logOnce(const char *what, const std::string &why)
@@ -130,6 +132,24 @@ void logStoreFailure(RgfxGLStore *kept)
 		            why.c_str());
 }
 
+// The function of `device`'s library of `lowered`; nil, with `why`, where it makes none.
+id<MTLFunction> functionOf(const RgfxGLLowered &lowered, id<MTLDevice> device, std::string &why)
+{
+	dispatch_data_t data = dispatch_data_create(lowered.metallib.data(), lowered.metallib.size(), nullptr,
+	                                            DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+	NSError *refusal = nil;
+	id<MTLLibrary> library = [device newLibraryWithData:data error:&refusal];
+	if (library == nil) {
+		why = std::string("the device made no library of it: ") +
+		      (refusal != nil ? refusal.localizedDescription.UTF8String : "no error");
+		return nil;
+	}
+	id<MTLFunction> function = [library newFunctionWithName:@(lowered.entry.c_str())];
+	if (function == nil)
+		why = "its library has no function " + lowered.entry;
+	return function;
+}
+
 } // namespace
 
 // A kernel variant's module text, which takes a patch control point input, and its kernels made
@@ -145,6 +165,124 @@ void logStoreFailure(RgfxGLStore *kept)
 	NSMutableDictionary<NSData *, id<MTLFunction>> *_kernels;
 }
 @end
+
+// What a vertex or fragment variant is lowered again from, its entry point as its module declares
+// it, and the functions made of it so far (by RgfxGLLink::key), guarded by _lock.
+@interface RgfxGLVariant : NSObject
+@end
+
+@implementation RgfxGLVariant {
+@public
+	NSData *_ir; // its u32 length first
+	NSData *_plugin;
+	std::string _storeKey; // the variant's key in the store (RgfxGLVariantKey)
+	RgfxAirEntry _entry;
+	std::mutex _lock;
+	NSMutableDictionary<NSString *, id<MTLFunction>> *_made;
+}
+@end
+
+namespace {
+
+// `function`, a variant `variant` is of, lowered again to do what `link` asks; nil, with the reason
+// logged once, where it is not made.
+id<MTLFunction> linkedFunction(id<MTLFunction> function, RgfxGLVariant *variant, const RgfxGLLink &link)
+{
+	const std::string k = link.key();
+	NSString *key = @(k.c_str());
+	std::lock_guard<std::mutex> hold(variant->_lock);
+	id<MTLFunction> made = variant->_made[key];
+	if (made != nil)
+		return made;
+	const uint8_t *payload = nullptr;
+	size_t length = 0;
+	RgfxGLIRPayload(variant->_ir.bytes, &payload, &length);
+	RgfxGLLowered lowered;
+	std::string why;
+	RgfxGLStore *kept = store();
+	const bool keyed = !variant->_storeKey.empty();
+	if (RgfxGLLowerKept(
+	        keyed ? kept : nullptr, keyed ? RgfxGLLinkKey(variant->_storeKey, k) : std::string(),
+	        [&](RgfxGLLowered &out, std::string &reason) {
+		        return RgfxLowerGLIR(payload, length, static_cast<const uint8_t *>(variant->_plugin.bytes),
+		                             variant->_plugin.length, out, reason, &link);
+	        },
+	        lowered, why, nullptr, keyed ? memo() : nullptr))
+		made = functionOf(lowered, function.device, why);
+	logStoreFailure(kept);
+	if (made == nil)
+		logOnce("a GL shader variant was not made to agree with its pipeline", why);
+	else
+		variant->_made[key] = made;
+	return made;
+}
+
+} // namespace
+
+void RgfxGLLinksOf(const RgfxAirEntry &vertex, const RgfxAirEntry *fragment, uint32_t formats[31],
+                   RgfxGLLink &vertexLink, RgfxGLLink &fragmentLink)
+{
+	for (const RgfxAirNode &input : vertex.arguments) {
+		if (input.kind != "air.vertex_input" || !input.hasLocation || input.index >= 31)
+			continue;
+		const char format = RgfxGLFormatClass(formats[input.index]);
+		const bool reads = input.typeName.rfind("float", 0) == 0;
+		const bool readsInteger = input.typeName.rfind("int", 0) == 0 || input.typeName.rfind("uint", 0) == 0;
+		if ((reads && (format == 's' || format == 'u')) || (readsInteger && format == 'f'))
+			vertexLink.attributes.push_back({input.index, format});
+		else if (readsInteger && format == 'n')
+			formats[input.index] = RgfxGLCodesFormat(formats[input.index]);
+	}
+	if (fragment == nullptr)
+		return;
+	// The types RgfxGLLinkText converts; the host widens a half varying itself.
+	auto converts = [](const std::string &type) {
+		return type.rfind("float", 0) == 0 || type.rfind("int", 0) == 0 || type.rfind("uint", 0) == 0;
+	};
+	for (const RgfxAirNode &input : fragment->arguments)
+		for (const RgfxAirOutput &output : vertex.outputs) {
+			if (output.kind != "air.vertex_output")
+				continue;
+			if (input.kind == "air.fragment_input" && input.name == output.name && input.typeName != output.typeName &&
+			    converts(input.typeName) && converts(output.typeName))
+				vertexLink.varyings.push_back({output.name, input.typeName});
+			else if (input.kind == "air.primitive_id" && output.name == "user(rgfx_primitive_id)")
+				fragmentLink.primitiveID = true;
+		}
+}
+
+MTLRenderPipelineDescriptor *RgfxGLLinkedDescriptor(MTLRenderPipelineDescriptor *descriptor)
+{
+	id<MTLFunction> vertex = descriptor.vertexFunction, fragment = descriptor.fragmentFunction;
+	RgfxGLVariant *v = vertex != nil ? objc_getAssociatedObject(vertex, &kVariantKey) : nil;
+	if (v == nil)
+		return nil;
+	RgfxGLVariant *f = fragment != nil ? objc_getAssociatedObject(fragment, &kVariantKey) : nil;
+	uint32_t formats[31] = {};
+	MTLVertexDescriptor *input = [descriptor.vertexDescriptor copy];
+	for (NSUInteger i = 0; input != nil && i < 31; i++)
+		formats[i] = static_cast<uint32_t>(input.attributes[i].format);
+	RgfxGLLink vertexLink, fragmentLink;
+	RgfxGLLinksOf(v->_entry, f != nil ? &f->_entry : nullptr, formats, vertexLink, fragmentLink);
+	if (!vertexLink.empty() && (vertex = linkedFunction(vertex, v, vertexLink)) == nil)
+		return nil;
+	if (!fragmentLink.empty() && (fragment = linkedFunction(fragment, f, fragmentLink)) == nil)
+		return nil;
+	bool codes = false;
+	for (NSUInteger i = 0; input != nil && i < 31; i++)
+		if (static_cast<uint32_t>(input.attributes[i].format) != formats[i]) {
+			input.attributes[i].format = static_cast<MTLVertexFormat>(formats[i]);
+			codes = true;
+		}
+	if (vertexLink.empty() && fragmentLink.empty() && !codes)
+		return nil;
+	MTLRenderPipelineDescriptor *linked = [descriptor copy];
+	linked.vertexFunction = vertex;
+	linked.fragmentFunction = fragment;
+	if (codes)
+		linked.vertexDescriptor = input;
+	return linked;
+}
 
 NSData *RgfxGLPluginReturnData(id<MTLFunction> function)
 {
@@ -192,17 +330,8 @@ BOOL RgfxGLStageInKernel(id<MTLFunction> function, MTLStageInputOutputDescriptor
 		    },
 		    lowered, why, nullptr, keyed ? memo() : nullptr);
 		logStoreFailure(kept);
-		if (specialized) {
-			dispatch_data_t data = dispatch_data_create(lowered.metallib.data(), lowered.metallib.size(), nullptr,
-			                                            DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-			NSError *refusal = nil;
-			id<MTLLibrary> library = [function.device newLibraryWithData:data error:&refusal];
-			if (library == nil)
-				why = std::string("the device made no library of it: ") +
-				      (refusal != nil ? refusal.localizedDescription.UTF8String : "no error");
-			else if ((made = [library newFunctionWithName:@(lowered.entry.c_str())]) == nil)
-				why = "its library has no function " + lowered.entry;
-		}
+		if (specialized)
+			made = functionOf(lowered, function.device, why);
 		if (made == nil) {
 			logOnce("a GL kernel was not made under its pipeline's stage input descriptor; the pipeline is refused",
 			        why);
@@ -280,23 +409,28 @@ RGFX_LOG_UNRECOGNIZED
 		logOnce(why);
 		return nil;
 	}
-	dispatch_data_t data = dispatch_data_create(lowered.metallib.data(), lowered.metallib.size(), nullptr,
-	                                            DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-	NSError *error = nil;
-	id<MTLLibrary> library = [_device newLibraryWithData:data error:&error];
-	if (library == nil) {
-		logOnce(std::string("the device made no library of it: ") +
-		        (error != nil ? error.localizedDescription.UTF8String : "no error"));
-		return nil;
-	}
-	id<MTLFunction> variant = [library newFunctionWithName:@(lowered.entry.c_str())];
+	id<MTLFunction> variant = functionOf(lowered, _device, why);
 	if (variant == nil) {
-		logOnce("its library has no function " + lowered.entry);
+		logOnce(why);
 		return nil;
 	}
 	if (!lowered.returnData.empty())
 		RgfxGLSetPluginReturnData(variant, [NSData dataWithBytes:lowered.returnData.data()
 		                                                  length:lowered.returnData.size()]);
+	const uint8_t *bitcode = nullptr;
+	size_t bitcodeLength = 0;
+	RgfxAirEntries entries;
+	if (lowered.stage != RgfxMetallibStage::Kernel &&
+	    rgfxMetallibBitcode(lowered.metallib.data(), lowered.metallib.size(), lowered.entry, &bitcode, &bitcodeLength) &&
+	    rgfxReadAirEntries(bitcode, bitcodeLength, entries) && entries.entries.size() == 1) {
+		RgfxGLVariant *of = [RgfxGLVariant new];
+		of->_ir = _rgfxIR;
+		of->_plugin = [pluginHeld copy];
+		of->_storeKey = key;
+		of->_entry = std::move(entries.entries[0]);
+		of->_made = [NSMutableDictionary dictionary];
+		objc_setAssociatedObject(variant, &kVariantKey, of, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
 	if (!lowered.stageInText.empty()) {
 		RgfxGLStageInVariant *stageIn = [RgfxGLStageInVariant new];
 		stageIn->_text = std::move(lowered.stageInText);

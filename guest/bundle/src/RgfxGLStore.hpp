@@ -66,6 +66,10 @@ std::string RgfxGLVariantKey(const std::string &identity, const uint8_t *ir, siz
 /// (RgfxGLSpecializeStageIn): the variant's key and the descriptor's (RgfxGLStageIn::key).
 std::string RgfxGLStageInKey(const std::string &variantKey, const std::string &stageInKey);
 
+/// The key of a variant lowered to agree with a pipeline (RgfxGLLinkText): the variant's key and
+/// what is asked of it (RgfxGLLink::key).
+std::string RgfxGLLinkKey(const std::string &variantKey, const std::string &linkKey);
+
 /// A lowered variant as an entry's value: "RGFXGLV1", its stage, and its metallib, entry, return
 /// data and stage input text, each after its u64 length. A later bundle reads what an earlier one
 /// wrote, so a change of these bytes takes another tag, as a change of an entry's does.

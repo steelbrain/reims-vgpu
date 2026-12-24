@@ -114,6 +114,15 @@ std::string RgfxGLStageInKey(const std::string &variantKey, const std::string &s
 	return key;
 }
 
+std::string RgfxGLLinkKey(const std::string &variantKey, const std::string &linkKey)
+{
+	std::string key(kKeyMagic, sizeof kKeyMagic);
+	append(key, 'L', nullptr, 0);
+	append(key, 'K', variantKey.data(), variantKey.size());
+	append(key, 'D', linkKey.data(), linkKey.size());
+	return key;
+}
+
 std::vector<uint8_t> RgfxGLEncodeLowered(const RgfxGLLowered &lowered)
 {
 	std::vector<uint8_t> out(kValueMagic, kValueMagic + sizeof kValueMagic);

@@ -14,6 +14,7 @@
 #include <vector>
 
 #import "RgfxFunction.h"
+#import "RgfxGLFunction.h"
 #import "RgfxMetalError.h"
 #import "RgfxTexture.h" // rgfxAppleGPU
 
@@ -330,6 +331,12 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	                                 role:@"fragmentFunction"
 	                             pipeline:@"Render"
 	                               device:device];
+
+	// GL shader variants that do not agree with each other or the vertex descriptor, which Metal's
+	// devices make a pipeline of: ones that do (RgfxGLLinkedDescriptor). The device's creators
+	// answer the reflection of the descriptor's own functions, as for any other.
+	if (MTLRenderPipelineDescriptor *linked = RgfxGLLinkedDescriptor(descriptor))
+		descriptor = linked;
 
 	RgfxRenderPipelineParams p = {};
 	if (!fillFunctionRef(p.vertex, descriptor.vertexFunction) ||

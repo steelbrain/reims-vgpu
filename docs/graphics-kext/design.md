@@ -7214,7 +7214,11 @@ kernel takes the draw's vertices as a patch control point input, which Metal
 compiles in no kernel, so its pipeline is made of the kernel made one without
 the input under that descriptor (`RgfxGLStageInKernel`), whose fetch reads what
 Metal's `[[stage_in]]` fetch reads (bit for bit on the M3 Max, every
-attribute format: `guest/bundle/tests/gl_tests.mm`). Measured on an x86 Mac (macOS 26.7.1, the Intel UHD 630): the
+attribute format: `guest/bundle/tests/gl_tests.mm`). A vertex function, the
+fragment function it is paired with and the vertex descriptor may disagree in
+the types they pass each other, which Metal's devices take of the renderer and
+the host refuses; the bundle then lowers the function again to agree
+(`RgfxGLLinkedDescriptor`). Measured on an x86 Mac (macOS 26.7.1, the Intel UHD 630): the
 renderer runs on a non-Apple Metal device, and the bundle's lowering draws what
 Metal's own does (`guest/bundle/tools/gl_probe.m`, `gl_inject.mm`). An
 on-screen context's drawable is the IOGPU base's, over the kext's GL drawable
