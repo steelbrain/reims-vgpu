@@ -114,12 +114,13 @@
 //! finish queued, only for the compiles the threads already run, and goes before the dispatches
 //! made ahead; but a finish that a command buffer, an indirect command buffer's write or a function
 //! pointer state waits for ([`CompilePool::prioritize`], asked for its pipeline while the compile
-//! is queued or running, or for the finish once it is queued) goes before the pipeline compiles
-//! waiting, behind the library makes alone. On the rt platform the finish is the driver's create of
-//! the state's main pipelines (rt's `finish_pipeline`), so the reply waits for none; the store, and
-//! the command buffers that name the pipeline, still do. A finish that fails is the create's late
-//! failure (`decode::FINISH_FAILED`): counted, the first of the process logged at warn, and
-//! the pipeline stored as made, its draws and dispatches making what the finish left
+//! is queued or running, while its create is held for its stage's fill, or for the finish once it
+//! is queued) goes before the pipeline compiles waiting, behind the library makes alone, and so
+//! does the make again of a held create asked for. On the rt platform the finish is the driver's
+//! create of the state's main pipelines (rt's `finish_pipeline`), so the reply waits for none; the
+//! store, and the command buffers that name the pipeline, still do. A finish that fails is the
+//! create's late failure (`decode::FINISH_FAILED`): counted, the first of the process logged at
+//! warn, and the pipeline stored as made, its draws and dispatches making what the finish left
 //! again at their encode and, where that make fails too, failing as an encode the platform refuses;
 //! the VM goes on. So the guest meets that failure, if at all, in its command buffers, not as its
 //! create's error, where a Mac's synchronous creator answers it.
@@ -553,6 +554,9 @@ struct PoolState {
     /// or create asked for it ([`CompilePool::prioritize`]): the finish one of them queues for an
     /// asked id is asked for too.
     compiling: Vec<(u64, bool)>,
+    /// The pipeline creates held for their stage's fill, by object id, each with whether it was
+    /// asked for as its compile ran or since ([`CompilePool::hold_create`]).
+    held_creates: Vec<(u64, bool)>,
     /// The finishes running, for the log ([`CompilePool::place`]).
     finishing: Vec<CompileOf>,
     /// The pool is gone (or stopped): the threads end once nothing waits.
@@ -915,9 +919,21 @@ impl CompilePool {
         let ahead = state.waiting();
         let handed = (self.shared.now)();
         // The finish of a pipeline compile running that was asked for goes with the finishes
-        // asked for, behind those queued before it.
-        let promoted = of.kind == CompileKind::Finish
-            && (state.compiling.iter()).any(|&(id, asked)| asked && id == of.obj_id);
+        // asked for, behind those queued before it, and so does the make again of a held create
+        // with the pipeline compiles asked for.
+        let promoted = match of.kind {
+            CompileKind::Finish => {
+                (state.compiling.iter()).any(|&(id, asked)| asked && id == of.obj_id)
+            }
+            CompileKind::Pipeline => {
+                let held = state
+                    .held_creates
+                    .iter()
+                    .position(|&(id, _)| id == of.obj_id);
+                held.is_some_and(|at| state.held_creates.swap_remove(at).1)
+            }
+            CompileKind::Library | CompileKind::Prepass => false,
+        };
         let queue = state.queues.entry(context).or_default();
         let joins = queue.is_empty();
         let waiting = queue.of(of.kind);
@@ -967,9 +983,9 @@ impl CompilePool {
     /// Moves any queued pipeline compiles or finishes for `ids` ahead of speculative ones in their
     /// context's queue when a command buffer or pointer state waits on them. An id whose pipeline
     /// compile is still queued or running is remembered until that compile ends, so the finish it
-    /// queues goes ahead too. An id asked for while its create is held for its stage's fill, with
-    /// no compile of it queued or running, is not remembered: the finish of its make again goes
-    /// in turn, behind the pipeline compiles waiting.
+    /// queues goes ahead too. One whose create is held for its stage's fill
+    /// ([`Self::hold_create`]) is remembered until its make again is queued, which then goes ahead,
+    /// and its finish after it.
     pub(crate) fn prioritize(&self, ids: &[u64]) {
         if ids.is_empty() {
             return;
@@ -978,7 +994,12 @@ impl CompilePool {
         for queue in state.queues.values_mut() {
             queue.promote(ids);
         }
-        for (id, asked) in &mut state.compiling {
+        let PoolState {
+            compiling,
+            held_creates,
+            ..
+        } = &mut *state;
+        for (id, asked) in compiling.iter_mut().chain(held_creates) {
             *asked |= ids.contains(id);
         }
         // One held back for the host's memory may go now.
@@ -986,6 +1007,26 @@ impl CompilePool {
         drop(state);
         if beside {
             self.shared.waiting.notify_all();
+        }
+    }
+
+    /// The create of pipeline `id`, whose compile runs on the calling thread, is held for its
+    /// stage's fill: whether it was asked for ([`Self::prioritize`]) is remembered past that
+    /// compile, until its make again is handed over or it is let go of
+    /// ([`Self::let_go_of_create`]). Before the fill's end is asked for, which may come at once.
+    pub(crate) fn hold_create(&self, id: u64) {
+        let mut state = self.shared.state.lock();
+        // None runs on a thread of the pool's where the pool has none, and nothing is queued then.
+        if let Some(&held) = state.compiling.iter().find(|&&(of, _)| of == id) {
+            state.held_creates.push(held);
+        }
+    }
+
+    /// The held create of pipeline `id` is let go of, its make not made again.
+    pub(crate) fn let_go_of_create(&self, id: u64) {
+        let mut state = self.shared.state.lock();
+        if let Some(at) = state.held_creates.iter().position(|&(of, _)| of == id) {
+            state.held_creates.swap_remove(at);
         }
     }
 
@@ -1037,6 +1078,21 @@ impl CompilePool {
             .filter(|of| of.kind == CompileKind::Finish)
             .map(|of| (of.obj_id, of.creates_compute()))
             .collect()
+    }
+
+    /// The pipeline of each pipeline compile the threads took, in the order taken (tests only).
+    #[cfg(test)]
+    pub(crate) fn pipelines_taken(&self) -> Vec<u64> {
+        (self.shared.state.lock().taken.iter())
+            .filter(|of| of.kind == CompileKind::Pipeline)
+            .map(|of| of.obj_id)
+            .collect()
+    }
+
+    /// The creates held for their stage's fill, each with whether it was asked for (tests only).
+    #[cfg(test)]
+    pub(crate) fn held_creates(&self) -> Vec<(u64, bool)> {
+        self.shared.state.lock().held_creates.clone()
     }
 
     /// The driver compiles the pool runs at once ([`driver_threads`]; tests only).
@@ -2542,6 +2598,76 @@ mod tests {
             ["reply.1", "finish.1", "reply.3", "finish.2"]
         );
         pool.wait_idle();
+    }
+
+    /// A create held for its stage's fill that is asked for, as its first compile runs or while it
+    /// is held, goes ahead once it is made again: its make before the pipeline compiles waiting,
+    /// and its finish before them too. One nothing asked for goes in turn, and so does a create of
+    /// the id of one asked for and let go of.
+    #[test]
+    fn a_held_create_asked_for_goes_ahead_once_made_again() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Asked {
+            AsItRan,
+            WhileHeld,
+            Never,
+            ThenLetGo,
+        }
+        for asked in [
+            Asked::AsItRan,
+            Asked::WhileHeld,
+            Asked::Never,
+            Asked::ThenLetGo,
+        ] {
+            let pool = Arc::new(pool(1));
+            let starts = Starts::default();
+            let id = obj(1, 1);
+            let of = |kind| CompileOf::new(kind, id);
+            let by = Arc::clone(&pool);
+            let first: CompileJob = Box::new(move || {
+                if asked == Asked::AsItRan {
+                    by.prioritize(&[id]);
+                }
+                by.hold_create(id);
+            });
+            assert!(pool.submit(of(CompileKind::Pipeline), first).is_ok());
+            pool.wait_idle();
+            if matches!(asked, Asked::WhileHeld | Asked::ThenLetGo) {
+                pool.prioritize(&[id]);
+            }
+            if asked == Asked::ThenLetGo {
+                pool.let_go_of_create(id);
+            }
+            let go = occupy(&pool, &starts);
+            for (kind, n, name) in [
+                (CompileKind::Pipeline, 2, "reply.2"),
+                (CompileKind::Finish, 3, "finish.3"),
+            ] {
+                let starts = Arc::clone(&starts);
+                let job: CompileJob = Box::new(move || starts.lock().push(name.to_owned()));
+                assert!(pool.submit(CompileOf::new(kind, obj(1, n)), job).is_ok());
+            }
+            let (by, noted) = (Arc::clone(&pool), Arc::clone(&starts));
+            let again: CompileJob = Box::new(move || {
+                noted.lock().push("reply.1".to_owned());
+                let finish: CompileJob = Box::new(move || noted.lock().push("finish.1".to_owned()));
+                let of = CompileOf::new(CompileKind::Finish, id);
+                assert!(by.submit(of, finish).is_ok());
+            });
+            assert!(pool.submit(of(CompileKind::Pipeline), again).is_ok());
+            drop(go);
+            let order = match asked {
+                Asked::AsItRan | Asked::WhileHeld => {
+                    ["held", "reply.1", "finish.1", "reply.2", "finish.3"]
+                }
+                Asked::Never | Asked::ThenLetGo => {
+                    ["held", "reply.2", "reply.1", "finish.3", "finish.1"]
+                }
+            };
+            assert_eq!(started(&starts, 5), order, "{asked:?}");
+            pool.wait_idle();
+            assert!(pool.held_creates().is_empty(), "{asked:?}");
+        }
     }
 
     /// Three of the scanout owner's driver jobs are stuck. Its promoted finish and a pre-pass

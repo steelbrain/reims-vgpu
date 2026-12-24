@@ -353,6 +353,47 @@ fn a_make_refused_for_its_stage_is_made_again_after_its_fill() {
     }
 }
 
+/// A create held for its stage's fill that a command buffer waits for is made again ahead of the
+/// pipeline compiles waiting for a thread, so the buffer waits for none of them.
+#[test]
+fn a_held_make_a_buffer_waits_for_goes_ahead_of_the_compiles_waiting() {
+    const OTHERS: u64 = 40;
+    let (device, platform, mut guest, mut ring) = with_states(&[]);
+    let pool = &device.control.pool;
+    create_refused_for_stage_7(&device, &platform, &mut guest);
+    ring.send(&device, dispatching(100));
+    let held = obj(CONTEXT, 11);
+    assert!(
+        eventually(|| pool.held_creates() == [(held, true)]),
+        "the buffer asked for nothing: {:x?}",
+        pool.held_creates()
+    );
+    // The threads each hold one of the others, and the rest wait.
+    pool.hold();
+    for n in 0..OTHERS {
+        guest.send(
+            &device,
+            compute_pipeline_create(obj(CONTEXT, 20 + n), obj(CONTEXT, 10)),
+        );
+    }
+    let queued = |id: u64| pool.place(id).starts_with("its translation's turn");
+    assert!(
+        eventually(|| queued(obj(CONTEXT, 20 + OTHERS - 1))),
+        "the others were not handed over"
+    );
+    // The held one's first make, and one of the others for each thread.
+    let taken = 1 + pool.driver_threads() + 1;
+    assert!(
+        eventually(|| pool.pipelines_taken().len() == taken),
+        "a thread took none of the others"
+    );
+    assert!(platform.world().stages().end(7, FillEnd::Filled));
+    assert!(eventually(|| queued(held)), "not made again");
+    pool.release();
+    assert_eq!(completed(&platform, &mut ring, 100), RGFX_CB_OK);
+    assert_eq!(pool.pipelines_taken().get(taken), Some(&held));
+}
+
 /// A quiesce while a compute state's create is held for its stage's fill is refused, with an error
 /// line that names it: the create's process waits for its reply, which a snapshot would not
 /// record, and the compile pool is idle meanwhile. Once the fill has ended the state is stored,

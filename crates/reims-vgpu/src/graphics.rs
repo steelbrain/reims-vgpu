@@ -6070,6 +6070,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         creating.seqno,
                         creating.obj_id
                     );
+                    // What asks for it meanwhile moves its make again ahead.
+                    self.pool.hold_create(creating.obj_id);
                     let me = Arc::clone(self);
                     fill.on_end(move |end| me.held_end(end, again, creating, poster, compiled));
                 }
@@ -6101,6 +6103,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     ) {
         if end == FillEnd::Cancelled {
             entry::run(|| {
+                self.pool.let_go_of_create(creating.obj_id);
                 self.pending.finish(creating.ticket);
                 if !poster.try_post(&first.reply().bytes()) {
                     log::debug!(
