@@ -223,6 +223,9 @@ pub(crate) struct FrameSource<'a, P: Platform> {
     stage: &'a mut Stage<P>,
     /// Where the planes in a device cache are staged, once [`Self::host`] staged them.
     staged: Option<Staged>,
+    clock: &'a dyn Runtime,
+    /// How long that copy took, its wait included.
+    staging: Duration,
 }
 
 impl<P: Platform> FrameSource<'_, P> {
@@ -244,8 +247,10 @@ impl<P: Platform> FrameSource<'_, P> {
         let staged = match self.staged {
             Some(staged) => staged,
             None => {
+                let start = self.clock.now();
                 let staged =
                     (self.stage).copy_out_of_caches(&self.source.luma, &self.source.chroma)?;
+                self.staging = self.clock.elapsed_since(start);
                 self.staged = Some(staged);
                 staged
             }
@@ -282,10 +287,12 @@ impl<P: Platform> FrameSource<'_, P> {
         })
     }
 
-    /// Whether a plane was copied out of its device cache for [`Self::host`].
-    fn staged(&self) -> bool {
+    /// How long the copy of a plane out of its device cache took for [`Self::host`]; `None` where
+    /// none was copied.
+    fn staged(&self) -> Option<Duration> {
         self.staged
-            .is_some_and(|staged| staged.luma.is_some() || staged.chroma.is_some())
+            .filter(|staged| staged.luma.is_some() || staged.chroma.is_some())
+            .map(|_| self.staging)
     }
 }
 
@@ -739,6 +746,8 @@ impl Outcome {
 struct Counts {
     frames: [u64; 3],
     staged: u64,
+    /// The time those copies took, all told.
+    staging: Duration,
     /// The time from each encode's take to the encode thread's start on it, behind the session's
     /// earlier frames, all told.
     waited: Duration,
@@ -756,8 +765,13 @@ impl Counts {
             return String::new();
         }
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        let staged = u32::try_from(self.staged).unwrap_or(u32::MAX);
+        let staging = match self.staging.checked_div(staged) {
+            Some(each) => format!(" (the copy out of the cache {:.3} ms)", ms(each)),
+            None => String::new(),
+        };
         format!(
-            "; {:.3} ms each to encode, {:.3} ms at most, after a wait of {:.3} ms each",
+            "; {:.3} ms each to encode{staging}, {:.3} ms at most, after a wait of {:.3} ms each",
             ms(self.encoding / frames),
             ms(self.encoding_most),
             ms(self.waited / frames)
@@ -970,7 +984,7 @@ fn encode_frames<P: Platform>(
             taken,
         } = job;
         let began = clock.now();
-        let encoded = encode_frame(&mut *encoder, &frame, &source, &out, &mut stage);
+        let encoded = encode_frame(&mut *encoder, &frame, &source, &out, &mut stage, clock);
         let (outcome, result, staged) = match encoded {
             Ok((encoded, staged)) => {
                 let outcome = if encoded.overflow {
@@ -992,7 +1006,7 @@ fn encode_frames<P: Platform>(
                     status: RGFX_VIDEO_ENCODE_FAILED,
                     ..RgfxVideoEncodeResult::default()
                 };
-                (Outcome::Failed, result, false)
+                (Outcome::Failed, result, None)
             }
         };
         let took = clock.elapsed_since(began);
@@ -1018,7 +1032,8 @@ fn encode_frames<P: Platform>(
                 }
                 counts.frames[i] += 1;
             }
-            counts.staged += u64::from(staged);
+            counts.staged += u64::from(staged.is_some());
+            counts.staging += staged.unwrap_or_default();
             counts.waited += began.saturating_duration_since(taken);
             counts.encoding += took;
             counts.encoding_most = counts.encoding_most.max(took);
@@ -1036,19 +1051,22 @@ fn encode_frames<P: Platform>(
     }
 }
 
-/// Encodes `frame` from `source` into `out`, and answers what came of it and whether a plane was
-/// copied out of its device cache for its host bytes.
+/// Encodes `frame` from `source` into `out`, and answers what came of it and, where a plane was
+/// copied out of its device cache for its host bytes, how long that took on `clock`.
 fn encode_frame<P: Platform>(
     encoder: &mut dyn HostEncoder<P>,
     frame: &EncodeFrame,
     source: &Source<P>,
     out: &Out<P>,
     stage: &mut Stage<P>,
-) -> Result<(Encoded, bool), BackendError> {
+    clock: &dyn Runtime,
+) -> Result<(Encoded, Option<Duration>), BackendError> {
     let mut source = FrameSource {
         source,
         stage,
         staged: None,
+        clock,
+        staging: Duration::ZERO,
     };
     // SAFETY: the capacity's bytes from `at` lie in the bitstream's Shared buffer's host bytes
     // (the op's check), which `out` holds until the signal, and nothing else reads or writes them

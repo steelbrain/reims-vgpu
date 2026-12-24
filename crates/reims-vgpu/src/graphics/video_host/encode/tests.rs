@@ -323,7 +323,8 @@ impl HostEncoder<P> for Timed {
 }
 
 /// A session's end says its frames' times: here the first frame takes 4 ms, and the second, taken
-/// as the first starts, waits for it and takes 8 ms. A session of no frames says none.
+/// as the first starts, waits for it and takes 8 ms. A session of no frames says none, and one
+/// whose sources were copied out of a device cache says what a copy took.
 #[test]
 fn an_encode_session_s_end_says_its_frames_times() {
     let p = Arc::new(FakePlatform::new());
@@ -353,6 +354,19 @@ fn an_encode_session_s_end_says_its_frames_times() {
     assert_eq!(
         s.counts.lock().times(),
         "; 6.000 ms each to encode, 8.000 ms at most, after a wait of 2.000 ms each"
+    );
+    let copied = Counts {
+        frames: [3, 0, 0],
+        staged: 2,
+        staging: Duration::from_millis(3),
+        encoding: Duration::from_millis(12),
+        encoding_most: Duration::from_millis(5),
+        ..Counts::default()
+    };
+    assert_eq!(
+        copied.times(),
+        "; 4.000 ms each to encode (the copy out of the cache 1.500 ms), 5.000 ms at most, after a \
+         wait of 0.000 ms each"
     );
 }
 

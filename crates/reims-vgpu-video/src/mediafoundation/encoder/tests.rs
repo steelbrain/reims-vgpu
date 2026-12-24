@@ -338,20 +338,40 @@ fn measure_the_stages() {
         let after = speed.map(|v| set_codec(&encoder.codec, &QUALITY_VS_SPEED, Value::U32(v)));
         (encoder, format!("{before:?} {after:?}"))
     };
-    for (size, speed, kept, idle) in [
-        ([1920, 1080], None, false, 0),
-        ([1920, 1080], None, true, 0),
-        ([1920, 1080], None, false, 4),
-        ([1920, 1080], Some(0), false, 0),
-        ([1920, 1080], Some(33), false, 0),
-        ([1920, 1080], Some(66), false, 0),
-        ([1920, 1080], Some(100), false, 0),
-        ([1920, 1080], Some(0), false, 4),
-        ([1280, 720], None, false, 0),
-        ([1280, 720], Some(0), false, 0),
-        ([1080, 1920], Some(0), false, 0),
-        ([1088, 1920], Some(0), false, 0),
+    // `timeBeginPeriod` and `timeEndPeriod`, whose timers QEMU's process runs at 1 ms.
+    let period = |name| {
+        let found = system_function("winmm.dll", name).unwrap();
+        // SAFETY: both functions take a period in milliseconds and answer an error code.
+        unsafe {
+            std::mem::transmute::<std::ptr::NonNull<c_void>, unsafe extern "system" fn(u32) -> u32>(
+                found,
+            )
+        }
+    };
+    // The size, the speed, whether samples are kept, the idle in ms before each picture, whether
+    // each picture has the same QP, and whether the process's timers run at 1 ms.
+    for (size, speed, kept, idle, one_qp, quick) in [
+        ([1920, 1080], None, false, 0, false, false),
+        ([1920, 1080], None, false, 0, false, true),
+        ([1920, 1080], None, false, 4, false, true),
+        ([1920, 1080], None, true, 0, false, true),
+        ([1920, 1080], None, false, 0, true, true),
+        ([1920, 1080], Some(0), false, 0, false, true),
+        ([1920, 1080], Some(33), false, 0, false, true),
+        ([1920, 1080], Some(66), false, 0, false, true),
+        ([1920, 1080], Some(100), false, 0, false, true),
+        ([1920, 1080], Some(0), false, 4, false, true),
+        ([1920, 1080], Some(0), true, 0, true, true),
+        ([1280, 720], None, false, 0, false, true),
+        ([1280, 720], Some(0), false, 0, false, true),
+        ([1080, 1920], None, false, 0, false, true),
+        ([1080, 1920], Some(0), false, 0, false, true),
+        ([1088, 1920], Some(0), false, 0, false, true),
     ] {
+        if quick {
+            // SAFETY: as above; undone below.
+            unsafe { period(c"timeBeginPeriod")(1) };
+        }
         let sources: Vec<TrialPicture> = (0..8)
             .map(|i| {
                 let mut source = TrialPicture::new(size[0], size[1]);
@@ -366,10 +386,12 @@ fn measure_the_stages() {
         // The copy in, the wait for its asking, the call that gives it, the wait for its access
         // unit, and that read out.
         let mut stages = [0.0f64; 5];
+        let mut each = Vec::new();
         let mut out = Vec::new();
         for i in 0..PICTURES + 20 {
             if i == 20 {
                 stages = [0.0; 5];
+                each.clear();
             }
             if idle > 0 {
                 runtime.sleep_until(runtime.now().saturating_add(Duration::from_millis(idle)));
@@ -383,20 +405,28 @@ fn measure_the_stages() {
             stages[1] += ms(at);
             let at = runtime.now();
             let sample = made.as_ref().unwrap_or(&held[i % 8]);
-            encoder.give(sample, 24 + (i % 8) as u8, false).unwrap();
+            let qp = if one_qp { 28 } else { 24 + (i % 8) as u8 };
+            encoder.give(sample, qp, false).unwrap();
             stages[2] += ms(at);
             let at = runtime.now();
             assert!(encoder.wait(|encoder| encoder.ready > 0).unwrap());
             stages[3] += ms(at);
+            each.push(ms(at));
             let at = runtime.now();
             encoder.take(&mut out).unwrap();
             stages[4] += ms(at);
         }
+        if quick {
+            // SAFETY: as above.
+            unsafe { period(c"timeEndPeriod")(1) };
+        }
         let [copy, asked, given, coded, read] = stages.map(|all| all / PICTURES as f64);
+        each.sort_by(f64::total_cmp);
+        let spread = [0, 15, 30, 45, 59].map(|i| format!("{:.1}", each[i])).join(" ");
         eprintln!(
             "mediafoundation: stages {size:?} speed {speed:?} ({set}) samples kept {kept} idle \
-             {idle} ms: {:.2} ms: the copy in {copy:.2}, its asking {asked:.2}, given {given:.2}, \
-             coded {coded:.2}, read out {read:.2}",
+             {idle} ms, one QP {one_qp}, quick timers {quick}: {:.2} ms: the copy in {copy:.2}, its asking {asked:.2}, given {given:.2}, \
+             coded {coded:.2} ({spread}), read out {read:.2}",
             copy + asked + given + coded + read
         );
     }
@@ -412,7 +442,9 @@ fn measure_the_stages() {
             for i in 0..30 {
                 source.draw(i);
                 let mut out = Vec::new();
-                encoder.encode(source.planes(), qp, false, &mut out).unwrap();
+                encoder
+                    .encode(source.planes(), qp, false, &mut out)
+                    .unwrap();
                 bytes += out.len();
                 streams.push(out);
             }

@@ -40,8 +40,22 @@ pub struct Encoder {
     duration: u64,
     /// The QP last set.
     qp: Option<u8>,
+    times: Times,
     /// Why it encodes no more: a call of its own failed, or it missed a deadline.
     failed: Option<String>,
+}
+
+/// Where an encoder's pictures spent their time, all told, for the log.
+#[derive(Clone, Copy, Debug, Default)]
+struct Times {
+    /// The copy of the planes into the encoder's buffer.
+    copied: Duration,
+    /// The wait for the encoder to ask for a picture, its settings and the call that gives it.
+    given: Duration,
+    /// The wait for its access unit.
+    coded: Duration,
+    /// The access unit taken out, read and copied.
+    read: Duration,
 }
 
 impl Encoder {
@@ -113,6 +127,7 @@ impl Encoder {
             given: 0,
             duration,
             qp: None,
+            times: Times::default(),
             failed: None,
         })
     }
@@ -219,9 +234,19 @@ impl Encoder {
         key: bool,
         out: &mut Vec<u8>,
     ) -> Result<Picture, String> {
+        let start = self.runtime.now();
         let sample = self.sample(planes)?;
+        let copied = self.runtime.now();
         self.give(&sample, qp, key)?;
+        let given = self.runtime.now();
+        self.until_ready()?;
+        let coded = self.runtime.now();
         let picture = self.take(out)?;
+        let read = self.runtime.now();
+        self.times.copied += copied.saturating_duration_since(start);
+        self.times.given += given.saturating_duration_since(copied);
+        self.times.coded += coded.saturating_duration_since(given);
+        self.times.read += read.saturating_duration_since(coded);
         if key && !picture.idr {
             return Err("the encoder made no key frame where one was asked".to_owned());
         }
@@ -247,12 +272,18 @@ impl Encoder {
         Ok(())
     }
 
+    /// Waits until the encoder says that an access unit is there.
+    fn until_ready(&mut self) -> Result<(), String> {
+        match self.wait(|encoder| encoder.ready > 0)? {
+            true => Ok(()),
+            false => Err("the encoder gave no access unit in time".to_owned()),
+        }
+    }
+
     /// Takes the access unit of the picture given, once it is there.
     fn take(&mut self, out: &mut Vec<u8>) -> Result<Picture, String> {
         loop {
-            if !self.wait(|encoder| encoder.ready > 0)? {
-                return Err("the encoder gave no access unit in time".to_owned());
-            }
+            self.until_ready()?;
             self.ready = self.ready.saturating_sub(1);
             match self.transform.output(self.api, self.streams.1)? {
                 // It says so before its first access unit, which it gives after.
@@ -331,6 +362,22 @@ impl Drop for Encoder {
             let _ = self.transform.message(message);
         }
         shut_down(&self.transform);
+        let pictures = u32::try_from(self.given).unwrap_or(u32::MAX);
+        let ms = |all: Duration| {
+            let each = all.checked_div(pictures).unwrap_or_default();
+            each.as_secs_f64() * 1e3
+        };
+        log::info!(
+            "hardware video: Media Foundation: an encoder of {}x{} ended after {pictures} \
+             pictures; each took {:.2} ms to copy in, {:.2} ms to give, {:.2} ms to code and \
+             {:.2} ms to read out",
+            self.size.0,
+            self.size.1,
+            ms(self.times.copied),
+            ms(self.times.given),
+            ms(self.times.coded),
+            ms(self.times.read),
+        );
     }
 }
 
