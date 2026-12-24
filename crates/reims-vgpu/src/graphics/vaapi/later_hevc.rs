@@ -73,7 +73,10 @@ pub(super) struct LaterHevc {
     trial: Shared,
     runtime: Arc<dyn Runtime>,
     /// The trial's process, ended with the video.
-    #[cfg_attr(not(test), expect(dead_code, reason = "held to end the process as it drops"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "held to end the process as it drops")
+    )]
     work: Option<HelperWork>,
 }
 
@@ -306,7 +309,11 @@ mod tests {
     #[test]
     fn a_trial_passes_by_its_own_word_alone() {
         assert_eq!(verdict(Ok("passed\r\n".into())), Ok(()));
-        for said in [Ok(String::new()), Ok("not passed".into()), Err("died".into())] {
+        for said in [
+            Ok(String::new()),
+            Ok("not passed".into()),
+            Err("died".into()),
+        ] {
             assert!(verdict(said).is_err());
         }
     }

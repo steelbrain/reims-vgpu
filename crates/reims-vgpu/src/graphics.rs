@@ -243,10 +243,10 @@ mod vt;
 mod vt_encode;
 mod walks;
 
-pub(crate) use video_choice::rt_graphics_video;
 /// The helper program's trial of the driver's HEVC encoder (`vaapi`'s `later_hevc`).
 #[cfg(windows)]
 pub(crate) use vaapi::try_hevc_encode;
+pub(crate) use video_choice::rt_graphics_video;
 
 pub use decode::{GraphicsVideo, GraphicsVideoSession, PlanePages, VideoDecode, VideoPlane};
 

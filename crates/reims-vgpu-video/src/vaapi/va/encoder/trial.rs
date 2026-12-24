@@ -184,9 +184,8 @@ impl Coder for OnDriver<'_> {
         let mut frames = Vec::new();
         for sample in samples {
             let decoded = decoder.decode(&sample.data, sample.id);
-            frames.extend(
-                decoded.map_err(|e| format!("place {} does not decode: {e}", sample.id))?,
-            );
+            frames
+                .extend(decoded.map_err(|e| format!("place {} does not decode: {e}", sample.id))?);
         }
         frames.extend((decoder.flush()).map_err(|e| format!("the decode's end: {e}"))?);
         (frames.iter())
@@ -321,10 +320,15 @@ impl<C: Coder> Stream<C> {
                 .ok_or_else(|| format!("no picture decodes at place {place}"))?;
             let count = picture.order_count;
             if order == Order::Coding && u64::try_from(count) != Ok(place) {
-                return Err(format!("the picture at place {place} says order count {count}"));
+                return Err(format!(
+                    "the picture at place {place} says order count {count}"
+                ));
             }
             if picture.size != self.size {
-                return Err(format!("the picture at place {place} is {:?}", picture.size));
+                return Err(format!(
+                    "the picture at place {place} is {:?}",
+                    picture.size
+                ));
             }
             let want = image_planes(image, self.size, self.format);
             let planes = picture.planes.iter().zip(&want);
@@ -514,8 +518,8 @@ mod tests {
             if again && self.flaw == Flaw::FailsInPlace {
                 return Err("no picture to code again".into());
             }
-            let key = self.coded.is_empty()
-                || frame.force_key_frame && self.flaw != Flaw::NoKeyFrames;
+            let key =
+                self.coded.is_empty() || frame.force_key_frame && self.flaw != Flaw::NoKeyFrames;
             let planes = frame.planes.map(|p| p.data.to_vec());
             if !again || self.flaw == Flaw::KeepsTheDropped {
                 self.before = self.last.take();
@@ -531,7 +535,11 @@ mod tests {
             };
             let number = u32::try_from(self.coded.len()).unwrap();
             self.coded.push(CodedImage { planes, from });
-            let bytes = if self.flaw == Flaw::OneQp { 40 } else { 80 - usize::from(qp) };
+            let bytes = if self.flaw == Flaw::OneQp {
+                40
+            } else {
+                80 - usize::from(qp)
+            };
             let mut data = number.to_le_bytes().to_vec();
             data.resize(bytes, 0);
             Ok(EncodedSample {
@@ -567,9 +575,17 @@ mod tests {
                     furthest = sample.id;
                     reference = Some(planes.clone());
                 }
-                let count = if self.flaw == Flaw::CountsAsCoded { n as u64 } else { sample.id };
+                let count = if self.flaw == Flaw::CountsAsCoded {
+                    n as u64
+                } else {
+                    sample.id
+                };
                 let (width, height) = self.size;
-                let margin = if self.flaw == Flaw::ShowsTheMargin { 2 } else { 0 };
+                let margin = if self.flaw == Flaw::ShowsTheMargin {
+                    2
+                } else {
+                    0
+                };
                 out.push(Decoded {
                     place: sample.id,
                     order_count: i32::try_from(count).unwrap(),
@@ -601,16 +617,28 @@ mod tests {
         };
         for format in [InputFormat::Nv12, InputFormat::P010] {
             for order in [Order::Display, Order::Coding] {
-                assert_eq!(run(Flaw::None, order, format), Ok(()), "{order:?} {format:?}");
+                assert_eq!(
+                    run(Flaw::None, order, format),
+                    Ok(()),
+                    "{order:?} {format:?}"
+                );
             }
             for (flaw, order, said) in [
                 (Flaw::OneQp, Order::Display, "bytes at QP"),
                 (Flaw::KeepsTheDropped, Order::Display, "dB from its image"),
                 (Flaw::NoKeyFrames, Order::Display, "key frames at [0]"),
-                (Flaw::LosesAPicture, Order::Display, "5 pictures decode of 6"),
+                (
+                    Flaw::LosesAPicture,
+                    Order::Display,
+                    "5 pictures decode of 6",
+                ),
                 (Flaw::CountsAsCoded, Order::Coding, "order count"),
                 (Flaw::ShowsTheMargin, Order::Display, "is (330, 204)"),
-                (Flaw::FailsInPlace, Order::Display, "no picture to code again"),
+                (
+                    Flaw::FailsInPlace,
+                    Order::Display,
+                    "no picture to code again",
+                ),
             ] {
                 let why = run(flaw, order, format).unwrap_err();
                 assert!(why.contains(said), "{flaw:?} {format:?}: {why}");

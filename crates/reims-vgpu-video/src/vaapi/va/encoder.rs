@@ -78,8 +78,8 @@ use crate::codec::encode::{
     Unsupported, hevc,
 };
 pub use accelerator::QualityLevel;
-pub use trial::{hevc_to_try, hevc_trial};
 use accelerator::{Input, VaAccelerator};
+pub use trial::{hevc_to_try, hevc_trial};
 
 impl From<Unsupported> for Error {
     fn from(e: Unsupported) -> Self {
