@@ -15,6 +15,10 @@ pub type Address = [u8; 6];
 /// The record's name in the service's state directory.
 pub const FILE: &str = "adapter";
 
+/// The name, in the same directory, of the file that says how many advertising sets a guest gets
+/// on the adapter the service took last ([`guest_sets`]).
+pub const GUEST_SETS: &str = "guest-sets";
+
 /// The index of the adapter to take of `found`, the host's real adapters, each its index and its
 /// address where the kernel gives one: the one recorded as `recorded`, or else the first.
 pub fn choose(found: &[(u16, Option<Address>)], recorded: Option<Address>) -> Option<u16> {
@@ -38,6 +42,14 @@ pub fn record(address: Address) -> String {
     format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}\n")
 }
 
+/// The bytes of [`GUEST_SETS`]: the adapter's `address` as [`record`] writes it, a space, and
+/// `sets`, how many advertising sets a guest gets on it: 0 where it has no LE extended
+/// advertising. Every user may read it too: reims-ctl has macOS use extended advertising only on
+/// an adapter that has a set for the guest, as macOS scans over LE no more where it finds none.
+pub fn guest_sets(address: Address, sets: u8) -> String {
+    format!("{} {sets}\n", record(address).trim_end())
+}
+
 /// The address `bytes` record, where they are [`record`]'s for one.
 pub fn recorded(bytes: &[u8]) -> Option<Address> {
     let text = std::str::from_utf8(bytes).ok()?;
@@ -51,7 +63,7 @@ pub fn recorded(bytes: &[u8]) -> Option<Address> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Address, choose, record, recorded};
+    use super::{Address, choose, guest_sets, record, recorded};
 
     /// The address `text` names, in the record's form but for its newline; None for a dash.
     fn named(text: &str) -> Option<Address> {
@@ -82,6 +94,14 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 10);
+    }
+
+    /// What reims-ctl reads: the address, a space, the count and a line's end.
+    #[test]
+    fn a_guests_sets_are_told_with_their_adapters_address() {
+        let address = [0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f];
+        assert_eq!(guest_sets(address, 11), "5f:4e:3d:2c:1b:0a 11\n");
+        assert_eq!(guest_sets(address, 0), "5f:4e:3d:2c:1b:0a 0\n");
     }
 
     /// A record is read back as it was written, and no other bytes are one.

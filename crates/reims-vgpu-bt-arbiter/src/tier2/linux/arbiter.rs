@@ -102,6 +102,7 @@ fn serve(index: u16, guests: &Path) -> io::Result<Death> {
         guests: listener,
         guest_uid: None,
         records: None,
+        guest_sets: None,
         idle_ms: None,
         switch: None,
     };

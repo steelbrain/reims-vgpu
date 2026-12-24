@@ -21,10 +21,11 @@ use reims_vgpu_wireless::bluetooth::sharing;
 
 use super::{
     Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT,
-    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SWITCH_UNREAD, load_records, run,
-    save_records, socket_owner, write_out,
+    RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SETS_UNSAVED, SWITCH_UNREAD, load_records,
+    run, save_records, socket_owner, write_out,
 };
 use crate::arbiter::{Arbiter, Config, End, Stack};
+use crate::chosen;
 use crate::hci::{self, Command, Event};
 use crate::records::{LinkKey, Records, Shared};
 use crate::rig::Rig;
@@ -264,6 +265,8 @@ fn start(virt: Virt) -> Running {
 struct How {
     /// The records' file.
     records: Option<PathBuf>,
+    /// The file that says a guest's advertising sets.
+    guest_sets: Option<PathBuf>,
     /// The user whose guests alone are taken.
     guest_uid: Option<u32>,
     /// The opcode of a command R never hears.
@@ -312,6 +315,7 @@ fn start_how(virt: Virt, how: How) -> Running {
                 guests: listener,
                 guest_uid: how.guest_uid,
                 records: how.records,
+                guest_sets: how.guest_sets,
                 idle_ms: how.idle_ms,
                 switch: how.switch,
             };
@@ -710,6 +714,42 @@ fn the_records_file_is_made_at_start_and_read_back_at_the_next() {
     let bytes = std::fs::read(dir.records()).unwrap();
     assert_eq!(Records::from_bytes(&bytes).as_ref(), Ok(&held[0]));
     assert_eq!(held[1], held[0], "the second run loaded them");
+}
+
+/// How many advertising sets a guest gets on R is in the file once the arbiter knows R, readable
+/// by every user: all but the host's one, and 0 where R has no extended advertising. The next
+/// run's R is told over the last one's.
+#[test]
+fn a_guests_advertising_sets_are_written_down() {
+    let dir = Dir::new();
+    let file = dir.0.join(chosen::GUEST_SETS);
+    let without = Caps {
+        extended: false,
+        ..Caps::default()
+    };
+    for caps in [Caps::default(), without] {
+        let want = match caps.extended {
+            true => caps.sets - 1,
+            false => 0,
+        };
+        let public = caps.public;
+        let how = How {
+            guest_sets: Some(file.clone()),
+            ..How::default()
+        };
+        let t = start_how(Virt::new(caps), how);
+        // A guest's command is answered once the arbiter's init ended.
+        let guest = t.attached();
+        drop(guest);
+        drop(t.stop);
+        let (death, a) = t.runner.join().unwrap();
+        assert_eq!(death.unwrap(), Death::Stopped);
+        assert_eq!(a.count(SETS_UNSAVED), 0);
+        let says = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(says, chosen::guest_sets(public, want));
+    }
+    let meta = std::fs::metadata(&file).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o644);
 }
 
 /// The guests' keys outlive A: a guest's claim with its key, and a key the guest and the host

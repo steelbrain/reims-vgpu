@@ -44,6 +44,7 @@ fn serve(guests: &str) -> io::Result<Death> {
         guest_uid: Some(runner::socket_owner(&listener)?),
         guests: listener,
         records: None,
+        guest_sets: None,
         idle_ms: None,
         switch: None,
     };

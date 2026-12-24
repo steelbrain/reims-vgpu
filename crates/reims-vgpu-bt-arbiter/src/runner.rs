@@ -19,6 +19,10 @@
 //! that fails is counted ([`RECORDS_UNSAVED`]) and made again at their next change. The records
 //! hold the guests' and the shared link keys whole: none of the file's bytes is ever logged.
 //!
+//! Once the arbiter's init of R ended, the runner writes how many advertising sets a guest gets
+//! on R to the file [`Ends::guest_sets`] names, where one is given and it says otherwise
+//! ([`chosen::guest_sets`]); where that fails, counted ([`SETS_UNSAVED`]), A runs on.
+//!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
 //! as the guest's controller model connects ([`Ends::guests`]), its model's first command
 //! naming the guest's identity ([`Arbiter::attach_guest`]):
@@ -78,7 +82,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::arbiter::{Arbiter, End};
+use crate::arbiter::{Arbiter, End, Stack};
+use crate::chosen;
+use crate::claims::Claims;
 use crate::records::Records;
 use crate::switch::Switch;
 
@@ -133,6 +139,9 @@ pub const RECORDS_UNKEPT: &str = "no random bytes for new records: kept for this
 /// change.
 pub const RECORDS_UNSAVED: &str = "the records could not be saved: tried again at the next change";
 
+/// The kind counted where a guest's advertising sets could not be written down.
+pub const SETS_UNSAVED: &str = "how many advertising sets a guest gets is not written down";
+
 /// Why the runner ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Death {
@@ -165,6 +174,8 @@ pub struct Ends {
     /// The file the arbiter's records are kept in from run to run, where one is given; else
     /// they are kept for this run alone.
     pub records: Option<PathBuf>,
+    /// The file that says how many of R's advertising sets a guest gets, where one is given.
+    pub guest_sets: Option<PathBuf>,
     /// How long A goes on with no guest attached before it ends, in milliseconds, where it is to;
     /// it goes on past that while the host has a link.
     pub idle_ms: Option<u64>,
@@ -272,6 +283,7 @@ fn turns(
     let owner = ends.guest_uid;
     let idle = ends.idle_ms;
     let mut switch = ends.switch;
+    let mut sets = ends.guest_sets;
     // Since when no guest is attached, while none is.
     let mut alone: Option<u64> = None;
     let guests = ends.guests;
@@ -296,6 +308,12 @@ fn turns(
         }
         if let Some(path) = records {
             save_records(a, path);
+        }
+        if let Some(known) = a.claims()
+            && let Some(path) = sets.take()
+            && save_guest_sets(known, &path).is_err()
+        {
+            a.note(SETS_UNSAVED);
         }
         for port in &mut ports {
             if port.flush(a).is_err() {
@@ -465,6 +483,17 @@ fn save_records(a: &mut Arbiter, path: &Path) {
     {
         a.note(RECORDS_UNSAVED);
     }
+}
+
+/// Writes how many advertising sets a guest gets on R, `known`, to the file at `path`, where it
+/// does not say so already; nothing where R gave no address.
+fn save_guest_sets(known: &Claims, path: &Path) -> io::Result<()> {
+    let text = chosen::guest_sets(known.address, known.sets_for(Stack::Guest));
+    let says = fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes());
+    if says || !chosen::is_address(known.address) {
+        return Ok(());
+    }
+    write_whole(path, text.as_bytes(), 0o644)
 }
 
 /// Writes `bytes` over the file at `path`, whole or not at all: to a new file beside it of the

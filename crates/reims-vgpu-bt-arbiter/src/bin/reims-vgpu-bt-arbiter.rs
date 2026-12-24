@@ -22,7 +22,8 @@
 //! on /dev/vhci and /dev/rfkill. It keeps the records of whose each classic peer's key is in
 //! the file `classic-keys` in its state directory, the first that STATE_DIRECTORY names
 //! (systemd's StateDirectory=), and where it is given none, for the run alone
-//! (`reims_vgpu_bt_arbiter::runner`). Its lines go to stderr: what it took, the first of each
+//! (`reims_vgpu_bt_arbiter::runner`). In the file `guest-sets` there it says how many advertising
+//! sets a guest gets on the controller it took. Its lines go to stderr: what it took, the first of each
 //! kind of degradation, and every count at its end. It runs on Linux hosts alone.
 
 #![cfg_attr(
@@ -195,6 +196,7 @@ mod linux {
             guest_uid: Some(runner::socket_owner(&listener)?),
             guests: listener,
             records,
+            guest_sets: state_file(chosen::GUEST_SETS),
             idle_ms: bound.is_none().then_some(service::IDLE_MS),
             switch,
         };
