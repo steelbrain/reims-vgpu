@@ -97,6 +97,11 @@ const TO_SHOW: Duration = Duration::from_millis(400);
 /// a suspend writes the guest's memory to disk.
 const STATE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
+/// How many seconds a stop waits for macOS to be off where the call does not say. Clients made
+/// with the protocol's TypeScript SDK give a call up after 60 s unless told otherwise, and would
+/// not get the answer that names what holds the shutdown up.
+const STOP_WAIT: u64 = 45;
+
 /// What the server tells a client of itself.
 const INSTRUCTIONS: &str = "\
 Works macOS virtual machines made with reims-ctl: their screens, mouse and keyboard, and starting \
@@ -442,7 +447,7 @@ fn tools() -> Vec<Value> {
             json!({
                 "vm": vm,
                 "wait": { "type": "integer", "minimum": 0, "maximum": 300, "description":
-                    "How many seconds to wait for it to be off (default 60)" }
+                    "How many seconds to wait for it to be off (default 45)" }
             }),
             &["vm"],
         ),
@@ -1344,11 +1349,16 @@ impl Server {
     }
 
     /// Asks `a.vm` to shut down, and waits as long as asked. The command it runs is told to wait
-    /// for good, as one with a timeout powers the VM off at its end, and is ended here.
+    /// for good, as one with a timeout powers the VM off at its end, and is ended here. A VM that
+    /// is off already is no error: it is what the call is for.
     fn stop(&self, a: &Stop, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
-        let wait = a.wait.unwrap_or(60);
+        let wait = a.wait.unwrap_or(STOP_WAIT);
         if wait > 300 {
             bail!("wait is 0 to 300 seconds, not {wait}");
+        }
+        if runtime::pid(&self.open(&a.vm)?).is_none() {
+            let state = self.list(Some(&a.vm))?;
+            return Ok(vec![text(format!("nothing to shut down\n{state}"))]);
         }
         self.running(&a.vm)?;
         // Time to reach macOS, however short the wait.
@@ -1808,6 +1818,24 @@ mod tests {
         }
     }
 
+    /// The VM `name` in `env`'s list of VMs.
+    #[cfg(unix)]
+    fn register(env: &Env, name: &str) -> Vm {
+        let vm = Vm {
+            dir: env.root.join(name),
+            config: crate::vm::VmConfig {
+                name: name.into(),
+                ..crate::vm::tests::x86_64_config()
+            },
+        };
+        std::fs::create_dir_all(&vm.dir).unwrap();
+        vm.save().unwrap();
+        let mut known = Registry::load().unwrap();
+        known.add(name, &vm.dir).unwrap();
+        known.save().unwrap();
+        vm
+    }
+
     /// A server over pipes, as a client runs it.
     struct Client {
         to: Option<PipeWriter>,
@@ -2166,6 +2194,26 @@ mod tests {
         let began = Instant::now();
         assert_eq!(ran(&["stop", "mac"]), (None, "asked".into()));
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A stop of a VM that is off says so with its state, which may be suspended, and is no error.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_of_a_vm_that_is_off_is_done() {
+        let env = Env::new("mcp-stop-off");
+        register(&env, "mac");
+        let ctl = env.root.join("ctl");
+        let script = "#!/bin/sh\ntest \"$1\" = list || exit 1\n\
+                      echo '[{\"name\":\"mac\",\"state\":\"suspended\"}]'\n";
+        std::fs::write(&ctl, script).unwrap();
+        crate::os::set_mode(&ctl, 0o755).unwrap();
+        let server = Server {
+            ctl,
+            ..server(&["mac"])
+        };
+        let (vm, wait) = ("mac".to_string(), None);
+        let said = server.stop(&Stop { vm, wait }, &|| false).unwrap();
+        assert_eq!(said[0]["text"], "nothing to shut down\nmac: suspended");
     }
 
     /// A display's picture comes at the size asked, with the view number a click on it takes, and
