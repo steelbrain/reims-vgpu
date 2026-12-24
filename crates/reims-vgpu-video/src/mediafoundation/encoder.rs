@@ -193,7 +193,7 @@ impl Encoder {
         let mut out = Vec::new();
         self.give(&first.sample, qp, false)?;
         self.until_ready()?;
-        self.take(&mut out)?;
+        self.take(0, &mut out)?;
         if out != written {
             return Err("two layers begin with another picture than one does".to_owned());
         }
@@ -352,6 +352,20 @@ impl Encoder {
         key: bool,
         out: &mut Vec<u8>,
     ) -> Result<Picture, String> {
+        self.encode_at(0, planes, qp, key, out)
+    }
+
+    /// [`Self::encode`], of the picture `place` places on in display order from a stream's first,
+    /// which an encoder of [`EncoderSettings::coding_order`] writes into the stream and any other
+    /// leaves unread.
+    pub fn encode_at(
+        &mut self,
+        place: u64,
+        planes: [Plane<'_>; 2],
+        qp: u8,
+        key: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Picture, String> {
         if let Some(why) = &self.failed {
             return Err(why.clone());
         }
@@ -360,7 +374,7 @@ impl Encoder {
             park_for_good()
         };
         let written = out.len();
-        self.coded(planes, qp, key, out).inspect_err(|why| {
+        (self.coded(place, planes, qp, key, out)).inspect_err(|why| {
             out.truncate(written);
             self.failed = Some(why.clone());
         })
@@ -368,6 +382,7 @@ impl Encoder {
 
     fn coded(
         &mut self,
+        place: u64,
         planes: [Plane<'_>; 2],
         qp: u8,
         key: bool,
@@ -381,7 +396,7 @@ impl Encoder {
         let given = self.runtime.now();
         self.until_ready()?;
         let coded = self.runtime.now();
-        let picture = self.take(out)?;
+        let picture = self.take(place, out)?;
         self.keep(sample);
         let last = &mut self.times.last;
         last.coded = coded.saturating_duration_since(given);
@@ -437,8 +452,9 @@ impl Encoder {
         }
     }
 
-    /// Takes the access unit of the picture given, once it is there.
-    fn take(&mut self, out: &mut Vec<u8>) -> Result<Picture, String> {
+    /// Takes the access unit of the picture given, of place `place` ([`Self::encode_at`]), once it
+    /// is there.
+    fn take(&mut self, place: u64, out: &mut Vec<u8>) -> Result<Picture, String> {
         loop {
             self.until_ready()?;
             self.ready = self.ready.saturating_sub(1);
@@ -448,7 +464,7 @@ impl Encoder {
                 Output::Sample(written) => {
                     let stream = &mut self.stream;
                     let picture = written
-                        .read(|bytes| stream.take(bytes, out))?
+                        .read(|bytes| stream.take(bytes, place, out))?
                         .map_err(|why| format!("the encoder wrote {why}"))?;
                     if picture.idr {
                         self.since_key = 0;
@@ -602,7 +618,7 @@ pub struct Support {
     pub profiles: Vec<Profile>,
     /// The smallest picture it takes of those asked.
     pub min_size: [u32; 2],
-    /// The widest and the tallest picture it is found to code quickly enough ([`WIDEST`]).
+    /// The widest and the tallest picture it takes of those asked ([`WIDEST`]).
     pub max_size: [u32; 2],
     /// The time of the quickest picture of 1920x1080 tried.
     pub picture: Duration,
@@ -613,18 +629,19 @@ const TRIED_SIZE: [u32; 2] = [1920, 1080];
 const TRIED_QPS: [u8; 8] = [20, 32, 44, 26, 38, 23, 47, 30];
 const TRIED_KEY: usize = 4;
 
-/// The largest pictures asked about, the widest first. The first the encoder takes, and codes in
-/// [`FRAME`] at most at the rate of the trial's pictures, is what it is offered up to: an app that
-/// is refused a larger live session can ask for an ordinary one, which macOS codes in software;
-/// and as tall as it is wide, where the encoder takes that, for videos held upright. H.264's level
-/// 5.1 holds 4096x2304.
+/// The largest pictures asked about, the widest first. The first the encoder takes is what it is
+/// offered up to; and as tall as it is wide, where the encoder takes that, for videos held upright.
+/// H.264's level 5.1 holds 4096x2304.
 const WIDEST: [[u32; 2]; 5] = [
     [4096, 2304],
     [2560, 1600],
     [1920, 1200],
     TRIED_SIZE,
-    [1280, 720],
+    SLOWEST,
 ];
+/// The picture an encoder is to code in [`FRAME`] at most, at the rate of the trial's, to be
+/// offered at all.
+const SLOWEST: [u32; 2] = [1280, 720];
 /// A frame of 30 a second.
 const FRAME: Duration = Duration::from_nanos(33_333_333);
 
@@ -668,13 +685,15 @@ pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, Str
     encoder.configure(&settings, Layers::One, SPEED)?;
     let picture =
         tried(&mut encoder, luid, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
+    if time_at(SLOWEST, picture) > FRAME {
+        let took = picture.as_secs_f64() * 1e3;
+        return Err(format!(
+            "{name}: {took:.1} ms for a picture of {width}x{height}"
+        ));
+    }
     let (max_size, square) = (taken.into_iter().zip(square))
-        .find(|&((size, taken), _)| taken && time_at(size, picture) <= FRAME)
-        .map(|((size, _), square)| (size, square))
-        .ok_or_else(|| {
-            let took = picture.as_secs_f64() * 1e3;
-            format!("{name}: {took:.1} ms for a picture of {width}x{height}")
-        })?;
+        .find(|&((_, taken), _)| taken)
+        .map_or((TRIED_SIZE, false), |((size, _), square)| (size, square));
     Ok(Support {
         name,
         profiles,

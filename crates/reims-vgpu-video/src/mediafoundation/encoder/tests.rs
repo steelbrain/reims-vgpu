@@ -204,6 +204,58 @@ fn what_it_codes_decodes_to_its_source() {
     }
 }
 
+/// Pictures coded ahead of their places in display order decode in that order, each to its source,
+/// past a key frame too, in every profile a guest asks.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder and vaon12: run on the Windows host"]
+fn pictures_coded_out_of_order_decode_at_their_places() {
+    let runtime = runtime();
+    let adapter = first_adapter();
+    let display = Display::open_adapter(Some(adapter), Arc::clone(&runtime)).expect("a VA display");
+    for profile in [
+        Profile::H264ConstrainedBaseline,
+        Profile::H264Main,
+        Profile::H264High,
+    ] {
+        for size in [[854, 480], [1280, 720], [1920, 1080]] {
+            let mut settings = settings(profile, size);
+            settings.coding_order = true;
+            let mut encoder =
+                Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
+            let mut decoder = H264Decoder::new_annex_b(&display);
+            let mut source = TrialPicture::new(size[0], size[1]);
+            let mut frames = Vec::new();
+            for (i, place) in [0, 2, 1, 4, 3, 6, 5, 7, 9, 8, 11, 10]
+                .into_iter()
+                .enumerate()
+            {
+                source.draw(place);
+                let mut out = Vec::new();
+                let key = place == 7;
+                let picture = encoder
+                    .encode_at(place as u64, source.planes(), 26, key, &mut out)
+                    .unwrap_or_else(|why| panic!("{profile:?} {size:?} place {place}: {why}"));
+                assert_eq!(
+                    picture.idr,
+                    i == 0 || key,
+                    "{profile:?} {size:?} place {place}"
+                );
+                frames.extend(decoder.decode(&out, i as u64).expect("a decode"));
+            }
+            frames.extend(decoder.flush().expect("the flush"));
+            assert_eq!(frames.len(), 12, "{profile:?} {size:?}");
+            for (place, frame) in frames.iter().enumerate() {
+                source.draw(place);
+                let error = mean_error(frame, &source);
+                assert!(
+                    error < 6.0,
+                    "{profile:?} {size:?} place {place}: a mean error of {error:.2}"
+                );
+            }
+        }
+    }
+}
+
 /// With two layers every other picture from an IDR picture on is one no other predicts from, and
 /// the others alone decode to their sources, as a receiver on a slow link gets them.
 #[test]
@@ -666,7 +718,7 @@ fn measure_the_stages() {
             stages[3] += ms(at);
             each.push(ms(at));
             let at = runtime.now();
-            encoder.take(&mut out).unwrap();
+            encoder.take(0, &mut out).unwrap();
             stages[4] += ms(at);
             if kept {
                 encoder.keep(sample);

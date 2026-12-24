@@ -2,6 +2,7 @@
 //! (7.3.3.1), prediction weight table (7.3.3.2) and reference picture
 //! marking (7.3.3.3).
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::Error;
@@ -145,6 +146,8 @@ pub struct SliceHeader {
     pub(crate) delta_pic_order_cnt_bottom: i32,
     /// `delta_pic_order_cnt[0..2]`.
     pub(crate) delta_pic_order_cnt: [i32; 2],
+    /// Where the three lie in the header's RBSP bits: empty where the SPS's type has none.
+    pub(crate) order: Range<usize>,
     pub(crate) redundant_pic_cnt: u32,
     pub direct_spatial_mv_pred_flag: bool,
     /// `num_ref_idx_l0_active_minus1`, the PPS's default when not
@@ -218,6 +221,7 @@ impl SliceHeader {
         } else {
             0
         };
+        let order_from = r.position();
         let mut pic_order_cnt_lsb = 0;
         let mut delta_pic_order_cnt_bottom = 0;
         let mut delta_pic_order_cnt = [0; 2];
@@ -235,6 +239,7 @@ impl SliceHeader {
                     r.se_range(i32::MIN + 1, i32::MAX, "delta_pic_order_cnt")?;
             }
         }
+        let order = order_from..r.position();
         let redundant_pic_cnt = if pps.redundant_pic_cnt_present_flag {
             r.ue_max(127, "redundant_pic_cnt")?
         } else {
@@ -329,6 +334,7 @@ impl SliceHeader {
             pic_order_cnt_lsb,
             delta_pic_order_cnt_bottom,
             delta_pic_order_cnt,
+            order,
             redundant_pic_cnt,
             direct_spatial_mv_pred_flag,
             num_ref_idx_l0_active_minus1,

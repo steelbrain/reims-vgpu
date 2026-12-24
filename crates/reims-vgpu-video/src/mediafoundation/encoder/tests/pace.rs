@@ -358,7 +358,7 @@ fn coded(
         let picture = picture.saturating_duration_since(asked);
         said = format!(" (query done {answered:.1?} after its submit, the picture {picture:.1?})");
     }
-    encoder.take(&mut out)?;
+    encoder.take(0, &mut out)?;
     encoder.keep(sample);
     Ok(said)
 }

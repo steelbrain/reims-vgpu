@@ -10,6 +10,8 @@ use crate::codec::num::ToUsize;
 
 /// Where parts of an SPS lie, in its RBSP bits, the header byte's among them.
 pub(crate) struct Places {
+    /// `pic_order_cnt_type`, and what the type has after it.
+    pub(crate) order: std::ops::Range<usize>,
     /// `max_num_ref_frames` and `gaps_in_frame_num_value_allowed_flag`.
     pub(crate) references: std::ops::Range<usize>,
     /// `vui_parameters_present_flag`, and the VUI after it.
@@ -213,6 +215,7 @@ impl Sps {
             }
         }
         let log2_max_frame_num_minus4 = r.ue_u8(12, "log2_max_frame_num_minus4")?;
+        let order_from = r.position();
         let pic_order_cnt_type = r.ue_u8(2, "pic_order_cnt_type")?;
         let mut log2_max_pic_order_cnt_lsb_minus4 = 0;
         let mut delta_pic_order_always_zero_flag = false;
@@ -258,7 +261,11 @@ impl Sps {
             }
         }
         let vui = r.position();
-        let places = Places { references, vui };
+        let places = Places {
+            order: order_from..references.start,
+            references,
+            vui,
+        };
         let vui_parameters_present_flag = r.bit()?;
         // A VUI that does not parse costs nothing the decode needs: it
         // is dropped, as if absent, rather than refusing the stream.
