@@ -1400,12 +1400,7 @@ impl Server {
 
     /// Hands on the display `view` shows, the guest's cursor brought there; an error where a point
     /// of it is no longer that point.
-    fn hands<'a>(
-        &mut self,
-        vm: &Vm,
-        view: &View,
-        stop: &'a dyn Fn() -> bool,
-    ) -> Result<Hands<'a>> {
+    fn hands<'a>(&mut self, vm: &Vm, view: &View, stop: &'a dyn Fn() -> bool) -> Result<Hands<'a>> {
         let target = Target::of(vm, view.display);
         let now = screen::picture(vm, view.display, &Cut::default(), &self.dir)?;
         view.refuse_resized(now.of)?;
@@ -1992,7 +1987,10 @@ mod tests {
             ..picture(&[])
         };
         let resized = what_changed(&smaller, &picture(&[]), (w, h));
-        assert_eq!(resized, "the display's size changed from 320x320 to 640x320");
+        assert_eq!(
+            resized,
+            "the display's size changed from 320x320 to 640x320"
+        );
     }
 
     /// A picture that would come past what clients take is given smaller, but not one whose size
