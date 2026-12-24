@@ -23,7 +23,8 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+
+use sdl3_sys::everything::SDL_GetTicksNS;
 
 /// `GenericEvent` (`X11/X.h`).
 const GENERIC_EVENT: c_int = 35;
@@ -33,8 +34,8 @@ const XI_MOTION: c_int = 6;
 const SCROLLS: [usize; 2] = [2, 3];
 /// The property the driver gives a device that can tap, a touchpad (`LIBINPUT_PROP_TAP`).
 const TAPPING: &CStr = c"libinput Tapping Enabled";
-/// How long a gesture lasts without a scroll on a device that has sent no lift yet.
-const REST: Duration = Duration::from_secs(1);
+/// How long a gesture lasts without a scroll on a device that has sent no lift yet, in ns.
+const REST: u64 = 1_000_000_000;
 
 /// Xlib's `XGenericEventCookie`, whose data SDL has fetched before its hook is called.
 #[repr(C)]
@@ -108,8 +109,8 @@ struct Fingers {
     /// The device that scrolled last, and the distances it was at, sideways and up and down.
     device: c_int,
     at: [Option<f64>; 2],
-    /// When its fingers scrolled last, where they are in a gesture.
-    scrolling: Option<Instant>,
+    /// When its fingers scrolled last, on SDL's clock in ns, where they are in a gesture.
+    scrolling: Option<u64>,
     /// Whether it has sent a lift.
     tells: bool,
     /// Whether the last scroll was a touchpad's fingers'.
@@ -123,7 +124,7 @@ impl Fingers {
     /// the event has it; `touchpad` asks whether it is one.
     fn motion(
         &mut self,
-        now: Instant,
+        now: u64,
         device: c_int,
         to: [Option<f64>; 2],
         touchpad: impl FnOnce() -> bool,
@@ -160,11 +161,11 @@ impl Fingers {
 
     /// Whether the fingers lifted since it was last asked, or are taken to have by `now`, having
     /// scrolled nothing for [`REST`] on a device that has sent no lift.
-    fn take_lifted(&mut self, now: Instant) -> bool {
+    fn take_lifted(&mut self, now: u64) -> bool {
         if !self.tells
             && self
                 .scrolling
-                .is_some_and(|then| now.saturating_duration_since(then) >= REST)
+                .is_some_and(|then| now.saturating_sub(then) >= REST)
         {
             self.scrolling = None;
             self.lifted = true;
@@ -320,6 +321,12 @@ unsafe fn is_touchpad(calls: &Calls, display: *mut c_void, device: c_int) -> boo
     kind != 0
 }
 
+/// SDL's clock, in ns.
+fn now() -> u64 {
+    // SAFETY: SDL's clock, read on any thread.
+    unsafe { SDL_GetTicksNS() }
+}
+
 /// An X11 event on its way to SDL.
 ///
 /// # Safety
@@ -351,8 +358,9 @@ pub(crate) unsafe fn event(event: *const c_void) {
     }
     // SAFETY: the live event's valuators.
     let to = SCROLLS.map(|number| unsafe { motion.valuators.value(number) });
+    let now = now();
     FINGERS.with_borrow_mut(|fingers| {
-        fingers.motion(Instant::now(), motion.device, to, || {
+        fingers.motion(now, motion.device, to, || {
             // SAFETY: as above.
             unsafe { is_touchpad(calls, cookie.display, motion.device) }
         });
@@ -366,7 +374,7 @@ pub(crate) fn scrolled() -> bool {
 
 /// Whether the fingers lifted since it was last asked.
 pub(crate) fn lifted() -> bool {
-    FINGERS.with_borrow_mut(|fingers| fingers.take_lifted(Instant::now()))
+    FINGERS.with_borrow_mut(|fingers| fingers.take_lifted(now()))
 }
 
 #[cfg(test)]
@@ -375,12 +383,12 @@ mod tests {
 
     /// A scroll up and down to `y`, of device `device`, a touchpad or not.
     fn scroll(fingers: &mut Fingers, device: c_int, y: f64, touchpad: bool) {
-        fingers.motion(Instant::now(), device, [None, Some(y)], || touchpad);
+        fingers.motion(0, device, [None, Some(y)], || touchpad);
     }
 
     /// Whether the fingers lifted, asked as the event came.
     fn lifted(fingers: &mut Fingers) -> bool {
-        fingers.take_lifted(Instant::now())
+        fingers.take_lifted(0)
     }
 
     /// The structures have Xlib's layout on a 64-bit host, with the padding its compiler gives.
@@ -426,7 +434,7 @@ mod tests {
         let mut fingers = Fingers::default();
         scroll(&mut fingers, 12, 10.0, true);
         scroll(&mut fingers, 12, 25.0, true);
-        fingers.motion(Instant::now(), 12, [None, None], || unreachable!());
+        fingers.motion(0, 12, [None, None], || unreachable!());
         assert!(fingers.last && !lifted(&mut fingers));
         scroll(&mut fingers, 12, 25.0, true);
         assert!(lifted(&mut fingers));
@@ -442,7 +450,7 @@ mod tests {
     fn a_scroll_one_way_is_no_lift_of_the_other() {
         let mut fingers = Fingers::default();
         let mut to = |x, y| {
-            fingers.motion(Instant::now(), 12, [Some(x), Some(y)], || true);
+            fingers.motion(0, 12, [Some(x), Some(y)], || true);
             lifted(&mut fingers)
         };
         assert!(!to(1.0, 1.0) && !to(1.0, 2.0));
@@ -470,7 +478,7 @@ mod tests {
         let mut fingers = Fingers::default();
         let mut asked = 0;
         for y in [1.0, 2.0, 2.0, 3.0, 4.0] {
-            fingers.motion(Instant::now(), 12, [None, Some(y)], || {
+            fingers.motion(0, 12, [None, Some(y)], || {
                 asked += 1;
                 true
             });
@@ -484,18 +492,18 @@ mod tests {
     #[test]
     fn a_gesture_whose_lift_never_comes_ends_by_itself() {
         let mut fingers = Fingers::default();
-        let start = Instant::now();
-        let rest = |fingers: &mut Fingers, y, seconds| {
+        let start = 5 * REST;
+        let rest = |fingers: &mut Fingers, y, after| {
             fingers.motion(start, 12, [None, Some(y)], || true);
-            fingers.take_lifted(start + Duration::from_secs_f64(seconds))
+            fingers.take_lifted(start + after)
         };
-        assert!(!rest(&mut fingers, 1.0, 0.9));
-        assert!(rest(&mut fingers, 2.0, 1.0));
+        assert!(!rest(&mut fingers, 1.0, REST - 1));
+        assert!(rest(&mut fingers, 2.0, REST));
         assert!(!fingers.take_lifted(start + REST * 9), "once");
-        assert!(!rest(&mut fingers, 3.0, 0.0));
+        assert!(!rest(&mut fingers, 3.0, 0));
         assert!(fingers.last);
-        assert!(rest(&mut fingers, 3.0, 0.0), "its first lift");
-        assert!(!rest(&mut fingers, 4.0, 60.0));
+        assert!(rest(&mut fingers, 3.0, 0), "its first lift");
+        assert!(!rest(&mut fingers, 4.0, 60 * REST));
     }
 
     /// The hook's event, laid out as Xlib's, is read no further than its type where it is no
