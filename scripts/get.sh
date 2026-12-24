@@ -17,7 +17,8 @@
 # delete to uninstall.
 #
 # A Mac refuses to run a program its browser downloaded unless Apple notarized it, which these are
-# not; curl marks no file as downloaded, so these run.
+# not; curl marks no file as downloaded, so these run. An app can have macOS mark every file that is
+# written in it, a shell's in it too: there this runs none of them and says what macOS will ask.
 set -eu
 
 # All in one function, called on the last line, so that a download cut short runs nothing.
@@ -105,6 +106,8 @@ get() {
   say "Unpacking it into $dir"
   tar -C "$work" -xzf "$work/archive" || die "the archive did not unpack: is the disk full?"
   new=$work/$name
+  marked=''
+  if [ "$platform" = macos-arm64 ] && xattr -r "$new/bin" 2>/dev/null | grep -q com.apple.quarantine; then marked=1; fi
   # The archive says the glibc its programs need: on an older system reims-ctl itself can still run
   # where its QEMU doesn't.
   needs=$(sed -n 's/^- glibc \([0-9.]*\) or later.*/\1/p' "$new/THIRD-PARTY.txt" 2>/dev/null) || needs=''
@@ -112,18 +115,22 @@ get() {
   if [ -n "$needs" ] && [ -n "$has" ] && [ "$(printf '%s\n' "$needs" "$has" | sort -V | sed -n 1p)" != "$needs" ]; then
     too_old "it needs glibc $needs or later, and this system has $has"
   fi
-  "$new/bin/reims-ctl" --version >/dev/null 2>"$work/why" || too_old "$(sed -n 1p "$work/why")"
+  [ -n "$marked" ] || "$new/bin/reims-ctl" --version >/dev/null 2>"$work/why" || too_old "$(sed -n 1p "$work/why")"
   [ "$channel" = stable ] || echo "$channel" >"$new/update-channel"
   mv "$new" "$dir"
 
   # doctor fails where a check does, and says each in a line.
-  lacks=$("$ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
+  lacks=''
+  [ -n "$marked" ] || lacks=$("$ctl" doctor 2>/dev/null | sed -n 's/^FAIL */  - /p') || true
   if [ -n "$lacks" ]; then
     say "A VM needs this from your computer first:"
     printf '%s\n' "$lacks"
   fi
   by_name
   say "reims-ctl is in $dir. In a terminal, run $run; its update command updates it"
+  if [ -n "$marked" ]; then
+    say "macOS will say that Apple could not verify reims-ctl, as the app this shell is in marks what it downloads. Close that message, then choose Open Anyway in System Settings, under Privacy & Security. macOS can ask again for the other programs in the folder, QEMU among them"
+  fi
   if [ -x "$dir/bin/reims-ctl-gui" ] && desktop; then
     say "Opening it. It's among your apps from now on"
     "$dir/bin/reims-ctl-gui" </dev/null >/dev/null 2>&1 &
