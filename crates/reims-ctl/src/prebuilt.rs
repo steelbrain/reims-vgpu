@@ -59,12 +59,16 @@ pub const WIFI_KEXTS: [&str; 6] = [
     "ReimsWlan11.kext",
 ];
 
-/// The first of [`WIFI_KEXTS`], for macOS 26 and 15, with AWDL, AirDrop's direct link between two
+/// The first of [`WIFI_KEXTS`], for macOS 26, 15 and 14, with AWDL, AirDrop's direct link between two
 /// computers, for a VM whose card has it ([`crate::airdrop`]). Each matches the same card with the
 /// higher score, so it stands right before the plain driver of its macOS in the set, and an image
 /// with it holds both: the plain one takes the card where Graft refuses this one. On a card without
 /// AWDL each is the plain driver.
-pub const AWDL_KEXTS: [&str; 2] = ["ReimsWlanAwdl.kext", "ReimsWlan15Awdl.kext"];
+pub const AWDL_KEXTS: [&str; 3] = [
+    "ReimsWlanAwdl.kext",
+    "ReimsWlan15Awdl.kext",
+    "ReimsWlan14Awdl.kext",
+];
 
 /// The drivers of QEMU's Wi-Fi card a VM's OpenCore image is to hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -651,6 +655,16 @@ mod tests {
             files: &[
                 ("Contents/Info.plist", b"<plist>w15</plist>"),
                 ("Contents/MacOS/ReimsWlan15", b"\xcf\xfa\xed\xfe w15"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan14Awdl.kext",
+            executable: Some("Contents/MacOS/ReimsWlan14"),
+            min_kernel: Some("23.6.0"),
+            max_kernel: Some("23.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w14a</plist>"),
+                ("Contents/MacOS/ReimsWlan14", b"\xcf\xfa\xed\xfe w14a"),
             ],
         },
         Kext {

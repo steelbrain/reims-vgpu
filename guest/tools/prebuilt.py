@@ -8,7 +8,7 @@
 
 The x86-64 set (stage, guest/prebuilt) includes the vendored Graft build, dormant
 ReimsGraphics, RgfxGate and the dormant builds of ReimsWlan, one a macOS release
-and for macOS 26 and 15 one more with AWDL. The arm64e set (stage-arm64e,
+and for macOS 26, 15 and 14 one more with AWDL. The arm64e set (stage-arm64e,
 guest/prebuilt-arm64e) is the vendored arm64e Graft build, dormant ReimsGraphics,
 RgfxGate and three dormant builds of ReimsWlan for the arm64 guests Ambrosia boots.
 No kernel-range gate, KDK, loader, shim or downloaded build input is used.
@@ -42,7 +42,7 @@ FORMAT = 1
 MIN_KERNEL, MAX_KERNEL = "20.0.0", ""
 EVERY = (MIN_KERNEL, MAX_KERNEL)
 # The Wi-Fi kexts each declare one macOS's Wi-Fi classes: 26's (Darwin 25), and those of the last
-# versions of 15 to 11. So each release is given its own. macOS 26 and 15 have a second, with
+# versions of 15 to 11. So each release is given its own. macOS 26, 15 and 14 have a second, with
 # AWDL, right before the plain one: Graft binds them in this order, and where it refuses the one with
 # AWDL the plain one takes the device. Of their releases they take the builds they know and leave any
 # other as it is (guest/wlan/src/RwlnBuild.hpp).
@@ -59,6 +59,7 @@ SET = (
     ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26),
     ("wlan/15/awdl/ReimsWlan15Awdl.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15, with AWDL", WLAN_15),
     ("wlan/15/ReimsWlan15.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15", WLAN_15),
+    ("wlan/14/awdl/ReimsWlan14Awdl.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14, with AWDL", WLAN_14),
     ("wlan/14/ReimsWlan14.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14", WLAN_14),
     ("wlan/13/ReimsWlan13.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13", WLAN_13),
     ("wlan/12/ReimsWlan12.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12", WLAN_12),
@@ -95,6 +96,7 @@ DORMANT = {
     "ReimsWlan15.kext": WLAN_LIBRARIES,
     "ReimsWlan15Awdl.kext": WLAN_LIBRARIES,
     "ReimsWlan14.kext": WLAN_LIBRARIES,
+    "ReimsWlan14Awdl.kext": WLAN_LIBRARIES,
     "ReimsWlan13.kext": WLAN_OLDER_LIBRARIES,
     "ReimsWlan12.kext": WLAN_OLDER_LIBRARIES,
     "ReimsWlan11.kext": {"com.apple.iokit.IO80211Family", "com.apple.iokit.IONetworkingFamily"},
