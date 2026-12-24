@@ -7,40 +7,122 @@
 //! file-system tree), which the volume's object map then resolves. A virtual tree's nodes are
 //! returned with the object-map records that map them.
 
+use std::ops::Range;
+
 use crate::ondisk::obj;
 
 use super::node::{Layout, NodeSpec};
-use super::space::XID;
 
-/// Hands out blocks one run after another, from a first block up to an end.
+/// A run of blocks.
+pub type Run = Range<u64>;
+
+/// Hands out a container's free blocks front to back, passing over the ones already taken, for the
+/// one transaction it is written in.
 #[derive(Debug)]
 pub struct Alloc {
+    xid: u64,
     next: u64,
     end: u64,
+    /// The runs taken before, in order and apart from each other.
+    taken: Vec<Run>,
+    /// The first of `taken` that ends past `next`.
+    at: usize,
+    /// The runs handed out, in order.
+    given: Vec<Run>,
+    count: u64,
 }
 
 impl Alloc {
-    /// An allocator of the blocks `[start, end)`.
+    /// An allocator of the blocks `[start, end)` but those of `taken`, for transaction `xid`.
     #[must_use]
-    pub const fn new(start: u64, end: u64) -> Self {
-        Self { next: start, end }
+    pub fn new(start: u64, end: u64, xid: u64, taken: &[Run]) -> Self {
+        Self {
+            xid,
+            next: start,
+            end,
+            taken: merged(taken.to_vec()),
+            at: 0,
+            given: Vec::new(),
+            count: 0,
+        }
     }
 
-    /// The first of `n` contiguous blocks, or `None` when fewer than `n` are left.
-    pub fn take(&mut self, n: u64) -> Option<u64> {
-        let at = self.next;
-        let next = at.checked_add(n)?;
-        (next <= self.end).then(|| {
-            self.next = next;
-            at
-        })
+    /// The transaction the blocks are written in.
+    #[must_use]
+    pub const fn xid(&self) -> u64 {
+        self.xid
     }
 
-    /// The first block not yet handed out.
-    #[must_use]
-    pub const fn next(&self) -> u64 {
-        self.next
+    /// The next run of free blocks, `most` or fewer.
+    fn run(&mut self, most: u64) -> Option<Run> {
+        let mut until = self.end;
+        while let Some(t) = self.taken.get(self.at) {
+            if t.end <= self.next {
+                self.at += 1;
+            } else if t.start <= self.next {
+                self.next = t.end;
+                self.at += 1;
+            } else {
+                until = until.min(t.start);
+                break;
+            }
+        }
+        if most == 0 || self.next >= until {
+            return None;
+        }
+        let run = self.next..until.min(self.next.saturating_add(most));
+        self.next = run.end;
+        self.count += run.end - run.start;
+        match self.given.last_mut() {
+            Some(g) if g.end == run.start => g.end = run.end,
+            _ => self.given.push(run.clone()),
+        }
+        Some(run)
     }
+
+    /// One block, or `None` when none is left.
+    pub fn block(&mut self) -> Option<u64> {
+        self.run(1).map(|r| r.start)
+    }
+
+    /// `n` blocks in as few runs as the ones taken leave, or `None` when fewer are left.
+    pub fn runs(&mut self, n: u64) -> Option<Vec<Run>> {
+        let mut out = Vec::new();
+        let mut left = n;
+        while left > 0 {
+            let r = self.run(left)?;
+            left -= r.end - r.start;
+            out.push(r);
+        }
+        Some(out)
+    }
+
+    /// How many blocks it has handed out.
+    #[must_use]
+    pub const fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// Every block taken, before and by it: the runs, in order and apart from each other.
+    #[must_use]
+    pub fn used(&self) -> Vec<Run> {
+        merged(self.taken.iter().chain(&self.given).cloned().collect())
+    }
+}
+
+/// `runs` in order, those that touch or overlap made one, the empty ones left out.
+#[must_use]
+pub fn merged(mut runs: Vec<Run>) -> Vec<Run> {
+    runs.retain(|r| r.start < r.end);
+    runs.sort_by_key(|r| r.start);
+    let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+    for r in runs {
+        match out.last_mut() {
+            Some(l) if r.start <= l.end => l.end = l.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 /// What kind of tree to build.
@@ -69,6 +151,8 @@ pub struct Built {
 pub enum TreeError {
     #[error("the container has no room for the tree's nodes")]
     NoSpace,
+    #[error("the container has no slot left for a volume")]
+    NoSlot,
     #[error("a record of {key} key and {val} value bytes fits no node")]
     TooBig { key: usize, val: usize },
 }
@@ -78,7 +162,7 @@ fn partition(
     entries: &[(Vec<u8>, Vec<u8>)],
     layout: Layout,
     level: u16,
-) -> Result<Vec<std::ops::Range<usize>>, TreeError> {
+) -> Result<Vec<Range<usize>>, TreeError> {
     let mut out = Vec::new();
     let mut start = 0;
     while start < entries.len() {
@@ -140,7 +224,7 @@ pub fn build(
     let mut level_entries: Vec<(Vec<u8>, Vec<u8>)> = records.to_vec();
     let mut level = 0u16;
     let place = |alloc: &mut Alloc, next_oid: &mut u64| -> Result<(u64, u64), TreeError> {
-        let paddr = alloc.take(1).ok_or(TreeError::NoSpace)?;
+        let paddr = alloc.block().ok_or(TreeError::NoSpace)?;
         let id = if kind.virtual_nodes {
             let oid = *next_oid;
             *next_oid += 1;
@@ -190,7 +274,7 @@ pub fn build(
             obj_type: storage | if is_root { obj::BTREE } else { obj::BTREE_NODE },
             subtype: kind.subtype,
             oid: n.id,
-            xid: XID,
+            xid: alloc.xid(),
             level: n.level,
             is_root,
             headerless: false,

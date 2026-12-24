@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use reims_apfs::canon::SourceRun;
+use reims_apfs::write::tree::Run;
 use reims_apfs::write::{self as apfs_write, VolumeDef, fsbuild, sealed, volume};
 use uuid::Uuid;
 
@@ -297,6 +298,35 @@ impl<'a> Told<'a> {
     }
 }
 
+/// Copy a stream's `len` bytes from `r` into its `runs` of blocks, in order, in the container that
+/// starts at byte `base` of `disk`: exactly as many as it gave, or an error.
+fn copy_runs(
+    r: &mut dyn Read,
+    disk: &mut File,
+    base: u64,
+    runs: &[Run],
+    len: u64,
+    cancel: &AtomicBool,
+    wrote: &mut dyn FnMut(u64),
+) -> Result<()> {
+    let block = apfs_write::geometry::BLOCK_SIZE;
+    let mut left = len;
+    for run in runs {
+        let n = left.min((run.end - run.start) * block);
+        disk.seek(SeekFrom::Start(base + run.start * block))?;
+        copy_exact(r, disk, n, cancel, wrote)?;
+        left -= n;
+    }
+    ensure!(left == 0, "a stream of {len} bytes past its blocks");
+    // Nothing past the length the stream gave.
+    let mut probe = [0u8; 1];
+    ensure!(
+        matches!(r.read(&mut probe), Ok(0)),
+        "a stream runs past the {len} bytes it gave"
+    );
+    Ok(())
+}
+
 /// Copy exactly `len` bytes from `r` to `w`, a [`CHUNK`] at a time, telling `wrote` of each and
 /// failing before the next once `cancel` is set.
 fn copy_exact(
@@ -316,12 +346,6 @@ fn copy_exact(
         left -= n as u64;
         wrote(n as u64);
     }
-    // Nothing past the length the stream gave.
-    let mut probe = [0u8; 1];
-    ensure!(
-        matches!(r.read(&mut probe), Ok(0)),
-        "a stream runs past the {len} bytes it gave"
-    );
     Ok(())
 }
 
@@ -379,6 +403,7 @@ pub fn write_container(
         src.t,
         src.key_os_version,
         defs,
+        None,
     )
     .context("lay out the container")?;
     // The log's line between the seal's read, which ends with the layout, and the copy.
@@ -407,20 +432,15 @@ pub fn write_container(
         disk.write_all(b)?;
         wrote(b.len() as u64);
     }
-    for ((v, firsts), bytes) in volumes.iter().zip(&formed.stream_blocks).zip(all_bytes) {
-        for (first, b) in firsts.iter().zip(bytes) {
-            disk.seek(SeekFrom::Start(base + first * block))?;
-            match b {
-                Bytes::Held(h) => {
-                    disk.write_all(&h)?;
-                    wrote(h.len() as u64);
-                }
-                // A stream that gives other than the length the writer laid out fails here.
-                Bytes::Stream { len, mut r } => {
-                    copy_exact(&mut r, disk, len, src.cancel, &mut wrote)
-                        .with_context(|| format!("write {}'s files", v.name))?;
-                }
-            }
+    for ((v, streams), bytes) in volumes.iter().zip(&formed.stream_blocks).zip(all_bytes) {
+        for (runs, b) in streams.iter().zip(bytes) {
+            let len = b.len();
+            let mut r: Box<dyn Read + Send> = match b {
+                Bytes::Held(h) => Box::new(std::io::Cursor::new(h)),
+                Bytes::Stream { r, .. } => r,
+            };
+            copy_runs(&mut r, disk, base, runs, len, src.cancel, &mut wrote)
+                .with_context(|| format!("write {}'s files", v.name))?;
         }
     }
     disk.flush()?;

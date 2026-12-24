@@ -3,10 +3,10 @@
 //! and snapshot metadata trees (physical) — laid out as a freshly formatted volume's are.
 //!
 //! The caller gives the volume's file-system records (inodes, directory entries, attributes,
-//! data-stream identifiers) and its data streams. The volume takes a run of blocks for each
-//! stream, records where it is with a file extent in the file-system tree and a physical extent
-//! in the extent-reference tree (one reference, owned by the stream's inode), and returns where
-//! each stream goes, so the caller writes its bytes there.
+//! data-stream identifiers) and its data streams. The volume takes blocks for each stream, one
+//! run where the container's free blocks allow it, records where each run is with a file extent in
+//! the file-system tree and a physical extent in the extent-reference tree (one reference, owned by
+//! the stream's inode), and returns where each stream goes, so the caller writes its bytes there.
 
 use crate::fletcher;
 use crate::fs::key_word;
@@ -14,8 +14,8 @@ use crate::ondisk::{APFS_MAGIC, apfs, obj, rec};
 
 use super::geometry::BLOCK_SIZE;
 use super::node::Layout;
-use super::space::{XID, omap_record};
-use super::tree::{self, Alloc, TreeError, TreeKind};
+use super::space::omap_record;
+use super::tree::{self, Alloc, Run, TreeError, TreeKind};
 
 const BLOCK: usize = BLOCK_SIZE as usize;
 /// The meta-crypto state a volume without encryption records: version 5, class 6, the OS
@@ -75,12 +75,12 @@ pub struct VolumeSpec<'a> {
     pub counts: Counts,
 }
 
-/// A built volume: its metadata blocks (block, bytes), the first block of each stream (in the
-/// order given; 0 for an empty stream), and the container object-map record that maps the
+/// A built volume: its metadata blocks (block, bytes), the runs of blocks of each stream (in
+/// the order given; none for an empty stream), and the container object-map record that maps the
 /// superblock's virtual identifier to its block.
 pub struct Volume {
     pub blocks: Vec<(u64, Vec<u8>)>,
-    pub stream_blocks: Vec<u64>,
+    pub stream_blocks: Vec<Vec<Run>>,
     pub sb_oid: u64,
     pub container_omap_record: (Vec<u8>, Vec<u8>),
 }
@@ -157,32 +157,34 @@ pub fn volume(
     alloc: &mut Alloc,
     next_oid: &mut u64,
 ) -> Result<Volume, TreeError> {
-    let first = alloc.next();
+    let xid = alloc.xid();
+    let first = alloc.count();
     let sb_oid = *next_oid;
     *next_oid += 1;
 
-    // The streams' blocks, each one extent.
+    // The streams' blocks, each run of them one extent.
     let mut fs_records = spec.records;
     let mut extentref = Vec::new();
     let mut stream_blocks = Vec::with_capacity(spec.streams.len());
     let mut data_blocks = 0u64;
     for s in spec.streams {
         let n = blocks_of(s.len);
-        if n == 0 {
-            stream_blocks.push(0);
-            continue;
-        }
-        let phys = alloc.take(n).ok_or(TreeError::NoSpace)?;
-        stream_blocks.push(phys);
+        let runs = alloc.runs(n).ok_or(TreeError::NoSpace)?;
         data_blocks += n;
-        fs_records.push(file_extent(s.id, 0, n * BLOCK_SIZE, phys));
-        extentref.push(phys_extent(phys, n, s.owner));
+        let mut at = 0;
+        for r in &runs {
+            let len = r.end - r.start;
+            fs_records.push(file_extent(s.id, at, len * BLOCK_SIZE, r.start));
+            extentref.push(phys_extent(r.start, len, s.owner));
+            at += len * BLOCK_SIZE;
+        }
+        stream_blocks.push(runs);
     }
     fs_records.sort_by(|a, b| crate::fs::compare_keys(&a.0, &b.0));
     extentref.sort_by(|a, b| crate::fs::compare_keys(&a.0, &b.0));
 
     let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
-    let omap_obj = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let omap_obj = alloc.block().ok_or(TreeError::NoSpace)?;
 
     let physical = |subtype, tree_flags, layout| TreeKind {
         layout,
@@ -216,7 +218,7 @@ pub fn volume(
     let mut mapped: Vec<(Vec<u8>, Vec<u8>)> = fs
         .mapped
         .iter()
-        .map(|&(oid, paddr)| omap_record(oid, XID, paddr))
+        .map(|&(oid, paddr)| omap_record(oid, xid, paddr))
         .collect();
     mapped.sort_by(|a, b| crate::fs::compare_u64_pairs(&a.0, &b.0));
     let om = tree::build(
@@ -236,7 +238,7 @@ pub fn volume(
     // The volume's object map (not manually managed), resolving the file-system tree's nodes.
     {
         let mut b = Block::new();
-        b.header(omap_obj, XID, obj::PHYSICAL | obj::OMAP, 0);
+        b.header(omap_obj, xid, obj::PHYSICAL | obj::OMAP, 0);
         b.u32(32, 0); // om_flags
         b.u32(40, obj::PHYSICAL | obj::BTREE); // om_tree_type
         b.u32(44, obj::PHYSICAL | obj::BTREE); // om_snapshot_tree_type
@@ -248,8 +250,8 @@ pub fn volume(
     }
 
     // Every block the volume owns but its superblock.
-    let alloc_count = alloc.next() - first;
-    let sb = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let alloc_count = alloc.count() - first;
+    let sb = alloc.block().ok_or(TreeError::NoSpace)?;
     let mut b = superblock(&Super {
         index: spec.index,
         name: spec.name,
@@ -269,16 +271,17 @@ pub fn volume(
         data_blocks,
         group: spec.group,
         t: spec.t,
+        xid,
         key_os_version: spec.key_os_version,
     });
-    b.header(sb_oid, XID, obj::FS, 0);
+    b.header(sb_oid, xid, obj::FS, 0);
     blocks.push((sb, b.seal()));
 
     Ok(Volume {
         blocks,
         stream_blocks,
         sb_oid,
-        container_omap_record: omap_record(sb_oid, XID, sb),
+        container_omap_record: omap_record(sb_oid, xid, sb),
     })
 }
 
@@ -304,6 +307,7 @@ pub(super) struct Super<'a> {
     pub data_blocks: u64,
     pub group: [u8; 16],
     pub t: u64,
+    pub xid: u64,
     pub key_os_version: u32,
 }
 
@@ -335,7 +339,7 @@ pub(super) fn superblock(s: &Super) -> Block {
     // The program that formatted it: a name, the instant, and this transaction.
     b.bytes(apfs::FORMATTED_BY, b"reims-restore");
     b.u64(apfs::FORMATTED_BY + 32, s.t);
-    b.u64(apfs::FORMATTED_BY + 40, XID);
+    b.u64(apfs::FORMATTED_BY + 40, s.xid);
     b.bytes(apfs::VOLNAME, s.name.as_bytes());
     b.u32(apfs::NEXT_DOC_ID, s.next_doc_id);
     b.u16(apfs::ROLE, s.role);

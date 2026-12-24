@@ -77,12 +77,42 @@ impl<'a> VolumeDef<'a> {
     }
 }
 
-/// A formed container: the blocks of its structures (block, bytes), every other block zero, and
-/// for each volume the first block of each of its streams, where the caller writes the stream's
-/// bytes (0 for an empty one).
+/// A formed container: the blocks of its structures (block, bytes), every other block zero or a
+/// kept volume's, and for each volume the runs of blocks of each of its streams, where the caller
+/// writes the stream's bytes in order (none for an empty one).
 pub struct Formed {
     pub blocks: Vec<(u64, Vec<u8>)>,
-    pub stream_blocks: Vec<Vec<u64>>,
+    pub stream_blocks: Vec<Vec<Vec<tree::Run>>>,
+}
+
+/// Volumes of another container of the same size that a new one is formed around: not one of
+/// their blocks is written, moved or read. [`crate::keep`] makes it from that container.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    /// The container's identifier, with which its keybag is wrapped.
+    pub uuid: [u8; 16],
+    /// The transaction the new container is written in, past every one of the old container's.
+    pub xid: u64,
+    /// The first virtual identifier the old container had not handed out.
+    pub next_oid: u64,
+    /// The volume slots the old container had room for, which its layout follows from.
+    pub max_volumes: u64,
+    /// The container's flags, and where its keybag and its media keybag are.
+    pub flags: u64,
+    pub keylocker: [u8; 16],
+    pub media_keylocker: [u8; 16],
+    pub volumes: Vec<KeptVolume>,
+    /// Every block that must stay as it is.
+    pub blocks: Vec<tree::Run>,
+}
+
+/// A kept volume: its slot, and its superblock's virtual identifier, transaction and block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptVolume {
+    pub slot: usize,
+    pub oid: u64,
+    pub xid: u64,
+    pub paddr: u64,
 }
 
 /// The OS version a volume's meta-crypto state records, from a macOS build such as `23G93`: its
@@ -108,7 +138,8 @@ pub fn key_os_version(build: &str) -> Option<u32> {
 /// A container of `block_count` 4 KiB blocks holding `volumes`, each placed past the container's
 /// object map in the order given, and recording `t` (nanoseconds since 1970) as when each volume
 /// was formatted and last changed, and `key_os_version` ([`key_os_version`]) as the OS version of
-/// each volume's meta-crypto state.
+/// each volume's meta-crypto state. With `kept`, the volumes take the slots and the blocks the
+/// kept ones leave, in order, and the container has `kept`'s identifier in `uuid`'s place.
 ///
 /// # Errors
 ///
@@ -119,20 +150,47 @@ pub fn container(
     t: u64,
     key_os_version: u32,
     volumes: Vec<VolumeDef>,
+    kept: Option<&Kept>,
 ) -> Result<Formed, tree::TreeError> {
     // A container is given at least as many volume slots as it holds, which sizes its checkpoint
     // areas; one geometry is shared by the scaffold and the volume placement.
-    let max_volumes = geometry::volume_capacity(block_count).max(volumes.len() as u64);
+    let max_volumes = kept.map_or_else(
+        || geometry::volume_capacity(block_count).max(volumes.len() as u64),
+        |k| k.max_volumes,
+    );
     let g = geometry::Geometry::with_max_volumes(block_count, max_volumes);
-    // The container object map takes the first two blocks past the pool; the volumes follow.
-    let mut alloc = tree::Alloc::new(g.first_free + 2, block_count);
-    let mut next_oid = space::FIRST_VOLUME_OID;
+    let (xid, held) = kept.map_or((space::XID, &[][..]), |k| (k.xid, &k.blocks[..]));
+    assert!(
+        held.iter().all(|r| r.start >= g.first_free && r.end <= block_count),
+        "a kept block in the container's own structures"
+    );
+    let mut alloc = tree::Alloc::new(g.first_free, block_count, xid, held);
+    // The container object map takes the first two blocks; the volumes follow.
+    let mut omap = [0; 2];
+    for b in &mut omap {
+        *b = alloc.block().ok_or(tree::TreeError::NoSpace)?;
+    }
+    let mut next_oid = kept.map_or(space::FIRST_VOLUME_OID, |k| k.next_oid);
     let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut omap_entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut fs_oids: Vec<u64> = Vec::new();
+    for k in kept.iter().flat_map(|k| &k.volumes) {
+        omap_entries.push(space::omap_record(k.oid, k.xid, k.paddr));
+        if fs_oids.len() <= k.slot {
+            fs_oids.resize(k.slot + 1, 0);
+        }
+        fs_oids[k.slot] = k.oid;
+    }
     let mut stream_blocks = Vec::new();
 
-    for (i, def) in volumes.into_iter().enumerate() {
+    for def in volumes {
+        let i = fs_oids.iter().position(|o| *o == 0).unwrap_or_else(|| {
+            fs_oids.push(0);
+            fs_oids.len() - 1
+        });
+        if i as u64 >= max_volumes {
+            return Err(tree::TreeError::NoSlot);
+        }
         let features = if def.system { 0x12 } else { 0x2 };
         if let Some(seal) = def.seal {
             let built = sealed::sealed_volume(
@@ -153,7 +211,7 @@ pub fn container(
             )?;
             blocks.extend(built.blocks);
             omap_entries.push(built.container_omap_record);
-            fs_oids.push(built.sb_oid);
+            fs_oids[i] = built.sb_oid;
             stream_blocks.push(built.stream_blocks);
             continue;
         }
@@ -178,14 +236,25 @@ pub fn container(
         )?;
         blocks.extend(built.blocks);
         omap_entries.push(built.container_omap_record);
-        fs_oids.push(built.sb_oid);
+        fs_oids[i] = built.sb_oid;
         stream_blocks.push(built.stream_blocks);
     }
 
     // The container object map's records order by their two-word key (identifier, transaction).
     omap_entries.sort_by(|a, b| crate::fs::compare_u64_pairs(&a.0, &b.0));
-    let used_after_pool = alloc.next() - g.first_free;
-    let mut out = space::scaffold(&g, uuid, &omap_entries, &fs_oids, next_oid, used_after_pool);
+    let mut out = space::scaffold(
+        &g,
+        &space::Scaffold {
+            uuid: kept.map_or(uuid, |k| k.uuid),
+            xid,
+            omap,
+            omap_entries: &omap_entries,
+            fs_oids: &fs_oids,
+            next_oid,
+            used: &alloc.used(),
+            kept,
+        },
+    );
     out.extend(blocks);
     Ok(Formed {
         blocks: out,
@@ -258,7 +327,7 @@ mod tests {
 
     /// The blocks of a container that holds no volume.
     fn bare_container(block_count: u64) -> Vec<(u64, Vec<u8>)> {
-        super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, Vec::new())
+        super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, Vec::new(), None)
             .unwrap()
             .blocks
     }
@@ -449,7 +518,7 @@ mod tests {
             ),
         ];
         let formed =
-            super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, vols).unwrap();
+            super::container(block_count, [0x33; 16], super::FORMAT_TIME, OS, vols, None).unwrap();
         // Each volume's meta-crypto state records the OS version it is formed for.
         let stamps: Vec<&[u8]> = formed
             .blocks
@@ -538,14 +607,15 @@ mod tests {
         let stream_items = built.stream_items.clone();
         let def = super::VolumeDef::of("Files", [0x44; 16], crate::ondisk::apfs::ROLE_NONE, built);
         let formed =
-            super::container(block_count, [0x55; 16], super::FORMAT_TIME, OS, vec![def]).unwrap();
+            super::container(block_count, [0x55; 16], super::FORMAT_TIME, OS, vec![def], None).unwrap();
         let mut blocks: HashMap<u64, Vec<u8>> = formed.blocks.into_iter().collect();
-        for (s, &first) in formed.stream_blocks[0].iter().enumerate() {
+        for (s, runs) in formed.stream_blocks[0].iter().enumerate() {
             let data = &bytes[stream_items[s]];
+            let blks: Vec<u64> = runs.iter().flat_map(|r| r.clone()).collect();
             for (k, chunk) in data.chunks(4096).enumerate() {
                 let mut b = chunk.to_vec();
                 b.resize(4096, 0);
-                blocks.insert(first + k as u64, b);
+                blocks.insert(blks[k], b);
             }
         }
         blocks
@@ -641,13 +711,14 @@ mod tests {
         let def =
             super::VolumeDef::sealed("Macintosh HD", [0x44; 16], [0x77; 16], built.counts, seal);
         let formed =
-            super::container(block_count, [0x55; 16], super::FORMAT_TIME, OS, vec![def]).unwrap();
+            super::container(block_count, [0x55; 16], super::FORMAT_TIME, OS, vec![def], None).unwrap();
         let mut blocks: HashMap<u64, Vec<u8>> = formed.blocks.into_iter().collect();
-        for (s, &first) in formed.stream_blocks[0].iter().enumerate() {
+        for (s, runs) in formed.stream_blocks[0].iter().enumerate() {
+            let blks: Vec<u64> = runs.iter().flat_map(|r| r.clone()).collect();
             for (k, chunk) in bytes[built.stream_items[s]].chunks(4096).enumerate() {
                 let mut b = chunk.to_vec();
                 b.resize(4096, 0);
-                blocks.insert(first + k as u64, b);
+                blocks.insert(blks[k], b);
             }
         }
         check_space(block_count, &blocks);

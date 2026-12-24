@@ -27,7 +27,6 @@ use crate::seal::SealedTree;
 
 use super::geometry::BLOCK_SIZE;
 use super::node::Layout;
-use super::space::XID;
 use super::tree::{self, Alloc, TreeError, TreeKind};
 use super::volume::{Block, Counts, Stream, Super, Volume, blocks_of, phys_extent, superblock};
 
@@ -46,7 +45,7 @@ const SNAP_META_EXT_VERSION: u32 = 1;
 /// The snapshot name record's identifier: every bit of an object identifier.
 const SNAP_NAME_OID: u64 = rec::OBJ_ID_MASK;
 
-/// What seals a volume: its hashed tree, its data streams (each given its blocks, one extent),
+/// What seals a volume: its hashed tree, its data streams (each given its blocks),
 /// and its snapshot's name and identifier.
 pub struct Seal {
     /// The hashed file-system tree, its identifiers from any base; placed, they are rebased.
@@ -88,10 +87,10 @@ fn fext(id: u64, logical: u64, len: u64, phys: u64) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// An object-map record with flags.
-fn omap_entry(oid: u64, flags: u32, paddr: u64) -> (Vec<u8>, Vec<u8>) {
+fn omap_entry(oid: u64, xid: u64, flags: u32, paddr: u64) -> (Vec<u8>, Vec<u8>) {
     let mut k = Vec::with_capacity(16);
     k.extend_from_slice(&oid.to_le_bytes());
-    k.extend_from_slice(&XID.to_le_bytes());
+    k.extend_from_slice(&xid.to_le_bytes());
     let mut v = Vec::with_capacity(16);
     v.extend_from_slice(&flags.to_le_bytes());
     v.extend_from_slice(&(BLOCK_SIZE as u32).to_le_bytes());
@@ -102,6 +101,7 @@ fn omap_entry(oid: u64, flags: u32, paddr: u64) -> (Vec<u8>, Vec<u8>) {
 /// The snapshot metadata tree's two records: the snapshot's metadata and its name.
 fn snapshot_records(
     name: &str,
+    xid: u64,
     extentref: u64,
     sblock: u64,
     t: u64,
@@ -111,7 +111,7 @@ fn snapshot_records(
     cname.push(0);
     let name_len = cname.len() as u16;
 
-    let meta_k = key_word(XID, rec::SNAP_METADATA).to_le_bytes().to_vec();
+    let meta_k = key_word(xid, rec::SNAP_METADATA).to_le_bytes().to_vec();
     let mut meta_v = Vec::with_capacity(50 + cname.len());
     meta_v.extend_from_slice(&extentref.to_le_bytes());
     meta_v.extend_from_slice(&sblock.to_le_bytes());
@@ -128,7 +128,7 @@ fn snapshot_records(
         .to_vec();
     name_k.extend_from_slice(&name_len.to_le_bytes());
     name_k.extend_from_slice(&cname);
-    let name_v = XID.to_le_bytes().to_vec();
+    let name_v = xid.to_le_bytes().to_vec();
 
     vec![(meta_k, meta_v), (name_k, name_v)]
 }
@@ -153,12 +153,13 @@ pub fn sealed_volume(
         inum,
         next_doc_id,
     } = seal;
-    let first = alloc.next();
+    let xid = alloc.xid();
+    let first = alloc.count();
     let sb_oid = *next_oid;
     *next_oid += 1;
     let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
 
-    // The data streams, each one extent: the file-extent tree says where, the snapshot's
+    // The data streams, each run of their blocks one extent: the file-extent tree says where, the snapshot's
     // extent-reference tree that its inode owns it.
     let mut fexts = Vec::with_capacity(streams.len());
     let mut extentref = Vec::with_capacity(streams.len());
@@ -166,20 +167,21 @@ pub fn sealed_volume(
     let mut data_blocks = 0u64;
     for s in &streams {
         let n = blocks_of(s.len);
-        if n == 0 {
-            stream_blocks.push(0);
-            continue;
-        }
-        let phys = alloc.take(n).ok_or(TreeError::NoSpace)?;
-        stream_blocks.push(phys);
+        let runs = alloc.runs(n).ok_or(TreeError::NoSpace)?;
         data_blocks += n;
-        fexts.push(fext(s.id, 0, n * BLOCK_SIZE, phys));
-        extentref.push(phys_extent(phys, n, s.owner));
+        let mut at = 0;
+        for r in &runs {
+            let len = r.end - r.start;
+            fexts.push(fext(s.id, at, len * BLOCK_SIZE, r.start));
+            extentref.push(phys_extent(r.start, len, s.owner));
+            at += len * BLOCK_SIZE;
+        }
+        stream_blocks.push(runs);
     }
     fexts.sort_by(|a, b| crate::fs::compare_u64_pairs(&a.0, &b.0));
     extentref.sort_by(|a, b| crate::fs::compare_keys(&a.0, &b.0));
 
-    let omap_obj = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let omap_obj = alloc.block().ok_or(TreeError::NoSpace)?;
 
     // The hashed tree's nodes, headerless, their identifiers from here.
     let root_oid = *next_oid;
@@ -187,18 +189,18 @@ pub fn sealed_volume(
     tree.rebase(root_oid);
     let mut mapped = Vec::with_capacity(tree.nodes.len() + 2);
     for n in tree.nodes {
-        let paddr = alloc.take(1).ok_or(TreeError::NoSpace)?;
-        mapped.push(omap_entry(n.oid, omap::VAL_NOHEADER, paddr));
+        let paddr = alloc.block().ok_or(TreeError::NoSpace)?;
+        mapped.push(omap_entry(n.oid, xid, omap::VAL_NOHEADER, paddr));
         blocks.push((paddr, n.block));
     }
 
     // The integrity metadata, recording the root hash.
     let im_oid = *next_oid;
     *next_oid += 1;
-    let im = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let im = alloc.block().ok_or(TreeError::NoSpace)?;
     {
         let mut b = Block::new();
-        b.header(im_oid, XID, obj::INTEGRITY_META, 0);
+        b.header(im_oid, xid, obj::INTEGRITY_META, 0);
         b.u32(32, INTEGRITY_VERSION);
         b.u32(36, 0); // flags
         b.u32(40, HASH_SHA256);
@@ -206,23 +208,23 @@ pub fn sealed_volume(
         b.bytes(ROOT_HASH_OFFSET as usize, &tree.root_hash);
         blocks.push((im, b.seal()));
     }
-    mapped.push(omap_entry(im_oid, 0, im));
+    mapped.push(omap_entry(im_oid, xid, 0, im));
 
     // The snapshot's extended metadata.
     let sme_oid = *next_oid;
     *next_oid += 1;
-    let sme = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let sme = alloc.block().ok_or(TreeError::NoSpace)?;
     {
         let mut b = Block::new();
-        b.header(sme_oid, XID, obj::SNAP_META_EXT, 0);
+        b.header(sme_oid, xid, obj::SNAP_META_EXT, 0);
         b.u32(32, SNAP_META_EXT_VERSION);
         b.u32(36, 0); // flags
-        b.u64(40, XID); // the snapshot's transaction
+        b.u64(40, xid); // the snapshot's transaction
         b.bytes(48, &snapshot_uuid);
         b.u64(64, 0); // token
         blocks.push((sme, b.seal()));
     }
-    mapped.push(omap_entry(sme_oid, 0, sme));
+    mapped.push(omap_entry(sme_oid, xid, 0, sme));
     mapped.sort_by(|a, b| crate::fs::compare_u64_pairs(&a.0, &b.0));
 
     let physical = |layout, subtype, tree_flags| TreeKind {
@@ -251,9 +253,9 @@ pub fn sealed_volume(
         alloc,
         next_oid,
     )?;
-    let snap_sb = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let snap_sb = alloc.block().ok_or(TreeError::NoSpace)?;
     let sm = tree::build(
-        &snapshot_records(&snapshot, er_snap.root, snap_sb, spec.t, inum),
+        &snapshot_records(&snapshot, xid, er_snap.root, snap_sb, spec.t, inum),
         physical(Layout::Variable, obj::SNAPMETATREE, 0x52),
         alloc,
         next_oid,
@@ -264,7 +266,7 @@ pub fn sealed_volume(
         alloc,
         next_oid,
     )?;
-    let snaps = [(XID.to_le_bytes().to_vec(), vec![0u8; 16])];
+    let snaps = [(xid.to_le_bytes().to_vec(), vec![0u8; 16])];
     let ost = tree::build(
         &snaps,
         physical(fixed(8, 16), obj::OMAP_SNAPSHOT, 0x10),
@@ -275,27 +277,27 @@ pub fn sealed_volume(
     // The volume's object map, with its one snapshot.
     {
         let mut b = Block::new();
-        b.header(omap_obj, XID, obj::PHYSICAL | obj::OMAP, 0);
+        b.header(omap_obj, xid, obj::PHYSICAL | obj::OMAP, 0);
         b.u32(omap::FLAGS, 0);
         b.u32(omap::SNAP_COUNT, 1);
         b.u32(omap::TREE_TYPE, obj::PHYSICAL | obj::BTREE);
         b.u32(omap::SNAPSHOT_TREE_TYPE, obj::PHYSICAL | obj::BTREE);
         b.u64(omap::TREE_OID, om.root);
         b.u64(omap::SNAPSHOT_TREE_OID, ost.root);
-        b.u64(omap::MOST_RECENT_SNAP, XID);
+        b.u64(omap::MOST_RECENT_SNAP, xid);
         blocks.push((omap_obj, b.seal()));
     }
     // Every block the volume owned when the snapshot was taken, but the superblocks (as a
     // volume's count leaves out its own superblock, `fsck_apfs` leaves out the snapshot's copy
     // too); then the live volume's own file-extent tree, and with it.
-    let snap_alloc_count = alloc.next() - first - 1;
+    let snap_alloc_count = alloc.count() - first - 1;
     let ft_live = tree::build(
         &fexts,
         physical(fixed(16, 16), obj::FEXT_TREE, 0x12),
         alloc,
         next_oid,
     )?;
-    let live_alloc_count = alloc.next() - first - 1;
+    let live_alloc_count = alloc.count() - first - 1;
     for t in [
         ft_snap.nodes,
         ft_live.nodes,
@@ -309,7 +311,7 @@ pub fn sealed_volume(
     }
 
     // The superblocks: the snapshot's copy, then the live one.
-    let sb = alloc.take(1).ok_or(TreeError::NoSpace)?;
+    let sb = alloc.block().ok_or(TreeError::NoSpace)?;
     let fields = |snapshot: bool| Super {
         index: spec.index,
         name: spec.name,
@@ -333,6 +335,7 @@ pub fn sealed_volume(
         data_blocks,
         group: spec.group,
         t: spec.t,
+        xid,
         key_os_version: spec.key_os_version,
     };
     let sealed = |b: &mut Block, snapshot: bool| {
@@ -349,13 +352,13 @@ pub fn sealed_volume(
     {
         let mut b = superblock(&fields(true));
         sealed(&mut b, true);
-        b.header(snap_sb, XID, obj::PHYSICAL | obj::FS, 0);
+        b.header(snap_sb, xid, obj::PHYSICAL | obj::FS, 0);
         blocks.push((snap_sb, b.seal()));
     }
     {
         let mut b = superblock(&fields(false));
         sealed(&mut b, false);
-        b.header(sb_oid, XID, obj::FS, 0);
+        b.header(sb_oid, xid, obj::FS, 0);
         blocks.push((sb, b.seal()));
     }
 
@@ -363,6 +366,6 @@ pub fn sealed_volume(
         blocks,
         stream_blocks,
         sb_oid,
-        container_omap_record: super::space::omap_record(sb_oid, XID, sb),
+        container_omap_record: super::space::omap_record(sb_oid, xid, sb),
     })
 }

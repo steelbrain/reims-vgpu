@@ -1205,14 +1205,18 @@ pub mod testkit {
             w::FORMAT_TIME,
             w::key_os_version("26B131").unwrap(),
             defs,
+            None,
         )
         .unwrap();
         for (addr, b) in &formed.blocks {
             write_at(disk, base + addr * block, b);
         }
         for (firsts, bytes) in formed.stream_blocks.iter().zip(&files) {
-            for (first, b) in firsts.iter().zip(bytes) {
-                write_at(disk, base + first * block, b);
+            for (runs, b) in firsts.iter().zip(bytes) {
+                let blks: Vec<u64> = runs.iter().flat_map(|r| r.clone()).collect();
+                for (k, chunk) in b.chunks(block as usize).enumerate() {
+                    write_at(disk, base + blks[k] * block, chunk);
+                }
             }
         }
     }
