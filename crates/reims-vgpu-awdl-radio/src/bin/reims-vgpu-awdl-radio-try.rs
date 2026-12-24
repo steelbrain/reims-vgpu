@@ -188,7 +188,7 @@ mod unix {
     use std::time::{Duration, Instant};
 
     use reims_vgpu_awdl::Address;
-    use reims_vgpu_awdl::frame::{begin_body, write_action, write_data};
+    use reims_vgpu_awdl::frame::{LONGEST_PACKET, begin_body, write_action, write_data};
     use reims_vgpu_awdl::service::{Channels, Inbox, Order, Report};
     use reims_vgpu_awdl::station::Station;
 
@@ -292,6 +292,20 @@ mod unix {
         (is(true), is(false))
     }
 
+    /// The longest body of an action frame for one node that a listener sends: it takes its MTU,
+    /// 2304 bytes at most, and 14 more, of which the radiotap header has 10 and the frame's head 24.
+    const LONGEST_ACTION: usize = 2304 + 14 - 10 - 24;
+
+    /// An action frame's body of `len` bytes, most of them in one element.
+    fn long_body(len: usize) -> Vec<u8> {
+        let mut body = begin_body(0);
+        body.extend([0x15, 2, 0, 0x34, 1, 0xdd]);
+        let more = len - body.len() - 2;
+        body.extend(u16::try_from(more).unwrap().to_le_bytes());
+        body.resize(len, 0);
+        body
+    }
+
     fn talk(sockets: &[String]) -> u32 {
         let mut said = Said { red: 0 };
         let [a, b] = sockets else {
@@ -334,11 +348,32 @@ mod unix {
                 true,
             ),
             (
-                "data for the other",
-                write_data(TWO, ONE, 1, &[0x60; 1400]),
+                "data for the other, the longest the link carries",
+                write_data(TWO, ONE, 1, &[0x60; LONGEST_PACKET]),
                 true,
                 true,
                 true,
+            ),
+            (
+                "data a byte longer",
+                write_data(TWO, ONE, 1, &[0x60; LONGEST_PACKET + 1]),
+                true,
+                false,
+                false,
+            ),
+            (
+                "an action frame for the other, the longest a listener sends",
+                write_action(TWO, ONE, &long_body(LONGEST_ACTION)),
+                true,
+                true,
+                true,
+            ),
+            (
+                "an action frame a byte longer",
+                write_action(TWO, ONE, &long_body(LONGEST_ACTION + 1)),
+                true,
+                false,
+                false,
             ),
             (
                 "data for a group, with no node heard yet",
@@ -661,8 +696,8 @@ mod unix {
                 next = now() + 10_000;
                 given += 1;
                 let at = now();
-                both[0].1.end.packet(TWO, &[0x60; 1400], at);
-                both[1].1.end.packet(ONE, &[0x60; 1400], at);
+                both[0].1.end.packet(TWO, &[0x60; LONGEST_PACKET], at);
+                both[1].1.end.packet(ONE, &[0x60; LONGEST_PACKET], at);
             }
             // Reads until something comes, as a guest's process does.
             let wait = Duration::from_micros(500);
@@ -697,7 +732,7 @@ mod unix {
         said.is(
             packets.iter().all(|p| *p >= 195),
             &format!(
-                "packets of 1400 bytes that came, of {given} each way: {packets:?}; frames not heard: \
+                "packets of {LONGEST_PACKET} bytes that came, of {given} each way: {packets:?}; frames not heard: \
                  {unheard}; the latest reading: {late} us; left out: {:?}",
                 both.iter().map(|(_, n)| n.end.counts()).collect::<Vec<_>>()
             ),
@@ -706,7 +741,7 @@ mod unix {
 
     /// The packets of one way's 2 MB, and the bytes of each.
     const BULK: u16 = 1429;
-    const LONG: usize = 1400;
+    const LONG: usize = LONGEST_PACKET;
     /// The kinds of packets, in their second byte.
     const TO_ONE: u8 = 1;
     const TO_ALL: u8 = 2;
