@@ -44,10 +44,13 @@
 use std::sync::Arc;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
-    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
-    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
+    RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
+    RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
+    RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps,
 };
+use reims_vgpu_video::codec::encode::nal::split_annex_b;
+use reims_vgpu_video::codec::vp9;
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::paravirt::{self, Decoded, EncoderConfig, LandedBy, Stream};
@@ -112,7 +115,7 @@ pub(crate) fn open<P: Platform>(
 ) -> Option<Arc<dyn GraphicsVideo<P>>> {
     let offers = vt::hardware_offers();
     if offers.is_empty() {
-        log::info!("hardware video: VideoToolbox decodes no H.264 or HEVC stream in hardware here");
+        log::info!("hardware video: VideoToolbox decodes no H.264, HEVC or VP9 in hardware here");
         return None;
     }
     let encoders = vt::encoder_offers(&runtime);
@@ -133,16 +136,18 @@ fn codec_of(codec: u32) -> Option<Codec> {
     match codec {
         RGFX_VIDEO_CODEC_H264 => Some(Codec::H264),
         RGFX_VIDEO_CODEC_HEVC => Some(Codec::Hevc),
+        RGFX_VIDEO_CODEC_VP9 => Some(Codec::Vp9),
         _ => None,
     }
 }
 
 /// The decoder list's entries of `offers`: one a codec, its profiles in ascending order, at the
-/// codec's top level (H.264's 6.2, HEVC's 6.2), the host answering none.
+/// codec's top level (6.2 of each), the host answering none.
 pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
     [
         (Codec::H264, paravirt::Codec::H264, H264_TOP_LEVEL),
         (Codec::Hevc, paravirt::Codec::Hevc, HEVC_TOP_LEVEL),
+        (Codec::Vp9, paravirt::Codec::Vp9, vp9::TOP_LEVEL),
     ]
     .into_iter()
     .filter_map(|(codec, listed, max_level)| {
@@ -181,17 +186,17 @@ pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Optio
 }
 
 /// A codec's row of `caps_of`'s table: the codec, its wire number, its top level, and each profile
-/// the caps name as its profile_idc and its bit.
+/// the caps name as its number and its bit.
 type CodecBits = (Codec, u32, u32, &'static [(u8, u32)]);
 
 /// The device's video caps of `offers` (module doc): a decode entry of each codec of which the
 /// host answers a profile the caps name (H.264's Baseline, Main and High; HEVC's Main and Main
-/// 10), those profiles' bits, the 4:2:0 formats the host answers (NV12 at 8 bits, P010 at 10) and
-/// the codec's top level, as the decoder list gives it. VideoToolbox answers no picture sizes, so
-/// an entry gives none: the paravirtual path reads an entry's sizes only for a decoder that lands
-/// parts of pictures, which this arm's do not.
+/// 10; VP9's 0 and 2), those profiles' bits, the 4:2:0 formats the host answers (NV12 at 8 bits,
+/// P010 at 10) and the codec's top level, as the decoder list gives it. VideoToolbox answers no
+/// picture sizes, so an entry gives none: the paravirtual path reads an entry's sizes only for a
+/// decoder that lands parts of pictures, which this arm's do not.
 pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
-    let bits: [CodecBits; 2] = [
+    let bits: [CodecBits; 3] = [
         (
             Codec::H264,
             RGFX_VIDEO_CODEC_H264,
@@ -207,6 +212,15 @@ pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
             RGFX_VIDEO_CODEC_HEVC,
             HEVC_TOP_LEVEL,
             &[(1, RGFX_VIDEO_HEVC_MAIN), (2, RGFX_VIDEO_HEVC_MAIN_10)],
+        ),
+        (
+            Codec::Vp9,
+            RGFX_VIDEO_CODEC_VP9,
+            vp9::TOP_LEVEL,
+            &[
+                (0, RGFX_VIDEO_VP9_PROFILE_0),
+                (2, RGFX_VIDEO_VP9_PROFILE_2),
+            ],
         ),
     ];
     bits.into_iter()
@@ -306,7 +320,8 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
     }
 }
 
-/// A session's VideoToolbox decoder, made for its parameter sets and the surfaces it lands in.
+/// A session's VideoToolbox decoder, made for its parameter sets, which VP9 has none of, and the
+/// surfaces it lands in.
 struct Session {
     decoder: Decoder,
     parameter_sets: Vec<u8>,
@@ -549,8 +564,9 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             bytes_per_row_alignment: BYTES_PER_ROW_ALIGNMENT,
             plane_alignment: PLANE_ALIGNMENT,
         };
+        let codec = self.codec;
         let session = self.session(parameter_sets, destination)?;
-        let units = reims_vgpu_video::codec::encode::nal::split_annex_b(au);
+        let units = units_of(codec, au);
         let Some(picture) = session.decoder.decode(&units).map_err(decode_error)? else {
             return Ok(Decoded::Skipped);
         };
@@ -600,7 +616,7 @@ impl<P: Platform> VtGuestDecoder<P> {
         if !parameter_sets.is_empty() && parameter_sets != self.parameter_sets {
             self.parameter_sets = parameter_sets.to_vec();
         }
-        if self.parameter_sets.is_empty() {
+        if self.parameter_sets.is_empty() && self.codec != Codec::Vp9 {
             return Err(VideoError::BadData("no parameter sets yet".to_owned()));
         }
         let same = (self.session.as_ref()).is_some_and(|s| {
@@ -613,9 +629,9 @@ impl<P: Platform> VtGuestDecoder<P> {
                 self.fail_makes -= 1;
                 return Err(VideoError::Malfunction("a test failed the make".to_owned()));
             }
-            let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&self.parameter_sets);
+            let sets = split_annex_b(&self.parameter_sets);
             let decoder =
-                Decoder::new(self.codec, &units, &destination, true).map_err(make_error)?;
+                Decoder::new(self.codec, &sets, &destination, true).map_err(make_error)?;
             self.session = Some(Session {
                 decoder,
                 parameter_sets: self.parameter_sets.clone(),
@@ -625,6 +641,15 @@ impl<P: Platform> VtGuestDecoder<P> {
         self.session
             .as_mut()
             .ok_or_else(|| VideoError::Malfunction("no session".to_owned()))
+    }
+}
+
+/// The units a decoder of `codec` takes `sample` as: its NAL units, which come in Annex B, or a
+/// VP9 sample, which comes as it is, whole.
+fn units_of(codec: Codec, sample: &[u8]) -> Vec<&[u8]> {
+    match codec {
+        Codec::H264 | Codec::Hevc => split_annex_b(sample),
+        Codec::Vp9 => vec![sample],
     }
 }
 

@@ -8,17 +8,18 @@
 #
 # Runs on a Mac, under the system's bash 3.2 as well (an empty array is
 # expanded as `${a[@]+"${a[@]}"}`), with x264, x265 and ffmpeg as test
-# oracles only: x264 and x265 write the test streams and ffmpeg decodes them
-# in software for the reference MD5 of each frame; x265's own reconstruction
-# (--recon) is a second reference for its streams, which hevc-check.sh says
-# why. None is linked into anything, and nothing they write is committed: it
+# oracles only: x264, x265 and ffmpeg's libvpx write the test streams and
+# ffmpeg decodes them in software for the reference MD5 of each frame; x265's
+# own reconstruction (--recon) is a second reference for its streams, which
+# hevc-check.sh says why. None is linked into anything, and nothing they write is committed: it
 # all stays under build/.
 #
 # The streams are those of h264-check.sh and hevc-check.sh of each profile,
 # chroma format and depth the host arm offers (graphics::videotoolbox in
 # reims-vgpu): H.264 Baseline, Main and High at 8 bits and High 10, and HEVC
-# Main, Main 10 and Main 4:2:2 10, with those scripts' encoder options. Each
-# is decoded by a session that requires the hardware decoder
+# Main, Main 10 and Main 4:2:2 10, with those scripts' encoder options; and
+# VP9's Profile 0 and Profile 2 at 10 bits, with libvpx's hidden frames in
+# superframes. Each is decoded by a session that requires the hardware decoder
 # (videotoolbox::decoder's ignored test), into the format the guest's own
 # decoder asks for it (`420v`, `x420`, `x422`), and every picture's MD5, over
 # its two planes' rows, must be one of ffmpeg's frames' (NV12, P010, P210):
@@ -75,6 +76,10 @@ streams=(
   "hevc-main10-4k|hevc|3840x2160|30|10|420|testsrc2|--preset faster --bframes 3"
   "hevc-main422-10-720p|hevc|1280x720|30|10|422|testsrc2|--preset fast --profile main422-10 --bframes 3 --ref 3"
   "hevc-main422-10-1366x766-ctu16|hevc|1366x766|20|10|422|testsrc2|--preset fast --profile main422-10 --ctu 16 --bframes 2 --tskip"
+  "vp9-1080p|vp9|1920x1080|90|8|420|testsrc2|-b:v 6M -g 48 -tile-columns 2 -row-mt 1 -cpu-used 4"
+  "vp9-852x480|vp9|852x480|90|8|420|mandelbrot|-b:v 1M -g 300 -cpu-used 4"
+  "vp9-4k|vp9|3840x2160|20|8|420|testsrc2|-b:v 16M -tile-columns 2 -row-mt 1 -cpu-used 6"
+  "vp9-10bit-1080p|vp9|1920x1080|60|10|420|testsrc2|-b:v 6M -tile-columns 2 -row-mt 1 -cpu-used 4"
 )
 
 # The CoreVideo format a guest's decoder asks for CHROMA at BITS, and the
@@ -87,13 +92,22 @@ formats() {
   esac
 }
 
+# The extension of a stream of CODEC.
+extension() {
+  case $1 in
+    h264) echo 264 ;;
+    hevc) echo 265 ;;
+    vp9) echo ivf ;;
+  esac
+}
+
 # The stream NAME, its ffmpeg reference and, for x265's, its
 # reconstruction's; a stream that is not made is a FAIL, and leaves no file
 # a later run would take.
 encode() {
   local name=$1 codec=$2 size=$3 frames=$4 bits=$5 chroma=$6 kind=$7 opts=$8
-  local ext=264 pix=yuv${chroma}p
-  [[ $codec == hevc ]] && ext=265
+  local ext pix=yuv${chroma}p
+  ext=$(extension "$codec")
   (( bits > 8 )) && pix=yuv${chroma}p${bits}le
   local stream=$out/$name.$ext
   read -r _ pix_out <<<"$(formats "$chroma" "$bits")"
@@ -106,6 +120,10 @@ encode() {
       ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "$(source_filter "$kind" "$size")" \
           -frames:v "$frames" -pix_fmt "$pix" -strict -1 -f yuv4mpegpipe - |
         x264 --quiet --demuxer y4m ${depth[@]+"${depth[@]}"} $opts -o "$out/$name.part" - 2> /dev/null ||
+        return 1
+    elif [[ $codec == vp9 ]]; then
+      ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "$(source_filter "$kind" "$size")" \
+          -frames:v "$frames" -pix_fmt "$pix" -c:v libvpx-vp9 $opts -f ivf "$out/$name.part" ||
         return 1
     else
       local depth=()
@@ -154,8 +172,7 @@ for entry in "${streams[@]}"; do
     continue
   fi
   read -r format _ <<<"$(formats "$chroma" "$bits")"
-  stream=$out/$name.264
-  [[ $codec == hevc ]] && stream=$out/$name.265
+  stream=$out/$name.$(extension "$codec")
   n=$(wc -l < "$out/$name.ref" | tr -d ' ')
   if decode "$name" "$stream" "$format" "$out/$name.ref"; then
     echo "PASS $name ($format): $n frames match ffmpeg's"

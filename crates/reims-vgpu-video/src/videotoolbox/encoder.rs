@@ -422,9 +422,9 @@ impl Encoder {
         let signed = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
         let specification = hardware_required()?;
         let attributes = source_attributes(s.input_format(), s.width, s.height)?;
-        let record_key = string(match codec {
-            Codec::H264 => "avcC",
-            Codec::Hevc => "hvcC",
+        let record_key = string(match s.profile.codec() {
+            EncodeCodec::H264 => "avcC",
+            EncodeCodec::Hevc => "hvcC",
         })?;
         let shared = Arc::<Shared>::default();
         let refcon = Arc::into_raw(Arc::clone(&shared));

@@ -1,8 +1,8 @@
 //! The harness's leg on a Mac host's card: the rt platform, the guest's RAM as QEMU gives the
 //! device on a Mac (anonymous memory, `decode::surface_pages::guest_ram::guest_ram`), and
 //! VideoToolbox's arm (`graphics::videotoolbox`), whose hardware decoder decodes each picture
-//! and whose GPU copy writes it into the surface the guest lent. The stream is H.264 High
-//! ([`Stream::h264_high`]), since VideoToolbox decodes no VP9 here. The run's clock is the
+//! and whose GPU copy writes it into the surface the guest lent. The streams are H.264 High
+//! ([`Stream::h264_high`]) and VP9 Profile 0 ([`Stream::vp9_profile_0`]). The run's clock is the
 //! platform's, real time. Opt-in (`#[ignore]`): run on a Mac host, holding its GPU, as
 //!
 //! ```sh
@@ -32,9 +32,9 @@ use super::super::vt::VtBackend;
 use super::{CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, host_of, run, seeds};
 use crate::platform::ApiPlatform as _;
 
-/// A rig on the rt platform's device and VideoToolbox's arm, and what it keeps alive; the test
-/// fails where the host's VideoToolbox decodes nothing in hardware.
-fn rig() -> (Rig, Box<dyn Any>) {
+/// A rig of `codec` on the rt platform's device and VideoToolbox's arm, and what it keeps alive;
+/// the test fails where the host's VideoToolbox decodes nothing in hardware.
+fn rig(codec: Codec) -> (Rig, Box<dyn Any>) {
     let platform = crate::rt_test_end::platform();
     let device = platform.system_default_device().expect("an rt device");
     let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
@@ -54,7 +54,7 @@ fn rig() -> (Rig, Box<dyn Any>) {
         device.clone_ref(),
         Arc::clone(&runtime),
     );
-    let host = host_of(Codec::H264, Arc::new(backend), Arc::clone(&runtime));
+    let host = host_of(codec, Arc::new(backend), Arc::clone(&runtime));
     let name = &device.facts().name;
     let rig = Rig {
         host,
@@ -69,36 +69,43 @@ fn rig() -> (Rig, Box<dyn Any>) {
     (rig, Box::new((dec, ram, device, platform)))
 }
 
-/// Plays the stream under `schedule` for `frames` frames.
-fn played(frames: Option<usize>, schedule: Schedule) -> Run {
+/// The streams the leg plays.
+fn streams() -> [Stream; 2] {
+    [Stream::h264_high(), Stream::vp9_profile_0()]
+}
+
+/// Plays `stream` under `schedule` for `frames` frames.
+fn played(stream: &Stream, frames: Option<usize>, schedule: Schedule) -> Run {
     crate::entry::run(|| {
-        let (rig, keep) = rig();
-        let played = run(&rig, &Stream::h264_high(), frames, schedule);
+        let (rig, keep) = rig(stream.codec);
+        let played = run(&rig, stream, frames, schedule);
         drop(rig);
         drop(keep);
         played
     })
 }
 
-/// With no delay, each of the stream's pictures lands in the surface the guest lent as ffmpeg
-/// decodes it, each by the GPU's copy from the hardware decoder's picture, and every rule is
+/// With no delay, each of a stream's pictures lands in the surface the guest lent as ffmpeg or
+/// libvpx decodes it, each by the GPU's copy from the hardware decoder's picture, and every rule is
 /// kept.
 #[test]
 #[ignore = "needs VideoToolbox's hardware decoder and the GPU: run on a Mac host"]
 fn every_picture_lands_as_the_stream_has_it() {
-    let played = played(None, Schedule::new());
-    played.assert_kept();
-    let frames = played.frames.len();
-    assert_eq!(frames, Stream::h264_high().samples.len());
-    for frame in &played.frames {
-        assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+    for stream in streams() {
+        let played = played(&stream, None, Schedule::new());
+        played.assert_kept();
+        let frames = played.frames.len();
+        assert_eq!(frames, stream.samples.len());
+        for frame in &played.frames {
+            assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+        }
+        assert_eq!(
+            played.reached(Point::WriteWait),
+            frames,
+            "a GPU copy for each picture: {}",
+            played.report()
+        );
     }
-    assert_eq!(
-        played.reached(Point::WriteWait),
-        frames,
-        "a GPU copy for each picture: {}",
-        played.report()
-    );
 }
 
 /// Each point's seeds' runs, a few frames each: every picture the stream's and every rule kept.
@@ -106,10 +113,10 @@ fn every_picture_lands_as_the_stream_has_it() {
 #[ignore = "needs VideoToolbox's hardware decoder and the GPU: run on a Mac host"]
 fn seeded_delays_keep_the_rules() {
     let menu = [0, 0, 0, 1, 40, 300, 1_500].map(Duration::from_millis);
-    for point in Point::ALL {
+    for (stream, point) in (streams().iter()).flat_map(|s| Point::ALL.map(|point| (s, point))) {
         for seed in seeds(&[1, 2]) {
             let schedule = Schedule::seeded(seed, point, 8, &menu);
-            let played = played(Some(8), schedule);
+            let played = played(stream, Some(8), schedule);
             played.assert_kept();
             for frame in &played.frames {
                 assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());

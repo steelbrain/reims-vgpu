@@ -17,9 +17,9 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
 use reims_vgpu_graphics::wire::{
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
-    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
-    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
+    RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
+    RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RgfxVideoCodecCaps,
 };
 
 use reims_vgpu_video::codec::encode::{
@@ -39,7 +39,7 @@ use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
     GuestEncoder as _, GuestOutput, IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy,
     VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, declines, decode_error, decoder_list, encode,
-    make_error, plane_copies,
+    make_error, plane_copies, units_of,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -91,6 +91,15 @@ fn the_decoder_list_names_what_the_host_answers() {
             max_level: 186,
         }]
     );
+    let offers = [offer(Codec::Vp9, 0, 1, 8), offer(Codec::Vp9, 2, 1, 10)];
+    assert_eq!(
+        decoder_list(&offers),
+        [paravirt::Decoder {
+            codec: paravirt::Codec::Vp9,
+            profiles: vec![0, 2],
+            max_level: 62,
+        }]
+    );
 }
 
 /// The caps hold a decode entry of each codec of which the host answers a profile the caps name,
@@ -105,6 +114,8 @@ fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
         offer(Codec::H264, 110, 1, 10),
         offer(Codec::Hevc, 2, 1, 10),
         offer(Codec::Hevc, 4, 2, 10),
+        offer(Codec::Vp9, 0, 1, 8),
+        offer(Codec::Vp9, 2, 1, 10),
     ];
     let entry = |codec, profiles, max_level, formats| RgfxVideoCodecCaps {
         codec,
@@ -130,6 +141,12 @@ fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
                 186,
                 RGFX_VIDEO_FORMAT_P010
             ),
+            entry(
+                RGFX_VIDEO_CODEC_VP9,
+                RGFX_VIDEO_VP9_PROFILE_0 | RGFX_VIDEO_VP9_PROFILE_2,
+                62,
+                RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010
+            ),
         ]
     );
     let alone = [offer(Codec::H264, 110, 1, 10), offer(Codec::Hevc, 4, 2, 10)];
@@ -138,13 +155,15 @@ fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
 
 /// A stream of a profile, chroma format and depth the host answers is taken; one of a depth,
 /// chroma format or profile it answers none of, of its codec, is declined, saying so: HEVC's
-/// range extensions profile at 4:2:0, 8 bits, with Main answered at those.
+/// range extensions profile at 4:2:0, 8 bits, with Main answered at those, and VP9's Profile 2 at
+/// 12 bits, with it answered at 10.
 #[test]
 fn a_stream_the_host_answers_none_of_is_declined() {
     let offers = [
         offer(Codec::H264, 100, 1, 8),
         offer(Codec::Hevc, 1, 1, 8),
         offer(Codec::Hevc, 4, 2, 10),
+        offer(Codec::Vp9, 2, 1, 10),
     ];
     let h264 = |chroma, bits| stream(paravirt::Codec::H264, 100, chroma, bits);
     assert_eq!(declines(&offers, Codec::H264, &h264(1, 8)), None);
@@ -156,6 +175,20 @@ fn a_stream_the_host_answers_none_of_is_declined() {
     assert_eq!(declines(&offers, Codec::Hevc, &hevc(4, 2, 10)), None);
     let why = declines(&offers, Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
     assert!(why.contains("profile 4, chroma format 1"), "{why}");
+    let vp9 = |bits| stream(paravirt::Codec::Vp9, 2, 1, bits);
+    assert_eq!(declines(&offers, Codec::Vp9, &vp9(10)), None);
+    let why = declines(&offers, Codec::Vp9, &vp9(12)).expect("declined");
+    assert!(why.contains("at 12 and 12 bits"), "{why}");
+}
+
+/// An H.264 or HEVC sample goes to VideoToolbox by its NAL units, and a VP9 one whole, though its
+/// bytes may hold what reads as a start code.
+#[test]
+fn a_vp9_sample_goes_to_videotoolbox_whole() {
+    let sample = [0x82, 0, 0, 0, 1, 0x49, 0, 0, 1, 0x83];
+    assert_eq!(units_of(Codec::Vp9, &sample), [&sample[..]]);
+    let units: [&[u8]; 2] = [&[0x49], &[0x83]];
+    assert_eq!(units_of(Codec::Hevc, &sample[1..]), units);
 }
 
 /// The arm asks its output buffers in the pictures' own alignments, rows of 64 bytes and planes of
@@ -431,6 +464,7 @@ fn parameter_set(codec: Codec, unit: &[u8]) -> bool {
     match codec {
         Codec::H264 => matches!(first & 0x1f, 7 | 8),
         Codec::Hevc => matches!((first >> 1) & 0x3f, 32..=34),
+        Codec::Vp9 => false,
     }
 }
 
@@ -519,6 +553,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
     let aus: Vec<Vec<&[u8]>> = match codec {
         Codec::H264 => h264::nal::access_units(&stream),
         Codec::Hevc => hevc::nal::access_units(&stream),
+        Codec::Vp9 => unreachable!("no name of a VP9 stream"),
     }
     .into_iter()
     .map(|au| {
@@ -678,6 +713,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
     let first: Vec<&[u8]> = match codec {
         Codec::H264 => h264::nal::access_units(&stream),
         Codec::Hevc => hevc::nal::access_units(&stream),
+        Codec::Vp9 => unreachable!("no name of a VP9 stream"),
     }
     .into_iter()
     .map(|au| {
@@ -775,6 +811,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     let aus: Vec<Vec<&[u8]>> = match codec {
         Codec::H264 => h264::nal::access_units(&stream),
         Codec::Hevc => hevc::nal::access_units(&stream),
+        Codec::Vp9 => unreachable!("no name of a VP9 stream"),
     }
     .into_iter()
     .map(|au| {

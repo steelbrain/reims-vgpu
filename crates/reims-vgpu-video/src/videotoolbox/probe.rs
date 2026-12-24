@@ -1,8 +1,8 @@
 //! What the host's hardware decoders take ([`hardware_offers`]): for each profile, bit depth and
 //! chroma format the arm would list, a session that requires the hardware decoder, made for a
-//! stream of parameter sets written here (a 64x64 picture's), is the host's answer. VideoToolbox
-//! has no list of its decoders' profiles; a session it refuses is a stream it does not decode in
-//! hardware.
+//! stream of parameter sets written here (a 64x64 picture's; a VP9 stream has none), is the
+//! host's answer. VideoToolbox has no list of its decoders' profiles; a session it refuses is a
+//! stream it does not decode in hardware.
 
 use crate::codec::encode::bits::BitWriter;
 use crate::codec::encode::hevc::{Pps, Sps, Tools, Vui};
@@ -16,7 +16,7 @@ use super::{Codec, Decoder, Destination};
 pub struct Offer {
     /// The codec.
     pub codec: Codec,
-    /// H.264's `profile_idc`, HEVC's `general_profile_idc`.
+    /// H.264's `profile_idc`, HEVC's `general_profile_idc`, VP9's `profile`.
     pub profile_idc: u8,
     /// `chroma_format_idc`: 1 for 4:2:0, 2 for 4:2:2.
     pub chroma_format_idc: u8,
@@ -24,9 +24,10 @@ pub struct Offer {
     pub bit_depth: u8,
 }
 
-/// The streams the arm would list: H.264's Baseline, Main and High at 8 bits and High 10, and
-/// HEVC's Main, Main 10 and Main 4:2:2 10, each 4:2:0 but the last.
-const CANDIDATES: [Offer; 7] = [
+/// The streams the arm would list: H.264's Baseline, Main and High at 8 bits and High 10, HEVC's
+/// Main, Main 10 and Main 4:2:2 10, and VP9's Profile 0 at 8 bits and Profile 2 at 10, each 4:2:0
+/// but HEVC's last.
+const CANDIDATES: [Offer; 9] = [
     offer(Codec::H264, 66, 1, 8),
     offer(Codec::H264, 77, 1, 8),
     offer(Codec::H264, 100, 1, 8),
@@ -34,6 +35,8 @@ const CANDIDATES: [Offer; 7] = [
     offer(Codec::Hevc, 1, 1, 8),
     offer(Codec::Hevc, 2, 1, 10),
     offer(Codec::Hevc, 4, 2, 10),
+    offer(Codec::Vp9, 0, 1, 8),
+    offer(Codec::Vp9, 2, 1, 10),
 ];
 
 const fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -65,27 +68,33 @@ pub fn hardware_offers() -> Vec<Offer> {
 const PROBE_SIZE: u32 = 64;
 
 /// The two-plane CoreVideo format a picture of `offer` lands in, as the guest's own decoder
-/// lands one (`paravirt`'s `Dpba`): video range, `420v`, `x420` or `x422`.
+/// lands one (`paravirt`'s `Dpba`): video range, `420v`, `x420` or `x422`; at the picture's size
+/// for VP9, whose session has it from there.
 fn destination(offer: &Offer) -> Destination {
     let format = match (offer.chroma_format_idc, offer.bit_depth) {
         (1, 8) => *b"420v",
         (1, _) => *b"x420",
         _ => *b"x422",
     };
+    let side = match offer.codec {
+        Codec::H264 | Codec::Hevc => 0,
+        Codec::Vp9 => PROBE_SIZE,
+    };
     Destination {
         pixel_format: FourCc(u32::from_be_bytes(format)),
-        width: 0,
-        height: 0,
+        width: side,
+        height: side,
         bytes_per_row_alignment: 64,
         plane_alignment: 256,
     }
 }
 
-/// The parameter sets of a stream of `offer`; `None` for one no writer here makes.
+/// The parameter sets of a stream of `offer`, none for VP9; `None` for one no writer here makes.
 pub(crate) fn parameter_sets(offer: &Offer) -> Option<Vec<Vec<u8>>> {
     match offer.codec {
         Codec::H264 => Some(h264_sets(offer)),
         Codec::Hevc => hevc_sets(offer),
+        Codec::Vp9 => Some(Vec::new()),
     }
 }
 
@@ -190,7 +199,7 @@ mod tests {
     use crate::codec::h264::nal::NalUnit;
 
     /// Each candidate's parameter sets are written: H.264's an SPS (7) and a PPS (8), HEVC's
-    /// a VPS (32), an SPS (33) and a PPS (34), each a NAL unit of its type.
+    /// a VPS (32), an SPS (33) and a PPS (34), each a NAL unit of its type, and VP9's none.
     #[test]
     fn every_candidate_has_its_parameter_sets() {
         for offer in CANDIDATES {
@@ -200,11 +209,13 @@ mod tests {
                 .map(|set| match offer.codec {
                     Codec::H264 => NalUnit::new(set).expect("a NAL unit").unit_type(),
                     Codec::Hevc => (set[0] >> 1) & 0x3f,
+                    Codec::Vp9 => unreachable!("VP9 has no parameter sets"),
                 })
                 .collect();
             let want: &[u8] = match offer.codec {
                 Codec::H264 => &[7, 8],
                 Codec::Hevc => &[32, 33, 34],
+                Codec::Vp9 => &[],
             };
             assert_eq!(types, want, "{offer:?}");
         }

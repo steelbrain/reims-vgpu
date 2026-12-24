@@ -1,14 +1,21 @@
-//! VideoToolbox's hardware decoders on a Mac host: a decoder session of an H.264 or HEVC stream
-//! ([`Decoder`]) whose pictures VideoToolbox lands in IOSurfaces of its own pool ([`PixelBuffer`]),
-//! which the host's arm then copies into the surfaces the guest lent.
+//! VideoToolbox's hardware decoders on a Mac host: a decoder session of an H.264, HEVC or VP9
+//! stream ([`Decoder`]) whose pictures VideoToolbox lands in IOSurfaces of its own pool
+//! ([`PixelBuffer`]), which the host's arm then copies into the surfaces the guest lent.
 //!
-//! - A session is made from the stream's parameter sets, NAL units without their start codes,
-//!   for a destination of the guest's own buffer attributes ([`Destination`]): its CoreVideo
+//! - A session is made from the stream's parameter sets, NAL units without their start codes, or
+//!   for VP9, which has none, from a `vpcC` record written here as the destination says, for a
+//!   destination of the guest's own buffer attributes ([`Destination`]): its CoreVideo
 //!   format, size, and row and plane alignments, so that a picture's planes lie as the guest's
 //!   surface's do. A session that requires the hardware decoder
 //!   (`kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder`) is refused where
 //!   the host has none for the stream, which is how the host answers what it decodes
 //!   ([`hardware_decodes`]).
+//! - VP9's decoder is supplemental: a process has it once it calls
+//!   `VTRegisterSupplementalVideoDecoderIfAvailable`, which the first question about VP9 does
+//!   ([`register_vp9`]). On an M3 Max with macOS 27.0.1 (**measured**), a session is refused
+//!   −12906 before that call and −8971 with no `vpcC`, and after it takes Profile 0 at 8 bits
+//!   and Profile 2 at 10 alone. A frame of another size than its session's fails −12909, and so
+//!   does each frame before the next key frame where one is missing or did not decode.
 //! - Each access unit is decoded synchronously, in decode order, with no temporal processing: a
 //!   picture comes out of each one that shows one, before [`Decoder::decode`] returns.
 //! - A picture holds its pixel buffer, and with it its IOSurface, until it goes; its surface's
@@ -20,6 +27,7 @@
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
+use std::sync::Once;
 
 use crate::core::fourcc::FourCc;
 
@@ -39,6 +47,8 @@ pub enum Codec {
     H264,
     /// HEVC, `hvc1`: parameter sets VPS, SPS and PPS.
     Hevc,
+    /// VP9, `vp09`: no parameter sets, and each sample whole, a frame or a superframe.
+    Vp9,
 }
 
 impl Codec {
@@ -47,6 +57,7 @@ impl Codec {
         match self {
             Self::H264 => ffi::kCMVideoCodecType_H264,
             Self::Hevc => ffi::kCMVideoCodecType_HEVC,
+            Self::Vp9 => ffi::kCMVideoCodecType_VP9,
         }
     }
 }
@@ -55,8 +66,21 @@ impl Codec {
 /// of the codec at all, whatever its profiles; a session of a stream says whether it decodes
 /// that stream's.
 pub fn hardware_decodes(codec: Codec) -> bool {
+    if codec == Codec::Vp9 {
+        register_vp9();
+    }
     // SAFETY: a plain query of a codec type, with no pointer.
     unsafe { ffi::VTIsHardwareDecodeSupported(codec.codec_type()) != 0 }
+}
+
+/// Has VideoToolbox list its VP9 decoder in this process, once, where the host has one (module
+/// doc).
+fn register_vp9() {
+    static ONCE: Once = Once::new();
+    // SAFETY: a plain call of a codec type, with no pointer.
+    ONCE.call_once(|| unsafe {
+        ffi::VTRegisterSupplementalVideoDecoderIfAvailable(ffi::kCMVideoCodecType_VP9);
+    });
 }
 
 /// What a session's pictures land in: the guest's output buffers' attributes (`Dpba`), so that
@@ -65,7 +89,8 @@ pub fn hardware_decodes(codec: Codec) -> bool {
 pub struct Destination {
     /// The CoreVideo pixel format: `420v`, `x420` and the like.
     pub pixel_format: FourCc,
-    /// The picture's width; 0 with a height of 0 asks the stream's own size.
+    /// The picture's width; 0 with a height of 0 asks the stream's own size, which a VP9 session,
+    /// made of no parameter sets, is not told: its destination says it.
     pub width: u32,
     /// The picture's height.
     pub height: u32,
@@ -190,6 +215,19 @@ fn string(text: &str) -> Result<Cf, VtError> {
         )
     };
     Cf::created(made).ok_or(VtError::new("CFStringCreateWithBytes", -1))
+}
+
+/// A `CFData` holding a copy of `bytes`.
+fn data(bytes: &[u8]) -> Result<Cf, VtError> {
+    // SAFETY: `bytes` is live for its length, which the call copies.
+    let made = unsafe {
+        ffi::CFDataCreate(
+            ptr::null(),
+            bytes.as_ptr(),
+            isize::try_from(bytes.len()).unwrap_or(isize::MAX),
+        )
+    };
+    Cf::created(made).ok_or(VtError::new("CFDataCreate", -1))
 }
 
 /// A `CFArray` of `values`, each retained by it.

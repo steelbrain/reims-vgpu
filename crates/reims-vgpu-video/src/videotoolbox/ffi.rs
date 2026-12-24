@@ -44,6 +44,8 @@ pub(super) const kIOSurfaceLockReadOnly: u32 = 1;
 pub(super) const kCMVideoCodecType_H264: u32 = u32::from_be_bytes(*b"avc1");
 /// `kCMVideoCodecType_HEVC`, `hvc1`.
 pub(super) const kCMVideoCodecType_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
+/// `kCMVideoCodecType_VP9`, `vp09`.
+pub(super) const kCMVideoCodecType_VP9: u32 = u32::from_be_bytes(*b"vp09");
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -138,6 +140,11 @@ unsafe extern "C" {
         the_dict: CFDictionaryRef,
         key: *const c_void,
     ) -> *const c_void;
+    pub(super) fn CFDataCreate(
+        allocator: CFAllocatorRef,
+        bytes: *const u8,
+        length: CFIndex,
+    ) -> CFDataRef;
     pub(super) fn CFDataGetLength(the_data: CFDataRef) -> CFIndex;
     pub(super) fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
     pub(super) fn CFStringCreateWithBytes(
@@ -158,6 +165,14 @@ unsafe extern "C" {
 
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
+    pub(super) fn CMVideoFormatDescriptionCreate(
+        allocator: CFAllocatorRef,
+        codec_type: u32,
+        width: i32,
+        height: i32,
+        extensions: CFDictionaryRef,
+        format_description_out: *mut CMFormatDescriptionRef,
+    ) -> OSStatus;
     pub(super) fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
         allocator: CFAllocatorRef,
         parameter_set_count: usize,
@@ -316,6 +331,7 @@ unsafe extern "C" {
     pub(super) static kVTCompressionPropertyKey_MaxFrameDelayCount: CFStringRef;
 
     pub(super) fn VTIsHardwareDecodeSupported(codec_type: u32) -> u8;
+    pub(super) fn VTRegisterSupplementalVideoDecoderIfAvailable(codec_type: u32);
     pub(super) fn VTDecompressionSessionCreate(
         allocator: CFAllocatorRef,
         video_format_description: CMFormatDescriptionRef,

@@ -5,8 +5,8 @@
 //!
 //! - **Its streams** are our own ([`Stream`]): libvpx's VP9 profile 0 stream of ffmpeg's
 //!   `testsrc2`, with each frame's MD5 over its NV12 planes as `vpxdec` decodes it, which the
-//!   video crate's VP9 tests read too; and, for a Mac host's arm, which decodes no VP9, x264's
-//!   H.264 High stream of the same source, with each frame's MD5 as ffmpeg decodes it
+//!   video crate's VP9 tests read too; and, for a Mac host's arm beside it, x264's H.264 High
+//!   stream of the same source, with each frame's MD5 as ffmpeg decodes it
 //!   ([`Stream::h264_high`]). Never a guest's.
 //! - **What it records** ([`Record`]): each message the guest sends the session and each the
 //!   session sends the guest (kind, frame, status, buffer, the surfaces lent and let go of
