@@ -1868,7 +1868,9 @@ mod tests {
             let f = screen::grab(&target, "mac", &ppm).unwrap();
             Picture::of(&f, &Cut::default()).unwrap()
         };
-        let content = server.show(&vm, 0, &grab(), (Some(4), None), false).unwrap();
+        let content = server
+            .show(&vm, 0, &grab(), (Some(4), None), false)
+            .unwrap();
         assert_eq!(content[0]["type"], "image");
         assert_eq!(content[0]["mimeType"], "image/png");
         assert_eq!(
