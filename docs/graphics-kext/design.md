@@ -7317,8 +7317,10 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   Apple and AMD settings do. Under NVIDIA's and Intel's, the
   renderer reorders each triangle's vertices itself, with a compute dispatch
   that rewrites the draw's indices before every draw of triangles under the
-  last-vertex convention, and a line keeps its first
-  vertex's flat value: gl_cases' provoking-line-last fails. Measured: a game of
+  last-vertex convention. A line then keeps its first vertex's flat value, and
+  under the first-vertex convention each triangle of a fan takes the fan's first
+  vertex's: gl_cases' provoking-line-last and provoking-fan-first fail (measured
+  on the M3 Max with a renderer given NVIDIA's, macOS 27.0.1). Measured: a game of
   about 770 draws a frame sends 770 such dispatches beside them (Xonotic, macOS
   26.7.2 on a Radeon 780M host). Measured: the M3 Max
   sends 1 and 0 to its encoder and passes every provoking case (macOS 27.0.1);
@@ -7343,10 +7345,12 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   runtime's `TriangleFillMode::Points`, `VK_POLYGON_MODE_POINT`), where the
   device has `fillModeNonSolid`, and `pointPolygons` on a portability-subset
   device; elsewhere it fills the triangle.
-- Whether the front and back faces' polygon modes, where they differ, are one:
-  AMD's settings draw both faces in the back's (read from the renderer), the
-  Apple ones each in its own (measured: the M3 Max passes gl_cases'
-  legacy-polygon-modes, and polygon-point-size, macOS 27.0.1).
+- Whether glPointSize counts for a polygon's points: under AMD's settings each
+  is one pixel, and under the Apple and NVIDIA's ones it has GL's size.
+  Measured by gl_cases' polygon-point-size on the M3 Max, with the renderer
+  given each vendor's settings (macOS 27.0.1). Front and back faces of
+  different polygon modes keep each its own under all three
+  (legacy-polygon-modes).
 - Whether texture uploads and mipmap generation take the renderer's other
   path (`gldModifyTexSubImage`, `gldGenerateTexMipmaps`): the Apple settings
   alone.
@@ -7387,7 +7391,8 @@ or an older one, says no, and its guests keep NVIDIA's settings. The renderer
 asks once a process, so an app that was running when its VM was saved keeps the
 settings it had, on whatever host the VM resumes: with AMD's on a device that
 draws no last vertex, its flat inputs come from the first, counted, with one
-line in the log.
+line in the log. What a program loses by AMD's settings is glPointSize under
+`glPolygonMode(GL_POINT)` alone; points drawn as points keep their size.
 
 Its arm64 guests get NVIDIA's settings, or Intel's on an
 Intel host. An arm64 guest on the M3 Max gets NVIDIA's

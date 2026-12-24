@@ -686,6 +686,13 @@ it's still slow or wrong with such a build, please tell us, with the log.
 A game that uses a tessellation shader and a geometry shader together still has its shapes worked
 out on the processor. macOS does that on a real Mac too.
 
+## In OpenGL, the corners of shapes drawn as points are one pixel wide
+
+Builds from December 25 on draw OpenGL apps in an Intel Mac guest with less work for your processor,
+where your GPU's driver can do it. An app that draws shapes as points with `glPolygonMode` and
+`GL_POINT` then gets one pixel for each corner, and `glPointSize` doesn't change that. Points an app
+draws as points keep their size.
+
 ## LuxMark's heaviest scenes stop with an error
 
 LuxMark renders 3D scenes with very large OpenCL programs. Builds from December 25 on run the
