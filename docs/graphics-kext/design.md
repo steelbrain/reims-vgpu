@@ -1349,6 +1349,17 @@ It was built in stages, which the sections are named after:
         comes as the app invalidates the session, whichever way the driver
         fails the frame. The driver cannot refuse such a session at its create
         either, which gets the same record for both depths and names NV12.
+      - **HLG frames have to name their transfer function.** For a Main 10
+        session of HLG (`HDRMetadataInsertionMode` Auto, which `AVAssetWriter`
+        gives too) VideoToolbox measures each frame in the app's process before
+        the plug-in gets it, and refuses one whose buffer carries neither HLG
+        nor PQ as `kCVImageBufferTransferFunctionKey`: every callback says
+        −12902 (`kVTParameterErr`), an `AVAssetWriter` fails with it, and the
+        guest's log has `VTHDRImageStatisticsGenerationSession` "signalled
+        err=-12902 at <>:765". Our driver is not asked. The same frames tagged
+        HLG are encoded on the hardware at 10 bits, and exports of an HLG clip
+        too; the software encoder takes both (**measured**, macOS 26.7.2 guest,
+        Radeon 780M host, 2026-12-24).
       - **The driver path is a link to the bundle.** The plug-in loads the
         driver the generation names, `AppleIntelSKLGraphicsVADriver.bundle`,
         from `/Library/GPUBundles` before `/System/Library/Extensions`, and
