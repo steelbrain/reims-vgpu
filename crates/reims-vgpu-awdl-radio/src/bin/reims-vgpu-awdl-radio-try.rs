@@ -9,7 +9,8 @@
 //! `two` 2 MB, then `two` sends as much back, and each sends a packet to a group twice a second. It
 //! ends after SECONDS, and says counts and times, and no address. `flood SOCKET SOCKET` has the first
 //! guest send all it can to a node that isn't there, and then to the second, and leave while the card
-//! still has some. `reach SOCKET CARD OTHER-CARD
+//! still has some. `as SOCKET ADDRESS` joins at an access point's address, and then sends it data.
+//! `reach SOCKET CARD OTHER-CARD
 //! HOST-ADDRESS`, as root, has a guest on the first card, and on the second a node that sends the
 //! host at that address, and another node, what a client of an access point's would. Each line begins
 //! with `TRY`; one that begins with `TRY RED` says what is not as it should be, and the program fails.
@@ -466,6 +467,11 @@ mod unix {
                 }
             }
         };
+        // No faster than the card is told of new ones.
+        let mut send = |number: u64, to: Address| {
+            std::thread::sleep(Duration::from_millis(80));
+            send(number, to)
+        };
         let many = (0..40).map(|n| send(n.into(), Address([2, 0x52, 0x56, 0x47, 1, n])));
         let many = many.filter(|h| *h == Some(false)).count();
         let again = send(40, TWO);
@@ -495,6 +501,38 @@ mod unix {
         drop((one, two));
         std::thread::sleep(Duration::from_secs(1));
         nodes(a, b, &mut said);
+        said.red
+    }
+
+    /// A guest that takes the place of the access point at `address`, and one that writes to it.
+    fn as_another(socket: &str, address: &str) -> u32 {
+        let mut said = Said { red: 0 };
+        let bytes = address.split(':').map(|b| u8::from_str_radix(b, 16));
+        let bytes: Vec<u8> = bytes.collect::<Result<_, _>>().expect("an address");
+        let address = Address(bytes.try_into().expect("an address"));
+        let answer = Guest::at(socket).join(address);
+        said.is(
+            answer == Some(Report::Refused),
+            &format!("a guest at an access point's address: {answer:?}"),
+        );
+        let mut guest = Guest::at(socket);
+        let joined = guest.join(ONE);
+        said.is(
+            matches!(joined, Some(Report::Joined(_))),
+            &format!("at its own: {joined:?}"),
+        );
+        for number in 0..5 {
+            guest.say(&Order::Send {
+                number,
+                one: true,
+                bytes: write_data(address, ONE, 1, &[0x60; 90]),
+            });
+        }
+        let mine = outcomes(&all(&mut guest, Duration::from_secs(1)));
+        said.is(
+            mine == (0, 5),
+            &format!("data for the access point: (heard, not) {mine:?}"),
+        );
         said.red
     }
 
@@ -849,6 +887,7 @@ mod unix {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let red = match args.first().map(String::as_str) {
             Some("talk") => talk(&args[1..]),
+            Some("as") if args.len() == 3 => as_another(&args[1], &args[2]),
             Some("flood") => flood(&args[1..]),
             Some("node") if args.len() == 4 => node(
                 &args[1],
@@ -905,7 +944,7 @@ mod unix {
                 eprintln!(
                     "usage: reims-vgpu-awdl-radio-try talk SOCKET SOCKET | hold SOCKET [6|44] | \
                      ask SOCKET | node SOCKET one|two SECONDS | \
-                     flood SOCKET SOCKET | \
+                     flood SOCKET SOCKET | as SOCKET ADDRESS | \
                      reach SOCKET CARD OTHER-CARD HOST-ADDRESS"
                 );
                 2

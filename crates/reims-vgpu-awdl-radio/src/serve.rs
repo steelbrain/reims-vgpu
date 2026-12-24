@@ -20,7 +20,7 @@ use reims_vgpu_awdl::template::Served;
 
 use crate::card::{Card, Interface, No, place, plan};
 use crate::check;
-use crate::gate;
+use crate::gate::{self, Often};
 use crate::host::{self, Seat};
 use crate::kernel::{self, Wifi, names};
 use crate::memory::{Found, Memory};
@@ -48,6 +48,13 @@ const AGAIN: u64 = 30_000_000;
 /// How long a guest or a user that asked whether the card can waits at the most, in microseconds: a
 /// try takes less, and the asker has to have its answer before it gives up ([`check`]).
 const ANSWERS: u64 = 17_000_000;
+
+/// How often the addresses in reach that are no node's are looked up again, in microseconds.
+const LOOKS_AROUND: u64 = 10_000_000;
+/// How often a guest gets the radio, in microseconds, and how many times at once: each has the card
+/// make and delete two interfaces.
+const JOINS: u64 = 3_000_000;
+const JOINS_AT_ONCE: u64 = 6;
 
 /// The file of what was found out about the cards.
 const CARDS: &str = "cards";
@@ -92,6 +99,8 @@ struct InUse {
     seat: Option<Seat>,
     station: Option<Interface>,
     mhz: u32,
+    /// When the addresses in reach were looked up.
+    around: u64,
 }
 
 /// Why there is no radio.
@@ -167,6 +176,7 @@ struct Service {
     start: Instant,
     /// Since when there is no guest.
     alone: u64,
+    joins: Often,
     /// How many times in a row the host's connection went away because of the link.
     costs: u32,
     /// Why there was no radio for a guest, as the log last said so: a guest asks every few seconds.
@@ -229,6 +239,7 @@ pub fn run(given: Given) -> io::Result<()> {
         counts: Counts::default(),
         start: now(),
         alone: 0,
+        joins: Often::new(JOINS, JOINS_AT_ONCE),
         costs: 0,
         no: String::new(),
     };
@@ -691,15 +702,26 @@ impl Service {
         if self.radio.is_some() || self.work.is_some() {
             return Report::Busy;
         }
-        if !gate::is_guests(address, &kernel::addresses()) {
+        let around = Wifi::new().and_then(|mut wifi| wifi.networks());
+        let Ok(around) = around else {
+            self.say_no("the host's Wi-Fi can't be asked");
+            return Report::Busy;
+        };
+        if !gate::is_guests(address, &[around, kernel::addresses(true)].concat()) {
             self.say_no("its address is not one for a VM's");
             return Report::Refused;
         }
         let made = self.place(channels, true).and_then(|place| {
             let (card, mhz, channel) = (place.card.clone(), place.mhz, place.channel);
             let station = trial::station(&card, &place.there);
-            let radio = Radio::make(place, address, &self.given.packets, self.now());
-            let radio = radio.map_err(passing("the Wi-Fi card doesn't take the direct link"))?;
+            let now = self.now();
+            if !self.joins.may(now) {
+                return Err(Why::Now("it is asked for too often".into()));
+            }
+            let radio = Radio::make(place, address, &self.given.packets, now);
+            let mut radio =
+                radio.map_err(passing("the Wi-Fi card doesn't take the direct link"))?;
+            radio.look_around();
             let seat = Seat::of(card.number);
             let used = InUse {
                 radio,
@@ -707,6 +729,7 @@ impl Service {
                 seat,
                 station,
                 mhz,
+                around: now,
             };
             Ok((used, channel))
         });
@@ -752,7 +775,7 @@ impl Service {
             return Some(false);
         };
         let to = gate::passes(&frame.bytes, radio.address);
-        if to.is_none_or(|to| to.is_group() == frame.one) {
+        if to.is_none_or(|to| to.is_group() == frame.one || !radio.is_node(to)) {
             count(
                 &mut self.counts.refused,
                 "a VM's frame that is not the link's",
@@ -895,9 +918,11 @@ impl Service {
                     count(&mut self.counts.long, "frames longer than the link has");
                     continue;
                 }
-                if let Some(from) = from.and_then(|a| a.try_into().ok()) {
-                    radio.near.heard(Address(from), got.signal, now);
-                    radio.heard(Address(from));
+                if let Some(from) = from.and_then(|a| a.try_into().ok()).map(Address)
+                    && radio.is_node(from)
+                {
+                    radio.near.heard(from, got.signal, now);
+                    radio.heard(from);
                 }
                 Report::Heard {
                     ago: got.time.map_or(0, |time| radio.stamp.ago(time, now)),
@@ -915,7 +940,7 @@ impl Service {
     /// Whether the radio is still what it was, on an event of the host's Wi-Fi's and now and then.
     fn look(&mut self, changed: bool) {
         let now = self.now();
-        let Some(InUse { radio, .. }) = &mut self.radio else {
+        let Some(InUse { radio, around, .. }) = &mut self.radio else {
             return;
         };
         if !changed && now.saturating_sub(radio.looked) < LOOKS {
@@ -923,6 +948,10 @@ impl Service {
         }
         radio.looked = now;
         radio.count_the_lost(now);
+        if now.saturating_sub(*around) >= LOOKS_AROUND {
+            *around = now;
+            radio.look_around();
+        }
         let stands = radio.stands(now);
         match radio.cost_the_connection(now) {
             Some(true) if stands.is_err() => self.costs = self.costs.saturating_add(1),

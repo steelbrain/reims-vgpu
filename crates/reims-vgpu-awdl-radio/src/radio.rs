@@ -7,8 +7,8 @@ use reims_vgpu_awdl::Address;
 
 use crate::card::{Card, Interface, STATION, keeps};
 use crate::flights::{Flight, Flights};
-use crate::gate;
-use crate::kernel::Wifi;
+use crate::gate::{self, Often};
+use crate::kernel::{self, Wifi};
 use crate::near::Near;
 use crate::pace::{Frame, Pace};
 use crate::packet::Packets;
@@ -30,6 +30,10 @@ const FEW: usize = 2;
 const LATE: u64 = 100_000;
 /// How often such a node gets a frame still, in microseconds.
 const ASKS: u64 = 200_000;
+/// How often the card is told of a new node, in microseconds, and of how many at once: each has it
+/// do something, and a guest could name another with each frame.
+const NEW: u64 = 50_000;
+const NEW_AT_ONCE: u64 = 16;
 /// How long the host's connection may be away, in microseconds, before the card is asked whether
 /// it still works. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
@@ -133,6 +137,10 @@ pub struct Radio {
     /// The guest's address, which both have.
     pub address: Address,
     known: Vec<Known>,
+    new: Often,
+    /// The addresses that are no node's of the link's: the host's own, and those of the access
+    /// points in reach, the one it is connected to among them.
+    others: Vec<Address>,
     /// The nodes heard of late.
     pub near: Near,
     /// The frames the card has.
@@ -177,6 +185,8 @@ impl Radio {
             listener,
             address,
             known: Vec::new(),
+            new: Often::new(NEW, NEW_AT_ONCE),
+            others: Vec::new(),
             near: Near::default(),
             flights: Flights::default(),
             pace: Pace::default(),
@@ -196,6 +206,9 @@ impl Radio {
         if let Some(known) = self.known.iter_mut().find(|k| k.address == to) {
             known.used = now;
             return Ok(());
+        }
+        if !self.new.may(now) {
+            return Err(io::Error::other("they are too many in too short a time"));
         }
         if self.known.len() >= MOST_KNOWN {
             self.forget_one()?;
@@ -277,6 +290,19 @@ impl Radio {
             k.outcome(heard);
             k.late = now.saturating_sub(flight.since) >= LATE;
         });
+    }
+
+    /// Finds out whose addresses are no node's.
+    pub fn look_around(&mut self) {
+        match self.wifi.networks() {
+            Ok(networks) => self.others = [networks, kernel::addresses(false)].concat(),
+            Err(e) => log::warn!("the networks in reach are not known: {e}"),
+        }
+    }
+
+    /// Whether an address may be a node's of the link's.
+    pub fn is_node(&self, address: Address) -> bool {
+        !self.others.contains(&address)
     }
 
     /// The first number no node has.

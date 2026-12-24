@@ -12,10 +12,39 @@ const KINDS: [u8; 2] = [0xd0, 0x08];
 const AHEAD: u64 = 250_000;
 
 /// Whether an address is one a guest can be on the air with: one node's, made by software, and
-/// none of `hosts`, the host's own. A maker's address would be some other device's.
-pub fn is_guests(address: Address, hosts: &[Address]) -> bool {
+/// none of those `taken` by the host itself or by an access point in reach, whose place it would
+/// take for the devices around. A maker's address would be some other device's.
+pub fn is_guests(address: Address, taken: &[Address]) -> bool {
     let [first, ..] = address.0;
-    address.is_one_node() && first & 2 != 0 && !hosts.contains(&address)
+    address.is_one_node() && first & 2 != 0 && !taken.contains(&address)
+}
+
+/// How often something may be done.
+#[derive(Clone, Copy, Debug)]
+pub struct Often {
+    /// The microseconds between two in the long run, and how many may be so at once.
+    every: u64,
+    burst: u64,
+    /// When all so far are paid for.
+    paid: u64,
+}
+
+impl Often {
+    /// Once in `every` microseconds, and `burst` times at once.
+    pub fn new(every: u64, burst: u64) -> Often {
+        let paid = 0;
+        Often { every, burst, paid }
+    }
+
+    /// Whether it may be done at `now`. It counts then.
+    pub fn may(&mut self, now: u64) -> bool {
+        let paid = self.paid.max(now).saturating_add(self.every);
+        let may = paid <= now.saturating_add(self.every.saturating_mul(self.burst));
+        if may {
+            self.paid = paid;
+        }
+        may
+    }
 }
 
 /// Whom `bytes` is for, where the guest at `own` may send it: a whole frame of the link's, from
@@ -235,6 +264,15 @@ mod tests {
         assert!(!is_guests(Address([0, 0x25, 0, 1, 2, 3]), &[]));
         assert!(!is_guests(Address::ALL, &[]));
         assert!(!is_guests(Address([0; 6]), &[]));
+    }
+
+    #[test]
+    fn what_is_limited_is_done_so_often() {
+        let mut often = Often::new(50_000, 16);
+        assert_eq!((0..100).filter(|_| often.may(5)).count(), 16);
+        let more = (5..10_000_000).step_by(100).filter(|now| often.may(*now));
+        assert!((199..=200).contains(&more.count()));
+        assert_eq!((0..100).filter(|_| often.may(60_000_000)).count(), 16);
     }
 
     #[test]

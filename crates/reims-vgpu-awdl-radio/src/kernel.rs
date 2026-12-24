@@ -9,7 +9,7 @@ use std::time::Duration;
 use reims_vgpu_awdl::Address;
 
 use crate::attributes::{Attributes, number, read};
-use crate::card::{Card, GROUP_OWNER, Interface, LISTENER, attribute};
+use crate::card::{Card, GROUP_OWNER, Interface, LISTENER, STATION, attribute};
 use crate::netlink::{LIST, Socket};
 
 /// The commands sent (NL80211_CMD_*).
@@ -22,6 +22,7 @@ mod command {
     pub const NEW_STATION: u8 = 19;
     pub const DEL_STATION: u8 = 20;
     pub const SET_BSS: u8 = 25;
+    pub const GET_SCAN: u8 = 32;
     pub const TRIGGER_SCAN: u8 = 33;
     pub const NEW_SCAN_RESULTS: u8 = 34;
     pub const SCAN_ABORTED: u8 = 35;
@@ -36,6 +37,7 @@ mod given {
     pub const STA_LISTEN_INTERVAL: u16 = 18;
     pub const STA_SUPPORTED_RATES: u16 = 19;
     pub const SCAN_FREQUENCIES: u16 = 44;
+    pub const BSS: u16 = 47;
     pub const SSID: u16 = 52;
     pub const STA_FLAGS2: u16 = 67;
     pub const AP_ISOLATE: u16 = 96;
@@ -66,9 +68,12 @@ const RATES: [u8; 8] = [0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108];
 /// The group's name, which its beacon leaves out. Wi-Fi Direct's all begin so.
 const NAME: &[u8] = b"DIRECT-";
 
+/// What the names of the service's interfaces begin with.
+const OURS: &str = "rvg-awdl";
+
 /// The two interfaces' names on the card numbered `card`: the group owner's and the listener's.
 pub fn names(card: u32) -> [String; 2] {
-    [format!("rvg-awdl{card}"), format!("rvg-awdlmon{card}")]
+    [format!("{OURS}{card}"), format!("{OURS}mon{card}")]
 }
 
 /// The messages after which the interface numbered `index` passes nothing, in or out, whatever the
@@ -352,6 +357,25 @@ impl Wifi {
         }
     }
 
+    /// The addresses of the access points that the host's interfaces heard of late, those they are
+    /// connected to among them. It asks for what the kernel knows, and has no card listen for it.
+    ///
+    /// # Errors
+    /// The kernel's.
+    pub fn networks(&mut self) -> io::Result<Vec<Address>> {
+        let mut found = Vec::new();
+        for i in self.interfaces()? {
+            let (STATION, Some(index)) = (i.kind, i.index) else {
+                continue;
+            };
+            let a = Attributes::default().number(attribute::IFINDEX, index);
+            // One that is down has heard none.
+            let answers = self.ask(command::GET_SCAN, LIST, &a).unwrap_or_default();
+            found.extend(answers.iter().filter_map(|a| access_point(a)));
+        }
+        Ok(found)
+    }
+
     /// Deletes one of the service's interfaces, by its number.
     ///
     /// # Errors
@@ -360,6 +384,19 @@ impl Wifi {
         let a = Attributes::default().number(attribute::IFINDEX, index);
         self.ask(command::DEL_INTERFACE, 0, &a).map(drop)
     }
+}
+
+/// The access point's address in one of a scan's answers. None for one that is only what this
+/// service makes, on another card or computer: a guest is there, which is a node of the link's.
+fn access_point(answer: &[u8]) -> Option<Address> {
+    const BSSID: u16 = 1; // NL80211_BSS_BSSID
+    const BEACON_INTERVAL: u16 = 4; // NL80211_BSS_BEACON_INTERVAL
+    let (_, bss) = read(answer).find(|(kind, _)| *kind == given::BSS)?;
+    let of = |wanted: u16| read(bss).find(|(kind, _)| *kind == wanted);
+    if of(BEACON_INTERVAL).is_some_and(|(_, every)| every == BEACON.to_le_bytes()) {
+        return None;
+    }
+    of(BSSID)?.1.try_into().ok().map(Address)
 }
 
 /// The beacon: no name, no way to join (it says that it wants a key, and which it doesn't say),
@@ -379,13 +416,15 @@ fn beacon(at: Address, channel: u8) -> Vec<u8> {
     b
 }
 
-/// The addresses of the host's own network interfaces.
-pub fn addresses() -> Vec<Address> {
+/// The addresses of the host's own network interfaces, with the service's own among them where
+/// `ours`: those are its guests'.
+pub fn addresses(ours: bool) -> Vec<Address> {
     let all = fs::read_dir("/sys/class/net")
         .into_iter()
         .flatten()
         .flatten();
-    all.filter_map(|i| fs::read_to_string(i.path().join("address")).ok())
+    all.filter(|i| ours || !i.file_name().to_string_lossy().starts_with(OURS))
+        .filter_map(|i| fs::read_to_string(i.path().join("address")).ok())
         .filter_map(|text| {
             let bytes: Result<Vec<u8>, _> = (text.trim().split(':'))
                 .map(|b| u8::from_str_radix(b, 16))
@@ -398,6 +437,28 @@ pub fn addresses() -> Vec<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_s_answer_has_an_access_point() {
+        let bss = Attributes::default()
+            .number(2, 5180)
+            .with(1, &[2, 0, 0, 0, 1, 0]);
+        let a = Attributes::default().number(attribute::IFINDEX, 3);
+        let answer = a.clone().nest(given::BSS, &bss);
+        assert_eq!(
+            access_point(answer.bytes()),
+            Some(Address([2, 0, 0, 0, 1, 0]))
+        );
+        assert_eq!(access_point(a.bytes()), None);
+        let at = |every: u16| {
+            let bss = bss.clone().with(4, &every.to_le_bytes());
+            access_point(a.clone().nest(given::BSS, &bss).bytes())
+        };
+        assert!(at(100).is_some());
+        assert_eq!(at(BEACON), None, "another guest's");
+        let short = a.nest(given::BSS, &Attributes::default().with(1, &[2, 0]));
+        assert_eq!(access_point(short.bytes()), None);
+    }
 
     #[test]
     fn an_interface_is_shut_by_messages_of_the_kernel_s_layout() {
