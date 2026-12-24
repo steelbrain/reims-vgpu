@@ -499,8 +499,9 @@ fn tiled_level_read(sel: &'static str, texture: &RtTexture, level: u32) {
     }
 }
 
-/// Byte ranges covering exactly the chunks the accepted copy reaches. Only the sync of a copy
-/// uses these ranges. The blit itself retains the original offset, pitches and region.
+/// Byte ranges covering exactly the chunks the accepted copy reaches: a row holds a unit of bytes
+/// for each sample of its texels. Only the sync of a copy uses these ranges. The blit itself
+/// retains the original offset, pitches and region.
 fn buffer_image_ranges(
     desc: &rt::TextureDescriptor,
     [width, mut height, mut depth]: [u32; 3],
@@ -534,7 +535,8 @@ fn buffer_image_ranges(
     // At a compressed mip's edge, rt clips a whole block to the edge without changing the
     // number of blocks transferred.
     let [bw, bh] = format::block_extent(format).unwrap_or([1, 1]);
-    let row = u64::from(width.div_ceil(bw)) * u64::from(bytes);
+    let units = u64::from(width.div_ceil(bw)) * u64::from(desc.sample_count.max(1));
+    let row = units * u64::from(bytes);
     let mut rows = u64::from(height.div_ceil(bh));
     let mut images = if row == 0 || rows == 0 {
         0
@@ -1128,6 +1130,37 @@ mod tests {
         }
         let combined = ranges_of((two_d, Depth32FloatStencil8), [4, 2, 1], (0, 64, 0), NONE);
         assert_eq!(combined, None);
+    }
+
+    /// A multisample texture's copy reaches a unit of bytes for each sample of a texel.
+    #[test]
+    fn a_multisample_copy_reaches_every_sample_s_bytes() {
+        use rt::BlitOption::{DepthFromDepthStencil, StencilFromDepthStencil};
+        use rt::PixelFormat::{Depth16Unorm, Depth32Float, Depth32FloatStencil8, Stencil8};
+        let one = rt::TextureType::Type2D;
+        let many = rt::TextureType::Type2DMultisample;
+        for (format, option, unit) in [
+            (Stencil8, NONE, 1),
+            (Depth16Unorm, NONE, 2),
+            (Depth32Float, NONE, 4),
+            (Depth32FloatStencil8, DepthFromDepthStencil, 4),
+            (Depth32FloatStencil8, StencilFromDepthStencil, 1),
+        ] {
+            for (texture_type, samples) in [(one, 1), (many, 2), (many, 4)] {
+                let mut desc = rt::TextureDescriptor::new(texture_type, format, 64, 64);
+                desc.sample_count = samples;
+                let layout = rt::BufferLayout {
+                    offset: 32,
+                    bytes_per_row: 256,
+                    bytes_per_image: 0,
+                };
+                // 8x2 texels: the first row's start to the second's end.
+                let end = 32 + 256 + 8 * u64::from(samples) * unit;
+                let ranges = buffer_image_ranges(&desc, [8, 2, 1], layout, option);
+                let ranges: Vec<_> = ranges.expect("ranges").map(|r| (r.start, r.end)).collect();
+                assert_eq!(ranges, [(32, end)], "{format:?}, {samples} samples");
+            }
+        }
     }
 
     /// Every refusal rt counted so far, under any `rt-refused-` or `rt-unbuilt-` code: what a
