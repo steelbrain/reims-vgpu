@@ -1170,7 +1170,7 @@ void ReimsWlanInterface::onQuality(const RwlQuality &now)
 	qualityAt = at;
 	rwlnPutBeacons(message, beacons);
 	tell(kRwlnBeacons, message, kRwlnBeaconsSize);
-	rwlnPutLinkQuality(message, now.signal, beacons, qualityCount++, counters.received);
+	rwlnPutLinkQuality(message, now.signal, now.noise, beacons, qualityCount++, counters.received);
 	tell(kRwlnLinkQuality, message, kRwlnLinkQualitySize);
 #endif
 	setMeasure(rwlnLinkMeasure(now.signal));

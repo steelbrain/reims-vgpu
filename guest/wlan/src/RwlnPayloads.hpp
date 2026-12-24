@@ -579,12 +579,20 @@ inline void rwlnTellJoinFailed(const uint8_t bssid[6], uint32_t reason, Tell tel
 // (ReimsWlanInterface::onQuality). The family ends a link whose beacons and traffic have both been silent for
 // 60 s by this message's account: `beacons` counts those since the last one, `count` the messages
 // so far, so that the second of its two counters is past the first, and `frames` those received.
-inline void rwlnPutLinkQuality(void *data, int16_t signal, uint32_t beacons, uint32_t count,
-                               uint32_t frames)
+// macOS answers a program's question for the noise from here, so none is given where `noise` is 0,
+// which says that the host does not know it.
+inline void rwlnPutLinkQuality(void *data, int16_t signal, int16_t noise, uint32_t beacons,
+                               uint32_t count, uint32_t frames)
 {
 	memset(data, 0, kRwlnLinkQualitySize);
 	rwlnPut<uint8_t>(data, 0x00, 1); // the signal is given
 	rwlnPut<int32_t>(data, 0x04, signal);
+	if (noise != 0) {
+		rwlnPut<uint8_t>(data, 0x0b, 1);
+		rwlnPut<int16_t>(data, 0x0c, static_cast<int16_t>(signal - noise));
+		rwlnPut<uint8_t>(data, 0x0e, 1);
+		rwlnPut<int16_t>(data, 0x10, noise);
+	}
 	rwlnPut<uint32_t>(data, 0x14, count);
 	rwlnPut<uint32_t>(data, 0x1c, count + 1);
 	rwlnPut<uint32_t>(data, 0x24, frames);

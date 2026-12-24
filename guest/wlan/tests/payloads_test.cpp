@@ -360,12 +360,19 @@ void link()
 	check(d[4] == 2 && d[9] == 7, "a first beacon");
 	rwlnPutConnected(d, bssid, kRwlnJoined);
 	check(rwlnGet<uint16_t>(d, 0) == 0 && d[4] == 2 && d[9] == 7, "a finished join");
-	rwlnPutLinkQuality(d, -60, 48, 7, 1000);
+	rwlnPutLinkQuality(d, -60, 0, 48, 7, 1000);
 	check(d[0] == 1 && rwlnGet<int32_t>(d, 4) == -60 && rwlnGet<uint32_t>(d, 0x14) == 7 &&
 	          rwlnGet<uint32_t>(d, 0x1c) == 8 && rwlnGet<uint32_t>(d, 0x24) == 1000 &&
 	          rwlnGet<uint32_t>(d, 0x28) == 48 && d[0x30] == 1 && d[0x54] == 1 && d[0x1d8] == 1 &&
 	          d[0x1d9] == 1,
 	      "the link's quality");
+	check(d[0x0b] == 0 && rwlnGet<uint16_t>(d, 0x0c) == 0 && d[0x0e] == 0 &&
+	          rwlnGet<uint16_t>(d, 0x10) == 0,
+	      "with no noise where the host knows none");
+	rwlnPutLinkQuality(d, -60, -95, 48, 7, 1000);
+	check(d[0x0b] == 1 && rwlnGet<int16_t>(d, 0x0c) == 35 && d[0x0e] == 1 &&
+	          rwlnGet<int16_t>(d, 0x10) == -95 && rwlnGet<int32_t>(d, 4) == -60,
+	      "and with it and the distance to it where it does");
 	rwlnPutBeacons(d, 48);
 	check(rwlnGet<uint32_t>(d, 0x54) == 48, "the beacons");
 	check(rwlnBeaconsIn(5000, 100) == 48 && rwlnBeaconsIn(5000, 0) == 48 && rwlnBeaconsIn(0, 100) == 1,

@@ -50,6 +50,7 @@ bool taken(int command)
 	case 0x0c: // CARD_CAPABILITIES
 	case 0x0f: // OP_MODE
 	case 0x10: // RSSI
+	case 0x11: // NOISE, which macOS 15 and later answer by themselves
 	case 0x13: // POWER
 	case 0x14: // ASSOCIATE, which on macOS 15 and 26 only the driver asks for, for the host's link
 	case 0x1b: // SUPPORTED_CHANNELS
@@ -94,7 +95,6 @@ bool taken(int command)
 	case 0x0b: // SCAN_RESULT
 	case 0x0d: // STATE
 	case 0x0e: // PHY_MODE
-	case 0x11: // NOISE
 	case 0x16: // DISASSOCIATE
 	case 0x2e: // RSN_IE
 	case 0x30: // AP_IE_LIST
