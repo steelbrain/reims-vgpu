@@ -269,10 +269,10 @@ pub enum Report {
     JoinFailed(JoinFailure),
     /// The host's connection from now on.
     Connection(Option<Connection>),
-    /// The host's user has taken the host off this network, or put it on another in its place.
-    /// Told beside the connection's own end, before or after it, and not where the guest asked
-    /// for that end or the network was lost.
-    Left(Name),
+    /// The host's user has ended the connection, or put the host on another in its place. Told
+    /// after the connection's own end, or after the other one where that came without an end; and
+    /// not where the guest asked for the end or the network was lost.
+    Left,
     /// How the connection's link does: at least every 5 s while there is one, since macOS gives
     /// up a link it hears nothing of for 60 s.
     Quality(Quality),
@@ -292,11 +292,9 @@ const LATE: Duration = Duration::from_millis(500);
 /// macOS leaves a network by itself where it hears no [`Report::Quality`] for 60 s, as in a VM
 /// that was paused. So a guest that has taken no event for this long is taken for paused.
 const SILENT: Duration = Duration::from_secs(30);
-/// Where the host's user has put the host on another network, no join of the one before is carried
-/// out for this long. As a link ends, macOS by itself joins a network it knows, asking 0.4 s after
-/// the end, before it has heard of the new one. A person's choice of it in the guest looks the
-/// same, so this ends.
-const SWITCHED: Duration = Duration::from_secs(15);
+/// Once the host is on a network its user chose, no join of another one is carried out for this
+/// long ([`Choice::On`]). macOS stays on a network once it is on it, which takes it 1 s to 5 s.
+const SETTLES: Duration = Duration::from_secs(15);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
@@ -312,16 +310,18 @@ struct Scanning {
     name: Option<Name>,
 }
 
-/// The network the host's user took the host off.
+/// What the host's user did last with the host's Wi-Fi, which no join of the guest is to undo.
 ///
-/// Where they have only disconnected, or their new network does not come up, the host is on none,
-/// and that lasts: macOS asks again and again for the networks it knows, 8 times in the first
-/// 13 s, and a person's choice in the guest looks the same. So no join is carried out until the
-/// host is on a network again, or the guest's Wi-Fi comes on: a person can turn it off and on.
-struct Left {
-    name: Name,
-    /// While the host is on another network: until when no join leads back to this one.
-    until: Option<Instant>,
+/// macOS by itself joins any network it knows as its link ends, from 0.4 s after the end, and a
+/// person's choice in the guest looks the same.
+enum Choice {
+    /// They took the host off its network, and it is on none: they have only disconnected, or
+    /// their new network does not come up. macOS asks 8 times in the first 13 s and then goes on,
+    /// so this lasts: until the host is on a network again, or the guest's Wi-Fi comes on, which a
+    /// person can turn off and on.
+    Off,
+    /// The host is on a network again, and until then macOS may not have heard of it.
+    On(Instant),
 }
 
 struct State {
@@ -338,8 +338,7 @@ struct State {
     connection: Option<Connection>,
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
-    /// What the host's user took the host off, which the guest is not to undo.
-    left: Option<Left>,
+    choice: Option<Choice>,
     /// When the connection the guest left ends.
     hold: Option<Instant>,
     /// Tells the thread that waits for `hold`.
@@ -424,7 +423,7 @@ impl Station {
                 joining: None,
                 connection: None,
                 guests: None,
-                left: None,
+                choice: None,
                 hold: None,
                 holds,
                 waiting: None,
@@ -573,7 +572,7 @@ impl State {
         }
         self.powered = on;
         if on {
-            self.left = None;
+            self.choice = None;
             self.hidden = false;
             self.tell(0);
             return;
@@ -599,7 +598,7 @@ impl State {
                 self.untell(records::Down::Host);
                 self.tell(id);
             }
-            Some(join) if self.powered && self.undoes(&join.name) => {
+            Some(_) if self.powered && self.chosen() => {
                 self.give_up_join();
                 self.push(records::join_failed(id, JoinFailure::Other.into()));
             }
@@ -620,12 +619,13 @@ impl State {
         }
     }
 
-    /// Whether a join of this network would undo what the host's user has done.
-    fn undoes(&self, name: &Name) -> bool {
-        self.left.as_ref().is_some_and(|left| match left.until {
-            Some(until) => left.name == *name && now() < until,
-            None => true,
-        })
+    /// Whether the host's user has put the host where it is, and a join is not to change it.
+    fn chosen(&self) -> bool {
+        match self.choice {
+            Some(Choice::Off) => true,
+            Some(Choice::On(until)) => now() < until,
+            None => false,
+        }
     }
 
     /// The guest leaves: the join `join` alone where that is not 0, or where any runs.
@@ -742,12 +742,16 @@ impl State {
             Report::JoinFailed(reason) => self.end_join(reason.into()),
             Report::Connection(None) => {
                 self.connection = None;
+                // A network that is lost may be joined at once.
+                self.choice
+                    .take_if(|choice| matches!(choice, Choice::On(_)));
                 self.hidden = false;
                 self.hold = None;
                 self.untell(records::Down::Host);
             }
             Report::Connection(Some(connection)) => self.connected(connection),
-            Report::Left(name) => self.left = Some(Left { name, until: None }),
+            Report::Left if self.connection.is_none() => self.choice = Some(Choice::Off),
+            Report::Left => self.choice = Some(Choice::On(now() + SETTLES)),
             Report::Quality(quality) => {
                 let Some(connection) = &mut self.connection else {
                     return;
@@ -787,9 +791,8 @@ impl State {
         if self.guests.as_ref() != Some(&name) {
             self.guests = None;
         }
-        self.left.take_if(|left| left.name == name);
-        if let Some(left) = &mut self.left {
-            left.until.get_or_insert_with(|| now() + SWITCHED);
+        if matches!(self.choice, Some(Choice::Off)) {
+            self.choice = Some(Choice::On(now() + SETTLES));
         }
         self.connection = Some(connection);
         if id == 0 && (stays && self.hidden || same && self.told) {

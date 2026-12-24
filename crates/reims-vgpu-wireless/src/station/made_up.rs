@@ -178,8 +178,11 @@ impl Air {
             Told::GiveUpJoin => self.join = None,
             Told::Command(Command::Disconnect) => {
                 self.join = None;
-                self.left(None);
+                let left = self.connection.is_some();
                 self.disconnect();
+                if left {
+                    (self.reports)(Report::Left);
+                }
             }
             Told::Leave | Told::Command(Command::Lose) => {
                 self.join = None;
@@ -200,8 +203,12 @@ impl Air {
                 if let Some(made) = self.find(&name, None) {
                     let network = made.network.clone();
                     self.join = None;
-                    self.left(Some(&network.name));
+                    let on = self.connection.as_ref();
+                    let left = on.is_some_and(|on| on.name != network.name);
                     self.connect(network);
+                    if left {
+                        (self.reports)(Report::Left);
+                    }
                 }
             }
             Told::Command(Command::Fail(reason)) => self.fail = reason,
@@ -264,14 +271,6 @@ impl Air {
         self.connection = Some(network.clone());
         self.quality = Some(Instant::now() + QUALITY_EVERY);
         (self.reports)(Report::Connection(Some(Connection { network, quality })));
-    }
-
-    /// The host's user takes it off the network it is on, for `on` where there is one.
-    fn left(&self, on: Option<&Name>) {
-        let old = self.connection.as_ref().map(|old| &old.name);
-        if let Some(old) = old.filter(|old| Some(*old) != on) {
-            (self.reports)(Report::Left(old.clone()));
-        }
     }
 
     fn disconnect(&mut self) {

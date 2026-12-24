@@ -70,7 +70,7 @@ fn show(report: &Report) -> String {
         ),
         Report::Connection(None) => "down".into(),
         Report::Connection(Some(on)) => format!("up {}", text(&on.network.name)),
-        Report::Left(name) => format!("left {}", text(name)),
+        Report::Left => "left".into(),
         Report::Quality(quality) => {
             format!(
                 "quality {} dBm {} kbit/s",
@@ -1225,7 +1225,7 @@ fn what_the_host_does_by_itself_is_told() {
     played.change(far, POINT, &address("02:00:00:00:0A:05"));
     assert_eq!(played.reports(), ["up Attic"]);
     played.state(110, 39);
-    assert_eq!(played.reports(), ["down", "left Attic"]);
+    assert_eq!(played.reports(), ["down", "left"]);
 }
 
 /// NetworkManager's reasons as its source gives them: 39 for "Disconnect" and a connection that is
@@ -1233,9 +1233,9 @@ fn what_the_host_does_by_itself_is_told() {
 #[test]
 fn an_end_by_the_hosts_user_is_told_apart_from_a_loss() {
     let ends: [(u32, u32, &[&str]); 7] = [
-        (110, 39, &["down", "left Attic"]),
-        (110, 38, &["down", "left Attic"]),
-        (110, 60, &["down", "left Attic"]),
+        (110, 39, &["down", "left"]),
+        (110, 38, &["down", "left"]),
+        (110, 60, &["down", "left"]),
         (120, 53, &["down"]),
         (120, 8, &["down"]),
         (110, 37, &["down"]),
@@ -1259,7 +1259,7 @@ fn an_end_by_the_hosts_user_is_told_apart_from_a_loss() {
     played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(HOME))]);
     played.connects(HOME, ATTIC);
     played.state(110, 39);
-    let told = ["up Attic", "down", "up Attic", "down", "left Attic"];
+    let told = ["up Attic", "down", "up Attic", "down", "left"];
     assert_eq!(played.reports(), told);
     // Nor is it where NetworkManager did not carry the leave out.
     let mut played = Played::on(true);
@@ -1268,7 +1268,7 @@ fn an_end_by_the_hosts_user_is_told_apart_from_a_loss() {
     played.refuse(serial, "org.freedesktop.NetworkManager.Failed");
     played.reports();
     played.state(110, 39);
-    assert_eq!(played.reports(), ["down", "left Attic"]);
+    assert_eq!(played.reports(), ["down", "left"]);
 }
 
 #[test]
@@ -1281,7 +1281,7 @@ fn a_network_the_hosts_user_chooses_is_not_taken_from_them_by_a_join() {
     played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path("/"))]);
     played.state(30, 60);
     played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(JOINED))]);
-    assert_eq!(played.reports(), ["down", "left Attic"]);
+    assert_eq!(played.reports(), ["down", "left"]);
     // 60: its user is asked for the key.
     for state in [40, 50, 60, 50, 70] {
         played.state(state, 0);

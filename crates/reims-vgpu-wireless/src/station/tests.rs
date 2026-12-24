@@ -237,10 +237,6 @@ fn quality(signal: i16) -> Quality {
     }
 }
 
-fn left(name: &str) -> Report {
-    Report::Left(Name::new(name.as_bytes()).unwrap())
-}
-
 fn connection(name: &str, channel: u8) -> Report {
     Report::Connection(Some(Connection {
         network: network(name, channel),
@@ -720,7 +716,7 @@ fn what_is_told_of_the_old_connection_ends_no_join() {
 fn taken_off() -> Played {
     let p = Played::joined("cafe");
     p.report(Report::Connection(None));
-    p.report(left("cafe"));
+    p.report(Report::Left);
     assert_eq!(p.events(), [Seen::Down(RWL_DOWN_HOST)]);
     p
 }
@@ -750,11 +746,8 @@ fn a_disconnect_by_the_host_s_user_lasts() {
         assert_eq!(p.events(), [refused(id)]);
     }
     assert_eq!(p.asked(), [], "the host stays where its user put it");
-    let ends = |p: &Played| {
-        let state = p.station.shared.state.lock();
-        state.left.as_ref().and_then(|left| left.until)
-    };
-    assert!(ends(&p).is_none(), "no time ends it");
+    let lasts = matches!(p.station.shared.state.lock().choice, Some(Choice::Off));
+    assert!(lasts, "no time ends it");
 
     // The guest's user turns its Wi-Fi off and on.
     p.station.request(&power(false));
@@ -778,40 +771,64 @@ fn a_disconnect_by_the_host_s_user_lasts() {
 }
 
 #[test]
-fn a_network_the_host_s_user_changed_for_another_is_not_joined_at_once() {
+fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
     let p = taken_off();
     p.report(connection("home", 36));
+    // The one it was on, another that macOS knows, and the new one.
     p.station.request(&open(4, "cafe"));
-    p.station.request(&open(5, "home"));
+    p.station.request(&open(5, "work"));
+    p.station.request(&open(6, "home"));
     assert_eq!(
         p.events(),
         [
             Seen::Up { id: 0, channel: 36 },
             refused(4),
+            refused(5),
             Seen::Down(RWL_DOWN_HOST),
-            Seen::Up { id: 5, channel: 36 },
+            Seen::Up { id: 6, channel: 36 },
         ]
     );
-    assert_eq!(p.asked(), []);
-    // The guest's user may choose any other one.
-    p.station.request(&open(6, "work"));
-    assert_eq!(p.asked(), [Asked::Join(0)]);
-    // And no join that runs is left running by one that is refused.
-    p.station.request(&open(7, "cafe"));
-    assert_eq!(p.asked(), [Asked::GiveUpJoin]);
-    let replaced = Seen::JoinFailed {
-        id: 6,
-        reason: RWL_JOIN_FAILED_REPLACED,
-    };
-    assert_eq!(p.events(), [replaced, refused(7)]);
-    // More of the same connection makes it no longer.
+    assert_eq!(p.asked(), [], "the host stays where its user put it");
+    // More of the same connection makes the time no longer.
     let mut state = p.station.shared.state.lock();
-    if let Some(until) = state.left.as_mut().and_then(|left| left.until.as_mut()) {
-        *until -= SWITCHED;
+    if let Some(Choice::On(until)) = &mut state.choice {
+        *until -= SETTLES;
     }
     drop(state);
     p.report(connection("home", 40));
     joins_cafe(&p);
+}
+
+/// Where the radio tells of the other network first, the guest is not kept from it for good.
+#[test]
+fn a_choice_of_the_host_s_user_told_late_is_one_too() {
+    let p = Played::joined("cafe");
+    p.station.request(&open(2, "work"));
+    p.report(connection("home", 36));
+    p.report(Report::Left);
+    p.events();
+    p.station.request(&open(3, "cafe"));
+    assert_eq!(p.events(), [refused(3)]);
+    assert_eq!(p.asked(), [Asked::Join(0)], "of the first");
+    // The time is no hold on a network that is lost.
+    p.report(Report::Connection(None));
+    joins_cafe(&p);
+}
+
+#[test]
+fn a_join_that_is_refused_ends_the_one_that_runs() {
+    let p = Played::joined("cafe");
+    p.station.request(&open(2, "work"));
+    p.report(Report::Connection(None));
+    p.report(Report::Left);
+    p.events();
+    p.station.request(&open(3, "home"));
+    assert_eq!(p.asked(), [Asked::Join(0), Asked::GiveUpJoin]);
+    let replaced = Seen::JoinFailed {
+        id: 2,
+        reason: RWL_JOIN_FAILED_REPLACED,
+    };
+    assert_eq!(p.events(), [replaced, refused(3)]);
 }
 
 #[test]

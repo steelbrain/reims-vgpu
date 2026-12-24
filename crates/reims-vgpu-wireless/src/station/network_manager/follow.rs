@@ -198,8 +198,8 @@ pub(super) struct Follower {
     /// The Wi-Fi device followed.
     radio: Option<String>,
     told: Option<Told>,
-    /// The connection last told of, up or not, and its network's name.
-    last: Option<(String, Name)>,
+    /// The connection last told of, up or not.
+    last: Option<String>,
     /// The guest has left it: its end is not the host's user's doing.
     leaving: bool,
     /// A join's connection whose Wi-Fi link is up while the host waits for its addresses, and its
@@ -794,7 +794,7 @@ impl Follower {
             self.join = None;
         }
         self.quality = Some(now + QUALITY_EVERY);
-        self.last = Some((active.clone(), heard.network.name.clone()));
+        self.last = Some(active.clone());
         self.leaving = false;
         self.told = Some(Told {
             network: heard.network.clone(),
@@ -1222,11 +1222,8 @@ impl Follower {
             OTHER_CHOSEN => self.join.is_some() || self.given_up.is_some(),
             _ => return,
         };
-        if let Some((last, name)) = &self.last
-            && !guests
-            && self.active() == Some(last.as_str())
-        {
-            (self.reports)(Report::Left(name.clone()));
+        if !guests && self.last.is_some() && self.active() == self.last.as_deref() {
+            (self.reports)(Report::Left);
         }
     }
 
