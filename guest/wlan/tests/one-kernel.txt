@@ -1,0 +1,4 @@
+# Releases of macOS whose kernel is another release's, with the same version text: the kext, which
+# goes by that text, starts on both. A line: the release src/RwlnBuild.hpp names, then the others.
+# tests/builds_check.py and reims-ctl's own test of its list read it.
+14.8.9 (23J631), 14.8.10 (23J643)

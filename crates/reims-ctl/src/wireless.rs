@@ -687,14 +687,15 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
 
 /// The macOS releases a driver of the VM's Wi-Fi card starts on, as docs/wireless.md has them
 /// (guest/wlan/src/RwlnBuild.hpp): on an x86-64 VM and on an arm64 one.
-const X86_64_MACOS: [&str; 10] = [
-    "11.7.11", "12.7.6", "13.7.8", "14.8.9", "15.7.9", "15.8.2", "15.8.5", "26.6.1", "26.7.2",
-    "26.7.5",
+const X86_64_MACOS: [&str; 11] = [
+    "11.7.11", "12.7.6", "13.7.8", "14.8.9", "14.8.10", "15.7.9", "15.8.2", "15.8.5", "26.6.1",
+    "26.7.2", "26.7.5",
 ];
 const ARM64_MACOS: [&str; 3] = ["14.6.1", "15.6.1", "26.6.2"];
 
-/// Each release and build a driver of the card has in its list: 11.7.10's kernel is 11.7.11's.
-const X86_64_BUILDS: [(&str, &str); 11] = [
+/// Each release and build a driver of the card has in its list: 11.7.10's kernel is 11.7.11's, and
+/// 14.8.10's is 14.8.9's.
+const X86_64_BUILDS: [(&str, &str); 12] = [
     ("26.6.1", "25G76"),
     ("26.7.2", "25G332"),
     ("26.7.5", "25G450"),
@@ -702,6 +703,7 @@ const X86_64_BUILDS: [(&str, &str); 11] = [
     ("15.8.2", "24H232"),
     ("15.8.5", "24H350"),
     ("14.8.9", "23J631"),
+    ("14.8.10", "23J643"),
     ("13.7.8", "22H730"),
     ("12.7.6", "21H1320"),
     ("11.7.11", "20G1443"),

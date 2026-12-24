@@ -504,8 +504,8 @@ fn a_macos_without_a_driver_is_named() {
     assert_eq!(
         says(x86, &["26.6.2"]).unwrap(),
         "No Wi-Fi in macOS 26.6.2: we have no driver for its Wi-Fi card yet, so the VM stays online \
-         over its wired network. Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, \
-         15.8.2, 15.8.5, 26.6.1, 26.7.2 and 26.7.5"
+         over its wired network. Wi-Fi works in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 14.8.10, \
+         15.7.9, 15.8.2, 15.8.5, 26.6.1, 26.7.2 and 26.7.5"
     );
     assert_eq!(
         says(arm64, &["26.7.2", "26.6.2", "27.0"]).unwrap(),
@@ -520,6 +520,7 @@ fn a_macos_without_a_driver_is_named() {
     };
     assert_eq!(no_driver(x86, Some(&[build("26.7.2", "25G332")])), None);
     assert_eq!(no_driver(x86, Some(&[build("15.8.5", "24H350")])), None);
+    assert_eq!(no_driver(x86, Some(&[build("14.8.10", "23J643")])), None);
     assert_eq!(no_driver(x86, Some(&[build("11.7.10", "20G1427")])), None);
     let another = no_driver(x86, Some(&[build("26.7.2", "25G999")])).unwrap();
     assert!(another.starts_with("No Wi-Fi in macOS 26.7.2 (25G999): we have"));
@@ -532,19 +533,25 @@ fn a_macos_without_a_driver_is_named() {
 }
 
 /// The builds are those the drivers themselves have (guest/wlan/src/RwlnBuild.hpp), whose arm64
-/// ones come first.
+/// ones come first, and the x86-64 ones that share a kernel with one of those
+/// (guest/wlan/tests/one-kernel.txt).
 #[test]
 fn the_builds_with_wifi_are_the_drivers() {
-    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/wlan/src/RwlnBuild.hpp");
-    let list = std::fs::read_to_string(list).unwrap();
+    let wlan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/wlan");
+    let list = std::fs::read_to_string(wlan.join("src/RwlnBuild.hpp")).unwrap();
+    let shared = std::fs::read_to_string(wlan.join("tests/one-kernel.txt")).unwrap();
     let (arm64, x86) = list.split_once("#elif RWLN_AWDL").unwrap();
+    let builds = |said: &str| -> Vec<(String, String)> {
+        (said.split(", "))
+            .filter_map(|one| one.trim_end_matches(')').split_once(" ("))
+            .map(|(version, build)| (version.into(), build.into()))
+            .collect()
+    };
     let of = |text: &str| -> BTreeSet<(String, String)> {
         (text.lines())
             .filter(|l| l.trim_start().starts_with("\"xnu-"))
             .filter_map(|l| l.split_once("// macOS "))
-            .flat_map(|(_, said)| said.split(", "))
-            .filter_map(|one| one.trim_end_matches(')').split_once(" ("))
-            .map(|(version, build)| (version.into(), build.into()))
+            .flat_map(|(_, said)| builds(said))
             .collect()
     };
     let ours = |builds: &[(&str, &str)]| -> BTreeSet<(String, String)> {
@@ -553,5 +560,11 @@ fn the_builds_with_wifi_are_the_drivers() {
             .collect()
     };
     assert_eq!(of(arm64), ours(&ARM64_BUILDS));
-    assert_eq!(of(x86), ours(&X86_64_BUILDS));
+    let mut x86 = of(x86);
+    for line in shared.lines().filter(|l| !l.starts_with('#')) {
+        let all = builds(line);
+        assert!(x86.contains(&all[0]), "{line}");
+        x86.extend(all);
+    }
+    assert_eq!(x86, ours(&X86_64_BUILDS));
 }

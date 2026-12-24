@@ -8,7 +8,7 @@ Wi-Fi too, which we've tried less ([below](#on-a-windows-host)):
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-Wi-Fi works in certain macOS releases only, the newest of 26 and 15 among them ([the
+Wi-Fi works in certain macOS releases only, the newest of 26, 15 and 14 among them ([the
 list](#which-macos-has-wi-fi)). macOS 27 has none.
 
 If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, [send us a report](#send-us-a-report).
@@ -73,15 +73,14 @@ what you changed in it isn't carried over. A VM on VMware SVGA graphics can't ha
 |---|---|---|
 | 26 | 26.6.1, 26.7.2, 26.7.5 | 26.6.2 |
 | 15 | 15.7.9, 15.8.2, 15.8.5 | 15.6.1 |
-| 14 | 14.8.9 | 14.6.1 |
+| 14 | 14.8.9, 14.8.10 | 14.6.1 |
 | 13 | 13.7.8 | none |
 | 12 | 12.7.6 | none |
 | 11 | 11.7.11 | none |
 
 In any other macOS, the VM shows no Wi-Fi and stays online over its wired network, and an Intel Mac
-VM on a Linux host still has Bluetooth. macOS 14.8.10, which Apple released on December 21, 2026, is
-one of these for now. So if a VM has Bluetooth but no Wi-Fi, look up its macOS in the Apple menu,
-under About This Mac, and compare it with the list.
+VM on a Linux host still has Bluetooth. So if a VM has Bluetooth but no Wi-Fi, look up its macOS in
+the Apple menu, under About This Mac, and compare it with the list.
 
 An older reims-vgpu knows fewer releases. One from before December 25, 2026 has no Wi-Fi in macOS
 15.8.5. Update reims-vgpu, shut the VM down and start it again: it then has Wi-Fi.

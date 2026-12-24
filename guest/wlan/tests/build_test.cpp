@@ -45,7 +45,7 @@ int main()
 	      "macOS 15.7.9");
 	check(rwlnKernelKnown("Darwin Kernel Version 23.6.0: Thu Oct  8 2026; "
 	                      "root:xnu-10063.141.1.713.39~1/RELEASE_X86_64") == (RWLN_MACOS == 14),
-	      "macOS 14.8.9");
+	      "macOS 14.8.9 and 14.8.10, which have one kernel");
 	check(rwlnKernelKnown("Darwin Kernel Version 24.6.0: Fri Nov 20 15:31:39 PST 2026; "
 	                      "root:xnu-11417.140.69.714.21~3/RELEASE_X86_64") == (RWLN_MACOS == 15),
 	      "macOS 15.8.5");

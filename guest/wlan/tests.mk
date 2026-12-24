@@ -29,7 +29,7 @@ test: $(TESTS) $(BINARY) signing-test
 	$(if $(filter x86_64,$(ARCH_NAME)),@! nm -u $(BINARY) | grep -E 'IO80211|IOSkywalk' || { echo 'linked past Graft'; exit 1; })
 	@for t in $(TESTS); do $$t || exit 1; done
 	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(ARCH_NAME) $(BUILD)/graft/layouts.json $(if $(AWDL),awdl)
-	@python3 -I -B tests/builds_check.py src/RwlnBuild.hpp $(REIMS_CTL)/src/wireless.rs
+	@python3 -I -B tests/builds_check.py src/RwlnBuild.hpp $(REIMS_CTL)/src/wireless.rs tests/one-kernel.txt
 
 # The check of an arm64e kext's signed slots (../tools/kc-signing.py), on two small kexts of its own.
 signing-test: $(GRAFT_TOOL)
