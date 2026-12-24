@@ -86,6 +86,8 @@ bool taken(int command)
 	case 0x200: // INFRA_ENUMERATED
 	case 0x22d: // DBRG_ENTROPY
 		return true;
+	case 0x1c1: // WCL_CHANNELS_INFO, whose block is known on macOS 26 alone
+		return RWLN_MACOS >= 26;
 	default:
 		return false;
 	}

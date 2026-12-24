@@ -68,6 +68,16 @@ void channels()
 	check(rwlnGet<uint32_t>(list.data(), 8 + 12 * 13 + 4) == 36 &&
 	          rwlnGet<uint32_t>(list.data(), 8 + 12 * 13 + 8) == 0x92,
 	      "36 follows 13");
+	std::vector<uint8_t> core(kRwlnCoreChannelsSize + 1, 0xa5);
+	check(rwlnPutCoreChannels(core.data()) == n && rwlnGet<uint16_t>(core.data(), 0xc80) == n &&
+	          core[0xc85] == 0 && core[0xc86] == 0xa5,
+	      "the same channels for macOS's core, in a block of its size");
+	auto entry = [&](size_t at) { return rwlnGet<uint64_t>(core.data(), 8 * at); };
+	check(entry(0) == 0x0001000000001001 && entry(13) == 0x002400000000d024 &&
+	          entry(17) == 0x023400000000d034,
+	      "1, 36 and 52, the last shared with radar");
+	check(entry(n - 1) == (kIs.sixGhz ? 0x00e90000000050e9 : 0x00a500000000d0a5) && entry(n) == 0,
+	      "the last of them, and none after it");
 }
 
 // Whether `fault` is there and names `what`.

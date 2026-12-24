@@ -100,6 +100,8 @@ inline uint16_t rwlnChannelSpec(uint8_t band, uint8_t channel, uint8_t center, u
 	return static_cast<uint16_t>(center | (place / 4) << 8 | wide | on);
 }
 
+static constexpr uint32_t kRwlnRadar = 0x100; // a channel's flag: it is shared with radar
+
 // A channel's flags in the requests about channels: the band and the width. On 5 GHz 160 MHz is
 // told as 80. The family takes few sums of these, and on 6 GHz a band and a width alone.
 inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
@@ -108,7 +110,7 @@ inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, 
 		return 0x2000 | (width >= 160 ? 0x800 : width >= 80 ? 0x400 : width >= 40 ? 0x4 : 0x2);
 	uint32_t flags = band == RWL_BAND_5 ? 0x10 : 0x8;
 	if (band == RWL_BAND_5 && channel >= 52 && channel <= 144)
-		flags |= 0x100; // shared with radar
+		flags |= kRwlnRadar;
 	if (width >= 80)
 		flags |= 0x400;
 	else if (width == 40)
@@ -118,30 +120,53 @@ inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, 
 	return flags;
 }
 
-// The channels the adapter offers, 20 MHz each: the host's radio decides what it really uses, so
-// these are what macOS may show and ask for. The block has room for kRwlnChannelsMax.
-static constexpr uint32_t kRwlnChannelsMax = 128;
-inline uint32_t rwlnPutChannels(void *data)
+// The channels the adapter offers, 20 MHz each, to `put(band, channel)`, and how many: the host's
+// radio decides what it really uses, so these are what macOS may show and ask for. Both blocks
+// below have room for kRwlnChannelsMax.
+static constexpr uint32_t kRwlnChannelsMax = 400;
+template <typename Put> inline uint32_t rwlnEachChannel(Put put)
 {
 	uint32_t n = 0;
-	auto put = [&](uint32_t channel, uint32_t band) {
-		rwlnPut<uint32_t>(data, 8 + 12 * n, 1);
-		rwlnPut<uint32_t>(data, 12 + 12 * n, channel);
-		rwlnPut<uint32_t>(data, 16 + 12 * n, band | 0x2 | 0x80); // 20 MHz, scanned actively
-		n++;
+	auto each = [&](uint8_t band, uint8_t first, uint8_t last, uint8_t step) {
+		for (uint32_t c = first; c <= last; c += step)
+			put(band, static_cast<uint8_t>(c), n++);
 	};
-	for (uint32_t c = 1; c <= 13; c++)
-		put(c, 0x8);
-	for (uint32_t c = 36; c <= 64; c += 4)
-		put(c, 0x10);
-	for (uint32_t c = 100; c <= 144; c += 4)
-		put(c, 0x10);
-	for (uint32_t c = 149; c <= 165; c += 4)
-		put(c, 0x10);
-	for (uint32_t c = 1; kRwlnSixGhz && c <= 233; c += 4)
-		put(c, 0x2000);
+	each(RWL_BAND_2, 1, 13, 1);
+	each(RWL_BAND_5, 36, 64, 4);
+	each(RWL_BAND_5, 100, 144, 4);
+	each(RWL_BAND_5, 149, 165, 4);
+	if (kRwlnSixGhz)
+		each(RWL_BAND_6, 1, 233, 4);
+	return n;
+}
+
+// Them as macOS shows them and scans for them.
+inline uint32_t rwlnPutChannels(void *data)
+{
+	const uint32_t n = rwlnEachChannel([&](uint8_t band, uint8_t channel, uint32_t at) {
+		const uint32_t on = band == RWL_BAND_6 ? 0x2000 : band == RWL_BAND_5 ? 0x10 : 0x8;
+		rwlnPut<uint32_t>(data, 8 + 12 * at, 1);
+		rwlnPut<uint32_t>(data, 12 + 12 * at, channel);
+		rwlnPut<uint32_t>(data, 16 + 12 * at, on | 0x2 | 0x80); // 20 MHz, scanned actively
+	});
 	rwlnPut<uint32_t>(data, 0, 1);
 	rwlnPut<uint32_t>(data, 4, n);
+	return n;
+}
+
+// Them as macOS 26's Wi-Fi core keeps them, to choose a band by and to know where radar goes first:
+// each as in a beacon, its number and a byte of bits, of which the core reads the radar's alone.
+static constexpr size_t kRwlnCoreChannelsSize = 0xc86;
+inline uint32_t rwlnPutCoreChannels(void *data)
+{
+	memset(data, 0, kRwlnCoreChannelsSize);
+	const uint32_t n = rwlnEachChannel([&](uint8_t band, uint8_t channel, uint32_t at) {
+		const bool radar = (rwlnChannelFlags(band, channel, channel, 20) & kRwlnRadar) != 0;
+		rwlnPut<uint16_t>(data, 8 * at, rwlnChannelSpec(band, channel, channel, 20));
+		rwlnPut<uint8_t>(data, 8 * at + 6, channel);
+		rwlnPut<uint8_t>(data, 8 * at + 7, radar ? 0x2 : 0);
+	});
+	rwlnPut<uint16_t>(data, 8 * kRwlnChannelsMax, static_cast<uint16_t>(n));
 	return n;
 }
 

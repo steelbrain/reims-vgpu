@@ -88,7 +88,7 @@ using RwlnAbortJoin = void;
 	X(ANSWER, getWCL_TRAFFIC_COUNTERS, apple80211_wcl_traffic_counters *) /* 527 */ \
 	X(REFUSE, getWCL_GET_TX_BLANKING_STATUS, uint32_t *) /* 528 */ \
 	X(REFUSE, getHE_COUNTERS, apple80211_he_counters_ctl *) /* 529 */ \
-	X(REFUSE, getWCL_CHANNELS_INFO, apple80211ChannelInfo *) /* 530 */ \
+	X(ANSWER, getWCL_CHANNELS_INFO, apple80211ChannelInfo *) /* 530 */ \
 	X(REFUSE, getRSN_XE, apple80211_rsn_xe_data *) /* 531 */ \
 	X(REFUSE, getSIB_COEX_STATUS, apple80211_sib_coex_status *) /* 532 */
 
