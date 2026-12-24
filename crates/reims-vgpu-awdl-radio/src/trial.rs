@@ -162,14 +162,11 @@ fn frames(place: Place, packets: &Packets) -> Result<Found, Failed> {
     radio.end();
     match stands {
         // The host's connection moved, or the kernel has no word: that is not the card's fault.
-        // Nor need it be where someone took the interfaces away.
-        Err(why @ (Fell::Channel | Fell::Unknown | Fell::Stopped)) => {
-            Err(Failed::Passing(why.to_string()))
-        }
+        Err(why @ (Fell::Channel | Fell::Unknown)) => Err(Failed::Passing(why.to_string())),
+        // Someone may have taken the interfaces away, or the driver did.
+        Err(Fell::Stopped) => Ok(Found::Silent),
         Err(Fell::Connection) => Ok(Found::Lost),
-        Ok(()) if !came => Err(Failed::Passing(
-            "the card didn't say what became of a frame".into(),
-        )),
+        Ok(()) if !came => Ok(Found::Silent),
         Ok(()) => Ok(Found::Can),
     }
 }

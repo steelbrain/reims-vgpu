@@ -5,7 +5,8 @@
 //! One bad try is no verdict: a network that went away or a computer that was shut down looks like
 //! a card's fault. It takes two in a row, and they hold for the kernel's release they were found
 //! on, as another one's driver may do better. A card that stopped working is left alone at once,
-//! until the computer starts again.
+//! until the computer starts again, and one that doesn't say what became of its frames for as long
+//! after two tries: such a one says nothing about the next start's.
 
 /// The most cards kept: the oldest is forgotten then.
 const MOST: usize = 16;
@@ -22,16 +23,19 @@ pub enum Found {
     /// The host's connection, or its whole interface, was gone after it, and the card still
     /// worked. A network that went away by itself looks the same.
     Lost,
+    /// The card never said what became of a frame, or the link ended by itself.
+    Silent,
     /// The card stopped working.
     Hung,
 }
 
 /// The words of the file.
-const WORDS: [(&str, Option<Found>); 5] = [
+const WORDS: [(&str, Option<Found>); 6] = [
     ("untried", None),
     ("can", Some(Found::Can)),
     ("cannot", Some(Found::Cannot)),
     ("lost", Some(Found::Lost)),
+    ("silent", Some(Found::Silent)),
     ("hung", Some(Found::Hung)),
 ];
 /// The word where a try is going on, and where none is.
@@ -149,8 +153,11 @@ impl Memory {
     /// Notes what was found of `card`.
     pub fn note(&mut self, card: &str, found: Found, release: &str, start: &str) {
         let line = self.take(card, release);
+        // One finding for this start and one for this kernel are not two in a row.
+        let silent = |found| found == Some(Found::Silent);
         let bad = match found {
             Found::Can => 0,
+            _ if silent(Some(found)) != silent(line.found) => 1,
             _ => line.bad.saturating_add(1),
         };
         self.put(Line {
@@ -176,6 +183,7 @@ impl Memory {
         let holds = match found {
             Found::Can => true,
             Found::Hung => line.start == start || line.bad >= VERDICT,
+            Found::Silent => line.start == start && line.bad >= VERDICT,
             Found::Cannot | Found::Lost => line.bad >= VERDICT,
         };
         holds.then_some(found)
@@ -257,6 +265,21 @@ mod tests {
         let old = [hung("7.2", "long ago"), hung("7.2", "before")];
         assert_eq!(after(&old), None, "another driver");
         assert_eq!(after(&[hung("7.2", "today")]), None);
+    }
+
+    #[test]
+    fn a_card_that_does_not_say_what_became_of_its_frames_is_left_alone_after_two_tries() {
+        let silent = |start| (Finds(Silent), "7.3", start);
+        assert_eq!(after(&[silent("today")]), None);
+        assert_eq!(after(&[silent("today"), silent("today")]), Some(Silent));
+        assert_eq!(after(&[silent("before"), silent("before")]), None);
+        let still = [silent("before"), silent("before"), silent("today")];
+        assert_eq!(after(&still), Some(Silent), "nor is it any better since");
+        // It and a finding that holds for longer don't add up.
+        let lost = || (Finds(Lost), "7.3", "today");
+        assert_eq!(after(&[silent("today"), lost()]), None);
+        assert_eq!(after(&[lost(), silent("today")]), None);
+        assert_eq!(after(&[silent("today"), lost(), lost()]), Some(Lost));
     }
 
     #[test]

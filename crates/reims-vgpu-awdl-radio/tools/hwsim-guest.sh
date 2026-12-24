@@ -110,6 +110,13 @@ rh "case 9: beside a connection on channel 36"; network "$W1" theirs 36 a; is "c
 look > before.txt; is "case 9: a try beside it" asks; is "case 9: the connection stood it" on "$W0"; same "case 9, the try"
 systemctl stop "awdl$N0.service"; rm -f "$KEPT"; asks > /dev/null & A=$!; sleep 1.5; cut -f2- "$KEPT" | sed 's/^/RH   /'; is "case 9: a try is written down as it begins" grep -q '	trying	' "$KEPT"; systemctl stop "awdl$N0.service"; wait $A; is "case 9: and is none once the service is stopped" grep -q '	untried	0	-	' "$KEPT"
 sed -i "s/untried${T}0${T}-\\(.*\\)$T[^$T]*\$/untried${T}0${T}trying\\1${T}another start/" "$KEPT"; is "case 9: a card with which the computer went down once is tried again" asks; same "case 9, the tries"
+for k in 1 2; do # the link ends by itself during a try: nothing is found out about the card's frames
+  systemctl stop "awdl$N0.service"; [ $k = 2 ] || rm -f "$KEPT"; asks > silent.txt & A=$!; sleep 1.5; try ask "/run/awdl/$N0" > ask.txt; iw dev "rvg-awdl$N0" del; is "case 9: a try whose link ends by itself is no yes, time $k" eval '! wait $A'; sed 's/^/RH   /' silent.txt
+  is "case 9: a guest that asks during it is told the plan" grep -q 'May(Plan.*ht: \[188' ask.txt; is "case 9: and that is counted, $k" grep -q "${T}silent$T$k$T" "$KEPT"
+  n=$(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once'); is "case 9: a question right after has a no" eval '! asks'; is "case 9: and tries nothing" [ "$(journalctl -u "awdl$N0" -o cat | grep -c 'is tried once')" = "$n" ]
+done
+is "case 9: that is in the log" eval 'journalctl -u "awdl$N0" -o cat | grep -q "left alone until the computer starts again"'; same "case 9, the card that says nothing"
+systemctl stop "awdl$N0.service"; rm -f "$KEPT"; is "case 9: and the card can again" asks
 hold "$N0"; iw dev | grep -E 'Interface|type|channel' | sed 's/^/RH   /'; sleep 5
 is "case 9: the connection stays" on "$W0"; grep -o 'channel: [0-9]*' hold.txt; kill -9 $H; wait $H 2> /dev/null; same "case 9"
 hold "$N0" 44; is "case 9: a guest that started on 44 is on 44" grep -q 'channel: 44' hold.txt; is "case 9: and the connection stays" on "$W0"; kill -9 $H; wait $H 2> /dev/null; same "case 9, channel 44"

@@ -124,11 +124,27 @@ impl std::fmt::Display for Why {
             Why::Tried(Found::Hung) => {
                 f.write_str("the Wi-Fi card stopped working with it since the computer started")
             }
+            Why::Tried(Found::Silent) => f.write_str(
+                "the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself",
+            ),
             Why::Tried(Found::Lost) => f.write_str("the host's own connection doesn't stand it"),
             Why::Tried(_) => f.write_str("the Wi-Fi card's driver refuses it"),
             Why::Trying => f.write_str("the Wi-Fi card is being tried"),
             Why::Now(why) => f.write_str(why),
         }
+    }
+}
+
+/// What one bad try of a card came to, in words.
+fn once(found: Found) -> &'static str {
+    match found {
+        Found::Can => "it can",
+        Found::Cannot => "its driver refused",
+        Found::Lost => "the connection was lost as it was tried",
+        Found::Silent => {
+            "it didn't say what became of its frames, or ended the direct link by itself"
+        }
+        Found::Hung => "it stopped working",
     }
 }
 
@@ -556,8 +572,18 @@ impl Service {
             Ok(Done::Tried(Ok(found))) => {
                 log::info!("the Wi-Fi card was tried: {found:?}");
                 self.note(&seat, found, false);
-                if found == Found::Lost {
-                    nothing = Some("the connection was lost as it was tried".into());
+                // One that isn't good is no verdict at once, and is not tried again at once.
+                if found != Found::Can {
+                    self.tries = self.now().saturating_add(AGAIN);
+                }
+                let holds = (self.memory).of(&seat.name, &host::release(), &host::start());
+                if holds.is_none() {
+                    nothing = Some(once(found).into());
+                } else if found == Found::Silent {
+                    log::warn!(
+                        "the Wi-Fi card is left alone until the computer starts again: {}",
+                        once(found)
+                    );
                 }
             }
             Ok(Done::Tried(Err(why))) => nothing = Some(why),
@@ -678,6 +704,12 @@ impl Service {
             Why::Tried(Found::Hung) => {
                 "This computer's Wi-Fi card stopped working when AirDrop for a VM was tried on it, so \
                  it stays off until the computer starts again."
+                    .into()
+            }
+            Why::Tried(Found::Silent) => {
+                "This computer's Wi-Fi card was tried twice with AirDrop for a VM, and didn't say \
+                 what became of its frames, or ended it by itself, so it stays off until the \
+                 computer starts again."
                     .into()
             }
             Why::Tried(Found::Lost) => {
