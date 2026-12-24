@@ -163,16 +163,26 @@ fn started_by(log: &str) -> Option<&str> {
     })
 }
 
+/// Where a program runs, `over_ssh` or in a session of the `kind` systemd names: NetworkManager lets
+/// one at the computer's seat do more.
+fn session(over_ssh: bool, kind: Option<&str>) -> &'static str {
+    match (over_ssh, kind) {
+        (true, _) => "over SSH, where NetworkManager may allow less than at the computer itself",
+        (_, Some("wayland" | "x11" | "mir")) => "in a desktop session",
+        (_, Some("tty")) => "in a console session",
+        _ => "in no session it knows",
+    }
+}
+
 /// The program that has NetworkManager's Wi-Fi: iwd where its settings say so, and else
 /// wpa_supplicant. Of its files, the last of the folder that counts most decides.
 fn backend(host: &Host) -> String {
     let of = |path: &str| {
         let text = host.file(path)?;
-        let set = text.lines().rev().find_map(|l| {
+        text.lines().rev().find_map(|l| {
             let (key, value) = l.split_once('=')?;
             (key.trim() == "wifi.backend").then(|| value.trim() == "iwd")
-        });
-        set
+        })
     };
     let within = |folder: &str| {
         let names = host.dir(folder);
@@ -189,8 +199,9 @@ fn backend(host: &Host) -> String {
         None => ("wpa_supplicant", "its usual one"),
     };
     format!(
-        "{program}, {why}; {program} runs: {}",
-        yes(host.runs(program))
+        "{program}, {why}; wpa_supplicant runs: {}, iwd runs: {}",
+        yes(host.runs("wpa_supplicant")),
+        yes(host.runs("iwd"))
     )
 }
 
@@ -511,7 +522,21 @@ fn linux(host: &Host) -> Vec<String> {
             of(crate::wireless::NETWORK_CONTROL),
             of(crate::wireless::SCAN)
         ));
+        let own = "org.freedesktop.NetworkManager.settings.modify.own";
+        let system = "org.freedesktop.NetworkManager.settings.modify.system";
+        says.push(format!(
+            "  it lets this session save networks for its user: {}; for everyone: {}",
+            of(own),
+            of(system)
+        ));
     }
+    says.push(format!(
+        "this reims-ctl runs {}",
+        session(
+            std::env::var_os("SSH_CONNECTION").is_some(),
+            std::env::var("XDG_SESSION_TYPE").ok().as_deref()
+        )
+    ));
     let phy = host.ask("iw", &["phy"]);
     let cards = host.dir("sys/class/ieee80211");
     if cards.is_empty() {

@@ -210,3 +210,11 @@ fn a_driver_that_used_the_card_is_told_from_none() {
         }
     }
 }
+
+#[test]
+fn a_session_is_told_by_its_kind() {
+    assert!(session(true, Some("tty")).starts_with("over SSH"));
+    assert_eq!(session(false, Some("wayland")), "in a desktop session");
+    assert_eq!(session(false, Some("tty")), "in a console session");
+    assert_eq!(session(false, Some("Zorblatt")), "in no session it knows");
+}
