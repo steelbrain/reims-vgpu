@@ -30,6 +30,9 @@
 //! least four screendumps' time apart; a screen that has not changed in five captures, with no
 //! input for two seconds, is captured four times a second.
 //!
+//! `reims-ctl screenshot` saves one such frame, of any of the VM's displays, as a PNG
+//! ([`screenshot`]).
+//!
 //! Four threads: input (terminal events to QMP's), QMP (input out, frames in), the encoder
 //! (encode.rs), and this one, which alone writes to the terminal.
 
@@ -190,11 +193,72 @@ pub fn run(vm: &Vm, opts: &Options) -> Result<Option<String>> {
     result
 }
 
+/// Saves what `vm`'s display `display` shows as a PNG at `out`.
+pub fn screenshot(vm: &Vm, display: u32, out: &Path) -> Result<()> {
+    let name = vm.name();
+    if runtime::pid(vm).is_none() {
+        bail!("{name} is not running: reims-ctl start {name}");
+    }
+    let dir = FrameDir::new()?;
+    let target = Target {
+        head: display,
+        ..Target::for_vm(vm)
+    };
+    let png = still(&target, name, &dir.0.join("frame.ppm"))?;
+    std::fs::write(out, png).with_context(|| format!("write {}", out.display()))
+}
+
+/// The display `t` names as a PNG, by way of a screendump into `ppm`. A display that is unplugged
+/// is refused, and so is one the device does not have: on a screendump of a head no console has, a
+/// QEMU of the user's own (`REIMS_CTL_QEMU`) can abort, and the VM with it, as Debian's 10.0.13
+/// does where it has a text console too.
+fn still(t: &Target, name: &str, ppm: &Path) -> Result<Vec<u8>> {
+    let mut q = Qmp::connect(&t.socket, Duration::from_secs(5))
+        .with_context(|| format!("take a screendump of {name}"))?;
+    // Every device has display 0, which stays plugged in.
+    if t.head > 0 {
+        refuse_missing(&mut q, t.head, name)?;
+    }
+    q.execute("screendump", Some(t.screendump(ppm)))
+        .with_context(|| format!("take a screendump of {name}"))?;
+    let data = std::fs::read(ppm).with_context(|| format!("read {}", ppm.display()))?;
+    let f = encode::parse_ppm(Arc::new(data))?;
+    encode::png(f.rgb(), f.w, f.h)
+}
+
+/// Refuses display `n` of the VM on `q` where it is unplugged or the device does not have it. The
+/// device's properties are listed first, so that an error reading one is never taken for a device
+/// without it.
+fn refuse_missing(q: &mut Qmp, n: u32, name: &str) -> Result<()> {
+    let at = json!({ "path": crate::qmp::DISPLAY_PATH });
+    let listed = q.execute("qom-list", Some(at))?;
+    let mut property = |p: &str| -> Result<Option<u64>> {
+        let has = |l: &Vec<Value>| l.iter().any(|x| x["name"] == p);
+        if !listed.as_array().is_some_and(has) {
+            return Ok(None);
+        }
+        Ok(q.display(p)?.as_u64())
+    };
+    // vmware-svga has no `displays`, and one display.
+    if u64::from(n) >= property("displays")?.unwrap_or(1) {
+        bail!("{name} has no display {n}");
+    }
+    // 0 on an arm64 VM, whose displays are all plugged in.
+    if property("connected")?.is_some_and(|m| m != 0 && m & (1 << n) == 0) {
+        bail!(
+            "display {n} of {name} is unplugged: reims-ctl displays {name} --connect {n} plugs it in"
+        );
+    }
+    Ok(())
+}
+
 /// Where QMP finds the display.
 struct Target {
     socket: PathBuf,
     /// The display device's id: qemu.rs gives reims-graphics-pci or vmware-svga the id gfx.
     device: &'static str,
+    /// The display's console: the device's head.
+    head: u32,
 }
 
 impl Target {
@@ -202,12 +266,13 @@ impl Target {
         Target {
             socket: vm.qmp_socket(),
             device: "gfx",
+            head: 0,
         }
     }
 
     fn with_device(&self, mut v: Value) -> Value {
         v["device"] = json!(self.device);
-        v["head"] = json!(0);
+        v["head"] = json!(self.head);
         v
     }
 
@@ -216,7 +281,8 @@ impl Target {
     }
 }
 
-/// The directory QEMU writes frames into, removed when the viewer ends. A viewer that a signal
+/// The directory QEMU writes frames into, removed when the viewer ends or the screenshot is
+/// taken. A viewer that a signal
 /// ended (killed, or its terminal closed) leaves its directory, a frame of up to some MB, in
 /// memory where it is under `/dev/shm`; the next viewer removes it ([`sweep_frame_dirs`]).
 struct FrameDir(PathBuf);
@@ -1122,6 +1188,7 @@ mod tests {
             target: Target {
                 socket: sock.clone(),
                 device: "gfx",
+                head: 0,
             },
             file: dir.0.join("frame.ppm"),
             vm: Vm {
@@ -1153,6 +1220,100 @@ mod tests {
         let _ = moving.join();
         let _ = done_rx.recv_timeout(Duration::from_secs(5));
         assert_eq!(other, Ok(()));
+    }
+
+    /// The commands a fake QMP saw, or the screendumps' arguments.
+    type Noted<T> = Arc<Mutex<Vec<T>>>;
+
+    /// A fake QMP whose display device has `properties` alone, and whose screendump writes a 2x1
+    /// PPM, red then blue, noting the arguments it was asked with.
+    fn screen(sock: &Path, properties: Value) -> (Noted<String>, Noted<Value>) {
+        let dumps = Arc::new(Mutex::new(Vec::new()));
+        let record = dumps.clone();
+        let seen = crate::testenv::fake_qmp(sock, move |asked| {
+            if asked["execute"] == "qom-list" {
+                let names = properties.as_object().unwrap().keys();
+                return json!({ "return": names.map(|n| json!({ "name": n })).collect::<Vec<_>>() });
+            }
+            if asked["execute"] == "qom-get" {
+                return match &properties[asked["arguments"]["property"].as_str().unwrap()] {
+                    Value::Null => json!({ "error": { "class": "GenericError", "desc": "late" } }),
+                    v => json!({ "return": v }),
+                };
+            }
+            let args = asked["arguments"].clone();
+            let file = args["filename"].as_str().unwrap();
+            std::fs::write(file, b"P6\n2 1\n255\n\xff\0\0\0\0\xff").unwrap();
+            record.lock().unwrap().push(args);
+            json!({ "return": {} })
+        });
+        (seen, dumps)
+    }
+
+    fn decode(png: &[u8]) -> ((u32, u32), Vec<u8>) {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut px = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut px).unwrap();
+        px.truncate(info.buffer_size());
+        ((info.width, info.height), px)
+    }
+
+    /// A screenshot is the asked display's screendump as a PNG of the same pixels, and an
+    /// unplugged display is refused, naming how to plug it in; a device with no displays to plug
+    /// gives the pictures of those it has, and no screendump is asked of one it has not. An error
+    /// reading the device's displays is told as it is, not as a display the VM lacks.
+    #[test]
+    fn a_screenshot_is_the_asked_displays_picture() {
+        let dir = crate::testenv::SocketDir::new("view-still");
+        let target = |sock: &str, head| Target {
+            socket: dir.0.join(sock),
+            device: "gfx",
+            head,
+        };
+        let ppm = dir.0.join("frame.ppm");
+        let picture = ((2, 1), vec![255, 0, 0, 0, 0, 255]);
+
+        let (seen, dumps) = screen(
+            &dir.0.join("masked"),
+            json!({ "connected": 0b0011, "displays": 4 }),
+        );
+        let png = still(&target("masked", 1), "mac", &ppm).unwrap();
+        assert_eq!(decode(&png), picture);
+        {
+            let dumps = dumps.lock().unwrap();
+            assert_eq!(dumps.len(), 1);
+            assert_eq!(dumps[0]["device"], "gfx");
+            assert_eq!(dumps[0]["head"], 1);
+        }
+
+        seen.lock().unwrap().clear();
+        let refused = still(&target("masked", 2), "mac", &ppm).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("--connect 2"),
+            "{refused:#}"
+        );
+        assert!(!seen.lock().unwrap().iter().any(|c| c == "screendump"));
+
+        for (sock, properties, has) in [
+            ("svga", json!({}), 1),
+            ("arm64", json!({ "connected": 0, "displays": 2 }), 2),
+        ] {
+            let (seen, _) = screen(&dir.0.join(sock), properties);
+            for head in 0..has {
+                let png = still(&target(sock, head), "mac", &ppm).unwrap();
+                assert_eq!(decode(&png), picture, "{sock} {head}");
+            }
+            seen.lock().unwrap().clear();
+            let refused = still(&target(sock, has), "mac", &ppm).unwrap_err();
+            assert_eq!(refused.to_string(), format!("mac has no display {has}"));
+            assert!(!seen.lock().unwrap().iter().any(|c| c == "screendump"));
+        }
+
+        screen(&dir.0.join("failing"), json!({ "displays": null }));
+        let failed = still(&target("failing", 1), "mac", &ppm).unwrap_err();
+        assert_eq!(failed.to_string(), "QMP qom-get: late");
     }
 
     #[test]
