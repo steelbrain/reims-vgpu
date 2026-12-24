@@ -423,6 +423,28 @@ fn a_guests_set_keeps_the_address_the_guest_gave_it() {
     assert_eq!(rig.r.air.log, sent.to_vec());
 }
 
+/// Parameters R refuses change nothing of a set: here those of a random own address type for one
+/// that is on the air under the guest's identity, which it keeps at its next enable.
+#[test]
+fn a_guests_set_keeps_its_address_where_r_refuses_its_parameters() {
+    let mut rig = rig_with_sets(Caps::default());
+    let on = [1, 1, 1, 0, 0, 0];
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+    let public = set_params(1, 0x0010, 0);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &public), vec![0, 0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0]);
+    let random = set_params(1, 0x0010, 1);
+    let refused = rig.send(Stack::Guest, 0x2036, &random);
+    assert_eq!(refused[0], hci::COMMAND_DISALLOWED);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &[0, 0]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0]);
+    let advert = Frame::Advert {
+        set: Some(0),
+        address: GUEST,
+    };
+    assert_eq!(rig.r.air.log, vec![advert; 2]);
+}
+
 /// A guest its model did not name as one that uses advertising sets has the LE it had before there
 /// were such guests: its LE event mask holds, and R alone answers for a set with no address. So has
 /// the next guest after one that was named.

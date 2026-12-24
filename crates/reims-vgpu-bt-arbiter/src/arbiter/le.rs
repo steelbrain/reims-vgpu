@@ -131,7 +131,10 @@ pub(super) const RESTORE_REFUSED: &str = "R refused H's address, a scan or adver
 /// arbiter makes its creates with LE Create Connection from then on.
 const EXT_CREATE_FAILED: &str = "R failed LE Extended Create Connection as unknown: legacy creates";
 /// The kind counted where R refused the guest's address for one of its sets.
-const IDENTITY_REFUSED: &str = "R refused the guest's address for one of its sets";
+const ADDRESS_REFUSED: &str = "R refused the guest's address for one of its sets";
+/// The kind counted where R refused the guest's identity for one of its sets, by which a step that
+/// gives one is known too ([`Arbiter::effects`]).
+const IDENTITY_REFUSED: &str = "R refused the guest's identity for one of its sets";
 /// The kind counted where a connection's handle could not be given its owner.
 const HANDLE_NOT_GIVEN: &str = "a connection's handle past the owners table, not given";
 /// The kind counted where a peripheral connection's completion could not be held for its set.
@@ -533,9 +536,6 @@ impl Arbiter {
         let r = u8_at(&command.params, 0);
         let own = u8_at(&command.params, OWN_AT);
         let mut after = None;
-        if guest && op == SET_PARAMS && own == RANDOM && self.sets.address(r) == Address::Identity {
-            self.sets.set_address(r, Address::Unset);
-        }
         if guest && op == SET_PARAMS && own != RANDOM {
             let Some(identity) = self.identity() else {
                 if let Some((s, h)) = made {
@@ -547,7 +547,6 @@ impl Arbiter {
             if let Some(own) = command.params.get_mut(OWN_AT) {
                 *own = RANDOM;
             }
-            self.sets.set_address(r, Address::Identity);
             let then = Then::Quiet(IDENTITY_REFUSED);
             after = Some(Step::new(set_address(r, identity), then));
         }
@@ -557,7 +556,7 @@ impl Arbiter {
             for (_, r) in self.sets.of(stack) {
                 let unset = self.sets.address(r) == Address::Unset && !self.sets.enabled(r);
                 if unset && enables(&command.params, r) {
-                    let quiet = Then::Quiet(IDENTITY_REFUSED);
+                    let quiet = Then::Quiet(ADDRESS_REFUSED);
                     steps.push(Step::new(set_address(r, address), quiet));
                 }
             }
@@ -660,7 +659,7 @@ impl Arbiter {
             }
             _ => {
                 if let Some(address) = address {
-                    let quiet = Then::Quiet(IDENTITY_REFUSED);
+                    let quiet = Then::Quiet(ADDRESS_REFUSED);
                     steps.push(Step::new(set_address(r, address), quiet));
                 }
                 let enable = command(SET_ENABLE, adv::legacy_enable(r, p));
@@ -687,10 +686,24 @@ impl Arbiter {
                     self.sets.remove(s, h);
                 }
             }
-            SET_PARAMS => self.sets.set_filter(u8_at(p, 0), u8_at(p, FILTER_AT)),
-            SET_ADDRESS if !failed && step.then == Then::Answer(Stack::Guest) => {
-                self.sets.set_address(u8_at(p, 0), Address::Given);
+            SET_PARAMS => {
+                let r = u8_at(p, 0);
+                self.sets.set_filter(r, u8_at(p, FILTER_AT));
+                // The guest's identity goes on again after parameters of a public own address type,
+                // and is off with those of a random one. An address the guest gave the set itself is
+                // lost where parameters of the public type came between, though a radio keeps it: no
+                // guest is known to go back to it.
+                if self.sets.address(r) == Address::Identity {
+                    self.sets.set_address(r, Address::Unset);
+                }
             }
+            SET_ADDRESS if !failed => match step.then {
+                Then::Answer(Stack::Guest) => self.sets.set_address(u8_at(p, 0), Address::Given),
+                Then::Quiet(IDENTITY_REFUSED) => {
+                    self.sets.set_address(u8_at(p, 0), Address::Identity);
+                }
+                _ => {}
+            },
             SET_REMOVE if !failed => {
                 if let Some((s, h)) = self.sets.owner(u8_at(p, 0)) {
                     self.sets.remove(s, h);
