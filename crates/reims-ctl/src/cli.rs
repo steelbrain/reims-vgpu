@@ -1010,8 +1010,8 @@ pub struct Settings {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub network: Option<bool>,
     /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
-    /// Linux hosts: Wi-Fi in macOS 26, where NetworkManager runs it, Bluetooth once the sharing
-    /// service is installed (reims-ctl bluetooth-sharing install)
+    /// Linux hosts: Wi-Fi in macOS 15 and 26, where NetworkManager runs it, Bluetooth once the
+    /// sharing service is installed (reims-ctl bluetooth-sharing install)
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub wireless: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none

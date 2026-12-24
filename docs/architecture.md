@@ -570,7 +570,7 @@ messages an adapter's firmware causes.
   has 190 requests for 26's 199, which a class derived from them has compiled in. `RWLN_MACOS`
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
-  to 24.99.99); no older release has a kext. guest/prebuilt does not hold macOS 15's.
+  to 24.99.99); no older release has a kext.
 - **macOS 15 is told of the host's network otherwise.** To have macOS ask for the host's link, the
   kext tells the family of the network and then asks it to join. macOS 26 keeps a scan's result at
   any time. macOS 15 drops one while no scan runs, so there it is told of as a network heard outside

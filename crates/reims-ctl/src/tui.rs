@@ -3478,8 +3478,8 @@ fn wireless_field(on: bool) -> Field {
         "wireless",
         "Wireless",
         on,
-        "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 26, where \
-         NetworkManager runs it, Bluetooth once reims-ctl bluetooth-sharing install, run in a \
+        "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and 26, \
+         where NetworkManager runs it, Bluetooth once reims-ctl bluetooth-sharing install, run in a \
          terminal, has installed the sharing service.",
     )
 }
