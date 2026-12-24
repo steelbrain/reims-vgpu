@@ -159,11 +159,11 @@ whether the kernel's root hash validation has a check of its own beyond the payl
 lane reads it).
 
 The cost: an in-guest update that patches the system volume (a delta) checks the running seal
-against Apple's root hash, so it doesn't apply to our seal; such updates fall back to a full
-install at best. The LocalPolicy has a backstop the seal does not: the guest re-signs it in-guest
-on a nonce update but can't decode the project's chain, so the anchor bundle refuses the update
-("The LocalPolicy" above) and the writer's policy is kept; a system-volume delta has no such
-refusal.
+against Apple's root hash, so it wouldn't apply to our seal. No update gets that far: Software
+Update personalizes the new release before its download, and for that begins a local policy nonce
+update, which the boot policy kext refuses ("The LocalPolicy" below). In a 26.6.2 guest both the
+delta to 26.7.5 and the full update to 27.3.1 stop there ("failed to generate boot policy nonce",
+MobileSoftwareUpdateErrorDomain 1260), and the guest restarts as it was **[measured]**.
 
 ## Tickets
 

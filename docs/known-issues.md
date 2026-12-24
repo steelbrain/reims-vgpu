@@ -1072,15 +1072,19 @@ graphics get them, because the driver that reims-ctl adds to such a VM tells Sof
 it runs in a VM. We don't know of a way to update a vmware-svga VM in place, other than to switch
 it to reims-vgpu's graphics.
 
-## Don't update macOS inside an Apple silicon VM
+## An Apple silicon VM can't update macOS from inside
 
-Don't use Software Update in an Apple silicon (arm64) VM. We haven't tried it, but from the way we
-set such a VM up we expect it to fail, or to leave a VM that no longer starts. Each start uses
-changes that `reims-ctl create` made for the exact release it installed. They also keep macOS from
-changing the file that lets the VM start, which an update has to do.
+Software Update in an Apple silicon (arm64) VM offers newer releases of macOS, but doesn't install
+them. We tried macOS 26.7.5 and 27.3.1 in a macOS 26.6.2 VM: both stopped before their download with
+"Failed to personalize the software update. Please try again." Trying again doesn't help. The VM is
+not harmed: it stays on its macOS and starts as before. An update has to change the file that lets
+the VM start, and `reims-ctl create` sets the VM up to refuse that, because the change would leave a
+VM that no longer starts. Safari's updates do install.
 
-So that macOS doesn't try by itself, open System Settings in the guest, then General, Software
-Update and Automatic Updates, and turn all of them off.
+So that macOS doesn't try by itself, choose "Only Download Automatically" on Setup Assistant's
+"Update Mac Automatically" page, because "Continue" there turns automatic updates on. In a VM that
+is already set up, open System Settings, then General, Software Update and Automatic Updates, and
+turn all of them off.
 
 To move to a newer macOS, make a new VM of that release with `reims-ctl create`, and copy your files
 over from the old one: into your host, and from there into the new VM (see "A VM has no shared
@@ -1088,10 +1092,6 @@ folder, and your network can't see it"). Keep the old VM until you have everythi
 Our display driver shows a picture only on releases it knows, macOS 14 to 27.3, so `reims-ctl
 create` refuses a newer one. For a macOS newer than 27.3, run `reims-ctl update` first: until then
 `--ipsw latest` takes the newest one it knows, and tells you that a newer one is out.
-
-If you want to try an update anyway, shut the VM down and take a snapshot first, with
-`reims-ctl snapshot take NAME`. `reims-ctl snapshot restore NAME SNAPSHOT` then brings the VM back
-as it was.
 
 ## On a Mac
 
