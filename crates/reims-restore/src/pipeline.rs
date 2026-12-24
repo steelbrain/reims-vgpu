@@ -5,7 +5,7 @@
 //! restore by Virtualization.framework leaves them. No VM runs, and none of Apple's code.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -333,7 +333,7 @@ pub(crate) fn restore(
     let files = Files::new(&r.dir);
     let made = match old {
         None => files.make(r.disk_size),
-        Some(o) => files.make_from(&o.disk),
+        Some(o) => files.make_from(o),
     };
     if let Err(e) = made {
         files.discard();
@@ -439,9 +439,6 @@ fn write(
         ),
     ] {
         cancelled(cancel)?;
-        if kept.is_some() && around.is_none() {
-            clear_checkpoints(&mut disk, part, volumes.len())?;
-        }
         containers::write_container(&mut disk, what, part, volumes, around, &mut src, events)?;
     }
     events(Event::Step("Flushing the disk".to_owned()));
@@ -453,21 +450,6 @@ fn write(
     trimmed
         .write_all(aux)
         .context("write the auxiliary storage")?;
-    Ok(())
-}
-
-/// Zeroes the container's own structures at `part`, its checkpoints among them: of a container
-/// formed there anew, no newer state of the old one is to be found.
-fn clear_checkpoints(disk: &mut File, part: &crate::gpt::Partition, volumes: usize) -> Result<()> {
-    use reims_apfs::write::geometry::{BLOCK_SIZE, Geometry, volume_capacity};
-    let blocks = part.len() / BLOCK_SIZE;
-    let g = Geometry::with_max_volumes(blocks, volume_capacity(blocks).max(volumes as u64));
-    disk.seek(SeekFrom::Start(part.offset()))?;
-    std::io::copy(
-        &mut std::io::repeat(0).take(g.first_free * BLOCK_SIZE),
-        disk,
-    )
-    .context("clear a container's old checkpoints")?;
     Ok(())
 }
 
@@ -599,14 +581,21 @@ impl Files {
         Ok(())
     }
 
-    /// The files of an upgrade: the disk a clone of `disk`, or a copy where the file system makes
-    /// none.
-    fn make_from(&self, disk: &Path) -> Result<()> {
+    /// The files of an upgrade of `old`: the disk holds the bytes it keeps ([`upgrade::Old::kept`])
+    /// and nothing else, as holes. It is a clone, with the rest punched out of it, where the file
+    /// system makes both, and else a copy of those bytes.
+    fn make_from(&self, old: &upgrade::Old) -> Result<()> {
         let to = self.part(DISK);
-        if !clone_file(disk, &to) {
-            let from = File::open(disk).with_context(|| format!("open {}", disk.display()))?;
-            let len = from.metadata()?.len();
-            copy_sparse(&from, 0, len, &to)?;
+        let (kept, len) = (old.kept(), old.table.sectors * crate::gpt::SECTOR);
+        let punched = || {
+            let f = OpenOptions::new().write(true).open(&to)?;
+            crate::sys::punch(&f, &between(&kept, len), &|| true)
+        };
+        if !clone_file(&old.disk, &to) || punched().is_err() {
+            remove(&to)?;
+            let from = File::open(&old.disk)
+                .with_context(|| format!("open {}", old.disk.display()))?;
+            copy_ranges(&from, len, &kept, &to)?;
         }
         let p = self.part(AUX_TRIMMED);
         (File::create(&p).and_then(|f| f.set_len(AUX_SIZE)))
@@ -740,6 +729,37 @@ fn copy_sparse(from: &File, at: u64, len: u64, to: &Path) -> Result<()> {
         done += n as u64;
     }
     synced(&out)?;
+    Ok(())
+}
+
+/// What of `len` bytes lies between `ranges`, which are in order and apart, before the first and
+/// after the last: each from its first byte to the one past its last, as `ranges` are.
+fn between(ranges: &[(u64, u64)], len: u64) -> Vec<(u64, u64)> {
+    let starts = std::iter::once(0).chain(ranges.iter().map(|r| r.1));
+    let ends = ranges.iter().map(|r| r.0).chain([len]);
+    starts.zip(ends).filter(|(a, b)| a < b).collect()
+}
+
+/// Copies `ranges` of `from` into a new file `to` of `len` bytes, each where it was, and leaves the
+/// rest of it holes.
+fn copy_ranges(from: &File, len: u64, ranges: &[(u64, u64)], to: &Path) -> Result<()> {
+    use reims_apfs::file_at::FileAt as _;
+    let out = File::create(to).with_context(|| format!("make {}", to.display()))?;
+    let _ = crate::sys::set_sparse(&out);
+    out.set_len(len)?;
+    let mut buf = vec![0u8; 1 << 20];
+    for &(mut at, end) in ranges {
+        while at < end {
+            let n = buf
+                .len()
+                .min(usize::try_from(end - at).unwrap_or(usize::MAX));
+            from.read_exact_at(&mut buf[..n], at)
+                .with_context(|| format!("read {n} bytes at {at}"))?;
+            out.write_all_at(&buf[..n], at)
+                .with_context(|| format!("write {}", to.display()))?;
+            at += n as u64;
+        }
+    }
     Ok(())
 }
 
@@ -1436,6 +1456,16 @@ pub mod testkit {
         (table, n, a)
     }
 
+    /// The disk an upgrade of `old` starts from, in `d`, made both ways: of a clone, and copied.
+    pub fn upgrades_disks(d: &Path, old: &upgrade::Old) -> [PathBuf; 2] {
+        let f = Files::new(d);
+        f.make_from(old).unwrap();
+        let copied = d.join("copied");
+        let len = old.table.sectors * crate::gpt::SECTOR;
+        copy_ranges(&File::open(&old.disk).unwrap(), len, &old.kept(), &copied).unwrap();
+        [f.part(DISK), copied]
+    }
+
     /// The guest's auxiliary storage after a boot: NVRAM's policy nonces not the restore's, and
     /// `entries` entries counted in the ean storage (1, the restore's `aptk`, before the
     /// keystore makes its keys).
@@ -1513,6 +1543,13 @@ mod tests {
         let p = std::env::temp_dir().join(format!("reims-restore-test-{hex}"));
         std::fs::create_dir(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn what_lies_between_ranges_is_the_rest() {
+        assert_eq!(between(&[], 9), [(0, 9)]);
+        assert_eq!(between(&[(0, 2), (4, 5), (5, 9)], 9), [(2, 4)]);
+        assert_eq!(between(&[(1, 2), (4, 8)], 9), [(0, 1), (2, 4), (8, 9)]);
     }
 
     #[test]

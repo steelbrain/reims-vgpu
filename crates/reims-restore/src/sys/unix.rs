@@ -80,6 +80,40 @@ pub fn create(from: &File, dst: &Path) -> io::Result<(File, bool)> {
     Ok((f, true))
 }
 
+/// Frees `ranges` of the file `f`, each from its first byte to the one past its last, all of whole
+/// 4 KiB blocks: they read as zeros from then on, the file system takes their blocks back, and the
+/// file keeps its length. `go` is asked before each range, and ends it where it says no; how many
+/// it freed.
+pub fn punch(f: &File, ranges: &[(u64, u64)], go: &dyn Fn() -> bool) -> io::Result<usize> {
+    for (n, &(from, to)) in ranges.iter().enumerate() {
+        if !go() {
+            return Ok(n);
+        }
+        let (at, len) = (from as libc::off_t, (to - from) as libc::off_t);
+        #[cfg(target_os = "macos")]
+        let answer = {
+            let hole = libc::fpunchhole_t {
+                fp_flags: 0,
+                reserved: 0,
+                fp_offset: at,
+                fp_length: len,
+            };
+            // SAFETY: f is open for the call, which reads the struct it is given.
+            unsafe { libc::fcntl(f.as_raw_fd(), libc::F_PUNCHHOLE, &hole) }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let answer = {
+            let how = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+            // SAFETY: f is open for the call.
+            unsafe { libc::fallocate(f.as_raw_fd(), how, at, len) }
+        };
+        if answer != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(ranges.len())
+}
+
 /// Makes `dst` a reflink of `src`, on the disk before this returns, so that a record written
 /// after it names no empty file once the power was cut; or returns the file system's refusal.
 #[cfg(target_os = "linux")]

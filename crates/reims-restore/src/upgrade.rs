@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use reims_apfs::ondisk::{apfs, part};
 use reims_apfs::{Container, Volume, fs, keep};
 use uuid::Uuid;
@@ -61,6 +61,17 @@ pub const RECORDS: [&str; 6] = [
 /// The largest file of [`RECORDS`] kept, in bytes: they are held in memory.
 const MAX_RECORD: u64 = 64 << 20;
 
+/// What a VM's files tell of whether it can be upgraded.
+struct Found {
+    disk: PathBuf,
+    table: Table,
+    ecid: u64,
+    /// Its auxiliary storage.
+    aux: Vec<u8>,
+    main: Container,
+    data: keep::Data,
+}
+
 /// The VM being upgraded, as [`Old::read`] found it.
 pub(crate) struct Old {
     pub disk: PathBuf,
@@ -73,6 +84,16 @@ pub(crate) struct Old {
     pub records: Vec<Entry>,
     /// The SHA-256 of the Data volume's blocks.
     digest: [u8; 32],
+}
+
+/// Whether the VM in `dir` can be upgraded, as far as its files tell, for a caller to ask before it
+/// downloads an IPSW.
+///
+/// # Errors
+///
+/// It can't: the sentence says why, and what to do where something can be done.
+pub fn check(dir: &Path) -> Result<()> {
+    Found::read(dir).map(drop)
 }
 
 /// Runs an upgrade. `events` hears its steps; setting `cancel` stops it between steps. On success
@@ -197,14 +218,39 @@ fn path_of(inodes: &BTreeMap<u64, fs::Inode>, id: u64) -> Option<String> {
     None
 }
 
-impl Old {
-    /// Reads the VM in `dir`: everything an upgrade takes from it, checked.
+/// What to say where a VM's Data volume can't be kept.
+fn not_kept(e: reims_apfs::Error) -> anyhow::Error {
+    use reims_apfs::keep::Why;
+    let reims_apfs::Error::NotKept { why, what } = &e else {
+        return anyhow::Error::new(e).context("read the VM's disk");
+    };
+    match why {
+        Why::Unclean => anyhow!(
+            "macOS was not shut down when the VM last ended, so its disk is not whole. Start the \
+             VM, shut macOS down from its Apple menu, and upgrade it then"
+        ),
+        Why::Encrypted => anyhow!(
+            "FileVault is on, and an upgrade can't keep an encrypted disk. Turn FileVault off in \
+             macOS (System Settings, Privacy & Security), wait until the disk is decrypted, shut \
+             macOS down, and upgrade the VM then"
+        ),
+        Why::Snapshots => anyhow!(
+            "macOS keeps snapshots of its own disk, as Time Machine or an update makes them, and \
+             an upgrade can't keep those. Delete them in macOS's Terminal with `tmutil \
+             deletelocalsnapshots /`, shut macOS down, and upgrade the VM then"
+        ),
+        Why::Unknown => anyhow!("this VM's disk can't be upgraded: it holds {what}"),
+    }
+}
+
+impl Found {
+    /// Reads the VM in `dir`.
     ///
     /// # Errors
     ///
     /// The VM's first boot did not finish, a file of it does not read, or its disk is not one whose
     /// Data volume can be kept ([`keep::data`]).
-    pub(crate) fn read(dir: &Path) -> Result<Self> {
+    fn read(dir: &Path) -> Result<Self> {
         ensure!(
             !dir.join(EACS_ISC).exists() && !dir.join(EACS_AUX).exists(),
             "macOS has not finished its first start in {}: start the VM once, then upgrade it",
@@ -228,14 +274,44 @@ impl Old {
         let disk = dir.join(DISK);
         let table = table(&disk)?;
         let c = main_container(&disk, &table)?;
-        let data = keep::data(&c).context("the VM's Data volume can't be kept")?;
+        let data = keep::data(&c).map_err(not_kept)?;
+        ensure!(
+            aux::policy_nonces(&aux).is_some(),
+            "the VM's NVRAM holds no policy nonces"
+        );
+        Ok(Self {
+            disk,
+            table,
+            ecid,
+            aux,
+            main: c,
+            data,
+        })
+    }
+}
+
+impl Old {
+    /// Reads the VM in `dir`: everything an upgrade takes from it, checked.
+    ///
+    /// # Errors
+    ///
+    /// As [`check`], or Preboot or the Data volume does not read.
+    pub(crate) fn read(dir: &Path) -> Result<Self> {
+        let Found {
+            disk,
+            table,
+            ecid,
+            aux,
+            main: c,
+            data,
+        } = Found::read(dir)?;
         let g = pipeline::upper(Uuid::from_bytes(data.group));
         let volumes = c.volumes()?;
         let preboot = (volumes.iter())
             .find(|v| v.role() == apfs::ROLE_PREBOOT)
             .context("the main container has no Preboot volume")?;
         let records = records(preboot, &g).context("read the VM's Preboot volume")?;
-        let digest = keep::digest(&c, &data.blocks).context("read the VM's Data volume")?;
+        let digest = keep::digest(&c, &data.kept.blocks).context("read the VM's Data volume")?;
         Ok(Self {
             disk,
             table,
@@ -245,6 +321,15 @@ impl Old {
             records,
             digest,
         })
+    }
+
+    /// The bytes of the disk that stay as they are, each run from its first byte to the one past its
+    /// last.
+    pub(crate) fn kept(&self) -> Vec<(u64, u64)> {
+        let main = self.table.main().offset();
+        let at = |block: u64| main + block * reims_apfs::write::geometry::BLOCK_SIZE;
+        let blocks = &self.data.kept.blocks;
+        blocks.iter().map(|r| (at(r.start), at(r.end))).collect()
     }
 
     /// How many blocks the Data volume holds.
@@ -273,11 +358,11 @@ impl Old {
         let c = main_container(disk, &self.table)?;
         let now = keep::data(&c).context("check the upgraded disk")?;
         ensure!(
-            now.blocks == self.data.blocks && now.group == self.data.group,
+            now.kept.blocks == self.data.kept.blocks && now.group == self.data.group,
             "the upgraded disk's Data volume is not the VM's"
         );
         ensure!(
-            keep::digest(&c, &now.blocks)? == self.digest,
+            keep::digest(&c, &now.kept.blocks)? == self.digest,
             "the upgraded disk's Data volume does not hold what the VM's holds"
         );
         Ok(())
@@ -376,6 +461,59 @@ mod tests {
         assert_eq!(&b[..], b"the users");
         old.check(&d.join(DISK)).unwrap();
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The disk an upgrade writes to has the bytes it keeps, where they were, and no other of the
+    /// old disk's: no old checkpoint, and nothing of the old System volume in its free space.
+    #[test]
+    fn an_upgrades_disk_starts_with_the_kept_bytes_alone() {
+        use reims_apfs::file_at::FileAt as _;
+        let (d, t) = vm();
+        let old = Old::read(&d).unwrap();
+        let new = d.join("new");
+        std::fs::create_dir(&new).unwrap();
+        let was = File::open(d.join(DISK)).unwrap();
+        let len = was.metadata().unwrap().len();
+        let read = |f: &File, at: u64, n: u64| {
+            let mut b = vec![0; usize::try_from(n).unwrap()];
+            f.read_exact_at(&mut b, at).unwrap();
+            b
+        };
+        let kept = old.kept();
+        assert!(kept[0].0 > t.main().offset());
+        for p in testkit::upgrades_disks(&new, &old) {
+            let f = File::open(&p).unwrap();
+            assert_eq!(f.metadata().unwrap().len(), len);
+            let mut end = 0;
+            for &(from, to) in &kept {
+                assert_eq!(read(&f, from, to - from), read(&was, from, to - from));
+                // The first and the last of what lies before it.
+                let n = (from - end).min(1 << 20);
+                for at in [end, from - n] {
+                    assert!(read(&f, at, n).iter().all(|b| *b == 0), "{p:?} at {at}");
+                }
+                end = to;
+            }
+        }
+        // The old disk is as it was.
+        old.check(&d.join(DISK)).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What can't be upgraded is told with what to do about it.
+    #[test]
+    fn a_disk_that_cant_be_kept_is_refused_with_what_to_do() {
+        use reims_apfs::keep::Why;
+        for (why, says) in [
+            (Why::Unclean, "Start the VM, shut macOS down"),
+            (Why::Encrypted, "Turn FileVault off"),
+            (Why::Snapshots, "tmutil deletelocalsnapshots /"),
+            (Why::Unknown, "it holds something odd"),
+        ] {
+            let what = "something odd".to_owned();
+            let e = not_kept(reims_apfs::Error::NotKept { why, what }).to_string();
+            assert!(e.contains(says), "{e}");
+        }
     }
 
     /// A disk whose Data volume differs in a single byte from the VM's does not pass for it.
