@@ -1360,9 +1360,10 @@ const KEYED: &[(&str, &str)] = &[
 ];
 
 /// `s`, a text of the terminal interface's, without the keys it names (`KEYED`), and without
-/// one named by itself: "Stop (x) asks" is "Stop asks".
+/// one named by itself: "Stop (x) asks" is "Stop asks". A process's number is left out too, which
+/// is of use at a terminal alone: "mac: running (pid 471)" is "mac is running".
 pub fn plain(s: &str) -> String {
-    let mut s = s.to_string();
+    let mut s = without_pid(s);
     for (keyed, said) in KEYED {
         if s.contains(keyed) {
             s = s.replace(keyed, said);
@@ -1386,6 +1387,16 @@ pub fn plain(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `s` without the QEMU process it names.
+fn without_pid(s: &str) -> String {
+    let named = s.split_once(" (pid ").and_then(|(before, rest)| {
+        let (pid, after) = rest.split_once(')')?;
+        pid.parse::<u32>().ok()?;
+        Some(format!("{before}{after}").replacen(": running", " is running", 1))
+    });
+    named.unwrap_or_else(|| s.to_string())
 }
 
 /// The file of the window's own choices.

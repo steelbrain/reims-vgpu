@@ -27,6 +27,11 @@ fn a_window_names_no_key_of_the_terminal() {
             "this host has 8 cores (16 threads).",
             "this computer has 8 cores (16 threads).",
         ),
+        (
+            "mac: running (pid 471); its window is open",
+            "mac is running; its window is open",
+        ),
+        ("mac already runs (pid 471)", "mac already runs"),
         ("(x) at the start", "(x) at the start"),
         ("ends in (", "ends in ("),
     ] {

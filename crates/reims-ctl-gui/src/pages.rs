@@ -196,7 +196,7 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     add("21-vm-installing", installing(true), &pictured);
     add("22-vm-off", installed(false), &same);
     let mut said = installed(true);
-    said.status = Some(("tahoe: running (pid 4711)".into(), Tone::Ok));
+    said.status = Some(("tahoe is running; its window is open".into(), Tone::Ok));
     add("23-vm-running", said, &pictured);
     add("24-vm-advanced", installed(false), &|a| a.advanced = true);
     let mut trouble = installed(false);
