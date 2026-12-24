@@ -22,7 +22,7 @@
 #       Unpacks ARCHIVE into an empty directory and checks it there, with no install and no
 #       checkout. First what it holds: on Linux, that each of its ELF files loads on this host,
 #       every library, version and symbol it names bound (ldd -r), needs no glibc newer than
-#       GLIBC_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES); on
+#       GLIBC_FLOOR and no glib newer than GLIB_FLOOR, and names only libraries that every distribution has (LINUX_LIBRARIES); on
 #       every platform, that the guest's files are the bytes its reims-ctl embeds, and that the
 #       list of Rust crates names each its programs were compiled from. Then it runs it: each
 #       program's version, QEMU's, and a VM's QEMU command (on x86-64 hosts) or doctor's QEMU line
@@ -89,6 +89,9 @@ VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
 # known to run on. release.yml builds them on Debian 13, whose glibc is 2.41, and names its image by
 # its digest: the programs take no symbol of glibc newer than this.
 GLIBC_FLOOR=2.39
+# The newest glib whose functions a Linux archive may call: Ubuntu 24.04's. glib gives its symbols no
+# versions, so a program that calls a newer one loads nowhere older, and only its start says so.
+GLIB_FLOOR=2.80
 # The libraries a Linux archive's programs may name, which a user's distribution gives them: Debian
 # 13, Arch Linux and Fedora 44 each have every one, under this name (their package lists of
 # 2026-12-23), and so do openSUSE (Tumbleweed and Leap 16.0) and Ubuntu 24.04 (2026-12-24). A name
@@ -550,6 +553,39 @@ glibc_need() {
   return "$bad"
 }
 
+# glib_need ROOT: whether each ELF file below ROOT calls only functions glib GLIB_FLOOR has, by
+# what the headers of this system's glib, the one the programs were built with, say of each
+# function's first release. Names each that calls a newer one, and the functions.
+glib_need() {
+  local headers
+  headers=$(pkg-config --variable=includedir glib-2.0)/glib-2.0
+  [[ -f $headers/glib.h ]] || { echo "check: no glib headers here, which say how old a glib the programs run with" >&2; return 1; }
+  elf_files "$1" | python3 -c '
+import os, re, subprocess, sys
+root, headers, floor = sys.argv[1], sys.argv[2], tuple(map(int, sys.argv[3].split(".")))
+since = {}
+declared = re.compile(r"\bG[A-Z]*_AVAILABLE_IN_(\d+)_(\d+)\s([^;{(]*)\(")
+for folder, _, names in os.walk(headers):
+    for name in names:
+        with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+            for major, minor, before in declared.findall(f.read()):
+                since[re.findall(r"\w+", before)[-1]] = (int(major), int(minor))
+if not since:
+    sys.exit("check: glib'"'"'s headers name no release of a function")
+bad = False
+for f in filter(None, sys.stdin.read().split("\0")):
+    table = subprocess.run(["objdump", "-T", f], capture_output=True, text=True).stdout
+    calls = {l.split()[-1] for l in table.splitlines() if "*UND*" in l}
+    newer = sorted(c for c in calls if since.get(c, floor) > floor)
+    if newer:
+        bad = True
+        print("check: %s calls functions newer than glib %s: %s" % (os.path.relpath(f, root), sys.argv[3], " ".join(newer)), file=sys.stderr)
+if bad:
+    sys.exit(1)
+print("check: no ELF file calls a function newer than glib %s" % sys.argv[3])
+' "$1" "$headers" "$GLIB_FLOOR"
+}
+
 # known_libraries ROOT: whether each library that an ELF file below ROOT names is one of
 # LINUX_LIBRARIES. Names each file and library that is not.
 known_libraries() {
@@ -640,6 +676,7 @@ check() { # ARCHIVE PLATFORM VERSION
   if [[ $platform == linux-* ]]; then
     loads "$root" || bad=1
     glibc_need "$root" || bad=1
+    glib_need "$root" || bad=1
     known_libraries "$root" || bad=1
   fi
   embedded "$root" "reims-ctl$exe" || bad=1
