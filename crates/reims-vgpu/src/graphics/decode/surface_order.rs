@@ -118,8 +118,9 @@
 //!   surface in one waits for it as for a writer the guest named ([`CompletedAhead::present_writers`]),
 //!   which the host's presents count done at the buffer's end, not at its record
 //!   ([`super::AheadSinks`]). The decode's buffer signals its queue's timeline whether it holds
-//!   the op or not. A lock's download needs no such wait: it waits for the caches' users' ends,
-//!   the decode's buffer among them ([`super::surface_cache`]).
+//!   the op or not. A copy of the output's device cache into its pages waits on the GPU for the
+//!   caches' users' ends, the decode's buffer among them ([`super::surface_cache`]), and on the
+//!   CPU as below.
 //! - **A buffer named after a decode whose planes are not yet said written.** A session whose
 //!   picture lands by the host's own work (VA-API's or NVDEC's, and on Windows its draw over
 //!   Direct3D 11 textures) writes the output's planes off the platform's queues, and the
@@ -152,6 +153,17 @@
 //!   buffer not yet finished, nor one that uses a block of a decode completed ahead of its end, so
 //!   such a buffer comes after no decode it is held for); and a named buffer its ring has not
 //!   published and the host has not committed, which gets no order (below), counted.
+//! - **A copy into the pages after a decode completed ahead.** The guest's CPU may lock the output
+//!   as soon as it has the decode's early `CB_COMPLETE`, and the lock's download, the host's own
+//!   command buffer, comes under the same rule: committed before the planes are said written, it
+//!   would copy the picture they held before into the pages, wherever the platform keeps an
+//!   exported surface's planes in images of their own beside the memory the host's video writes
+//!   (`SurfaceMemory::in_place` false), and no later lock would copy the right one, the copy
+//!   having taken the write. So the thread that carries a download, a release or a block named
+//!   again out waits on the CPU for the decode kept for the block to have its value, before the
+//!   copy is asked ([`super::GraphicsDecoder`]'s `settle_decode`), and no download that may copy
+//!   is tried while one is kept. The copy's own GPU wait was for the same work, so what the wait
+//!   adds is the copy's submission after it. Counted, with the longest.
 //!
 //! The order's state is the decoder's `surface_order` lock, a leaf: held while a buffer's waits
 //! and signal are encoded, never across a platform call that may wait. A command buffer made only
@@ -526,6 +538,11 @@ pub(crate) struct OrderCounts {
     pub(crate) landing_holds: u64,
     pub(crate) landing_holds_for_planes: u64,
     pub(crate) landing_hold_longest_us: u64,
+    /// Copies of a device cache into its pages held for a decode completed ahead of its end until
+    /// its picture's planes were said written ([`SurfaceOrder::copy_held`]), and the longest hold, in
+    /// microseconds.
+    pub(crate) copy_holds: u64,
+    pub(crate) copy_hold_longest_us: u64,
     /// Buffers such a begin came after that their rings had not published and the host had not
     /// committed, which held nothing ([`SurfaceOrder::after_decodes`]).
     pub(crate) unpublished: u64,
@@ -885,6 +902,15 @@ impl<P: Platform> SurfaceOrder<P> {
         self.counts.landing_hold_longest_us = self.counts.landing_hold_longest_us.max(us);
     }
 
+    /// A copy of a device cache into its pages was held `took` for a decode completed ahead of its
+    /// end (the module doc, "A copy into the pages after a decode completed ahead"): counted, the
+    /// longest kept.
+    pub(crate) fn copy_held(&mut self, took: Duration) {
+        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.counts.copy_holds += 1;
+        self.counts.copy_hold_longest_us = self.counts.copy_hold_longest_us.max(us);
+    }
+
     /// The marks of queue `queue`, which the host holds from now where it did not (the tests'
     /// look at a queue's marks; a create takes them from [`Self::made`]).
     #[cfg(test)]
@@ -1082,7 +1108,7 @@ impl<P: Platform> SurfaceOrder<P> {
                  they came after not yet published, which held none; {} signals for buffers \
                  that did not run ({} at a reset of the device); {} decodes completed ahead of \
                  their ends, {} buffers and {} presents held behind them (the longest begun {} \
-                 us before one's end)",
+                 us before one's end), and {} copies into surfaces' pages (the longest {} us)",
                 c.buffers,
                 c.named,
                 c.waits,
@@ -1099,7 +1125,9 @@ impl<P: Platform> SurfaceOrder<P> {
                 kept.posts(),
                 c.held,
                 kept.presents_held(),
-                kept.longest().as_micros()
+                kept.longest().as_micros(),
+                c.copy_holds,
+                c.copy_hold_longest_us
             );
         }
         // One wait a queue, for the highest value of it.

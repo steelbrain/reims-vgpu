@@ -3277,6 +3277,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if !self.surface_caches.lock().has(block) {
             return;
         }
+        self.settle_decode(block);
         match self.surface_caches.released(device, block, Box::new(|| {})) {
             Ok(Some(cache)) => self.shared.let_go_worker.drop_later(block, block, cache),
             Ok(None) => {}
@@ -3290,8 +3291,10 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// `SURFACE_DOWNLOAD` of the block at `block`: its device cache written into the surface's
     /// pages, after every command buffer that used it ([`surface_cache`]), with no wait here for
-    /// one still walked; `done` once the pages hold it, at once where the block has no cache or
-    /// nothing wrote it since its last copy, or `failed` where the platform raised at the copy.
+    /// one still walked, but for a decode completed ahead of its end until its picture's planes
+    /// are said written ([`Self::settle_decode`]); `done` once the pages hold it, at once where
+    /// the block has no cache or nothing wrote it since its last copy, or `failed` where the
+    /// platform raised at the copy.
     pub(crate) fn surface_download(
         &self,
         device: &P::Device,
@@ -3302,14 +3305,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         let asked = self.platform.clock().now_mono();
         self.settle_surface(block);
         let (ran, trace, done) = self.timed("SURFACE_DOWNLOAD", block, asked, done);
+        self.settle_decode(block);
         let region = Arc::clone(&self.shared.region);
         (self.surface_caches).download(device, block, region, ran, trace, done, failed);
     }
 
     /// [`Self::surface_download`] where it waits for nothing and commits no copy now
-    /// ([`surface_cache::Caches::try_download`]): the block's `SURFACE_PAGES` settled, and the
-    /// caches' lock free. Whether it was carried out; where not, `done` and `failed` are dropped
-    /// ungiven, for the download to be asked again on the block's lane.
+    /// ([`surface_cache::Caches::try_download`]): the block's `SURFACE_PAGES` settled, no decode
+    /// completed ahead of its end kept for it, and the caches' lock free. Whether it was carried
+    /// out; where not, `done` and `failed` are dropped ungiven, for the download to be asked again
+    /// on the block's lane.
     pub(crate) fn try_surface_download(
         &self,
         device: &P::Device,
@@ -3317,7 +3322,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         done: Box<dyn FnOnce() + Send>,
         failed: Box<dyn FnOnce(Raise) + Send>,
     ) -> bool {
-        if self.shared.unsettled.any(std::iter::once(block)) {
+        if self.shared.unsettled.any(std::iter::once(block))
+            || (self.shared.completed_ahead).try_none_of(std::iter::once(block)) != Some(true)
+        {
             return false;
         }
         let asked = self.platform.clock().now_mono();
@@ -3424,7 +3431,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`RGFX_BLOCK_RELEASE_NO_CLIENT`](reims_vgpu_graphics::wire::RGFX_BLOCK_RELEASE_NO_CLIENT), which
     /// is only counted). Where nothing but the kext held the surface
     /// ([`RGFX_BLOCK_RELEASE_UNHELD`](reims_vgpu_graphics::wire::RGFX_BLOCK_RELEASE_UNHELD)) the cache
-    /// goes uncopied. There is no wait here for a buffer still walked; `done` then, or `failed`
+    /// goes uncopied. There is no wait here for a buffer still walked, but for a decode's as a
+    /// download waits ([`Self::settle_decode`]); `done` then, or `failed`
     /// where the platform raised at the copy ([`surface_cache`]). The block's hold of its view, and
     /// the views its release pushed out of the cache, are let go of on the views' let-go worker,
     /// where they may be the last of an import or a mapping, deferred there past its bound, this
@@ -3454,6 +3462,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.settle_surface(offset);
         settled();
         let (ran, trace, done) = self.timed("BLOCK_RELEASE", offset, asked, done);
+        self.settle_decode(offset);
         let gone = (self.shared.surface_views.lock()).released(offset);
         match gone {
             // The view first, then what waits for it, out of the views above, under their lock,

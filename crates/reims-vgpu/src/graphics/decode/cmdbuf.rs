@@ -2135,40 +2135,94 @@ impl<P: Platform> GraphicsDecoder<P> {
             until,
             &mut tell,
         );
-        let (mut slept, mut cut) = (waited.slept, waited.cut_short);
         // Then each decode kept of those committed whose value has not come.
-        let mut planes = false;
-        let ended = |marks: &Marks| {
-            marks.commit.has_ended()
-                || own.as_ref().is_some_and(|own| own.commit.has_ended())
-                || cancel.cut_since(begun)
-        };
-        'decodes: for (_, marks, s, _) in &after {
-            if cut || !marks.commit.committed_through(*s) {
-                continue;
-            }
+        let planes = !waited.cut_short
+            && Self::wait_for_planes(
+                (after.iter()).filter(|(_, marks, s, _)| marks.commit.committed_through(*s)),
+                |marks| {
+                    marks.commit.has_ended()
+                        || own.as_ref().is_some_and(|own| own.commit.has_ended())
+                        || cancel.cut_since(begun)
+                },
+                || tell(0),
+            );
+        let slept = waited.slept || planes;
+        let took = clock.now_mono().saturating_duration_since(start);
+        if slept {
+            (self.shared.surface_order.lock()).landing_held(took, planes);
+        }
+    }
+
+    /// Waits on the CPU, in slices, until each decode kept of the buffers `after` has its value
+    /// signalled by its session, its picture's planes said written, or until `ended` of the
+    /// buffer's queue's marks says that no wait for it is owed any more, which ends the whole wait;
+    /// `tell` runs after each slice. Whether it waited for any.
+    fn wait_for_planes<'a>(
+        after: impl Iterator<Item = &'a (u64, Arc<Marks>, u64, bool)>,
+        ended: impl Fn(&Marks) -> bool,
+        mut tell: impl FnMut(),
+    ) -> bool {
+        let mut waited = false;
+        for (_, marks, s, _) in after {
             for landing in marks.landings_at(*s) {
                 if landing.over() {
                     continue;
                 }
-                (planes, slept) = (true, true);
+                waited = true;
                 let began = reims_vgpu_vulkan::core::long_waits::begin();
-                while !landing.wait(LANDING_WAIT_SLICE_MS) {
-                    if ended(marks) {
-                        cut = true;
-                        break;
-                    }
-                    tell(0);
+                let mut cut = false;
+                while !cut && !landing.wait(LANDING_WAIT_SLICE_MS) {
+                    cut = ended(marks);
+                    tell();
                 }
                 began.end("surface-order-planes");
                 if cut {
-                    break 'decodes;
+                    return true;
                 }
             }
         }
-        let took = clock.now_mono().saturating_duration_since(start);
-        if slept {
-            (self.shared.surface_order.lock()).landing_held(took, planes);
+        waited
+    }
+
+    /// Holds this thread, which is about to have the device cache of the block at `block` copied
+    /// into its pages (a lock's download, a release, the block named again), until the decode
+    /// completed ahead of its end whose output lies there has its picture's planes said written
+    /// ([`super::surface_order`], "A copy into the pages after a decode completed ahead"): the
+    /// copy's command buffer, committed before that, would copy the picture the planes held
+    /// before. No lock is held. It ends as the decode's queue does, or as the device resets, and
+    /// is counted, with the longest; where no decode is out ahead it is an atomic load.
+    pub(super) fn settle_decode(&self, block: u64) {
+        if !self.shared.completed_ahead.any() {
+            return;
+        }
+        // No queue is 0, so the decode is another queue's whichever it is.
+        let ahead = (self.shared.completed_ahead).decodes_for(0, std::iter::once(block));
+        if ahead.is_empty() {
+            return;
+        }
+        let after = (self.shared.surface_order.lock()).after_decodes(0, ahead.into_iter());
+        let cancel = &self.shared.commit_cancel;
+        let begun = cancel.now();
+        let clock = self.shared.platform.clock();
+        let start = clock.now_mono();
+        let mut open = OpenWait::new("surface-copy-decode");
+        // The completion that has the guest ask came after the decode's walk, which kept it, so
+        // the buffer's commit is not waited for.
+        let waited = Self::wait_for_planes(
+            after.iter(),
+            |marks| marks.commit.has_ended() || cancel.cut_since(begun),
+            || {
+                if open.due() {
+                    open.say(format!(
+                        "a copy of the block at {block:#x}'s device cache into its pages is held \
+                         for a decode whose picture's planes are not yet said written"
+                    ));
+                }
+            },
+        );
+        if waited {
+            let took = clock.now_mono().saturating_duration_since(start);
+            (self.shared.surface_order.lock()).copy_held(took);
         }
     }
 
@@ -8816,43 +8870,85 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
     }
 
-    /// A lock's download of a decode's output asked after the decode's completion went at its
-    /// decode copies the cache out once the decode's buffer has ended: its copy waits on the GPU
-    /// for the value the decode's buffer signals at its end, with no wait of its own added.
+    /// A copy of a decode's output into its pages, asked after the decode's completion went at its
+    /// decode, a lock's download and a release alike, is committed only once the picture's planes
+    /// are said written, and copies once the decode's buffer has ended. Committed before, it would
+    /// copy the picture the planes held before, where the platform keeps the planes in images of
+    /// their own beside the memory the host's video writes, and the guest's CPU would read that
+    /// one. A download is not tried meanwhile. Counted.
     #[test]
-    fn a_download_after_a_decode_completed_ahead_copies_after_its_end() {
+    fn a_copy_out_after_a_decode_completed_ahead_copies_after_its_end() {
         use super::super::surface_pages::tests::BLOCK;
 
-        let (mut r, seen, records, _) = video_posting();
-        let mark = r.p.call_log().mark();
-        assert_eq!(
-            r.dec
-                .decode(&r.device, &writes_cached_video(100, 1, true))
-                .unwrap(),
-            Ok(())
-        );
-        let signals: Vec<_> = (event_calls(&r, mark).into_iter())
-            .filter(|&(signals, ..)| signals)
-            .collect();
-        Arc::clone(&seen.landings.lock()[0]).decoded();
-        assert_eq!(posted(&records).len(), 1);
-        let mark = r.p.call_log().mark();
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let set = Arc::clone(&done);
-        r.dec.surface_download(
-            &r.device,
-            BLOCK,
-            Box::new(move || set.store(true, Ordering::SeqCst)),
-            super::super::no_raise(),
-        );
-        let waits = event_calls(&r, mark);
-        assert!(
-            (waits.iter()).any(|&(s, event, value)| !s && signals.contains(&(true, event, value))),
-            "the copy waits for the decode's buffer's end: {waits:?} {signals:?}"
-        );
-        assert!(!done.load(Ordering::SeqCst));
-        complete_staged(&r);
-        assert!(done.load(Ordering::SeqCst));
+        type Answered = Arc<std::sync::atomic::AtomicBool>;
+        let told = |done: &Answered| -> Box<dyn FnOnce() + Send> {
+            let done = Arc::clone(done);
+            Box::new(move || done.store(true, Ordering::SeqCst))
+        };
+        for release in [false, true] {
+            let (mut r, seen, records, _) = video_posting();
+            let mark = r.p.call_log().mark();
+            assert_eq!(
+                r.dec
+                    .decode(&r.device, &writes_cached_video(100, 1, true))
+                    .unwrap(),
+                Ok(())
+            );
+            let signals: Vec<_> = (event_calls(&r, mark).into_iter())
+                .filter(|&(signals, ..)| signals)
+                .collect();
+            Arc::clone(&seen.landings.lock()[0]).decoded();
+            assert_eq!(posted(&records).len(), 1);
+            let planes = seen.events.lock()[0].clone_ref();
+            let mark = r.p.call_log().mark();
+            let done = Answered::default();
+            let tried = (r.dec).try_surface_download(
+                &r.device,
+                BLOCK,
+                told(&done),
+                super::super::no_raise(),
+            );
+            assert!(!tried, "tried before the planes are said written");
+            let called = |sel: &str| {
+                (r.p.call_log().since(mark).iter())
+                    .position(|c| c.sel == sel && (sel == "commit" || c.obj == planes.id()))
+            };
+            let asker = r.dec.sender(None, super::super::Sinks::default());
+            let device = r.p.device();
+            let answer = told(&done);
+            std::thread::scope(|scope| {
+                let asking = scope.spawn(move || {
+                    let raised = super::super::no_raise();
+                    if release {
+                        asker.block_released(&device, BLOCK, 0, || {}, answer, raised);
+                    } else {
+                        asker.surface_download(&device, BLOCK, answer, raised);
+                    }
+                });
+                let held = crate::graphics::tests::eventually(|| {
+                    asking.is_finished() || called("waitUntilSignaledValue:timeoutMS:").is_some()
+                });
+                assert!(
+                    held && !asking.is_finished() && called("commit").is_none(),
+                    "copied before the planes are said written, a release: {release}"
+                );
+                planes.set_signaled_value(1);
+                asking.join().unwrap();
+            });
+            let copied = crate::graphics::tests::eventually(|| called("commit").is_some());
+            assert!(copied && called("commit") > called("setSignaledValue:"));
+            let waits = event_calls(&r, mark);
+            assert!(
+                (waits.iter())
+                    .any(|&(s, event, value)| !s && signals.contains(&(true, event, value))),
+                "the copy waits for the decode's buffer's end: {waits:?} {signals:?}"
+            );
+            assert!(!done.load(Ordering::SeqCst));
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst));
+            let order = r.dec.shared.surface_order.lock().counts();
+            assert_eq!((order.copy_holds, order.landing_holds), (1, 0));
+        }
     }
 
     /// A present of a decode's output asked after the decode's completion went at its decode,
