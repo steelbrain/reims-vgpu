@@ -105,7 +105,9 @@ the VM has it, and if not, why.
 In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
 
-We've tried AirDrop between a macOS 26.7.2 VM and one of each of these, over simulated Wi-Fi:
+A macOS 26.7.2 VM has sent a file to another one on a second computer over the computers' own Wi-Fi
+cards and Bluetooth adapters. Everything else in this table we've tried over simulated Wi-Fi only,
+each release with a macOS 26.7.2 VM:
 
 | macOS | receives files | sends files |
 |---|---|---|
@@ -131,7 +133,7 @@ Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's.
   at the second VM start after you install the Bluetooth service. In a VM you install one of these
   in, or upgrade to it, it begins once you shut the VM down and start it again: a restart inside
   macOS isn't enough.
-- We haven't tried a real iPhone with it.
+- We haven't tried a real iPhone or Mac with it.
 - The service may change your computer's network settings, which it needs to share the card. It
   touches only the Wi-Fi card, and it can read AirDrop's own radio frames and no other traffic.
 
