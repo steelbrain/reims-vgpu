@@ -435,8 +435,9 @@ fn a_refusal_that_can_pass_is_asked_again() {
             &mut until,
             &AtomicBool::new(cancelled),
             &mut |line| told.push(line.to_owned()),
-            |_| {
+            |progress| {
                 asks += 1;
+                progress("saving");
                 match refusals.get(asks - 1) {
                     Some(why) => Err(runs_on_for("t", why)),
                     None => Ok(()),
@@ -445,19 +446,19 @@ fn a_refusal_that_can_pass_is_asked_again() {
         );
         (asks, told.len(), answer.is_ok())
     };
-    assert_eq!(tried(None, false, &[]), (1, 0, true));
-    assert_eq!(tried(None, false, &[memory, library]), (3, 1, true));
+    assert_eq!(tried(None, false, &[]), (1, 1, true));
+    assert_eq!(tried(None, false, &[memory, library]), (3, 2, true));
     // Another wait of the same suspend had begun: what is left of its time, and no second line.
     let later = Instant::now() + PASSING;
-    assert_eq!(tried(Some(later), false, &[memory]), (2, 0, true));
-    assert_eq!(tried(Some(Instant::now()), false, &[memory]), (1, 0, false));
-    assert_eq!(tried(None, true, &[memory]), (1, 0, false));
+    assert_eq!(tried(Some(later), false, &[memory]), (2, 1, true));
+    assert_eq!(tried(Some(Instant::now()), false, &[memory]), (1, 1, false));
+    assert_eq!(tried(None, true, &[memory]), (1, 1, false));
     assert_eq!(
         tried(None, false, &["a video is playing", memory]),
-        (1, 0, false)
+        (1, 1, false)
     );
     let held = "an app uses graphics memory that a suspend can't save: quit some of your apps";
-    assert_eq!(tried(None, false, &[held, memory]), (1, 0, false));
+    assert_eq!(tried(None, false, &[held, memory]), (1, 1, false));
 }
 
 /// Every file below `dir` with its bytes and its time of last change.

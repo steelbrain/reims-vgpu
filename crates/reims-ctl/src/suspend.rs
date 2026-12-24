@@ -896,15 +896,23 @@ fn refuse_now(q: &mut Qmp, name: &str) -> Result<()> {
 
 /// `ask`'s answer, asked again where its refusal is one that can pass by itself ([`CAN_PASS`]), the
 /// guest running on in between: until `until`, which the first such refusal of a suspend sets
-/// [`PASSING`] ahead, and says so. `cancel` ends it with the refusal.
+/// [`PASSING`] ahead, and says so. What `ask` says of its progress is said once, however often it is
+/// asked. `cancel` ends it with the refusal.
 fn while_it_passes(
     until: &mut Option<Instant>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&str),
     mut ask: impl FnMut(&mut dyn FnMut(&str)) -> Result<()>,
 ) -> Result<()> {
+    let mut told: Vec<String> = Vec::new();
     loop {
-        let Err(e) = ask(progress) else {
+        let asked = ask(&mut |line| {
+            if !told.iter().any(|t| t == line) {
+                told.push(line.to_owned());
+                progress(line);
+            }
+        });
+        let Err(e) = asked else {
             return Ok(());
         };
         let why = format!("{e:#}");
