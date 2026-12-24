@@ -20,7 +20,7 @@ use crate::host::{Host, Os, Profile};
 use crate::release::Kind;
 use crate::runtime::{StartWindow, State};
 use crate::update::Channel;
-use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
+use crate::vm::{DiskController, Graphics, Registry, SILENT, Vm, format_mib, parse_size_mib};
 use crate::webcam::Webcam;
 use crate::{
     bluetooth_sharing, cells, disks, install, logs, opencore, paths, reims_util, runtime, update,
@@ -228,6 +228,22 @@ struct Stated {
 struct Said {
     line: String,
     stated: Option<Stated>,
+    began: Option<Began>,
+}
+
+/// What a start says, apart, for the window (desktop.rs): the terminal interface has it in the
+/// one line.
+struct Began {
+    /// QEMU's pid.
+    pid: i32,
+    /// That the VM runs, and nothing else.
+    line: String,
+    /// What asks something of the person.
+    heed: Vec<String>,
+    /// QEMU runs where a shutdown of the host cuts the VM's power ([`runtime::launch_note`]).
+    cut: Option<String>,
+    /// What the start did to the VM's settings first, and why.
+    done: Vec<String>,
 }
 
 impl Said {
@@ -238,13 +254,21 @@ impl Said {
             vm: vm.to_string(),
             pid,
         });
-        Said { line, stated }
+        Said {
+            line,
+            stated,
+            began: None,
+        }
     }
 }
 
 impl From<String> for Said {
     fn from(line: String) -> Said {
-        Said { line, stated: None }
+        Said {
+            line,
+            stated: None,
+            began: None,
+        }
     }
 }
 
@@ -471,6 +495,10 @@ struct App {
     /// The VM's state the status line states, where it states one: each read of the VMs' states
     /// says the state again once it is another (`restate`).
     stated: Option<Stated>,
+    /// The window's line in place of `status`, where that is a start's ([`Began::line`]).
+    brief: Option<String>,
+    /// What the last start of each VM said.
+    began: BTreeMap<String, Began>,
     activity: BTreeMap<String, String>,
     /// The VMs whose QMP socket a thread is asking whether QEMU paused them (probe_paused).
     probing: BTreeSet<String>,
@@ -537,6 +565,8 @@ impl App {
             overlay: None,
             status: None,
             stated: None,
+            brief: None,
+            began: BTreeMap::new(),
             activity: BTreeMap::new(),
             probing: BTreeSet::new(),
             tx,
@@ -615,6 +645,17 @@ impl App {
     fn say(&mut self, s: &str, level: Level) {
         self.status = Some((s.to_string(), level));
         self.stated = None;
+        self.brief = None;
+    }
+
+    /// Says what a work for `vm` said as it succeeded.
+    fn done(&mut self, vm: &str, said: Said) {
+        self.say(&said.line, Level::Ok);
+        self.stated = said.stated;
+        if let Some(b) = said.began {
+            self.brief = Some(b.line.clone());
+            self.began.insert(vm.to_string(), b);
+        }
     }
 
     /// `say`, for a line that states that `vm` runs as the QEMU of `pid`, or, with None, that
@@ -1209,8 +1250,7 @@ impl App {
                 };
                 match r {
                     Ok(said) => {
-                        self.say(&said.line, Level::Ok);
-                        self.stated = said.stated;
+                        self.done(&vm, said);
                         if let Some((FormKind::Create(_), f)) = &form
                             && f.is_shown("wireless")
                             && f.toggle("wireless")
@@ -1806,11 +1846,37 @@ impl App {
                 watch_first_boot(vm.clone(), host, tx);
             }
             let mut s = started_line(vm.name(), started.pid, &started.window);
-            for n in said.iter().chain(&warned).chain(&started.notes) {
+            let notes = started.launch_note.iter().chain(&started.notes);
+            for n in said.iter().chain(&warned).chain(notes) {
                 s.push_str("; ");
                 s.push_str(n);
             }
-            Ok(Said::stating(s, vm.name(), Some(started.pid)))
+            let mut heed = warned;
+            heed.extend(started.notes);
+            let line = match started.window {
+                StartWindow::Open => format!("{} is running", vm.name()),
+                StartWindow::NotShown => {
+                    format!("{} is running; its window has not shown yet", vm.name())
+                }
+                StartWindow::Headless | StartWindow::None(None) => {
+                    format!("{} is running without a window", vm.name())
+                }
+                StartWindow::None(Some(why)) => {
+                    heed.push(format!("It has no window: {why}."));
+                    format!("{} is running without a window", vm.name())
+                }
+            };
+            let began = Began {
+                pid: started.pid,
+                line,
+                heed,
+                cut: started.launch_note,
+                done: said,
+            };
+            Ok(Said {
+                began: Some(began),
+                ..Said::stating(s, vm.name(), Some(started.pid))
+            })
         });
     }
 
@@ -2663,20 +2729,31 @@ impl App {
         }
         // Not where the VM has no sound devices either way (crate::qemu::has_sound).
         if crate::qemu::silent(c.profile, self.host).is_none() {
-            fields.push(Field::toggle(
+            let devices = if self.host.os == Os::Mac {
+                "Two virtio sound devices on the Mac's sound, a speaker and a microphone. When an \
+                 app in the VM first records, macOS asks whether it may use the microphone. To \
+                 allow it later: System Settings, Privacy & Security, Microphone."
+            } else if arm64 {
+                "Two virtio sound devices on the host's sound, a speaker and a microphone."
+            } else {
+                "Two virtio sound devices on the host's sound, a speaker and a microphone, and the \
+                 HDA controller OpenCore's boot chime plays on."
+            };
+            fields.push(Field::choice(
                 "audio",
                 "Audio",
-                c.audio.enabled,
-                if self.host.os == Os::Mac {
-                    "Two virtio sound devices on the Mac's sound, a speaker and a microphone. When \
-                     an app in the VM first records, macOS asks whether it may use the microphone. \
-                     To allow it later: System Settings, Privacy & Security, Microphone."
-                } else if arm64 {
-                    "Two virtio sound devices on the host's sound, a speaker and a microphone."
-                } else {
-                    "Two virtio sound devices on the host's sound, a speaker and a microphone, and \
-                     the HDA controller OpenCore's boot chime plays on."
+                [("on", "On"), ("silent", "On, but silent"), ("off", "Off")]
+                    .map(|(id, label)| (id.to_string(), label.to_string()))
+                    .to_vec(),
+                match &c.audio {
+                    a if !a.enabled => "off",
+                    a if a.backend.as_deref() == Some(SILENT) => "silent",
+                    _ => "on",
                 },
+                &format!(
+                    "{devices} Silent, macOS has them, and nothing of them is heard here or \
+                     recorded."
+                ),
             ));
         }
         // Not on a Mac, where no VM is given one.
@@ -3914,7 +3991,11 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     }
     // Hidden where an arm64 VM has no sound (open_edit).
     if f.is_shown("audio") {
-        c.audio.enabled = f.toggle("audio");
+        c.audio.hear(match f.choice("audio").as_str() {
+            "off" => None,
+            "silent" => Some(false),
+            _ => Some(true),
+        });
     }
     // Hidden on a Mac.
     if f.is_shown("webcam") {

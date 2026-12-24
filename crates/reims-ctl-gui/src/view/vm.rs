@@ -2,8 +2,8 @@
 //! in it while that is to do, and behind one switch all the rest.
 
 use super::{
-    E, body, button, capital, card, error, fact, heading, named, problem, progress, quiet, small,
-    title,
+    E, EDGE, PAGE, SIDE, body, button, capital, card, error, fact, heading, named, problem_with,
+    progress, quiet, small, title,
 };
 use crate::app::{App, Message};
 use crate::icon::{self, Icon};
@@ -34,6 +34,7 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
         state: String::new(),
         facts: Vec::new(),
         problems: Vec::new(),
+        started: Vec::new(),
         guide: None,
     };
     let more = card.more.as_ref().unwrap_or(&NONE);
@@ -58,7 +59,7 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
         all = all.push(error(more.state.as_str()));
     }
     for p in &more.problems {
-        all = all.push(problem(p.as_str()));
+        all = all.push(problem_with(&p.said, p.no_sound.then(|| sound(card))));
     }
     if card.making {
         return super::page(head.into(), all.into(), None);
@@ -79,6 +80,24 @@ pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     };
     all = all.push(beside(card)).push(rest(app, card, more));
     super::page_of(width(app, card), head.into(), all.into(), None)
+}
+
+/// Turns its sound devices on.
+fn sound(card: &Card) -> E<'_> {
+    let turn = |label, heard| {
+        button(Button::Plain, None, label).on(Message::Ask(Ask::Sound {
+            vm: card.name.clone(),
+            heard,
+        }))
+    };
+    row![
+        turn("Turn audio on", true),
+        turn("Turn it on, but keep it silent", false)
+    ]
+    .spacing(10)
+    .wrap()
+    .vertical_spacing(10)
+    .into()
 }
 
 /// The space between the screen and the steps beside it.
@@ -222,7 +241,7 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let mut all = column![framed].spacing(8);
     if card.running && matches!(card.look, Look::Running | Look::Paused) {
         let said = match picture {
-            Some(_) => "Its screen, looked at now and then. You use it in its own window.",
+            Some(_) => "A picture of its screen. You use it in its own window.",
             None => "You use it in its own window.",
         };
         let refresh = Ask::Picture(card.name.clone());
@@ -360,11 +379,20 @@ fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
     let facts = std::iter::once(("state", more.state.as_str()))
         .chain(more.facts.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .map(|(k, v)| fact(named(k), v));
+    let started = (!more.started.is_empty()).then(|| {
+        let said = more.started.iter().map(|s| small(capital(s)).into());
+        super::card(
+            column![heading("What its start did")]
+                .spacing(8)
+                .extend(said),
+        )
+    });
     column![
         open,
         row(buttons).spacing(10).wrap().vertical_spacing(10),
         super::card(column(facts).spacing(8)),
     ]
     .spacing(14)
+    .push(started)
     .into()
 }

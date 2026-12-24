@@ -18,7 +18,7 @@ const GUEST: &str = r#"
     installer = "/installers/macOS-Tahoe-26-online-installer.dmg"
 "#;
 
-fn desk() -> Desk {
+pub(super) fn desk() -> Desk {
     let host = Host {
         os: Os::Linux,
         arch: crate::host::Arch::X86_64,

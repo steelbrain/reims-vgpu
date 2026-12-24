@@ -714,6 +714,22 @@ pub struct Audio {
     pub backend: Option<String>,
 }
 
+/// The backend that plays and records nothing: the guest has its sound devices all the same.
+pub const SILENT: &str = "none";
+
+impl Audio {
+    /// Has the VM no sound devices (`None`), or ones that are heard on the host, or not. A backend
+    /// that was picked is kept, but where it is the other of the two.
+    pub fn hear(&mut self, heard: Option<bool>) {
+        self.enabled = heard.is_some();
+        match heard {
+            Some(true) if self.backend.as_deref() == Some(SILENT) => self.backend = None,
+            Some(false) => self.backend = Some(SILENT.into()),
+            _ => {}
+        }
+    }
+}
+
 impl Default for Audio {
     fn default() -> Audio {
         Audio {
@@ -4092,6 +4108,23 @@ pub(crate) mod tests {
             w[0].contains("reims-ctl set t --audio-backend none"),
             "{w:?}"
         );
+    }
+
+    /// Silent audio keeps the sound devices, and heard again leaves a backend that was picked.
+    #[test]
+    fn audio_can_be_on_and_silent() {
+        let mut a = Audio {
+            enabled: false,
+            backend: Some("pa".into()),
+        };
+        a.hear(Some(true));
+        assert_eq!((a.enabled, a.backend.as_deref()), (true, Some("pa")));
+        a.hear(Some(false));
+        assert_eq!((a.enabled, a.backend.as_deref()), (true, Some(SILENT)));
+        a.hear(None);
+        assert_eq!((a.enabled, a.backend.as_deref()), (false, Some(SILENT)));
+        a.hear(Some(true));
+        assert_eq!((a.enabled, a.backend), (true, None));
     }
 
     /// An arm64 VM's ECID is saved as hex text, which TOML holds whole where its integers stop at

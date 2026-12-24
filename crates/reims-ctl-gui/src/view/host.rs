@@ -25,7 +25,7 @@ pub fn welcome(board: &Board) -> E<'_> {
     // What stands in a VM's way comes before the button that makes one.
     if !bad.is_empty() {
         let list = (bad.iter()).map(|c| {
-            let said = problem(format!("{}: {}", named(&c.what), c.detail));
+            let said = problem(&format!("{}: {}", named(&c.what), c.detail));
             column![said].spacing(10).push(turn_on(board, c)).into()
         });
         all = all

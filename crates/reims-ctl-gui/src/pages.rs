@@ -6,7 +6,7 @@ use iced::Size;
 use iced::theme::Mode;
 use iced::widget::image;
 use reims_ctl::desktop::{
-    Answer, Board, Check, Device, Dialog, Download, Look, Shot, TextOf, Tone, samples,
+    Answer, Board, Check, Device, Dialog, Download, Look, Problem, Shot, TextOf, Tone, samples,
 };
 
 const X86_64: &str = "q35-x86_64";
@@ -196,17 +196,24 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
     add("21-vm-installing", installing(true), &pictured);
     add("22-vm-off", installed(false), &same);
     let mut said = installed(true);
-    said.status = Some(("tahoe is running; its window is open".into(), Tone::Ok));
+    said.status = Some(("tahoe is running".into(), Tone::Ok));
     add("23-vm-running", said.clone(), &pictured);
     add("24-vm-advanced", installed(false), &|a| a.advanced = true);
     let mut trouble = installed(false);
     if let Some(more) = &mut trouble.vms[0].more {
-        more.problems.push(
+        more.problems = vec![
+            Problem {
+                said: "Audio is off. Without it, Safari in this VM can't play YouTube or other \
+                       streaming video."
+                    .into(),
+                no_sound: true,
+            },
             "This VM's disk is on a file system with 3.1 GB left: macOS stops where it is full."
                 .into(),
-        );
+        ];
+        more.started = vec!["its OpenCore image now names the processor in About This Mac".into()];
     }
-    add("25-vm-problem", trouble, &same);
+    add("25-vm-problem", trouble, &|a| a.advanced = true);
     add("27-vm-wide", said, &|a| {
         pictured(a);
         a.size = Size::new(1920.0, 1080.0);
@@ -447,6 +454,27 @@ mod tests {
         click(&mut app, "This computer");
         click(&mut app, "Discard");
         assert_eq!(app.page, Page::Host);
+    }
+
+    /// Audio that is off is a press away, heard on this computer or not.
+    #[test]
+    fn audio_is_turned_on_from_its_notice() {
+        let pages = all(Mode::Dark, None);
+        let page = |n: &str| pages.iter().position(|p| p.0 == n).unwrap();
+        let app = &pages[page("25-vm-problem")].1;
+        for (label, on) in [
+            ("Turn audio on", true),
+            ("Turn it on, but keep it silent", false),
+        ] {
+            let mut w = window(app);
+            w.click(label).unwrap();
+            let said: Vec<Message> = w.into_messages().collect();
+            assert!(
+                matches!(&said[..], [Message::Ask(Ask::Sound { vm, heard })]
+                    if vm == "tahoe" && *heard == on),
+                "{said:?}"
+            );
+        }
     }
 
     /// The screen of a VM that runs is watched while its page shows, at the size it has there.

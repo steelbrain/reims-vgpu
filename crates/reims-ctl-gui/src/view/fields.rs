@@ -143,7 +143,8 @@ const PLAIN: &[(&str, &str)] = &[
     ),
     (
         "audio",
-        "macOS plays and records on this computer's speakers and microphone.",
+        "macOS plays and records on this computer's speakers and microphone. Silent, it can play \
+         videos too, and nothing is heard.",
     ),
 ];
 

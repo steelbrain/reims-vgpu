@@ -2603,7 +2603,7 @@ fn start_and_wait(
     let name = vm.name();
     let mut say = |p: &str| crate::os::say(&format!("{name}: {p}"));
     let report = |started: &runtime::Started| {
-        for n in &started.notes {
+        for n in started.launch_note.iter().chain(&started.notes) {
             eprintln!("warning: {n}");
         }
         println!("{name}: running, pid {}", started.pid);

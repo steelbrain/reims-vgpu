@@ -2859,9 +2859,10 @@ const NOT_OPENED: &str = "'s window has not opened yet: ";
 pub struct Started {
     /// QEMU's pid.
     pub pid: i32,
-    /// Warnings about how QEMU runs ([`launch_note`]), the memory its VM leaves the host
-    /// ([`short_host_note`]) and sound nobody hears ([`qemu::unheard_note`]), for the start's
-    /// output.
+    /// The warning of how QEMU runs ([`launch_note`]), for the start's output.
+    pub launch_note: Option<String>,
+    /// Those about the memory its VM leaves the host ([`short_host_note`]) and sound nobody hears
+    /// ([`qemu::unheard_note`]), which follow it.
     pub notes: Vec<String>,
     /// Whether a window shows the VM's screen on the host ([`start_window`]).
     pub window: StartWindow,
@@ -3067,10 +3068,11 @@ pub fn start_after(
         progress(&format!("the VM {note}"));
     }
     let inv = qemu::invocation(vm, &ctx)?;
-    let (pid, notes) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
+    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, left_copy, progress)?;
     drop(held);
     Ok(Started {
         pid,
+        launch_note,
         notes,
         window: start_window(vm, &ctx, progress),
         first_boot,
@@ -3119,7 +3121,7 @@ fn bring_back(
         ..qemu::invocation(vm, &ctx)?
     };
     let loading = crate::suspend::LOADING.one();
-    let (pid, notes) = run_qemu(vm, host, &ctx, &inv, false, progress)
+    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, false, progress)
         .map_err(|e| anyhow!("{}", crate::suspend::kept(vm, &e)))?;
     if let Err(e) = saved.load(vm, progress, crate::suspend::cancel_flag()) {
         let _ = power_off(vm, pid, &mut |_: &str| {});
@@ -3129,6 +3131,7 @@ fn bring_back(
     drop(held);
     Ok(Started {
         pid,
+        launch_note,
         notes,
         window: start_window(vm, &ctx, progress),
         first_boot: false,
@@ -3151,7 +3154,7 @@ fn run_qemu(
     inv: &Invocation,
     left_copy: bool,
     progress: &mut dyn FnMut(&str),
-) -> Result<(i32, Vec<String>)> {
+) -> Result<(i32, Option<String>, Vec<String>)> {
     let manager = UserManager::current();
     let launch = launch(vm.name(), manager);
     let last_ended = || match &launch {
@@ -3230,7 +3233,7 @@ fn run_qemu(
                 #[cfg(target_os = "linux")]
                 crate::shutdown_lock::beside(vm, p, &launch, manager);
                 let unheard = qemu::unheard_note(&run_log(&vm.qemu_log()));
-                return Ok((p, note.into_iter().chain(short).chain(unheard).collect()));
+                return Ok((p, note, short.into_iter().chain(unheard).collect()));
             }
             CameUp::NotStarted => bail!(
                 "QEMU has been loading for {} s and has not started {} yet, which may still come \

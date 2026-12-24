@@ -32,6 +32,22 @@ fn a_window_names_no_key_of_the_terminal() {
             "mac is running; its window is open",
         ),
         ("mac already runs (pid 471)", "mac already runs"),
+        (
+            "close programs, or give the VM less with reims-ctl set my.mac --memory SIZE",
+            "close programs, or give the VM less in its settings",
+        ),
+        (
+            "To get the picture back, run reims-ctl stop mac, then start it again.",
+            "To get the picture back, shut it down, then start it again.",
+        ),
+        (
+            "which can show the window: `reims-ctl set mac --gpu 2` gives the VM that GPU",
+            "which can show the window: choose it in its settings",
+        ),
+        (
+            "with reims-ctl set mac; and --memory SIZE",
+            "with reims-ctl set mac; and --memory SIZE",
+        ),
         ("(x) at the start", "(x) at the start"),
         ("ends in (", "ends in ("),
     ] {
@@ -216,7 +232,7 @@ fn a_vm_whose_folder_is_gone_is_taken_off_the_list() {
     );
     let more = card.more.as_ref().unwrap();
     assert!(more.state.contains("is not there"), "{}", more.state);
-    assert_eq!(more.problems, [MISSING]);
+    assert_eq!(more.problems, [Problem::from(MISSING)]);
 
     let ask = Ask::Vm("tahoe".into(), VmCommand::Delete);
     told(&mut desk, Event::Ask(ask));
@@ -476,4 +492,55 @@ fn the_screen_that_shows_is_looked_at_again() {
     assert!(!desk.next_picture().unwrap().is_zero());
     told(&mut desk, Event::Ask(Ask::Watch(None)));
     assert_eq!(desk.next_picture(), None);
+}
+
+/// A start is one line in the window. What asks something of the person stands with the VM's
+/// problems while that start's QEMU runs, and the rest apart.
+#[test]
+fn a_start_says_that_the_vm_runs() {
+    let mut desk = samples::desk();
+    let began = Began {
+        pid: 7,
+        line: "tahoe is running".into(),
+        heed: vec!["this computer has no sound output device".into()],
+        cut: Some("tahoe's QEMU runs in the cgroup of the process that started it".into()),
+        done: vec!["its OpenCore image now names the processor".into()],
+    };
+    let said = Said {
+        began: Some(began),
+        ..Said::stating("tahoe: running (pid 7); and more".into(), "tahoe", Some(7))
+    };
+    desk.app.rows[0].pid = Some(7);
+    desk.app.done("tahoe", said);
+    let board = desk.board();
+    assert_eq!(board.status, Some(("tahoe is running".into(), Tone::Ok)));
+    let more = board.vms[0].more.as_ref().unwrap();
+    let problems: Vec<&str> = more.problems.iter().map(|p| p.said.as_str()).collect();
+    assert_eq!(problems, ["this computer has no sound output device", CUT]);
+    assert_eq!(more.started.len(), 2);
+    desk.app.rows[0].pid = Some(8);
+    let board = desk.board();
+    let more = board.vms[0].more.as_ref().unwrap();
+    assert!(more.problems.is_empty() && more.started.is_empty());
+    desk.app.say("tahoe: stopped", Level::Info);
+    assert_eq!(desk.board().status.unwrap().0, "tahoe: stopped");
+}
+
+/// A VM without sound devices is told of with no command to run, and is marked for the button.
+#[test]
+fn a_vm_without_audio_is_told_in_the_window_s_words() {
+    let mut desk = samples::desk();
+    let row = &mut desk.app.rows[0];
+    let config = &mut row.vm.as_mut().unwrap().config;
+    config.audio.hear(None);
+    row.problems = Some(config.incompatibilities());
+    let board = desk.board();
+    let more = board.vms[0].more.as_ref().unwrap();
+    assert_eq!(
+        more.problems,
+        [Problem {
+            said: NO_SOUND.into(),
+            no_sound: true
+        }]
+    );
 }

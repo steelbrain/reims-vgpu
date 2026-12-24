@@ -44,6 +44,11 @@ pub enum Ask {
     Watch(Option<Sight>),
     /// A picture of the VM's first display now; where none can be taken, the status says why.
     Picture(String),
+    /// Turns the VM's sound devices on, to be heard on this computer or not.
+    Sound {
+        vm: String,
+        heard: bool,
+    },
     /// Starts the VM whose start gives back its disk's space first ([`Card::start_now`]) at once.
     StartNow,
     /// Writes the open QEMU command to launch.sh in the VM's directory.
@@ -210,10 +215,30 @@ pub struct More {
     pub state: String,
     /// Its settings, each with its name.
     pub facts: Vec<(String, String)>,
-    /// What is known to be wrong with it here.
-    pub problems: Vec<String>,
+    /// What is known to be wrong with it here, and what its start said that asks something of the
+    /// person.
+    pub problems: Vec<Problem>,
+    /// What else its start said, while it runs.
+    pub started: Vec<String>,
     /// How to install macOS in it, while it has an installer.
     pub guide: Option<runtime::InstallGuide>,
+}
+
+/// What is wrong with a VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub said: String,
+    /// It has no sound devices, which [`Ask::Sound`] gives it.
+    pub no_sound: bool,
+}
+
+impl From<&str> for Problem {
+    fn from(said: &str) -> Problem {
+        Problem {
+            said: said.into(),
+            no_sound: false,
+        }
+    }
 }
 
 /// What is open over the VMs.
@@ -758,6 +783,23 @@ impl Desk {
                 self.sight = sight;
             }
             Ask::Picture(vm) => self.picture(vm, true),
+            Ask::Sound { vm: name, heard } => {
+                let Some(vm) = app.vm_named(&name) else {
+                    return;
+                };
+                app.spawn(&name, "turning its audio on", move |_| {
+                    let hear = |vm: &mut Vm| {
+                        vm.config.audio.hear(Some(heard));
+                        Ok(())
+                    };
+                    let (vm, ()) = Vm::change(&vm.dir, hear)?;
+                    let from = match runtime::running(&vm) {
+                        true => " from its next start",
+                        false => "",
+                    };
+                    Ok(format!("{}'s audio is on{from}", vm.name()))
+                });
+            }
             // The one Ctrl-C the terminal interface has for it.
             Ask::StartNow => {
                 crate::os::take_first_interrupt();
@@ -1129,7 +1171,7 @@ impl Desk {
             selected,
             status: (app.status.as_ref())
                 .filter(|(s, _)| !progress(s))
-                .map(|(s, level)| (plain(s), tone(*level))),
+                .map(|(s, level)| (plain(app.brief.as_ref().unwrap_or(s)), tone(*level))),
             dialog: self.dialog(),
             checks: self.checks.clone(),
             turning_on: self.turning_on,
@@ -1185,23 +1227,40 @@ impl Desk {
                 return More {
                     state: e.clone(),
                     facts: vec![("directory".into(), paths::tilde(&r.dir))],
-                    problems: r
-                        .missing()
-                        .then(|| MISSING.to_string())
-                        .into_iter()
-                        .collect(),
+                    problems: r.missing().then(|| MISSING.into()).into_iter().collect(),
                     ..More::default()
                 };
             }
         };
         let mut facts = describe(vm, self.app.host, r.paused.as_ref());
         let state = facts.remove(0).1;
+        let of_audio = vm.config.incompatibilities();
+        let mut problems: Vec<Problem> = Vec::new();
+        let began = (self.app.began.get(&r.name)).filter(|b| r.pid == Some(b.pid));
+        for p in (r.reset.iter())
+            .chain(r.problems.iter().flatten())
+            .chain(began.iter().flat_map(|b| &b.heed))
+        {
+            let no_sound = of_audio.contains(p);
+            let said = match no_sound {
+                true => NO_SOUND.to_string(),
+                false => plain(p),
+            };
+            let p = Problem { said, no_sound };
+            if !problems.contains(&p) {
+                problems.push(p);
+            }
+        }
+        if began.is_some_and(|b| b.cut.is_some()) {
+            problems.push(CUT.into());
+        }
         More {
             state: plain(&state),
             facts,
-            problems: (r.reset.iter())
-                .chain(r.problems.iter().flatten())
-                .map(|p| plain(p))
+            problems,
+            started: (began.iter())
+                .flat_map(|b| b.done.iter().chain(&b.cut))
+                .map(|s| plain(s))
                 .collect(),
             guide: runtime::install_guide(vm),
         }
@@ -1379,6 +1438,16 @@ fn number(p: &Screen) -> u64 {
     h.finish()
 }
 
+/// What the window says of a VM without sound devices ([`crate::vm::VmConfig::incompatibilities`]),
+/// beside what gives it them.
+const NO_SOUND: &str = "Audio is off. Without it, Safari in this VM can't play YouTube or other \
+                        streaming video.";
+
+/// What the window says of a VM that this computer's shutdown cuts the power of
+/// ([`runtime::launch_note`]).
+const CUT: &str = "Shut this VM down before you shut this computer down: it would lose its power \
+                   with it, and what is unsaved in it.";
+
 /// The Windows Hypervisor Platform's line in reims-ctl doctor.
 const PLATFORM: &str = "hypervisor platform";
 
@@ -1453,6 +1522,67 @@ const KEYED: &[(&str, &str)] = &[
     (" (e changes it)", " (its settings change it)"),
 ];
 
+/// The commands that the terminal interface's texts name for what a window has a place for, and
+/// what it says in their place. `{}` stands for what each VM has its own of, its name first.
+const COMMANDS: &[(&str, &str)] = &[
+    ("with reims-ctl set {} --memory SIZE", "in its settings"),
+    (
+        "use reims-ctl set {} --gpu (reims-ctl gpus lists them)",
+        "choose it in its settings",
+    ),
+    (
+        "`reims-ctl gpus` lists the GPUs, and `reims-ctl set {} --gpu NUMBER` gives the VM the one \
+         your screen is plugged into",
+        "choose the one your screen is plugged into in its settings",
+    ),
+    (
+        "`reims-ctl set {}` gives the VM that GPU",
+        "choose it in its settings",
+    ),
+    (
+        "run reims-ctl stop {}, then start it again",
+        "shut it down, then start it again",
+    ),
+    (
+        "press U in reims-ctl or run reims-ctl update-opencore {}.",
+        "choose Make a new OpenCore image, under Advanced.",
+    ),
+    (
+        "reims-ctl update-opencore {} makes it",
+        "Make a new OpenCore image, under Advanced, makes it",
+    ),
+    (
+        "reims-ctl doctor says why",
+        "This computer, at the left, says why",
+    ),
+];
+
+/// `s` with `said` in place of each `named`, whose `{}` stands for a few words.
+fn in_place_of(s: &str, named: &str, said: &str) -> String {
+    let (before, after) = named.split_once("{}").unwrap_or((named, ""));
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(before) {
+        let (head, tail) = rest.split_at(i);
+        let tail = &tail[before.len()..];
+        let few = |w: &str| w.len() <= 100 && !w.contains(['\n', ';']) && !w.contains(". ");
+        let end = tail.find(after).filter(|e| few(&tail[..*e]));
+        out.push_str(head);
+        match end {
+            Some(e) => {
+                out.push_str(said);
+                rest = &tail[e + after.len()..];
+            }
+            None => {
+                out.push_str(before);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `s`, a text of the terminal interface's, without the keys it names (`KEYED`), and without
 /// one named by itself: "Stop (x) asks" is "Stop asks". A process's number is left out too, which
 /// is of use at a terminal alone: "mac: running (pid 471)" is "mac is running".
@@ -1462,6 +1592,9 @@ pub fn plain(s: &str) -> String {
         if s.contains(keyed) {
             s = s.replace(keyed, said);
         }
+    }
+    for (named, said) in COMMANDS {
+        s = in_place_of(&s, named, said);
     }
     s = s
         .replace("This host", "This computer")

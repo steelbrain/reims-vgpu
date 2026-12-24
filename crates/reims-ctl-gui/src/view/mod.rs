@@ -399,10 +399,16 @@ fn notice<'a>(i: Icon, color: fn(&Tones) -> Color, inner: impl Into<E<'a>>) -> E
         .into()
 }
 
-fn problem<'a>(s: impl Into<String>) -> E<'a> {
-    let s = s.into();
-    let commands = commands(&s);
-    let said = column![body(s).width(Fill)].spacing(10).push(commands);
+fn problem<'a>(s: &str) -> E<'a> {
+    problem_with(s, None)
+}
+
+/// A [`problem`] with what mends it below.
+fn problem_with<'a>(s: &str, mend: Option<E<'a>>) -> E<'a> {
+    let said = column![body(capital(s)).width(Fill)]
+        .spacing(10)
+        .push(commands(s))
+        .push(mend);
     notice(icon::ALERT, |t| t.warn, said)
 }
 
