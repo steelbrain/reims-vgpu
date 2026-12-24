@@ -186,8 +186,9 @@ pub fn card(host: Host, qemu: &Path) -> Option<Card> {
 
 /// What `check` says: a sentence on its standard output, and whether it ended well.
 fn asked(check: &mut Command) -> Card {
-    /// How long it may take: some milliseconds, but up to 8 s where the service tries the card.
-    const LIMIT: Duration = Duration::from_secs(10);
+    /// How long it may take: some milliseconds, but up to about 12 s where the service tries a card
+    /// that stops under it.
+    const LIMIT: Duration = Duration::from_secs(20);
     let (can, said) = match crate::ask::ask_within(check, LIMIT) {
         Ok(out) => (out.status.success(), out.stdout),
         Err(_) => (false, Vec::new()),
