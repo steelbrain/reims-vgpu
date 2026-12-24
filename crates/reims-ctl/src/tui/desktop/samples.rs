@@ -1,0 +1,78 @@
+//! Boards of a computer that is not this one, for the desktop interface's tests and pictures: an
+//! x86-64 Linux computer with a VM that takes its first install, whose files do not exist. Their
+//! forms are the ones the interface opens.
+
+use super::*;
+
+const GUEST: &str = r#"
+    name = "tahoe"
+    profile = "q35-x86_64"
+    cpus = 6
+    memory_mib = 12288
+    disk = "disk.qcow2"
+    [q35]
+    opencore = "opencore.qcow2"
+    firmware_code = "OVMF_CODE.fd"
+    firmware_vars = "OVMF_VARS.fd"
+    installer = "/installers/macOS-Tahoe-26-online-installer.dmg"
+"#;
+
+fn desk() -> Desk {
+    let host = Host {
+        os: Os::Linux,
+        arch: crate::host::Arch::X86_64,
+    };
+    let (tx, _) = channel();
+    let mut app = App::with(host);
+    app.qemu = Some("QEMU 11.2.0".into());
+    app.gpus = Some(Vec::new());
+    app.ipsw_catalog = Some(Ok(Vec::new()));
+    let macos = |name: &str, slug: &str| reims_util::Version {
+        name: format!("macOS {name}"),
+        slug: slug.into(),
+    };
+    app.macos_versions = Some(Ok(vec![
+        macos("Tahoe 26", "tahoe"),
+        macos("Sequoia 15", "sequoia"),
+        macos("Sonoma 14", "sonoma"),
+        macos("Ventura 13", "ventura"),
+        macos("Monterey 12", "monterey"),
+        macos("Big Sur 11", "big-sur"),
+    ]));
+    let dir = PathBuf::from("/vms/tahoe");
+    app.rows = vec![VmRow {
+        name: "tahoe".into(),
+        dir: dir.clone(),
+        vm: (toml::from_str(GUEST).map_err(|e| e.to_string())).map(|config| Vm { dir, config }),
+        pid: None,
+        paused: None,
+        reset: None,
+        problems: None,
+    }];
+    app.table.select(Some(0));
+    Desk::new(app, tx)
+}
+
+/// The VM, with nothing open.
+pub fn vm() -> Board {
+    desk().board()
+}
+
+/// The form of a new VM of the [`Kind`] of the id `kind`.
+pub fn create(kind: &'static str) -> Board {
+    let mut desk = desk();
+    let profile = Profile::supported_on(desk.app.host)
+        .iter()
+        .find(|p| p.id() == kind);
+    if let Some(p) = profile {
+        desk.app.open_create_form(*p);
+    }
+    desk.board()
+}
+
+/// The VM's settings.
+pub fn settings() -> Board {
+    let mut desk = desk();
+    desk.app.open_edit();
+    desk.board()
+}

@@ -207,7 +207,7 @@ impl Form {
         self.fields.iter().find(|f| f.key == key)
     }
 
-    /// A text field's value, trimmed, and a path field's as [`dropped`] reads it; empty when
+    /// A text field's value, trimmed, and a path field's as `dropped` reads it; empty when
     /// hidden.
     pub fn text(&self, key: &str) -> String {
         if !self.is_shown(key) {

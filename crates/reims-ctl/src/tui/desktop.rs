@@ -29,7 +29,8 @@ pub enum Ask {
     /// Takes the installer out of the VM's settings, and turns its network on again where its
     /// offline installer was used without one.
     Eject(String),
-    /// A picture of the VM's first display, as an [`Update::Picture`].
+    /// A picture of the VM's first display, as an [`Update::Picture`], where one can be taken;
+    /// the command [`VmCommand::View`] takes one too, and says why not.
     Picture(String),
     /// Opens the form of a new VM of the [`Kind`] of that id.
     Create(&'static str),
@@ -307,7 +308,8 @@ enum Event {
     Ask(Ask),
     /// A work's message to the App.
     Msg(Msg),
-    Picture(String, Result<Screen, String>),
+    /// The one of the VM, or why there is none, which the person who asked for it is told.
+    Picture(String, bool, Result<Screen, String>),
     Checks(Vec<Check>),
 }
 
@@ -439,13 +441,13 @@ impl Desk {
                 self.app.message(m);
                 self.select_made();
             }
-            Event::Picture(vm, r) => {
+            Event::Picture(vm, asked, r) => {
                 self.picturing = false;
                 match r {
                     Ok(p) => sink(Update::Picture(p)),
+                    Err(e) if asked => self.app.say(&format!("{vm}: {e}"), Level::Warn),
                     // A VM that starts or ends has no picture to take: nothing is wrong.
-                    Err(_) if !self.app.runs(&vm) => {}
-                    Err(e) => self.app.say(&format!("{vm}: {e}"), Level::Warn),
+                    Err(_) => {}
                 }
             }
             Event::Checks(c) => self.checks = Some(c),
@@ -496,11 +498,11 @@ impl Desk {
                     app.read_problems();
                 }
             }
-            Ask::Vm(name, VmCommand::View) => self.picture(name),
+            Ask::Vm(name, VmCommand::View) => self.picture(name, true),
             Ask::Vm(name, VmCommand::ViewLogs) => app.open_log(&name, false),
             Ask::Vm(name, c) => app.menu_command(&name, c),
             Ask::Eject(name) => self.eject(&name),
-            Ask::Picture(name) => self.picture(name),
+            Ask::Picture(name) => self.picture(name, false),
             Ask::Create(kind) => {
                 let profile = Profile::supported_on(app.host)
                     .iter()
@@ -635,7 +637,7 @@ impl Desk {
 
     /// Takes a picture of the VM's first display, on a thread of its own, unless one is being
     /// taken.
-    fn picture(&mut self, name: String) {
+    fn picture(&mut self, name: String, asked: bool) {
         let Some(vm) = self.app.vm_named(&name) else {
             return;
         };
@@ -654,11 +656,11 @@ impl Desk {
                 vm: name.clone(),
                 width: p.w,
                 height: p.h,
-                rgba: (p.rgb.chunks_exact(3))
-                    .flat_map(|c| [c[0], c[1], c[2], 255])
+                rgba: (p.rgb.as_chunks::<3>().0.iter())
+                    .flat_map(|[r, g, b]| [*r, *g, *b, 255])
                     .collect(),
             });
-            let _ = tx.send(Event::Picture(name, r));
+            let _ = tx.send(Event::Picture(name, asked, r));
         });
     }
 
@@ -1013,7 +1015,7 @@ const KEYED: &[(&str, &str)] = &[
     (" (e changes it)", " (its settings change it)"),
 ];
 
-/// `s`, a text of the terminal interface's, without the keys it names ([`KEYED`]), and without
+/// `s`, a text of the terminal interface's, without the keys it names (`KEYED`), and without
 /// one named by itself: "Stop (x) asks" is "Stop asks".
 pub fn plain(s: &str) -> String {
     let mut s = s.to_string();
@@ -1039,6 +1041,40 @@ pub fn plain(s: &str) -> String {
     out
 }
 
+/// The file of the window's own choices.
+fn choices_file() -> PathBuf {
+    paths::config_dir().join("gui.toml")
+}
+
+/// Whether the window shows every option, as the person last chose ([`remember_every_option`]).
+pub fn every_option() -> bool {
+    std::fs::read_to_string(choices_file())
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("every_option")?.as_bool())
+        .unwrap_or(false)
+}
+
+/// Keeps whether the window shows every option; one that can't be written is not kept.
+pub fn remember_every_option(on: bool) {
+    let file = choices_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = crate::record::replace(&file, format!("every_option = {on}\n").as_bytes());
+}
+
+/// Has the programs a window's program runs open no console window each: on Windows it gets a
+/// console that nothing shows, which they share. Elsewhere there is nothing to do.
+pub fn hide_consoles() {
+    #[cfg(windows)]
+    console::hidden();
+}
+
+#[cfg(windows)]
+mod console;
+#[cfg(any(test, feature = "samples"))]
+pub mod samples;
 mod terminal;
 
 #[cfg(test)]

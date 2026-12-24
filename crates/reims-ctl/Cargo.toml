@@ -13,6 +13,10 @@ description = "Create, boot and manage macOS VMs on QEMU with reims-vgpu"
 
 [workspace]
 
+[features]
+# Boards for the desktop interface's tests and pictures (src/tui/desktop/samples.rs).
+samples = []
+
 [dependencies]
 # Prints clap's help as clap does, without its styles where stdout is no terminal (cli.rs, parse).
 anstream = "1.0.0"
