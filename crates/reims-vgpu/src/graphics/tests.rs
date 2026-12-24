@@ -16844,7 +16844,7 @@ fn a_video_s_outputs_are_cached_with_no_layout() {
     assert_eq!(caps.layouts[0], RgfxVideoOutputLayout::default());
 }
 
-/// A codec the video finds after its caps are written is added behind them, once, however often
+/// Each codec the video finds after its caps are written is added behind them, once, however often
 /// it is told, and nothing else of the caps changes; past the last slot it is dropped.
 #[test]
 fn a_codec_found_later_is_added_to_the_written_caps() {
@@ -16866,7 +16866,8 @@ fn a_codec_found_later_is_added_to_the_written_caps() {
         rate_controls: 1,
         ..RgfxVideoEncodeCaps::default()
     };
-    add_video_codec(&region, written, &codec, &encode);
+    let mut caps = written;
+    add_video_codec(&region, &mut caps, &codec, &encode);
     let mut want = written;
     want.codec_count = 2;
     want.codecs[1] = codec;
@@ -16874,14 +16875,25 @@ fn a_codec_found_later_is_added_to_the_written_caps() {
     assert_eq!(read(), want);
 
     // Caps answered since the codec was found list it already.
-    add_video_codec(&region, want, &codec, &encode);
+    add_video_codec(&region, &mut want.clone(), &codec, &encode);
     assert_eq!(read(), want);
 
-    let full = RgfxVideoCaps {
+    // Another codec found later goes behind the first.
+    let hevc = RgfxVideoCodecCaps {
+        codec: RGFX_VIDEO_CODEC_HEVC,
+        ..codec
+    };
+    add_video_codec(&region, &mut caps, &hevc, &encode);
+    want.codec_count = 3;
+    want.codecs[2] = hevc;
+    want.encode[2] = encode;
+    assert_eq!(read(), want);
+
+    let mut full = RgfxVideoCaps {
         codec_count: RGFX_VIDEO_CAPS_CODECS as u32,
         ..written
     };
-    add_video_codec(&region, full, &codec, &encode);
+    add_video_codec(&region, &mut full, &codec, &encode);
     assert_eq!(read(), want);
 }
 

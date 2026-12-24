@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 /// On the rt platform on Windows the arm opens on the DXGI adapter by the LUID Vulkan answers for
-/// the device, answers what the driver decodes and no encoder, and lands its pictures in device
+/// the device, answers as it opens what the driver decodes and no encoder, as each is tried first, and lands its pictures in device
 /// caches, decoding into none (`super::rt_windows`).
 #[test]
 #[ignore = "needs vaon12 on the rt device's GPU: run on the Windows host"]

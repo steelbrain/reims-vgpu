@@ -56,6 +56,7 @@ mod caps;
 mod kept;
 mod params;
 mod surfaces;
+mod trial;
 
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
@@ -77,6 +78,7 @@ use crate::codec::encode::{
     Unsupported, hevc,
 };
 pub use accelerator::QualityLevel;
+pub use trial::{hevc_to_try, hevc_trial};
 use accelerator::{Input, VaAccelerator};
 
 impl From<Unsupported> for Error {

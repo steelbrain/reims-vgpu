@@ -202,7 +202,7 @@ pub mod tests {
         assert!(calls[0].ends_with(&format!(" {build}")), "{}", calls[0]);
         assert_eq!(calls[1].replacen(" --message-format json", "", 1), calls[0]);
         assert!(calls[5].ends_with(
-            " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
+            " build --profile release -p reims-vgpu-c -p reims-vgpu \
              --bin reims-vgpu-compile --config env.MACOSX_DEPLOYMENT_TARGET=\"11.0\" \
              --config env.CFLAGS_aarch64_apple_darwin=\"-fno-common\""
         ));

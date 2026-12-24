@@ -1,0 +1,639 @@
+//! A trial of the driver's HEVC encoder ([`hevc_trial`]): what a guest asks of it, asked of it
+//! with pictures of ours, and what it coded decoded back by the driver and compared with them.
+//!
+//! What a driver lists does not say whether it codes as asked. A driver whose encoder is under a
+//! layer of its own, as Mesa's `vaon12` is over each maker's Direct3D 12 driver, may list a tool
+//! no card of ours ran, so the encoder is tried on the card itself, before a guest is told of it.
+//!
+//! For Main and for Main 10, both of which must pass, as a guest reads one entry of both:
+//! - **In display order** ([`Order::Display`]), at 1920x1080 and at 1366x766, whose rows and
+//!   columns are no whole blocks: a key frame, P pictures, a picture coded twice more in its own
+//!   place, a key frame asked for, and a P picture after each. The first try of the picture coded
+//!   again is of another image, so a P picture that still predicts from a dropped try decodes far
+//!   from its own. The two tries of the same image are at two QPs, and the one at the higher must
+//!   be the smaller: the driver codes at the QP each picture gives.
+//! - **In coding order** ([`Order::Coding`]), at 1366x766: each reference sent before the picture
+//!   shown ahead of it, as a guest's encoder sends them where its app allows it.
+//!
+//! Each picture must decode back, at its place, as the image it was made of. No image is a
+//! guest's, and nothing is kept.
+
+use std::sync::Arc;
+
+use super::super::display::Display;
+use super::super::hevc::HevcDecoder;
+use super::super::{Frame, PlaneRows};
+use super::{EncoderSupport, VideoEncoder, encoder_support};
+use crate::codec::encode::{
+    ColourDescription, EncodedSample, EncoderSettings, InputFormat, InputFrame, Plane, Profile,
+    RateControl,
+};
+
+/// The profiles tried.
+const PROFILES: [Profile; 2] = [Profile::HevcMain, Profile::HevcMain10];
+
+/// The QP of each picture but the one coded again, and of its last try.
+const QP: u8 = 26;
+const QP_AGAIN: u8 = 32;
+
+/// The least a decoded plane is like its image, in dB, at [`QP`] and at [`QP_AGAIN`]: well under
+/// what an encoder keeps of these images there, and over what one of them is like another
+/// (`the_images_are_told_apart`).
+const LIKE: f64 = 30.0;
+const LIKE_AGAIN: f64 = 24.0;
+
+/// A frame's duration, in ticks of the settings' 90 kHz.
+const DURATION: i64 = 3000;
+
+/// The order a trial's frames are sent in (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Display,
+    Coding,
+}
+
+/// Whether the driver encodes HEVC Main and Main 10 at a constant QP, by what it lists: what
+/// [`hevc_trial`] is worth asking. Its answer is the two profiles', to make encoders of once the
+/// trial has passed.
+pub fn hevc_to_try(display: &Display) -> Option<Vec<EncoderSupport>> {
+    let listed: Vec<EncoderSupport> = (encoder_support(display).into_iter())
+        .filter(|s| PROFILES.contains(&s.profile))
+        .filter(|s| s.capabilities.rate_control.unwrap_or(0) & super::enc::VA_RC_CQP != 0)
+        .collect();
+    (listed.len() == PROFILES.len()).then_some(listed)
+}
+
+/// Tries the driver's HEVC encoder (module docs). `Err` is the first thing it did not do, or did
+/// not list.
+pub fn hevc_trial(display: &Display) -> Result<(), String> {
+    let listed = hevc_to_try(display)
+        .ok_or("the driver does not list both HEVC Main and Main 10 at a constant QP")?;
+    for support in &listed {
+        let runs = [
+            (1920, 1080, Order::Display),
+            (1366, 766, Order::Display),
+            (1366, 766, Order::Coding),
+        ];
+        for (width, height, order) in runs {
+            tried(display, support, (width, height), order)
+                .map_err(|why| format!("{:?} at {width}x{height}: {why}", support.profile))?;
+        }
+    }
+    Ok(())
+}
+
+/// One stream of `support`'s profile, coded and decoded back (module docs).
+fn tried(
+    display: &Display,
+    support: &EncoderSupport,
+    (width, height): (u32, u32),
+    order: Order,
+) -> Result<(), String> {
+    let mut settings = EncoderSettings::new(support.profile, width, height);
+    settings.rate_control = constant(QP);
+    settings.key_frame_interval = None;
+    settings.allow_frame_reordering = false;
+    settings.max_frame_delay = Some(0);
+    settings.coding_order = order == Order::Coding;
+    settings.colour = Some(ColourDescription {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+    });
+    // A guest's quality is a level where the driver lists some.
+    settings.quality_level = support.capabilities.quality_range.map(|r| r.div_ceil(2));
+    let format = settings.input_format();
+    let encoder = VideoEncoder::new(display, settings).map_err(|e| format!("no encoder: {e}"))?;
+    let mut stream = Stream {
+        coder: OnDriver { encoder, display },
+        size: (width, height),
+        format,
+        samples: Vec::new(),
+        images: Vec::new(),
+    };
+    stream.run(order)
+}
+
+/// A constant QP of `qp` for every picture.
+fn constant(qp: u8) -> RateControl {
+    RateControl::ConstantQp {
+        intra: qp,
+        predicted: qp,
+        bidirectional: qp,
+    }
+}
+
+/// What codes a trial's frames and decodes them back: the driver's ([`OnDriver`]), or a test's.
+trait Coder {
+    /// Codes `frame` at a constant `qp`, `again` in place of the last one: its one sample.
+    fn code(
+        &mut self,
+        frame: &InputFrame<'_>,
+        qp: u8,
+        again: bool,
+    ) -> Result<EncodedSample, String>;
+    /// The pictures `samples` decode to.
+    fn decode(&self, samples: &[EncodedSample]) -> Result<Vec<Decoded>, String>;
+}
+
+/// A picture decoded back.
+struct Decoded {
+    /// Its sample's frame's place.
+    place: u64,
+    /// The order count the stream gives it.
+    order_count: i32,
+    size: (u32, u32),
+    /// Its luma and chroma, laid out as [`image_planes`]'.
+    planes: [Vec<u8>; 2],
+}
+
+/// The driver's encoder, and its decoder.
+struct OnDriver<'a> {
+    encoder: VideoEncoder,
+    display: &'a Display,
+}
+
+impl Coder for OnDriver<'_> {
+    fn code(
+        &mut self,
+        frame: &InputFrame<'_>,
+        qp: u8,
+        again: bool,
+    ) -> Result<EncodedSample, String> {
+        (self.encoder.set_rate_control(constant(qp))).map_err(|e| e.to_string())?;
+        let coded = if again {
+            self.encoder.encode_in_place(frame)
+        } else {
+            self.encoder.encode(frame)
+        }
+        .map_err(|e| e.to_string())?;
+        match <[_; 1]>::try_from(coded) {
+            Ok([Ok(sample)]) => Ok(sample),
+            Ok([Err(failed)]) => {
+                Err((failed.error).map_or("lost".to_owned(), |error| error.to_string()))
+            }
+            Err(coded) => Err(format!("{} samples came out", coded.len())),
+        }
+    }
+
+    fn decode(&self, samples: &[EncodedSample]) -> Result<Vec<Decoded>, String> {
+        let format = self.encoder.settings().input_format();
+        let record: Arc<[u8]> = self.encoder.configuration();
+        let mut decoder = HevcDecoder::new(self.display, &record)
+            .map_err(|e| format!("its parameter sets do not decode: {e}"))?;
+        let mut frames = Vec::new();
+        for sample in samples {
+            let decoded = decoder.decode(&sample.data, sample.id);
+            frames.extend(
+                decoded.map_err(|e| format!("place {} does not decode: {e}", sample.id))?,
+            );
+        }
+        frames.extend((decoder.flush()).map_err(|e| format!("the decode's end: {e}"))?);
+        (frames.iter())
+            .map(|frame| {
+                let size = (frame.width(), frame.height());
+                let planes = planes_of(frame, size, format);
+                Ok(Decoded {
+                    place: frame.id(),
+                    order_count: frame.poc(),
+                    size,
+                    planes: planes
+                        .map_err(|e| format!("place {} is not read back: {e}", frame.id()))?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// A trial's stream as it is coded.
+struct Stream<C> {
+    coder: C,
+    size: (u32, u32),
+    format: InputFormat,
+    /// Each frame's sample, in the order they were coded.
+    samples: Vec<EncodedSample>,
+    /// What each sample was made of: its image, and the least its planes are like it.
+    images: Vec<(u64, f64)>,
+}
+
+impl<C: Coder> Stream<C> {
+    /// Codes the frames of a stream in `order`, and holds what they decode to to their images
+    /// (module docs).
+    fn run(&mut self, order: Order) -> Result<(), String> {
+        match order {
+            Order::Display => {
+                self.code(0, 0, QP, false)?;
+                self.code(1, 1, QP, false)?;
+                // The dropped tries: another image, then this one at the lower QP.
+                self.code(2, 9, QP, false)?;
+                let first = self.code_again(2, 2, QP)?;
+                let again = self.code_again(2, 2, QP_AGAIN)?;
+                if again >= first {
+                    return Err(format!(
+                        "a picture took {first} bytes at QP {QP} and {again} at QP {QP_AGAIN}"
+                    ));
+                }
+                self.code(3, 3, QP, false)?;
+                self.code(4, 4, QP, true)?;
+                self.code(5, 5, QP, false)?;
+                self.keys(&[0, 4])?;
+            }
+            Order::Coding => {
+                for place in [0, 2, 1, 4, 3, 5] {
+                    self.code(place, place, QP, false)?;
+                }
+                self.keys(&[0])?;
+            }
+        }
+        self.decodes_back(order)
+    }
+
+    /// Codes image `image` as the frame at `place`, a key frame where `key`; its bytes.
+    fn code(&mut self, place: u64, image: u64, qp: u8, key: bool) -> Result<usize, String> {
+        self.coded(place, image, qp, key, false)
+    }
+
+    /// Codes image `image` in place of the last frame, at `place`; its bytes.
+    fn code_again(&mut self, place: u64, image: u64, qp: u8) -> Result<usize, String> {
+        // The try it replaces is dropped.
+        self.samples.pop();
+        self.images.pop();
+        self.coded(place, image, qp, false, true)
+    }
+
+    fn coded(
+        &mut self,
+        place: u64,
+        image: u64,
+        qp: u8,
+        key: bool,
+        again: bool,
+    ) -> Result<usize, String> {
+        let (width, _) = self.size;
+        let bytes_per_row = to(width) * self.format.bytes_per_sample();
+        let [luma, chroma] = image_planes(image, self.size, self.format);
+        let plane = |data| Plane {
+            data,
+            bytes_per_row,
+        };
+        let frame = InputFrame {
+            planes: [plane(&luma), plane(&chroma)],
+            pts: DURATION * i64::try_from(place).unwrap_or(0),
+            duration: DURATION,
+            force_key_frame: key,
+            id: place,
+        };
+        let sample = (self.coder.code(&frame, qp, again))
+            .map_err(|why| format!("the frame at place {place}, QP {qp}: {why}"))?;
+        let bytes = sample.data.len();
+        let like = if qp == QP { LIKE } else { LIKE_AGAIN };
+        self.samples.push(sample);
+        self.images.push((image, like));
+        Ok(bytes)
+    }
+
+    /// Whether the key frames are those at `places` alone.
+    fn keys(&self, places: &[u64]) -> Result<(), String> {
+        let keys: Vec<u64> = (self.samples.iter().filter(|s| s.is_sync))
+            .map(|s| s.id)
+            .collect();
+        if keys == places {
+            Ok(())
+        } else {
+            Err(format!("key frames at {keys:?} where {places:?} were due"))
+        }
+    }
+
+    /// Decodes the stream, and holds each picture to its image (module docs).
+    fn decodes_back(&self, order: Order) -> Result<(), String> {
+        let decoded = self.coder.decode(&self.samples)?;
+        if decoded.len() != self.samples.len() {
+            return Err(format!(
+                "{} pictures decode of {} coded",
+                decoded.len(),
+                self.samples.len()
+            ));
+        }
+        for (sample, &(image, like)) in self.samples.iter().zip(&self.images) {
+            let place = sample.id;
+            let picture = (decoded.iter())
+                .find(|picture| picture.place == place)
+                .ok_or_else(|| format!("no picture decodes at place {place}"))?;
+            let count = picture.order_count;
+            if order == Order::Coding && u64::try_from(count) != Ok(place) {
+                return Err(format!("the picture at place {place} says order count {count}"));
+            }
+            if picture.size != self.size {
+                return Err(format!("the picture at place {place} is {:?}", picture.size));
+            }
+            let want = image_planes(image, self.size, self.format);
+            let planes = picture.planes.iter().zip(&want);
+            for (name, (got, want)) in ["luma", "chroma"].into_iter().zip(planes) {
+                let db = likeness(got, want, self.format);
+                if db < like {
+                    return Err(format!(
+                        "the {name} at place {place} decodes {db:.1} dB from its image, where \
+                         {like:.0} were due"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The decoded `frame`'s luma and chroma, cropped, laid out as [`image_planes`]'.
+fn planes_of(
+    frame: &Frame,
+    (width, height): (u32, u32),
+    format: InputFormat,
+) -> Result<[Vec<u8>; 2], String> {
+    let row = to(width) * format.bytes_per_sample();
+    let (rows, chroma_rows) = (to(height), to(format.chroma_rows(height)));
+    let (mut luma, mut chroma) = (vec![0; row * rows], vec![0; row * chroma_rows]);
+    let read = frame.read_back().map_err(|e| e.to_string())?;
+    let plane = |bytes, rows| PlaneRows {
+        bytes,
+        bytes_per_row: row,
+        rows,
+        row_bytes: row,
+    };
+    read.copy_into(plane(&mut luma, rows), plane(&mut chroma, chroma_rows))
+        .map_err(|e| e.to_string())?;
+    Ok([luma, chroma])
+}
+
+/// The luma and chroma of image `n`: a fine pattern over a slope, both moved from one image to the
+/// next, so that a picture has detail for a QP to take and is unlike every other.
+fn image_planes(n: u64, (width, height): (u32, u32), format: InputFormat) -> [Vec<u8>; 2] {
+    let n = u32::try_from(n % 64).unwrap_or(0);
+    let deep = format.bytes_per_sample() == 2;
+    let plane = |rows: u32, value: &dyn Fn(u32, u32) -> u32| {
+        let mut bytes = Vec::with_capacity(to(width) * to(rows) * format.bytes_per_sample());
+        for y in 0..rows {
+            for x in 0..width {
+                let v = u8::try_from(value(x, y)).unwrap_or(u8::MAX);
+                if deep {
+                    // The low byte's two bits of a 10-bit sample, which are its top two.
+                    bytes.push(v & 0xc0);
+                }
+                bytes.push(v);
+            }
+        }
+        bytes
+    };
+    let luma = plane(height, &|x, y| {
+        let fine = ((x + 5 * n) ^ (y + 3 * n)) % 32 * 3;
+        32 + fine + ((x + y) / 8 + 29 * n) % 100
+    });
+    // A pair's Cb, then its Cr.
+    let chroma = plane(format.chroma_rows(height), &|x, y| {
+        let slope = (x / 2 + y) / 4 + 23 * n;
+        if x % 2 == 0 {
+            64 + slope % 128
+        } else {
+            191 - slope % 128
+        }
+    });
+    [luma, chroma]
+}
+
+/// How like `want` the plane `got` is, in dB: its peak signal to noise ratio on 8 bits.
+fn likeness(got: &[u8], want: &[u8], format: InputFormat) -> f64 {
+    let sample = format.bytes_per_sample();
+    let tops = |plane: &[u8]| -> Vec<u8> {
+        (plane.chunks_exact(sample).filter_map(<[u8]>::last))
+            .copied()
+            .collect()
+    };
+    let (got, want) = (tops(got), tops(want));
+    let sum: u64 = (got.iter().zip(&want))
+        .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+        .sum();
+    let (Ok(sum), Ok(count)) = (u32::try_from(sum / 16), u32::try_from(want.len())) else {
+        return 0.0;
+    };
+    let mean = f64::from(sum) * 16.0 / f64::from(count.max(1));
+    10.0 * (255.0 * 255.0 / mean.max(1e-3)).log10()
+}
+
+/// `v` as a size in memory.
+fn to(v: u32) -> usize {
+    usize::try_from(v).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::encode::FrameType;
+
+    /// Any two of the images a trial codes, the dropped try's (9) among them, are less like each
+    /// other than either bound, in the luma, so a picture decoded from the wrong reference, or
+    /// shown at the wrong place, is refused; and an image is like itself past both.
+    #[test]
+    fn the_images_are_told_apart() {
+        let size = (1366, 766);
+        for format in [InputFormat::Nv12, InputFormat::P010] {
+            let images: Vec<_> = [0, 1, 2, 3, 4, 5, 9]
+                .map(|n| (n, image_planes(n, size, format)))
+                .into();
+            for (n, image) in &images {
+                for (m, other) in &images {
+                    let db = likeness(&image[0], &other[0], format);
+                    if n == m {
+                        assert!(db > 60.0, "{format:?}: image {n} is {db:.1} dB from itself");
+                    } else {
+                        assert!(db < 18.0, "{format:?}: image {n} is {db:.1} dB from {m}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a stand-in's encoder does wrong.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Flaw {
+        /// Nothing.
+        None,
+        /// It codes each picture at the QP of the first.
+        OneQp,
+        /// It predicts from a try that was dropped.
+        KeepsTheDropped,
+        /// It takes no key frame asked for.
+        NoKeyFrames,
+        /// It decodes one picture short.
+        LosesAPicture,
+        /// It numbers the pictures as they come, not as they show.
+        CountsAsCoded,
+        /// It shows the coded rows, not the picture's.
+        ShowsTheMargin,
+        /// It fails at a picture coded again.
+        FailsInPlace,
+    }
+
+    /// A stand-in's coded picture: the image, and what it was predicted from, by the encoder.
+    struct CodedImage {
+        planes: [Vec<u8>; 2],
+        from: Option<[Vec<u8>; 2]>,
+    }
+
+    /// An encoder and its decoder in the test, with `flaw`. A sample is its number among `coded`;
+    /// a decoder that holds another reference than the encoder predicted from shows the picture off
+    /// by how the two differ, as a real one does.
+    struct StandIn {
+        flaw: Flaw,
+        size: (u32, u32),
+        coded: Vec<CodedImage>,
+        /// The last reference before the last picture, and the last picture's.
+        before: Option<[Vec<u8>; 2]>,
+        last: Option<[Vec<u8>; 2]>,
+        /// The place of the furthest frame yet.
+        furthest: i64,
+    }
+
+    impl StandIn {
+        fn new(flaw: Flaw, size: (u32, u32)) -> Self {
+            Self {
+                flaw,
+                size,
+                coded: Vec::new(),
+                before: None,
+                last: None,
+                furthest: -1,
+            }
+        }
+    }
+
+    impl Coder for StandIn {
+        fn code(
+            &mut self,
+            frame: &InputFrame<'_>,
+            qp: u8,
+            again: bool,
+        ) -> Result<EncodedSample, String> {
+            if again && self.flaw == Flaw::FailsInPlace {
+                return Err("no picture to code again".into());
+            }
+            let key = self.coded.is_empty()
+                || frame.force_key_frame && self.flaw != Flaw::NoKeyFrames;
+            let planes = frame.planes.map(|p| p.data.to_vec());
+            if !again || self.flaw == Flaw::KeepsTheDropped {
+                self.before = self.last.take();
+            }
+            let place = frame.pts / DURATION;
+            let from = if key { None } else { self.before.clone() };
+            // A picture shown ahead of the last is no reference.
+            self.last = if place > self.furthest || again {
+                self.furthest = place;
+                Some(planes.clone())
+            } else {
+                self.before.clone()
+            };
+            let number = u32::try_from(self.coded.len()).unwrap();
+            self.coded.push(CodedImage { planes, from });
+            let bytes = if self.flaw == Flaw::OneQp { 40 } else { 80 - usize::from(qp) };
+            let mut data = number.to_le_bytes().to_vec();
+            data.resize(bytes, 0);
+            Ok(EncodedSample {
+                id: frame.id,
+                data,
+                pts: frame.pts,
+                dts: frame.pts,
+                duration: frame.duration,
+                frame_type: FrameType::P,
+                is_sync: key,
+                depends_on_others: !key,
+                is_depended_on: true,
+                configuration: None,
+            })
+        }
+
+        fn decode(&self, samples: &[EncodedSample]) -> Result<Vec<Decoded>, String> {
+            let mut reference: Option<[Vec<u8>; 2]> = None;
+            let (mut out, mut furthest) = (Vec::new(), 0);
+            for (n, sample) in samples.iter().enumerate() {
+                let number = u32::from_le_bytes(sample.data[..4].try_into().unwrap());
+                let coded = &self.coded[number as usize];
+                let mut planes = coded.planes.clone();
+                if let Some(from) = &coded.from {
+                    let held = reference.as_ref().ok_or("no reference")?;
+                    for ((plane, held), from) in planes.iter_mut().zip(held).zip(from) {
+                        for ((byte, held), from) in plane.iter_mut().zip(held).zip(from) {
+                            *byte = byte.wrapping_add(held.wrapping_sub(*from));
+                        }
+                    }
+                }
+                if sample.id >= furthest {
+                    furthest = sample.id;
+                    reference = Some(planes.clone());
+                }
+                let count = if self.flaw == Flaw::CountsAsCoded { n as u64 } else { sample.id };
+                let (width, height) = self.size;
+                let margin = if self.flaw == Flaw::ShowsTheMargin { 2 } else { 0 };
+                out.push(Decoded {
+                    place: sample.id,
+                    order_count: i32::try_from(count).unwrap(),
+                    size: (width, height + margin),
+                    planes,
+                });
+            }
+            if self.flaw == Flaw::LosesAPicture {
+                out.pop();
+            }
+            Ok(out)
+        }
+    }
+
+    /// An encoder that does what a guest asks passes in both orders and at both depths, and each
+    /// that does not is refused for what it does wrong, in the order that shows it.
+    #[test]
+    fn each_flaw_of_an_encoder_is_found() {
+        let size = (330, 202);
+        let run = |flaw, order, format| {
+            Stream {
+                coder: StandIn::new(flaw, size),
+                size,
+                format,
+                samples: Vec::new(),
+                images: Vec::new(),
+            }
+            .run(order)
+        };
+        for format in [InputFormat::Nv12, InputFormat::P010] {
+            for order in [Order::Display, Order::Coding] {
+                assert_eq!(run(Flaw::None, order, format), Ok(()), "{order:?} {format:?}");
+            }
+            for (flaw, order, said) in [
+                (Flaw::OneQp, Order::Display, "bytes at QP"),
+                (Flaw::KeepsTheDropped, Order::Display, "dB from its image"),
+                (Flaw::NoKeyFrames, Order::Display, "key frames at [0]"),
+                (Flaw::LosesAPicture, Order::Display, "5 pictures decode of 6"),
+                (Flaw::CountsAsCoded, Order::Coding, "order count"),
+                (Flaw::ShowsTheMargin, Order::Display, "is (330, 204)"),
+                (Flaw::FailsInPlace, Order::Display, "no picture to code again"),
+            ] {
+                let why = run(flaw, order, format).unwrap_err();
+                assert!(why.contains(said), "{flaw:?} {format:?}: {why}");
+            }
+        }
+    }
+
+    /// On a driver that lists HEVC Main and Main 10 at a constant QP, its encoder does what the
+    /// trial asks. Passes with a note where it does not list them.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn an_encoder_that_a_guest_uses_passes_the_trial() {
+        let node = crate::vaapi::tested_node::render_node();
+        let runtime = Arc::new(super::super::super::gated::GatedRuntime);
+        let display = Display::open(&node, runtime).expect("a VA display");
+        if hevc_to_try(&display).is_none() {
+            eprintln!("{node}: not run: the driver does not list both depths at a constant QP");
+            return;
+        }
+        let start = std::time::Instant::now();
+        let passed = hevc_trial(&display);
+        eprintln!("{node}: {passed:?} in {} ms", start.elapsed().as_millis());
+        assert_eq!(passed, Ok(()));
+    }
+}

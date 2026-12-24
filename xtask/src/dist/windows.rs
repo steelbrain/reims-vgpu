@@ -350,7 +350,7 @@ pub mod tests {
         );
         assert!(
             calls[9].ends_with(
-                " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
+                " build --profile release -p reims-vgpu-c -p reims-vgpu \
                  --bin reims-vgpu-compile --target x86_64-pc-windows-gnullvm"
             ),
             "{}",

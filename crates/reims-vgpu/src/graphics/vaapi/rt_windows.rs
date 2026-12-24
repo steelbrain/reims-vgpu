@@ -40,8 +40,8 @@ pub(crate) const DECLINED_CODE: &str = "rt-video-gpu-copy-declined";
 /// Why the rt platform's GPU copy declines a picture on Windows.
 const WHY: &str = "the rt platform imports no shared Direct3D 12 texture to copy from";
 
-/// The rt platform's GPU copies on Windows: a copier that declines each picture, no VA-API
-/// encoder's fills, as the arm answers none there, the draws into a cache's planes over Direct3D
+/// The rt platform's GPU copies on Windows: a copier that declines each picture, no fills of the
+/// VA-API encoder's inputs, whose frames the CPU uploads (`super::later_hevc`), the draws into a cache's planes over Direct3D
 /// 11 textures where they were made (module doc), and the driver's encoder through Media
 /// Foundation (`graphics::media_foundation`).
 pub(super) struct RtCopies {

@@ -1126,6 +1126,18 @@ fn end_process(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The program `name` beside the process's executable, with the OS's executable suffix. Err: why it
+/// cannot be run.
+pub(crate) fn beside_us(name: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("the process's executable: {e}"))?;
+    let program = exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if program.is_file() {
+        Ok(program)
+    } else {
+        Err(format!("{} is not there", program.display()))
+    }
+}
+
 /// The helper's side: arms what ends the helper with the library's process where the OS needs the
 /// helper's part, on macOS (the module's doc). The helper's main calls it as its work begins.
 pub(crate) fn end_with_parent() -> io::Result<()> {

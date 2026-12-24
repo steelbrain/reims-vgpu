@@ -214,6 +214,10 @@ pub(super) use fill::stand_in_fills;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use gpu_copy::{ScratchCopier, ScratchSource};
 #[cfg(windows)]
+mod later_hevc;
+#[cfg(windows)]
+pub(crate) use later_hevc::work_of as try_hevc_encode;
+#[cfg(windows)]
 mod rt_windows;
 #[cfg(unix)]
 mod xyuv;
@@ -309,10 +313,9 @@ pub(crate) fn open_on_rt(
 /// The VA-API video of the rt platform's `device` on Windows: on the DXGI adapter of its GPU, by
 /// the LUID Vulkan answers for it (`rt_platform::HostGpu`), over Mesa's VA-on-D3D12 driver, as
 /// [`open`] opens it; `None`, logged, where its GPU names none. Its pictures land by the CPU's
-/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`). None of VA-API's encoders
-/// is answered, as rt imports no shared Direct3D 12 texture, which an encoder's input would be
-/// written through: H.264 is encoded through Media Foundation, where the driver's encoder there
-/// does what a guest asks (`super::media_foundation`).
+/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`). Its encoders are found by a
+/// trial each: HEVC's, VA-API's own (`later_hevc`), and H.264's, the driver's through Media
+/// Foundation (`super::media_foundation`). `open` answers none as it opens.
 #[cfg(windows)]
 pub(crate) fn open_on_rt(
     device: &RtDevice,
@@ -379,6 +382,9 @@ struct VaapiVideo<P: Platform> {
     imports: Arc<GuestWrites>,
     /// What makes each session's GPU copies of its pictures (the module doc's second way).
     copies: Arc<dyn GpuCopies<P>>,
+    /// The driver's HEVC encoder, once its trial has passed (`later_hevc`).
+    #[cfg(windows)]
+    hevc: later_hevc::LaterHevc,
     /// What writes pictures into device caches through their memory, where the platform makes
     /// caches of dma-bufs and the driver's checks passed anything (`cache_writes`, on Unix): made
     /// at its first ask ([`Self::targets`]), as it takes GPU memory, which a graphics device made
@@ -416,8 +422,8 @@ impl<P: Platform> VaapiVideo<P> {
             encoder_support(&display).into()
         } else {
             log::info!(
-                "hardware video: {NAME} at {at}: no encoder answered: the platform reads no \
-                 encoder's sources for it"
+                "hardware video: {NAME} at {at}: no encoder answered as it opens: each is tried \
+                 first"
             );
             Arc::new([])
         };
@@ -469,7 +475,14 @@ impl<P: Platform> VaapiVideo<P> {
         });
         super::av1::said(NAME, at, av1);
         let imports = Arc::new(GuestWrites::new(&display));
+        #[cfg(windows)]
+        let hevc = {
+            let DisplayAt::Adapter(luid, _) = at;
+            later_hevc::LaterHevc::open(&display, *luid, &capabilities, &runtime)
+        };
         Ok(Self {
+            #[cfg(windows)]
+            hevc,
             #[cfg(windows)]
             _decoder_cache: display.cache_decoders(),
             display,
@@ -504,6 +517,28 @@ impl<P: Platform> VaapiVideo<P> {
         targets.clone()
     }
 
+    /// An encode session of `entry`'s codec on the driver's encoders of `supports`, which take
+    /// `caps` beyond the entry.
+    fn encode_session(
+        &self,
+        entry: &RgfxVideoCodecCaps,
+        caps: &RgfxVideoEncodeCaps,
+        supports: &Arc<[EncoderSupport]>,
+    ) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
+        let encoder = encode::VaEncoder::new(
+            &self.display,
+            entry.codec,
+            Arc::clone(supports),
+            entry,
+            caps,
+            self.copies.filler(),
+        );
+        let clock = Arc::clone(self.display.runtime());
+        let encoder = Box::new(encoder);
+        let session = HostEncodeSession::new(&self.device, clock, entry.codec, NAME, encoder)?;
+        Some(Arc::new(session))
+    }
+
     /// A session's GPU copier; `Err` with why where the device refuses it, which the session's CPU
     /// copies log.
     fn copier(&self) -> SessionCopier<P> {
@@ -522,27 +557,33 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
         encode::encode_caps(codec, &self.encoders)
     }
 
-    /// The driver's decoders, and Media Foundation's encoder once its trial has passed.
+    /// The driver's decoders, and each encoder once its trial has passed: Media Foundation's of
+    /// H.264, and the driver's own of HEVC.
     #[cfg(windows)]
     fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
-        let encoder = self.copies.encoders().and_then(|e| e.entry());
-        let encoder = encoder.map(|(codec, _)| codec);
-        self.caps.iter().copied().chain(encoder).collect()
+        let h264 = self.copies.encoders().and_then(|e| e.entry());
+        let h264 = h264.map(|(codec, _)| codec);
+        let hevc = self.hevc.now().map(|found| found.entry);
+        (self.caps.iter().copied().chain(h264).chain(hevc)).collect()
     }
 
     #[cfg(windows)]
     fn encode_caps(&self, codec: &RgfxVideoCodecCaps) -> RgfxVideoEncodeCaps {
         match self.copies.encoders().and_then(|e| e.entry()) {
             Some((entry, encode)) if entry == *codec => encode,
-            _ => encode::encode_caps(codec, &self.encoders),
+            _ => match self.hevc.now() {
+                Some(found) if found.entry == *codec => found.encode,
+                _ => encode::encode_caps(codec, &self.encoders),
+            },
         }
     }
 
     #[cfg(windows)]
     fn on_later_codec(&self, found: super::decode::LaterCodec) {
         if let Some(encoders) = self.copies.encoders() {
-            encoders.on_found(found);
+            encoders.on_found(Arc::clone(&found));
         }
+        self.hevc.on_found(found);
     }
 
     /// Where the platform makes caches of dma-bufs and the driver's checks passed anything
@@ -565,21 +606,15 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
         {
             return encoders.session(&self.device);
         }
+        #[cfg(windows)]
+        if (codec, direction) == (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE) {
+            let found = self.hevc.wait()?;
+            return self.encode_session(&found.entry, &found.encode, &found.supports);
+        }
         let entry = (self.caps.iter()).find(|c| c.codec == codec && c.direction == direction)?;
         if direction == RGFX_VIDEO_ENCODE {
             let caps = encode::encode_caps(entry, &self.encoders);
-            let encoder = encode::VaEncoder::new(
-                &self.display,
-                codec,
-                Arc::clone(&self.encoders),
-                entry,
-                &caps,
-                self.copies.filler(),
-            );
-            let clock = Arc::clone(self.display.runtime());
-            let session =
-                HostEncodeSession::new(&self.device, clock, codec, NAME, Box::new(encoder))?;
-            return Some(Arc::new(session));
+            return self.encode_session(entry, &caps, &self.encoders);
         }
         if direction != RGFX_VIDEO_DECODE {
             return None;

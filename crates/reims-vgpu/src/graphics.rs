@@ -244,6 +244,9 @@ mod vt_encode;
 mod walks;
 
 pub(crate) use video_choice::rt_graphics_video;
+/// The helper program's trial of the driver's HEVC encoder (`vaapi`'s `later_hevc`).
+#[cfg(windows)]
+pub(crate) use vaapi::try_hevc_encode;
 
 pub use decode::{GraphicsVideo, GraphicsVideoSession, PlanePages, VideoDecode, VideoPlane};
 
@@ -1212,11 +1215,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 let caps = video_caps(&*video);
                 debug_assert!(caps.codec_count as usize <= RGFX_VIDEO_CAPS_CODECS);
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
-                // A codec the video finds later, once: the thread that found it adds its entry.
+                // Each codec the video finds later: the thread that found it adds its entry behind
+                // those written so far.
                 let into = Arc::downgrade(&region);
-                video.on_later_codec(Box::new(move |codec, encode| {
+                let written = Mutex::new(caps);
+                video.on_later_codec(Arc::new(move |codec, encode| {
                     if let Some(region) = into.upgrade() {
-                        add_video_codec(&region, caps, codec, encode);
+                        add_video_codec(&region, &mut written.lock(), codec, encode);
                     }
                 }));
                 // VideoToolbox's decoders are listed where the arm lands their pictures in the
@@ -8574,17 +8579,16 @@ fn video_caps<P: Platform>(video: &dyn GraphicsVideo<P>) -> RgfxVideoCaps {
     caps
 }
 
-/// Adds `codec`, with what an encode of it takes beyond it, to the video caps `written` in
+/// Adds `codec`, with what an encode of it takes beyond it, to `caps`, the video caps written in
 /// `region`: its entry first, and then the count that has a guest read it, as a guest may read the
 /// caps meanwhile. Nothing where the caps list the codec already, as those answered since it was
 /// found do, or are full.
 fn add_video_codec(
     region: &Region,
-    written: RgfxVideoCaps,
+    caps: &mut RgfxVideoCaps,
     codec: &RgfxVideoCodecCaps,
     encode: &RgfxVideoEncodeCaps,
 ) {
-    let mut caps = written;
     let index = caps.codec_count as usize;
     let listed = (caps.codecs.iter().take(index))
         .any(|c| (c.codec, c.direction) == (codec.codec, codec.direction));

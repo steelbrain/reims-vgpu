@@ -30,6 +30,7 @@ mod error;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod faults;
 mod graphics;
+mod helper;
 mod memory;
 pub mod platform;
 mod polled;
@@ -52,6 +53,8 @@ pub use graphics::{
     GraphicsRouteDoorbellFn, GraphicsVideo, GraphicsVideoSession, GuestArch, LET_GO_BOUND,
     PlanePages, ScanoutWrittenFn, VideoDecode, VideoPlane,
 };
+#[doc(hidden)]
+pub use helper::helper_main;
 pub use memory::{HostFile, MemoryFile, MemoryMap};
 pub use platform::ApiPlatform;
 pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};

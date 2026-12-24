@@ -33,6 +33,7 @@ pub fn free_memory_beside_guest() -> Option<u64> {
 pub use compile_helper::TIME_MOST as COMPILE_HELPER_TIME_MOST;
 #[cfg(any(target_os = "linux", windows))]
 mod files;
+mod helper_work;
 #[cfg(unix)]
 mod home;
 #[cfg(target_os = "linux")]
@@ -52,6 +53,9 @@ use windows as host_os;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Work other than a compile in the library's helper program (`os/helper_work.rs`).
+pub use helper_work::{HelperWork, ask_helper};
 
 #[cfg(unix)]
 use home::cache_directory as host_cache_directory;

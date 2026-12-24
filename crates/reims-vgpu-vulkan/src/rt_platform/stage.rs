@@ -51,7 +51,7 @@
 //! [`FillEnd::Failed`] at once: nothing is recorded, and a make of the stage refuses as before.
 //!
 //! **The helper's side** is [`helper_main`], the main of the program `reims-vgpu-compile`
-//! (`src/bin/reims-vgpu-compile.rs`), which the dist tree and the installs put beside the
+//! (`src/bin/reims-vgpu-compile.rs` of `reims-vgpu`, whose own work it does too), which the dist tree and the installs put beside the
 //! library's host (QEMU). It opens its device on the card the VM's device is on, which its one
 //! argument names by `deviceUUID`, with the options the VM's device was opened with
 //! (`super::device::shared_options`): rt takes its compile only from a device that enabled what
@@ -207,12 +207,7 @@ pub(crate) fn fills(device: rt::Device, uuid: [u8; 16]) -> StageFills<StageKey> 
 ///
 /// Err: why there is no helper to run, as said.
 fn helper_run(uuid: [u8; 16]) -> Result<HelperRun, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("the process's executable: {e}"))?;
-    let name = format!("{HELPER}{}", std::env::consts::EXE_SUFFIX);
-    let program = exe.with_file_name(name);
-    if !program.is_file() {
-        return Err(format!("{} is not there", program.display()));
-    }
+    let program = crate::os::compile_helper::beside_us(HELPER)?;
     let dir = crate::os::cache_directory().ok_or("the host names no cache directory")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(HelperRun {
@@ -267,13 +262,16 @@ fn device_uuid(instance: &rt::Instance, physical: &rt::PhysicalDevice) -> [u8; 1
 /// opened with. Every outcome of the compile is in its reply. Its lines go to stderr: its warnings
 /// and errors, or what `REIMS_VGPU_LOG` names where it is set (`crate::core::logging`).
 ///
+/// An argument that names work of a crate above this one, asked with `os::ask_helper`, is `other`'s:
+/// where it answers, its answer is the end, and no fill is served.
+///
 /// Run by reims-ctl with `super::device::LIST_DEVICES` in place of a `deviceUUID`, it writes what
 /// each of the host's devices lacks (`super::device::device_lines`) and serves no fill.
 ///
 /// A failure where it served no reply, as its line says, exits with the code of a helper that
 /// served none (`os::compile_helper::SERVED_NONE`); the library's fill then ends failed
 /// ([`fill_end`]).
-pub fn helper_main() -> ExitCode {
+pub fn helper_main(other: impl FnOnce(&OsStr) -> Option<Result<(), String>>) -> ExitCode {
     let no_core_files = crate::os::compile_helper::no_core_files();
     let hook: crate::core::logging::Hook = Box::new(|level, target, message| {
         let line = crate::core::logging::stderr_line(level, target, message);
@@ -289,6 +287,8 @@ pub fn helper_main() -> ExitCode {
     let arg = std::env::args_os().nth(1);
     let served = if arg.as_deref() == Some(OsStr::new(super::device::LIST_DEVICES)) {
         list_devices()
+    } else if let Some(done) = arg.as_deref().and_then(other) {
+        done
     } else {
         serve_helper(arg.as_deref())
     };
