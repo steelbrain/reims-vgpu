@@ -18,7 +18,8 @@ use crate::os::{UnixListener, UnixStream};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-const VARS: [&str; 8] = [
+const VARS: [&str; 9] = [
+    "PATH",
     "REIMS_CTL_CONFIG_DIR",
     "REIMS_CTL_DATA_DIR",
     "REIMS_CTL_QEMU",
@@ -67,6 +68,33 @@ impl Env {
         // SAFETY: the tests that set the environment hold LOCK.
         unsafe { std::env::set_var(var, value) };
     }
+}
+
+/// The programs on PATH a report asks of the host's GPUs and displays, `vulkaninfo` aside, whose
+/// name a test gives it (logs.rs). `nvidia-smi` opens NVIDIA's driver.
+#[cfg(unix)]
+const GPU_TOOLS: [&str; 3] = ["nvidia-smi", "lspci", "system_profiler"];
+
+/// Puts stand-ins for [`GPU_TOOLS`] before the host's own on PATH, until `env` drops, so that a
+/// test opens no GPU's driver of the host it runs on. Each writes its [`stand_in_line`].
+#[cfg(unix)]
+pub fn no_gpu_tools(env: &Env) {
+    let dir = env.root.join("stand-ins");
+    std::fs::create_dir_all(&dir).unwrap();
+    for tool in GPU_TOOLS {
+        let script = format!("#!/bin/sh\necho '{}'\n", stand_in_line(tool));
+        program(&dir.join(tool), &script);
+    }
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(dir).chain(std::env::split_paths(&old));
+    env.set("PATH", std::env::join_paths(dirs).unwrap());
+}
+
+/// What the stand-in for `tool` writes ([`no_gpu_tools`]): a line a report keeps of `lspci`'s, as
+/// it names a display.
+#[cfg(unix)]
+pub fn stand_in_line(tool: &str) -> String {
+    format!("the display of a stand-in for {tool}")
 }
 
 impl Drop for Env {

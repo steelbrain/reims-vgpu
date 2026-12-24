@@ -2069,6 +2069,8 @@ Graphics/Displays:
     #[test]
     fn a_report_zip_replaces_known_private_values() {
         let env = crate::testenv::Env::new("report-private");
+        #[cfg(unix)]
+        crate::testenv::no_gpu_tools(&env);
         let downloads = env.root.join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();
         env.set("XDG_DOWNLOAD_DIR", &downloads);
@@ -2159,6 +2161,16 @@ Graphics/Displays:
             .find(|(n, _)| n.ends_with("/system.txt"))
             .unwrap();
         assert!(contains_bytes(system, b"== doctor\nok   host: "));
+        // The tools that ask the host's GPUs were the stand-ins.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for tool in if cfg!(target_os = "macos") {
+            &["system_profiler"][..]
+        } else {
+            &["lspci", "nvidia-smi"]
+        } {
+            let line = crate::testenv::stand_in_line(tool);
+            assert!(contains_bytes(system, line.as_bytes()), "{tool}");
+        }
         // Where this host can run the VM, and so has a command for it.
         assert_eq!(
             entries.iter().any(|(n, _)| n.ends_with("/launch.sh")),
