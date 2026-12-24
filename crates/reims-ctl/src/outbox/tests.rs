@@ -314,8 +314,8 @@ fn a_disk_goes_in_empty_and_is_saved_once_ejected() {
     let env = Env::new("outbox-receive");
     let dir = env.root.join("vm");
     std::fs::create_dir(&dir).unwrap();
-    let config = "name = \"mac\"\nprofile = \"q35-x86_64\"\ndisk = \"d\"\n[q35]\n\
-                  opencore = \"o\"\nfirmware_code = \"c\"\nfirmware_vars = \"v\"\n";
+    let config = "name = \"mac\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+                  disk = \"d\"\n[q35]\nopencore = \"o\"\nfirmware_code = \"c\"\nfirmware_vars = \"v\"\n";
     let vm = Vm {
         dir: dir.clone(),
         config: toml::from_str(config).unwrap(),
