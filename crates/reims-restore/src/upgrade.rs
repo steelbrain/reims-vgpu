@@ -248,9 +248,7 @@ fn path_of(inodes: &BTreeMap<u64, fs::Inode>, id: u64) -> Option<String> {
     None
 }
 
-/// What to say where a VM's Data volume can't be kept. A macOS 14 VM's is encrypted with FileVault
-/// off too: diskutil calls it "Encrypted at rest" in two 14.6.1 VMs, one of them restored by this
-/// crate, and not in one of 15.6.1 nor of 26.6.2 **\[measured\]**.
+/// What to say where a VM's Data volume can't be kept.
 fn not_kept(e: reims_apfs::Error) -> anyhow::Error {
     use reims_apfs::keep::Why;
     let reims_apfs::Error::NotKept { why, what } = &e else {
@@ -262,11 +260,14 @@ fn not_kept(e: reims_apfs::Error) -> anyhow::Error {
              VM, shut macOS down from its Apple menu, and upgrade it then"
         ),
         Why::Encrypted => anyhow!(
-            "the VM's disk is encrypted, and an upgrade can't keep an encrypted disk, so nothing \
-             was changed. If FileVault is on, turn it off in macOS (System Settings, Privacy & \
-             Security), wait until the disk is decrypted, shut macOS down, and upgrade the VM \
-             then. The disk of a macOS 14 VM is encrypted with FileVault off too: for a newer \
-             macOS, make a new VM with `reims-ctl create`, and copy your files over to it"
+            "the VM's disk is marked as encrypted, as with FileVault on, and an upgrade can't keep \
+             an encrypted disk. Turn FileVault off in macOS (System Settings, Privacy & \
+             Security), wait until the disk is decrypted, shut macOS down, and upgrade the VM then"
+        ),
+        Why::Macos14 => anyhow!(
+            "the VM's disk is laid out as macOS 14 does it, which an upgrade can't keep yet, so \
+             nothing was changed. For a newer macOS, make a new VM with `reims-ctl create`, and \
+             copy your files over to it"
         ),
         Why::Snapshots => anyhow!(
             "macOS keeps snapshots of its own disk, as Time Machine or an update makes them, and \
@@ -544,8 +545,8 @@ mod tests {
         use reims_apfs::keep::Why;
         for (why, says) in [
             (Why::Unclean, "Start the VM, shut macOS down"),
-            (Why::Encrypted, "If FileVault is on, turn it off in macOS"),
-            (Why::Encrypted, "make a new VM with `reims-ctl create`"),
+            (Why::Encrypted, "Turn FileVault off in macOS"),
+            (Why::Macos14, "make a new VM with `reims-ctl create`"),
             (Why::Snapshots, "tmutil deletelocalsnapshots /"),
             (Why::Unknown, "it holds something odd"),
         ] {

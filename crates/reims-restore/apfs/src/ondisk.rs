@@ -237,6 +237,10 @@ pub mod apfs {
 
     pub const FS_UNENCRYPTED: u64 = 0x1;
     pub const FS_ONEKEY: u64 = 0x8;
+    /// The one flag on the Data volume that macOS 14.6.1 makes, whose incompatible features are
+    /// 0x41. Users' files stand there in plain text, though diskutil calls the volume "Encrypted at
+    /// rest" **\[measured, two guests\]**. What it means is not known.
+    pub const FS_0X100: u64 = 0x100;
 
     pub const ROLE_NONE: u16 = 0;
     pub const ROLE_SYSTEM: u16 = 0x1;

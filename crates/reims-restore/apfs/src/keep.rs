@@ -57,6 +57,8 @@ pub enum Why {
     Encrypted,
     /// The Data volume has snapshots.
     Snapshots,
+    /// The Data volume has the flags macOS 14 gives it ([`apfs::FS_0X100`]).
+    Macos14,
     /// Anything else that this does not know.
     Unknown,
 }
@@ -301,6 +303,15 @@ pub fn data(c: &Container) -> Result<Data> {
         one(apfs::ROLE_SYSTEM, "System")?,
         one(apfs::ROLE_DATA, "Data")?,
     );
+    if d.sb.fs_flags == apfs::FS_0X100 {
+        return Err(not_kept(
+            Why::Macos14,
+            format!(
+                "a Data volume with macOS 14's flags ({:#x}, features {:#x})",
+                d.sb.fs_flags, d.sb.incompat
+            ),
+        ));
+    }
     if d.sb.fs_flags != apfs::FS_UNENCRYPTED {
         let encrypted = d.sb.fs_flags & apfs::FS_UNENCRYPTED == 0;
         let why = if encrypted {

@@ -867,6 +867,7 @@ mod tests {
         };
         assert!(with(apfs::FS_FLAGS, 0).contains("encrypted"));
         assert!(with(apfs::FS_FLAGS, apfs::FS_ONEKEY).contains("encrypted"));
+        assert!(with(apfs::FS_FLAGS, apfs::FS_0X100).contains("macOS 14's flags"));
         assert!(with(apfs::NUM_SNAPSHOTS, 2).contains("2 snapshots"));
         assert!(with(apfs::INCOMPAT, 0x41).contains("unknown features"));
         assert!(with(apfs::ER_STATE_OID, 9).contains("encryption is changing"));
