@@ -5053,8 +5053,6 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 }
 
-/// Ends `open`, an encoder a walk left open as it stopped, in a refusal scope of its own: its
-/// command buffer is never committed, and what the end answers is not the guest's.
 /// The `EVENT_SIGNALLED` for the shared event `obj_id`, which a finished command buffer signalled
 /// to `value`.
 fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
@@ -5065,6 +5063,8 @@ fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
     }
 }
 
+/// Ends `open`, an encoder a walk left open as it stopped, in a refusal scope of its own: its
+/// command buffer is never committed, and what the end answers is not the guest's.
 fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
     let _ = refusing(|| {
         match open {
