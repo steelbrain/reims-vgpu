@@ -2203,6 +2203,7 @@ the guest's CPU and GPU busy:
 |---|---|---|
 | breaks at rest | 0 in 90 s | 0 in 200 s |
 | breaks, the guest busy | 0 in 180 s | 0 in 200 s |
+| breaks beside a compiler on each of the host's processors | not in this run | 0 in 181 s, and 0 in a sound of 39 s that began beside them (`job 119518`) |
 | what isn't the tone, at full scale | -124.6 dB or less from 3 to 18 kHz | not measured since the voice takes float |
 | a post's first frame waits in QEMU at rest, median / p99 | 33.0 / 54.6 ms | 71.7 / 96.4 ms, DirectSound's 30 ms among them |
 | the same, busy | 32.8 / 54.0 ms | 72.7 / 97.0 ms |
