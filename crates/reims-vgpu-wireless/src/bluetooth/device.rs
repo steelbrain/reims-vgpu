@@ -364,10 +364,13 @@ impl Device {
     #[cfg(all(test, unix))]
     pub(super) fn look_now(&self) {
         let mut inner = self.inner.lock();
-        let look = &mut inner.shared.as_mut().unwrap().look;
-        assert!(look.at.is_some(), "no look is due");
-        look.at = Some(now());
-        look.wake.notify_one();
+        let look = inner.shared.as_mut().map(|s| &mut s.look);
+        let due = look.filter(|look| look.at.is_some());
+        assert!(due.is_some(), "no look is due");
+        if let Some(look) = due {
+            look.at = Some(now());
+            look.wake.notify_one();
+        }
     }
 
     /// Whether a look for the arbiter is due at some time.
