@@ -1,0 +1,323 @@
+//! The reims-graphics device's H.264 encode on Windows where no NVENC encodes it: on the encoder a
+//! GPU's driver gives the system through Media Foundation (`reims_vgpu_video::mediafoundation`),
+//! beside the VA-API arm's decoders (`super::vaapi`), whose driver there has no encoder the
+//! device's frames reach.
+//!
+//! - **Which hosts have it** is found by trying ([`Encoders::open`]): as the video opens, a thread
+//!   of its own codes a few pictures of ours on the driver's encoder and reads what came out. The
+//!   video opens without waiting for it. Where the encoder does what a guest asks, its entry is
+//!   given to the device ([`Encoders::on_found`]), which adds it to the caps in the region, before
+//!   a guest's kext reads them, once, as its kernel starts; where it does not, the host encodes
+//!   nothing, as before, and the log says why. A guest restored from a snapshot may ask for a
+//!   session as the trial runs: the session waits for it.
+//! - **What it answers**: H.264 of the profiles the trial passed, from NV12, up to the largest
+//!   picture it coded, at a constant QP alone. AppleGVA's own rate control picks each picture's
+//!   QP, a bitrate's included, so a guest's app has its bitrates all the same. Frames come in
+//!   display order, no picture is coded in place of the last, and none but the encoder picks the
+//!   references, so no low-latency session is offered.
+//! - **A frame** is read as host bytes ([`FrameSource::host`]), the guest's pages or the session's
+//!   staging, and copied into the encoder's own by the CPU, on the session's encode thread.
+//! - **A frame that fails** lets the encoder go, and the next frame makes one of the same settings,
+//!   an IDR picture first.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use reims_vgpu_graphics::ops::video::{
+    RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CQP, RgfxVideoEncodeSettings,
+};
+use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RgfxVideoCodecCaps, RgfxVideoEncodeCaps};
+use reims_vgpu_video::codec::encode::{Plane, Profile};
+use reims_vgpu_video::core::runtime::{Bell, Runtime, park_for_good};
+use reims_vgpu_video::mediafoundation::{Encoder, Support, support};
+use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::sync::Mutex;
+
+use super::decode::{GraphicsVideoSession, LaterCodec};
+use super::vaapi::settings_of;
+use super::video_host::{
+    BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncodeSession, HostEncoder,
+    Limits, MadeEncoder, SourcePlane, encode_entry, encode_profile, source_format, wire_profile,
+};
+
+/// The backend's name in the log lines.
+const NAME: &str = "Media Foundation";
+
+/// The longest a session waits for a trial still running: past each deadline of a driver's that
+/// gives no picture.
+const TRIAL_WAIT: Duration = Duration::from_secs(10);
+
+/// What the trial found so far.
+#[derive(Default)]
+struct Trial {
+    /// `None` while it runs; then the encoder's, or that the host has none.
+    answer: Option<Option<Arc<Support>>>,
+    /// Who is told of an encoder found.
+    told: Vec<LaterCodec>,
+}
+
+/// The driver's H.264 encoder on one DXGI adapter, as the trial finds it (module doc).
+pub(super) struct Encoders {
+    luid: [u8; 8],
+    runtime: Arc<dyn Runtime>,
+    trial: Arc<(Mutex<Trial>, Bell)>,
+}
+
+impl Encoders {
+    /// The encoder of the adapter of `luid`, its trial started on a thread of `runtime`'s.
+    pub(super) fn open(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Self {
+        let trial = Arc::new((Mutex::new(Trial::default()), Bell::new()));
+        let (clock, answered) = (Arc::clone(runtime), Arc::clone(&trial));
+        let started = runtime.spawn(
+            "reims-vgpu.graphics-video-trial",
+            Box::new(move || {
+                let Some(_step) = clock.exit_step() else {
+                    park_for_good()
+                };
+                let start = clock.now();
+                let found = support(luid, &clock);
+                let took = clock.elapsed_since(start).as_secs_f64() * 1e3;
+                match &found {
+                    Ok(found) => log::info!(
+                        "hardware video: {NAME}: H.264 encode on {}: {:?}, {}x{} to {}x{}, {:.1} \
+                         ms for a picture of 1920x1080, tried in {took:.0} ms",
+                        found.name,
+                        found.profiles,
+                        found.min_size[0],
+                        found.min_size[1],
+                        found.max_size[0],
+                        found.max_size[1],
+                        found.picture.as_secs_f64() * 1e3,
+                    ),
+                    Err(why) => log::info!(
+                        "hardware video: no H.264 encode through {NAME}: {why}; tried in \
+                         {took:.0} ms"
+                    ),
+                }
+                answer(&answered, found.ok());
+            }),
+        );
+        if let Err(error) = started {
+            log::warn!("hardware video: {NAME}: no thread for the encoder's trial ({error})");
+            answer(&trial, None);
+        }
+        Self {
+            luid,
+            runtime: Arc::clone(runtime),
+            trial,
+        }
+    }
+
+    /// The encoder's entry and what an encode takes beyond it, where the trial has passed.
+    pub(super) fn entry(&self) -> Option<(RgfxVideoCodecCaps, RgfxVideoEncodeCaps)> {
+        let trial = self.trial.0.lock();
+        trial.answer.as_ref()?.as_deref().map(entry_of)
+    }
+
+    /// Has `told` called with the entry once the trial passes, on its thread, or now where it has;
+    /// never where the host has no encoder.
+    pub(super) fn on_found(&self, told: LaterCodec) {
+        let mut trial = self.trial.0.lock();
+        match &trial.answer {
+            None => trial.told.push(told),
+            Some(Some(found)) => {
+                let (codec, encode) = entry_of(found);
+                drop(trial);
+                told(&codec, &encode);
+            }
+            Some(None) => {}
+        }
+    }
+
+    /// An encode session, its event and copies on `device`, once the trial has passed (module
+    /// doc); `None` where the host has no encoder.
+    pub(super) fn session<P: Platform>(
+        &self,
+        device: &P::Device,
+    ) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
+        let (trial, answered) = &*self.trial;
+        let deadline = self.runtime.deadline_in(TRIAL_WAIT);
+        let found =
+            answered.wait_until(&*self.runtime, deadline, || trial.lock().answer.clone())??;
+        let encoder = HostH264 {
+            luid: self.luid,
+            runtime: Arc::clone(&self.runtime),
+            checks: Checks::of(&found),
+            made: MadeEncoder::default(),
+            key_next: false,
+            written: Vec::new(),
+        };
+        let clock = Arc::clone(&self.runtime);
+        let session = HostEncodeSession::new(
+            device,
+            clock,
+            RGFX_VIDEO_CODEC_H264,
+            NAME,
+            Box::new(encoder),
+        )?;
+        Some(Arc::new(session))
+    }
+}
+
+/// Gives the trial's answer, and tells who asked of an encoder found.
+fn answer(trial: &(Mutex<Trial>, Bell), found: Option<Support>) {
+    let found = found.map(Arc::new);
+    let told = {
+        let mut trial = trial.0.lock();
+        trial.answer = Some(found.clone());
+        std::mem::take(&mut trial.told)
+    };
+    trial.1.ring();
+    if let Some(found) = found {
+        let (codec, encode) = entry_of(&found);
+        for told in told {
+            told(&codec, &encode);
+        }
+    }
+}
+
+/// The caps entry of an encoder found to do `found`, and what an encode of it takes beyond it.
+fn entry_of(found: &Support) -> (RgfxVideoCodecCaps, RgfxVideoEncodeCaps) {
+    let mut entries = Vec::new();
+    let entry = encode_entry(&mut entries, RGFX_VIDEO_CODEC_H264, 1);
+    for &profile in &found.profiles {
+        if let Some((_, bit)) = wire_profile(profile) {
+            entry.profiles |= bit;
+            entry.formats |= source_format(profile);
+        }
+    }
+    entry.min_size = found.min_size;
+    entry.max_size = found.max_size;
+    entry.max_references = 1;
+    entry.max_dpb_pictures = 2;
+    let encode = RgfxVideoEncodeCaps {
+        rate_controls: 1 << RGFX_VIDEO_RATE_CQP,
+        ..RgfxVideoEncodeCaps::default()
+    };
+    (*entry, encode)
+}
+
+/// What the encoder takes of a session's settings.
+#[derive(Clone)]
+struct Checks {
+    profiles: Vec<Profile>,
+    limits: Limits,
+}
+
+impl Checks {
+    fn of(found: &Support) -> Self {
+        let (codec, encode) = entry_of(found);
+        Self {
+            profiles: found.profiles.clone(),
+            limits: Limits::of(&codec, &encode),
+        }
+    }
+}
+
+impl EncodeChecks for Checks {
+    fn check(&self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
+        let profile = encode_profile(RGFX_VIDEO_CODEC_H264, settings.profile)
+            .filter(|profile| self.profiles.contains(profile))
+            .ok_or_else(|| {
+                format!(
+                    "profile {:#x}, which the encoder does not code",
+                    settings.profile
+                )
+            })?;
+        self.limits.take(settings, profile, "the encoder")
+    }
+}
+
+/// A session's encoder ([`HostEncoder`]).
+struct HostH264 {
+    luid: [u8; 8],
+    runtime: Arc<dyn Runtime>,
+    checks: Checks,
+    made: MadeEncoder<Encoder>,
+    /// Whether the next frame is made a keyframe: the last one did not fit.
+    key_next: bool,
+    /// The last frame's access unit, before it is known to fit.
+    written: Vec<u8>,
+}
+
+impl HostH264 {
+    fn encode_from<P: Platform>(
+        &mut self,
+        frame: &EncodeFrame,
+        source: &mut FrameSource<'_, P>,
+        out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        if frame.in_place {
+            return Err(
+                "a frame in place of the last, which the encoder does not take back".into(),
+            );
+        }
+        let (luid, runtime) = (self.luid, &self.runtime);
+        let make = |settings: &RgfxVideoEncodeSettings| -> Result<Encoder, BackendError> {
+            let settings = settings_of(RGFX_VIDEO_CODEC_H264, settings, None)?;
+            Ok(Encoder::new(luid, &settings, runtime)?)
+        };
+        // Of a running sequence the QP alone changes for it, which comes with each frame.
+        (self.made).take(frame.settings.as_ref(), make, |_, _, _| Ok(()))?;
+        let Some(settings) = self.made.settings() else {
+            return Err("an encode with no settings".into());
+        };
+        let qps = (settings.qp_i, settings.qp_p);
+        let host = source.host()?;
+        let planes = [plane(&host.luma)?, plane(&host.chroma)?];
+        let key = frame.force_keyframe || self.key_next;
+        self.written.clear();
+        let encoder = self.made.get()?;
+        let qp = if key || encoder.is_new() {
+            qps.0
+        } else {
+            qps.1
+        };
+        let qp = u8::try_from(qp).unwrap_or(u8::MAX);
+        let picture = encoder.encode(planes, qp, key, &mut self.written)?;
+        let fits = out.get_mut(..self.written.len());
+        self.key_next = fits.is_none();
+        if let Some(to) = fits {
+            to.copy_from_slice(&self.written);
+        }
+        Ok(Encoded {
+            size: self.written.len() as u64,
+            overflow: self.key_next,
+            keyframe: picture.idr,
+            parameter_sets: picture.idr,
+            frame_index: frame.frame_index,
+            picture_type: if picture.idr {
+                RGFX_VIDEO_PICTURE_I
+            } else {
+                RGFX_VIDEO_PICTURE_P
+            },
+        })
+    }
+}
+
+impl<P: Platform> HostEncoder<P> for HostH264 {
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        Box::new(self.checks.clone())
+    }
+
+    fn encode(
+        &mut self,
+        frame: &EncodeFrame,
+        source: &mut FrameSource<'_, P>,
+        out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        let encoded = self.encode_from(frame, source, out);
+        if encoded.is_err() {
+            self.made.unmake();
+        }
+        encoded
+    }
+}
+
+/// The rows of `p` as the encoder reads a plane.
+fn plane(p: &SourcePlane) -> Result<Plane<'_>, BackendError> {
+    Ok(Plane {
+        data: p.bytes()?,
+        bytes_per_row: p.bytes_per_row,
+    })
+}

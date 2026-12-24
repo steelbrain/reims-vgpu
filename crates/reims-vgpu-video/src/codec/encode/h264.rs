@@ -137,7 +137,7 @@ impl Sps {
     }
 }
 
-fn write_vui(w: &mut BitWriter, vui: &Vui) {
+pub(super) fn write_vui(w: &mut BitWriter, vui: &Vui) {
     write_vui_start(w, vui.sample_aspect_ratio, vui.full_range, vui.colour);
     match vui.timing {
         Some((num_units_in_tick, time_scale)) => {

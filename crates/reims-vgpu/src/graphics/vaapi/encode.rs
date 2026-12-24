@@ -223,7 +223,7 @@ fn quality_level(quality: u32, range: Option<u32>) -> Option<u32> {
 
 /// The VA crate's settings of `settings` of `codec`, the frame rate's numerator its clock
 /// (module doc), at the quality `range` the driver lists for the profile.
-pub(super) fn settings_of(
+pub(in crate::graphics) fn settings_of(
     codec: u32,
     settings: &RgfxVideoEncodeSettings,
     range: Option<u32>,

@@ -16844,6 +16844,47 @@ fn a_video_s_outputs_are_cached_with_no_layout() {
     assert_eq!(caps.layouts[0], RgfxVideoOutputLayout::default());
 }
 
+/// A codec the video finds after its caps are written is added behind them, once, however often
+/// it is told, and nothing else of the caps changes; past the last slot it is dropped.
+#[test]
+fn a_codec_found_later_is_added_to_the_written_caps() {
+    let region = Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap();
+    let read = || {
+        let bytes = region.read(RGFX_VIDEO_CAPS_OFFSET, size_of::<RgfxVideoCaps>());
+        let bytes = bytes.unwrap();
+        RgfxVideoCaps::read_from_bytes(&bytes).unwrap()
+    };
+    let written = video_caps(&CapsVideo);
+    region.write(RGFX_VIDEO_CAPS_OFFSET, written.as_bytes());
+    let codec = RgfxVideoCodecCaps {
+        codec: RGFX_VIDEO_CODEC_H264,
+        direction: RGFX_VIDEO_ENCODE,
+        max_size: [4096, 2304],
+        ..RgfxVideoCodecCaps::default()
+    };
+    let encode = RgfxVideoEncodeCaps {
+        rate_controls: 1,
+        ..RgfxVideoEncodeCaps::default()
+    };
+    add_video_codec(&region, written, &codec, &encode);
+    let mut want = written;
+    want.codec_count = 2;
+    want.codecs[1] = codec;
+    want.encode[1] = encode;
+    assert_eq!(read(), want);
+
+    // Caps answered since the codec was found list it already.
+    add_video_codec(&region, want, &codec, &encode);
+    assert_eq!(read(), want);
+
+    let full = RgfxVideoCaps {
+        codec_count: RGFX_VIDEO_CAPS_CODECS as u32,
+        ..written
+    };
+    add_video_codec(&region, full, &codec, &encode);
+    assert_eq!(read(), want);
+}
+
 /// The display's scale goes to the guest in 120ths of a pixel a point, rounded to nearest, and as
 /// 0 where the window's backing scale is not a positive number
 #[test]

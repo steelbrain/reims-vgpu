@@ -32,10 +32,13 @@ none, they come back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.m
 0 and profile 2 at 10 bits, all 4:2:0 and up to 8192x4352, and encodes nothing: it lists no AV1,
 no HEVC range extensions, no VP9 at 12 bits or other than 4:2:0, and no encoder entrypoint
 (**measured** with libva-utils' `vainfo -a`, Mesa 26.3.1, 2026-12-02, potluck job 78560).
-The Windows VA-API arm answers no
-encoder on any GPU, whatever `vaon12` encodes (`open_on_rt` in
+The Windows VA-API arm answers none of VA-API's
+encoders on any GPU, whatever `vaon12` encodes (`open_on_rt` in
 `crates/reims-vgpu/src/graphics/vaapi.rs` opens with `encodes: false`): rt imports no shared
-Direct3D 12 texture, which an encoder's input would be written through.
+Direct3D 12 texture, which an encoder's input would be written through. Beside its decoders the
+arm encodes H.264 on the encoder the GPU's driver gives Windows through Media Foundation
+(`graphics/media_foundation.rs`, "H.264 through Media Foundation" below), where that encoder does
+what a guest asks.
 
 On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
 an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
@@ -127,7 +130,7 @@ decodes AV1 ("AV1 on arm64 guests", below), and an encoder for each codec its ar
 profile of (`guest_encoders` in `graphics/vaapi.rs`, `graphics/nvidia.rs` and
 `graphics/videotoolbox.rs`). So on a Linux host an arm64 guest decodes H.264, HEVC and VP9 and
 encodes H.264 and HEVC Main and Main 10 in hardware, as it does through the NVIDIA arm on a
-Windows host, where the VA-API arm decodes alone; on a Mac host it decodes H.264, HEVC, VP9 and,
+Windows host, where the VA-API arm decodes alone for it; on a Mac host it decodes H.264, HEVC, VP9 and,
 where the Mac's hardware does, AV1, and encodes H.264 and HEVC, as above. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
@@ -343,7 +346,9 @@ grain itself, and the guest gets that driver's:
 ## The caps
 
 At the device's init, the host writes an `RgfxVideoCaps` at `RGFX_VIDEO_CAPS_OFFSET`, after
-the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
+the device info (`GraphicsDevice::with_platform`, in `graphics.rs`), and adds the entry of a codec
+the arm finds a little later, as Media Foundation's encoder is ("H.264 through Media Foundation",
+below):
 
 - **The entries**: one `RgfxVideoCodecCaps` for each codec and direction the arm takes: its
   profiles, its highest level, its smallest and largest coded pictures, its DPB and reference
@@ -573,8 +578,8 @@ access unit AppleGVA reads as the final pass's schedule returns, with no status 
 (**cited**: pull request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342). The
 guest's video driver lists the pair on an x86-64
 guest of Darwin 21 or later (`kern.osrelease`; macOS 12 to 26), where the host's H.264
-entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. On a host that lists no
-H.264 encode, a Windows host with an AMD or Intel GPU among them, such a session fails
+entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. On a host whose entry does
+not, a Windows host with an AMD or Intel GPU among them, such a session fails
 ([bugs.md](bugs.md), B106).
 Beside the pair it lists a process function (function 2, sub-ID 0x800), without which a session
 with low-latency rate control fails at its create (−12903), though AppleGVA schedules none for one.
@@ -626,8 +631,8 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   in the order the encodes were taken, once the command buffer's waits are done. The runtime
   device's GPU copies its two planes, where they lie, in the surface's pages or its device
   caches, into the encoder's own input: on VA-API a buffer of the runtime device's, a dma-buf
-  the encoder's display imports as an input surface (on Linux; on Windows VA-API answers no
-  encoder, as the runtime imports no shared Direct3D 12 texture), or on NVENC an exportable
+  the encoder's display imports as an input surface (on Linux; on Windows VA-API's encoders are
+  not answered, as the runtime imports no shared Direct3D 12 texture), or on NVENC an exportable
   buffer CUDA imported, which NVENC registers and maps for the frame. The margin past the
   picture to the coded size is written as the upload writes it. Where the arm
   declines that copy (said once a session), the planes are read as host bytes, in the surface's
@@ -685,6 +690,39 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
 |---|---|---|
 | NVENC | `NvencEncoder` ([nvidia.md](nvidia.md)); `quality` picks the preset at the high-quality tuning: P1 up to the middle, 50, then P2 to P7, and the keyframe interval is the GOP (`graphics/nvidia/encode.rs`) | Annex B as NVENC writes it, its parameter sets before each IDR picture |
 | VA-API | `VideoEncoder` ([vaapi.md](vaapi.md)), on `EncSlice`, else `EncSliceLP`; `quality` maps onto the driver's quality levels (`graphics/vaapi/encode.rs`), the nearest the driver takes where it refuses the one asked ([vaapi.md](vaapi.md), "Shape") | the encoder's length-prefixed sample, written as Annex B, a keyframe's parameter sets first from its configuration record |
+
+### H.264 through Media Foundation
+
+On a Windows host whose GPU is not NVIDIA's, H.264 is encoded on the encoder the GPU's driver gives
+Windows, a hardware transform of Media Foundation's: the first that `MFTEnum2` lists for the
+runtime device's DXGI adapter, from NV12, whatever its vendor
+(`crates/reims-vgpu-video/src/mediafoundation.rs`, the arm's half in
+`graphics/media_foundation.rs`).
+
+- **It is offered once it is tried.** No document promises that such an encoder does what
+  macOS's own rate control asks of one: a QP for each picture, a keyframe where it is asked and
+  nowhere else, and each access unit before the next picture. So as the video opens, a thread of its
+  own asks the encoder which profiles and sizes it takes, then has it code eight pictures of
+  1920x1080 at eight QPs, one of them asked to be a keyframe, and reads the slices: each QP, which
+  pictures are IDR pictures, that each is a reference, and the profile and the size in the SPS. It
+  is offered up to the largest size it takes and codes within a frame of 30 a second, by the time
+  the quickest of those pictures took: a larger video is encoded by the guest's software. Where the
+  encoder passes, its entry is added to the caps already in the region (`add_video_codec` in
+  `graphics.rs`: the entry first, then the count). The guest's kext reads them once, as its kernel
+  starts, so a trial that ended later would leave that boot to the guest's software. Nothing waits
+  for the trial but a session a restored guest asks for meanwhile. The log says what was found, or
+  why nothing was, and how long it took.
+- **The entry** lists the profiles that passed, NV12 and constant QP alone, no low-latency pair, no
+  frames in coding order and none coded in place. A bitrate an app asks reaches the encoder as a
+  QP a picture all the same, which AppleGVA's rate control picks from the sizes that came out.
+- **A frame's planes** are read as host bytes, a plane in a device cache through the session's
+  staging, and copied by the CPU into the encoder's own buffer.
+- **The stream** is the encoder's own, its parameter sets too, but the guest gets them once with
+  each IDR picture, and with the VUI the settings ask in place of the encoder's: the source's range
+  and colours, the frame rate, and that no frame waits for a later one. A parameter set that changed
+  between IDR pictures fails its frame, as the guest decodes by the last one's
+  (`codec/encode/h264_written.rs`).
+- **A frame that fails** lets the encoder go, and the next is an IDR picture of a new one.
 
 ## How each arm lands a picture
 

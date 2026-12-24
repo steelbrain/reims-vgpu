@@ -14,7 +14,8 @@
 //!
 //! On Linux, VA-API decodes and encodes: its encoders' inputs are written by the GPU, else
 //! uploaded by the CPU (`super::vaapi::open_on_rt`). On Windows it decodes alone: rt imports no
-//! shared Direct3D 12 texture, which an encoder's input would be written through. On both it
+//! shared Direct3D 12 texture, which an encoder's input would be written through; the arm encodes
+//! H.264 there on the driver's encoder through Media Foundation (`super::media_foundation`). On both it
 //! decodes a reference picture into a surface of its own, not into its output's cache
 //! (`super::vaapi`'s module doc). NVENC's input is released to CUDA after each frame's copy
 //! (`super::nvidia::encode::fill`).

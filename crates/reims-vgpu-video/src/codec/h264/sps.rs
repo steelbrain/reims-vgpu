@@ -172,6 +172,12 @@ fn has_chroma_info(profile_idc: u8) -> bool {
 impl Sps {
     /// Parses an SPS NAL unit, header byte included.
     pub fn parse(nal: &[u8]) -> Result<Self, Error> {
+        Self::parse_to_vui(nal).map(|(sps, _)| sps)
+    }
+
+    /// As [`Self::parse`], and the RBSP bits before `vui_parameters_present_flag`, the header
+    /// byte's among them: everything of the SPS but its VUI.
+    pub(crate) fn parse_to_vui(nal: &[u8]) -> Result<(Self, usize), Error> {
         let mut r = BitReader::new(nal);
         r.skip(8)?;
         let profile_idc = r.u8(8)?;
@@ -242,6 +248,7 @@ impl Sps {
                 *offset = r.ue()?;
             }
         }
+        let vui_at = r.position();
         let vui_parameters_present_flag = r.bit()?;
         // A VUI that does not parse costs nothing the decode needs: it
         // is dropped, as if absent, rather than refusing the stream.
@@ -267,7 +274,7 @@ impl Sps {
             crop_units,
             frame_crop,
         )?;
-        Ok(Self {
+        let sps = Self {
             profile_idc,
             constraint_flags,
             level_idc,
@@ -296,7 +303,8 @@ impl Sps {
             frame_crop,
             vui,
             derived,
-        })
+        };
+        Ok((sps, vui_at))
     }
 
     /// `MaxFrameNum` (7-10).

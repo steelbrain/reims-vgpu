@@ -156,6 +156,21 @@ impl<E> MadeEncoder<E> {
         encoder.ok_or_else(|| "an encode with no settings".into())
     }
 
+    /// The settings in force: the last ones the encoder took.
+    #[cfg(any(windows, test))]
+    pub(crate) fn settings(&self) -> Option<RgfxVideoEncodeSettings> {
+        self.encoder.as_ref().and(self.settings)
+    }
+
+    /// Lets go of an encoder that failed a frame: the next frame makes one of the settings in
+    /// force, or of those it carries.
+    #[cfg(any(windows, test))]
+    pub(crate) fn unmake(&mut self) {
+        if self.encoder.take().is_some() {
+            self.unmade = self.settings;
+        }
+    }
+
     /// Takes the settings a frame carries, `carried`, from it on, and answers the encoder: `make`
     /// makes one where they start a new sequence ([`new_sequence`]) or none is made, else `change`
     /// takes them from the old ones, its second argument, to the new. Where the frame carries none

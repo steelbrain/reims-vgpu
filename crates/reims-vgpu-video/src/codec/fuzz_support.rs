@@ -414,7 +414,7 @@ impl Accounting {
     /// or the process's, all its threads together. Unlike the wall clock,
     /// it stops while the host runs other work, so a host under load does
     /// not make an input slow.
-    fn cpu_time(self) -> Duration {
+    pub(crate) fn cpu_time(self) -> Duration {
         os::cpu_time(self)
     }
 }

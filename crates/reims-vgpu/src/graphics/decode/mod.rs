@@ -262,6 +262,8 @@ mod views_let_go;
 mod work;
 pub(crate) mod worker;
 
+#[cfg(windows)]
+pub(crate) use video::LaterCodec;
 pub use video::SurfaceTarget;
 pub(crate) use video::running_takes;
 pub use video::{

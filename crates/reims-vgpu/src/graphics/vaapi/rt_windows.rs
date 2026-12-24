@@ -29,6 +29,7 @@ use reims_vgpu_video::vaapi::{Frame, GuestWrites, PlaneDraw};
 use reims_vgpu_vulkan::RtPlatform;
 
 use super::super::drawn::DRAW_HOLD;
+use super::super::media_foundation::Encoders;
 use super::super::video_host::{BackendError, OutputPlane};
 use super::{GpuCopier, GpuCopies, GpuFiller};
 
@@ -39,12 +40,15 @@ pub(crate) const DECLINED_CODE: &str = "rt-video-gpu-copy-declined";
 /// Why the rt platform's GPU copy declines a picture on Windows.
 const WHY: &str = "the rt platform imports no shared Direct3D 12 texture to copy from";
 
-/// The rt platform's GPU copies on Windows: a copier that declines each picture, no encoder's
-/// fills, as the arm answers no encoder there, and the draws into a cache's planes over Direct3D
-/// 11 textures where they were made (module doc).
+/// The rt platform's GPU copies on Windows: a copier that declines each picture, no VA-API
+/// encoder's fills, as the arm answers none there, the draws into a cache's planes over Direct3D
+/// 11 textures where they were made (module doc), and the driver's encoder through Media
+/// Foundation (`graphics::media_foundation`).
 pub(super) struct RtCopies {
     /// The draws, made at the video's open.
     draw: Option<Arc<PlaneDraw>>,
+    /// The driver's H.264 encoder through Media Foundation, its trial begun at the video's open.
+    encoders: Option<Encoders>,
 }
 
 impl RtCopies {
@@ -53,6 +57,7 @@ impl RtCopies {
     /// the GPU's work stalled, as a landing's are; where none are made, the line says why (module
     /// doc's "The draws").
     pub(super) fn new(luid: [u8; 8], runtime: Arc<dyn Runtime>) -> RtCopies {
+        let encoders = Some(Encoders::open(luid, &runtime));
         let draw = match PlaneDraw::new(Some(luid), runtime, DRAW_HOLD) {
             Ok(draw) => Some(Arc::new(draw)),
             Err(why) => {
@@ -63,7 +68,7 @@ impl RtCopies {
                 None
             }
         };
-        RtCopies { draw }
+        RtCopies { draw, encoders }
     }
 }
 
@@ -78,6 +83,10 @@ impl GpuCopies<RtPlatform> for RtCopies {
 
     fn plane_draws(&self) -> Option<Arc<PlaneDraw>> {
         self.draw.clone()
+    }
+
+    fn encoders(&self) -> Option<&Encoders> {
+        self.encoders.as_ref()
     }
 }
 
@@ -111,7 +120,10 @@ mod tests {
     #[test]
     fn each_picture_is_declined_with_why_and_counted_and_the_fills_are_refused() {
         let counted = || crate::platform::counted(DECLINED_CODE);
-        let copies = RtCopies { draw: None };
+        let copies = RtCopies {
+            draw: None,
+            encoders: None,
+        };
         assert!(copies.copier().is_ok());
         assert_eq!(copies.filler().err().as_deref(), Some(WHY));
         assert!(copies.plane_draws().is_none());

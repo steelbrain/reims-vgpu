@@ -206,6 +206,9 @@ mod fill;
 #[cfg(unix)]
 mod gpu_copy;
 // The GPU copy's pieces the video harness's fake arm copies its pictures with.
+/// The VA crate's settings of an encode's, which the Media Foundation arm's encoder takes too.
+#[cfg(windows)]
+pub(super) use encode::settings_of;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use fill::stand_in_fills;
 #[cfg(all(test, target_os = "linux"))]
@@ -306,8 +309,10 @@ pub(crate) fn open_on_rt(
 /// The VA-API video of the rt platform's `device` on Windows: on the DXGI adapter of its GPU, by
 /// the LUID Vulkan answers for it (`rt_platform::HostGpu`), over Mesa's VA-on-D3D12 driver, as
 /// [`open`] opens it; `None`, logged, where its GPU names none. Its pictures land by the CPU's
-/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`), and no encoder is answered:
-/// rt imports no shared Direct3D 12 texture, which an encoder's input would be written through.
+/// copy, at the GPU's copy's refusal of each, counted (`rt_windows`). None of VA-API's encoders
+/// is answered, as rt imports no shared Direct3D 12 texture, which an encoder's input would be
+/// written through: H.264 is encoded through Media Foundation, where the driver's encoder there
+/// does what a guest asks (`super::media_foundation`).
 #[cfg(windows)]
 pub(crate) fn open_on_rt(
     device: &RtDevice,
@@ -507,12 +512,37 @@ impl<P: Platform> VaapiVideo<P> {
 }
 
 impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
+    #[cfg(not(windows))]
     fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
         self.caps.clone()
     }
 
+    #[cfg(not(windows))]
     fn encode_caps(&self, codec: &RgfxVideoCodecCaps) -> RgfxVideoEncodeCaps {
         encode::encode_caps(codec, &self.encoders)
+    }
+
+    /// The driver's decoders, and Media Foundation's encoder once its trial has passed.
+    #[cfg(windows)]
+    fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
+        let encoder = self.copies.encoders().and_then(|e| e.entry());
+        let encoder = encoder.map(|(codec, _)| codec);
+        self.caps.iter().copied().chain(encoder).collect()
+    }
+
+    #[cfg(windows)]
+    fn encode_caps(&self, codec: &RgfxVideoCodecCaps) -> RgfxVideoEncodeCaps {
+        match self.copies.encoders().and_then(|e| e.entry()) {
+            Some((entry, encode)) if entry == *codec => encode,
+            _ => encode::encode_caps(codec, &self.encoders),
+        }
+    }
+
+    #[cfg(windows)]
+    fn on_later_codec(&self, found: super::decode::LaterCodec) {
+        if let Some(encoders) = self.copies.encoders() {
+            encoders.on_found(found);
+        }
     }
 
     /// Where the platform makes caches of dma-bufs and the driver's checks passed anything
@@ -529,6 +559,12 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     }
 
     fn session(&self, codec: u32, direction: u32) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
+        #[cfg(windows)]
+        if let Some(encoders) = self.copies.encoders()
+            && (codec, direction) == (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE)
+        {
+            return encoders.session(&self.device);
+        }
         let entry = (self.caps.iter()).find(|c| c.codec == codec && c.direction == direction)?;
         if direction == RGFX_VIDEO_ENCODE {
             let caps = encode::encode_caps(entry, &self.encoders);
@@ -2105,6 +2141,13 @@ pub(crate) trait GpuCopies<P: Platform>: Send + Sync {
     /// (`graphics::drawn`), where the device makes them; `None` by default.
     #[cfg(windows)]
     fn plane_draws(&self) -> Option<Arc<reims_vgpu_video::vaapi::PlaneDraw>> {
+        None
+    }
+
+    /// The H.264 encoder of the GPU's driver through Media Foundation, which stands in for VA-API's
+    /// (`graphics::media_foundation`), where the platform has one tried; `None` by default.
+    #[cfg(windows)]
+    fn encoders(&self) -> Option<&super::media_foundation::Encoders> {
         None
     }
 }

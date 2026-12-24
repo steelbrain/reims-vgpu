@@ -1,0 +1,293 @@
+//! The driver's encoder itself, on the first DXGI adapter: run on a Windows host, holding its GPU.
+
+use std::ffi::c_void;
+use std::ptr::null_mut;
+
+use super::*;
+use crate::codec::encode::ColourDescription;
+use crate::codec::fuzz_support::Accounting;
+use crate::codec::h264::sps::Sps;
+use crate::com::{Guid, Hresult, check, guid, system_function};
+use crate::core::runtime::StdRuntime;
+use crate::vaapi::{Display, Frame, H264Decoder, PlaneRows};
+
+/// The LUID of the first DXGI adapter, as Vulkan answers a device's.
+fn first_adapter() -> [u8; 8] {
+    const IID_IDXGI_FACTORY1: Guid = guid(
+        0x770a_ae78,
+        0xf26f,
+        0x4dba,
+        [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+    );
+    // `IDXGIFactory1::EnumAdapters1` and `IDXGIAdapter::GetDesc`, whose `DXGI_ADAPTER_DESC` is
+    // 304 bytes with its `AdapterLuid` at 296.
+    const ENUM_ADAPTERS1: usize = 12;
+    const GET_DESC: usize = 8;
+    #[repr(C, align(8))]
+    struct Desc([u8; 304]);
+    type Create = unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> Hresult;
+    type Enum = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> Hresult;
+    type GetDesc = unsafe extern "system" fn(*mut c_void, *mut Desc) -> Hresult;
+    let mut desc = Desc([0; 304]);
+    // SAFETY: the function its name exports, and two methods, each at its index and of its
+    // signature in the SDK's headers.
+    unsafe {
+        let create = system_function("dxgi.dll", c"CreateDXGIFactory1").unwrap();
+        let create = std::mem::transmute::<std::ptr::NonNull<c_void>, Create>(create);
+        let mut out = null_mut();
+        let result = create(&IID_IDXGI_FACTORY1, &mut out);
+        let factory = Com::made("CreateDXGIFactory1", result, out).unwrap();
+        let mut out = null_mut();
+        let result = factory.method::<Enum>(ENUM_ADAPTERS1)(factory.raw(), 0, &mut out);
+        let adapter = Com::made("EnumAdapters1", result, out).unwrap();
+        let result = adapter.method::<GetDesc>(GET_DESC)(adapter.raw(), &mut desc);
+        check("GetDesc", result).unwrap();
+    }
+    desc.0[296..].try_into().unwrap()
+}
+
+fn runtime() -> Arc<dyn Runtime> {
+    StdRuntime::shared()
+}
+
+/// Settings of `size` whose key frames are the ones asked alone, as the guest's are.
+fn settings(profile: Profile, [width, height]: [u32; 2]) -> EncoderSettings {
+    let mut settings = EncoderSettings::new(profile, width, height);
+    settings.key_frame_interval = None;
+    settings
+}
+
+/// The driver's encoder is one a guest is told of, in every profile the guest's driver asks and up
+/// to 1080p at least, and codes the smallest and the largest picture it said it takes in each; an
+/// adapter there is not has none.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder: run on the Windows host"]
+fn the_driver_s_encoder_does_what_a_guest_asks() {
+    let runtime = runtime();
+    let started = runtime.now();
+    let found = support(first_adapter(), &runtime).expect("an encoder");
+    eprintln!(
+        "mediafoundation: {found:?}, tried in {:.0} ms",
+        runtime.elapsed_since(started).as_secs_f64() * 1e3
+    );
+    assert_eq!(found.profiles.len(), 3);
+    assert!(found.max_size[0] >= 1920 && found.max_size[1] >= 1088);
+    assert!(support([0xee; 8], &runtime).is_err());
+    let mut out = Vec::new();
+    for profile in found.profiles {
+        for size in [found.min_size, found.max_size] {
+            let settings = settings(profile, size);
+            let mut encoder = Encoder::new(first_adapter(), &settings, &runtime)
+                .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
+            let source = TrialPicture::new(size[0], size[1]);
+            for i in 0..2 {
+                out.clear();
+                let picture = encoder
+                    .encode(source.planes(), 30, false, &mut out)
+                    .unwrap_or_else(|why| panic!("{profile:?} {size:?} picture {i}: {why}"));
+                assert_eq!((picture.idr, picture.qp), (i == 0, 30));
+            }
+            let sps = encoder.stream.sps().expect("an SPS");
+            assert_eq!(sps.profile_idc, profile.profile_idc(), "{size:?}");
+            assert_eq!(sps.crop_rect(), (0, 0, size[0], size[1]), "{profile:?}");
+        }
+    }
+}
+
+/// What the parts of the trial take: printed, for the arm's docs.
+#[test]
+#[ignore = "a measurement on the Windows host's GPU"]
+fn measure_the_start() {
+    let runtime = runtime();
+    let settings = settings(Profile::H264High, TRIED_SIZE);
+    for _ in 0..3 {
+        let mut last = runtime.now();
+        let mut parts = Vec::new();
+        let mut at = |what: &str| {
+            let took = runtime.elapsed_since(last).as_secs_f64() * 1e3;
+            parts.push(format!("{what} {took:.1}"));
+            last = runtime.now();
+        };
+        let api = Api::get().unwrap();
+        at("the libraries");
+        let encoders = api.h264_encoders(first_adapter()).unwrap();
+        at("the list");
+        let mut encoder = Encoder::of(api, &encoders[0], &settings, &runtime).unwrap();
+        at("the encoder");
+        let taken = WIDEST.map(|size| encoder.takes(Profile::H264High, size));
+        at("five sizes asked");
+        encoder.configure(&settings).unwrap();
+        at("its settings");
+        let mut source = TrialPicture::new(TRIED_SIZE[0], TRIED_SIZE[1]);
+        let mut out = Vec::new();
+        for picture in ["the first", "the second", "the third"] {
+            source.draw(picture.len());
+            at("a picture drawn");
+            encoder
+                .encode(source.planes(), 30, false, &mut out)
+                .unwrap();
+            at(picture);
+        }
+        drop(encoder);
+        at("its end");
+        let parts = parts.join(", ");
+        eprintln!("mediafoundation: the start, in ms: {parts}; sizes taken {taken:?}");
+    }
+}
+
+/// A stream's pictures decode to its sources, at sizes that crop as well, each with the QP asked;
+/// its SPS says the size, and the colours of the settings.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder and vaon12: run on the Windows host"]
+fn what_it_codes_decodes_to_its_source() {
+    let runtime = runtime();
+    let adapter = first_adapter();
+    let display = Display::open_adapter(Some(adapter), Arc::clone(&runtime)).expect("a VA display");
+    for profile in [
+        Profile::H264ConstrainedBaseline,
+        Profile::H264Main,
+        Profile::H264High,
+    ] {
+        for size in [[640, 480], [854, 480], [1366, 768], [1920, 1080]] {
+            let mut settings = settings(profile, size);
+            settings.colour = Some(ColourDescription {
+                primaries: 1,
+                transfer: 1,
+                matrix: 6,
+            });
+            let mut encoder = Encoder::new(adapter, &settings, &runtime).expect("an encoder");
+            let mut decoder = H264Decoder::new_annex_b(&display);
+            let mut source = TrialPicture::new(size[0], size[1]);
+            let mut decoded = 0;
+            let mut check = |frames: Vec<Frame>| {
+                for frame in frames {
+                    let mut want = TrialPicture::new(size[0], size[1]);
+                    want.draw(decoded);
+                    let error = mean_error(&frame, &want);
+                    assert!(
+                        error < 6.0,
+                        "{profile:?} {size:?} picture {decoded}: a mean error of {error:.2}"
+                    );
+                    decoded += 1;
+                }
+            };
+            for i in 0..12 {
+                source.draw(i);
+                let mut out = Vec::new();
+                let qp = [22, 28, 25][i % 3];
+                let picture = encoder
+                    .encode(source.planes(), qp, i == 7, &mut out)
+                    .expect("a picture");
+                assert_eq!((picture.idr, picture.qp), (i % 7 == 0, i32::from(qp)));
+                if i == 0 {
+                    let first = crate::codec::h264::nal::AnnexB::new(&out).next().unwrap();
+                    let sps = Sps::parse(first).expect("an SPS first");
+                    assert_eq!(sps.crop_rect(), (0, 0, size[0], size[1]));
+                    assert_eq!(sps.vui.unwrap().colour_description, Some((1, 1, 6)));
+                }
+                check(decoder.decode(&out, i as u64).expect("a decode"));
+            }
+            check(decoder.flush().expect("the flush"));
+            assert_eq!(decoded, 12, "{profile:?} {size:?}");
+        }
+    }
+}
+
+/// The mean difference of `frame`'s luma from `want`'s.
+fn mean_error(frame: &Frame, want: &TrialPicture) -> f64 {
+    let (row, rows) = (want.width, want.height);
+    assert_eq!(
+        (frame.width() as usize, frame.height() as usize),
+        (row, rows)
+    );
+    let mut got = vec![0u8; row * rows * 3 / 2];
+    let (luma, chroma) = got.split_at_mut(row * rows);
+    let plane = |bytes, rows| PlaneRows {
+        bytes,
+        bytes_per_row: row,
+        rows,
+        row_bytes: row,
+    };
+    let back = frame.read_back().expect("a read back");
+    back.copy_into(plane(luma, rows), plane(chroma, rows / 2))
+        .expect("its copy");
+    let apart: u64 = (luma.iter().zip(&want.bytes))
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    apart as f64 / luma.len() as f64
+}
+
+/// No key frame comes that was not asked, past any interval an encoder has of its own; and the
+/// host makes forty others after it, one at a time, so none let go of holds the driver's.
+#[test]
+#[ignore = "needs a GPU driver's H.264 encoder: run on the Windows host"]
+fn no_key_frame_comes_unasked_and_encoders_come_and_go() {
+    let runtime = runtime();
+    let adapter = first_adapter();
+    let settings = settings(Profile::H264High, [320, 240]);
+    let mut source = TrialPicture::new(320, 240);
+    let mut encoder = Encoder::new(adapter, &settings, &runtime).expect("an encoder");
+    let mut out = Vec::new();
+    for i in 0..1500 {
+        source.draw(i % 64);
+        out.clear();
+        let picture = encoder
+            .encode(source.planes(), 30, i == 1200, &mut out)
+            .expect("a picture");
+        assert_eq!(picture.idr, i % 1200 == 0, "picture {i}");
+    }
+    drop(encoder);
+    for i in 0..40 {
+        let mut encoder = Encoder::new(adapter, &settings, &runtime)
+            .unwrap_or_else(|why| panic!("encoder {i}: {why}"));
+        out.clear();
+        encoder
+            .encode(source.planes(), 30, false, &mut out)
+            .unwrap_or_else(|why| panic!("encoder {i}: {why}"));
+    }
+}
+
+/// What a 1080p picture takes, from its planes in memory to its access unit, and of the process's
+/// CPU time: printed, for the arm's docs.
+#[test]
+#[ignore = "a measurement on the Windows host's GPU"]
+fn measure_1080p() {
+    const PICTURES: usize = 300;
+    let runtime = runtime();
+    let settings = settings(Profile::H264High, [1920, 1080]);
+    let sources: Vec<TrialPicture> = (0..8)
+        .map(|i| {
+            let mut source = TrialPicture::new(1920, 1080);
+            source.draw(i);
+            source
+        })
+        .collect();
+    let mut encoder = Encoder::new(first_adapter(), &settings, &runtime).expect("an encoder");
+    let mut out = Vec::new();
+    let mut took = Vec::new();
+    let mut used = Duration::ZERO;
+    for i in 0..PICTURES + 20 {
+        if i == 20 {
+            took.clear();
+            used = Accounting::Process.cpu_time();
+        }
+        out.clear();
+        let start = runtime.now();
+        let qp = 24 + (i % 8) as u8;
+        encoder
+            .encode(sources[i % 8].planes(), qp, false, &mut out)
+            .unwrap_or_else(|why| panic!("picture {i}: {why}"));
+        took.push(runtime.elapsed_since(start).as_secs_f64() * 1e3);
+    }
+    let used = (Accounting::Process.cpu_time() - used).as_secs_f64() * 1e3;
+    let mean = took.iter().sum::<f64>() / PICTURES as f64;
+    took.sort_by(f64::total_cmp);
+    eprintln!(
+        "mediafoundation: 1920x1080: {mean:.2} ms a picture, the quickest {:.2}, the median {:.2}, \
+         the longest {:.2}; {:.2} ms each of the CPU's time",
+        took[0],
+        took[PICTURES / 2],
+        took[PICTURES - 1],
+        used / PICTURES as f64
+    );
+}

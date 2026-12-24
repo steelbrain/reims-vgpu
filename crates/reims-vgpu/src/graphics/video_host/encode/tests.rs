@@ -509,6 +509,41 @@ fn settings_an_encoder_refuses_make_the_next_one() {
     assert_eq!(made.take(None, make, change).ok(), Some(&mut 40));
 }
 
+/// An encoder that failed a frame goes, and the next frame, which carries no settings, makes one
+/// of those in force; where the frame carries some, of those.
+#[test]
+fn an_encoder_that_failed_is_made_again_of_its_settings() {
+    let mut made = MadeEncoder::<(u32, u32)>::default();
+    let settings = |qp_p| RgfxVideoEncodeSettings { qp_p, ..settings() };
+    // The fake encoder is its place among those made, and the QP it was made at.
+    let count = std::cell::Cell::new(0);
+    let make = |s: &RgfxVideoEncodeSettings| -> Result<(u32, u32), BackendError> {
+        count.set(count.get() + 1);
+        Ok((count.get(), s.qp_p))
+    };
+    let keep = |_: &mut (u32, u32),
+                _: &RgfxVideoEncodeSettings,
+                _: &RgfxVideoEncodeSettings|
+     -> Result<(), BackendError> { Ok(()) };
+    made.unmake();
+    assert!(made.take(None, make, keep).is_err(), "none was made yet");
+    assert_eq!(
+        made.take(Some(&settings(28)), make, keep).ok(),
+        Some(&mut (1, 28))
+    );
+    // A change the encoder takes as it runs is in force too.
+    assert!(made.take(Some(&settings(31)), make, keep).is_ok());
+    assert_eq!(made.settings(), Some(settings(31)));
+    made.unmake();
+    assert_eq!(made.settings(), None);
+    assert_eq!(made.take(None, make, keep).ok(), Some(&mut (2, 31)));
+    made.unmake();
+    assert_eq!(
+        made.take(Some(&settings(40)), make, keep).ok(),
+        Some(&mut (3, 40))
+    );
+}
+
 /// A source plane in a device cache is copied by the GPU into the staging buffer, its rows at
 /// their pitch, before the frame reads it there; a plane in pages beside it is read in place.
 #[test]

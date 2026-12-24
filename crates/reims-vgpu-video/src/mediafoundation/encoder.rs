@@ -1,0 +1,537 @@
+//! One H.264 encoder of the driver's ([`Encoder`]), and what a driver's encoder is found to do
+//! before a guest is told of it ([`support`]). The module doc says what each relies on.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::ffi::{
+    self, Activate, Api, Attributes, Event, Message, Output, Sample, Transform, Value, next_event, set_codec,
+    shut_down,
+};
+use crate::codec::encode::h264_written::{Picture, Stream};
+use crate::codec::encode::{EncoderSettings, Entropy, Plane, Profile};
+use crate::com::{Com, Guid};
+use crate::core::device_wait::{deadline, poll_until};
+use crate::core::runtime::{Runtime, park_for_good};
+
+/// A second in Media Foundation's times, which count 100 ns.
+const SECOND: u64 = 10_000_000;
+
+/// The QP range of H.264 at 8 bits.
+const MOST_QP: u8 = 51;
+
+/// An H.264 encoder at a constant QP a picture, one picture in and its access unit out before the
+/// next, with no picture reordered (module doc).
+pub struct Encoder {
+    runtime: Arc<dyn Runtime>,
+    api: &'static Api,
+    transform: Transform,
+    events: Com,
+    codec: Com,
+    /// Its input's and its output's stream ids.
+    streams: (u32, u32),
+    /// The inputs it asked for and was not given yet, and the outputs it said are there.
+    asked: u32,
+    ready: u32,
+    stream: Stream,
+    size: (u32, u32),
+    /// The pictures given to it, and each one's duration, in 100 ns.
+    given: u64,
+    duration: u64,
+    /// The QP last set.
+    qp: Option<u8>,
+    /// Why it encodes no more: a call of its own failed, or it missed a deadline.
+    failed: Option<String>,
+}
+
+impl Encoder {
+    /// An encoder of `settings`, H.264's, on the DXGI adapter of `luid`; its rate control is not
+    /// read, as each picture comes with its QP.
+    pub fn new(
+        luid: [u8; 8],
+        settings: &EncoderSettings,
+        runtime: &Arc<dyn Runtime>,
+    ) -> Result<Self, String> {
+        // Each call into the driver's encoder is a step of the host's exit gate: once the
+        // process's exit began, its thread parks here for good.
+        let Some(_step) = runtime.exit_step() else {
+            park_for_good()
+        };
+        let api = Api::get()?;
+        let encoders = api.h264_encoders(luid)?;
+        let first = encoders
+            .first()
+            .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
+        let encoder = Self::of(api, first, settings, runtime)?;
+        encoder.configure(settings)?;
+        Ok(encoder)
+    }
+
+    /// Whether it was given no picture yet: its next is an IDR picture.
+    pub fn is_new(&self) -> bool {
+        self.given == 0
+    }
+
+    /// The encoder of `activate` for `settings`, which [`Self::configure`] then sets.
+    fn of(
+        api: &'static Api,
+        activate: &Activate,
+        settings: &EncoderSettings,
+        runtime: &Arc<dyn Runtime>,
+    ) -> Result<Self, String> {
+        let transform = activate.activate()?;
+        let attributes = transform.attributes()?;
+        if attributes.get_u32(&ffi::TRANSFORM_ASYNC) != Some(1) {
+            return Err("the encoder is not an asynchronous one".to_owned());
+        }
+        attributes.set_u32(&ffi::TRANSFORM_ASYNC_UNLOCK, 1)?;
+        // An encoder that has no such attribute is held to it by what it does (`support`).
+        let _ = attributes.set_u32(&ffi::LOW_LATENCY, 1);
+        let codec = transform.0.query(&ffi::IID_ICODEC_API, "ICodecAPI")?;
+        let events = (transform.0).query(
+            &ffi::IID_IMF_MEDIA_EVENT_GENERATOR,
+            "IMFMediaEventGenerator",
+        )?;
+        let streams = transform.stream_ids();
+        let rate = settings.frame_rate.reduced();
+        let duration = SECOND
+            .saturating_mul(u64::from(rate.denominator))
+            .checked_div(u64::from(rate.numerator))
+            .unwrap_or(SECOND / 30)
+            .max(1);
+        Ok(Self {
+            runtime: Arc::clone(runtime),
+            api,
+            transform,
+            events,
+            codec,
+            streams,
+            asked: 0,
+            ready: 0,
+            stream: Stream::new(settings),
+            size: (settings.width, settings.height),
+            given: 0,
+            duration,
+            qp: None,
+            failed: None,
+        })
+    }
+
+    /// Sets the encoder's settings, then its output's type and its input's, and starts it.
+    fn configure(&self, settings: &EncoderSettings) -> Result<(), String> {
+        let codec = &self.codec;
+        // Those `support` finds the encoder to need: a QP a picture and no key frame of its own.
+        set_codec(
+            codec,
+            &ffi::RATE_CONTROL_MODE,
+            Value::U32(ffi::RATE_QUALITY),
+        )?;
+        let gop = settings.key_frame_interval.unwrap_or(u32::MAX);
+        set_codec(codec, &ffi::GOP_SIZE, Value::U32(gop))?;
+        // Those an encoder may not have, whose stream is read for what it does (`Stream`).
+        let cabac = settings.h264_entropy() == Entropy::Cabac;
+        for (setting, value) in [
+            (&ffi::LOW_LATENCY, Value::Bool(true)),
+            (&ffi::B_PICTURES, Value::U32(0)),
+            (&ffi::CABAC, Value::Bool(cabac)),
+        ] {
+            let _ = set_codec(codec, setting, value);
+        }
+
+        let (input_stream, output_stream) = self.streams;
+        let set_output = |level| {
+            let output = self.output_type(settings, level)?;
+            self.transform.set_output_type(output_stream, &output)
+        };
+        // A level the encoder does not take is its own pick, which its SPS then says.
+        if settings.level.is_none() || set_output(settings.level).is_err() {
+            set_output(None)?;
+        }
+        let input = self.video_type(&ffi::NV12, settings)?;
+        self.transform.set_input_type(input_stream, &input)?;
+        self.transform.message(Message::NotifyBeginStreaming)?;
+        self.transform.message(Message::NotifyStartOfStream)
+    }
+
+    /// A type of video of `subtype` at the settings' size and rate.
+    fn video_type(
+        &self,
+        subtype: &Guid,
+        settings: &EncoderSettings,
+    ) -> Result<Attributes, String> {
+        let rate = settings.frame_rate.reduced();
+        let made = self.api.media_type(subtype)?;
+        made.set_u32(&ffi::MT_INTERLACE_MODE, ffi::PROGRESSIVE)?;
+        made.set_pair(&ffi::MT_FRAME_SIZE, settings.width, settings.height)?;
+        made.set_pair(&ffi::MT_FRAME_RATE, rate.numerator, rate.denominator)?;
+        made.set_pair(&ffi::MT_PIXEL_ASPECT_RATIO, 1, 1)?;
+        Ok(made)
+    }
+
+    /// The output type of `settings`, at `level` where one is named.
+    fn output_type(
+        &self,
+        settings: &EncoderSettings,
+        level: Option<u8>,
+    ) -> Result<Attributes, String> {
+        let output = self.video_type(&ffi::H264, settings)?;
+        output.set_u32(&ffi::MT_AVG_BITRATE, nominal_bitrate(settings))?;
+        output.set_u32(
+            &ffi::MT_MPEG2_PROFILE,
+            u32::from(settings.profile.profile_idc()),
+        )?;
+        if let Some(level) = level {
+            output.set_u32(&ffi::MT_MPEG2_LEVEL, u32::from(level))?;
+        }
+        Ok(output)
+    }
+
+    /// Whether it says, before it is configured, that it codes `profile` at `size`.
+    fn takes(&self, profile: Profile, [width, height]: [u32; 2]) -> bool {
+        self.output_type(&EncoderSettings::new(profile, width, height), None)
+            .is_ok_and(|output| (self.transform).takes_output_type(self.streams.1, &output))
+    }
+
+    /// Encodes the next picture, NV12 of the settings' size, at `qp`, an IDR picture where `key`
+    /// and as the first, and adds its access unit to `out` as [`Stream`] gives it. An encoder that
+    /// failed once fails each later picture the same way; its caller makes another.
+    pub fn encode(
+        &mut self,
+        planes: [Plane<'_>; 2],
+        qp: u8,
+        key: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Picture, String> {
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
+        }
+        let runtime = Arc::clone(&self.runtime);
+        let Some(_step) = runtime.exit_step() else {
+            park_for_good()
+        };
+        let written = out.len();
+        self.coded(planes, qp, key, out).inspect_err(|why| {
+            out.truncate(written);
+            self.failed = Some(why.clone());
+        })
+    }
+
+    fn coded(
+        &mut self,
+        planes: [Plane<'_>; 2],
+        qp: u8,
+        key: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Picture, String> {
+        let sample = self.sample(planes)?;
+        self.give(&sample, qp, key)?;
+        let picture = self.take(out)?;
+        if key && !picture.idr {
+            return Err("the encoder made no key frame where one was asked".to_owned());
+        }
+        Ok(picture)
+    }
+
+    /// Hands the encoder its next picture, once it asks for one.
+    fn give(&mut self, sample: &Sample, qp: u8, key: bool) -> Result<(), String> {
+        if !self.wait(|encoder| encoder.asked > 0)? {
+            return Err("the encoder asked for no picture in time".to_owned());
+        }
+        let qp = qp.min(MOST_QP);
+        if self.qp != Some(qp) {
+            set_codec(&self.codec, &ffi::ENCODE_QP, Value::U64(u64::from(qp)))?;
+            self.qp = Some(qp);
+        }
+        if key {
+            set_codec(&self.codec, &ffi::FORCE_KEY_FRAME, Value::U32(1))?;
+        }
+        self.asked = self.asked.saturating_sub(1);
+        self.transform.input(self.streams.0, sample)?;
+        self.given = self.given.saturating_add(1);
+        Ok(())
+    }
+
+    /// Takes the access unit of the picture given, once it is there.
+    fn take(&mut self, out: &mut Vec<u8>) -> Result<Picture, String> {
+        loop {
+            if !self.wait(|encoder| encoder.ready > 0)? {
+                return Err("the encoder gave no access unit in time".to_owned());
+            }
+            self.ready = self.ready.saturating_sub(1);
+            match self.transform.output(self.api, self.streams.1)? {
+                // It says so before its first access unit, which it gives after.
+                Output::StreamChange => self.transform.take_new_output_type(self.streams.1)?,
+                Output::Sample(written) => {
+                    let stream = &mut self.stream;
+                    return written
+                        .read(|bytes| stream.take(bytes, out))?
+                        .map_err(|why| format!("the encoder wrote {why}"));
+                }
+            }
+        }
+    }
+
+    /// The picture of `planes` in a sample of the encoder's input: the luma's rows, then the
+    /// chroma's, each as wide as the picture.
+    fn sample(&self, planes: [Plane<'_>; 2]) -> Result<Sample, String> {
+        let (width, height) = self.size;
+        let size = |n: u32| usize::try_from(n).map_err(|_| "a size past the address space");
+        let (row, rows) = (size(width)?, size(height)?);
+        let [luma, chroma] = planes;
+        for (plane, rows) in [(&luma, rows), (&chroma, rows / 2)] {
+            let needs = (rows.saturating_sub(1))
+                .checked_mul(plane.bytes_per_row)
+                .and_then(|before| before.checked_add(row));
+            if plane.bytes_per_row < row || needs.is_none_or(|needs| plane.data.len() < needs) {
+                return Err("a source plane smaller than the picture".to_owned());
+            }
+        }
+        let bytes = (u64::from(width) * u64::from(height)).saturating_mul(3) / 2;
+        let bytes = u32::try_from(bytes).map_err(|_| "a picture past 4 GiB")?;
+        let sample = self.api.sample(bytes, |to| {
+            let mut to = to.chunks_exact_mut(row);
+            for (plane, rows) in [(&luma, rows), (&chroma, rows / 2)] {
+                let from = plane.data.chunks(plane.bytes_per_row).take(rows);
+                for (from, to) in from.zip(&mut to) {
+                    to.copy_from_slice(&from[..row]);
+                }
+            }
+        })?;
+        let time = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        sample.set_time(
+            time(self.given.saturating_mul(self.duration)),
+            time(self.duration),
+        )?;
+        Ok(sample)
+    }
+
+    /// Takes the encoder's events until `done`, at the device wait's deadline at most; whether it
+    /// was.
+    fn wait(&mut self, done: impl Fn(&Self) -> bool) -> Result<bool, String> {
+        let runtime = Arc::clone(&self.runtime);
+        let until = deadline(&*runtime);
+        poll_until(&*runtime, until, || {
+            loop {
+                match next_event(&self.events) {
+                    Ok(Some(Event::NeedInput)) => self.asked = self.asked.saturating_add(1),
+                    Ok(Some(Event::HaveOutput)) => self.ready = self.ready.saturating_add(1),
+                    Ok(Some(Event::Other)) => {}
+                    Ok(None) => return done(self).then_some(Ok(true)),
+                    Err(why) => return Some(Err(why)),
+                }
+            }
+        })
+        .unwrap_or(Ok(false))
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        for message in [
+            Message::NotifyEndOfStream,
+            Message::CommandFlush,
+            Message::NotifyEndStreaming,
+        ] {
+            let _ = self.transform.message(message);
+        }
+        shut_down(&self.transform);
+    }
+}
+
+/// The bitrate an output type has to name, which a constant QP does not use: a tenth of a bit a
+/// sample.
+fn nominal_bitrate(settings: &EncoderSettings) -> u32 {
+    let samples = f64::from(settings.width) * f64::from(settings.height);
+    let bits = samples * settings.frame_rate.as_f64() / 10.0;
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to a u32's range"
+    )]
+    {
+        bits.clamp(64_000.0, 200_000_000.0) as u32
+    }
+}
+
+/// What a driver's encoder was found to do ([`support`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Support {
+    /// The name it gives itself, for the log.
+    pub name: String,
+    /// The profiles it codes.
+    pub profiles: Vec<Profile>,
+    /// The smallest picture it takes of those asked.
+    pub min_size: [u32; 2],
+    /// The widest and the tallest picture it is found to code quickly enough ([`WIDEST`]).
+    pub max_size: [u32; 2],
+    /// The time of the quickest picture of 1920x1080 tried.
+    pub picture: Duration,
+}
+
+/// The size, the QPs and the picture asked to be a key frame of the trial.
+const TRIED_SIZE: [u32; 2] = [1920, 1080];
+const TRIED_QPS: [u8; 8] = [20, 32, 44, 26, 38, 23, 47, 30];
+const TRIED_KEY: usize = 4;
+
+/// The largest pictures asked about, the widest first. The first the encoder takes, and codes in
+/// [`FRAME`] at most at the rate of the trial's pictures, is what it is offered up to, as an app
+/// that records in real time does better with macOS's own software encoder than with a slower one;
+/// and as tall as it is wide, where the encoder takes that, for videos held upright. H.264's level
+/// 5.1 holds 4096x2304.
+const WIDEST: [[u32; 2]; 5] = [
+    [4096, 2304],
+    [2560, 1600],
+    [1920, 1200],
+    TRIED_SIZE,
+    [1280, 720],
+];
+/// A frame of 30 a second.
+const FRAME: Duration = Duration::from_nanos(33_333_333);
+
+/// The smallest pictures asked about, the smallest first.
+const SMALLEST: [[u32; 2]; 4] = [[64, 64], [128, 96], [176, 144], [320, 240]];
+
+/// What the H.264 encoder of the DXGI adapter of `luid` does, so that no guest is told of an
+/// encoder that does not do what its video driver asks of one: `Err` with why where it does not
+/// (module doc). The profiles and sizes are those the encoder says it takes; what it does with a QP
+/// a picture and a key frame asked, and how quickly, is tried on eight pictures of our own. A guest
+/// reads the caps once as it boots, so the answer is to be quick: one encoder is made.
+pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, String> {
+    let api = Api::get()?;
+    let encoders = api.h264_encoders(luid)?;
+    let first = encoders
+        .first()
+        .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
+    let name = api.name(first);
+    let [width, height] = TRIED_SIZE;
+    let mut settings = EncoderSettings::new(Profile::H264High, width, height);
+    settings.key_frame_interval = None;
+    let mut encoder = Encoder::of(api, first, &settings, runtime)?;
+    let profiles: Vec<Profile> = [
+        Profile::H264ConstrainedBaseline,
+        Profile::H264Main,
+        Profile::H264High,
+    ]
+    .into_iter()
+    .filter(|&profile| encoder.takes(profile, TRIED_SIZE))
+    .collect();
+    let &profile = profiles
+        .last()
+        .ok_or_else(|| format!("{name}: it takes no profile at {width}x{height}"))?;
+    settings.profile = profile;
+    let min_size = (SMALLEST.into_iter())
+        .find(|&size| encoder.takes(profile, size))
+        .unwrap_or(TRIED_SIZE);
+    let taken = WIDEST.map(|size| (size, encoder.takes(profile, size)));
+    let square = WIDEST.map(|[width, _]| encoder.takes(profile, [width, width]));
+
+    encoder.configure(&settings)?;
+    let picture = tried(&mut encoder, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
+    let (max_size, square) = (taken.into_iter().zip(square))
+        .find(|&((size, taken), _)| taken && time_at(size, picture) <= FRAME)
+        .map(|((size, _), square)| (size, square))
+        .ok_or_else(|| {
+            let took = picture.as_secs_f64() * 1e3;
+            format!("{name}: {took:.1} ms for a picture of {width}x{height}")
+        })?;
+    Ok(Support {
+        name,
+        profiles,
+        min_size,
+        max_size: if square { [max_size[0]; 2] } else { max_size },
+        picture,
+    })
+}
+
+/// The time of a picture of `size` at the rate of one of [`TRIED_SIZE`] in `picture`.
+fn time_at([width, height]: [u32; 2], picture: Duration) -> Duration {
+    let samples = |width, height| f64::from(width) * f64::from(height);
+    let [tried_width, tried_height] = TRIED_SIZE;
+    picture.mul_f64(samples(width, height) / samples(tried_width, tried_height))
+}
+
+/// Codes a picture at each of [`TRIED_QPS`], one of them asked to be a key frame, on `encoder`, new
+/// and of `settings`, and holds each to what was asked: its QP, IDR pictures where they were asked
+/// and nowhere else, each picture one the next may predict from, and the profile and size its SPS
+/// says. Answers the time of the quickest picture past the first, which waits for the encoder's
+/// start; the quickest, so that a busy host tells less than the encoder does.
+fn tried(
+    encoder: &mut Encoder,
+    settings: &EncoderSettings,
+    runtime: &Arc<dyn Runtime>,
+) -> Result<Duration, String> {
+    let mut source = TrialPicture::new(settings.width, settings.height);
+    let mut out = Vec::new();
+    let mut quickest = Duration::MAX;
+    for (i, qp) in TRIED_QPS.into_iter().enumerate() {
+        source.draw(i);
+        out.clear();
+        let key = i == TRIED_KEY;
+        let start = runtime.now();
+        let picture = encoder.encode(source.planes(), qp, key, &mut out)?;
+        if i > 0 {
+            quickest = quickest.min(runtime.elapsed_since(start));
+        }
+        let asked = Picture {
+            idr: i == 0 || key,
+            reference: true,
+            qp: i32::from(qp),
+        };
+        if picture != asked {
+            return Err(format!("picture {i} came out {picture:?}, not {asked:?}"));
+        }
+    }
+    let sps = (encoder.stream.sps()).ok_or("no sequence parameter set")?;
+    let (_, _, width, height) = sps.crop_rect();
+    let asked = (settings.width, settings.height);
+    if sps.profile_idc != settings.profile.profile_idc() || (width, height) != asked {
+        return Err(format!(
+            "its stream is of profile {} and {width}x{height}",
+            sps.profile_idc
+        ));
+    }
+    Ok(quickest)
+}
+
+/// The trial's picture, a texture that moves from one to the next.
+struct TrialPicture {
+    width: usize,
+    height: usize,
+    bytes: Vec<u8>,
+}
+
+impl TrialPicture {
+    fn new(width: u32, height: u32) -> Self {
+        let size = |n: u32| usize::try_from(n).unwrap_or(0);
+        let (width, height) = (size(width), size(height));
+        Self {
+            width,
+            height,
+            bytes: vec![128; width * height * 3 / 2],
+        }
+    }
+
+    fn draw(&mut self, picture: usize) {
+        for (y, row) in (self.bytes.chunks_exact_mut(self.width))
+            .take(self.height)
+            .enumerate()
+        {
+            for (x, luma) in row.iter_mut().enumerate() {
+                let x = x + 3 * picture;
+                *luma = u8::try_from(16 + (x * 5 + y * 3 + (x ^ y) % 31) % 200).unwrap_or(16);
+            }
+        }
+    }
+
+    fn planes(&self) -> [Plane<'_>; 2] {
+        let (luma, chroma) = self.bytes.split_at(self.width * self.height);
+        [luma, chroma].map(|data| Plane {
+            data,
+            bytes_per_row: self.width,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

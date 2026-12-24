@@ -494,7 +494,7 @@ fn rate_control_supported(rate_control: RateControl, limits: &DriverLimits) -> b
 
 /// `num_units_in_tick` and `time_scale` for a frame rate, `ticks_per_frame`
 /// ticks a frame (2 for H.264's VUI, 1 for HEVC's).
-fn timing(rate: FrameRate, ticks_per_frame: u32) -> Option<(u32, u32)> {
+pub(super) fn timing(rate: FrameRate, ticks_per_frame: u32) -> Option<(u32, u32)> {
     let rate = rate.reduced();
     Some((
         rate.denominator,

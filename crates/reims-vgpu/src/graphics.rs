@@ -117,6 +117,7 @@ use reims_vgpu_graphics::wire::{
     RgfxColorEntry, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
     RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
     RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -215,6 +216,8 @@ mod fault_walk;
 #[cfg(any(target_os = "linux", windows, test))]
 mod gather;
 mod guest_drivers;
+#[cfg(windows)]
+mod media_foundation;
 #[cfg(any(target_os = "linux", windows))]
 mod nvidia;
 mod present;
@@ -1209,6 +1212,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 let caps = video_caps(&*video);
                 debug_assert!(caps.codec_count as usize <= RGFX_VIDEO_CAPS_CODECS);
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
+                // A codec the video finds later, once: the thread that found it adds its entry.
+                let into = Arc::downgrade(&region);
+                video.on_later_codec(Box::new(move |codec, encode| {
+                    if let Some(region) = into.upgrade() {
+                        add_video_codec(&region, caps, codec, encode);
+                    }
+                }));
                 // VideoToolbox's decoders are listed where the arm lands their pictures in the
                 // surfaces the guest lends: each session decodes on the arm.
                 // Its encoders, where the arm encodes the source frames the guest lends.
@@ -8562,6 +8572,34 @@ fn video_caps<P: Platform>(video: &dyn GraphicsVideo<P>) -> RgfxVideoCaps {
         caps.codec_count += 1;
     }
     caps
+}
+
+/// Adds `codec`, with what an encode of it takes beyond it, to the video caps `written` in
+/// `region`: its entry first, and then the count that has a guest read it, as a guest may read the
+/// caps meanwhile. Nothing where the caps list the codec already, as those answered since it was
+/// found do, or are full.
+fn add_video_codec(
+    region: &Region,
+    written: RgfxVideoCaps,
+    codec: &RgfxVideoCodecCaps,
+    encode: &RgfxVideoEncodeCaps,
+) {
+    let mut caps = written;
+    let index = caps.codec_count as usize;
+    let listed = (caps.codecs.iter().take(index))
+        .any(|c| (c.codec, c.direction) == (codec.codec, codec.direction));
+    if listed {
+        return;
+    }
+    let (Some(slot), Some(encodes)) = (caps.codecs.get_mut(index), caps.encode.get_mut(index))
+    else {
+        return;
+    };
+    (*slot, *encodes) = (*codec, *encode);
+    region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
+    caps.codec_count += 1;
+    let count = std::mem::offset_of!(RgfxVideoCaps, codec_count) as u64;
+    region.write(RGFX_VIDEO_CAPS_OFFSET + count, caps.codec_count.as_bytes());
 }
 
 #[cfg(test)]

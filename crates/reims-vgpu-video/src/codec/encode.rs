@@ -14,12 +14,15 @@
 //! into [`EncodedSample`]s. NVENC writes its own headers, and takes the B
 //! pictures' limits, the key frames ([`gop::KeyFrames`]), the decode
 //! times ([`gop::DecodeTimes`]) and its samples' configuration records
-//! ([`record::Record`]) from here.
+//! ([`record::Record`]) from here. Media Foundation's encoders write their
+//! own too, and their access units are read and their VUI made ours here
+//! ([`h264_written`]).
 
 pub(crate) mod bits;
 pub mod encoder;
 pub mod gop;
 pub mod h264;
+pub mod h264_written;
 pub mod hevc;
 pub mod limit_rate;
 pub mod nal;
