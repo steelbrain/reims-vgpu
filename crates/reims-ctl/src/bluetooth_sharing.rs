@@ -185,6 +185,9 @@ struct Part<'a> {
     socket_text: String,
     service_text: String,
     size: u64,
+    /// The shell's line an install runs once these files are in place, before the service can
+    /// start: empty, or a line that ends well.
+    settle: String,
 }
 
 /// The files the services are made of, and what they are found by: the host's own, or a test's.
@@ -358,6 +361,10 @@ impl Files {
     /// The Bluetooth sharing service for `user`, whose program has `size` bytes. It can't have a
     /// network namespace of its own: Bluetooth's sockets are the host's alone
     /// (net/bluetooth/af_bluetooth.c, `bt_sock_create`).
+    ///
+    /// A service from before the program's `--mend` could leave the host's own Bluetooth without
+    /// the adapter as it ended, which an install does to it. The program puts that right as the
+    /// install's `settle`, and after each end of the service, a crash's among them.
     fn bluetooth_part(&self, user: u32, size: u64) -> Part<'_> {
         let own = format!(
             "StateDirectory={NAME}\n\
@@ -370,9 +377,16 @@ impl Files {
              RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH\n\
              ProtectSystem=strict\n\
              ProtectHome=yes\n\
-             PrivateTmp=yes\n"
+             PrivateTmp=yes\n\
+             ExecStopPost=-{} --mend\n",
+            self.bluetooth.program.display()
         );
         let service = &self.bluetooth;
+        let settle = format!(
+            "STATE_DIRECTORY={} {} --mend || :\n",
+            quoted(&self.state),
+            quoted(&service.program)
+        );
         Part {
             socket_text: service.socket_text(
                 "The Bluetooth sharing service's socket for reims-ctl's VMs",
@@ -384,6 +398,7 @@ impl Files {
             ),
             service,
             size,
+            settle,
         }
     }
 
@@ -416,6 +431,7 @@ impl Files {
             ),
             service,
             size,
+            settle: String::new(),
         }
     }
 
@@ -585,8 +601,10 @@ fn install_script(parts: &[Part]) -> String {
         "! command -v restorecon >/dev/null || restorecon {}\n\
          systemctl daemon-reload\n\
          systemctl reset-failed {both} 2>/dev/null || :\n\
+         {}\
          systemctl enable --now {sockets}\n",
         files.join(" "),
+        parts.iter().map(|p| p.settle.as_str()).collect::<String>(),
     ));
     script
 }

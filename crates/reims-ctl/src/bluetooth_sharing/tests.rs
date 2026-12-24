@@ -291,6 +291,35 @@ fn the_scripts_install_renew_and_remove() {
     assert!(!service.is_there() && !files.state.exists());
 }
 
+/// An install has the new program put right what the old service may have left, the host's own
+/// Bluetooth without its adapter: once that service has stopped, before the new one can start, and
+/// whatever comes of it.
+#[test]
+fn an_install_mends_what_the_old_service_left() {
+    let env = crate::testenv::Env::new("bluetooth-mend");
+    let files = files(&env.root);
+    let carried = env.root.join("carried");
+    let log = env.root.join("ran");
+    let program = format!(
+        "#!/bin/sh\necho program \"$@\" \"$STATE_DIRECTORY\" >>'{}'\nexit 1\n",
+        log.display()
+    );
+    fs::write(&carried, &program).unwrap();
+    let size = u64::try_from(program.len()).unwrap();
+    let script = install_script(&[files.bluetooth_part(1000, size)]);
+    let opened = || Stdio::from(fs::File::open(&carried).unwrap());
+    assert!(run(&env.root, &script, opened()).0);
+    let (done, ran) = run(&env.root, &script, opened());
+    assert!(done, "{ran}");
+    let after = [
+        format!("systemctl stop {NAME}.socket {NAME}.service"),
+        format!("program --mend {}", files.state.display()),
+        format!("systemctl enable --now {NAME}.socket"),
+    ];
+    let own = |line: &&str| after.iter().any(|a| a == line);
+    assert_eq!(ran.lines().filter(own).collect::<Vec<_>>(), after);
+}
+
 /// One script puts both services there, each with its own program, whole, whatever bytes it has;
 /// and one takes both out. An input that ends early, as of a program that changed meanwhile, leaves
 /// what was installed as it was.
@@ -441,6 +470,9 @@ fn what_is_installed_is_what_was_said() {
     }
     let [bluetooth, airdrop] = parts.map(|p| p.service_text);
     assert!(bluetooth.contains("CapabilityBoundingSet=CAP_NET_ADMIN\n"));
+    // Each of its ends is followed by a look whether the host's own Bluetooth has the adapter.
+    let mends = format!("ExecStopPost=-/usr/local/libexec/{NAME} --mend\n");
+    assert!(bluetooth.contains(&mends) && !airdrop.contains("ExecStopPost"));
     // A start reads there which adapter the service shares.
     assert!(bluetooth.contains("StateDirectoryMode=0755\n"));
     // AirDrop's is not root's, and what it keeps is where a removal looks for it.

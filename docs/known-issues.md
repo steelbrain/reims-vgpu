@@ -442,9 +442,10 @@ VM](wireless.md)):
   the guest has Wi-Fi again once you update reims-vgpu.
 - Apple silicon guests have no Bluetooth, for now. Their Wi-Fi has been tried on an emulated
   processor only, not yet on an arm64 computer.
-- When the Bluetooth sharing service ends, about 5 minutes after the last VM with wireless is off,
-  your computer can lose its own Bluetooth adapter: its Bluetooth settings then show none. We saw it
-  once in three tries. `sudo systemctl restart bluetooth` or restarting your computer brings it back.
+- The Bluetooth sharing service of an earlier reims-vgpu could leave your computer without its own
+  Bluetooth adapter when it ended, about 5 minutes after the last VM with wireless was off: your
+  Bluetooth settings then show none. `reims-ctl bluetooth-sharing install` renews the service, which
+  no longer does that, and brings the adapter back.
 - The VM shares your computer's Wi-Fi connection. When you join another network in the guest, your
   computer moves to it too, and when you disconnect from it in the guest, your computer does too. A
   network your computer joined stays when the guest leaves it.
