@@ -195,6 +195,16 @@ fn short(word: &str) -> &str {
     word.split([';', '(']).next().unwrap_or(word).trim()
 }
 
+/// What was said in many lines, as QEMU's log of a start that failed is, by its first and its last:
+/// what failed, and why. The rest is in the note that opens with it.
+fn in_a_line(said: &str) -> std::borrow::Cow<'_, str> {
+    let mut lines = said.lines().map(str::trim).filter(|l| !l.is_empty());
+    match (lines.next(), lines.next_back()) {
+        (Some(first), Some(last)) => format!("{first} {last}").into(),
+        _ => said.into(),
+    }
+}
+
 /// The strip at the bottom that says what was done, until it is closed.
 fn status(board: &Board) -> E<'_> {
     let Some((said, tone)) = &board.status else {
@@ -206,9 +216,13 @@ fn status(board: &Board) -> E<'_> {
         Tone::Warn => (icon::ALERT, |t| t.warn),
         Tone::Error => (icon::ALERT, |t| t.bad),
     };
+    let said = match tone {
+        Tone::Error => in_a_line(said),
+        _ => said.into(),
+    };
     let line = row![
         icon::small(i, 18.0, color),
-        text(said.as_str()).size(13).width(Fill),
+        text(said).size(13).width(Fill),
         press(Button::Quiet, icon::small(icon::CLOSE, 16.0, |t| t.quiet))
             .padding(5)
             .on(Message::Ask(Ask::Hush)),
@@ -507,5 +521,12 @@ mod tests {
         assert_eq!(percent("copying the disk"), None);
         assert_eq!(percent("a % of it"), None);
         assert_eq!(short("downloading (step 2)"), "downloading");
+    }
+
+    #[test]
+    fn a_failed_starts_log_is_one_line_at_the_bottom() {
+        let said = "tahoe: QEMU exited:\n  -display gtk \\\n----\nqemu: no such device\n";
+        assert_eq!(in_a_line(said), "tahoe: QEMU exited: qemu: no such device");
+        assert_eq!(in_a_line("tahoe: running"), "tahoe: running");
     }
 }
