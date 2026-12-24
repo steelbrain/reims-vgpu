@@ -24,9 +24,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CQP, RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P,
+    RgfxVideoEncodeSettings,
 };
-use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RgfxVideoCodecCaps, RgfxVideoEncodeCaps};
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE,
+    RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+};
 use reims_vgpu_video::codec::encode::{Plane, Profile};
 use reims_vgpu_video::core::runtime::{Bell, Runtime, park_for_good};
 use reims_vgpu_video::mediafoundation::{Encoder, Layers, Support, support};
@@ -144,6 +148,7 @@ impl Encoders {
             runtime: Arc::clone(&self.runtime),
             checks: Checks::of(&found),
             made: MadeEncoder::default(),
+            layers: Layers::One,
             key_next: false,
             written: Vec::new(),
         };
@@ -191,7 +196,7 @@ fn entry_of(found: &Support) -> (RgfxVideoCodecCaps, RgfxVideoEncodeCaps) {
     entry.max_references = 1;
     entry.max_dpb_pictures = 2;
     let encode = RgfxVideoEncodeCaps {
-        rate_controls: 1 << RGFX_VIDEO_RATE_CQP,
+        flags: RGFX_VIDEO_ENCODE_CAP_INTERACTIVE | RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE,
         ..RgfxVideoEncodeCaps::default()
     };
     (*entry, encode)
@@ -234,6 +239,8 @@ struct HostH264 {
     runtime: Arc<dyn Runtime>,
     checks: Checks,
     made: MadeEncoder<Encoder>,
+    /// The layers a new encoder is made with: the ones the guest's last pictures were of.
+    layers: Layers,
     /// Whether the next frame is made a keyframe: the last one did not fit.
     key_next: bool,
     /// The last frame's access unit, before it is known to fit.
@@ -241,38 +248,63 @@ struct HostH264 {
 }
 
 impl HostH264 {
+    /// The frame's access unit; `None` where the guest leaves the picture out of its references and
+    /// the encoder, of one layer, cannot.
     fn encode_from<P: Platform>(
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
         out: &mut [u8],
-    ) -> Result<Encoded, BackendError> {
+    ) -> Result<Option<Encoded>, BackendError> {
         if frame.in_place {
             return Err(
                 "a frame in place of the last, which the encoder does not take back".into(),
             );
         }
         let (luid, runtime) = (self.luid, &self.runtime);
-        let make = |settings: &RgfxVideoEncodeSettings| -> Result<Encoder, BackendError> {
+        let make = |settings: &RgfxVideoEncodeSettings, layers| -> Result<Encoder, BackendError> {
             let settings = settings_of(RGFX_VIDEO_CODEC_H264, settings, None)?;
-            Ok(Encoder::new(luid, &settings, Layers::One, runtime)?)
+            Ok(Encoder::new(luid, &settings, layers, runtime)?)
         };
-        // Of a running sequence the QP alone changes for it, which comes with each frame.
-        (self.made).take(frame.settings.as_ref(), make, |_, _, _| Ok(()))?;
+        // Of a running sequence the QP alone changes for it, and whether later pictures predict
+        // from this one, which come with each frame.
+        (self.made).take(
+            frame.settings.as_ref(),
+            |settings| make(settings, self.layers),
+            |_, _, _| Ok(()),
+        )?;
         let Some(settings) = self.made.settings() else {
             return Err("an encode with no settings".into());
         };
         let qps = (settings.qp_i, settings.qp_p);
         let host = source.host()?;
         let planes = [plane(&host.luma)?, plane(&host.chroma)?];
-        let key = frame.force_keyframe || self.key_next;
-        self.written.clear();
         let encoder = self.made.get()?;
-        let qp = if key || encoder.is_new() {
-            qps.0
-        } else {
-            qps.1
-        };
+        let key = frame.force_keyframe || self.key_next || encoder.is_new();
+        let reference = key || settings.flags & RGFX_VIDEO_ENCODE_NON_REFERENCE == 0;
+        if key {
+            // A key frame asked where the encoder codes a picture of its upper layer comes late.
+            let kept = encoder.is_new() || encoder.next_is_reference();
+            if !kept || encoder.layers() != self.layers {
+                *encoder = make(&settings, self.layers)?;
+            }
+        } else if reference != encoder.next_is_reference() {
+            // The guest's layers show in the second picture of a sequence, where an encoder of
+            // those layers can take over. Past it they are the next sequence's.
+            self.layers = if reference { Layers::One } else { Layers::Two };
+            if encoder.is_second() {
+                let mut next = make(&settings, self.layers)?;
+                next.go_on_from(encoder, &self.written)?;
+                *encoder = next;
+            } else if !reference {
+                // Coded as a reference it would break a receiver that leaves it out. Left out
+                // here, the next predicts from the last reference.
+                return Ok(None);
+            }
+            // A reference coded as a picture no other predicts from breaks none.
+        }
+        self.written.clear();
+        let qp = if key { qps.0 } else { qps.1 };
         let qp = u8::try_from(qp).unwrap_or(u8::MAX);
         let picture = encoder.encode(planes, qp, key, &mut self.written)?;
         let fits = out.get_mut(..self.written.len());
@@ -280,7 +312,7 @@ impl HostH264 {
         if let Some(to) = fits {
             to.copy_from_slice(&self.written);
         }
-        Ok(Encoded {
+        Ok(Some(Encoded {
             size: self.written.len() as u64,
             overflow: self.key_next,
             keyframe: picture.idr,
@@ -291,7 +323,7 @@ impl HostH264 {
             } else {
                 RGFX_VIDEO_PICTURE_P
             },
-        })
+        }))
     }
 }
 
@@ -310,7 +342,7 @@ impl<P: Platform> HostEncoder<P> for HostH264 {
         if encoded.is_err() {
             self.made.unmake();
         }
-        encoded
+        encoded?.ok_or_else(|| "a picture no other predicts from, past a stream's second".into())
     }
 }
 
