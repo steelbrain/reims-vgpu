@@ -2008,7 +2008,13 @@ audio timer's next run. So a voice needs something in hand for the late posts,
 and what it has in hand is the wait of every sample:
 - PipeWire's, PulseAudio's and ALSA's voices play 12 ms of silence and one
   cycle of theirs before a sound (`audio/start-reserve.h`). The guest's posts
-  came at most 11.2 ms late against the first over 285 s (**measured**).
+  came at most 11.2 ms late against the first over 285 s (**measured**). A
+  busy host wakes QEMU or the guest later than that, so each time such a voice
+  runs out in the middle of a sound, it plays 10 ms more before what follows
+  and keeps that much more from then on (the trace event `audio_trim_gap`), at
+  most 90 ms more in all, until the guest's stream is closed. PipeWire's ring
+  and PulseAudio's buffer grow with it. ALSA's buffer doesn't, so there it is
+  about 28 ms at the default `buffer-length`.
 - DirectSound has mixed what lies before its write cursor, 30 ms past the play
   cursor, and audio written there clicks. So a voice writes only past the write
   cursor, and starts 60 ms past it (`DSOUND_RESERVE_US`): the guest's posts and
@@ -2027,15 +2033,14 @@ million (1.7 cents of pitch), with no step in the audio:
 - PipeWire's, PulseAudio's and ALSA's leave the guest's samples as they are
   until the clocks show that they part: the least the voice held in the last
   10 s is 4 ms under or 10 ms over the sound's first, or the voice runs dry.
-  From then on they keep the first level.
+  From then on they keep the first level, and what their gaps have added.
 - DirectSound's trims from the start. It also brings the least margin past the
   write cursor down to 15 ms, 1 Hz of the rate for each millisecond over it,
   and each gap keeps 10 ms more, up to 105 ms (the trace event
   `dsound_trim`), until the VM's next start. 45 ms was too little for one
   user's host, which woke QEMU 52 to 117 ms late beside other work and broke
-  the sound 210 times in 159 minutes. The other voices keep up to 45 ms.
-  DirectSound's own frequency is not used, as each change of it clicked
-  (`job 78976`).
+  the sound 210 times in 159 minutes. DirectSound's own frequency is not used,
+  as each change of it clicked (`job 78976`).
 - A recording is not corrected.
 
 **Measured** with 26.7.2 x86-64 guests playing steady tones, at rest and with
