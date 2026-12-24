@@ -1280,7 +1280,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   guest's. It looks at each press and release of the button, and every
   50 ms while the drag is at the edge, and never waits for the files: until
   `ready` the drag stays the guest's. A request that waits as the button
-  goes down or up is answered `cancelled`. Escape cancels the host's drag,
+  goes down or up is answered `cancelled`. A request goes out whole or not at
+  all: at most 64 regular files, 16 GiB together, that lie in the directory
+  and are reached through no link, each marked as from the internet (the Mark
+  of the Web) before the drag starts. Escape cancels the host's drag,
   and so does the window's end. While the host's drag runs, the guest runs
   and its picture goes on, and the input of the VM's windows waits, as
   while a window is moved.
@@ -1289,6 +1292,9 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: drag_out::a_request_is_taken_once_its_files_are_ready`,
   `test: drag_out::a_request_left_behind_is_cancelled`,
   `test: drag_out::a_refused_request_is_answered`,
+  `test: drag_out::only_regular_files_in_the_directory_go_out`,
+  `test: drag_out::no_link_goes_out`,
+  `test: native::windows::drag::a_file_is_marked_as_from_the_internet`,
   `test: drag_out::the_exchange_is_looked_at_only_in_a_drag_at_the_edge`,
   `test: drag_out::a_query_cancels_on_escape_or_the_end_drops_on_button_up_and_drags_while_held`,
   `test: input::a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone`,

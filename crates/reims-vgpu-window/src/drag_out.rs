@@ -7,7 +7,8 @@
 //! The files of the exchange, each a few lines of UTF-8 text and each renamed into place, so
 //! that neither side reads half of one:
 //!
-//! - `request`, the launcher's: `gen=<number>`, then the full path of each file, one a line.
+//! - `request`, the launcher's: `gen=<number>`, then the full path of each file, one a line,
+//!   each beginning with the directory as the variable spells it.
 //! - `ready`, the launcher's: `gen=<number>`, once that request's files are whole. The window
 //!   leaves a request alone until then, so its thread never waits for a copy.
 //! - `taken`, the window's: `gen=<number>`, as it takes the request, whose files are in use from
@@ -19,12 +20,20 @@
 //! that is at an edge of the guest's desktop ([`Watch`]). A request belongs to one press of the
 //! button: one that waits as the button goes down or comes up is answered `cancelled`, so a
 //! request left behind never goes out with a later drag.
+//!
+//! What goes out is the guest's, which the host trusts less than itself, so the window refuses a
+//! request whole where it names anything but regular files that lie in the directory, through no
+//! link, or more than [`FILES_MAX`] of them or [`BYTES_MAX`] together, and marks each file as from
+//! the internet before a target gets it.
 
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The most files one drag carries.
 pub(crate) const FILES_MAX: usize = 64;
+
+/// The most bytes the files of one drag hold together: 16 GiB.
+const BYTES_MAX: u64 = 16 << 30;
 
 /// The most of a file of the exchange read, in bytes: 64 of Windows' longest paths take less in
 /// any name people use, and a longer one is no request.
@@ -120,7 +129,7 @@ impl<'a> Exchange<'a> {
         let generation = generation_of(&claimed).unwrap_or(0);
         self.write("taken", &format!("gen={generation}\n"));
         let files = if claimed == text {
-            checked(paths_of(&claimed))
+            checked(self.dir, paths_of(&claimed), BYTES_MAX)
         } else {
             Err("another took its place as it was taken")
         };
@@ -196,20 +205,46 @@ fn paths_of(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `paths` where one drag may carry them, else what is wrong: some, at most [`FILES_MAX`], each
-/// an absolute path of a file there is.
-fn checked(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, &'static str> {
+/// `paths` where one drag may carry them, else what is wrong: some, at most [`FILES_MAX`], each a
+/// regular file in `dir`, holding at most `most` bytes together. Each is read as a name first, so
+/// none leads the window to another place, a network's among them, to be looked at there.
+fn checked(dir: &Path, paths: Vec<PathBuf>, most: u64) -> Result<Vec<PathBuf>, &'static str> {
     if paths.is_empty() {
         return Err("it names no file");
     }
     if paths.len() > FILES_MAX {
         return Err("it names too many files");
     }
-    if paths
-        .iter()
-        .any(|path| !path.is_absolute() || !path.exists())
-    {
-        return Err("a file is not there");
+    let real_dir = dir
+        .canonicalize()
+        .map_err(|_| "its directory cannot be read")?;
+    let mut bytes = 0u64;
+    for path in &paths {
+        let inside = path
+            .strip_prefix(dir)
+            .map_err(|_| "a file is not in the directory")?;
+        // A colon names a stream of a file on Windows.
+        let plain = |part: Component<'_>| matches!(part, Component::Normal(name) if !name.to_string_lossy().contains(':'));
+        if !inside.components().all(plain) {
+            return Err("a file's path is not a plain one");
+        }
+        let linked = |at: &Path| at.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+        if path.ancestors().take_while(|&at| at != dir).any(linked) {
+            return Err("a file is reached through a link");
+        }
+        let Some(file) = path.symlink_metadata().ok().filter(|meta| meta.is_file()) else {
+            return Err("a file is not there, or no regular file");
+        };
+        if !path
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with(&real_dir))
+        {
+            return Err("a file is not in the directory");
+        }
+        bytes = bytes.saturating_add(file.len());
+    }
+    if bytes > most {
+        return Err("its files are too large");
     }
     Ok(paths)
 }
@@ -316,6 +351,50 @@ mod tests {
         exchange.cancel();
         assert_eq!(dir.result().as_deref(), Some("gen=3\ncancelled\n"));
         assert_eq!(exchange.take(), None);
+    }
+
+    /// Only regular files in the directory go out: no file outside it, by its full path or through
+    /// `..`, no directory, no stream of a file, none that is not there, and no more bytes together
+    /// than the most
+    #[test]
+    fn only_regular_files_in_the_directory_go_out() {
+        let (dir, other) = (Dir::new("in"), Dir::new("out"));
+        let file = dir.put("one", "12345");
+        let sub = dir.0.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let deep = dir.put("sub/two", "12345");
+        let secret = other.put("secret", "1");
+        let good = vec![file.clone(), deep];
+        assert_eq!(checked(&dir.0, good.clone(), 10), Ok(good.clone()));
+        assert!(checked(&dir.0, good, 9).is_err());
+        let name = other.0.file_name().unwrap();
+        for bad in [
+            secret,
+            dir.0.join("..").join(name).join("secret"),
+            dir.0.clone(),
+            sub,
+            dir.0.join("one:stream"),
+            dir.0.join("gone"),
+            PathBuf::from("one"),
+        ] {
+            let files = vec![file.clone(), bad.clone()];
+            assert!(checked(&dir.0, files, 100).is_err(), "{bad:?}");
+        }
+    }
+
+    /// No link goes out, nor a file reached through one, even to a file in the directory
+    #[cfg(unix)]
+    #[test]
+    fn no_link_goes_out() {
+        let (dir, other) = (Dir::new("links"), Dir::new("linked"));
+        let file = dir.put("one", "1");
+        other.put("secret", "1");
+        std::os::unix::fs::symlink(&file, dir.0.join("to-one")).unwrap();
+        std::os::unix::fs::symlink(&other.0, dir.0.join("to-other")).unwrap();
+        for bad in ["to-one", "to-other", "to-other/secret"] {
+            let path = dir.0.join(bad);
+            assert!(checked(&dir.0, vec![path], 100).is_err(), "{bad}");
+        }
     }
 
     /// A request that names no generation, no file, a file that is not there or too many is

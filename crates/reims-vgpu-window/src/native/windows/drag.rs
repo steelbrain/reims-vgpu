@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sdl3_sys::everything::SDL_GetTicks;
@@ -84,10 +84,26 @@ pub(in super::super) fn pass() {
                 && button_down()
                 && let Some((generation, files)) = exchange.take()
             {
-                exchange.answer(generation, drag_out(id, &files));
+                let marked = files.iter().try_for_each(|file| mark(file));
+                if let Err(error) = &marked {
+                    log::warn!(
+                        kind:% = error.kind();
+                        "a drag-out request is refused: a file is not marked as from the internet: {error}"
+                    );
+                }
+                exchange.answer(generation, marked.is_ok() && drag_out(id, &files));
             }
         }
     }
+}
+
+/// Marks `file` as from the internet, as a browser does a download (the Mark of the Web, its
+/// stream `Zone.Identifier`), which a copy on NTFS keeps: Windows then asks before it runs a
+/// program the guest gave. A file system with no streams, FAT's among them, refuses it.
+fn mark(file: &Path) -> std::io::Result<()> {
+    let mut stream = file.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
 }
 
 /// Has the host drag `files` out of window `id` in the place of the guest's drag, which ends with
@@ -360,6 +376,21 @@ impl IEnumFORMATETC_Impl for FormatEtcEnumerator_Impl {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// A file is marked as from the internet, its own bytes as they were
+    #[test]
+    fn a_file_is_marked_as_from_the_internet() {
+        let file = std::env::temp_dir().join(format!("rvg-mark-{}", std::process::id()));
+        std::fs::write(&file, "text").unwrap();
+        mark(&file).unwrap();
+        let mut stream = file.clone().into_os_string();
+        stream.push(":Zone.Identifier");
+        let marked = std::fs::read_to_string(stream).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(marked, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(text, "text");
+    }
 
     #[test]
     fn the_hdrop_payload_is_the_header_then_wide_paths_and_a_last_nul() {
