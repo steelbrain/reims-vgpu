@@ -571,6 +571,10 @@ messages an adapter's firmware causes.
   chooses the release at the build: `ReimsWlan.kext` is for macOS 26 (from Darwin 25.0.0) and
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
   to 24.99.99); no older release has a kext.
+- **6 GHz is for macOS 26.** `ReimsWlan.kext` names the band's channels to macOS, and says so to the
+  device as it turns the radio on (`RWL_POWER_SIX`). For a kext that does not, the host's side tells
+  of an access point on 6 GHz as one on 5 GHz: the one the host is on, and any whose network is heard
+  on no other band.
 - **macOS 15 is told of the host's network otherwise.** To have macOS ask for the host's link, the
   kext tells the family of the network and then asks it to join. macOS 26 keeps a scan's result at
   any time. macOS 15 drops one while no scan runs, so there it is told of as a network heard outside
