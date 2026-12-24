@@ -5,33 +5,24 @@ use iced::widget::{image, svg};
 use iced::{Color, Element, Theme, window};
 use std::sync::LazyLock;
 
-/// The project's icon, the one the VMs' windows have.
+/// The project's icon, with rounded corners.
 static ICON: LazyLock<Option<(u32, u32, Vec<u8>)>> = LazyLock::new(|| {
-    let file = include_bytes!("../../reims-vgpu-window/icon/reims-vgpu-icon-512.png");
+    let file = include_bytes!("../../reims-vgpu-window/icon/reims-vgpu-256.png");
     let mut decoder = png::Decoder::new(std::io::Cursor::new(&file[..]));
-    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
     let mut reader = decoder.read_info().ok()?;
     let mut rgba = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut rgba).ok()?;
     rgba.truncate(info.buffer_size());
-    round(&mut rgba, info.width, info.height);
     Some((info.width, info.height, rgba))
 });
 
-static HANDLE: LazyLock<Option<image::Handle>> =
-    LazyLock::new(|| ICON.clone().map(|(w, h, rgba)| image::Handle::from_rgba(w, h, rgba)));
-
-/// Rounds the corners of the picture `rgba`, which is square and fills its edges.
-fn round(rgba: &mut [u8], w: u32, h: u32) {
-    let r = w as f32 * 0.22;
-    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = ((i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5);
-        let past = |at: f32, end: f32| (r - at).max(at - (end - r)).max(0.0);
-        let out = past(x, w as f32).hypot(past(y, h as f32)) - r;
-        let cover = (0.5 - out).clamp(0.0, 1.0);
-        p[3] = (f32::from(p[3]) * cover) as u8;
-    }
-}
+static HANDLE: LazyLock<Option<image::Handle>> = LazyLock::new(|| {
+    ICON.clone()
+        .map(|(w, h, rgba)| image::Handle::from_rgba(w, h, rgba))
+});
 
 /// The window's icon.
 pub fn window() -> Option<window::Icon> {

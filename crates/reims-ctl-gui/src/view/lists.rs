@@ -65,7 +65,8 @@ pub fn snapshots<'a>(
                         .width(Fill),
                         button(Look::Plain, None, "Go back to it")
                             .on_maybe((!running).then_some(Message::Ask(Ask::RestoreSnapshot(i)))),
-                        button(Look::Quiet, None, "Rename").on(Message::Ask(Ask::RenameSnapshot(i))),
+                        button(Look::Quiet, None, "Rename")
+                            .on(Message::Ask(Ask::RenameSnapshot(i))),
                         press(Look::Quiet, icon::small(icon::TRASH, 18.0, |t| t.bad))
                             .on(Message::Ask(Ask::DeleteSnapshot(i))),
                     ]
@@ -134,7 +135,11 @@ pub fn given<'a>(
     for h in hints {
         all = all.push(notice(icon::ALERT, |t| t.warn, body(h.as_str())));
     }
-    let what = if disks { "this computer's disks" } else { "USB devices" };
+    let what = if disks {
+        "this computer's disks"
+    } else {
+        "USB devices"
+    };
     super::page(head(format!("{vm}: {what}"), intro), all.into(), None)
 }
 
@@ -181,13 +186,16 @@ pub fn reading<'a>(app: &'a App, name: &'a str, kind: TextOf) -> E<'a> {
     let Some((whole, content)) = &app.log else {
         return space().into();
     };
-    let mut tools = row![button(Look::Plain, None, "Copy all").on(Message::Copy(whole.clone()))]
-        .spacing(8);
+    let mut tools =
+        row![button(Look::Plain, None, "Copy all").on(Message::Copy(whole.clone()))].spacing(8);
     if let TextOf::Log { serial } = kind {
         let other = if serial { "QEMU log" } else { "Serial console" };
         tools = tools
             .push(button(Look::Plain, None, other).on(Message::Ask(Ask::OtherLog)))
-            .push(button(Look::Plain, Some(icon::REFRESH), "Read again").on(Message::Ask(Ask::Reload)));
+            .push(
+                button(Look::Plain, Some(icon::REFRESH), "Read again")
+                    .on(Message::Ask(Ask::Reload)),
+            );
     }
     tools = tools
         .push(space().width(Fill))

@@ -8,7 +8,7 @@ use crate::icon;
 use crate::theme::{STRONG, tones};
 use crate::widget::{Look, press};
 use iced::widget::{column, container, row, space, text};
-use iced::{Center, Fill, Theme};
+use iced::{Fill, Theme};
 use reims_ctl::desktop::{Ask, Board, Field, Kind};
 
 /// The kind of VM this program walks through as a download from Apple by version.
@@ -48,9 +48,8 @@ fn versions(kind: &str) -> &'static str {
 
 /// The fields no step names.
 fn other(f: &Filling) -> Vec<&'static str> {
-    let named = |k: &str| {
-        k == "macos" || SOURCE.contains(&k) || SIZE.contains(&k) || MORE.contains(&k)
-    };
+    let named =
+        |k: &str| k == "macos" || SOURCE.contains(&k) || SIZE.contains(&k) || MORE.contains(&k);
     (f.form.fields.iter())
         .map(|f| f.key)
         .filter(|k| !named(k))
@@ -101,7 +100,11 @@ fn steps<'a>(at: Step) -> E<'a> {
         let label = text(format!("{}. {name}", i + 1))
             .size(14)
             .style(move |theme: &Theme| text::Style {
-                color: Some(if on { tones(theme).accent_text } else { tones(theme).quiet }),
+                color: Some(if on {
+                    tones(theme).accent_text
+                } else {
+                    tones(theme).quiet
+                }),
             });
         let label = if on { label.font(STRONG) } else { label };
         press(Look::Bare, label)
@@ -125,7 +128,11 @@ fn macos<'a>(app: &'a App, board: &'a Board, f: &'a Filling, kind: &'static str)
                 .push(quiet(fields::brief(help).0))
                 .push(fields::radios(key, options, *index));
         }
-        _ => all = all.push(quiet("The VM starts from an installer or a disk of your own.")),
+        _ => {
+            all = all.push(quiet(
+                "The VM starts from an installer or a disk of your own.",
+            ))
+        }
     }
     // An arm64 VM's list has "An IPSW of my own", which asks for its file at once.
     if !app.every && fields::shown(f, "ipsw").is_some() {
@@ -218,9 +225,7 @@ fn next(f: &Filling, kind: &str) -> &'static str {
                 start the VM.";
     }
     match f.form.choice("source").as_str() {
-        "disk" => {
-            "reims-ctl makes a VM that starts from your disk. Then you start it."
-        }
+        "disk" => "reims-ctl makes a VM that starts from your disk. Then you start it.",
         "installer" => {
             "reims-ctl makes the VM with your installer in it. Then you start it and install \
              macOS in its window; the steps show here beside it."
@@ -236,7 +241,11 @@ fn next(f: &Filling, kind: &str) -> &'static str {
 /// While the VM is made.
 fn making<'a>(f: &'a Filling, step: &'a str) -> E<'a> {
     let name = f.form.text("name");
-    let name = if name.is_empty() { "your VM".into() } else { name };
+    let name = if name.is_empty() {
+        "your VM".into()
+    } else {
+        name
+    };
     super::page(
         title(format!("Making {name}")).into(),
         column![

@@ -46,9 +46,15 @@ fn checks() -> Vec<Check> {
         detail: detail.into(),
     };
     vec![
-        check("host", "Linux on x86-64, runs q35-x86_64 and vmapple-arm64 VMs"),
+        check(
+            "host",
+            "Linux on x86-64, runs q35-x86_64 and vmapple-arm64 VMs",
+        ),
         check("cpu", "AMD Ryzen 7 8745H, with AVX2"),
-        check("qemu", "~/.local/share/reims-ctl/qemu/bin/qemu-system-x86_64 (11.2.0)"),
+        check(
+            "qemu",
+            "~/.local/share/reims-ctl/qemu/bin/qemu-system-x86_64 (11.2.0)",
+        ),
         check("kernel", "7.2.4"),
         check("kvm", "/dev/kvm opens"),
         check("udmabuf", "/dev/udmabuf opens"),
@@ -66,7 +72,8 @@ fn installing(running: bool) -> Board {
         vm.look = Look::Running;
         vm.word = "running".into();
         use reims_ctl::desktop::VmCommand as C;
-        vm.menu.retain(|(c, _)| !matches!(c, C::Start | C::Delete | C::UpdateOpencore));
+        vm.menu
+            .retain(|(c, _)| !matches!(c, C::Start | C::Delete | C::UpdateOpencore));
         vm.menu.insert(0, (C::Stop, "Stop".into()));
         vm.menu.insert(1, (C::Suspend, "Suspend to disk".into()));
         vm.menu.push((C::PowerOff, "Power off…".into()));
@@ -137,7 +144,11 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
         every(a);
         step(Step::Size)(a);
     });
-    add("14-create-check", samples::create(X86_64), &step(Step::Check));
+    add(
+        "14-create-check",
+        samples::create(X86_64),
+        &step(Step::Check),
+    );
     let mut refused = samples::create(X86_64);
     if let Some(Dialog::Form { error, .. }) = &mut refused.dialog {
         *error = Some("a VM named tahoe already exists".into());
@@ -281,9 +292,10 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
             installed(false),
             Dialog::Text {
                 title: "tahoe: the QEMU command".into(),
-                text: "#!/bin/sh\nexec qemu-system-x86_64 \\\n  -name tahoe \\\n  -machine q35 \\\n  \
+                text:
+                    "#!/bin/sh\nexec qemu-system-x86_64 \\\n  -name tahoe \\\n  -machine q35 \\\n  \
                        -device reims-graphics-pci,xres=1920,yres=1080"
-                    .into(),
+                        .into(),
                 kind: TextOf::Command,
             },
         ),
@@ -394,7 +406,10 @@ mod tests {
         assert!(w.find("New VM").is_err());
         w.click("Cancel").unwrap();
         let said: Vec<Message> = w.into_messages().collect();
-        assert!(matches!(said[..], [Message::Ask(Ask::Answer(0))]), "{said:?}");
+        assert!(
+            matches!(said[..], [Message::Ask(Ask::Answer(0))]),
+            "{said:?}"
+        );
     }
 
     #[test]

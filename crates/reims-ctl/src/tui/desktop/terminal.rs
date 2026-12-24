@@ -125,8 +125,14 @@ mod tests {
         let (name, args) = all("konsole xterm").unwrap();
         assert_eq!(name, "konsole");
         assert_eq!(args[0], "-e");
-        assert_eq!(args[1..], ["sh", "-c", HOLD, "/opt/a b/reims-ctl", "update"]);
-        assert_eq!(all("foot xdg-terminal-exec").unwrap().0, "xdg-terminal-exec");
+        assert_eq!(
+            args[1..],
+            ["sh", "-c", HOLD, "/opt/a b/reims-ctl", "update"]
+        );
+        assert_eq!(
+            all("foot xdg-terminal-exec").unwrap().0,
+            "xdg-terminal-exec"
+        );
         assert!(all("").is_none());
     }
 }

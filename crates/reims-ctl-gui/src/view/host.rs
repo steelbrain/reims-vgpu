@@ -33,7 +33,9 @@ pub fn welcome(board: &Board) -> E<'_> {
         None => small("Checking this computer…").into(),
         Some(_) if bad.is_empty() => ready(),
         Some(_) => {
-            let list = bad.iter().map(|c| problem(format!("{}: {}", capital(&c.what), c.detail)));
+            let list = bad
+                .iter()
+                .map(|c| problem(format!("{}: {}", capital(&c.what), c.detail)));
             column![heading("Look at this first"), column(list).spacing(10)]
                 .spacing(10)
                 .into()
@@ -77,7 +79,9 @@ pub fn page(board: &Board) -> E<'_> {
     );
     let about = format!("{} · reims-ctl {}", board.host, board.version);
     super::page(
-        column![title("This computer"), quiet(about)].spacing(4).into(),
+        column![title("This computer"), quiet(about)]
+            .spacing(4)
+            .into(),
         all.into(),
         None,
     )

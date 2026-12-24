@@ -29,7 +29,9 @@ fn desktop() -> Option<(u32, u32, Vec<u8>)> {
         "/../../assets/readme/reims-vgpu-macos-x86-desktop.png"
     );
     let mut decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(file).ok()?));
-    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
     let mut reader = decoder.read_info().ok()?;
     let mut rgba = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut rgba).ok()?;

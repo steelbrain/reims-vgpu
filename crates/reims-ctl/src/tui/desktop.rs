@@ -15,6 +15,11 @@ use super::*;
 use crate::screen;
 use std::sync::mpsc::RecvTimeoutError;
 
+pub use runtime::InstallGuide;
+
+/// reims-ctl's version, as `reims-ctl --version` gives it.
+pub const VERSION: &str = crate::release::VERSION;
+
 pub use super::VmCommand;
 pub use crate::form::{Field, Form, Value};
 
@@ -293,6 +298,7 @@ impl Session {
         update::note_binary();
         let (tx, rx) = channel();
         let session = Session(tx.clone());
+        std::thread::spawn(crate::app_entry::keep);
         std::thread::spawn(move || run(&tx, &rx, Box::new(sink)));
         session
     }
@@ -619,20 +625,19 @@ impl Desk {
 
     fn eject(&mut self, name: &str) {
         let vm = name.to_string();
-        self.app
-            .spawn(name, "taking the installer out", move |p| {
-                let mut vm = Registry::load()?.open(&vm)?;
-                let offline = runtime::install_guide(&vm).is_some_and(|g| g.offline);
-                let mut said = set_installer(&mut vm, None, p)?;
-                if offline && !vm.config.network.enabled {
-                    Vm::change(&vm.dir, |vm| {
-                        vm.config.network.enabled = true;
-                        Ok(())
-                    })?;
-                    said.push_str("; its network is on again from its next start");
-                }
-                Ok(said)
-            });
+        self.app.spawn(name, "taking the installer out", move |p| {
+            let mut vm = Registry::load()?.open(&vm)?;
+            let offline = runtime::install_guide(&vm).is_some_and(|g| g.offline);
+            let mut said = set_installer(&mut vm, None, p)?;
+            if offline && !vm.config.network.enabled {
+                Vm::change(&vm.dir, |vm| {
+                    vm.config.network.enabled = true;
+                    Ok(())
+                })?;
+                said.push_str("; its network is on again from its next start");
+            }
+            Ok(said)
+        });
     }
 
     /// Takes a picture of the VM's first display, on a thread of its own, unless one is being
@@ -730,10 +735,11 @@ impl Desk {
                 });
             }
         }
-        let progress = |s: &str| (app.activity.iter()).any(|(vm, step)| s == format!("{vm}: {step}"));
+        let progress =
+            |s: &str| (app.activity.iter()).any(|(vm, step)| s == format!("{vm}: {step}"));
         Board {
             host: app.host.to_string(),
-            version: crate::release::VERSION.to_string(),
+            version: VERSION.to_string(),
             qemu: app.qemu.clone(),
             kinds: (Profile::supported_on(app.host).iter())
                 .map(|p| Kind {

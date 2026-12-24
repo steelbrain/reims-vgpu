@@ -1,7 +1,9 @@
 //! A VM: its screen, what there is to do with it now, what is wrong with it, how to install macOS
 //! in it while that is to do, and behind one switch all the rest.
 
-use super::{E, body, button, capital, card, error, fact, heading, problem, progress, quiet, small, title};
+use super::{
+    E, body, button, capital, card, error, fact, heading, problem, progress, quiet, small, title,
+};
 use crate::app::{App, Message};
 use crate::icon::{self, Icon};
 use crate::theme::{self, MONO, STRONG, tones};
@@ -20,7 +22,9 @@ const BESIDE: &[(VmCommand, Icon, &str)] = &[
 
 pub fn page<'a>(app: &'a App, card: &'a Card) -> E<'a> {
     let head = row![
-        column![title(card.name.as_str()), state(card)].spacing(3).width(Fill),
+        column![title(card.name.as_str()), state(card)]
+            .spacing(3)
+            .width(Fill),
         main_button(card),
     ]
     .spacing(16)
@@ -65,7 +69,10 @@ fn state(card: &Card) -> E<'_> {
         _ => capital(&card.word),
     };
     if card.cpus > 0 {
-        s.push_str(&format!(" · {} CPU cores · {} of memory", card.cpus, card.memory));
+        s.push_str(&format!(
+            " · {} CPU cores · {} of memory",
+            card.cpus, card.memory
+        ));
     }
     quiet(s).into()
 }
@@ -126,11 +133,13 @@ fn screen<'a>(app: &'a App, card: &'a Card) -> E<'a> {
             .into()
         }
     };
-    let framed = container(shown).width(Fill).style(|theme: &Theme| container::Style {
-        background: Some(theme::SCREEN.into()),
-        border: border::rounded(10).width(1).color(tones(theme).line),
-        ..container::Style::default()
-    });
+    let framed = container(shown)
+        .width(Fill)
+        .style(|theme: &Theme| container::Style {
+            background: Some(theme::SCREEN.into()),
+            border: border::rounded(10).width(1).color(tones(theme).line),
+            ..container::Style::default()
+        });
     let mut all = column![framed].spacing(8);
     if picture.is_some() {
         all = all.push(
@@ -152,7 +161,11 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
         column![
             body("In the menu bar choose Utilities, then Terminal, and run:"),
             row![
-                text(line).font(MONO).size(13).width(Fill).wrapping(text::Wrapping::Glyph),
+                text(line)
+                    .font(MONO)
+                    .size(13)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::Glyph),
                 button(Button::Quiet, None, "Copy").on(Message::Copy(line.into())),
             ]
             .align_y(Center)
@@ -162,7 +175,10 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
         body("Choose Reinstall macOS and follow it. The VM restarts a few times by itself.").into()
     };
     let steps: Vec<(E, bool)> = vec![
-        (body("Start the VM, and pick a language in its window.").into(), card.running),
+        (
+            body("Start the VM, and pick a language in its window.").into(),
+            card.running,
+        ),
         (
             body(format!(
                 "Open Disk Utility. Select \"{}\", click Erase, and choose the format APFS. Then \
@@ -176,10 +192,9 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
         (
             column![
                 body("When you see the macOS desktop, take the installer out."),
-                button(Button::Plain, Some(icon::CHECK), "macOS is installed")
-                    .on_maybe(
-                        (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
-                    ),
+                button(Button::Plain, Some(icon::CHECK), "macOS is installed").on_maybe(
+                    (card.look != Look::Busy).then(|| Message::Ask(Ask::Eject(card.name.clone())))
+                ),
             ]
             .spacing(10)
             .into(),
@@ -217,24 +232,33 @@ fn card_of<'a>(inner: impl Into<Element<'a, Message>>) -> E<'a> {
 }
 
 fn beside(card: &Card) -> E<'_> {
-    let buttons = BESIDE.iter().filter(|(c, ..)| has(card, *c)).map(|(c, i, label)| {
-        button(Button::Plain, Some(*i), label)
-            .on(told(card, *c))
-            .into()
-    });
+    let buttons = BESIDE
+        .iter()
+        .filter(|(c, ..)| has(card, *c))
+        .map(|(c, i, label)| {
+            button(Button::Plain, Some(*i), label)
+                .on(told(card, *c))
+                .into()
+        });
     row(buttons).spacing(10).wrap().vertical_spacing(10).into()
 }
 
 /// All else that can be done with it, and its settings as they are.
 fn rest<'a>(app: &'a App, card: &'a Card, more: &'a More) -> E<'a> {
-    let i = if app.advanced { icon::DOWN } else { icon::RIGHT };
+    let i = if app.advanced {
+        icon::DOWN
+    } else {
+        icon::RIGHT
+    };
     let line = row![
         icon::small(i, 18.0, |t| t.quiet),
         text("Advanced").font(STRONG).size(14)
     ]
     .spacing(6)
     .align_y(Center);
-    let open = press(Button::Quiet, line).padding([7, 12]).on(Message::Advanced);
+    let open = press(Button::Quiet, line)
+        .padding([7, 12])
+        .on(Message::Advanced);
     if !app.advanced {
         return open.into();
     }

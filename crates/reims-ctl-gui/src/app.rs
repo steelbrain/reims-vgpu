@@ -250,7 +250,8 @@ impl App {
             Message::Key(k) => return self.key(k),
             Message::Focused(on) => {
                 self.ask(Ask::Focus(on));
-                if on && let Some(b) = &self.board
+                if on
+                    && let Some(b) = &self.board
                     && let Some(vm) = &b.selected
                 {
                     self.ask(Ask::Picture(vm.clone()));
@@ -342,9 +343,8 @@ impl App {
                             ..
                         })
                     ) {
-                        content.perform(text_editor::Action::Move(
-                            text_editor::Motion::DocumentEnd,
-                        ));
+                        content
+                            .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                     }
                     Some((text.clone(), content))
                 }

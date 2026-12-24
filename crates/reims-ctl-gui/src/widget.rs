@@ -112,7 +112,13 @@ impl Focusable for State {
 }
 
 /// A button's background, text and border.
-fn drawn(look: Look, t: &Tones, on: bool, over: bool, held: bool) -> (Option<Color>, Color, Border) {
+fn drawn(
+    look: Look,
+    t: &Tones,
+    on: bool,
+    over: bool,
+    held: bool,
+) -> (Option<Color>, Color, Border) {
     let round = border::rounded(8);
     let lined = round.width(1).color(t.line);
     let lit = over || held;
@@ -129,11 +135,7 @@ fn drawn(look: Look, t: &Tones, on: bool, over: bool, held: bool) -> (Option<Col
             round.width(1).color(t.bad),
         ),
         Look::Quiet => (lit.then_some(t.hover), t.text, round),
-        Look::Row(true) => (
-            Some(t.hover),
-            t.text,
-            round.width(1).color(t.accent_text),
-        ),
+        Look::Row(true) => (Some(t.hover), t.text, round.width(1).color(t.accent_text)),
         Look::Row(false) => (lit.then_some(t.hover), t.text, lined),
         Look::Bare => (None, t.text, border::rounded(12)),
     };
@@ -141,7 +143,11 @@ fn drawn(look: Look, t: &Tones, on: bool, over: bool, held: bool) -> (Option<Col
         return (background, text, border);
     }
     let faint = |c: Color| c.scale_alpha(0.45);
-    (background.map(faint), faint(text), border.color(faint(border.color)))
+    (
+        background.map(faint),
+        faint(text),
+        border.color(faint(border.color)),
+    )
 }
 
 impl<Message: Clone> Widget<Message, Theme, Renderer> for Press<'_, Message> {

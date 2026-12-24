@@ -20,11 +20,19 @@ const MAIN: &[&str] = &[
 /// The others, by what they are about. One of the form's that no list names shows under Other, so
 /// an option reims-ctl gets shows before this file knows it.
 const MORE: &[(&str, &[&str])] = &[
-    ("Display", &["graphics", "gpu", "borderless", "refresh_rate"]),
+    (
+        "Display",
+        &["graphics", "gpu", "borderless", "refresh_rate"],
+    ),
     ("Network", &["ssh_port", "forwards"]),
     (
         "Disk and startup",
-        &["disk_controller", "installer", "boot_selection", "stop_timeout"],
+        &[
+            "disk_controller",
+            "installer",
+            "boot_selection",
+            "stop_timeout",
+        ],
     ),
     ("Logs", &["logs", "log_level"]),
     ("QEMU", &["serial", "extra_args", "extra_env"]),
@@ -40,7 +48,9 @@ fn other(f: &Filling) -> Vec<&'static str> {
 }
 
 pub fn view<'a>(app: &'a App, f: &'a Filling) -> E<'a> {
-    let mut all = column![].spacing(14).push(fields::group(f, MAIN, &app.explained));
+    let mut all = column![]
+        .spacing(14)
+        .push(fields::group(f, MAIN, &app.explained));
     all = all.push(fields::every(app.every, "All settings"));
     if app.every {
         let other = other(f);
@@ -100,8 +110,6 @@ pub fn page<'a>(
         Some(foot),
     )
 }
-
-
 
 #[cfg(test)]
 mod tests {

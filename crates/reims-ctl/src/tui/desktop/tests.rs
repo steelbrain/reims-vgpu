@@ -8,12 +8,21 @@ use crate::testenv::Env;
 #[test]
 fn a_window_names_no_key_of_the_terminal() {
     for (keyed, said) in [
-        ("Stop (x) asks the guest to shut down first.", "Stop asks the guest to shut down first."),
-        ("take a snapshot first (t). The", "take a snapshot first. The"),
+        (
+            "Stop (x) asks the guest to shut down first.",
+            "Stop asks the guest to shut down first.",
+        ),
+        (
+            "take a snapshot first (t). The",
+            "take a snapshot first. The",
+        ),
         ("an IPSW (Tab completes), such as", "an IPSW, such as"),
         ("tahoe is not running: s starts it", "tahoe is not running"),
         ("only power off (K) pulls", "only power off pulls"),
-        ("Online (about 1 GB) or (a) one", "Online (about 1 GB) or one"),
+        (
+            "Online (about 1 GB) or (a) one",
+            "Online (about 1 GB) or one",
+        ),
         ("(x) at the start", "(x) at the start"),
         ("ends in (", "ends in ("),
     ] {
@@ -44,7 +53,9 @@ fn linux() -> Host {
 /// Whether `s` names a key of the terminal interface in a way [`plain`] does not know.
 fn keyed(s: &str) -> bool {
     let words: Vec<&str> = s.split_whitespace().collect();
-    let verb = ["starts", "resumes", "powers", "lists", "makes", "shows", "changes", "takes"];
+    let verb = [
+        "starts", "resumes", "powers", "lists", "makes", "shows", "changes", "takes",
+    ];
     s.contains("Tab completes")
         || s.contains("Esc ")
         || words.windows(2).any(|w| {
@@ -68,7 +79,10 @@ fn a_form_opens_takes_its_values_and_says_what_is_wrong() {
     let _env = Env::new("desktop-form");
     let (mut desk, _rx) = session(linux());
     for kind in ["q35-x86_64", "vmapple-arm64"] {
-        desk.event(Event::Ask(Ask::Create(kind)), &mut (Box::new(|_| {}) as Sink));
+        desk.event(
+            Event::Ask(Ask::Create(kind)),
+            &mut (Box::new(|_| {}) as Sink),
+        );
         let Some(Dialog::Form {
             id, purpose, form, ..
         }) = desk.board().dialog
@@ -82,7 +96,10 @@ fn a_form_opens_takes_its_values_and_says_what_is_wrong() {
         let mut form = *form;
         form.set_text("name", "not a name");
         form.set_text("cpus", "3");
-        desk.event(Event::Ask(Ask::Submit(form)), &mut (Box::new(|_| {}) as Sink));
+        desk.event(
+            Event::Ask(Ask::Submit(form)),
+            &mut (Box::new(|_| {}) as Sink),
+        );
         let Some(Dialog::Form {
             id: again,
             form,
@@ -123,7 +140,9 @@ fn nothing_wakes_the_thread_where_nothing_happens() {
 fn a_vm_being_made_shows_its_step() {
     let _env = Env::new("desktop-making");
     let (mut desk, _rx) = session(linux());
-    desk.app.activity.insert("tahoe".into(), "macOS: 41% of 1.1 GB".into());
+    desk.app
+        .activity
+        .insert("tahoe".into(), "macOS: 41% of 1.1 GB".into());
     desk.app.say("tahoe: macOS: 41% of 1.1 GB", Level::Info);
     let board = desk.board();
     assert_eq!(board.vms.len(), 1);
@@ -164,7 +183,12 @@ fn a_question_says_which_answer_loses_something() {
 
 #[test]
 fn the_doctor_s_lines_are_checks() {
-    let lines = ["ok   qemu: /q (11.2.0)", "FAIL kernel: 7.1", "     more", "ok   files: a: b"];
+    let lines = [
+        "ok   qemu: /q (11.2.0)",
+        "FAIL kernel: 7.1",
+        "     more",
+        "ok   files: a: b",
+    ];
     let checks = checks_of(&lines.map(String::from));
     assert_eq!(checks.len(), 3);
     assert_eq!((checks[0].ok, checks[0].what.as_str()), (true, "qemu"));

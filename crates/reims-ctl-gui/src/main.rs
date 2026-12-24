@@ -12,6 +12,10 @@ fn main() {
     {
         return reims_ctl::main();
     }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {
+        println!("reims-ctl-gui {}", reims_ctl::desktop::VERSION);
+        return;
+    }
     reims_ctl::desktop::hide_consoles();
     if let Err(e) = reims_ctl_gui::run() {
         eprintln!("reims-ctl-gui: {e}");

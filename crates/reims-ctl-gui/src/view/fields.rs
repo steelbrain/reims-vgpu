@@ -71,7 +71,13 @@ pub fn group<'a>(
     let mut rows: Vec<E> = Vec::new();
     for field in keys.iter().filter_map(|k| shown(f, k)) {
         if !rows.is_empty() {
-            rows.push(container(space()).width(Fill).height(1).style(theme::line).into());
+            rows.push(
+                container(space())
+                    .width(Fill)
+                    .height(1)
+                    .style(theme::line)
+                    .into(),
+            );
         }
         rows.push(line(field, explained.contains(field.key)));
     }
@@ -176,10 +182,17 @@ pub fn control(f: &Field) -> E<'_> {
                 .size(14)
                 .padding([9, 12])
                 .style(theme::input);
-            let input = if CODE.contains(&key) { input.font(MONO) } else { input };
+            let input = if CODE.contains(&key) {
+                input.font(MONO)
+            } else {
+                input
+            };
             if *path {
                 let choose = super::button(Look::Plain, None, "Choose…").on(Message::Browse(key));
-                return row![input.width(Fill), choose].spacing(8).align_y(Center).into();
+                return row![input.width(Fill), choose]
+                    .spacing(8)
+                    .align_y(Center)
+                    .into();
             }
             if let Some((_, by)) = STEPPED.iter().find(|s| s.0 == key) {
                 let step = |i, by| {
@@ -196,7 +209,9 @@ pub fn control(f: &Field) -> E<'_> {
                 .align_y(Center)
                 .into();
             }
-            input.width(if wide(f) { Fill } else { Length::Fixed(230.0) }).into()
+            input
+                .width(if wide(f) { Fill } else { Length::Fixed(230.0) })
+                .into()
         }
     }
 }

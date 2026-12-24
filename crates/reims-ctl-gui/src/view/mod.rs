@@ -23,7 +23,10 @@ pub fn window(app: &App) -> E<'_> {
     let Some(board) = &app.board else {
         return container(icon::project(72.0)).center(Fill).into();
     };
-    let page = row![sidebar(app, board), column![main(app, board), status(app, board)]];
+    let page = row![
+        sidebar(app, board),
+        column![main(app, board), status(app, board)]
+    ];
     let over = match &board.dialog {
         Some(Dialog::Question {
             title,
@@ -56,13 +59,18 @@ pub fn window(app: &App) -> E<'_> {
 fn main<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     match &board.dialog {
         Some(Dialog::Form {
-            purpose, busy, error, ..
+            purpose,
+            busy,
+            error,
+            ..
         }) if !matches!(purpose, Purpose::Snapshot { .. }) => {
             let Some(f) = &app.filling else {
                 return space().into();
             };
             match purpose {
-                Purpose::Create(kind) => create::page(app, board, f, kind, busy.as_deref(), error.as_deref()),
+                Purpose::Create(kind) => {
+                    create::page(app, board, f, kind, busy.as_deref(), error.as_deref())
+                }
                 _ => settings::page(app, board, f, busy.as_deref(), error.as_deref()),
             }
         }
@@ -106,7 +114,10 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
         let line = row![
             dot(v.look),
             column![
-                text(v.name.as_str()).font(STRONG).size(14).wrapping(text::Wrapping::None),
+                text(v.name.as_str())
+                    .font(STRONG)
+                    .size(14)
+                    .wrapping(text::Wrapping::None),
                 small(short(&v.word)).wrapping(text::Wrapping::None),
             ]
             .spacing(1)
@@ -133,10 +144,13 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
             .padding([4, 4]),
         new,
         scrollable(list).height(Fill).style(theme::scroll),
-        nav(icon::DOWNLOAD, "Downloads", matches!(board.dialog, Some(Dialog::Downloads { .. })))
-            .on(Message::Ask(Ask::Downloads)),
-        nav(icon::COMPUTER, "This computer", app.page == Page::Host)
-            .on(Message::Page(Page::Host)),
+        nav(
+            icon::DOWNLOAD,
+            "Downloads",
+            matches!(board.dialog, Some(Dialog::Downloads { .. }))
+        )
+        .on(Message::Ask(Ask::Downloads)),
+        nav(icon::COMPUTER, "This computer", app.page == Page::Host).on(Message::Page(Page::Host)),
     ]
     .spacing(10);
     container(side)
@@ -216,7 +230,8 @@ fn question<'a>(title: &'a str, body: &'a str, answers: &'a [Answer]) -> E<'a> {
 }
 
 fn note<'a>(title: &'a str, body: &'a str) -> E<'a> {
-    let body_text = scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
+    let body_text =
+        scrollable(text(body).size(14).line_height(1.5).width(Fill)).style(theme::scroll);
     boxed(
         title,
         container(body_text).max_height(360).into(),
@@ -251,9 +266,15 @@ fn button<'a>(look: Button, i: Option<Icon>, label: &'a str) -> crate::widget::P
         Button::Grave => |t| t.bad,
         _ => |t| t.text,
     };
-    let label = text(label).font(STRONG).size(14).wrapping(text::Wrapping::None);
+    let label = text(label)
+        .font(STRONG)
+        .size(14)
+        .wrapping(text::Wrapping::None);
     let line: E = match i {
-        Some(i) => row![icon::small(i, 17.0, tint), label].spacing(8).align_y(Center).into(),
+        Some(i) => row![icon::small(i, 17.0, tint), label]
+            .spacing(8)
+            .align_y(Center)
+            .into(),
         None => label.into(),
     };
     press(look, line)
@@ -408,7 +429,10 @@ mod tests {
 
     #[test]
     fn a_step_says_how_far_it_is() {
-        assert_eq!(percent("macOS Tahoe: 41% of 1.1 GB, about 2 min left"), Some(41.0));
+        assert_eq!(
+            percent("macOS Tahoe: 41% of 1.1 GB, about 2 min left"),
+            Some(41.0)
+        );
         assert_eq!(percent("7%"), Some(7.0));
         assert_eq!(percent("copying the disk"), None);
         assert_eq!(percent("a % of it"), None);
