@@ -6,7 +6,7 @@
 // buffer that writes it (a compute kernel, or a render pass) or only reads it, and locks it from
 // another process (this binary again, "child") or from this one. What Metal answers, measured on
 // a MacBook Pro's AMD Radeon Pro 5300M and Intel UHD 630 under macOS 26.7, the answers the x86-64
-// guest follows:
+// guest follows, and on an M3 Max under macOS 27, those the arm64 guest follows where they differ:
 //   - another process's read-only or read-write lock of a surface a pending buffer writes returns
 //     once the buffer completes, and every pixel is the GPU's;
 //   - so does one made after commitAndWaitUntilSubmitted, the way WindowServer hands a capture's
@@ -14,8 +14,11 @@
 //   - so does the committing process's own lock once the buffer is scheduled; made right after
 //     commit, before Metal has submitted the buffer, it may return at once (Metal submits on a
 //     thread of its own, so either answer passes);
-//   - a pending buffer that only reads the surface holds no lock, read-only or read-write (the
-//     M3 Max under macOS 27 differs: its read-write lock waits for the read);
+//   - a pending buffer that only reads the surface holds no lock, read-only or read-write, on the
+//     AMD and the Intel; on the M3 Max a read-write lock waits for it, an AvoidSync one too, and
+//     answers success;
+//   - one that reads it behind a shared event not signalled yet, waited for by the buffer or by one
+//     before it on its queue, holds no lock (measured on the M3 Max: Metal has not submitted it);
 //   - a write moves the surface's seed by one, by the buffer's submission, and an AvoidSync lock
 //     answers kIOReturnCannotLock after it until a plain lock has synced the surface.
 // And, as information, what another process reads with no lock once a writing buffer completes:
@@ -65,9 +68,9 @@ static double ms(uint64_t a, uint64_t b)
 }
 
 // The child: looks surface ID up, locks it (mode 0 read-only, 1 read-write, 2 AvoidSync
-// read-only, 3 no lock at all), checks every pixel against EXPECT where it is not 0, unlocks, and
-// prints its lock's start and end (mach_absolute_time), its answer and the first pixel that
-// differed.
+// read-only, 3 no lock at all, 4 AvoidSync read-write), checks every pixel against EXPECT where it
+// is not 0, unlocks, and prints its lock's start and end (mach_absolute_time), its answer and the
+// first pixel that differed.
 // Whether `got` is `want` within one in each channel.
 static bool samePixel(uint32_t got, uint32_t want)
 {
@@ -108,6 +111,7 @@ static int child(char **argv)
 	}
 	uint32_t options = mode == 0 ? kIOSurfaceLockReadOnly
 	                 : mode == 1 ? 0
+	                 : mode == 4 ? kIOSurfaceLockAvoidSync
 	                             : kIOSurfaceLockReadOnly | kIOSurfaceLockAvoidSync;
 	uint64_t a = mach_absolute_time();
 	kern_return_t r = mode == 3 ? KERN_SUCCESS : IOSurfaceLock(s, options, NULL);
@@ -200,8 +204,9 @@ static IOSurfaceRef newSurface(void)
 	return s;
 }
 
-// A command buffer that does `work` to a texture over `s`, not committed.
-static id<MTLCommandBuffer> encode(Probe *p, IOSurfaceRef s, Work work)
+// A command buffer that does `work` to a texture over `s`, not committed, behind `event` at 1 where
+// there is one.
+static id<MTLCommandBuffer> encode(Probe *p, IOSurfaceRef s, Work work, id<MTLSharedEvent> event)
 {
 	MTLTextureDescriptor *td =
 	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -215,6 +220,8 @@ static id<MTLCommandBuffer> encode(Probe *p, IOSurfaceRef s, Work work)
 	td.storageMode = p->device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
 	id<MTLTexture> tex = [p->device newTextureWithDescriptor:td iosurface:s plane:0];
 	id<MTLCommandBuffer> cb = [p->queue commandBuffer];
+	if (event)
+		[cb encodeWaitForEvent:event value:1];
 	float k = 0;
 	if (work == kRender) {
 		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -243,7 +250,8 @@ static id<MTLCommandBuffer> encode(Probe *p, IOSurfaceRef s, Work work)
 	return cb;
 }
 
-static const char *kModeNames[] = {"read-only", "read-write", "AvoidSync"};
+static const char *kModeNames[] = {"read-only", "read-write", "AvoidSync", "none",
+                                   "AvoidSync read-write"};
 
 // How a case commits its buffer: plainly, with commitAndWaitUntilSubmitted, or plainly and then
 // waits until it is scheduled.
@@ -252,6 +260,14 @@ typedef enum { kCommit, kSubmitted, kScheduled } Submit;
 // What Metal's lock does: waits for the buffer, returns at once, or either.
 typedef enum { kWaits, kAtOnce, kEither } Answer;
 
+// A read-write lock's answer to a pending buffer that only reads the surface: an Apple GPU's is the
+// arm64 guest's.
+#if defined(__arm64__)
+static const Answer kReadLocks = kWaits;
+#else
+static const Answer kReadLocks = kAtOnce;
+#endif
+
 // One case: `work` committed as `submit` says, then a lock of `mode` by another process, or by
 // this one where `own`. `answer` says what Metal's lock does.
 static void lockCase(Probe *p, const char *name, Work work, Submit submit, bool own, int mode,
@@ -259,7 +275,7 @@ static void lockCase(Probe *p, const char *name, Work work, Submit submit, bool 
 {
 	bool waits = answer == kWaits;
 	IOSurfaceRef s = newSurface();
-	id<MTLCommandBuffer> cb = encode(p, s, work);
+	id<MTLCommandBuffer> cb = encode(p, s, work, nil);
 	__block uint64_t done = 0;
 	[cb addCompletedHandler:^(id<MTLCommandBuffer> c) {
 	  done = mach_absolute_time();
@@ -304,7 +320,7 @@ static void lockCase(Probe *p, const char *name, Work work, Submit submit, bool 
 	}
 	if (pass && waits && r.bad >= 0) {
 		pass = false;
-		why = "a pixel is not the GPU's";
+		why = work == kRead ? "a pixel is not the CPU's" : "a pixel is not the GPU's";
 	}
 	printf("%s %-50s lock %s: took %6.1f ms, returned %6.1f ms after commit; buffer completed "
 	       "%6.1f ms after commit",
@@ -317,12 +333,50 @@ static void lockCase(Probe *p, const char *name, Work work, Submit submit, bool 
 	CFRelease(s);
 }
 
+// A buffer that reads the surface behind a shared event, which another thread signals 500 ms after
+// the commit: waited for by the buffer itself, or by one before it on its queue. A read-write lock
+// of this process, 50 ms after the commit, returns before the event is signalled.
+static void eventCase(Probe *p, const char *name, bool before)
+{
+	IOSurfaceRef s = newSurface();
+	id<MTLSharedEvent> event = [p->device newSharedEvent];
+	id<MTLCommandBuffer> cb = nil;
+	if (before) {
+		id<MTLCommandBuffer> wait = [p->queue commandBuffer];
+		[wait encodeWaitForEvent:event value:1];
+		[wait commit];
+		cb = encode(p, s, kRead, nil);
+	} else {
+		cb = encode(p, s, kRead, event);
+	}
+	[cb commit];
+	__block uint64_t signalled = 0;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
+	               dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+	                 signalled = mach_absolute_time();
+	                 event.signaledValue = 1;
+	               });
+	usleep(50 * 1000);
+	uint64_t start = mach_absolute_time();
+	kern_return_t answer = IOSurfaceLock(s, 0, NULL);
+	uint64_t end = mach_absolute_time();
+	if (answer == KERN_SUCCESS)
+		IOSurfaceUnlock(s, 0, NULL);
+	[cb waitUntilCompleted];
+	bool pass = answer == KERN_SUCCESS && ms(start, end) < 100 && end < signalled &&
+	            cb.status == MTLCommandBufferStatusCompleted;
+	printf("%s %-50s lock read-write: 0x%x, took %6.1f ms, returned %6.1f ms before the signal\n",
+	       pass ? "PASS" : "FAIL", name, answer, ms(start, end), ms(end, signalled));
+	p->failures += !pass;
+	CFRelease(s);
+}
+
 // A writing buffer completes, then another process reads the surface with no lock: information,
 // counted neither way.
 static void unlockedCase(Probe *p)
 {
 	IOSurfaceRef s = newSurface();
-	id<MTLCommandBuffer> cb = encode(p, s, kCompute);
+	id<MTLCommandBuffer> cb = encode(p, s, kCompute, nil);
 	[cb commit];
 	[cb waitUntilCompleted];
 	ChildResult r = runChild(p->self, IOSurfaceGetID(s), 3, kGpuPixel);
@@ -344,7 +398,7 @@ static void seedCase(Probe *p)
 {
 	IOSurfaceRef s = newSurface();
 	uint32_t before = IOSurfaceGetSeed(s);
-	id<MTLCommandBuffer> cb = encode(p, s, kCompute);
+	id<MTLCommandBuffer> cb = encode(p, s, kCompute, nil);
 	[cb commit];
 	[cb waitUntilCompleted];
 	uint32_t after = IOSurfaceGetSeed(s);
@@ -418,7 +472,7 @@ int main(int argc, char **argv)
 		p->n = 2000;
 		for (int i = 0; i < 4; i++) {
 			IOSurfaceRef s = newSurface();
-			id<MTLCommandBuffer> cb = encode(p, s, kCompute);
+			id<MTLCommandBuffer> cb = encode(p, s, kCompute, nil);
 			uint64_t t0 = mach_absolute_time();
 			[cb commit];
 			[cb waitUntilCompleted];
@@ -444,7 +498,14 @@ int main(int argc, char **argv)
 		lockCase(p, "write, the committing process, once scheduled", kCompute, kScheduled, true,
 		         1, kWaits);
 		lockCase(p, "read, another process", kRead, kCommit, false, 0, kAtOnce);
-		lockCase(p, "read, another process", kRead, kCommit, false, 1, kAtOnce);
+		lockCase(p, "read, another process", kRead, kCommit, false, 1, kReadLocks);
+		lockCase(p, "read, the committing process, once scheduled", kRead, kScheduled, true, 1,
+		         kReadLocks);
+		// What the AMD and the Intel answer is not measured: either passes there.
+		lockCase(p, "read, another process", kRead, kCommit, false, 4,
+		         kReadLocks == kWaits ? kWaits : kEither);
+		eventCase(p, "read behind an event", false);
+		eventCase(p, "read behind a buffer that waits for an event", true);
 		unlockedCase(p);
 		seedCase(p);
 		printf("%s\n", p->failures == 0 ? "LOCK OK" : "LOCK FAIL");
