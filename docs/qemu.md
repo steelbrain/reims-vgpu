@@ -1950,7 +1950,10 @@ cameras as such a `usb-host` device, the last of the VM's
 **Measured** with the setting, a made-up camera of 1280x720 MJPEG at 30 frames a
 second and macOS 26: an x86-64 guest had it within a second of `--webcam
 default` on a running VM and from a start, and an arm64 guest from its start.
-Photo Booth showed its pictures in both.
+Photo Booth showed its pictures in both. **Not tried**: pulling the camera out of
+a running VM and plugging it back in, two cameras of one model, and a camera
+another VM or a program uses, which unit tests cover alone; recording a video
+from one; a Windows host; and other macOS releases.
 
 **Unknown**: a camera in a guest on a Windows host or in a macOS release other
 than 26, and a video recorded from one. A VM on a Mac is given none:

@@ -299,7 +299,9 @@ fn pick(
 /// name one, and the process that gave it. It is the VM's claim on the camera ([`claimed`]).
 const CLAIM: &str = ".reims-ctl-webcam";
 
-/// The camera `vm`'s QEMU was given last, whether it runs or not.
+/// The camera `vm`'s QEMU was given last, whether it runs or not. Only Linux is asked to give a
+/// camera back to its driver (`usb::give_back`).
+#[cfg(not(windows))]
 pub fn last(vm: &Vm) -> Option<UsbDevice> {
     read_claim(&vm.dir).map(|(u, _)| u)
 }
