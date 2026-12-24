@@ -463,7 +463,8 @@ impl State {
 
     fn connect(&mut self, address: Address, shared: &Arc<Shared>) -> io::Result<()> {
         let mut link = (self.connect)()?;
-        link.write.write_all(&Order::Join(address, self.channels).bytes())?;
+        link.write
+            .write_all(&Order::Join(address, self.channels).bytes())?;
         self.stream += 1;
         let stream = self.stream;
         let read = std::mem::replace(&mut link.read, Box::new(io::empty()));
