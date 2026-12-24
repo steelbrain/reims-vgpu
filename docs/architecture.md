@@ -1051,7 +1051,9 @@ taken again at their addresses in another process.
   The finished save is then read as a load would carry it out, and refused where that would fail.
   Where the driver gives no import back at its address (Mesa's for Intel), a buffer over one is made
   again at another, and the save is refused while something of the guest's may hold the old one
-  (`graphics/decode/imports.rs`).
+  (`graphics/decode/imports.rs`). A shader that was bound the buffer may hold it only where its
+  code can keep an address it is given: the save asks the runtime that of each pipeline state the
+  buffer was bound with (`graphics/decode/escape.rs`).
 - **The rings meanwhile.** The host writes the guest's RAM, the rings' pages among it, before it asks
   for the device's state, which counts the rings. So nothing goes onto a completion ring between the
   quiesce and the end of the save: an event is owed instead (`Shared::post_event` in

@@ -1008,7 +1008,7 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
   64 MiB without a picture that a player can start at. That's rare: close it, and suspend again.
 - **On an Intel GPU, an app lets the GPU work on its own memory.** Intel's driver puts that memory
   at another address when the VM comes back. That's fine as long as only we know the address, but an
-  app can ask for it, or give the memory to a shader. Quit that app and suspend again. If you don't
+  app can ask for it, or run a shader that keeps it. Quit that app and suspend again. If you don't
   know which one it is, quit your apps one by one, or shut the VM down.
 - **An app keeps GPU commands that each choose their own shaders.** Metal calls them an indirect
   command buffer, and a game or a 3D app can use one. reims-ctl then says that an app uses graphics
