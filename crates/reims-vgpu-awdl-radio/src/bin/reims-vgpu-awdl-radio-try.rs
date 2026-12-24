@@ -584,7 +584,7 @@ mod unix {
         for number in number..number + 500 {
             send(&mut one, number, TWO);
         }
-        all(&mut two, Duration::from_millis(100));
+        // At once, with most of them still on their way.
         drop(one);
         let left = Instant::now();
         let (mut after, mut last) = (0, Duration::ZERO);
