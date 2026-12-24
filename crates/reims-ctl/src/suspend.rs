@@ -504,7 +504,7 @@ pub fn clear_cut_off(vm: &Vm, q: &mut Qmp) {
 
 /// A stop of `vm` while a suspend of it is under way: waits for the suspend, which ends the VM once
 /// it is saved. An error where the VM could not be saved, and runs on.
-pub fn end_with(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
+pub fn end_with(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<runtime::Off> {
     progress(
         "it is being suspended, and turns off by itself once it is saved: waiting for that (stop \
          --force gives the save up and turns it off now)",
@@ -516,12 +516,12 @@ pub fn end_with(vm: &Vm, progress: &mut dyn FnMut(&str)) -> Result<()> {
     if runtime::running(vm) {
         bail!("{name} was not suspended, and runs on: stop it again to shut it down");
     }
-    progress(if saved(vm) {
-        "suspended"
-    } else {
-        "it is off, but was not saved: what was unsaved in its open apps is lost"
-    });
-    Ok(())
+    if saved(vm) {
+        progress("suspended");
+        return Ok(runtime::Off::Shut);
+    }
+    progress("it is off, but was not saved: what was unsaved in its open apps is lost");
+    Ok(runtime::Off::Cut)
 }
 
 /// A forced stop of `vm` while a suspend of it is under way: the suspend is asked to give its save

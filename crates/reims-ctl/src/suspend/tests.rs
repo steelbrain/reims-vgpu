@@ -642,8 +642,9 @@ fn a_stop_waits_for_the_suspend_under_way() {
         }
     });
     let mut said = Vec::new();
-    end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
+    let off = end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
     ends.join().unwrap();
+    assert_eq!(off, runtime::Off::Shut);
     assert!(!under_way(&vm));
     assert!(said[0].starts_with("it is being suspended, and turns off by itself once it is saved"));
     assert_eq!(said[1..], ["suspended"]);
@@ -651,7 +652,8 @@ fn a_stop_waits_for_the_suspend_under_way() {
     // One whose VM ended with nothing saved, as a forced stop from elsewhere ends it.
     std::fs::remove_dir(vm.dir.join(DIR)).unwrap();
     said.clear();
-    end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
+    let off = end_with(&vm, &mut |s| said.push(s.to_string())).unwrap();
+    assert_eq!(off, runtime::Off::Cut);
     assert_eq!(
         said[1..],
         ["it is off, but was not saved: what was unsaved in its open apps is lost"]

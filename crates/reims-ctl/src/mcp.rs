@@ -1715,7 +1715,8 @@ impl Server {
         // Time to reach macOS, however short the wait.
         let limit = Duration::from_secs(wait.max(3));
         let (ended, said) = self.ctl(&["stop", &a.vm, "--timeout", "0"], limit, stop)?;
-        if ended == Some(false) {
+        // A stop that powered the VM off exits as a failure, and is one only where the VM runs on.
+        if ended == Some(false) && runtime::pid(&self.open(&a.vm)?).is_some() {
             bail!("{said}");
         }
         let state = self.list(Some(&a.vm))?;
@@ -2870,6 +2871,37 @@ mod tests {
         };
         let said = server.stop(&off, &|| false).unwrap();
         assert_eq!(said[0]["text"], "nothing to shut down\nmac: suspended");
+    }
+
+    /// A stop that had to cut the VM's power exits as no other does, and the VM is off: the tool
+    /// says what it said and the state, and is no error.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_that_cut_the_power_is_done() {
+        let env = Env::new("mcp-stop-cut");
+        let vm = register(&env, "mac");
+        let mut qemu = runtime::test_qemu(&vm.pidfile(), 60);
+        let ctl = env.root.join("ctl");
+        let script = format!(
+            "#!/bin/sh\ntest \"$1\" = list && echo '[{{\"name\":\"mac\",\"state\":\"stopped\"}}]' \
+             && exit\nkill -9 {}\nsleep 1\necho powered off\nexit 3\n",
+            qemu.id()
+        );
+        std::fs::write(&ctl, script).unwrap();
+        crate::os::set_mode(&ctl, 0o755).unwrap();
+        let reaped = std::thread::spawn(move || qemu.wait());
+        let server = Server {
+            ctl,
+            ..server(&["mac"])
+        };
+        let asked = Stop {
+            vm: "mac".into(),
+            wait: None,
+            discard_unsaved: false,
+        };
+        let said = server.stop(&asked, &|| false);
+        reaped.join().unwrap().unwrap();
+        assert_eq!(said.unwrap()[0]["text"], "powered off\nmac: stopped");
     }
 
     /// An action that fails on a paused VM says that it is paused and what to do. The error of one

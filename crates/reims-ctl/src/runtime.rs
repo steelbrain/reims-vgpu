@@ -3623,6 +3623,15 @@ pub fn retry_after(how: Option<RamRefused>, tries: u32) -> Option<Duration> {
 /// ([`retry_after`]).
 pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 
+/// How a [`stop`] left the VM off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Off {
+    /// macOS shut down, or the VM was off, or its state is saved ([`crate::suspend`]).
+    Shut,
+    /// Its power was cut: macOS did not shut down.
+    Cut,
+}
+
 /// Stops the VM: macOS's Control-Option-Command-Power on the USB keyboard ("quit all apps, then
 /// shut down", which asks about unsaved documents), then, a third of `timeout` in, the machine's
 /// power button (ACPI's on q35) and the guest's stop request ([`request_stop`]), and at `timeout` a
@@ -3676,6 +3685,9 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// ([`resume`]), and is then asked to. Where its state was already whole it is powered off, and
 /// stays suspended.
 ///
+/// Where it ends the VM without macOS having shut down, it says so ([`Off::Cut`]), which
+/// `reims-ctl stop` exits with a status of its own for.
+///
 /// Stopped or not, the markers that keep the host's usbmuxd off the VM's iOS devices go where no
 /// running VM has them, and the host's drivers take the USB devices that a QEMU that had to be
 /// killed gave no driver back ([`crate::usb::let_go`]).
@@ -3684,7 +3696,7 @@ pub fn stop(
     force: bool,
     timeout: Option<Duration>,
     progress: impl FnMut(&str),
-) -> Result<()> {
+) -> Result<Off> {
     let mut progress = progress;
     let saving = running(vm) && crate::suspend::under_way(vm);
     if saving && !force {
@@ -3715,10 +3727,10 @@ fn stop_qemu(
     force: bool,
     timeout: Option<Duration>,
     mut progress: impl FnMut(&str),
-) -> Result<()> {
+) -> Result<Off> {
     let Some(p) = pid(vm) else {
         progress("not running");
-        return Ok(());
+        return Ok(Off::Shut);
     };
     let sock = vm.qmp_socket();
     let first_boot = !force && crate::first_boot::left(vm);
@@ -3735,12 +3747,12 @@ fn stop_qemu(
             bail!(unreachable(vm));
         }
         progress("shut down");
-        return Ok(());
+        return Ok(Off::Shut);
     }
     if !force && crate::suspend::cut_off(vm) && matches!(paused(vm, PAUSE_WAIT), Ok(Some(_))) {
         if crate::suspend::saved(vm) {
             progress("it is suspended, its state whole: ending its QEMU");
-            return power_off(vm, p, &mut progress);
+            return power_off(vm, p, &mut progress).map(|()| Off::Shut);
         }
         progress("a suspend of it was cut off, and its guest stands still: resuming it first");
         if let Err(e) = resume(vm) {
@@ -3760,7 +3772,7 @@ fn stop_qemu(
     };
     if !force && !first_boot && failed()? {
         progress(FAILED);
-        return power_off(vm, p, &mut progress);
+        return power_off(vm, p, &mut progress).map(|()| Off::Cut);
     }
     if !force && !first_boot {
         let chord: Vec<_> = ["ctrl", "alt", "meta_l", "power"]
@@ -3799,7 +3811,7 @@ fn stop_qemu(
             }
             if wait_gone(p, ASK_AGAIN) {
                 progress("shut down");
-                return Ok(());
+                return Ok(Off::Shut);
             }
         };
         unasked = asked.is_none();
@@ -3817,7 +3829,7 @@ fn stop_qemu(
             }
             if !alive(p) {
                 progress("shut down");
-                return Ok(());
+                return Ok(Off::Shut);
             }
             if timeout.is_none() && looked.elapsed() >= PAUSE_LOOK {
                 if failed()? {
@@ -3868,7 +3880,7 @@ fn stop_qemu(
         _ if !force => progress(NO_SHUTDOWN),
         _ => {}
     }
-    power_off(vm, p, &mut progress)
+    power_off(vm, p, &mut progress).map(|()| Off::Cut)
 }
 
 /// Ends `vm` as the user's session ends or the computer shuts down: macOS is shut down as a stop
@@ -3883,7 +3895,7 @@ pub fn end_with_session(vm: &Vm, within: Duration, progress: impl FnMut(&str)) -
         Ok(Some(_)) => false,
         Ok(None) => !no_macos_yet(vm),
     };
-    stop(vm, !answers, Some(within), progress)
+    stop(vm, !answers, Some(within), progress).map(|_| ())
 }
 
 /// Whether the running `vm` has no macOS up that could shut down: its graphics driver has not
@@ -8005,7 +8017,7 @@ mod tests {
 
     /// A stop of `vm` with no timeout, on a thread of its own, within 10 s: a stop that waits for
     /// good would hold the test (its test QEMU, a child not reaped, never leaves the process table).
-    fn bounded(vm: &Vm) -> Result<(), String> {
+    fn bounded(vm: &Vm) -> Result<Off, String> {
         let (tx, rx) = std::sync::mpsc::channel();
         let vm = vm.clone();
         std::thread::spawn(move || {
@@ -8088,7 +8100,8 @@ mod tests {
         let f = FakeQemu::new("stilllimit", "paused", false);
         let mut steps = Vec::new();
         let timeout = Some(Duration::from_millis(400));
-        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        let off = stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(off, Off::Cut);
         assert_eq!(steps[steps.len() - 2..], [STOOD_STILL, "powered off"]);
     }
 
@@ -8188,7 +8201,8 @@ mod tests {
         for timeout in [Some(Duration::from_secs(60)), None] {
             let f = FakeQemu::new("stop-failed", "internal-error", false);
             let mut steps = Vec::new();
-            stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+            let off = stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+            assert_eq!(off, Off::Cut);
             assert_eq!(steps, [FAILED, "powered off"]);
             assert_eq!(f.commands(), ["query-status", "quit"]);
         }
@@ -8226,8 +8240,9 @@ mod tests {
             let _ = qemu.wait();
         });
         let mut steps = Vec::new();
-        stop(&f.vm, false, Some(timeout), |s| steps.push(s.to_string())).unwrap();
+        let off = stop(&f.vm, false, Some(timeout), |s| steps.push(s.to_string())).unwrap();
         guest.join().unwrap();
+        assert_eq!(off, Off::Shut);
         assert_eq!(steps.last().unwrap(), "shut down", "{steps:?}");
         assert_eq!(steps.iter().filter(|s| *s == KEYS_SENT).count(), 1);
         // Said once, however often it asked.
@@ -8400,7 +8415,8 @@ mod tests {
 
         let f = FakeQemu::new("requested", "running", false);
         let mut steps = Vec::new();
-        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        let off = stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(off, Off::Cut);
         assert_eq!(steps, [keys, button, REQUESTED, NO_SHUTDOWN, "powered off"]);
         assert_eq!(
             f.commands(),

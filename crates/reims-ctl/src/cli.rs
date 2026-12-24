@@ -645,6 +645,19 @@ family: Core i5 and i7 are named at 2 to 8 CPUs, Core i9 at 5 to 8, Core i3 at 2
 at 1 to 8. A VM of 9 to 16 CPUs shows as a 16-Core Intel Xeon W on every host, the one family \
 Apple named with 16 cores, and one of more says Unknown.";
 
+/// The status `reims-ctl stop` exits with where it powered the VM off though no `--force` asked for
+/// that: a script tells it from macOS's own shutdown, 0, and from a stop that failed, 1 (clap's
+/// own is 2).
+const POWERED_OFF: i32 = 3;
+
+/// The status a stop that left its VM `off` exits with.
+fn stop_status(off: runtime::Off, force: bool) -> i32 {
+    match off {
+        runtime::Off::Cut if !force => POWERED_OFF,
+        _ => 0,
+    }
+}
+
 const STOP_HELP: &str = "\
 Stop presses Control-Option-Command-Power on the guest's keyboard at once, which quits macOS's \
 apps and shuts it down, asking about unsaved documents. Where the guest still runs a third of the \
@@ -654,6 +667,9 @@ the button, as Setup Assistant does. At the timeout stop powers the VM off. With
 asks nothing of the drivers, and waits for the guest; where the guest stands still, as on a full \
 disk, it powers nothing off and says why. A VM that this computer's hypervisor could not go on with \
 can't run on, so stop powers it off at once, whatever the timeout.
+
+Stop exits with 0 once macOS has shut down, and with 3 where it powered the VM off instead, unless \
+--force asked for that.
 
 A VM that is being suspended turns off by itself once it is saved, and stop waits for that. \
 --force gives the save up and turns the VM off at once.
@@ -1699,7 +1715,8 @@ pub fn main(cli: Cli) -> Result<i32> {
         } => {
             let vm = Registry::load()?.open(&name)?;
             let t = timeout.map_or(vm.config.stop_timeout(), vm::stop_timeout);
-            runtime::stop(&vm, force, t, |s| println!("{name}: {s}"))?;
+            let off = runtime::stop(&vm, force, t, |s| println!("{name}: {s}"))?;
+            return Ok(stop_status(off, force));
         }
         Cmd::Resume { name } => println!("{}", runtime::resume(&Registry::load()?.open(&name)?)?),
         Cmd::Displays {
@@ -4275,6 +4292,15 @@ fn plural(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
     use crate::testenv::Env;
+
+    /// A script tells a stop that cut the VM's power, unasked, from one macOS shut down for.
+    #[test]
+    fn a_stop_that_cut_the_power_unasked_exits_with_3() {
+        use runtime::Off;
+        assert_eq!(stop_status(Off::Shut, false), 0);
+        assert_eq!(stop_status(Off::Cut, false), 3);
+        assert_eq!(stop_status(Off::Cut, true), 0);
+    }
 
     /// An arm64 VM whose first boot is left stands stopped for that in `list --json`, not for a
     /// crash, which its log alone tells of; any other VM for what its log tells.

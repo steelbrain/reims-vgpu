@@ -1809,8 +1809,11 @@ impl App {
         }
         let timeout = vm.config.stop_timeout();
         self.spawn(&vm.config.name.clone(), "shutting down", move |p| {
-            runtime::stop(&vm, false, timeout, |s| p(s))?;
-            let s = format!("{}: stopped", vm.name());
+            let how = match runtime::stop(&vm, false, timeout, |s| p(s))? {
+                runtime::Off::Shut => "stopped",
+                runtime::Off::Cut => "powered off: macOS did not shut down",
+            };
+            let s = format!("{}: {how}", vm.name());
             Ok(Said::stating(s, vm.name(), None))
         });
     }
