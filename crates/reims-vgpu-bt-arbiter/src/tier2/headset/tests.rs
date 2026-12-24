@@ -135,7 +135,7 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
         (0x1405, &[], None),
     ];
     for (opcode, more, brings) in commands {
-        let params = [&[lo, hi], *more].concat();
+        let params = [&[lo, hi][..], *more].concat();
         let heard = c.command(*opcode, &params);
         if let Some(code) = brings {
             let e = event(&heard, *code);
@@ -178,7 +178,7 @@ fn a_guest_pairs_the_headset_and_starts_its_stream() {
     let sdp = c.open(handle, SDP, 0x0051);
     let sink = [0x35, 3, 0x19, 0x11, 0x0b, 2, 0];
     let all = [0x35, 5, 0x0a, 0, 0, 0xff, 0xff, 0];
-    let ask = [&[0x06, 0, 1, 0, 15], &sink[..], &all[..]].concat();
+    let ask = [&[0x06, 0, 1, 0, 15][..], &sink, &all].concat();
     let got = c.ask(handle, sdp, &ask);
     assert_eq!((got.len(), got[0].0, got[0].1[0]), (1, 0x0051, 0x07));
     let stream = [0x35, 6, 0x19, 1, 0, 0x09, 0, 0x19];

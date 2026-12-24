@@ -55,7 +55,7 @@ pub fn answer(
     // A Command Complete naming the link, with `more` after its handle.
     let of_link = |more: &[u8]| {
         let status = if linked { 0 } else { hci::UNKNOWN_CONNECTION };
-        complete(&[&[status, lo, hi], more].concat())
+        complete(&[&[status, lo, hi][..], more].concat())
     };
     match opcode {
         // Writes of BR/EDR settings the host owns, which a controller takes and keeps no answer
