@@ -3,6 +3,7 @@ use crate::arbiter::{Config, End, PREEMPTED, Stack};
 use crate::hci;
 use crate::rig::{Rig, count, entry, ext_create, ext_scan, legacy_scan};
 use crate::virt::{Caps, Frame, Peer};
+use reims_vgpu_wireless::bluetooth::sharing;
 
 /// The guest's identity: a static random address.
 const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
@@ -440,7 +441,7 @@ fn r_scans_with_the_legacy_commands_where_its_extended_ones_fail() {
     assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
 }
 
-/// A macOS guest told of extended advertising scans with the extended commands and leaves its LE
+/// A macOS guest that uses advertising sets scans with the extended commands and leaves its LE
 /// event mask at the subevents 1 to 5. It gets the extended reports all the same, as macOS relies
 /// on; the host, whose mask leaves them out, gets none. A guest that scans with the legacy
 /// commands gets the legacy form alone.
@@ -449,6 +450,8 @@ fn a_guest_hears_in_the_form_it_scans_in_whatever_its_mask() {
     for extended in [true, false] {
         let mut rig = rig(Caps::default());
         let mask = [0x1f, 0, 0, 0, 0, 0, 0, 0];
+        rig.a.attach_guest();
+        rig.put(Stack::Guest, &sharing::hello(GUEST, extended));
         assert_eq!(rig.host(0x2001, &mask), vec![0]);
         assert_eq!(rig.send(Stack::Guest, 0x2001, &mask), vec![0]);
         assert_eq!(rig.host(0x2041, &ext_scan(0, 0, false)), vec![0]);

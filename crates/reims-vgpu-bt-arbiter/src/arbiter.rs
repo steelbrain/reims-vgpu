@@ -575,6 +575,9 @@ pub struct Arbiter {
     hello_due: bool,
     /// The identity the attached guest's model named, until the guest goes.
     named: Option<[u8; 6]>,
+    /// Whether the attached guest's model named it as one that uses advertising sets, until the
+    /// guest goes ([`Arbiter::guest_uses_sets`]).
+    uses_sets: bool,
 }
 
 impl Arbiter {
@@ -642,6 +645,7 @@ impl Arbiter {
             host_leaves: false,
             hello_due: false,
             named: None,
+            uses_sets: false,
             resets: PerStack::both(None),
             classic: classic::Classic::new(config.owners),
             bredr: bredr_state::BredrState::default(),
@@ -796,6 +800,7 @@ impl Arbiter {
             if command.opcode == sharing::HELLO {
                 // The model's, never the guest's: it names the guest's identity, unanswered.
                 self.named = sharing::named(&command.params);
+                self.guest_uses_sets(sharing::named_with_sets(&command.params));
                 return;
             }
         }
@@ -1030,6 +1035,7 @@ impl Arbiter {
     /// are made to R's sizes, and R's LE event mask is given the events the arbiter routes by.
     fn ready_up(&mut self, mut claims: Option<Claims>) {
         if let Some(c) = claims.as_mut() {
+            c.uses_sets = self.uses_sets;
             if drv::narrowband(self.driver.alts()) {
                 c.narrowband();
             }

@@ -1,10 +1,10 @@
 use super::{
-    COMPANIES, Claims, ENHANCED_SETUP, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY, GUEST_SCO, PAGES,
-    advertising, company, csr_clone,
+    COMPANIES, Claims, ENHANCED_SETUP, EXTENDED, GUEST_BREDR, GUEST_CLASSIC, GUEST_INQUIRY,
+    GUEST_SCO, PAGES, advertising, company, csr_clone,
 };
 use crate::arbiter::Stack;
 use crate::bits;
-use crate::hci::{self, Command, u8_at};
+use crate::hci::{self, Command};
 use reims_vgpu_wireless::bluetooth::sharing;
 
 /// A version answer: HCI version, revision, LMP version (the HCI one again), company and LMP
@@ -431,14 +431,13 @@ fn the_guest_is_told_an_le_feature_with_its_commands_alone() {
         ..Claims::default()
     };
     let told = whole.answer(Stack::Guest, &read).unwrap();
-    assert_eq!(told, [0, 0x4d, 0x94, 0x01, 0x08, 0, 0, 0, 0]);
+    assert_eq!(told, [0, 0x4d, 0x84, 0x01, 0x08, 0, 0, 0, 0]);
 }
 
 /// The guest is told no LE feature whose events a macOS guest's LE event mask, the subevents 1
 /// to 5, leaves out, nor a command of one: the connection parameters request, the data packet
-/// length extension, the extended filter policies, the 2M and Coded PHYs and channel selection
-/// algorithm #2. The host is told all of them. Extended advertising it is told with its commands,
-/// where it has a share of R's sets, and neither where it has none.
+/// length extension, the extended filter policies, the 2M and Coded PHYs, extended advertising
+/// and channel selection algorithm #2. The host is told all of them.
 #[test]
 fn the_guest_is_told_no_le_feature_whose_events_macos_does_not_ask_for() {
     let all = Claims {
@@ -456,23 +455,66 @@ fn the_guest_is_told_no_le_feature_whose_events_macos_does_not_ask_for() {
         u64::from_le_bytes(told[1..].try_into().unwrap())
     };
     assert_eq!(of(Stack::Host), u64::MAX);
-    for bit in [1, 5, 7, 8, 11, 13, 14] {
+    for bit in [1, 5, 7, 8, 11, 12, 13, 14] {
         assert_eq!(of(Stack::Guest) & (1_u64 << bit), 0, "feature {bit}");
     }
     let told = all.commands_for(Stack::Guest);
-    for op in [
-        0x2020, 0x2021, 0x2022, 0x2023, 0x2024, 0x202f, 0x2030, 0x2031, 0x2032,
-    ] {
+    let others = [
+        0x2020, 0x2021, 0x2022, 0x2023, 0x2024, 0x202f, 0x2030, 0x2031, 0x2032, 0x2041, 0x2042,
+        0x2043,
+    ];
+    for op in others.into_iter().chain(0x2035..=0x203d_u16) {
         assert!(!bits::has(&told, op), "{op:#06x}");
         assert!(bits::has(&all.commands_for(Stack::Host), op), "{op:#06x}");
     }
-    let one = Claims { sets: 1, ..all };
-    let without = one.answer(Stack::Guest, &read).unwrap();
-    assert_eq!(of(Stack::Guest) & (1 << 12), 1 << 12);
-    assert_eq!(u8_at(&without, 2) & 0x10, 0);
-    for op in (0x2035..=0x203d_u16).chain(0x2041..=0x2043) {
-        assert!(bits::has(&told, op), "{op:#06x}");
-        assert!(!bits::has(&one.commands_for(Stack::Guest), op), "{op:#06x}");
+}
+
+/// A guest that uses advertising sets is told of LE Extended Advertising with all of its commands,
+/// and of nothing else beside what every guest is told; and of none of it where R lacks one of the
+/// commands or has no set for the guest, where the count written down for reims-ctl is 0 too.
+#[test]
+fn a_guest_that_uses_advertising_sets_is_told_all_of_extended_advertising_or_none() {
+    let all = Claims {
+        le_features: [0xff; 8],
+        commands: [0xff; 64],
+        sets: 4,
+        ..Claims::default()
+    };
+    let told = |claims: &Claims, uses_sets| {
+        let claims = Claims {
+            uses_sets,
+            ..claims.clone()
+        };
+        let read = Command {
+            opcode: 0x2003,
+            params: Vec::new(),
+        };
+        let features = claims.answer(Stack::Guest, &read).unwrap();
+        let features = u64::from_le_bytes(features[1..].try_into().unwrap());
+        (features, claims.commands_for(Stack::Guest))
+    };
+    let (features, mut commands) = told(&all, false);
+    for op in EXTENDED {
+        bits::set(&mut commands, op);
+    }
+    assert_eq!(told(&all, true), (features | 1 << 12, commands));
+    assert_eq!(all.guest_sets(), 3);
+    let one = Claims {
+        sets: 1,
+        ..all.clone()
+    };
+    let without = Claims {
+        le_features: [0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        ..all.clone()
+    };
+    let lacking = EXTENDED.map(|op| {
+        let mut claims = all.clone();
+        claims.clear(op);
+        claims
+    });
+    for claims in lacking.iter().chain([&one, &without]) {
+        assert_eq!(told(claims, true), told(claims, false));
+        assert_eq!(claims.guest_sets(), 0);
     }
 }
 

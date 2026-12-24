@@ -43,8 +43,8 @@ pub fn record(address: Address) -> String {
 }
 
 /// The bytes of [`GUEST_SETS`]: the adapter's `address` as [`record`] writes it, a space, and
-/// `sets`, how many advertising sets a guest gets on it: 0 where it has no LE extended
-/// advertising. Every user may read it too: reims-ctl has macOS use extended advertising only on
+/// `sets`, how many advertising sets a guest that uses them gets on it: 0 where the guest is not
+/// told of LE Extended Advertising there. Every user may read it too: reims-ctl has macOS use extended advertising only on
 /// an adapter that has a set for the guest, as macOS scans over LE no more where it finds none.
 pub fn guest_sets(address: Address, sets: u8) -> String {
     format!("{} {sets}\n", record(address).trim_end())

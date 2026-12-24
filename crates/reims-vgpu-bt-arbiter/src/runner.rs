@@ -19,8 +19,8 @@
 //! that fails is counted ([`RECORDS_UNSAVED`]) and made again at their next change. The records
 //! hold the guests' and the shared link keys whole: none of the file's bytes is ever logged.
 //!
-//! Once the arbiter's init of R ended, the runner writes how many advertising sets a guest gets
-//! on R to the file [`Ends::guest_sets`] names, where one is given and it says otherwise
+//! Once the arbiter's init of R ended, the runner writes how many advertising sets a guest that uses
+//! them gets on R to the file [`Ends::guest_sets`] names, where one is given and it says otherwise
 //! ([`chosen::guest_sets`]); where that fails, counted ([`SETS_UNSAVED`]), A runs on.
 //!
 //! G's end is one guest's stream at a time, each taken from the guests' listening UNIX socket
@@ -82,7 +82,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::arbiter::{Arbiter, End, Stack};
+use crate::arbiter::{Arbiter, End};
 use crate::chosen;
 use crate::claims::Claims;
 use crate::records::Records;
@@ -485,10 +485,11 @@ fn save_records(a: &mut Arbiter, path: &Path) {
     }
 }
 
-/// Writes how many advertising sets a guest gets on R, `known`, to the file at `path`, where it
-/// does not say so already; nothing where R gave no address.
+/// Writes how many advertising sets a guest that uses them gets on R, `known`, to the file at
+/// `path`, where it does not say so already; nothing where R gave no address. It is 0 wherever such
+/// a guest is not told of LE Extended Advertising ([`Claims::guest_sets`]).
 fn save_guest_sets(known: &Claims, path: &Path) -> io::Result<()> {
-    let text = chosen::guest_sets(known.address, known.sets_for(Stack::Guest));
+    let text = chosen::guest_sets(known.address, known.guest_sets());
     let says = fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes());
     if says || !chosen::is_address(known.address) {
         return Ok(());

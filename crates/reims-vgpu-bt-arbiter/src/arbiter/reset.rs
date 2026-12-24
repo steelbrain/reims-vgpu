@@ -152,10 +152,21 @@ impl Arbiter {
     /// A guest attached: its model's first command may name the guest's LE identity
     /// ([`HELLO`](reims_vgpu_wireless::bluetooth::sharing::HELLO)), which the arbiter takes and
     /// never answers; the guest's identity is then that one, until the guest goes, and else
-    /// [`super::Config::guest_address`].
+    /// [`super::Config::guest_address`]. It says too whether the guest uses advertising sets.
     pub fn attach_guest(&mut self) {
         self.hello_due = true;
         self.named = None;
+        self.guest_uses_sets(false);
+    }
+
+    /// The attached guest uses advertising sets where `on`: it is told of LE Extended Advertising
+    /// ([`crate::claims::Claims::uses_sets`]), and has its events whatever its mask
+    /// ([`Arbiter::deliver_le`]).
+    pub(super) fn guest_uses_sets(&mut self, on: bool) {
+        self.uses_sets = on;
+        if let Some(claims) = self.claims.as_mut() {
+            claims.uses_sets = on;
+        }
     }
 
     /// The guest's identity: the one its model named, else the configured one.
@@ -168,6 +179,7 @@ impl Arbiter {
         self.detached = true;
         self.hello_due = false;
         self.named = None;
+        self.guest_uses_sets(false);
         *self.splitters.get_mut(End::Guest) = Splitter::new(Limits::SPEC);
         self.out.get_mut(End::Guest).clear();
         self.queued.guest.clear();

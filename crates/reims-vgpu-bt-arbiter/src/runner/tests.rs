@@ -22,10 +22,11 @@ use reims_vgpu_wireless::bluetooth::sharing;
 use super::{
     Death, Ends, GUEST_CLOSED, GUEST_NOT_OWNER, GUEST_REFUSED, HOST_DOWN, LINKS_LEFT,
     RANDOM_UNREAD, RECORDS_REPLACED, RECORDS_UNSAVED, SETS_UNSAVED, SWITCH_UNREAD, load_records,
-    run, save_records, socket_owner, write_out,
+    run, save_guest_sets, save_records, socket_owner, write_out,
 };
 use crate::arbiter::{Arbiter, Config, End, Stack};
 use crate::chosen;
+use crate::claims::Claims;
 use crate::hci::{self, Command, Event};
 use crate::records::{LinkKey, Records, Shared};
 use crate::rig::Rig;
@@ -719,9 +720,9 @@ fn the_records_file_is_made_at_start_and_read_back_at_the_next() {
     assert_eq!(held[1], held[0], "the second run loaded them");
 }
 
-/// How many advertising sets a guest gets on R is in the file once the arbiter knows R, readable
-/// by every user: all but the host's one, and 0 where R has no extended advertising. The next
-/// run's R is told over the last one's.
+/// How many advertising sets a guest that uses them gets on R is in the file once the arbiter knows
+/// R, readable by every user: all but the host's one, and 0 where R has no extended advertising.
+/// The next run's R is told over the last one's.
 #[test]
 fn a_guests_advertising_sets_are_written_down() {
     let dir = Dir::new();
@@ -753,6 +754,28 @@ fn a_guests_advertising_sets_are_written_down() {
     }
     let meta = std::fs::metadata(&file).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o644);
+}
+
+/// The file says 0 of an R that has sets and lacks LE Extended Create Connection: a guest that uses
+/// sets is told of no extended advertising there, so its macOS is not to be given the boot argument
+/// for it.
+#[test]
+fn an_adapter_without_all_of_extended_advertising_is_written_down_with_no_sets() {
+    let dir = Dir::new();
+    let file = dir.0.join(chosen::GUEST_SETS);
+    let mut known = Claims {
+        address: [0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f],
+        le_features: [0xff; 8],
+        commands: [0xff; 64],
+        sets: 12,
+        ..Claims::default()
+    };
+    for sets in [11, 0] {
+        save_guest_sets(&known, &file).unwrap();
+        let says = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(says, chosen::guest_sets(known.address, sets));
+        known.clear(0x2043);
+    }
 }
 
 /// The guests' keys outlive A: a guest's claim with its key, and a key the guest and the host

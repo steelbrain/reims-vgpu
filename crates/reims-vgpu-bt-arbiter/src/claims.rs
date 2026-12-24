@@ -19,7 +19,8 @@
 //!   accepts and pairing replies, its inquiries and remote name requests, its synchronous
 //!   links' setups and accepts where it has a share of R's SCO buffers, and the commands on a
 //!   link of its own; and only of the features whose commands it is told, LE's
-//!   (`GUEST_LE_FEATURES`) and BR/EDR's (`GUEST_LMP_FEATURES`).
+//!   (`GUEST_LE_FEATURES`) and BR/EDR's (`GUEST_LMP_FEATURES`). LE Extended Advertising it is
+//!   told of only where its model named it as a guest that uses it ([`Claims::uses_sets`]).
 //!
 //! Everything here has a fixed size: three feature pages and the specification's 64 octets of
 //! supported commands.
@@ -344,12 +345,16 @@ pub(crate) const GUEST_SCO: [u16; 5] = [
     0x043e, // Enhanced Accept Synchronous Connection Request
 ];
 
-/// The commands the guest is told R has where it shares R's advertising sets: legacy
-/// advertising's, which the arbiter carries on a set of the guest's, and those of extended
-/// advertising ([`GUEST_LE_FEATURES`]), its scan and its connections among them.
-const GUEST_ADVERTISING: [u16; 16] = [
-    0x2006, 0x2008, 0x2009, 0x200a, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c,
-    0x203d, 0x2041, 0x2042, 0x2043,
+/// The advertising commands the guest is told R has where it shares R's advertising sets: legacy
+/// advertising's, which the arbiter carries on a set of the guest's. A guest that uses the sets
+/// itself is told [`EXTENDED`] too; the arbiter takes those from any guest all the same.
+const GUEST_ADVERTISING: [u16; 4] = [0x2006, 0x2008, 0x2009, 0x200a];
+
+/// The commands of LE Extended Advertising ([`GUEST_LE_FEATURES`]), its scan and its connections
+/// among them, which a guest is told all together with the feature or not at all
+/// ([`Claims::guest_sets`]).
+const EXTENDED: [u16; 12] = [
+    0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d, 0x2041, 0x2042, 0x2043,
 ];
 
 /// The LE features the guest is told where R has them, each by its bit (volume 6, part B, 4.6)
@@ -367,9 +372,11 @@ const GUEST_ADVERTISING: [u16; 16] = [
 /// guest was told an LE pool of no packets then too, so which of the two held it is not known).
 /// The others left out are the connection parameters request (bit 1, LE Remote Connection Parameter
 /// Request), the extended scanning filter policies (bit 7, LE Directed Advertising Report) and
-/// channel selection algorithm #2 (bit 14, LE Channel Selection Algorithm). Link-layer privacy stays: a connection's completion comes
-/// in the form the mask asks for ([`crate::conn::for_mask`]). The guest's links are so at 1M, 27
-/// bytes a packet on the air, as an adapter of Bluetooth 4.0 has them.
+/// channel selection algorithm #2 (bit 14, LE Channel Selection Algorithm). Extended advertising's
+/// reports and ends (bit 12) go to a guest that uses it whatever its mask. Link-layer privacy stays:
+/// a connection's completion comes in the form the mask asks for ([`crate::conn::for_mask`]). The
+/// guest's links are so at 1M, 27 bytes a packet on the air, as an adapter of Bluetooth 4.0 has
+/// them.
 const GUEST_LE_FEATURES: [(u8, &[u16]); 10] = [
     (0, &[0x2019, 0x201a, 0x201b]), // LE Encryption
     (2, &[]),                       // Extended Reject Indication
@@ -378,16 +385,9 @@ const GUEST_LE_FEATURES: [(u8, &[u16]); 10] = [
     (6, &[0x2027, 0x2028, 0x2029, 0x202a, 0x202d, 0x204e]),
     (9, &[]),  // Stable Modulation Index, transmitter
     (10, &[]), // Stable Modulation Index, receiver
-    // LE Extended Advertising. macOS 26 starts its advertiser on an adapter of this kind by the
-    // specification's sets alone, and needs a boot argument for that; without the feature it then
-    // neither advertises nor scans (measured on macOS 26.7.2).
-    (
-        12,
-        &[
-            0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b, 0x203c, 0x203d, 0x2041, 0x2042,
-            0x2043,
-        ],
-    ),
+    // LE Extended Advertising, of a guest that uses it alone. macOS 26 does with a boot argument;
+    // without the feature it then neither advertises nor scans (measured on macOS 26.7.2).
+    (12, &EXTENDED),
     (15, &[]), // LE Power Class 1
     (16, &[]), // Minimum Number of Used Channels Procedure
     (27, &[]), // Remote Public Key Validation
@@ -555,6 +555,9 @@ pub struct Claims {
     /// that claim them, the arbiter scans with the legacy commands, which such a chip takes
     /// beside its extended advertising.
     pub(crate) ext_scan: bool,
+    /// Whether the guest here now uses advertising sets, as its model said, which is not R's to
+    /// say: no other guest is told of LE Extended Advertising.
+    pub(crate) uses_sets: bool,
 }
 
 impl Default for Claims {
@@ -574,6 +577,7 @@ impl Default for Claims {
             sets: 0,
             max_advertising_data: [0; 2],
             ext_scan: false,
+            uses_sets: false,
         }
     }
 }
@@ -619,6 +623,16 @@ impl Claims {
         match stack {
             Stack::Host => self.sets.min(1),
             Stack::Guest => self.sets.saturating_sub(1),
+        }
+    }
+
+    /// The advertising sets a guest that uses them gets: its share of R's, and none where it is not
+    /// told of LE Extended Advertising all the same, as R lacks one of its commands ([`EXTENDED`]).
+    pub fn guest_sets(&self) -> u8 {
+        if EXTENDED.iter().all(|op| self.has(*op)) {
+            self.sets_for(Stack::Guest)
+        } else {
+            0
         }
     }
 
@@ -752,6 +766,11 @@ impl Claims {
                 } else {
                     &[]
                 };
+                let extended: &[u16] = if self.uses_sets && self.guest_sets() > 0 {
+                    EXTENDED.as_slice()
+                } else {
+                    &[]
+                };
                 let sco: &[u16] = if self.guest_sco() {
                     GUEST_SCO.as_slice()
                 } else {
@@ -761,7 +780,8 @@ impl Claims {
                     .iter()
                     .chain(&GUEST_CLASSIC)
                     .chain(&GUEST_INQUIRY)
-                    .chain(sco);
+                    .chain(sco)
+                    .chain(extended);
                 for &op in GUEST_COMMANDS.iter().chain(bredr).chain(advertising) {
                     if self.has(op) {
                         bits::set(&mut out, op);

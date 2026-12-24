@@ -6,6 +6,7 @@ use crate::arbiter::{
 use crate::hci::{self, Event};
 use crate::rig::{Rig, acl, count, ext_create, ext_scan, legacy_scan};
 use crate::virt::{Caps, Frame, Peer};
+use reims_vgpu_wireless::bluetooth::sharing;
 
 /// The guest's identity: a static random address.
 const GUEST: [u8; 6] = [0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0xcf];
@@ -31,6 +32,16 @@ fn with_identity(caps: Caps) -> Rig {
 /// As [`with_identity`], with both stacks asking for every LE event.
 fn rig(caps: Caps) -> Rig {
     let mut rig = with_identity(caps);
+    assert_eq!(rig.host(0x2001, &[0xff; 8]), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
+    rig
+}
+
+/// As [`rig`], the guest one whose model named it as a guest that uses advertising sets.
+fn rig_with_sets(caps: Caps) -> Rig {
+    let mut rig = with_identity(caps);
+    rig.a.attach_guest();
+    rig.put(Stack::Guest, &sharing::hello(GUEST, true));
     assert_eq!(rig.host(0x2001, &[0xff; 8]), vec![0]);
     assert_eq!(rig.send(Stack::Guest, 0x2001, &[0xff; 8]), vec![0]);
     rig
@@ -358,7 +369,7 @@ fn r12_the_guests_links_alone_go_under_rs_public_address() {
 /// as macOS sends it, data for a set it never made among it, answered as a radio answers it.
 #[test]
 fn a_guests_set_without_an_address_goes_under_the_guests_random_one() {
-    let mut rig = rig(Caps::default());
+    let mut rig = rig_with_sets(Caps::default());
     assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
     let params = [
         0x02, 0x10, 0, 0x30, 0, 0, 0x30, 0, 0, 0x07, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0x7f, 1, 0, 2,
@@ -388,7 +399,7 @@ fn a_guests_set_without_an_address_goes_under_the_guests_random_one() {
 /// guest's identity takes the guest's random address with a random own address type.
 #[test]
 fn a_guests_set_keeps_the_address_the_guest_gave_it() {
-    let mut rig = rig(Caps::default());
+    let mut rig = rig_with_sets(Caps::default());
     let on = [1, 1, 1, 0, 0, 0];
     let random = set_params(1, 0x0010, 1);
     assert_eq!(rig.send(Stack::Guest, 0x2036, &random), vec![0, 0]);
@@ -410,6 +421,35 @@ fn a_guests_set_keeps_the_address_the_guest_gave_it() {
         address,
     });
     assert_eq!(rig.r.air.log, sent.to_vec());
+}
+
+/// A guest its model did not name as one that uses advertising sets has the LE it had before there
+/// were such guests: its LE event mask holds, and R alone answers for a set with no address. So has
+/// the next guest after one that was named.
+#[test]
+fn a_guest_not_named_gets_no_more_than_its_mask_asks_for() {
+    let mut rig = rig_with_sets(Caps::default());
+    rig.a.detach_guest();
+    rig.settle();
+    rig.a.attach_guest();
+    rig.put(Stack::Guest, &sharing::hello(GUEST, false));
+    let features = rig.send(Stack::Guest, 0x2003, &[]);
+    assert_eq!(features[2] & 0x10, 0);
+    let mask = [0x1f, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(rig.send(Stack::Guest, 0x2001, &mask), vec![0]);
+    assert_eq!(rig.send(Stack::Guest, 0x2005, &GUEST_RANDOM), vec![0]);
+    let random = set_params(1, 0x0010, 1);
+    assert_eq!(rig.send(Stack::Guest, 0x2036, &random), vec![0, 0]);
+    let on = [1, 1, 1, 0, 0, 0];
+    assert_eq!(rig.send(Stack::Guest, 0x2039, &on), vec![0x12]);
+    let scan = ext_scan(1, 0, false);
+    assert_eq!(rig.send(Stack::Guest, 0x2041, &scan), vec![0]);
+    let scans = [1, 0, 0, 0, 0, 0];
+    assert_eq!(rig.send(Stack::Guest, 0x2042, &scans), vec![0]);
+    rig.r.air.peers.push(Peer::connectable(0, PHONE));
+    rig.tick();
+    let heard = rig.le_events(Stack::Guest);
+    assert!(heard.is_empty(), "{heard:02x?}");
 }
 
 /// An LE pairing's check values are made from the central's address as its own host knows it.
@@ -532,8 +572,8 @@ fn each_stacks_clear_removes_its_own_sets_alone() {
 }
 
 /// Each stack gets R's LE events as its own LE event mask asks: R's mask is both stacks', the
-/// extended reports and Advertising Set Terminated; a connection's completion comes in each stack's form, and an
-/// event its mask leaves out does not come.
+/// extended reports and Advertising Set Terminated; a connection's completion comes in each stack's
+/// form, and an event its mask leaves out does not come.
 #[test]
 fn each_stack_gets_le_events_as_its_mask_asks() {
     let mut rig = with_identity(Caps::default());

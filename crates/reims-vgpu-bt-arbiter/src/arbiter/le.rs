@@ -5,8 +5,8 @@
 //!   advertising, the extended advertising reports, which the arbiter gives each stack in the
 //!   form it scans in, and Advertising Set Terminated, by which it routes a peripheral
 //!   connection that names no set. Each stack gets R's LE events as its own mask asks for them
-//!   ([`conn::for_mask`]), and the guest those of the extended commands it uses whatever its mask
-//!   ([`EXTENDED_EVENTS`]).
+//!   ([`conn::for_mask`]), and a guest that uses advertising sets those of the extended commands
+//!   whatever its mask ([`EXTENDED_EVENTS`]).
 //! - **Creates.** R has one create at a time (volume 4, part E, 7.8.12 and 7.8.66). A stack's
 //!   create gets its Command Status at once and waits for R; R takes the host's first. The
 //!   guest's create on R yields after [`super::Config::preempt_ms`] to the host's create
@@ -99,10 +99,10 @@ const SCAN_REQUEST: u8 = 0x13;
 /// Set Terminated (0x12, bit 17).
 const OWN_EVENTS: u64 = 1 << 12 | 1 << 17;
 
-/// The LE events the guest gets whatever its LE event mask: LE Extended Advertising Report, LE Scan
-/// Timeout (subevent 0x11), LE Advertising Set Terminated and LE Scan Request Received (0x13). They
-/// come only of the extended commands: a guest that scans or advertises with the legacy ones gets
-/// none of them. A macOS guest scans with the extended commands and still asks for the subevents 1
+/// The LE events a guest that uses advertising sets gets whatever its LE event mask: LE Extended
+/// Advertising Report, LE Scan Timeout (subevent 0x11), LE Advertising Set Terminated and LE Scan
+/// Request Received (0x13). They come only of the extended commands: a guest that scans or
+/// advertises with the legacy ones gets none of them. A macOS guest scans with the extended commands and still asks for the subevents 1
 /// to 5 alone (measured on macOS 26.7.2), so by its mask it would hear no advertiser.
 const EXTENDED_EVENTS: u64 = 1 << 12 | 1 << 16 | 1 << 17 | 1 << 18;
 
@@ -508,10 +508,10 @@ impl Arbiter {
         }
     }
 
-    /// A stack's extended advertising command, on R with it: onto R's handles. A set of the
-    /// guest's with a random own address, which the guest gave none by LE Set Advertising Set
-    /// Random Address, is enabled under the address its LE Set Random Address named: macOS sends
-    /// the latter alone, and R refuses to enable a set without an address.
+    /// A stack's extended advertising command, on R with it: onto R's handles. Where the guest uses
+    /// advertising sets, one of its own with a random own address, which it gave none by LE Set
+    /// Advertising Set Random Address, is enabled under the address its LE Set Random Address named:
+    /// macOS sends the latter alone, and R refuses to enable a set without an address.
     fn extended(&mut self, stack: Stack, c: &Command, share: u8, public: [u8; 6]) {
         let op = c.opcode;
         let guest = stack == Stack::Guest;
@@ -552,7 +552,8 @@ impl Arbiter {
             after = Some(Step::new(set_address(r, identity), then));
         }
         let mut steps = Vec::new();
-        if let Some(address) = self.guest_random.filter(|_| guest && op == SET_ENABLE) {
+        let gives = guest && op == SET_ENABLE && self.uses_sets;
+        if let Some(address) = self.guest_random.filter(|_| gives) {
             for (_, r) in self.sets.of(stack) {
                 let unset = self.sets.address(r) == Address::Unset && !self.sets.enabled(r);
                 if unset && enables(&command.params, r) {
@@ -725,11 +726,12 @@ impl Arbiter {
     }
 
     /// Sends `stack` the LE event `params` (its subevent first) in the form its mask asks for,
-    /// or nothing where its mask has none of it; the guest gets [`EXTENDED_EVENTS`] all the same.
+    /// or nothing where its mask has none of it; a guest that uses advertising sets gets
+    /// [`EXTENDED_EVENTS`] all the same.
     pub(super) fn deliver_le(&mut self, stack: Stack, params: &[u8]) {
         let always = match stack {
-            Stack::Host => 0,
-            Stack::Guest => EXTENDED_EVENTS,
+            Stack::Guest if self.uses_sets => EXTENDED_EVENTS,
+            _ => 0,
         };
         let mask = *self.masks.get(stack) | always;
         if let Some(p) = conn::for_mask(mask, params) {
