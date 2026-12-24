@@ -3727,12 +3727,17 @@ fn doctor(host: Host) -> Result<i32> {
 
 /// [`doctor`]'s lines, on a host whose GPUs are `gpus`, for a report: it offers nothing.
 pub fn doctor_lines(host: Host, gpus: &[gpu::GpuInfo]) -> String {
+    doctor_checks(host, gpus).join("\n")
+}
+
+/// [`doctor_lines`], each by itself.
+pub fn doctor_checks(host: Host, gpus: &[gpu::GpuInfo]) -> Vec<String> {
     let mut lines = Vec::new();
     let gpus = || gpus.to_vec();
     if let Err(e) = doctor_on(host, &runtime::host_kernel, &gpus, &mut |l| lines.push(l)) {
         lines.push(format!("{e:#}"));
     }
-    lines.join("\n")
+    lines
 }
 
 /// What [`doctor`] calls MGLRU's thrashing guard, which it offers to turn off after that line.

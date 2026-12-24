@@ -71,6 +71,9 @@ mod vm;
 mod wireless;
 mod work;
 
+/// What a desktop interface runs on.
+pub use tui::desktop;
+
 /// The program `reims-ctl`: runs the command its arguments name, and exits with its status.
 pub fn main() {
     quiet_on_closed_stdout();

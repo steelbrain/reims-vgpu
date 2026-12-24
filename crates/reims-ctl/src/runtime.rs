@@ -1256,36 +1256,59 @@ pub fn map_count_note(n: u64, memory_mib: u64) -> Option<String> {
     ))
 }
 
-/// How to install macOS in an x86-64 VM that has an installer, for the CLI and the interface's
-/// details; None for other VMs. An offline installer, which reims-util names
-/// `…-offline-installer.img`, installs from its script; any other installer boots Recovery,
-/// whose Reinstall macOS installs it. They name the disk to erase as Disk Utility names it on the
-/// disk's controller ([`DiskController`]), and on SATA, where OpenCore's image and the installer
-/// have the same name, by its size too ([`sata_disk`]). An offline installer holds its release
-/// whole, so its steps say to install with the VM's network off, which keeps macOS's installer
-/// from downloading an update as it installs, and to turn the network back on afterwards.
-pub fn install_steps(vm: &Vm) -> Option<String> {
+/// How macOS gets into an x86-64 VM that has an installer ([`install_guide`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallGuide {
+    /// The installer is an offline one, whose script installs its release, where any other boots
+    /// Recovery, whose Reinstall macOS does.
+    pub offline: bool,
+    /// The disk to erase, as Disk Utility names it.
+    pub media: String,
+    /// The VM's network is on.
+    pub network: bool,
+}
+
+/// What installing macOS takes in an x86-64 VM that has an installer; None for other VMs. An
+/// offline installer is one reims-util names `…-offline-installer.img`. The disk to erase is named
+/// as Disk Utility names it on the disk's controller ([`DiskController`]), and on SATA, where
+/// OpenCore's image and the installer have the same name, by its size too ([`sata_disk`]).
+pub fn install_guide(vm: &Vm) -> Option<InstallGuide> {
     let q = vm.config.q35.as_ref()?;
     let installer = q.installer.as_ref()?;
-    let offline = installer
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().ends_with("-offline-installer.img"));
+    Some(InstallGuide {
+        offline: installer
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with("-offline-installer.img")),
+        // Disk Utility names a disk by its model and "Media": ide-hd's model is QEMU HARDDISK,
+        // QEMU's NVMe controller's QEMU NVMe Ctrl, and on virtio-blk, which has no model, macOS's
+        // AppleVirtIO names the disk Apple Inc. VirtIO Block. Only the system disk is on NVMe or
+        // virtio.
+        media: match q.controller() {
+            DiskController::Ahci => sata_disk(vm, q, installer),
+            DiskController::Nvme => "QEMU NVMe Ctrl Media".to_string(),
+            DiskController::Virtio => "Apple Inc. VirtIO Block Media".to_string(),
+        },
+        network: vm.config.network.enabled,
+    })
+}
+
+/// How to install macOS in an x86-64 VM that has an installer ([`install_guide`]), for the CLI and
+/// the interface's details; None for other VMs. An offline installer holds its release whole, so
+/// its steps say to install with the VM's network off, which keeps macOS's installer from
+/// downloading an update as it installs, and to turn the network back on afterwards.
+pub fn install_steps(vm: &Vm) -> Option<String> {
+    let InstallGuide {
+        offline,
+        media,
+        network,
+    } = install_guide(vm)?;
     let last = if offline {
         "open Utilities > Terminal and run: sh /Volumes/Installer/install-macos.sh"
     } else {
         "pick Reinstall macOS"
     };
     let name = vm.name();
-    // Disk Utility names a disk by its model and "Media": ide-hd's model is QEMU HARDDISK,
-    // QEMU's NVMe controller's QEMU NVMe Ctrl, and on virtio-blk, which has no model, macOS's
-    // AppleVirtIO names the disk Apple Inc. VirtIO Block. Only the system disk is on NVMe or
-    // virtio.
-    let media = match q.controller() {
-        DiskController::Ahci => sata_disk(vm, q, installer),
-        DiskController::Nvme => "QEMU NVMe Ctrl Media".to_string(),
-        DiskController::Virtio => "Apple Inc. VirtIO Block Media".to_string(),
-    };
-    let network_off = if offline && vm.config.network.enabled {
+    let network_off = if offline && network {
         format!(
             "Its installer holds the whole release, so install with the VM's network off \
              (reims-ctl set {name} --network false, or Network in its edit form; its next start \

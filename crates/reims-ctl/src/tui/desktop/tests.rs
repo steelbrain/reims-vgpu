@@ -1,0 +1,174 @@
+//! The desktop session, on hosts and VMs made for each test.
+
+use super::*;
+use crate::testenv::Env;
+
+/// Every field's help, and every question and line this names, without a key of the terminal
+/// interface.
+#[test]
+fn a_window_names_no_key_of_the_terminal() {
+    for (keyed, said) in [
+        ("Stop (x) asks the guest to shut down first.", "Stop asks the guest to shut down first."),
+        ("take a snapshot first (t). The", "take a snapshot first. The"),
+        ("an IPSW (Tab completes), such as", "an IPSW, such as"),
+        ("tahoe is not running: s starts it", "tahoe is not running"),
+        ("only power off (K) pulls", "only power off pulls"),
+        ("Online (about 1 GB) or (a) one", "Online (about 1 GB) or one"),
+        ("(x) at the start", "(x) at the start"),
+        ("ends in (", "ends in ("),
+    ] {
+        assert_eq!(plain(keyed), said);
+    }
+}
+
+fn session(host: Host) -> (Desk, Receiver<Event>) {
+    let (tx, rx) = channel();
+    let mut app = App::with(host);
+    app.reload().unwrap();
+    app.gpus = Some(Vec::new());
+    app.macos_versions = Some(Ok(vec![reims_util::Version {
+        name: "macOS Tahoe 26".into(),
+        slug: "tahoe".into(),
+    }]));
+    app.ipsw_catalog = Some(Ok(Vec::new()));
+    (Desk::new(app, tx), rx)
+}
+
+fn linux() -> Host {
+    Host {
+        os: Os::Linux,
+        arch: crate::host::Arch::X86_64,
+    }
+}
+
+/// Whether `s` names a key of the terminal interface in a way [`plain`] does not know.
+fn keyed(s: &str) -> bool {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let verb = ["starts", "resumes", "powers", "lists", "makes", "shows", "changes", "takes"];
+    s.contains("Tab completes")
+        || s.contains("Esc ")
+        || words.windows(2).any(|w| {
+            let key = w[0].trim_start_matches('(');
+            key.len() == 1
+                && key != "A"
+                && key != "a"
+                && key.as_bytes()[0].is_ascii_alphabetic()
+                && verb.contains(&w[1])
+        })
+        || words.iter().any(|w| {
+            let w = w.trim_end_matches(['.', ',', ';', ':']);
+            w.len() == 3 && w.starts_with('(') && w.ends_with(')')
+        })
+}
+
+/// The create form of each kind, and what it asks, filled in and submitted wrongly: the error
+/// shows in the same form, which stays as it was filled in.
+#[test]
+fn a_form_opens_takes_its_values_and_says_what_is_wrong() {
+    let _env = Env::new("desktop-form");
+    let (mut desk, _rx) = session(linux());
+    for kind in ["q35-x86_64", "vmapple-arm64"] {
+        desk.event(Event::Ask(Ask::Create(kind)), &mut (Box::new(|_| {}) as Sink));
+        let Some(Dialog::Form {
+            id, purpose, form, ..
+        }) = desk.board().dialog
+        else {
+            panic!("no form: {:?}", desk.board());
+        };
+        assert_eq!(purpose, Purpose::Create(kind));
+        for f in &form.fields {
+            assert!(!keyed(&f.help), "{}: {}", f.key, f.help);
+        }
+        let mut form = *form;
+        form.set_text("name", "not a name");
+        form.set_text("cpus", "3");
+        desk.event(Event::Ask(Ask::Submit(form)), &mut (Box::new(|_| {}) as Sink));
+        let Some(Dialog::Form {
+            id: again,
+            form,
+            error,
+            busy,
+            ..
+        }) = desk.board().dialog
+        else {
+            panic!("no form: {:?}", desk.board());
+        };
+        assert_eq!((again, busy), (id, None));
+        assert!(error.is_some());
+        assert_eq!(form.text("cpus"), "3");
+        desk.event(Event::Ask(Ask::Close), &mut (Box::new(|_| {}) as Sink));
+        assert_eq!(desk.board().dialog, None);
+    }
+}
+
+/// Where nothing runs and there is no VM, the thread sleeps until something happens; a window
+/// without the focus has the VMs read only while one runs.
+#[test]
+fn nothing_wakes_the_thread_where_nothing_happens() {
+    let _env = Env::new("desktop-idle");
+    let (mut desk, _rx) = session(linux());
+    assert_eq!(desk.reads_after(), None);
+    desk.app.activity.insert("tahoe".into(), "creating".into());
+    assert!(desk.reads_after().unwrap() <= Duration::from_secs(1));
+    let mut none = Box::new(|_| {}) as Sink;
+    desk.event(Event::Ask(Ask::Focus(false)), &mut none);
+    let every = desk.reads_after().unwrap();
+    assert!(every > Duration::from_secs(3), "{every:?}");
+    desk.app.activity.clear();
+    assert_eq!(desk.reads_after(), None);
+}
+
+/// A VM being made is in the list, with its step, before its settings are.
+#[test]
+fn a_vm_being_made_shows_its_step() {
+    let _env = Env::new("desktop-making");
+    let (mut desk, _rx) = session(linux());
+    desk.app.activity.insert("tahoe".into(), "macOS: 41% of 1.1 GB".into());
+    desk.app.say("tahoe: macOS: 41% of 1.1 GB", Level::Info);
+    let board = desk.board();
+    assert_eq!(board.vms.len(), 1);
+    assert!(board.vms[0].making);
+    assert_eq!(board.vms[0].word, "macOS: 41% of 1.1 GB");
+    // Its card says it: the status line does not say it again.
+    assert_eq!(board.status, None);
+}
+
+#[test]
+fn a_question_says_which_answer_loses_something() {
+    let _env = Env::new("desktop-question");
+    let (mut desk, _rx) = session(linux());
+    desk.app.overlay = Some(Overlay::Confirm {
+        title: "Delete tahoe?".into(),
+        body: "Stop (x) first.".into(),
+        options: vec![
+            ("Cancel", Action::None),
+            (
+                "Delete it and its files",
+                Action::Delete {
+                    vm: "tahoe".into(),
+                    keep_files: false,
+                },
+            ),
+        ],
+        choice: 0,
+    });
+    let Some(Dialog::Question { body, answers, .. }) = desk.board().dialog else {
+        panic!("no question");
+    };
+    assert_eq!(body, "Stop first.");
+    assert!(answers[0].cancels && !answers[0].grave);
+    assert!(answers[1].grave && !answers[1].cancels);
+    desk.event(Event::Ask(Ask::Answer(0)), &mut (Box::new(|_| {}) as Sink));
+    assert_eq!(desk.board().dialog, None);
+}
+
+#[test]
+fn the_doctor_s_lines_are_checks() {
+    let lines = ["ok   qemu: /q (11.2.0)", "FAIL kernel: 7.1", "     more", "ok   files: a: b"];
+    let checks = checks_of(&lines.map(String::from));
+    assert_eq!(checks.len(), 3);
+    assert_eq!((checks[0].ok, checks[0].what.as_str()), (true, "qemu"));
+    assert!(!checks[1].ok);
+    assert_eq!(checks[1].detail, "7.1\nmore");
+    assert_eq!(checks[2].detail, "a: b");
+}

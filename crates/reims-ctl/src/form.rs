@@ -18,6 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Text {
         text: String,
@@ -32,6 +33,7 @@ pub enum Value {
     Toggle(bool),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     pub key: &'static str,
     pub label: String,
@@ -135,6 +137,7 @@ pub fn opts(list: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Form {
     pub title: String,
     pub fields: Vec<Field>,
@@ -245,6 +248,46 @@ impl Form {
                 None => 0,
             };
             *options = new;
+        }
+    }
+
+    /// Fills in the text of the field `key`.
+    pub fn set_text(&mut self, key: &str, new: &str) {
+        if let Some(f) = self.fields.iter_mut().find(|f| f.key == key)
+            && let Value::Text { text, cursor, .. } = &mut f.value
+        {
+            *text = new.into();
+            *cursor = new.chars().count();
+        }
+    }
+
+    /// Picks the option `id` of the choice `key`, where it has it, or turns the toggle `key` on
+    /// ("yes") or off.
+    pub fn choose(&mut self, key: &str, id: &str) {
+        match self
+            .fields
+            .iter_mut()
+            .find(|f| f.key == key)
+            .map(|f| &mut f.value)
+        {
+            Some(Value::Choice { options, index }) => {
+                *index = options.iter().position(|o| o.0 == id).unwrap_or(*index);
+            }
+            Some(Value::Toggle(on)) => *on = id == "yes",
+            _ => {}
+        }
+    }
+
+    /// Takes the choices of `new`, this form as it is by now elsewhere, keeping what is picked and
+    /// filled in here, and the helps with them, which can say that a list is still being read.
+    pub fn renew_choices(&mut self, new: &Form) {
+        for f in &new.fields {
+            if let Value::Choice { options, .. } = &f.value {
+                self.set_options(f.key, options.clone());
+            }
+            if let Some(own) = self.fields.iter_mut().find(|o| o.key == f.key) {
+                own.help.clone_from(&f.help);
+            }
         }
     }
 

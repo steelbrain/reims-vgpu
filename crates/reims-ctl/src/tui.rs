@@ -10,6 +10,8 @@
 //! while it runs, showing its step, and closes once it succeeds: a failure shows in it, to fix
 //! and submit again. Esc closes it meanwhile, and it opens again if the work fails.
 
+pub mod desktop;
+
 use crate::cli::{self, delete_vm, describe, set_installer};
 use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::form::{self, Field, Form, opts};
@@ -385,8 +387,8 @@ enum Action {
 
 /// What can be done with the selected VM: each has a key on the main screen, and an item in
 /// the VM's menu, which shows the key.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum VmCommand {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmCommand {
     Start,
     View,
     Stop,

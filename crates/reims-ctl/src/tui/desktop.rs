@@ -1,0 +1,1045 @@
+//! The desktop interface's side of reims-ctl: a [`Session`] runs the interactive interface's own
+//! `App` on a thread of its own, with no terminal, for a program that draws it in a window
+//! (crates/reims-ctl-gui). What a command does, asks and says is the terminal interface's, so
+//! each thing a VM can be given or told to do is written once.
+//!
+//! The window sends an [`Ask`] for each thing the person does and gets a [`Board`], all there is
+//! to show, each time that differs from the last. Texts that name the terminal interface's keys
+//! come without them ([`plain`]).
+//!
+//! The thread sleeps until something happens. It reads the VMs' states each second while the
+//! window has the focus and there is a VM, and each 5 s without the focus while a VM runs or work
+//! is under way; else nothing wakes it, and a window that gets the focus has it read at once.
+
+use super::*;
+use crate::screen;
+use std::sync::mpsc::RecvTimeoutError;
+
+pub use super::VmCommand;
+pub use crate::form::{Field, Form, Value};
+
+/// What the person did in the window.
+#[derive(Clone, Debug)]
+pub enum Ask {
+    /// The window got the focus, or lost it.
+    Focus(bool),
+    Select(String),
+    /// Does a command to the VM of that name.
+    Vm(String, VmCommand),
+    /// Takes the installer out of the VM's settings, and turns its network on again where its
+    /// offline installer was used without one.
+    Eject(String),
+    /// A picture of the VM's first display, as an [`Update::Picture`].
+    Picture(String),
+    /// Opens the form of a new VM of the [`Kind`] of that id.
+    Create(&'static str),
+    /// Submits the open form, as it was filled in.
+    Submit(Form),
+    /// Closes what is open; the work a form started goes on.
+    Close,
+    /// Answers the open question with the answer of that place.
+    Answer(usize),
+    /// Gives the VM the open list's device or disk of that place, or takes it back.
+    Give(usize),
+    TakeSnapshot,
+    RestoreSnapshot(usize),
+    RenameSnapshot(usize),
+    DeleteSnapshot(usize),
+    Downloads,
+    DeleteDownload(usize),
+    /// The open log's other one: the serial console, or QEMU's log.
+    OtherLog,
+    /// Reads what is open, and the VMs, again.
+    Reload,
+    /// Checks the host again.
+    Check,
+    Update,
+    /// Ends, once the person agreed where work runs.
+    Quit,
+}
+
+/// What the window is told.
+#[derive(Clone, Debug)]
+pub enum Update {
+    Board(Box<Board>),
+    /// A VM's first display as it is now.
+    Picture(Screen),
+    /// The session ended, and the program ends too; then it runs the one at the path, where one
+    /// is given, in its place.
+    Ended(Option<PathBuf>),
+}
+
+/// A picture of the display of the VM `vm`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub vm: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for Screen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}x{}", self.vm, self.width, self.height)
+    }
+}
+
+/// How a line is meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Ok,
+    Warn,
+    Error,
+}
+
+/// All there is to show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Board {
+    /// This computer, as "Linux on x86-64".
+    pub host: String,
+    pub version: String,
+    /// QEMU's version, or None where it is not installed.
+    pub qemu: Option<String>,
+    /// The kinds of VM this computer runs, its own first.
+    pub kinds: Vec<Kind>,
+    pub vms: Vec<Card>,
+    pub selected: Option<String>,
+    /// What was last said.
+    pub status: Option<(String, Tone)>,
+    pub dialog: Option<Dialog>,
+    /// What reims-ctl doctor finds, once it has looked.
+    pub checks: Option<Vec<Check>>,
+}
+
+/// A kind of VM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kind {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// How this computer runs one.
+    pub how: String,
+    /// Its CPU is emulated here, which is several times slower.
+    pub emulated: bool,
+}
+
+/// A line of reims-ctl doctor's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    pub ok: bool,
+    pub what: String,
+    pub detail: String,
+}
+
+/// What a VM is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Stopped,
+    Running,
+    /// Its guest stands still.
+    Paused,
+    Suspended,
+    /// Work of this program for it is under way, or it is being suspended.
+    Busy,
+    /// Its settings do not read.
+    Broken,
+}
+
+/// A VM in the list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Card {
+    pub name: String,
+    pub look: Look,
+    /// Its state in a word or two, or the step of the work under way.
+    pub word: String,
+    /// It is not made yet: the work under way is its create.
+    pub making: bool,
+    pub running: bool,
+    pub cpus: u32,
+    pub memory: String,
+    /// What can be done with it now, each with its label.
+    pub menu: Vec<(VmCommand, String)>,
+    /// More of it, where it is the selected one.
+    pub more: Option<More>,
+}
+
+/// The selected VM's details.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct More {
+    pub state: String,
+    /// Its settings, each with its name.
+    pub facts: Vec<(String, String)>,
+    /// What is known to be wrong with it here.
+    pub problems: Vec<String>,
+    /// How to install macOS in it, while it has an installer.
+    pub guide: Option<runtime::InstallGuide>,
+}
+
+/// What is open over the VMs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog {
+    /// A form to fill in: a new `id` is another form, whose fields the window takes; the same
+    /// one is the form it has, whose choices may be others by now ([`Form::renew_choices`]).
+    Form {
+        id: u64,
+        purpose: Purpose,
+        form: Box<Form>,
+        /// The step of the work its submit started, while that runs.
+        busy: Option<String>,
+        error: Option<String>,
+    },
+    Text {
+        title: String,
+        text: String,
+        kind: TextOf,
+    },
+    Question {
+        title: String,
+        body: String,
+        answers: Vec<Answer>,
+    },
+    /// This computer's USB devices, or its disks, to give the VM.
+    Given {
+        vm: String,
+        disks: bool,
+        intro: String,
+        none: Option<String>,
+        rows: Vec<Device>,
+        hints: Vec<String>,
+    },
+    Snapshots {
+        vm: String,
+        running: bool,
+        rows: Vec<Shot>,
+        left_out: Vec<String>,
+    },
+    Downloads {
+        rows: Vec<Download>,
+        total: String,
+    },
+}
+
+/// What a form is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// A new VM of the [`Kind`] of that id.
+    Create(&'static str),
+    /// The settings of the VM of that name.
+    Edit(String),
+    /// The name of a snapshot of the VM of that name: a new one's, or another for one it has.
+    Snapshot { vm: String, rename: bool },
+}
+
+/// What a text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextOf {
+    /// A VM's QEMU command.
+    Command,
+    /// A VM's serial console, or its QEMU log.
+    Log {
+        serial: bool,
+    },
+    Note,
+}
+
+/// An answer to a question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub label: String,
+    /// It loses something for good.
+    pub grave: bool,
+    /// It leaves everything as it is.
+    pub cancels: bool,
+}
+
+/// A USB device or a disk of this computer's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub name: String,
+    pub what: String,
+    pub notes: Vec<String>,
+    /// The VM has it.
+    pub given: bool,
+    /// It is here now.
+    pub here: bool,
+}
+
+/// A snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shot {
+    pub name: String,
+    pub taken: String,
+    pub space: String,
+}
+
+/// A file kept for new VMs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub name: String,
+    pub what: String,
+    pub size: String,
+}
+
+/// The way into the session's thread.
+#[derive(Clone, Debug)]
+pub struct Session(Sender<Event>);
+
+impl Session {
+    /// Starts the session, which tells `sink` what to show, from its own thread, until
+    /// [`Update::Ended`].
+    pub fn start(sink: impl FnMut(Update) + Send + 'static) -> Session {
+        update::note_binary();
+        let (tx, rx) = channel();
+        let session = Session(tx.clone());
+        std::thread::spawn(move || run(&tx, &rx, Box::new(sink)));
+        session
+    }
+
+    /// Asks for `ask`; nothing once the session ended.
+    pub fn ask(&self, ask: Ask) {
+        let _ = self.0.send(Event::Ask(ask));
+    }
+}
+
+/// What wakes the session's thread.
+enum Event {
+    Ask(Ask),
+    /// A work's message to the App.
+    Msg(Msg),
+    Picture(String, Result<Screen, String>),
+    Checks(Vec<Check>),
+}
+
+type Sink = Box<dyn FnMut(Update) + Send>;
+
+/// The session's own state, beside the App's.
+struct Desk {
+    app: App,
+    tx: Sender<Event>,
+    focused: bool,
+    /// The open form's number, from the first.
+    form: u64,
+    /// A picture is being taken: a process takes one at a time ([`screen::FrameDir`]).
+    picturing: bool,
+    checks: Option<Vec<Check>>,
+}
+
+/// The session: until the App quits.
+fn run(tx: &Sender<Event>, rx: &Receiver<Event>, mut sink: Sink) {
+    let host = Host::current();
+    let mut updated = Vec::new();
+    crate::migrate::run(&mut |s| updated.push(s.to_string()));
+    let mut app = App::new(host).unwrap_or_else(|e| {
+        let mut app = App::with(host);
+        app.say(&format!("{e:#}"), Level::Error);
+        app
+    });
+    if !updated.is_empty() {
+        app.overlay = Some(Overlay::Text {
+            title: "reims-ctl is updated".into(),
+            lines: updated,
+            scroll: 0,
+            kind: TextKind::Help,
+        });
+    }
+    let mut desk = Desk::new(app, tx.clone());
+    desk.check_host();
+    let mut shown = None;
+    // While work runs, the session's end (SIGTERM, as at a logout) has it finished or undone
+    // first, as in the terminal interface.
+    let mut at_close = None;
+    while !desk.app.quit && !crate::os::closed() {
+        let board = desk.board();
+        if shown.as_ref() != Some(&board) {
+            sink(Update::Board(Box::new(board.clone())));
+            shown = Some(board);
+        }
+        let working = !desk.app.activity.is_empty();
+        if working && at_close.is_none() {
+            at_close = crate::os::at_close_while().ok();
+        } else if !working {
+            at_close = None;
+        }
+        let event = match desk.reads_after() {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(t) => rx.recv_timeout(t),
+        };
+        match event {
+            Ok(event) => {
+                desk.event(event, &mut sink);
+                while let Ok(event) = rx.try_recv() {
+                    desk.event(event, &mut sink);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        desk.read_if_due();
+    }
+    crate::suspend::finish_all();
+    stop_restores();
+    stop_snapshots();
+    stop_compactions();
+    sink(Update::Ended(desk.app.restart.take()));
+}
+
+impl Desk {
+    fn new(mut app: App, tx: Sender<Event>) -> Desk {
+        // The works' messages wake the thread as the window's asks do.
+        let (_, none) = channel();
+        let messages = std::mem::replace(&mut app.rx, none);
+        let to = tx.clone();
+        std::thread::spawn(move || {
+            for m in messages {
+                if to.send(Event::Msg(m)).is_err() {
+                    break;
+                }
+            }
+        });
+        Desk {
+            app,
+            tx,
+            focused: true,
+            form: 0,
+            picturing: false,
+            checks: None,
+        }
+    }
+
+    /// How long the thread sleeps before it reads the VMs' states again; None until something
+    /// happens.
+    fn reads_after(&self) -> Option<Duration> {
+        let lists = matches!(
+            self.app.overlay,
+            Some(Overlay::Usb { .. } | Overlay::Disks { .. })
+        );
+        let live = !self.app.activity.is_empty() || self.app.rows.iter().any(|r| r.pid.is_some());
+        let every = match self.focused {
+            true if lists || live || !self.app.rows.is_empty() => Duration::from_secs(1),
+            false if live => Duration::from_secs(5),
+            _ => return None,
+        };
+        Some(every.saturating_sub(self.app.last_state.elapsed()))
+    }
+
+    fn read_if_due(&mut self) {
+        let due = self.reads_after().is_some_and(|t| t.is_zero());
+        if due && self.app.last_registry.elapsed() > Duration::from_secs(5) {
+            let _ = self.app.reload();
+        } else if due {
+            self.app.refresh_state();
+        }
+    }
+
+    fn event(&mut self, event: Event, sink: &mut Sink) {
+        let had_form = matches!(self.app.overlay, Some(Overlay::Form(..)));
+        match event {
+            Event::Msg(m) => {
+                self.app.message(m);
+                self.select_made();
+            }
+            Event::Picture(vm, r) => {
+                self.picturing = false;
+                match r {
+                    Ok(p) => sink(Update::Picture(p)),
+                    // A VM that starts or ends has no picture to take: nothing is wrong.
+                    Err(_) if !self.app.runs(&vm) => {}
+                    Err(e) => self.app.say(&format!("{vm}: {e}"), Level::Warn),
+                }
+            }
+            Event::Checks(c) => self.checks = Some(c),
+            Event::Ask(ask) => {
+                if matches!(
+                    ask,
+                    Ask::Create(_) | Ask::Vm(..) | Ask::TakeSnapshot | Ask::RenameSnapshot(_)
+                ) {
+                    self.form += 1;
+                }
+                self.ask(ask);
+                self.on_no_terminal();
+            }
+        }
+        if !had_form && matches!(self.app.overlay, Some(Overlay::Form(..))) {
+            self.form += 1;
+        }
+    }
+
+    /// Selects a VM just made once it is in the list, as the terminal interface does as it draws.
+    fn select_made(&mut self) {
+        if let Some(name) = self.app.pending_select.clone()
+            && let Some(i) = self.app.rows.iter().position(|r| r.name == name)
+        {
+            self.app.table.select(Some(i));
+            self.app.pending_select = None;
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) {
+        let app = &mut self.app;
+        match ask {
+            Ask::Focus(on) => {
+                let came = on && !self.focused;
+                self.focused = on;
+                if came {
+                    let _ = app.reload();
+                    if app.overlay.is_none()
+                        && let Some(exe) = update::binary_replaced()
+                    {
+                        app.restart_offer(exe);
+                    }
+                }
+            }
+            Ask::Select(name) => {
+                if let Some(i) = app.rows.iter().position(|r| r.name == name) {
+                    app.table.select(Some(i));
+                    app.read_problems();
+                }
+            }
+            Ask::Vm(name, VmCommand::View) => self.picture(name),
+            Ask::Vm(name, VmCommand::ViewLogs) => app.open_log(&name, false),
+            Ask::Vm(name, c) => app.menu_command(&name, c),
+            Ask::Eject(name) => self.eject(&name),
+            Ask::Picture(name) => self.picture(name),
+            Ask::Create(kind) => {
+                let profile = Profile::supported_on(app.host)
+                    .iter()
+                    .find(|p| p.id() == kind);
+                match profile {
+                    _ if app.offer_restart() => {}
+                    Some(&p) => app.act(Action::Create(p)),
+                    None => app.say(crate::host::UNSUPPORTED, Level::Error),
+                }
+            }
+            Ask::Submit(form) => self.submit(form),
+            Ask::Close => {
+                if let Some(Overlay::Form(kind, f)) = app.overlay.take()
+                    && let Some((id, _)) = f.busy
+                {
+                    app.closed_forms.insert(id, (kind, f));
+                }
+                app.open_waiting();
+            }
+            Ask::Answer(i) => {
+                if let Some(Overlay::Confirm { options, .. }) = &app.overlay
+                    && let Some((_, action)) = options.get(i).cloned()
+                {
+                    app.overlay = None;
+                    app.act(action);
+                    app.open_waiting();
+                }
+            }
+            Ask::Give(i) => match app.overlay.take() {
+                Some(Overlay::Usb { vm, devices, .. }) => {
+                    let at = app.usb_rows(&vm, &devices).get(i).cloned();
+                    app.usb_key(KeyCode::Char(' ').into(), vm, devices, at);
+                }
+                Some(Overlay::Disks { vm, found, own, .. }) => {
+                    let at = app.disks_rows(&vm, &found).get(i).cloned();
+                    app.disks_key(KeyCode::Char(' ').into(), vm, found, own, at);
+                }
+                other => app.overlay = other,
+            },
+            Ask::TakeSnapshot => self.snapshot_key(KeyCode::Char('t'), 0),
+            Ask::RestoreSnapshot(i) => self.snapshot_key(KeyCode::Enter, i),
+            Ask::RenameSnapshot(i) => self.snapshot_key(KeyCode::Char('n'), i),
+            Ask::DeleteSnapshot(i) => self.snapshot_key(KeyCode::Char('d'), i),
+            Ask::Downloads => app.open_downloads(),
+            Ask::DeleteDownload(i) => match app.overlay.take() {
+                Some(Overlay::Downloads { items, .. }) => {
+                    app.downloads_key(KeyCode::Char('d').into(), items, i);
+                }
+                other => app.overlay = other,
+            },
+            Ask::OtherLog => {
+                if let Some(Overlay::Text {
+                    kind: TextKind::Log { vm, serial },
+                    ..
+                }) = &app.overlay
+                {
+                    let (vm, serial) = (vm.clone(), !*serial);
+                    app.open_log(&vm, serial);
+                }
+            }
+            Ask::Reload => {
+                let _ = app.reload();
+                match &app.overlay {
+                    Some(Overlay::Snapshots { vm, .. }) => {
+                        let vm = vm.clone();
+                        app.open_snapshots_of(&vm);
+                    }
+                    Some(Overlay::Downloads { .. }) => app.open_downloads(),
+                    Some(Overlay::Text {
+                        kind: TextKind::Log { vm, serial },
+                        ..
+                    }) => {
+                        let (vm, serial) = (vm.clone(), *serial);
+                        app.open_log(&vm, serial);
+                    }
+                    _ => {}
+                }
+            }
+            Ask::Check => self.check_host(),
+            Ask::Update => app.ask_update(),
+            Ask::Quit => app.try_quit(),
+        }
+    }
+
+    /// Submits the open form as `f` has it filled in, as the terminal interface does at its key.
+    fn submit(&mut self, mut f: Form) {
+        let app = &mut self.app;
+        match app.overlay.take() {
+            Some(Overlay::Form(kind, open)) if open.busy.is_none() => {
+                f.error = None;
+                match app.submit(&kind, &mut f) {
+                    Ok(()) if f.busy.is_none() => {}
+                    Ok(()) => app.overlay = Some(Overlay::Form(kind, f)),
+                    Err(e) => {
+                        f.error = Some(format!("{e:#}"));
+                        app.overlay = Some(Overlay::Form(kind, f));
+                    }
+                }
+                app.open_waiting();
+            }
+            other => app.overlay = other,
+        }
+    }
+
+    /// The key `code` on the open list of snapshots, the one at `i` selected.
+    fn snapshot_key(&mut self, code: KeyCode, i: usize) {
+        match self.app.overlay.take() {
+            Some(Overlay::Snapshots { vm, items, .. }) => {
+                self.app.snapshots_key(code.into(), vm, items, i);
+            }
+            other => self.app.overlay = other,
+        }
+    }
+
+    fn eject(&mut self, name: &str) {
+        let vm = name.to_string();
+        self.app
+            .spawn(name, "taking the installer out", move |p| {
+                let mut vm = Registry::load()?.open(&vm)?;
+                let offline = runtime::install_guide(&vm).is_some_and(|g| g.offline);
+                let mut said = set_installer(&mut vm, None, p)?;
+                if offline && !vm.config.network.enabled {
+                    Vm::change(&vm.dir, |vm| {
+                        vm.config.network.enabled = true;
+                        Ok(())
+                    })?;
+                    said.push_str("; its network is on again from its next start");
+                }
+                Ok(said)
+            });
+    }
+
+    /// Takes a picture of the VM's first display, on a thread of its own, unless one is being
+    /// taken.
+    fn picture(&mut self, name: String) {
+        let Some(vm) = self.app.vm_named(&name) else {
+            return;
+        };
+        if self.picturing || !self.app.runs(&name) {
+            return;
+        }
+        self.picturing = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let cut = screen::Cut {
+                area: None,
+                max: (Some(1280), Some(800)),
+            };
+            let r = screen::FrameDir::new().and_then(|d| screen::picture(&vm, 0, &cut, &d));
+            let r = r.map_err(|e| format!("{e:#}")).map(|p| Screen {
+                vm: name.clone(),
+                width: p.w,
+                height: p.h,
+                rgba: (p.rgb.chunks_exact(3))
+                    .flat_map(|c| [c[0], c[1], c[2], 255])
+                    .collect(),
+            });
+            let _ = tx.send(Event::Picture(name, r));
+        });
+    }
+
+    /// Has a thread look at this computer as reims-ctl doctor does.
+    fn check_host(&mut self) {
+        self.checks = None;
+        let (host, tx) = (self.app.host, self.tx.clone());
+        std::thread::spawn(move || {
+            let gpus = match host.os {
+                Os::Linux | Os::Windows => crate::gpu::list(),
+                _ => Vec::new(),
+            };
+            let lines = cli::doctor_checks(host, &gpus);
+            let _ = tx.send(Event::Checks(checks_of(&lines)));
+        });
+    }
+
+    /// Does what the App left for a terminal: a command that asks there, or shows its work there,
+    /// runs in a terminal of its own, or is told, to run by hand, where none opens.
+    fn on_no_terminal(&mut self) {
+        let app = &mut self.app;
+        let mut args: Option<Vec<&str>> = None;
+        if std::mem::take(&mut app.update_requested) {
+            app.quit = false;
+            let mut a = vec!["update"];
+            if let Some(c) = app.update_channel.take() {
+                a.extend(["--channel", c.name()]);
+            }
+            args = Some(a);
+        }
+        if app.pending_sharing.take().is_some() {
+            args = Some(vec!["bluetooth-sharing", "install"]);
+        }
+        app.pending_view = None;
+        if let Some((vm, _)) = app.pending_page.take() {
+            app.open_log(&vm, false);
+        }
+        let Some(args) = args else { return };
+        let said = format!("reims-ctl {}", args.join(" "));
+        match terminal::run(&args) {
+            Ok(()) => app.say(&format!("{said} runs in a terminal window"), Level::Info),
+            Err(e) => {
+                app.overlay = Some(Overlay::Text {
+                    title: "Run this in a terminal".into(),
+                    lines: vec![said, String::new(), format!("No terminal opened: {e:#}")],
+                    scroll: 0,
+                    kind: TextKind::Help,
+                });
+            }
+        }
+    }
+
+    fn board(&self) -> Board {
+        let app = &self.app;
+        let selected = app.selected_name();
+        let mut vms: Vec<Card> = (app.rows.iter())
+            .map(|r| self.card(r, selected.as_ref() == Some(&r.name)))
+            .collect();
+        for (name, step) in &app.activity {
+            if !app.rows.iter().any(|r| &r.name == name) {
+                vms.push(Card {
+                    name: name.clone(),
+                    look: Look::Busy,
+                    word: plain(step),
+                    making: true,
+                    ..Card::default()
+                });
+            }
+        }
+        let progress = |s: &str| (app.activity.iter()).any(|(vm, step)| s == format!("{vm}: {step}"));
+        Board {
+            host: app.host.to_string(),
+            version: crate::release::VERSION.to_string(),
+            qemu: app.qemu.clone(),
+            kinds: (Profile::supported_on(app.host).iter())
+                .map(|p| Kind {
+                    id: p.id(),
+                    label: profile_label(*p),
+                    how: p.describe(app.host).to_string(),
+                    emulated: p.accel(app.host) == "tcg",
+                })
+                .collect(),
+            vms,
+            selected,
+            status: (app.status.as_ref())
+                .filter(|(s, _)| !progress(s))
+                .map(|(s, level)| (plain(s), tone(*level))),
+            dialog: self.dialog(),
+            checks: self.checks.clone(),
+        }
+    }
+
+    fn card(&self, r: &VmRow, selected: bool) -> Card {
+        let app = &self.app;
+        let step = app.activity.get(&r.name);
+        let (look, word) = match (step, &r.vm) {
+            (Some(step), _) => (Look::Busy, plain(step)),
+            (None, Err(_)) => (Look::Broken, "can't be read".into()),
+            (None, Ok(vm)) => {
+                let state = State::of(vm, r.pid.is_some(), r.paused.is_some());
+                let word = match (state, &r.paused) {
+                    (State::Paused, Some(why)) => why.short(),
+                    (State::Running, _) if r.reset.is_some() => "waits for the GPU",
+                    _ => state.word(),
+                };
+                let look = match state {
+                    State::Suspending => Look::Busy,
+                    State::Paused => Look::Paused,
+                    State::Running => Look::Running,
+                    State::Suspended => Look::Suspended,
+                    State::Stopped => Look::Stopped,
+                };
+                (look, word.to_string())
+            }
+        };
+        let config = r.vm.as_ref().ok().map(|vm| &vm.config);
+        Card {
+            name: r.name.clone(),
+            look,
+            word,
+            making: false,
+            running: r.pid.is_some(),
+            cpus: config.map_or(0, |c| c.cpus),
+            memory: config.map_or(String::new(), |c| format_mib(c.memory_mib)),
+            menu: (vm_menu(r, false, app.host).into_iter())
+                .filter(|(c, _)| *c != VmCommand::View)
+                .map(|(c, label)| (c, label.to_string()))
+                .collect(),
+            more: selected.then(|| self.more(r)),
+        }
+    }
+
+    fn more(&self, r: &VmRow) -> More {
+        let vm = match &r.vm {
+            Ok(vm) => vm,
+            Err(e) => {
+                return More {
+                    state: e.clone(),
+                    facts: vec![("directory".into(), paths::tilde(&r.dir))],
+                    ..More::default()
+                };
+            }
+        };
+        let mut facts = describe(vm, self.app.host, r.paused.as_ref());
+        let state = facts.remove(0).1;
+        More {
+            state: plain(&state),
+            facts,
+            problems: (r.reset.iter())
+                .chain(r.problems.iter().flatten())
+                .map(|p| plain(p))
+                .collect(),
+            guide: runtime::install_guide(vm),
+        }
+    }
+
+    fn dialog(&self) -> Option<Dialog> {
+        let app = &self.app;
+        Some(match app.overlay.as_ref()? {
+            Overlay::Form(kind, f) => {
+                let mut form = f.clone();
+                form.busy = None;
+                form.error = None;
+                for field in &mut form.fields {
+                    field.help = plain(&field.help);
+                }
+                Dialog::Form {
+                    id: self.form,
+                    purpose: match kind {
+                        FormKind::Create(p) => Purpose::Create(p.id()),
+                        FormKind::Edit(vm) => Purpose::Edit(vm.clone()),
+                        FormKind::Snapshot { vm, rename } => Purpose::Snapshot {
+                            vm: vm.clone(),
+                            rename: rename.is_some(),
+                        },
+                    },
+                    form: Box::new(form),
+                    busy: f.busy.as_ref().map(|(_, step)| plain(step)),
+                    error: f.error.as_deref().map(plain),
+                }
+            }
+            Overlay::Text {
+                title, lines, kind, ..
+            } => Dialog::Text {
+                title: title.split("  (").next().unwrap_or(title).to_string(),
+                text: lines.join("\n"),
+                kind: match kind {
+                    TextKind::Command { .. } => TextOf::Command,
+                    TextKind::Log { serial, .. } => TextOf::Log { serial: *serial },
+                    TextKind::Help => TextOf::Note,
+                },
+            },
+            Overlay::Confirm {
+                title,
+                body,
+                options,
+                ..
+            } => Dialog::Question {
+                title: title.clone(),
+                body: plain(body),
+                answers: options.iter().map(|(l, a)| answer(l, a)).collect(),
+            },
+            Overlay::Downloads { items, .. } => Dialog::Downloads {
+                rows: (items.iter())
+                    .map(|i| Download {
+                        name: i.name(),
+                        what: i.what.clone(),
+                        size: crate::downloads::size(i.bytes).to_string(),
+                    })
+                    .collect(),
+                total: crate::downloads::size(items.iter().map(|i| i.bytes).sum()).to_string(),
+            },
+            Overlay::Usb { vm, devices, .. } => {
+                let rows = app.usb_rows(vm, devices);
+                let profile = (app.vm_named(vm)).map_or(Profile::Q35X86_64, |v| v.config.profile);
+                let max = usb::devices_max(profile);
+                given(vm, false, usb_view(vm, max, app.runs(vm), &rows, devices))
+            }
+            Overlay::Disks { vm, found, own, at } => {
+                let rows = app.disks_rows(vm, found);
+                let i = row_of(&rows, at, disks::Row::same);
+                let most = (app.vm_named(vm))
+                    .and_then(|vm| vm.config.q35)
+                    .map_or(0, |q| q.host_disk_ports().len());
+                given(vm, true, disks_view(vm, app.runs(vm), &rows, own, most, i))
+            }
+            Overlay::Snapshots { vm, items, .. } => Dialog::Snapshots {
+                vm: vm.clone(),
+                running: app.runs(vm),
+                rows: (items.iter())
+                    .map(|(s, held)| Shot {
+                        name: s.name.clone(),
+                        taken: s.taken.clone(),
+                        space: held.describe(),
+                    })
+                    .collect(),
+                left_out: (app.vm_named(vm).iter())
+                    .flat_map(crate::snapshot::left_out)
+                    .map(|o| format!("{} ({})", paths::tilde(&o.path), o.why))
+                    .collect(),
+            },
+            // The window has menus of its own.
+            Overlay::Menu { .. } => return None,
+        })
+    }
+}
+
+fn tone(level: Level) -> Tone {
+    match level {
+        Level::Info => Tone::Info,
+        Level::Ok => Tone::Ok,
+        Level::Warn => Tone::Warn,
+        Level::Error => Tone::Error,
+    }
+}
+
+fn given(vm: &str, disks: bool, v: GivenView) -> Dialog {
+    Dialog::Given {
+        vm: vm.to_string(),
+        disks,
+        intro: v.intro,
+        none: v.none,
+        rows: (v.rows.into_iter())
+            .map(|r| Device {
+                name: r.name,
+                what: r.what,
+                notes: r.notes,
+                given: r.given,
+                here: r.here,
+            })
+            .collect(),
+        hints: v.hints,
+    }
+}
+
+/// The answer `label` of a question, which does `action`.
+fn answer(label: &str, action: &Action) -> Answer {
+    Answer {
+        label: label.to_string(),
+        grave: matches!(
+            action,
+            Action::Delete {
+                keep_files: false,
+                ..
+            } | Action::ForceStop(_)
+                | Action::RestoreSnapshot { .. }
+                | Action::DeleteSnapshot { .. }
+                | Action::DeleteDownload(_)
+        ),
+        cancels: matches!(
+            action,
+            Action::None | Action::Snapshots(_) | Action::Downloads | Action::Usb { .. }
+        ),
+    }
+}
+
+/// reims-ctl doctor's `lines`: "ok   qemu: …" and "FAIL qemu: …"; a line that is neither belongs
+/// to the one before it.
+fn checks_of(lines: &[String]) -> Vec<Check> {
+    let mut checks: Vec<Check> = Vec::new();
+    for line in lines {
+        let (ok, rest) = match (line.strip_prefix("ok  "), line.strip_prefix("FAIL")) {
+            (Some(rest), _) => (true, rest),
+            (_, Some(rest)) => (false, rest),
+            _ => {
+                if let Some(last) = checks.last_mut() {
+                    last.detail.push('\n');
+                    last.detail.push_str(line.trim());
+                }
+                continue;
+            }
+        };
+        let (what, detail) = rest.trim_start().split_once(": ").unwrap_or((rest, ""));
+        checks.push(Check {
+            ok,
+            what: what.trim().to_string(),
+            detail: detail.to_string(),
+        });
+    }
+    checks
+}
+
+/// What the terminal interface's texts say of its keys, and what a window says in its place.
+const KEYED: &[(&str, &str)] = &[
+    (" (Tab completes)", ""),
+    (" · s starts it, and its first start", ". Its first start"),
+    (" · s starts it", ". Start it when you're ready"),
+    (": s starts it", ""),
+    (": R resumes it", ": resume it"),
+    (
+        ": K powers it off, then s starts it again",
+        ": power it off, then start it again",
+    ),
+    (
+        "Esc stops nothing once it starts; quitting reims-ctl does, and leaves no snapshot.",
+        "Closing this view stops nothing once it starts; quitting reims-ctl does, and leaves no \
+         snapshot.",
+    ),
+    (
+        "(D lists what's kept)",
+        "(Downloads, in the menu, lists what's kept)",
+    ),
+    (
+        "(after a change to it, U makes the image again)",
+        "(after a change to it, Make a new OpenCore image, in the VM's menu, makes the image \
+         again)",
+    ),
+    (
+        "(b makes a bug report of them)",
+        "(Write a bug report, in the VM's menu, takes them along)",
+    ),
+    (" (e changes it)", " (its settings change it)"),
+];
+
+/// `s`, a text of the terminal interface's, without the keys it names ([`KEYED`]), and without
+/// one named by itself: "Stop (x) asks" is "Stop asks".
+pub fn plain(s: &str) -> String {
+    let mut s = s.to_string();
+    for (keyed, said) in KEYED {
+        if s.contains(keyed) {
+            s = s.replace(keyed, said);
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find(" (") {
+        let b = rest.as_bytes();
+        let key = b.get(i + 2).is_some_and(u8::is_ascii_alphabetic) && b.get(i + 3) == Some(&b')');
+        out.push_str(&rest[..i]);
+        if key {
+            rest = &rest[i + 4..];
+        } else {
+            out.push_str(" (");
+            rest = &rest[i + 2..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+mod terminal;
+
+#[cfg(test)]
+mod tests;
