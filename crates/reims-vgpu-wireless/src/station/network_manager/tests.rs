@@ -711,6 +711,20 @@ fn a_network_the_host_forgets_between_scans_is_shown_and_joined() {
     played.now += Duration::from_secs(60);
     assert_eq!(scan(&mut played), ["heard Attic"]);
 
+    // A scan that broke the host's link heard the host's network alone: what was kept stays.
+    hears(&mut played, &[ATTIC, LOFT]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+    played.now += Duration::from_secs(60);
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(1))]);
+    hears(&mut played, &[ATTIC]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    assert_eq!(played.reports(), ["heard Attic Loft"]);
+    played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(0x1_0003))]);
+    assert_eq!(scan(&mut played), ["heard Attic Loft"]);
+
     // The host's own network is never one that was kept.
     hears(&mut played, &[ATTIC, LOFT]);
     assert_eq!(scan(&mut played), ["heard Attic Loft"]);

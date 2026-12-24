@@ -622,7 +622,10 @@ impl Follower {
                 self.objects.changed(path, &of, values);
                 if scanned {
                     self.scans.ended(now);
-                    self.kept = self.heard();
+                    // One that broke the link has heard little.
+                    if !self.link_lost() {
+                        self.kept = self.heard();
+                    }
                 }
                 if scanned && !first && self.scan.as_ref().is_some_and(|scan| scan.asked) {
                     self.scan = None;
@@ -767,7 +770,7 @@ impl Follower {
         // A link its user ends, or that makes way for another, has the radio's state change first.
         let link = self.linked();
         let had = std::mem::replace(&mut self.link, link);
-        if had && !link && self.device("State") == CONNECTED {
+        if had && self.link_lost() {
             self.scans.broken(now);
         }
         if let Some(Joining {
@@ -851,6 +854,11 @@ impl Follower {
         let radio = self.radio.as_deref().unwrap_or_default();
         let flags = self.objects.number(radio, DEVICE, "InterfaceFlags");
         flags.is_none_or(|flags| flags & LOWER_UP != 0)
+    }
+
+    /// The host's Wi-Fi link is gone, and NetworkManager holds its connection for it to come back.
+    fn link_lost(&self) -> bool {
+        !self.linked() && self.device("State") == CONNECTED
     }
 
     fn quality_now(&self) -> Option<Quality> {
