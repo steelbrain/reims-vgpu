@@ -163,9 +163,12 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     }
     /// Has `found` called once, from any thread, with an encode codec the hardware is found to
     /// have after [`Self::caps`] was answered at the video's open, and with what an encode of it
-    /// takes beyond it ([`Self::encode_caps`]); from then on [`Self::session`] answers it. An arm
-    /// that knows its codecs as it opens, the default, never calls it.
-    fn on_later_codec(&self, _found: LaterCodec) {}
+    /// takes beyond it ([`Self::encode_caps`]); from then on [`Self::session`] answers it. Whether
+    /// it may still be called, or has been: an arm that knows its codecs as it opens, the default,
+    /// never calls it.
+    fn on_later_codec(&self, _found: LaterCodec) -> bool {
+        false
+    }
     /// What a decode of `codec`, one of [`Self::caps`] in the decode direction, refuses beyond
     /// it, for the guest's video driver to refuse first: the bounds of the video crate's codec
     /// decoders, which both arms decode through, HEVC's narrowest tile column

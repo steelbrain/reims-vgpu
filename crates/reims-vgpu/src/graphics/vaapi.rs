@@ -539,10 +539,8 @@ impl<P: Platform> GraphicsVideo<P> for VaapiVideo<P> {
     }
 
     #[cfg(windows)]
-    fn on_later_codec(&self, found: super::decode::LaterCodec) {
-        if let Some(encoders) = self.copies.encoders() {
-            encoders.on_found(found);
-        }
+    fn on_later_codec(&self, found: super::decode::LaterCodec) -> bool {
+        (self.copies.encoders()).is_some_and(|encoders| encoders.on_found(found))
     }
 
     /// Where the platform makes caches of dma-bufs and the driver's checks passed anything

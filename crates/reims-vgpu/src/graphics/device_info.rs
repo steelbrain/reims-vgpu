@@ -655,9 +655,11 @@ fn lane_location(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCaps {
 }
 
 /// Answers in `info` that the device is built in, as every Mac's GPU without a location is, for an
-/// x86-64 guest on a host that encodes no ordinary H.264. macOS codes those sessions in its own
-/// software there, and what it does with one that carries the registry ID of a GPU in a slot is
-/// not known to be the same ([`lane_location`]).
+/// x86-64 guest on a host that encodes no ordinary H.264 and awaits no encoder of it
+/// ([`GraphicsVideo::on_later_codec`](super::decode::GraphicsVideo::on_later_codec)). macOS codes
+/// those sessions in its own software there. On a host that answered low-latency H.264 alone, its
+/// encoder process crashed more than twice as often for a GPU in a slot ([`lane_location`]) as for
+/// one built in, though no picture was lost (measured, docs/graphics-kext/design.md).
 pub(super) fn place_built_in(info: &mut RgfxDeviceInfo) {
     // `location`, `locationNumber` and `maxTransferRate`.
     info.sizes[1..=3].fill(0);

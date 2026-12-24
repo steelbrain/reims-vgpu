@@ -1217,7 +1217,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
                 // A codec the video finds later, once: the thread that found it adds its entry.
                 let into = Arc::downgrade(&region);
-                video.on_later_codec(Box::new(move |codec, encode| {
+                // The one codec an arm finds later is an H.264 encoder.
+                encodes_h264 |= video.on_later_codec(Box::new(move |codec, encode| {
                     if let Some(region) = into.upgrade() {
                         add_video_codec(&region, caps, codec, encode);
                     }

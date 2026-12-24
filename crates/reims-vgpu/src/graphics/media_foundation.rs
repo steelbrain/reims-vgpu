@@ -129,18 +129,9 @@ impl Encoders {
     }
 
     /// Has `told` called with the entry once the trial passes, on its thread, or now where it has;
-    /// never where the host has no encoder.
-    pub(super) fn on_found(&self, told: LaterCodec) {
-        let mut trial = self.trial.0.lock();
-        match &trial.answer {
-            None => trial.told.push(told),
-            Some(Some(found)) => {
-                let (codec, encode) = entry_of(found);
-                drop(trial);
-                told(&codec, &encode);
-            }
-            Some(None) => {}
-        }
+    /// never where the host has no encoder. Whether the trial has not found it to have none.
+    pub(super) fn on_found(&self, told: LaterCodec) -> bool {
+        tell(&self.trial.0, told)
     }
 
     /// An encode session, its event and copies on `device`, once the trial has passed (module
@@ -172,6 +163,22 @@ impl Encoders {
         )?;
         Some(Arc::new(session))
     }
+}
+
+/// Tells `told` of the encoder `trial` found, now or once it has, and answers whether it has or
+/// still may ([`Encoders::on_found`]).
+fn tell(trial: &Mutex<Trial>, told: LaterCodec) -> bool {
+    let mut trial = trial.lock();
+    match &trial.answer {
+        None => trial.told.push(told),
+        Some(Some(found)) => {
+            let (codec, encode) = entry_of(found);
+            drop(trial);
+            told(&codec, &encode);
+        }
+        Some(None) => return false,
+    }
+    true
 }
 
 /// Gives the trial's answer, and tells who asked of an encoder found.
@@ -384,6 +391,36 @@ fn plane(p: &SourcePlane) -> Result<Plane<'_>, BackendError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever asks of an encoder is told of it once, as it is found or at once where it was, and
+    /// hears whether there may be one: no, where the trial has found none.
+    #[test]
+    fn an_encoder_is_awaited_until_the_trial_finds_none() {
+        let support = || Support {
+            name: String::new(),
+            profiles: vec![Profile::H264Main],
+            min_size: [64, 64],
+            max_size: [1920, 1200],
+            picture: Duration::ZERO,
+        };
+        let trial = (Mutex::new(Trial::default()), Bell::new());
+        let count = Arc::new(Mutex::new(0));
+        let ask = || {
+            let count = Arc::clone(&count);
+            tell(&trial.0, Box::new(move |_, _| *count.lock() += 1))
+        };
+        assert!(ask());
+        assert_eq!(*count.lock(), 0);
+        answer(&trial, Some(support()));
+        assert_eq!(*count.lock(), 1);
+        assert!(ask());
+        assert_eq!(*count.lock(), 2);
+
+        let trial = (Mutex::new(Trial::default()), Bell::new());
+        assert!(tell(&trial.0, Box::new(|_, _| panic!("found none"))));
+        answer(&trial, None);
+        assert!(!tell(&trial.0, Box::new(|_, _| panic!("found none"))));
+    }
 
     /// A session is low-latency by its own flag, whatever order its frames come in: an ordinary
     /// one whose frames come in display order codes smaller too
