@@ -421,7 +421,7 @@ mod tests {
             let answer = format!("gen={generation}\ncancelled\n");
             assert_eq!(dir.result(), Some(answer), "{request:?}");
         }
-        dir.ask(4, &[&file; FILES_MAX]);
+        dir.ask(4, &[file.as_path(); FILES_MAX]);
         assert!(exchange.take().is_some());
     }
 }
