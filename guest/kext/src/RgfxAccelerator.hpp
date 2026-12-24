@@ -865,6 +865,8 @@ private:
 	// The level of the host's HEVC encoder, which publishVideoCodecs read from its caps, and 0
 	// where it encodes no HEVC the guest's plug-in can drive (RgfxVideoCodecs.hpp).
 	uint32_t hevcEncodeLevel = 0;
+	// Whether that encoder encodes Main 10 beside Main.
+	bool hevcEncodeMain10 = false;
 	IOMemoryMap *registerMap;
 	volatile UInt8 *registers;
 	IODeviceMemory *region;

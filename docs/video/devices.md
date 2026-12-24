@@ -3,8 +3,9 @@
 The reims-graphics device (PCI 1234:5247) decodes and encodes the guest's H.264 and HEVC on the
 host's hardware. The guest's video driver, in our Metal bundle, is AppleGVA's vendor driver
 ([docs/graphics-kext/design.md](../graphics-kext/design.md), "Decided", 16); it decodes, and
-encodes H.264 (`ENCODE_H264`) and HEVC Main and Main 10 (`ENCODE_H265`, through the HEVC encoder
-plug-in's Intel route: design.md, "HEVC encode takes the plug-in's Intel route"). This file is the
+encodes H.264 (`ENCODE_H264`) and HEVC Main, with Main 10 where the host has it (`ENCODE_H265`,
+through the HEVC encoder plug-in's Intel route: design.md, "HEVC encode takes the plug-in's Intel
+route"). This file is the
 host's side: what it answers the guest, and what a decode and an encode do. The wire's records and
 their fields are documented where they are defined: `crates/reims-vgpu-graphics/src/wire.rs` (the caps and
 the session) and `crates/reims-vgpu-graphics/src/ops/video.rs` (the ops). [formats.md](formats.md)

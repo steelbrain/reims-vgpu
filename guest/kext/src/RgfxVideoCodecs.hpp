@@ -145,36 +145,50 @@ static inline bool rgfxHidesH264Encoder(const RgfxVideoCaps &caps)
 }
 
 // The ratings the accelerator's HEVC encoder publishes (IOGVAHEVCEncodeCapabilities): as for
-// H.264 encode, an AMD Mac's.
+// H.264 encode, an AMD Mac's. An encoder of 8 bits alone is rated -1, as VideoToolbox reads it,
+// after its software encoder, 0: only a session that requires the hardware then takes it. Rated
+// first, it would take every session that names no profile at its create, and an app's 10-bit encode
+// would fail or come out at 8 bits (docs/graphics-kext/design.md, "Main alone").
 constexpr uint32_t kRgfxHevcEncodeRating = 350;
+constexpr uint32_t kRgfxHevcEncodeRating8Bit = 0xffffffff;
 constexpr uint32_t kRgfxHevcEncodeQualityRating = 50;
 
-// What the host's HEVC encoder offers the guest: Main and Main 10, up to its level.
+// What the host's HEVC encoder offers the guest: Main, and Main 10 where the host encodes it, up to
+// its level.
 struct RgfxHevcEncode {
 	uint32_t maxLevel;
+	bool main10;
 };
 
+// The rating (VTRating) of an encoder of Main 10 beside Main, or of Main alone.
+static inline uint32_t rgfxHevcEncodeRating(bool main10)
+{
+	return main10 ? kRgfxHevcEncodeRating : kRgfxHevcEncodeRating8Bit;
+}
+
 // Whether `caps` lists an HEVC encoder the guest's HEVC encoder plug-in can drive, and its level
-// in `out`: an encode entry of Main from NV12 and Main 10 from P010, with a constant QP among its
-// rate controls, since the plug-in's rate control picks each frame's QP and the driver codes at
-// it (guest/bundle/src/RgfxVideoDriver.cpp), and that codes a frame in place of the last one
+// and depths in `out`: an encode entry of Main from NV12, with a constant QP among its rate
+// controls, since the plug-in's rate control picks each frame's QP and the driver codes at it
+// (guest/bundle/src/RgfxVideoDriver.cpp), and that codes a frame in place of the last one
 // (RGFX_VIDEO_ENCODE_CAP_IN_PLACE), since the plug-in codes a frame again at a higher QP where it
-// came out over its data rate limit. Both profiles, as the plug-in's session may be of either
-// and the driver learns which only from its first frame's source, past its create. False for an
-// older host's caps, for a host with no video arm or no such encoder, and on an arm64 guest.
+// came out over its data rate limit. Main 10 is offered where the entry has it too, from P010; the
+// accelerator tells the plug-in which of the two it is (RgfxAccelerator.cpp, publishHevcEncoder),
+// since the driver learns a session's depth only from its first frame's source, past its create.
+// False for an older host's caps, for a host with no video arm or no such encoder, and on an arm64
+// guest.
 static inline bool rgfxHevcEncode(const RgfxVideoCaps &caps, RgfxHevcEncode *out)
 {
 	const int32_t i = rgfxCodecAt(caps, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE);
 	if (i < 0)
 		return false;
 	const RgfxVideoCodecCaps &c = caps.codecs[i];
-	const uint32_t profiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
-	const uint32_t formats = RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010;
-	if ((c.profiles & profiles) != profiles || (c.formats & formats) != formats ||
+	if (!(c.profiles & RGFX_VIDEO_HEVC_MAIN) || !(c.formats & RGFX_VIDEO_FORMAT_NV12) ||
 	    !(caps.encode[i].rate_controls & (1u << RGFX_VIDEO_RATE_CQP)) ||
 	    !(caps.encode[i].flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE))
 		return false;
 	out->maxLevel = c.max_level;
+	out->main10 = (c.profiles & RGFX_VIDEO_HEVC_MAIN_10) != 0 &&
+	              (c.formats & RGFX_VIDEO_FORMAT_P010) != 0;
 	return true;
 }
 

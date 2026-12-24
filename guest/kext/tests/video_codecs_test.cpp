@@ -147,9 +147,9 @@ static void x86Rules()
 	CHECK(!rgfxHidesH264Encoder(alone));
 	CHECK(!rgfxHidesH264Encoder(none));
 	CHECK(!rgfxHidesH264Encoder(old));
-	// HEVC encode is published where the caps list an HEVC encoder of Main from NV12 and Main 10
-	// from P010 with a constant QP among its rate controls, that codes a frame in place of the
-	// last, up to its level: after the decoders, or alone.
+	// HEVC encode is published where the caps list an HEVC encoder of Main from NV12 with a
+	// constant QP among its rate controls, that codes a frame in place of the last, up to its
+	// level: after the decoders, or alone. With Main 10 where the entry has it from P010.
 	RgfxVideoCaps hevc = caps(RGFX_VIDEO_HEVC_MAIN, 153);
 	hevc.codec_count = 3;
 	hevc.codecs[2] = hevc.codecs[1];
@@ -160,30 +160,38 @@ static void x86Rules()
 	hevc.encode[2].rate_controls = 1u << RGFX_VIDEO_RATE_CQP | 1u << RGFX_VIDEO_RATE_VBR;
 	hevc.encode[2].flags = RGFX_VIDEO_ENCODE_CAP_IN_PLACE;
 	RgfxHevcEncode e = {};
-	CHECK(rgfxHevcEncode(hevc, &e) && e.maxLevel == 150);
+	CHECK(rgfxHevcEncode(hevc, &e) && e.maxLevel == 150 && e.main10);
 	RgfxVideoCaps hevcAlone = {};
 	hevcAlone.version = RGFX_VIDEO_CAPS_VERSION;
 	hevcAlone.codec_count = 1;
 	hevcAlone.codecs[0] = hevc.codecs[2];
 	hevcAlone.encode[0] = hevc.encode[2];
 	e = {};
-	CHECK(rgfxHevcEncode(hevcAlone, &e) && e.maxLevel == 150);
-	// Not where they list none: decoders alone, an H.264 encoder, an HEVC encoder of Main alone
-	// or Main 10 alone, of no P010 or no NV12, of no constant QP or of no rate control, one that
-	// codes no frame in place, an older host's caps, an entry past the count; and the answer is
-	// left as it was.
+	CHECK(rgfxHevcEncode(hevcAlone, &e) && e.maxLevel == 150 && e.main10);
+	// An encoder of Main alone, or of Main 10 from no P010, is published of 8 bits alone.
+	RgfxVideoCaps mainOnly = hevcAlone;
+	mainOnly.codecs[0].profiles = RGFX_VIDEO_HEVC_MAIN;
+	CHECK(rgfxHevcEncode(mainOnly, &e) && e.maxLevel == 150 && !e.main10);
+	mainOnly.codecs[0].formats = RGFX_VIDEO_FORMAT_NV12;
+	e = {0, true};
+	CHECK(rgfxHevcEncode(mainOnly, &e) && e.maxLevel == 150 && !e.main10);
+	RgfxVideoCaps noP010 = hevcAlone;
+	noP010.codecs[0].formats = RGFX_VIDEO_FORMAT_NV12;
+	e = {0, true};
+	CHECK(rgfxHevcEncode(noP010, &e) && e.maxLevel == 150 && !e.main10);
+	// It is rated after VideoToolbox's software encoder, whose rating is 0; one of both depths
+	// before it.
+	CHECK((int32_t)rgfxHevcEncodeRating(false) < 0);
+	CHECK((int32_t)rgfxHevcEncodeRating(true) > 0);
+	// Not where they list none: decoders alone, an H.264 encoder, an HEVC encoder of Main 10
+	// alone, of no NV12, of no constant QP or of no rate control, one that codes no frame in
+	// place, an older host's caps, an entry past the count; and the answer is left as it was.
 	e = {};
 	CHECK(!rgfxHevcEncode(caps(RGFX_VIDEO_HEVC_MAIN, 153), &e));
 	CHECK(!rgfxHevcEncode(alone, &e));
-	RgfxVideoCaps mainOnly = hevcAlone;
-	mainOnly.codecs[0].profiles = RGFX_VIDEO_HEVC_MAIN;
-	CHECK(!rgfxHevcEncode(mainOnly, &e));
 	RgfxVideoCaps main10 = hevcAlone;
 	main10.codecs[0].profiles = RGFX_VIDEO_HEVC_MAIN_10;
 	CHECK(!rgfxHevcEncode(main10, &e));
-	RgfxVideoCaps noP010 = hevcAlone;
-	noP010.codecs[0].formats = RGFX_VIDEO_FORMAT_NV12;
-	CHECK(!rgfxHevcEncode(noP010, &e));
 	RgfxVideoCaps noNv12 = hevcAlone;
 	noNv12.codecs[0].formats = RGFX_VIDEO_FORMAT_P010;
 	CHECK(!rgfxHevcEncode(noNv12, &e));

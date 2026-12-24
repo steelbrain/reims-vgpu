@@ -1146,8 +1146,10 @@ void RgfxAccelerator::publishVideoCodecs()
 		IOLog("RgfxAccelerator: the host encodes no H.264: AppleGVA's encoder is hidden\n");
 	}
 	RgfxHevcEncode hevcEncode;
-	if (rgfxHevcEncode(caps, &hevcEncode))
+	if (rgfxHevcEncode(caps, &hevcEncode)) {
 		hevcEncodeLevel = hevcEncode.maxLevel;
+		hevcEncodeMain10 = hevcEncode.main10;
+	}
 	RgfxHevcDecode hevc;
 	if (!rgfxHevcDecode(caps, &hevc))
 		return;
@@ -1185,9 +1187,14 @@ void RgfxAccelerator::publishVideoCodecs()
 // with the capabilities IOGVAHEVCEncodeCapabilities carries. The nub is a plain IOService, a
 // child of the accelerator, with no IODVDBundleName, which AppleGVA's own loader skips: no Metal
 // device, no framebuffer, and none of AppleGVA's other routes moves to it (their Intel route
-// looks only under IGPU@2 or GFX0@2). Main and Main 10, up to the host encoder's level: the two
-// profiles the plug-in names, both of which the host encodes where the nub is published
-// (rgfxHevcEncode).
+// looks only under IGPU@2 or GFX0@2). It lists Main, and Main 10 where the host encodes it, up to
+// the host encoder's level (rgfxHevcEncode).
+//
+// IOGVAHEVCEncode tells the plug-in the depths, as a number: 2, an Intel GPU's of 8 and 10 bits
+// (Kaby Lake and later), or 1, one's of 8 bits alone (Skylake). At 1 the plug-in asks VideoToolbox
+// for 420v and 420f frames alone, lists Main alone, and refuses a session's Main 10 with -12900
+// (kVTPropertyNotSupportedErr); at 2 it takes x420 and xf20 frames too, whatever profiles are
+// listed (read in the plug-ins and kexts of macOS 11.7.11, 14.8.9 and 26.7.2).
 void RgfxAccelerator::publishHevcEncoder()
 {
 	const uint32_t level = hevcEncodeLevel;
@@ -1201,13 +1208,13 @@ void RgfxAccelerator::publishHevcEncoder()
 	}
 	nub->setName("IntelAccelerator");
 	nub->setProperty("IOGVACodec", "Gen9");
-	nub->setProperty("IOGVAHEVCEncode", "2");
+	nub->setProperty("IOGVAHEVCEncode", hevcEncodeMain10 ? "2" : "1");
 	nub->setProperty("IOVARendererID", kVideoRendererID, kDriverKeyNumberBits);
 	OSArray *profiles = OSArray::withCapacity(2);
 	OSDictionary *details = OSDictionary::withCapacity(2);
 	OSDictionary *capabilities = OSDictionary::withCapacity(4);
 	OSNumber *maxLevel = OSNumber::withNumber(level, 32);
-	OSNumber *rating = OSNumber::withNumber(kRgfxHevcEncodeRating, 32);
+	OSNumber *rating = OSNumber::withNumber(rgfxHevcEncodeRating(hevcEncodeMain10), 32);
 	OSNumber *quality = OSNumber::withNumber(kRgfxHevcEncodeQualityRating, 32);
 	OSNumber *mainProfile = OSNumber::withNumber(1, 32);
 	OSNumber *main10Profile = OSNumber::withNumber(2, 32);
@@ -1215,9 +1222,9 @@ void RgfxAccelerator::publishHevcEncoder()
 	const bool made = profiles && details && capabilities && maxLevel && rating && quality &&
 	                  mainProfile && main10Profile && profileDetail &&
 	                  profileDetail->setObject("VTMaxEncodeLevel", maxLevel) &&
-	                  profiles->setObject(mainProfile) && profiles->setObject(main10Profile) &&
-	                  details->setObject("1", profileDetail) &&
-	                  details->setObject("2", profileDetail) &&
+	                  profiles->setObject(mainProfile) && details->setObject("1", profileDetail) &&
+	                  (!hevcEncodeMain10 || (profiles->setObject(main10Profile) &&
+	                                         details->setObject("2", profileDetail))) &&
 	                  capabilities->setObject("VTSupportedProfileArray", profiles) &&
 	                  capabilities->setObject("VTPerProfileDetails", details) &&
 	                  capabilities->setObject("VTRating", rating) &&
@@ -1234,7 +1241,8 @@ void RgfxAccelerator::publishHevcEncoder()
 	OSSafeReleaseNULL(profiles);
 	if (made && nub->attach(this)) {
 		nub->registerService();
-		IOLog("RgfxAccelerator: HEVC encode, Main and Main 10, level %u\n", level);
+		IOLog("RgfxAccelerator: HEVC encode, %s, level %u\n",
+		      hevcEncodeMain10 ? "Main and Main 10" : "Main alone", level);
 	} else {
 		IOLog("RgfxAccelerator: no HEVC encoder: its nub not made\n");
 	}

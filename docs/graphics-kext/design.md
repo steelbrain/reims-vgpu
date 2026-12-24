@@ -1076,10 +1076,10 @@ It was built in stages, which the sections are named after:
       (`rgfxHidesH264Encoder`), with which VideoToolbox keeps `h264.gva` off
       its list; without it the encoder was listed there, and no session that
       required it could be made (**measured**, macOS 26.7.2 guest, RTX 3090
-      host with its NVENC library hidden, 2026-12-17). It encodes HEVC Main
-      and Main 10 where the caps list an HEVC encoder of both with a constant
-      QP, through the HEVC encoder plug-in's Intel route ("HEVC encode takes
-      the plug-in's Intel route", below).
+      host with its NVENC library hidden, 2026-12-17). It encodes HEVC
+      Main, and Main 10 where the host has it too, where the caps list an HEVC
+      encoder with a constant QP, through the HEVC encoder plug-in's Intel
+      route ("HEVC encode takes the plug-in's Intel route", below).
     - **Routing:** AppleGVA hands a session to the AMD driver only on the
       Macs without an Intel GPU, or where `com.apple.AppleGVA`'s
       `gvaForceAMDKE` is set; elsewhere, an iMac20,1 among them, it looks for
@@ -1285,20 +1285,23 @@ It was built in stages, which the sections are named after:
       capabilities its `IOGVAHEVCEncodeCapabilities` carries. With no such
       service, a session requiring hardware failed −12903, one naming our GPU
       too (**measured**, macOS 26.7.2 guest, RX 7900 XTX host). So where the
-      caps list an HEVC encoder of Main from NV12 and Main 10 from P010 with a
-      constant QP among its rate controls, which codes a frame in place of the
-      last (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`, below; `rgfxHevcEncode`), the
+      caps list an HEVC encoder of Main from NV12 with a constant QP among its
+      rate controls, which codes a frame in place of the last
+      (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`, below; `rgfxHevcEncode`), the
       accelerator, once registered, attaches a plain `IOService` named
       `IntelAccelerator` as its child (`publishHevcEncoder`,
-      `guest/kext/src/RgfxAccelerator.cpp`): `IOGVACodec` "Gen9",
-      `IOGVAHEVCEncode` "2", our `IOVARendererID`, and Main and Main 10, up to
-      the encoder's level, rated as the H.264 encoder. It carries no
+      `guest/kext/src/RgfxAccelerator.cpp`): `IOGVACodec` "Gen9", our
+      `IOVARendererID` and the encoder's level. Where the host encodes Main 10
+      from P010 too, `IOGVAHEVCEncode` is "2", with Main and Main 10, rated as
+      the H.264 encoder; elsewhere it is "1", with Main alone, rated after
+      VideoToolbox's software encoder ("Main alone", below). It carries no
       `IODVDBundleName`, which AppleGVA's own loader looks for, and no Metal
       device or framebuffer hangs off it.
-      - **Both profiles, or no nub.** A host that encodes Main and no Main 10
-        gets no nub, and VideoToolbox encodes HEVC in software there. The
-        plug-in would drive such a host, and no session hangs, but 10-bit
-        encodes that software does today would fail or come out at 8 bits.
+      - **Main alone.** On a host that encodes Main and no Main 10, a session
+        that requires the hardware encodes on it, at 8 bits, and every other
+        one stays in VideoToolbox's software, at the depth it asks for. Rated
+        first, the encoder would take the others too, and 10-bit encodes that
+        software does would fail or come out at 8 bits.
         `IOGVAHEVCEncode` tells the plug-in the depths, as a number: Apple's
         Intel kexts publish "2" on a GPU of 8 and 10 bits (Kaby Lake and Ice
         Lake) and "1" on one of 8 bits alone (Skylake, whose nub lists Main
@@ -1310,19 +1313,19 @@ It was built in stages, which the sections are named after:
         only where the caller names the profile at the create
         (`RequiredPropertySupport`, a key no public header has); any other
         session is made on the encoder rated highest. **Measured**, macOS 26.7.2
-        guests, 2026-12-24: a nub of Main alone with "1", rated as the H.264
-        encoder, on an RX 550, which encodes Main alone; and the nub as it is,
-        on a Radeon 780M:
+        guests, 2026-12-24: an RX 550, which encodes Main alone, with "1", rated
+        350 as the H.264 encoder and rated −1; and a Radeon 780M, with "2":
 
-        | 1280x720 | "1", Main alone | "2", both |
-        |---|---|---|
-        | 8-bit sessions, hardware required or not | hardware, 8 bits | hardware, 8 bits |
-        | `x420`, Main 10 set after the create | −12900, then 8 bits | hardware, 10 bits |
-        | `x420`, no profile set | 8 bits, no error | hardware, 10 bits |
-        | `x420`, Main 10 named at the create | software, 10 bits | hardware, 10 bits |
-        | `x420`, software alone | software, 10 bits | software, 10 bits |
-        | `AVAssetWriter`, `x420`, Main 10 | fails | 10 bits |
-        | `AVAssetWriter`, `x420`, no profile | 8 bits, no error | 10 bits |
+        | 1280x720 | "1", rated 350 | "1", rated −1 | "2", rated 350 |
+        |---|---|---|---|
+        | `420v` | hardware | software | hardware |
+        | `420v`, hardware required | hardware | hardware | hardware |
+        | `x420`, Main 10 set after the create | −12900, then 8 bits | software, 10 bits | hardware, 10 bits |
+        | `x420`, no profile set | 8 bits, no error | software, 10 bits | hardware, 10 bits |
+        | `x420`, Main 10 named at the create | software, 10 bits | software, 10 bits | hardware, 10 bits |
+        | `x420`, hardware required, Main 10 set | −12900, then 8 bits | −12900, then 8 bits | hardware, 10 bits |
+        | `AVAssetWriter`, `x420`, Main 10 | fails | 10 bits | 10 bits |
+        | `AVAssetWriter`, `x420`, no profile | 8 bits, no error | 10 bits | 10 bits |
 
         The value has to agree with the profiles: a nub of Main alone with "2"
         takes 10-bit sessions the host cannot encode, and no frame of one comes

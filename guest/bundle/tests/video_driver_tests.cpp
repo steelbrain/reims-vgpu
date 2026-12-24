@@ -1803,11 +1803,11 @@ int listedChild(char **argv)
 // The capability block lists H.264 encode (function 0x20, sub-ID 0x800, NV12 in and a bitstream
 // out) where the host has an H.264 encoder with a rate control, and HEVC encode (sub-ID 0x1000),
 // with the frame statistics the HEVC encoder plug-in looks up beside it (function 2, sub-ID
-// 0x1000), where the host has an HEVC encoder of Main from NV12 and Main 10 from P010 with a
+// 0x1000), where the host has an HEVC encoder of Main from NV12, with Main 10 or without, with a
 // constant QP, at which the driver codes the plug-in's frames, that codes a frame in place of the
 // last; a host with no encoder, or one it lists with no rate control, lists neither, and one with
-// no constant QP, of one of the two profiles alone, or that codes no frame in place, lists no HEVC
-// encode, and H.264 encode as before. The rest of the checks run on a host
+// no constant QP, of Main 10 alone, or that codes no frame in place, lists no HEVC encode, and
+// H.264 encode as before. The rest of the checks run on a host
 // that encodes, so every answer of the block with the encoders listed is one AppleGVA may divide
 // by (checkNoZeroAnswers).
 void checkEncodeListedApart()
@@ -1830,7 +1830,7 @@ void checkEncodeListedApart()
 	for (int darwin : {20, 21, 22, 23, 24, 25})
 		checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "interactive H.264 by release",
 		              RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, darwin);
-	checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "HEVC encode listed of Main alone",
+	checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 1, "HEVC encode not listed of Main alone",
 	              RGFX_VIDEO_HEVC_MAIN);
 	checkListedOn(true, 1u << RGFX_VIDEO_RATE_CQP, 1, 0, "HEVC encode listed of Main 10 alone",
 	              RGFX_VIDEO_HEVC_MAIN_10);
@@ -1914,7 +1914,7 @@ uint64_t makeEncode(void **context, uint32_t width, uint32_t height, uint64_t su
 
 // An H.264 or HEVC encode context opens an encode session on the host where the host encodes its
 // size; one of a size past the host's, one on a host with no encoder, and an HEVC encode on a host
-// whose encoder has no constant QP, encodes Main alone, or codes no frame in place, are refused at
+// whose encoder has no constant QP, encodes Main 10 alone, or codes no frame in place, are refused
 // their create, with no session left open, so VideoToolbox takes its software encoder where the
 // app allows it; an H.264 encode on that last host opens as before.
 void checkEncodeCreate()
@@ -1959,9 +1959,16 @@ void checkEncodeCreate()
 	g_hevcEncodeProfiles = RGFX_VIDEO_HEVC_MAIN;
 	g_opened.clear();
 	void *mainOnly = nullptr;
-	CHECK(makeEncode(&mainOnly, 640, 480, kEncodeHevc) == kUnsupported && !mainOnly &&
+	CHECK(makeEncode(&mainOnly, 640, 480, kEncodeHevc) == kOk && mainOnly && g_opened.size() == 1,
+	      "an HEVC encode on a host of Main alone refused");
+	ContextDelete delMain = {1, 0, &mainOnly};
+	CHECK(call(kDeleteContexts, &delMain) == kOk, "DeleteContexts");
+	g_hevcEncodeProfiles = RGFX_VIDEO_HEVC_MAIN_10;
+	g_opened.clear();
+	void *main10Only = nullptr;
+	CHECK(makeEncode(&main10Only, 640, 480, kEncodeHevc) == kUnsupported && !main10Only &&
 	          g_opened.empty(),
-	      "an HEVC encode on a host of Main alone not refused");
+	      "an HEVC encode on a host of Main 10 alone not refused");
 	g_hevcEncodeProfiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
 	g_encodeFlags = 0;
 	void *notInPlace = nullptr;
@@ -2756,6 +2763,13 @@ void checkHevcEncodeFrames()
 	CHECK(scheduleHevcEncode(context, refused, &token) == kNotSent &&
 	          g_encodes.size() == sentBefore,
 	      "a BGRA frame sent");
+	// Nor is a 10-bit one to a host of Main alone, whose plug-in asks for none.
+	g_hevcEncodeProfiles = RGFX_VIDEO_HEVC_MAIN;
+	HevcEncode tooDeep(deep, 1, 31, 9);
+	CHECK(scheduleHevcEncode(context, tooDeep, &token) == kNotSent &&
+	          g_encodes.size() == sentBefore,
+	      "a 10-bit frame sent to a host of Main alone");
+	g_hevcEncodeProfiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
 	ContextDelete del = {1, 0, &context};
 	CHECK(call(kDeleteContexts, &del) == kOk, "DeleteContexts");
 	CHECK(callOn(g_driver, kFreeBitstreamBufferPool, (const void *)0) == kOk,

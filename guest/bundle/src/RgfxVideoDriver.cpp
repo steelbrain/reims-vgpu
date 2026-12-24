@@ -183,23 +183,21 @@ void addDecoder(CapabilityBlock &b, uint64_t codec, std::initializer_list<uint32
 }
 
 // The host's HEVC encoder where the guest's HEVC encoder plug-in can drive it, as the kext
-// publishes it (RgfxVideoCodecs.hpp's rgfxHevcEncode): Main from NV12 and Main 10 from P010, with a
-// constant QP among its rate controls, since the plug-in's rate control picks each frame's QP, and
-// one that codes a frame in place of the last (RGFX_VIDEO_ENCODE_CAP_IN_PLACE), since the plug-in
-// codes a frame again where it came out over its data rate limit (encodeHevcFrame). Both
-// profiles: a session may be of either, and the driver learns which only from its first frame's
-// source, past its create. Null otherwise.
+// publishes it (RgfxVideoCodecs.hpp's rgfxHevcEncode): Main from NV12, with a constant QP among
+// its rate controls, since the plug-in's rate control picks each frame's QP, and one that codes a
+// frame in place of the last (RGFX_VIDEO_ENCODE_CAP_IN_PLACE), since the plug-in codes a frame
+// again where it came out over its data rate limit (encodeHevcFrame). Main 10 from P010 may be
+// beside it: the kext tells the plug-in whether it is, and the plug-in asks VideoToolbox for no
+// 10-bit frame where it is not (RgfxAccelerator.cpp, publishHevcEncoder). Null otherwise.
 const RgfxVideoCodecCaps *hevcEncoder()
 {
 	const RgfxVideoCodecCaps *caps =
 	    rgfx::video::hostCodec(RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE);
-	const uint32_t profiles = RGFX_VIDEO_HEVC_MAIN | RGFX_VIDEO_HEVC_MAIN_10;
-	const uint32_t formats = RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010;
 	const RgfxVideoEncodeCaps encode = rgfx::video::encodeCaps(RGFX_VIDEO_CODEC_HEVC);
 	const bool cqp = (encode.rate_controls & (1u << RGFX_VIDEO_RATE_CQP)) != 0;
 	const bool inPlace = (encode.flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE) != 0;
-	return caps && (caps->profiles & profiles) == profiles &&
-	               (caps->formats & formats) == formats && cqp && inPlace
+	return caps && (caps->profiles & RGFX_VIDEO_HEVC_MAIN) &&
+	               (caps->formats & RGFX_VIDEO_FORMAT_NV12) && cqp && inPlace
 	           ? caps
 	           : nullptr;
 }
