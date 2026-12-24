@@ -37,6 +37,16 @@ Comment = "Installs the reims-graphics Metal bundle and admits it"
 sha256 = "facb1065bcd36bffcf2c235347628af8d1bc7d0de7a63b158fa4dde4ee427f53"
 
 [[kext]]
+BundlePath = "ReimsWlanAwdl.kext"
+ExecutablePath = "Contents/MacOS/ReimsWlan"
+PlistPath = "Contents/Info.plist"
+Arch = "arm64e"
+MinKernel = "25.6.0"
+MaxKernel = "25.6.99"
+Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL"
+sha256 = "ffdafc71d045fffa77163ae96c33d820e378b00bb743fe667b1585f9b9a6522b"
+
+[[kext]]
 BundlePath = "ReimsWlan.kext"
 ExecutablePath = "Contents/MacOS/ReimsWlan"
 PlistPath = "Contents/Info.plist"

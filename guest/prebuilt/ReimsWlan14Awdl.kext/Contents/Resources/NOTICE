@@ -1,0 +1,94 @@
+The headers in this directory, the payload layouts in ../RwlnPayloads.hpp and ../RwlnAwdl.hpp, and
+parts of ../ReimsWlan.cpp, ../ReimsWlanInterface.cpp, ../ReimsWlanRequests.cpp, ../RwlnPackets.hpp
+and ../ReimsWlanAwdl.cpp
+
+The headers declare classes of Apple's IO80211Family, IOSkywalkFamily and corecapture for which
+the macOS SDK has no header: class sizes, method names and slot order, exported functions, and
+where the fields of requests and events lie. They hold no code of Apple's.
+
+They and the payload layouts are adapted from WTLWireless
+(https://github.com/watchthelight-labs/WTLWireless, commit eea81087c7f4), its abi/25G332,
+abi/24H32 and src/native, under the ISC licence below. The declarations for macOS 15, and where
+macOS 15's payloads differ, are from mt7925-macos-wifi
+(https://github.com/thanhnndev/mt7925-macos, branch sequoia, commit 57c3435), under the Clear BSD
+licence below.
+
+These parts of the driver follow WTLWireless's src/native too, in the order of their steps and in
+the values they give macOS, written for a device of our own:
+
+- ReimsWlan.cpp: start(), with the network medium; the options of the capture pipes and streams in
+  makeLogger() and makeFaultReporter(); makeInterface() and dropInterface(); the list of commands
+  the adapter takes; the answers about the adapter, with the capability bits in RwlnPayloads.hpp;
+- ReimsWlanInterface.cpp and its header: withController(), makeQueues() with the sizes of the
+  packet pool and its queues, publish() with the values of the registration, and unpublish();
+  enable(), disable() and the data path's use of packets and queues; and the messages that tell
+  macOS of a join, of its link and of the adapter's start;
+- ReimsWlanRequests.cpp: the values of the answers about the link, its channel and its rates.
+
+AWDL's are from mt7925-macos-wifi (branch main, commit df14530), under the Clear BSD licence below:
+the declarations of IO80211VirtualInterface, IO80211AWDLProtocol with its requests, IO80211PeerManager,
+IO80211Buffer and its pool; the layouts of the requests' blocks and the messages in ../RwlnAwdl.hpp; and in
+../ReimsWlanAwdl.cpp the order in which the interface is made with the values of its registration,
+which requests it takes, and how a frame heard is given to macOS.
+
+WTLWireless generated its declarations with a method adapted from ga403wm-hackintosh
+(https://github.com/thanhnndev/ga403wm-hackintosh), and took the driver's start, the capture
+options, the list of commands, the shape of the interface with its pool and queues, the messages of
+a join and the events' layouts from it, under the same licence and copyright notice. A binary built
+from these files carries these notices with it: this file goes beside the kext.
+
+The rest of guest/wlan is reims-vgpu's own, under its licence.
+
+--------------------------------------------------------------------------------
+WTLWireless (ISC)
+
+Copyright (C) 2026 watchthelight
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+--------------------------------------------------------------------------------
+ga403wm-hackintosh and mt7925-macos-wifi (BSD-3-Clause-Clear)
+
+The Clear BSD License
+
+Copyright (c) 2026 thanhnndev and contributors
+Portions Copyright (C) 2020, 2023 MediaTek Inc. (derived from the Linux mt76 driver)
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted (subject to the limitations in the disclaimer
+below) provided that the following conditions are met:
+
+     * Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+     * Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+     * Neither the name of the copyright holder nor the names of its
+     contributors may be used to endorse or promote products derived from this
+     software without specific prior written permission.
+
+NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE GRANTED BY
+THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
