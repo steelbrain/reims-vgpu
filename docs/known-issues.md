@@ -483,12 +483,13 @@ VM](wireless.md)):
   your computer's 6 GHz connection. The same goes for some things in the later releases: in macOS 26
   joining a WPA3-only network and one on 6 GHz, in macOS 15 using your computer's 6 GHz connection,
   and in both staying connected while your computer moves between access points of one network.
-- Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
-  tried it in. We've paired devices only in macOS 26.7.2, and haven't tried a mouse or headset from a
-  shop yet. A second Linux computer played a mouse over real Bluetooth: it moved the guest's pointer,
-  and connected again by itself after the Bluetooth sharing service had stopped and come back. We've
-  also paired a simulated mouse and a simulated headset, without a radio. Both connected again after
-  the guest restarted, without pairing them again. We haven't listened to sound over Bluetooth.
+- Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.7.9, 15.8.2 and 26.7.2, the
+  releases we tried it in. We've paired devices only in macOS 15.8.2 and 26.7.2, and haven't tried a
+  mouse or headset from a shop yet. In macOS 26.7.2, a second Linux computer played a mouse over real
+  Bluetooth: it moved the guest's pointer, and connected again by itself after the Bluetooth sharing
+  service had stopped and come back. In both releases we've also paired a simulated mouse and a
+  simulated headset, without a radio. In macOS 26.7.2 both connected again after the guest restarted,
+  without pairing them again. We haven't listened to sound over Bluetooth.
 - While Bluetooth is switched off on your computer, the guest finds no Bluetooth devices. Switch it
   on there.
 - The guest can connect to Bluetooth devices you paired with your computer, such as headphones,
