@@ -10,6 +10,8 @@ struct Fake<'a> {
     up: bool,
     memory: &'static str,
     back: Vec<String>,
+    /// The bytes free, whatever this machine has.
+    free: u64,
     /// The starts that fail before one works.
     fails: u32,
     /// Set as it is suspended, as by a Ctrl-C soon after.
@@ -23,6 +25,7 @@ impl<'a> Fake<'a> {
             up: true,
             memory,
             back: Vec::new(),
+            free: u64::MAX,
             fails: 0,
             stops: None,
         }
@@ -36,6 +39,10 @@ impl Guest for Fake<'_> {
 
     fn refuse(&self) -> Result<()> {
         Ok(())
+    }
+
+    fn free(&self) -> Result<u64> {
+        Ok(self.free)
     }
 
     fn suspend(&mut self, _: &mut dyn FnMut(&str)) -> Result<()> {
@@ -187,18 +194,24 @@ fn a_snapshot_of_a_running_vm_that_cannot_be_is_refused_first() {
     );
     assert!(go_back(&vm, "none", &mut guest, &mut |_| {}, &none).is_err());
     assert!(guest.up);
-    let one = ready(&vm, &guest, 1, u64::MAX).unwrap();
-    ready(&vm, &guest, 2, 2 * one).unwrap();
-    let e = ready(&vm, &guest, 2, 2 * one - 1).unwrap_err().to_string();
+    let one = ready(&vm, &guest, 1).unwrap();
+    guest.free = 2 * one;
+    ready(&vm, &guest, 2).unwrap();
+    guest.free = 2 * one - 1;
+    let e = take_running(&vm, Some("on"), &mut guest, &mut |_| {}, &none)
+        .unwrap_err()
+        .to_string();
     assert!(
         e.contains("and as much again when you go back to it"),
         "{e}"
     );
-    assert!(ready(&vm, &guest, 1, one - 1).is_err());
+    assert!(guest.up && guest.back.is_empty());
+    guest.free = one - 1;
+    assert!(ready(&vm, &guest, 1).is_err());
     drop(guest);
     vm.config.disk = env.root.join("elsewhere.img");
     let guest = Fake::new(&vm, "open");
-    let e = ready(&vm, &guest, 1, u64::MAX).unwrap_err().to_string();
+    let e = ready(&vm, &guest, 1).unwrap_err().to_string();
     assert!(
         e.starts_with("t is running: shut it down first (reims-ctl stop t)"),
         "{e}"

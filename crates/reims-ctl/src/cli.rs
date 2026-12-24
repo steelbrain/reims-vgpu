@@ -1102,6 +1102,10 @@ impl crate::snapshot::checkpoint::Guest for Here<'_> {
         crate::suspend::supported(self.vm, self.host)
     }
 
+    fn free(&self) -> Result<u64> {
+        reims_restore::pipeline::free_space(&self.vm.dir)
+    }
+
     fn suspend(&mut self, progress: &mut dyn FnMut(&str)) -> Result<()> {
         let cancel = crate::suspend::cancel_flag();
         crate::suspend::suspend(self.vm, self.host, progress, cancel).map(drop)

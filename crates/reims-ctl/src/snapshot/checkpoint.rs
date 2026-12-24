@@ -25,6 +25,8 @@ pub trait Guest {
     fn runs(&self) -> bool;
     /// Refuses one that can never be suspended.
     fn refuse(&self) -> Result<()>;
+    /// The bytes free where its state goes.
+    fn free(&self) -> Result<u64>;
     /// Suspends it, or leaves it running.
     fn suspend(&mut self, progress: &mut dyn FnMut(&str)) -> Result<()>;
     /// Starts it, on its settings as they are then: one that is suspended goes on where it was.
@@ -41,9 +43,9 @@ fn shut_down_first(vm: &Vm, why: &anyhow::Error) -> anyhow::Error {
 }
 
 /// Refuses, before the running `vm` stands still, a snapshot of it that would not fit the disk,
-/// with `free` bytes free, `times` over, or whose disks a snapshot leaves out: the guest, back in
-/// its memory, would not know what is on them. Gives the most that one takes.
-fn ready(vm: &Vm, guest: &dyn Guest, times: u64, free: u64) -> Result<u64> {
+/// `times` over, or whose disks a snapshot leaves out: the guest, back in its memory, would not
+/// know what is on them. Gives the most that one takes.
+fn ready(vm: &Vm, guest: &dyn Guest, times: u64) -> Result<u64> {
     guest.refuse().map_err(|e| shut_down_first(vm, &e))?;
     if let Some(o) = super::left_out(vm).first() {
         let why = anyhow!(
@@ -54,6 +56,7 @@ fn ready(vm: &Vm, guest: &dyn Guest, times: u64, free: u64) -> Result<u64> {
         return Err(shut_down_first(vm, &why));
     }
     let one = suspend::needs(vm) + take_copy(vm)?.map_or(0, |c| c.bytes);
+    let free = guest.free()?;
     if one * times > free {
         let again = match times {
             1 => "",
@@ -71,10 +74,6 @@ fn ready(vm: &Vm, guest: &dyn Guest, times: u64, free: u64) -> Result<u64> {
     Ok(one)
 }
 
-fn free(vm: &Vm) -> Result<u64> {
-    reims_restore::pipeline::free_space(&vm.dir)
-}
-
 /// Takes a snapshot named `name`, or the time now, of the running `vm` with its memory, and starts
 /// it again. `cancel` ends the take where it is, and the VM runs on.
 pub fn take_running(
@@ -85,7 +84,7 @@ pub fn take_running(
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
     // Room for the way back too, which keeps the present first.
-    let one = ready(vm, guest, 2, free(vm)?)?;
+    let one = ready(vm, guest, 2)?;
     let name = new_name(vm, name)?;
     progress(&format!(
         "taking a snapshot of it as it runs: it stands still for about half a minute, and the \
@@ -139,7 +138,7 @@ pub fn go_back(
     let now = present_name(vm)?;
     let ran = guest.runs();
     let present = if ran {
-        ready(vm, guest, 1, free(vm)?)?;
+        ready(vm, guest, 1)?;
         progress(&format!(
             "keeping it as it is now first, as the snapshot {now:?}"
         ));
