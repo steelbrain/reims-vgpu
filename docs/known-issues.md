@@ -434,7 +434,7 @@ VM](wireless.md)):
 - While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
   5 seconds after the guest leaves Wi-Fi.
 - When your computer moves between access points of one network, the guest's Wi-Fi drops for a moment
-  and comes back.
+  and comes back. For about 5 seconds the guest can't join a different network.
 - Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
   tried it in. In macOS 26.7.2 we've paired a simulated mouse and a simulated headset, and both
   connected again after the guest restarted, without pairing them again. We haven't tried a real

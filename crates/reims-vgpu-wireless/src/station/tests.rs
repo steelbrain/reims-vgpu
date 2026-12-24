@@ -792,7 +792,7 @@ fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
     // Each that is refused makes the time longer, and more of the same connection does not.
     let passes = |time| {
         let mut state = p.station.shared.state.lock();
-        if let Some(Choice::On(until)) = &mut state.choice {
+        if let Some(Choice::On { until, .. }) = &mut state.choice {
             *until -= time;
         }
     };
@@ -802,7 +802,7 @@ fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
         assert_eq!(p.events(), [refused(id)]);
     }
     passes(SETTLES);
-    p.report(connection("home", 40));
+    p.report(connection("home", 36));
     joins_cafe(&p);
 }
 
@@ -841,6 +841,103 @@ fn a_choice_of_the_host_s_user_told_late_is_one_too() {
     // The time is no hold on a network that is lost.
     p.report(Report::Connection(None));
     joins_cafe(&p);
+}
+
+/// As macOS does it: its link ends with the host's move, and it joins the next network it knows.
+#[test]
+fn a_host_that_moves_inside_its_network_is_not_taken_to_another() {
+    let choice_ends_in = |p: &Played| match p.station.shared.state.lock().choice {
+        Some(Choice::On { until, .. }) => until.saturating_duration_since(super::now()),
+        _ => Duration::ZERO,
+    };
+    let over = |p: &Played| {
+        if let Some(Choice::On { until, .. }) = &mut p.station.shared.state.lock().choice {
+            *until -= MOVES;
+        }
+    };
+    let tries = |p: &Played, id: u32| {
+        p.events();
+        for id in id..id + 2 {
+            p.station.request(&open(id, "work"));
+            assert_eq!(p.events(), [refused(id)]);
+        }
+        assert_eq!(p.asked(), [], "the host stays on its network");
+        let left = choice_ends_in(p);
+        assert!(!left.is_zero() && left <= MOVES, "not for long: {left:?}");
+    };
+    // Whoever joined the network.
+    let hosts = Played::on();
+    hosts.report(connection("cafe", 6));
+    for p in [Played::joined("cafe"), hosts] {
+        // To another access point and back, and to one after a loss.
+        p.report(connection("cafe", 36));
+        tries(&p, 2);
+        // The network it is on is no other.
+        p.station.request(&open(4, "cafe"));
+        assert_eq!(p.events().last(), Some(&Seen::Up { id: 4, channel: 36 }));
+        p.report(connection("cafe", 6));
+        tries(&p, 5);
+        over(&p);
+        p.report(Report::Connection(None));
+        p.report(connection("cafe", 36));
+        tries(&p, 7);
+        // More of the same connection is no move.
+        over(&p);
+        p.report(connection("cafe", 36));
+        // Then a person's choice counts.
+        p.station.request(&open(9, "work"));
+        assert_eq!(p.asked(), [Asked::Join(0)]);
+    }
+}
+
+/// None of these is a move that ended macOS's link.
+#[test]
+fn what_is_no_move_keeps_no_join_back() {
+    let joins = |p: &Played, what: &str| {
+        p.asked();
+        p.station.request(&open(20, "work"));
+        assert_eq!(p.asked(), [Asked::Join(0)], "{what}");
+    };
+    // The key was wrong, and the person has another.
+    let p = Played::joined("cafe");
+    p.station.request(&open(2, "work"));
+    p.report(Report::Connection(None));
+    p.report(Report::JoinFailed(JoinFailure::Key));
+    p.report(connection("cafe", 6));
+    joins(&p, "after a join that failed");
+    let p = Played::joined("cafe");
+    p.report(Report::Connection(None));
+    p.station.request(&open(2, "work"));
+    p.report(Report::JoinFailed(JoinFailure::Key));
+    p.report(connection("cafe", 6));
+    joins(&p, "after a loss and a join that failed");
+    let p = Played::on();
+    p.report(connection("cafe", 6));
+    p.station.request(&leave());
+    p.report(connection("cafe", 36));
+    joins(&p, "while the guest has left the network");
+    let p = Played::joined("cafe");
+    p.report(Report::Connection(None));
+    p.report(connection("home", 36));
+    joins(&p, "on another network by itself");
+}
+
+/// A choice of the host's user lasts longer than a move, which does not end it early.
+#[test]
+fn a_move_after_a_choice_of_the_host_s_user_makes_it_no_shorter() {
+    let p = taken_off();
+    p.report(connection("home", 36));
+    p.report(connection("home", 40));
+    p.events();
+    let mut state = p.station.shared.state.lock();
+    let Some(Choice::On { until, lasts }) = &mut state.choice else {
+        panic!("no choice stands");
+    };
+    assert_eq!(*lasts, SETTLES);
+    *until -= MOVES;
+    drop(state);
+    p.station.request(&open(2, "work"));
+    assert_eq!(p.events(), [refused(2)]);
 }
 
 #[test]

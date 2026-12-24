@@ -25,6 +25,11 @@
 //!   where the VM was paused as it was due;
 //! - one while a join runs gives up that join alone.
 //!
+//! **A move.** As the host goes from one access point of its network to another, or is back on a
+//! network it lost, the guest's link ends and comes again, and macOS at once joins any network it
+//! knows. That would take the host along, so joins of other networks are refused then for a short
+//! time (`MOVES`), as they are after a choice of the host's user.
+//!
 //! A connection is the guest's where its network is the one the guest joined last: also where it
 //! was made again after a join of another network failed.
 //!
@@ -296,6 +301,11 @@ const SILENT: Duration = Duration::from_secs(30);
 /// long, and for as long again after each that is refused ([`Choice::On`]). macOS asks in rounds
 /// until it is on a network, up to 12 s from one to the next, and then no more.
 const SETTLES: Duration = Duration::from_secs(30);
+/// The same where the host only moved to another access point of its network, or is back on the
+/// one it lost: the guest is told of the link at once, and macOS asks only until it has it. Its
+/// first join came 0.4 s after the link's end (**measured**, macOS 26.7.2), and a person's choice
+/// of another network is to wait no longer than that takes.
+const MOVES: Duration = Duration::from_secs(5);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
@@ -311,7 +321,8 @@ struct Scanning {
     name: Option<Name>,
 }
 
-/// What the host's user did last with the host's Wi-Fi, which no join of the guest is to undo.
+/// Where the host's Wi-Fi was put by its user, or went by itself on the network it was on, which
+/// no join of the guest is to undo.
 ///
 /// macOS by itself joins any network it knows as its link ends, from 0.4 s after the end, and a
 /// person's choice in the guest looks the same.
@@ -321,8 +332,9 @@ enum Choice {
     /// so this lasts: until the host is on a network again, or the guest's Wi-Fi comes on, which a
     /// person can turn off and on.
     Off,
-    /// The host is on a network again, and until then macOS may still ask for another.
-    On(Instant),
+    /// The host is on a network, and until then macOS may still ask for another. A join that is
+    /// refused makes that last as long as `lasts` again.
+    On { until: Instant, lasts: Duration },
 }
 
 struct State {
@@ -340,6 +352,8 @@ struct State {
     /// The network the guest joined last, until the host is on another by itself.
     guests: Option<Name>,
     choice: Option<Choice>,
+    /// The network whose connection ended with no join of the guest's under way.
+    lost: Option<Name>,
     /// When the connection the guest left ends.
     hold: Option<Instant>,
     /// Tells the thread that waits for `hold`.
@@ -425,6 +439,7 @@ impl Station {
                 connection: None,
                 guests: None,
                 choice: None,
+                lost: None,
                 hold: None,
                 holds,
                 waiting: None,
@@ -621,21 +636,30 @@ impl State {
         }
     }
 
-    /// Whether the host's user has put the host where it is, and a join is not to change it.
+    /// Whether the host is where a join is not to take it from.
     fn chosen(&self) -> bool {
         match self.choice {
             Some(Choice::Off) => true,
-            Some(Choice::On(until)) => now() < until,
+            Some(Choice::On { until, .. }) => now() < until,
             None => false,
         }
     }
 
-    /// After a join that is refused: the guest is to be on the network the host's user chose. As
+    /// From now on no join takes the host off its network for as long as `lasts`.
+    fn choose(&mut self, lasts: Duration) {
+        let until = now() + lasts;
+        let longer = |choice: &Choice| matches!(choice, Choice::On { until: u, .. } if *u > until);
+        if !self.choice.as_ref().is_some_and(longer) {
+            self.choice = Some(Choice::On { until, lasts });
+        }
+    }
+
+    /// After a join that is refused: the guest is to be on the network the host is on. As
     /// its link to the one before ends, macOS may leave by itself while it asks for another, which
     /// is no leave of this one: so it is told again.
     fn show_choice(&mut self) {
-        if let Some(Choice::On(until)) = &mut self.choice {
-            *until = now() + SETTLES;
+        if let Some(Choice::On { until, lasts }) = &mut self.choice {
+            *until = now() + *lasts;
             if !self.told {
                 self.hidden = false;
                 self.tell(0);
@@ -754,19 +778,25 @@ impl State {
                     self.push(records::scan_done(scan.id, false, 0));
                 }
             }
-            Report::JoinFailed(reason) => self.end_join(reason.into()),
+            Report::JoinFailed(reason) => {
+                // The host goes back to its network, and the person tries again.
+                self.lost = None;
+                self.end_join(reason.into());
+            }
             Report::Connection(None) => {
-                self.connection = None;
+                if let Some(old) = self.connection.take() {
+                    self.lost = self.joining.is_none().then_some(old.network.name);
+                }
                 // A network that is lost may be joined at once.
                 self.choice
-                    .take_if(|choice| matches!(choice, Choice::On(_)));
+                    .take_if(|choice| matches!(choice, Choice::On { .. }));
                 self.hidden = false;
                 self.hold = None;
                 self.untell(records::Down::Host);
             }
             Report::Connection(Some(connection)) => self.connected(connection),
             Report::Left if self.connection.is_none() => self.choice = Some(Choice::Off),
-            Report::Left => self.choice = Some(Choice::On(now() + SETTLES)),
+            Report::Left => self.choose(SETTLES),
             Report::Quality(quality) => {
                 let Some(connection) = &mut self.connection else {
                     return;
@@ -806,8 +836,12 @@ impl State {
         if self.guests.as_ref() != Some(&name) {
             self.guests = None;
         }
+        let back = self.lost.take().is_some_and(|lost| lost == name);
         if matches!(self.choice, Some(Choice::Off)) {
-            self.choice = Some(Choice::On(now() + SETTLES));
+            self.choice = None;
+            self.choose(SETTLES);
+        } else if id == 0 && self.joining.is_none() && (back || stays && !same && self.told) {
+            self.choose(MOVES);
         }
         self.connection = Some(connection);
         if id == 0 && (stays && self.hidden || same && self.told) {
