@@ -228,6 +228,10 @@ def main(argv):
         check(requests and set(requests) == {PURE}, "a request is not pure")
     consumers = {c["name"]: c["slots"] for c in recorded["consumers"]}
     for name, methods in ANSWERED.get(release, {}).items():
+        if argv[4:]:  # the driver with AWDL has other names (Release.h)
+            direct = name.replace("ReimsWlan", "ReimsWlanDirect")
+            methods = [m.replace(f"{len(name)}{name}", f"{len(direct)}{direct}") for m in methods]
+            name = direct
         for method in methods:
             check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
     if AWDL in expected:
