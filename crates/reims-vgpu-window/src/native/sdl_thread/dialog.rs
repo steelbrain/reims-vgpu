@@ -5,7 +5,8 @@
 //! - **On Windows** it is the system's message box, which the window owns
 //!   (`super::super::windows`, `ask_in_a_message_box`), for every close.
 //! - **On Linux** it is zenity's question (`zenity`), where the window draws no question of its
-//!   own (`super::sdl`, `overlay_unshown`) and zenity is installed. zenity is a process of its
+//!   own (`super::sdl`, `overlay_unshown`), or nobody would see it there (`out_of_sight`), and
+//!   zenity is installed. zenity is a process of its
 //!   own, which the window does not own; it is run as SDL 3.4.22 runs it for a message box
 //!   (`SDL_Zenity_ShowMessageBox`, read from its code), with the same arguments.
 //!
@@ -13,7 +14,7 @@
 //! (zenity not installed, or failing; the message box failing), the question goes to SDL's message
 //! box on the UI thread instead (`super::sdl`, `ask_in_sdls_box`), which holds that thread until it
 //! is answered: on Linux SDL's own X11 dialog, and on Wayland nothing, where the close keeps the VM
-//! running.
+//! running. One asked first for a window that nobody sees goes to the window instead.
 //!
 //! **The display's end** while the dialog is up ([`end_of`], on the thread that ends the display)
 //! ends the dialog, its answer Cancel: zenity's process is sent SIGTERM, and Windows' message box
@@ -150,9 +151,9 @@ static DIALOGS: Mutex<Dialogs<Ender>> = Mutex::new(Dialogs::new());
 /// Asks the question for windows `ids` in the OS's dialog over window `id`, whose SDL window is
 /// `parent`, on the question thread (the module doc), from the UI thread. The answer is posted
 /// back to the UI thread for [`super::sdl::finish`], Cancel where the display's end ended the
-/// dialog; a dialog that did not show hands the question to SDL's message box there
-/// ([`super::sdl::ask_in_sdls_box`]).
-pub(super) fn ask(id: u64, parent: *mut SDL_Window, ids: Vec<u64>) {
+/// dialog; a dialog that did not show hands the question to `unshown` there, SDL's message box
+/// ([`super::sdl::ask_in_sdls_box`]) or the window.
+pub(super) fn ask(id: u64, parent: *mut SDL_Window, ids: Vec<u64>, unshown: fn(u64, Vec<u64>)) {
     // SAFETY: SDL's window, open, on the UI thread, which made it (the caller's).
     #[cfg(target_os = "windows")]
     let owner = unsafe { super::super::windows::handle_of(parent) } as usize;
@@ -168,7 +169,7 @@ pub(super) fn ask(id: u64, parent: *mut SDL_Window, ids: Vec<u64>) {
         super::ui::post(move || match (ended, answer) {
             (true, _) => super::sdl::finish(id, &ids, Answer::Cancel),
             (false, Some(answer)) => super::sdl::finish(id, &ids, answer),
-            (false, None) => super::sdl::ask_in_sdls_box(id, ids),
+            (false, None) => unshown(id, ids),
         });
     });
 }

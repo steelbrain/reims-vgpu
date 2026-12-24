@@ -1473,8 +1473,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   ones and 4K included, and on X11 at the desktop's content scale (24
   pixels at 200%); Tab and the arrows move the focus, Space answers
   the focused button, a click answers the button it went down and up on,
-  the host's arrow shows over the window, and a minimized window is
-  restored and raised. Where the window draws nothing (its GPU lost, its
+  the host's arrow shows over the window, and on X11 a minimized window is
+  restored and raised. On Wayland, where no window restores or raises
+  itself, one of which nothing shows (minimized or covered, and closed from
+  the task bar) asks in zenity's dialog first, and in the window where zenity
+  is not installed. Where the window draws nothing (its GPU lost, its
   surface gone, or no swapchain), the question shows in a dialog instead: zenity's where
   zenity is installed, run as SDL runs it for a message box, else SDL's
   own X11 dialog. zenity's question is a window of another process, which
@@ -1516,6 +1519,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: surface::an_overlay_is_drawn_and_told_unshown_once`,
   `test: reims-vgpu::graphics::sink::the_window_s_overlay_is_drawn_over_everything_in_a_pass_of_its_own`,
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,
+  `test: native::sdl_thread::sdl::a_window_nobody_sees_on_wayland_asks_in_a_dialog_first`,
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,
   `test: native::sdl_thread::dialog::the_display_s_end_ends_its_question_s_zenity`,
   `test: native::sdl_thread::dialog::a_question_ends_with_the_process_that_asked_it`,

@@ -1220,8 +1220,9 @@ const CANCEL_ID: c_int = 0;
 
 /// Asks the person whether to turn the VM off, for windows `ids` (`crate::close`), over `shell`'s
 /// window: on Linux in the window itself, which the library draws (`ask_in_the_window`), and in
-/// a dialog where the window cannot draw it; on Windows in a dialog, the system's message box,
-/// which the window owns ([`ask_in_a_dialog`]). Neither holds the UI thread.
+/// a dialog where the window cannot draw it, or first where nobody would see it there
+/// (`out_of_sight`); on Windows in a dialog, the system's message box, which the window owns
+/// ([`ask_in_a_dialog`]). Neither holds the UI thread.
 ///
 /// From the close to the answer, nothing of the window's input reaches the guest
 /// ([`input::Input::question_opened`]): the events at hand before the question shows, a key that
@@ -1230,17 +1231,50 @@ const CANCEL_ID: c_int = 0;
 pub(crate) fn ask(shell: &mut Shell, ids: Vec<u64>) {
     shell.input.question_opened();
     #[cfg(target_os = "linux")]
+    if out_of_sight(wayland_session(), shell.window.surface().is_visible()) {
+        ask_in_a_dialog(shell.window.id(), ids, ask_in_the_window_after_all);
+        return;
+    }
+    #[cfg(target_os = "linux")]
     let Err(ids) = ask_in_the_window(shell, ids) else {
         return;
     };
-    ask_in_a_dialog(shell.window.id(), ids);
+    ask_in_a_dialog(shell.window.id(), ids, ask_in_sdls_box);
+}
+
+/// Whether a question drawn in the window would be seen by nobody, `visible` saying whether any
+/// part of the window shows: on Wayland (`wayland`) where none does, as when the window is minimized
+/// or covered and closed from the task bar. A compositor tells no program that its window is
+/// minimized, so SDL restores none there, and it need not raise a window for a program without the
+/// focus. On X11 the window is restored and raised.
+#[cfg(target_os = "linux")]
+fn out_of_sight(wayland: bool, visible: bool) -> bool {
+    wayland && !visible
+}
+
+/// Asks the question for windows `ids` in window `id` after all, where the dialog asked first
+/// ([`out_of_sight`]) did not show, as with no zenity: it is there once the person opens the
+/// window. SDL's message box where the window can't draw it either.
+#[cfg(target_os = "linux")]
+fn ask_in_the_window_after_all(id: u64, ids: Vec<u64>) {
+    let mut left = Some(ids);
+    shell::with_shell(id, |s| {
+        if !s.closed
+            && let Some(ids) = left.take()
+        {
+            left = ask_in_the_window(s, ids).err();
+        }
+    });
+    if let Some(ids) = left {
+        ask_in_sdls_box(id, ids);
+    }
 }
 
 /// Asks the question in `shell`'s window (`super::question`): drawn over the frame by its render
 /// thread, the window's keys and clicks going to it ([`question_event`]), the host's arrow over it
-/// ([`asks`]); the window restored where it is minimized, and raised. `ids` back where the window
-/// has no drawable to draw it in yet, or the GPU's device is lost. A render thread that can draw no more hands the question to
-/// a dialog ([`overlay_unshown`]).
+/// ([`asks`]); on X11 the window restored where it is minimized, and raised. `ids` back where the
+/// window has no drawable to draw it in yet, or the GPU's device is lost. A render thread that can
+/// draw no more hands the question to a dialog ([`overlay_unshown`]).
 #[cfg(target_os = "linux")]
 fn ask_in_the_window(shell: &mut Shell, ids: Vec<u64>) -> Result<(), Vec<u64>> {
     let layout = shell.layout;
@@ -1335,7 +1369,7 @@ pub(super) fn overlay_unshown(id: u64) {
             target: "reims_vgpu_window",
             "the window draws nothing: the question before turning the VM off shows in a dialog"
         );
-        ask_in_a_dialog(id, ids);
+        ask_in_a_dialog(id, ids, ask_in_sdls_box);
     }
 }
 
@@ -1364,12 +1398,13 @@ pub(crate) fn laid_out(shell: &mut Shell) {
 
 /// Asks the question for windows `ids` in a dialog over window `id`, posted to run after the
 /// events at hand with no window borrowed: the OS's own on a thread of its own (`super::dialog`),
-/// so the UI thread runs on while it is up, its answer posted back to [`finish`]. A window whose
-/// display ended before the question showed asks nothing.
-fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
+/// so the UI thread runs on while it is up, its answer posted back to [`finish`]; where it does
+/// not show, `unshown` asks instead. A window whose display ended before the question showed asks
+/// nothing.
+fn ask_in_a_dialog(id: u64, ids: Vec<u64>, unshown: fn(u64, Vec<u64>)) {
     super::ui::post(move || {
         match shell::with_shell(id, |s| (!s.closed).then_some(s.sdl)).flatten() {
-            Some(parent) => super::dialog::ask(id, parent, ids),
+            Some(parent) => super::dialog::ask(id, parent, ids, unshown),
             None => finish(id, &ids, Answer::Cancel),
         }
     });
@@ -1528,6 +1563,17 @@ mod tests {
             SDL_ORIENTATION_LANDSCAPE,
             SDL_ORIENTATION_UNKNOWN
         ));
+    }
+
+    /// A window none of which shows on Wayland, minimized or covered, asks before it closes in a
+    /// dialog first; one that shows asks in the window, and on X11 one that doesn't too, as it is
+    /// restored and raised there
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_nobody_sees_on_wayland_asks_in_a_dialog_first() {
+        assert!(out_of_sight(true, false));
+        assert!(!out_of_sight(true, true));
+        assert!(!out_of_sight(false, false) && !out_of_sight(false, true));
     }
 
     /// The guest pixel of a Windows pointer SDL reports at `point`, over `image` showing `mode`.
