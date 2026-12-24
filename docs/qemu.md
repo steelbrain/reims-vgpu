@@ -1615,9 +1615,10 @@ included. Held while networking is off, they are not made, and are made
 again when it is on. An arm64 VM's netdev is this one, forwards included
 ("arm64 guests", below). `show` and the VM's pane in the TUI name them
 after the SSH port (both print `describe` in `cli.rs`); the TUI's edit
-form does not edit them yet, and keeps them. `set --forward` on a running
-VM saves them for its next start, as `set` does every setting (it says
-`saved (at its next start)`): the running QEMU keeps the forwards it
+form has them in a row of their own, "Other ports", spelled as `--forward`
+spells them with a comma between two, and refuses what `set` refuses. A
+save of either on a running VM is for its next start, as every setting's is
+(`saved (at its next start)`): the running QEMU keeps the forwards it
 started with.
 
 QEMU ends a start whose host port it cannot bind, naming the rule alone

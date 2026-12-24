@@ -2672,6 +2672,17 @@ impl App {
             .placeholder("none")
             .show_if("network", &["yes"]),
             Field::text(
+                "forwards",
+                "Other ports",
+                &forwards_shown(&c.network.forwards),
+                "Host ports forwarded into the guest, with a comma between two; empty for none. \
+                 tcp:127.0.0.1:8080-:80 takes this computer's port 8080 to the guest's port 80, \
+                 for this computer alone; 0.0.0.0 in place of 127.0.0.1 lets others on its \
+                 network in, and udp: is for UDP.",
+            )
+            .placeholder("none")
+            .show_if("network", &["yes"]),
+            Field::text(
                 "stop_timeout",
                 "Shutdown timeout",
                 &c.stop_timeout_secs.to_string(),
@@ -2830,8 +2841,8 @@ impl App {
                 Ok(())
             }
             FormKind::Edit(name) => {
-                let dir = Registry::load()?.open(name)?.dir;
-                let (mut vm, (installer, picker, image, wireless)) = Vm::change(&dir, |vm| {
+                let was = Registry::load()?.open(name)?;
+                let (mut vm, (installer, picker, image, wireless)) = Vm::change(&was.dir, |vm| {
                     let installer = installer_change(vm, f)?;
                     let picker = picker_change(vm, f)?;
                     let graphics = vm.config.graphics();
@@ -2874,7 +2885,14 @@ impl App {
                     .flatten()
                     .map(|n| format!("; {n}"))
                     .unwrap_or_default();
-                self.say(&format!("{name}: saved{note}{driver}"), Level::Ok);
+                let forwards = &vm.config.network.forwards;
+                let windows = self.host.os == crate::host::Os::Windows;
+                let firewall = (*forwards != was.config.network.forwards)
+                    .then(|| crate::cli::firewall_note(forwards, windows))
+                    .flatten()
+                    .map(|n| format!("; {n}"))
+                    .unwrap_or_default();
+                self.say(&format!("{name}: saved{note}{driver}{firewall}"), Level::Ok);
                 self.reload()?;
                 // After the rest is saved: a DMG takes seconds to convert, and a new OpenCore image
                 // about as long. The image first: the form, submitted again after a failure, finds
@@ -3780,6 +3798,13 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     if f.is_shown("ssh_port") {
         c.network.ssh_port = ssh_port_field(f)?;
     }
+    if f.is_shown("forwards") {
+        c.network.forwards = (f.text("forwards").split([',', ' ']))
+            .filter(|typed| !typed.is_empty())
+            .map(crate::vm::Forward::parse)
+            .collect::<Result<Vec<_>>>()
+            .context("other ports")?;
+    }
     if f.is_shown("wireless") {
         c.wireless = f.toggle("wireless");
     }
@@ -3801,6 +3826,13 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
         c.extra_env.insert(k.into(), v.into());
     }
     c.check()
+}
+
+/// The forwards of a VM as its edit form lists them and reads them back: as `--forward` spells
+/// each, a comma between two.
+fn forwards_shown(forwards: &[crate::vm::Forward]) -> String {
+    let shown: Vec<_> = forwards.iter().map(|f| f.hostfwd()).collect();
+    shown.join(", ")
 }
 
 /// The SSH port field's forward: none where it is empty or 0, as `set --ssh-port 0` has it.
@@ -6288,6 +6320,94 @@ mod tests {
         }
     }
 
+    /// A VM's edit form lists the host ports it forwards beyond SSH's, and saves the list typed:
+    /// one added, one changed and one taken out. It refuses what `set --forward` refuses, in its
+    /// words, and with the network off keeps them, unseen.
+    #[test]
+    fn the_edit_form_edits_the_forwards() {
+        let forward = |s| crate::vm::Forward::parse(s).unwrap();
+        let smb = forward("tcp:0.0.0.0:1445-:445");
+        let mdns = forward("udp:127.0.0.1:5353-:5353");
+        let mut row = vm_row("t");
+        let n = &mut row.vm.as_mut().unwrap().config.network;
+        n.ssh_port = Some(2222);
+        n.forwards = vec![smb, mdns];
+        let vm = row.vm.as_ref().unwrap().clone();
+        let mut app = test_app(vec![row]);
+        app.open_edit();
+        assert_eq!(
+            form(&app).text("forwards"),
+            "tcp:0.0.0.0:1445-:445, udp:127.0.0.1:5353-:5353"
+        );
+        let saved = |app: &App| {
+            let mut vm = vm.clone();
+            apply_edit(&mut vm, form(app), None).map(|()| vm.config.network.forwards)
+        };
+        assert_eq!(saved(&app).unwrap(), [smb, mdns], "saved unchanged");
+        for _ in 0..form(&app).fields.len() {
+            if form(&app).focused_key() == "forwards" {
+                break;
+            }
+            press(&mut app, [KeyCode::Down]);
+        }
+        let clear = |app: &mut App| {
+            let typed = form(app).text("forwards").chars().count();
+            press(app, vec![KeyCode::Backspace; typed]);
+        };
+        let web = forward("tcp:127.0.0.1:8080-:80");
+        for (typed, want) in [
+            (
+                "tcp:0.0.0.0:1445-:445,udp:127.0.0.1:5353-:5353, 127.0.0.1:8080-:80",
+                Ok(vec![smb, mdns, web]),
+            ),
+            (
+                "tcp:0.0.0.0:1446-:445",
+                Ok(vec![forward("tcp:0.0.0.0:1446-:445")]),
+            ),
+            ("", Ok(Vec::new())),
+            (
+                "tcp:0.0.0.0:2222-:22",
+                Err("host port tcp:2222 is forwarded twice"),
+            ),
+            (
+                "tcp:127.0.0.1:80-:80, tcp:0.0.0.0:80-:81",
+                Err("host port tcp:80 is forwarded twice"),
+            ),
+            (
+                "tcp:0.0.0.0:0-:22",
+                Err("other ports: a forward's host port is 1 to 65535"),
+            ),
+            (
+                "tcp:0.0.0.0:70000-:22",
+                Err("other ports: a forward's host port, in"),
+            ),
+            (
+                "tcp:10.0.2.2:6000-:22",
+                Err("a forward binds 127.0.0.1 (this host only)"),
+            ),
+        ] {
+            clear(&mut app);
+            press(&mut app, typed.chars().map(KeyCode::Char));
+            match (saved(&app), want) {
+                (Ok(got), Ok(want)) => assert_eq!(got, want, "{typed}"),
+                (Err(e), Err(want)) => {
+                    let e = format!("{e:#}");
+                    assert!(e.contains(want), "{typed}: {e}");
+                }
+                (got, want) => panic!("{typed}: {got:?}, not {want:?}"),
+            }
+        }
+        press(&mut app, [KeyCode::Up, KeyCode::Up]);
+        assert_eq!(form(&app).focused_key(), "network");
+        press(&mut app, [KeyCode::Char('n')]);
+        assert!(!form(&app).is_shown("forwards"));
+        assert_eq!(
+            saved(&app).unwrap(),
+            [smb, mdns],
+            "kept with the network off"
+        );
+    }
+
     /// The edit form shows a VM's saved QEMU args and environment so that saving it unchanged
     /// keeps them: a word with a backslash, or with quotes of both kinds, shows between single
     /// quotes, which the form reads back as written.
@@ -6480,6 +6600,7 @@ mod tests {
                 "log_level",
                 "network",
                 "ssh_port",
+                "forwards",
                 "stop_timeout",
                 "serial",
                 "wireless",
