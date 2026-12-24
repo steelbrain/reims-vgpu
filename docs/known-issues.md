@@ -381,18 +381,24 @@ speakers or headphones. On an arm64 Linux host the VM has a speaker and a microp
 tried to record there. Emulated on an x86-64 host, it has neither. `reims-ctl show` says what a VM
 has.
 
-## With a VPN's DNS on, an online macOS install can fail to find Apple's servers
+## An online macOS install can fail while your host can't look up names
 
-In one report, on a Linux host where Tailscale manages the DNS settings, the online macOS
-installer stopped with "The recovery server could not be contacted.", and on later tries said that
-important content couldn't be downloaded. An offline install of macOS on the same host went
-through.
+The online macOS installer looks up Apple's servers again and again: when it opens, when you click
+Continue, and about three times a minute while it downloads. In one report, on a Linux host where
+Tailscale manages the DNS settings, it stopped with "The recovery server could not be contacted.",
+and later with "Failed to download required installer asset."
 
-A VM is on QEMU's own user networking. On a Linux host, that sends every name the VM looks up to
-one DNS server: the first IPv4 one listed in your host's `/etc/resolv.conf`. It never tries the
-others on the list. With Tailscale's DNS on, the first one is Tailscale's, `100.100.100.100`. We
-couldn't make the failure happen on our own hosts, so we don't know yet that the VPN's DNS is what
-causes it.
+We got both messages by letting lookups on the host fail. One failed lookup in the middle of
+the download made the installer give up and start again from zero, and so did 12 seconds without a
+network. A VM now holds such a failure back for up to 30 seconds, so macOS asks again. In our test
+the installer then got through 10 to 16 seconds of failed lookups at each of these moments, and
+through a minute without a route to Apple's servers. We don't know what made the lookups fail on the
+host in the report.
+
+The installer still stops if lookups fail for longer than 30 seconds. A VM asks one DNS server: on a
+Linux host, the first IPv4 one listed in `/etc/resolv.conf`, and never the others on the list. With
+Tailscale's DNS on, that is Tailscale's, `100.100.100.100`. A VPN or a filter that always refuses a
+name still refuses it to the VM, up to 30 seconds later the first time.
 
 If an online install fails this way, make the VM with the offline installer. Your host downloads
 all of macOS first, and the install then needs no network:
@@ -400,15 +406,6 @@ all of macOS first, and the install then needs no network:
 ```sh
 reims-ctl create mac --macos 26.6.2 --offline
 ```
-
-Or turn the VPN's DNS off before you start the VM, and leave it off until macOS has finished
-downloading. With Tailscale:
-
-```sh
-sudo tailscale set --accept-dns=false   # and =true once macOS is installed
-```
-
-Nobody has told us yet whether that is enough.
 
 ## A VM has no shared folder, and your network can't see it
 

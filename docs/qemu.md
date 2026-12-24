@@ -1689,6 +1689,44 @@ the network's profile, before any answer. While they stand, the forward
 answers on the host itself, and a connection from another host times out.
 Forwards on 127.0.0.1 alone raise no dialog and add no rule.
 
+libslirp, the host's own library on every host, answers the guest's DNS
+server, 10.0.2.3, from the first IPv4 `nameserver` of the host's
+`/etc/resolv.conf`, and passes on what that server says, SERVFAIL included.
+Where the host's `connect()` finds no route, it sends ICMP's network or host
+unreachable. macOS takes both for final, so QEMU holds them back while they
+have only just begun, in the callback that takes libslirp's frames
+(`net/slirp-hold.h` in `vendor/qemu`, whose header has the rule).
+
+**Measured** on 2026-12-24 with macOS 26's online installer from Recovery,
+the host's name server and its connections made to fail on purpose. Without
+the hold:
+
+| what failed | what the installer did |
+|---|---|
+| SERVFAIL as it opens | "The recovery server could not be contacted.", NSURLErrorDomain -1003 |
+| SERVFAIL at Continue | "Failed to download required installer asset. (com_apple_MobileAsset_MacSoftwareUpdate.plist)" |
+| one SERVFAIL in the download | 11 retries within a second, then the download again from zero |
+| no route for 3 s in the download | went on |
+| no route for 12 s in the download | -1004, then the download again from zero |
+| the first 3 or 4 queries of each name unanswered | went on, at every step |
+| no query answered for 75 s in the download | went on, no slower |
+| one connection reset, or stalled | that piece again, after 35 s for the stall |
+
+With the hold, in one install:
+
+| what failed | what the installer did |
+|---|---|
+| SERVFAIL to everything for the first 16 s as it opens | opened 15 s after that ended, when macOS asked again |
+| SERVFAIL to everything for the first 10 s after Continue | went on 6 s after it |
+| SERVFAIL to the download's name for 13 s | went on |
+| no route for 12 s in the download | went on once it was back, from where it was |
+| no route for 60 s in the download | the same |
+| SERVFAIL to everything for 60 s in the download | -1003 and "PKDownloadError error 8" 32 s in, as the hold was over |
+
+The download is one package of 18.39 GB in pieces of about 10 MB, 1,765
+connections, and its server's name lives for 20 s, so it is looked up some
+three times a minute throughout.
+
 ### x86-64 macOS guests: USB input on xHCI
 
 Put an x86-64 macOS guest's keyboard and tablet on an xHCI controller, not
