@@ -47,6 +47,7 @@ public:
 	IO80211FaultReporter *getFaultReporterFromDriver() override;
 #else
 	CCLogStream *getLogger() const;
+	CCLogStream *getDriverTextLog() override;
 	CCFaultReporter *getFaultReporterFromDriver() override;
 #endif
 

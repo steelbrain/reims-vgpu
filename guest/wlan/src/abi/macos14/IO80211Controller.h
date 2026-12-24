@@ -125,7 +125,7 @@ public:
 	virtual IOReturn enablePacketTimestamping(); // 433
 	virtual IOReturn disablePacketTimestamping(); // 434
 	virtual IOReturn getPacketTSCounter(); // 435
-	virtual IOReturn getDriverTextLog(); // 436
+	virtual CCLogStream *getDriverTextLog(); // 436
 	virtual IOReturn selfDiagnosticsReport(int a1, char const *a2, uint32_t a3); // 437
 	virtual CCFaultReporter *getFaultReporterFromDriver(); // 438
 	virtual uint32_t getDataQueueDepth(OSObject *a1); // 439

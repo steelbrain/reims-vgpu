@@ -337,6 +337,10 @@ CCLogStream *ReimsWlan::getLogger() const { return reinterpret_cast<CCLogStream 
 #if RWLN_MACOS >= 15
 IO80211FaultReporter *ReimsWlan::getFaultReporterFromDriver() { return faultReporter; }
 #else
+// The family's scan manager writes a line to it as the interface starts, without a look at what it
+// was given: a null one panics the kernel.
+CCLogStream *ReimsWlan::getDriverTextLog() { return getLogger(); }
+
 CCFaultReporter *ReimsWlan::getFaultReporterFromDriver()
 {
 	reporterAsked++;
