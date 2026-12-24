@@ -3,7 +3,9 @@
 // this file, which says where this one is from.
 //
 // The family's keeper of an interface's peers (macOS 26.7, x86-64): the two exported methods the kext
-// calls, neither of them virtual. It is held by pointer, so nothing here gives its size. Both take
+// calls, neither of them virtual. It is held by pointer, so nothing here gives its size, and
+// IO80211SkywalkInterface::getPeerManager() gives it: an AWDL interface's getP2PSkywalkPeerMgr() is
+// null. Both take
 // the time of the last frame to or from one peer, by mach_absolute_time(): the family switches AWDL
 // off where it sees none.
 

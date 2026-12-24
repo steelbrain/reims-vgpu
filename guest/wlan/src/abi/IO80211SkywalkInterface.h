@@ -271,6 +271,7 @@ public:
 	void setInterfaceRole(uint32_t role);
 	uint32_t getInterfaceId();
 	IO80211WorkQueue *getWorkQueue();
+	IO80211PeerManager *getPeerManager();
 	void setInterfaceId(uint32_t id);
 
 protected:

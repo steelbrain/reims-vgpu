@@ -327,7 +327,7 @@ uint32_t ReimsWlanAwdl::submit(IOSkywalkPacket *const *packets, uint32_t count)
 	}
 	if (ring.publish())
 		side->ring(1u << RWL_RING_TRANSMIT);
-	if (IO80211PeerManager *const peers = one ? getP2PSkywalkPeerMgr() : nullptr)
+	if (IO80211PeerManager *const peers = one ? getPeerManager() : nullptr)
 		peers->setLastUnicastTxLinkActivity(uptime());
 	bool again = sentCount != 0;
 	if (n < count) {
@@ -390,7 +390,7 @@ bool ReimsWlanAwdl::takeFrames()
 	}
 	if (ring.giveBack())
 		side->ring(1u << RWL_RING_RECEIVE);
-	if (IO80211PeerManager *const peers = one ? getP2PSkywalkPeerMgr() : nullptr)
+	if (IO80211PeerManager *const peers = one ? getPeerManager() : nullptr)
 		peers->setLastUnicastRxLinkActivity(uptime());
 	return more;
 }
