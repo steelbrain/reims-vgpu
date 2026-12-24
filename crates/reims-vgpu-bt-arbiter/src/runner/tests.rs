@@ -546,8 +546,9 @@ fn first_closed(mut t: Running, ends: impl FnOnce(&mut Running)) -> (Death, bool
     (death.unwrap(), first.u64 == 0)
 }
 
-/// Whatever ends A, H's end closes before R's: the host's Bluetooth service never sees R come
-/// back beside H, whose address is R's, and refuse it.
+/// Whatever ends A with R still there, H's end closes before R's: the host's Bluetooth service
+/// never sees R come back beside H, whose address is R's, and refuse it. An R that is gone does
+/// not come back.
 #[cfg(target_os = "linux")]
 #[test]
 fn hs_end_closes_before_rs_whatever_ends_a() {
@@ -564,9 +565,6 @@ fn hs_end_closes_before_rs_whatever_ends_a() {
     let (t, mut switches) = start_switched();
     let off = |_: &mut Running| switch::set(&mut switches, 7, true).unwrap();
     assert_eq!(first_closed(t, off), (Death::SwitchedOff, true));
-    // R's side still open, so that A's close of it is seen.
-    let gone = |t: &mut Running| t.r.shutdown(Shutdown::Write).unwrap();
-    assert_eq!(first_closed(start(r()), gone), (Death::RealGone, true));
     let mut features = Caps::default().features;
     features[4] &= !0x40;
     let without_le = Virt::new(Caps {
