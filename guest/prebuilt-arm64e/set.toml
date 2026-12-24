@@ -35,3 +35,13 @@ MinKernel = "23.0.0"
 MaxKernel = ""
 Comment = "Installs the reims-graphics Metal bundle and admits it"
 sha256 = "418240d7aebe402a3989bcb620c236de3f65cae61786ce7d920a459bb427ecc4"
+
+[[kext]]
+BundlePath = "ReimsWlan.kext"
+ExecutablePath = "Contents/MacOS/ReimsWlan"
+PlistPath = "Contents/Info.plist"
+Arch = "arm64e"
+MinKernel = "25.6.0"
+MaxKernel = "25.6.99"
+Comment = "The Wi-Fi adapter on QEMU's reims-wlan device"
+sha256 = "85287229f9ad3b7a52aba48c897d92d88f6aa5bcc4f16d18de8d8a4171683259"
