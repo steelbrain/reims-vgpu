@@ -1,5 +1,6 @@
-The headers in this directory, the payload layouts in ../RwlnPayloads.hpp, and parts of
-../ReimsWlan.cpp, ../ReimsWlanInterface.cpp and ../ReimsWlanRequests.cpp
+The headers in this directory, the payload layouts in ../RwlnPayloads.hpp and ../RwlnAwdl.hpp, and
+parts of ../ReimsWlan.cpp, ../ReimsWlanInterface.cpp, ../ReimsWlanRequests.cpp, ../RwlnPackets.hpp
+and ../ReimsWlanAwdl.cpp
 
 The headers declare classes of Apple's IO80211Family, IOSkywalkFamily and corecapture for which
 the macOS SDK has no header: class sizes, method names and slot order, exported functions, and
@@ -23,6 +24,12 @@ the values they give macOS, written for a device of our own:
   enable(), disable() and the data path's use of packets and queues; and the messages that tell
   macOS of a join, of its link and of the adapter's start;
 - ReimsWlanRequests.cpp: the values of the answers about the link, its channel and its rates.
+
+AWDL's are from mt7925-macos-wifi (branch main, commit df14530), under the Clear BSD licence below:
+the declarations of IO80211VirtualInterface, IO80211AWDLProtocol with its requests, IO80211PeerManager,
+IO80211Buffer and its pool; the layouts of the requests' blocks and the messages in ../RwlnAwdl.hpp; and in
+../ReimsWlanAwdl.cpp the order in which the interface is made with the values of its registration,
+which requests it takes, and how a frame heard is given to macOS.
 
 WTLWireless generated its declarations with a method adapted from ga403wm-hackintosh
 (https://github.com/thanhnndev/ga403wm-hackintosh), and took the driver's start, the capture
