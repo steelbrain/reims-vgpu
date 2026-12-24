@@ -53,8 +53,9 @@ where the client says; it replaces none. The only ones it reads are those the cl
 ## Good to know
 
 - **You share the mouse and keyboard.** If you use the VM's window while the client works, you can
-  disturb each other. After each action the client gets a new picture, so it can see what happened,
-  and is told which parts of the screen changed, or that nothing did.
+  disturb each other, and so can two clients that use one VM. After each action the client gets a
+  new picture, so it can see what happened, and is told which parts of the screen changed, or that
+  nothing did.
 - **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
   out different, and the client is told to choose U.S. or ABC in macOS's input menu. That menu is
   near the right end of the menu bar once macOS has more than one layout. Accented letters such as
