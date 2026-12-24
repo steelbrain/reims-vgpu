@@ -220,6 +220,9 @@ impl Follower {
                     self.lose();
                     self.radio = id;
                 }
+                if let Some(id) = id {
+                    self.scans.by(&id.to_le_bytes());
+                }
                 if radio.is_some_and(|radio| radio.connected) {
                     self.look(now);
                 }

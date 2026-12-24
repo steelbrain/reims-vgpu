@@ -784,6 +784,29 @@ fn a_network_the_host_forgot_is_known_by_its_name_and_security() {
 }
 
 #[test]
+fn a_radio_that_comes_back_waits_on_and_another_does_not() {
+    for (address, asked) in [("02:00:00:00:00:01", false), ("02:00:00:00:00:02", true)] {
+        let mut played = Played::on(true);
+        played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(0x1_0003))]);
+        played.follower.scan(None, played.now);
+        let calls = played.calls();
+        played.answer(&calls, "RequestScan", &[]);
+        played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(1))]);
+        played.remove(RADIO, DEVICE);
+        played.remove(RADIO, WIRELESS);
+        // Under another path, as each time it comes.
+        let mut radio = device("wlan1", 100, HOME, ATTIC);
+        radio[1].1[1] = ("PermHwAddress", Arg::Text(address));
+        played.add(SECOND, &radio);
+        played.calls();
+        played.now += Duration::from_secs(60);
+        played.follower.scan(None, played.now);
+        let (names, _) = played.named();
+        assert_eq!(names.iter().any(|name| name == "RequestScan"), asked);
+    }
+}
+
+#[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);
     for _ in 0..3 {

@@ -521,6 +521,33 @@ fn a_network_the_host_forgot_is_known_by_its_name_and_security() {
 }
 
 #[test]
+fn a_radio_that_comes_back_waits_on_and_another_does_not() {
+    for (radio, waits) in [(RADIO, 10), (SECOND, 1)] {
+        let mut played = Played::on(true);
+        played.scan();
+        played.notice(Notice::Scanned);
+        played.ended("Attic", LOST);
+        assert_eq!(played.asked(), ["scan"]);
+        assert_eq!(played.reports(), ["heard Attic Loft Shed", "down"]);
+        played.world.lock().adapters.clear();
+        played.notice(Notice::Went);
+        let mut world = played.world.lock();
+        world.adapters = vec![(radio, true)];
+        world.link = Some(link("Attic", "Attic", Mode::Auto));
+        drop(world);
+        played.follower.notice(radio, Notice::Came, played.now);
+        assert_eq!(played.reports(), ["up Attic"]);
+        played.scan();
+        assert_eq!(played.asked(), ["scan"]);
+        for minute in 1..=waits {
+            played.now += Duration::from_secs(60);
+            played.scan();
+            assert_eq!(played.asked().len(), usize::from(minute == waits));
+        }
+    }
+}
+
+#[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);
     for _ in 0..3 {

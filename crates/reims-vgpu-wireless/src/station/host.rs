@@ -158,6 +158,8 @@ enum Last {
 
 /// When the radio scans for the guest.
 pub(super) struct Scans {
+    /// What names the radio, which stays its own while it goes and comes back.
+    radio: Option<Vec<u8>>,
     /// How long the radio is left alone after a scan while the host is on a network.
     apart: Duration,
     /// When the radio was last asked for a scan or ended one, whoever wanted it.
@@ -174,6 +176,7 @@ pub(super) struct Scans {
 impl Default for Scans {
     fn default() -> Scans {
         Scans {
+            radio: None,
             apart: SCANS_APART,
             scanned: None,
             sought: Vec::new(),
@@ -185,6 +188,17 @@ impl Default for Scans {
 }
 
 impl Scans {
+    /// The radio is the one `radio` names. What scans did to another's link says nothing of its.
+    pub(super) fn by(&mut self, radio: &[u8]) {
+        if self.radio.as_deref() == Some(radio) {
+            return;
+        }
+        if self.radio.replace(radio.to_vec()).is_some() {
+            self.apart = SCANS_APART;
+            self.forget();
+        }
+    }
+
     /// The radio has ended a scan, whoever wanted it.
     pub(super) fn ended(&mut self, now: Instant) {
         self.scanned = Some(now);
@@ -477,6 +491,22 @@ mod tests {
         assert!(!scans.due(true, Some(&name), false, time + minutes(1)));
         // And a host on no network scans each time.
         assert!(scans.due(false, None, false, time) && scans.due(false, None, false, time));
+    }
+
+    #[test]
+    fn a_radio_that_comes_back_waits_on_and_another_does_not() {
+        let mut scans = Scans::default();
+        let mut time = now();
+        scans.by(b"one");
+        assert_eq!(wait(&mut scans, &mut time), 0);
+        scans.broken(time);
+        scans.by(b"one");
+        assert_eq!(wait(&mut scans, &mut time), 10);
+        scans.broken(time);
+        scans.by(b"two");
+        assert_eq!(wait(&mut scans, &mut time), 0);
+        scans.ended(time);
+        assert_eq!(wait(&mut scans, &mut time), 1);
     }
 
     #[test]

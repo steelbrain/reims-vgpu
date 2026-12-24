@@ -705,6 +705,15 @@ impl Follower {
         if followed.is_none() || connected {
             self.radio = best;
         }
+        // Its lasting address, as its path is another when it comes back.
+        let text = |of, name| {
+            let text = self.objects.get(self.radio.as_ref()?, of, name)?.text()?;
+            (!text.is_empty()).then_some(text)
+        };
+        let lasting = text(WIRELESS, "PermHwAddress");
+        if let Some(radio) = lasting.or_else(|| text(DEVICE, "Interface")) {
+            self.scans.by(radio.as_bytes());
+        }
     }
 
     /// Whether the host uses the radio for something else than a station: an access point of its
