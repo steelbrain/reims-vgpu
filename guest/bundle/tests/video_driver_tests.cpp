@@ -1782,9 +1782,12 @@ int listedChild(char **argv)
 	split = g_darwin >= 25 && g_hostEncodes && (g_encodeRates & (1u << RGFX_VIDEO_RATE_CQP)) &&
 	        (g_encodeFlags & RGFX_VIDEO_ENCODE_CAP_INTERACTIVE);
 #endif
-	if (listed(kFunctionEncode, 0x40) != split || listed(kFunctionEncode, 0x80) != split ||
-	    listed(kFunctionProcess, 0x800) != split)
+	if (listed(kFunctionEncode, 0x40) != split || listed(kFunctionEncode, 0x80) != split)
 		return 4;
+	// Never AppleGVA's frame processing beside the pair: the driver carries none out, and
+	// VideoToolbox hands a listed one its copies and scales from '420v' to '420v'.
+	if (listed(kFunctionProcess, 0x800) != 0)
+		return 5;
 	return listed(kFunctionEncode, kEncodeH264) == std::atoi(argv[4]) ? 0 : 1;
 }
 

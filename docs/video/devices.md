@@ -571,11 +571,17 @@ VideoToolbox's H.264 encoder with low-latency rate control
 the driver lists the pair: an analysis pass (sub-ID 0x40) and a final pass (0x80), whose
 access unit AppleGVA reads as the final pass's schedule returns, with no status query after it
 (**cited**: pull request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342). The
-guest's video driver lists the pair, with the process function beside it (0x800), on an x86-64
+guest's video driver lists the pair on an x86-64
 guest of Darwin 25 or later (`kern.osrelease`; x86-64 macOS ends at 26), where the host's H.264
 entry lists NV12, constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. On a host that lists no
 H.264 encode, a Windows host with an AMD or Intel GPU among them, such a session fails
 ([bugs.md](bugs.md), B106).
+It does not list the process function AppleGVA has beside the pair (function 2, sub-ID 0x800).
+VideoToolbox hands a listed one its copies and scales from `420v` to `420v`, a command each, which
+its Metal code does where none is listed. Listed, and answered done with nothing written, it left an
+OpenGL player's film dark green, and such a `VTPixelTransferSession` with status 0 and an empty
+target; a failed command left the same (**measured**, macOS 26.7.2 guest, RTX 5080, 2026-12-24). A
+command of a function the driver has no work for fails its schedule and is logged once a process.
 The analysis pass needs no host encode. The final pass is taken only where its block
 holds that build's layout, checked at each schedule: its bitstream buffer one of the driver's,
 an IOSurface source of a format and size the host encodes, a slice table, a NAL record of a

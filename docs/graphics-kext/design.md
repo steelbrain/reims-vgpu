@@ -1203,11 +1203,13 @@ It was built in stages, which the sections are named after:
     - **Low-latency H.264 as a pair.** With low-latency rate control
       (`EnableLowLatencyRateControl`), AppleGVA's H.264 encoder codes each
       frame as two encode commands where the driver lists them: an analysis
-      pass (sub-ID 0x40) and a final pass (0x80), with a process function
-      (0x800) beside them. It reads the final pass's access unit as that
-      command's schedule returns, and asks no status of it (**cited**: pull
-      request 285, measured there on an x86-64 macOS 26.7.3 guest, 25G342).
-      The driver lists the three on an x86-64 guest of Darwin 25 or later,
+      pass (sub-ID 0x40) and a final pass (0x80). It reads the final pass's
+      access unit as that command's schedule returns, and asks no status of
+      it (**cited**: pull request 285, measured there on an x86-64 macOS
+      26.7.3 guest, 25G342). AppleGVA has a process function (0x800) beside
+      them, which our driver does not list, as it processes no frames
+      ([video/devices.md](../video/devices.md), "An encode").
+      The driver lists the two on an x86-64 guest of Darwin 25 or later,
       keyed by the release's major as the kexts key a release, never by a
       build (`interactiveRelease`), where the host's H.264 entry lists NV12,
       constant QP and `RGFX_VIDEO_ENCODE_CAP_INTERACTIVE`. The analysis pass

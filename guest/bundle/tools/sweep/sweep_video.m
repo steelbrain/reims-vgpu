@@ -12,6 +12,9 @@
 //   vt.420v.planes      VTPixelTransferSession from 32BGRA to 420v (BT.601, video range) against
 //                       vImage's conversion of the same pixels (the smooth pattern): the luma and
 //                       chroma planes;
+//   vt.420v.copy, vt.420v.scale
+//                       a 420v buffer to another by VTPixelTransferSession: of the same size, every
+//                       byte; to 320 x 180, against vImageScale_Planar8 and vImageScale_CbCr8;
 //   vt.420v.roundtrip   the same 420v back to 32BGRA by VTPixelTransferSession, against vImage's
 //                       conversion of vImage's planes;
 //   vt.scale            32BGRA scaled 640 x 360 to 320 x 180 by VTPixelTransferSession against
@@ -342,6 +345,44 @@ static vImage_Buffer whole(CVPixelBufferRef buf)
 	                       CVPixelBufferGetBytesPerRow(buf)};
 }
 
+// vImage's conversion of `bgra` to the 420v buffer `yuv` (BT.601, video range).
+static void toNV12(CVPixelBufferRef bgra, CVPixelBufferRef yuv)
+{
+	vImage_ARGBToYpCbCr info;
+	vImageConvert_ARGBToYpCbCr_GenerateConversion(kvImage_ARGBToYpCbCrMatrix_ITU_R_601_4, &kVideoRange, &info,
+	                                              kvImageARGB8888, kvImage420Yp8_CbCr8, 0);
+	CVPixelBufferLockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly);
+	CVPixelBufferLockBaseAddress(yuv, 0);
+	vImage_Buffer in = whole(bgra), y = planeOf(yuv, 0), c = planeOf(yuv, 1);
+	vImageConvert_ARGB8888To420Yp8_CbCr8(&in, &y, &c, &info, kBGRAMap, kvImageNoFlags);
+	CVPixelBufferUnlockBaseAddress(yuv, 0);
+	CVPixelBufferUnlockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly);
+}
+
+// How far apart the planes of two 420v buffers of one size are, in code values.
+static SweepResult *planesApart(CVPixelBufferRef one, CVPixelBufferRef other)
+{
+	CVPixelBufferLockBaseAddress(one, kCVPixelBufferLock_ReadOnly);
+	CVPixelBufferLockBaseAddress(other, kCVPixelBufferLock_ReadOnly);
+	int worst = 0;
+	double sum = 0, n = 0;
+	for (size_t plane = 0; plane < 2; plane++) {
+		vImage_Buffer a = planeOf(one, plane), b = planeOf(other, plane);
+		const size_t bytes = a.width * (plane ? 2 : 1);
+		for (size_t r = 0; r < a.height; r++)
+			for (size_t k = 0; k < bytes; k++) {
+				const int d = abs((int)((uint8_t *)a.data)[r * a.rowBytes + k] -
+				                  (int)((uint8_t *)b.data)[r * b.rowBytes + k]);
+				worst = d > worst ? d : worst, sum += d, n++;
+			}
+	}
+	CVPixelBufferUnlockBaseAddress(other, kCVPixelBufferLock_ReadOnly);
+	CVPixelBufferUnlockBaseAddress(one, kCVPixelBufferLock_ReadOnly);
+	SweepResult *r = [SweepResult max:worst mean:sum / n];
+	r.note = @"in code values";
+	return r;
+}
+
 static bool transfer(CVPixelBufferRef from, CVPixelBufferRef to, NSString **why)
 {
 	VTPixelTransferSessionRef s = NULL;
@@ -379,35 +420,46 @@ void sweepVideo(void)
 		if (!transfer(bgra, vt, &why)) {
 			res = [SweepResult fail:why];
 		} else {
-			vImage_ARGBToYpCbCr info;
-			vImageConvert_ARGBToYpCbCr_GenerateConversion(kvImage_ARGBToYpCbCrMatrix_ITU_R_601_4, &kVideoRange,
-			                                              &info, kvImageARGB8888, kvImage420Yp8_CbCr8, 0);
-			CVPixelBufferLockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly);
-			CVPixelBufferLockBaseAddress(vi, 0);
-			vImage_Buffer in = whole(bgra), y = planeOf(vi, 0), c = planeOf(vi, 1);
-			vImageConvert_ARGB8888To420Yp8_CbCr8(&in, &y, &c, &info, kBGRAMap, kvImageNoFlags);
-			CVPixelBufferUnlockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly);
-			CVPixelBufferLockBaseAddress(vt, kCVPixelBufferLock_ReadOnly);
-			int worst = 0;
-			double sum = 0, n = 0;
-			for (size_t plane = 0; plane < 2; plane++) {
-				vImage_Buffer a = planeOf(vt, plane), b = planeOf(vi, plane);
-				const size_t bytes = a.width * (plane ? 2 : 1);
-				for (size_t r = 0; r < a.height; r++)
-					for (size_t k = 0; k < bytes; k++) {
-						const int d = abs((int)((uint8_t *)a.data)[r * a.rowBytes + k] -
-						                  (int)((uint8_t *)b.data)[r * b.rowBytes + k]);
-						worst = d > worst ? d : worst, sum += d, n++;
-					}
-			}
-			CVPixelBufferUnlockBaseAddress(vt, kCVPixelBufferLock_ReadOnly);
-			CVPixelBufferUnlockBaseAddress(vi, 0);
-			res = [SweepResult max:worst mean:sum / n];
-			res.note = @"in code values";
+			toNV12(bgra, vi);
+			res = planesApart(vt, vi);
 		}
 		CVPixelBufferRelease(bgra), CVPixelBufferRelease(vt), CVPixelBufferRelease(vi);
 		return res;
 	});
+	// VideoToolbox's transfer from 420v to 420v, the one pair AppleGVA would take to the video
+	// driver, which carries none out: at the same size every byte, and scaled down to half. The
+	// target holds other bytes before, so one nothing is written into fails.
+	for (NSNumber *half in @[ @NO, @YES ])
+		sweepCase(half.boolValue ? @"vt.420v.scale" : @"vt.420v.copy",
+		          half.boolValue ? (SweepTol){8, 2} : (SweepTol){0, 0}, ^SweepResult * {
+			const OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+			const size_t w = half.boolValue ? kW / 2 : kW, h = half.boolValue ? kH / 2 : kH;
+			CVPixelBufferRef bgra = newBuffer(kW, kH, kCVPixelFormatType_32BGRA);
+			CVPixelBufferRef from = newBuffer(kW, kH, format), to = newBuffer(w, h, format);
+			CVPixelBufferRef want = newBuffer(w, h, format);
+			toBGRA(src, bgra), toNV12(bgra, from);
+			tagged(from), tagged(to);
+			CVPixelBufferLockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+			CVPixelBufferLockBaseAddress(to, 0);
+			CVPixelBufferLockBaseAddress(want, 0);
+			for (size_t plane = 0; plane < 2; plane++) {
+				vImage_Buffer in = planeOf(from, plane), out = planeOf(want, plane), held = planeOf(to, plane);
+				memset(held.data, 0x4d, held.rowBytes * held.height);
+				if (plane == 0)
+					vImageScale_Planar8(&in, &out, NULL, kvImageHighQualityResampling);
+				else
+					vImageScale_CbCr8(&in, &out, NULL, kvImageHighQualityResampling);
+			}
+			CVPixelBufferUnlockBaseAddress(want, 0);
+			CVPixelBufferUnlockBaseAddress(to, 0);
+			CVPixelBufferUnlockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+			NSString *why = nil;
+			SweepResult *res =
+			    transfer(from, to, &why) ? planesApart(to, half.boolValue ? want : from) : [SweepResult fail:why];
+			CVPixelBufferRelease(bgra), CVPixelBufferRelease(from), CVPixelBufferRelease(to),
+			    CVPixelBufferRelease(want);
+			return res;
+		});
 	// Starting values: VideoToolbox's chroma upsampling against vImage's (measured on the M3 Max:
 	// max 3, mean 0.56). The max is stock's 3 times 1.5.
 	sweepCase(@"vt.420v.roundtrip", (SweepTol){4.5, 1}, ^SweepResult * {
