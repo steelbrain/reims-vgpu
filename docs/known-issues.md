@@ -452,8 +452,6 @@ VM](wireless.md)):
   5 seconds after the guest leaves Wi-Fi.
 - For about 5 seconds after your computer moves between access points of one network, the guest can't
   join a different network.
-- macOS 15 saves a network you join in the guest as a hidden one, about 6 seconds after it joins. The
-  connection works all the same. macOS 26 saves it as it is.
 - We've tried two things with simulated networks only, not with real ones: joining a WPA3-only network
   in macOS 26, and staying connected while your computer moves between access points of one network.
 - Bluetooth turns on in macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2, the releases we
