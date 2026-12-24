@@ -127,7 +127,7 @@ use crate::recorder::recorded;
 use crate::{counted, first_time};
 
 use super::buffer::RtBuffer;
-use super::copied::Copied;
+use super::copied::{Copied, TiledOver};
 use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
 use super::diag::{Call, Made, Shape};
@@ -290,6 +290,9 @@ pub struct RtTexture {
     /// What a tiled texture the platform takes itself takes its bytes from, and a view's of one
     /// (`super::tiled`); unset for any other, rt's tiled form among them.
     tiled: OnceLock<Arc<Tiled>>,
+    /// Whether its next use takes the bytes of the copy it lies over, where it is a tiled texture
+    /// over one, and a view's of one (`super::copied`); unset for any other.
+    tiled_over: OnceLock<Arc<TiledOver>>,
     /// The copy of host pages it lies over, a buffer's or a heap's, and a view's of one
     /// (`super::copied`); unset for any other.
     copied: OnceLock<Arc<Copied>>,
@@ -447,6 +450,7 @@ impl RtTexture {
             own,
             made,
             tiled: OnceLock::new(),
+            tiled_over: OnceLock::new(),
             copied: OnceLock::new(),
             over: OnceLock::new(),
             two_plane: OnceLock::new(),
@@ -495,6 +499,26 @@ impl RtTexture {
     /// (`super::tiled`): once, as the buffers' piece makes it.
     pub(super) fn set_tiled(&self, tiled: Arc<Tiled>) {
         let _ = self.tiled.set(tiled);
+    }
+
+    /// Whether its next use takes the bytes of the copy it lies over, where it is a tiled texture
+    /// over one or a view of one (`super::copied`).
+    pub(super) fn tiled_over(&self) -> Option<&Arc<TiledOver>> {
+        self.tiled_over.get()
+    }
+
+    /// Notes that it is a tiled texture over a copy, once, as it is made (`super::copied`).
+    pub(super) fn set_tiled_over(&self) {
+        let over = TiledOver::new(self.rt(), self.tiled());
+        let _ = self.tiled_over.set(over);
+    }
+
+    /// Its next use may take the bytes of the copy it lies over again, where it is a tiled texture
+    /// over one: rt was told so.
+    fn take_asked(&self) {
+        if let Some(over) = self.tiled_over() {
+            over.asked();
+        }
     }
 
     /// The buffer it lies over and which bytes of it, where it lies over one, a view's of one
@@ -658,6 +682,7 @@ impl RtObj<RtTexture> {
             let mut view = RtTexture::of(&self.device, texture, self.options, usage, own, of);
             view.viewed = viewed;
             view.tiled = self.tiled.clone();
+            view.tiled_over = self.tiled_over.clone();
             view.copied = self.copied.clone();
             view.over = self.over.clone();
             view.two_plane = self.two_plane.clone();
@@ -1649,7 +1674,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
     }
 
     fn import_nothing(&self) -> Result<(), String> {
-        (self.rt().import_nothing()).map_err(|error| error.to_string())
+        let told = (self.rt().import_nothing()).map_err(|error| error.to_string());
+        self.take_asked();
+        told
     }
 
     fn depth(&self) -> u64 {
@@ -1669,6 +1696,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
             } else if let Err(error) = self.rt().did_modify_data() {
                 super::unbuilt::rt_refused("didModifyData", &error);
             }
+            self.take_asked();
         });
     }
 
@@ -1849,6 +1877,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                     rt_refused(REPLACE, &error);
                     return Encoded::REFUSED;
                 }
+                self.take_asked();
                 Encoded::RECORDED
             }
         )

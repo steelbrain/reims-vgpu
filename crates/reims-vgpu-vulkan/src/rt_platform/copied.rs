@@ -74,6 +74,15 @@
 //!   rt's recorded commands actually write"), at each sync while such a command buffer is in
 //!   flight and at the first after ("Writes dropped"), and one of unchanging pages whole again
 //!   at each completion ("Unchanging pages").
+//! - **For a tiled texture, at its takes alone** ([`TiledOver`]): a tiled texture
+//!   (`super::buffer`'s docs, "Tiled textures") is an image of its own that takes the bytes it
+//!   lies over at its first use and again at the first after a `didModifyData`, and reads them at
+//!   no other. So a use of one that cannot write it notes the texture, and the commit syncs its
+//!   bytes only where it still owes a take as the command buffer commits: a command buffer never
+//!   committed takes nothing, and the next that uses the texture syncs them. The guest's
+//!   WindowServer draws the pictures of the apps' layers through such textures over read-only
+//!   pages: each frame wrote every picture it drew into its copy again, 200 GB in four minutes of
+//!   moving layers for the 161 MB the textures took (a macOS 26.7.2 guest, 2026-12-24).
 //! - **Written on the CPU through rt** ([`before_cpu_write`]): `replaceRegion:` of a texture over
 //!   a copy puts its bytes in the copy, not the pages, outside any command buffer. The chunks the
 //!   texture lies over are synced first as a commit's use that can write them syncs them, so each
@@ -266,6 +275,7 @@ use crate::{counted, first_time};
 use super::RtPlatform;
 use super::buffer::RtBuffer;
 use super::heap::RtHeap;
+use super::tiled::Tiled;
 
 /// The code whose count is the bytes the CPU changed in copied pages whose GPU writes reach them
 /// that commits wrote into their copies ([`copy_in`]).
@@ -311,6 +321,10 @@ pub const NS_CODES: [&str; KINDS] = [
     "rt-copied-read-only-sync-ns",
     "rt-copied-unchanging-sync-ns",
 ];
+
+/// The code whose count is the uses of a tiled texture over a copy that synced none of its bytes,
+/// as the texture owed no take ([`TiledOver`]), each once a command buffer.
+pub const TILED_KEPT_CODE: &str = "rt-copied-tiled-uses-kept";
 
 /// The kinds of copies ([`Kind`], [`kind_at`]).
 const KINDS: usize = 3;
@@ -638,6 +652,66 @@ impl Drop for Fresh {
     }
 }
 
+/// A tiled texture over a copy, shared by its views: whether its next use takes the bytes it lies
+/// over (the module's docs, "For a tiled texture, at its takes alone").
+pub(super) struct TiledOver {
+    /// Whose take it is.
+    take: Take,
+    /// How many times its next use was to take the bytes: its make, and each call since that asks
+    /// for a take ([`Self::asked`]).
+    asked: AtomicU64,
+    /// What `asked` was as rt last answered that it owed no take: rt is asked no more until the
+    /// next.
+    settled: AtomicU64,
+}
+
+/// Whose take a tiled texture's is.
+enum Take {
+    /// rt's, of its tiled form.
+    Rt(rt::Texture),
+    /// The platform's own (`super::tiled`).
+    Own(Arc<Tiled>),
+}
+
+impl TiledOver {
+    /// Of rt's tiled `texture`, or of one the platform takes itself as `own` says.
+    pub(super) fn new(texture: &rt::Texture, own: Option<&Arc<Tiled>>) -> Arc<TiledOver> {
+        Arc::new(TiledOver {
+            take: match own {
+                Some(own) => Take::Own(Arc::clone(own)),
+                None => Take::Rt(texture.clone()),
+            },
+            asked: AtomicU64::new(1),
+            settled: AtomicU64::new(0),
+        })
+    }
+
+    /// rt was asked, before the call, to have its next use take the bytes again.
+    pub(super) fn asked(&self) {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Whether it still owes a take, which the next command buffer of the device's queue order
+    /// that uses it makes: rt's take clears it as that command buffer is submitted, after its
+    /// commit synced the bytes. Where rt cannot answer, it does.
+    fn owes(&self) -> bool {
+        let texture = match &self.take {
+            Take::Own(tiled) => return tiled.is_stale(),
+            Take::Rt(texture) => texture,
+        };
+        // Read before rt's answer: a call that asks for a take meanwhile is counted past it.
+        let asked = self.asked.load(Ordering::Acquire);
+        if self.settled.load(Ordering::Acquire) == asked {
+            return false;
+        }
+        let owes = !matches!(texture.contents_info(), Ok(Some(_)));
+        if !owes {
+            self.settled.store(asked, Ordering::Release);
+        }
+        owes
+    }
+}
+
 /// A copy a command buffer uses, and the bytes of it its uses can read and can write ([`Used`]),
 /// as ranges of the copy's bytes from its first, which is its block's.
 #[derive(Clone)]
@@ -658,9 +732,52 @@ pub(super) struct CopyUse {
     /// noted, each once: the ranges each holds pending join `reads` at the commit
     /// ([`take_named`]; the module's docs, "Named to a device copy").
     named: Vec<Arc<Pending>>,
+    /// The tiled textures over it that its uses only read, each once, and the bytes each takes
+    /// ([`texture_span`]), which join `reads` at the commit where it owes a take ([`Used::take`]).
+    tiled: Vec<(Arc<TiledOver>, Option<(u64, Range<u64>)>)>,
 }
 
 impl CopyUse {
+    /// Whether its uses reach no byte, name no buffer with a device copy and read no tiled
+    /// texture.
+    fn is_empty(&self) -> bool {
+        self.reads.is_empty()
+            && self.writes.is_empty()
+            && self.named.is_empty()
+            && self.tiled.is_empty()
+    }
+
+    /// The bytes of the copy that `bytes` from `offset` are, clamped to its length.
+    fn within(copied: &Copied, offset: u64, bytes: &Range<u64>) -> Range<usize> {
+        let at = |byte: u64| {
+            offset
+                .saturating_add(byte)
+                .min(copied.len.to_u64())
+                .to_usize()
+        };
+        at(bytes.start)..at(bytes.end)
+    }
+
+    /// Joins the bytes of each tiled texture that owes a take to those it reads, and counts the
+    /// others ([`TILED_KEPT_CODE`]).
+    fn take_tiled(&mut self) {
+        for (texture, span) in std::mem::take(&mut self.tiled) {
+            if !texture.owes() {
+                crate::answer::count_measure(TILED_KEPT_CODE);
+                continue;
+            }
+            match span {
+                Some((offset, bytes)) => {
+                    let bytes = Self::within(&self.copied, offset, &bytes);
+                    if !bytes.is_empty() {
+                        self.reads.add(bytes);
+                    }
+                }
+                None => self.reads = Ranges::All,
+            }
+        }
+    }
+
     /// Whether this command buffer's GPU work can still write the copy after [`refine_writes`].
     fn is_written(&self) -> bool {
         self.writes_live && !self.writes.is_empty()
@@ -773,7 +890,7 @@ impl Used {
     }
 
     /// Notes `note` of the command buffer's use of `copied`, its first or one more; a first that
-    /// reaches no byte and names no buffer with a device copy is not kept.
+    /// reaches no byte, names no buffer with a device copy and reads no tiled texture is not kept.
     fn note(&self, copied: &Arc<Copied>, note: impl FnOnce(&mut CopyUse)) {
         let mut used = self.0.lock();
         match used.iter_mut().find(|u| Arc::ptr_eq(&u.copied, copied)) {
@@ -785,9 +902,10 @@ impl Used {
                     writes: Ranges::EMPTY,
                     writes_live: true,
                     named: Vec::new(),
+                    tiled: Vec::new(),
                 };
                 note(&mut use_);
-                if !use_.reads.is_empty() || !use_.writes.is_empty() || !use_.named.is_empty() {
+                if !use_.is_empty() {
                     used.push(use_);
                 }
             }
@@ -842,13 +960,7 @@ impl Used {
                 if *used == Ranges::All {
                     break;
                 }
-                let at = |byte: u64| {
-                    offset
-                        .saturating_add(byte)
-                        .min(copied.len.to_u64())
-                        .to_usize()
-                };
-                let bytes = at(bytes.start)..at(bytes.end);
+                let bytes = CopyUse::within(copied, offset, &bytes);
                 if !bytes.is_empty() {
                     used.add(bytes);
                 }
@@ -905,7 +1017,9 @@ impl Used {
     /// offset in the copy's block; every byte of the copy where it lies over no buffer (a heap's
     /// texture) or over one that went. Over a Managed buffer with a device copy, whose work reads
     /// and writes the device copy, the ranges named to the buffer and not yet taken alone (the
-    /// module's docs, "Named to a device copy").
+    /// module's docs, "Named to a device copy"). Of a tiled texture it does not write, those bytes
+    /// at the commit where it owes a take then (the module's docs, "For a tiled texture, at its
+    /// takes alone").
     pub(super) fn texture(&self, texture: &super::texture::RtTexture, writes: bool) {
         let Some(copied) = texture.copied() else {
             return;
@@ -913,6 +1027,14 @@ impl Used {
         let over = texture.over().and_then(|(buffer, _)| buffer.upgrade());
         if let Some(pending) = over.as_ref().and_then(|buffer| buffer.pending()) {
             self.note_named(copied, pending);
+            return;
+        }
+        if let Some(tiled) = texture.tiled_over().filter(|_| !writes) {
+            self.note(copied, |u| {
+                if !u.tiled.iter().any(|(noted, _)| Arc::ptr_eq(noted, tiled)) {
+                    u.tiled.push((Arc::clone(tiled), Self::span_of(texture)));
+                }
+            });
             return;
         }
         self.texture_bytes(copied, texture, writes);
@@ -942,11 +1064,16 @@ impl Used {
         texture: &super::texture::RtTexture,
         writes: bool,
     ) {
+        self.add_span(copied, writes, Self::span_of(texture));
+    }
+
+    /// The bytes of its copy `texture` lies over ([`texture_span`]).
+    fn span_of(texture: &super::texture::RtTexture) -> Option<(u64, Range<u64>)> {
         let over = texture.over().and_then(|(buffer, bytes)| {
             let buffer = buffer.upgrade()?;
             Some((buffer.rt().offset(), buffer.byte_length(), bytes))
         });
-        self.add_span(copied, writes, texture_span(over, texture.is_two_plane()));
+        texture_span(over, texture.is_two_plane())
     }
 
     /// The command buffer uses `heap`, whose resources its work can write: its copy, where it lies
@@ -986,9 +1113,15 @@ impl Used {
         escaped
     }
 
-    /// The copies used, taken: none is used since.
+    /// The copies used, taken as the command buffer commits: none is used since. One whose uses
+    /// all read tiled textures that owe no take is not among them.
     pub(super) fn take(&self) -> Vec<CopyUse> {
-        std::mem::take(&mut *self.0.lock())
+        let mut used = std::mem::take(&mut *self.0.lock());
+        used.retain_mut(|u| {
+            u.take_tiled();
+            !u.is_empty()
+        });
+        used
     }
 }
 

@@ -3514,6 +3514,11 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 {
                     texture.set_tiled(Tiled::new(texture.rt(), self, offset, bytes_per_row));
                 }
+                if copied.is_some()
+                    && let Some(texture) = &texture
+                {
+                    texture.set_tiled_over();
+                }
                 if noted.get() && texture.is_some() {
                     super::precision::noted(sel, [rt::Buffer::TILED_LEVELS_NOTE]);
                 }
@@ -7846,6 +7851,104 @@ mod tests {
         fill(0x55, &|| {});
         assert_eq!(filled(), [0x55; 64], "not merged back after the reset");
         assert_eq!(counted(SKIPPED_AT_RESET_CODE), skipped + 2);
+    }
+
+    /// On the GPU the test holds, over a copy of pages the CPU writes, read-only pages' and
+    /// others': a commit that reads a tiled texture over it, or a view of one, syncs the bytes it
+    /// lies over where the texture takes them, at its first use and at the first after a
+    /// `didModifyData`, and at no other, which copies nothing and reads what was taken. A command
+    /// buffer that is never committed takes nothing: the next one that uses the texture takes the
+    /// bytes as they are then. Of two command buffers that used it before either was committed,
+    /// the first committed takes them.
+    #[test]
+    fn a_tiled_texture_over_a_copy_syncs_it_as_it_takes_the_bytes_alone_on_vulkan() {
+        use super::super::copied::{BYTES_CODES, TILED_KEPT_CODE};
+        use crate::core::platform::resource::Texture as _;
+        use crate::core::platform::types::{MtlOrigin, MtlSize};
+        use crate::rt_platform::RtCommandBuffer;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let descriptor = platform.texture_descriptor(&TextureDesc {
+            pixel_format: 80,
+            width: 64,
+            height: 2,
+            usage: 0x1,
+            ..TextureDesc::default()
+        });
+        for drops in [true, false] {
+            let c = over_a_copy(&device, drops);
+            let texture = c.buffer.new_tiled_texture(&descriptor, 0, 256);
+            let texture = texture.expect("a tiled texture over the buffer");
+            assert!(texture.copied().is_some(), "over the copy");
+            let view = texture.new_texture_view(80).expect("a view");
+            // SAFETY: inside the test's own two pages, which no thread else writes.
+            let write = |value: u8| unsafe { c.pages.as_ptr::<u8>().write_bytes(value, 512) };
+            let synced = || counted(BYTES_CODES[usize::from(drops)]);
+            // A command buffer that reads `texture` into a buffer of its own, not committed.
+            let reads = |texture: &RtObj<RtTexture>| {
+                let out = device.new_buffer_of_length(512, 0).expect("a buffer");
+                let commands = queue.command_buffer().expect("a command buffer");
+                let encoder = commands.blit_encoder().expect("a blit encoder");
+                let copy = BlitCmd::CopyTextureToBuffer {
+                    source_texture: Some(texture),
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::new(0, 0, 0),
+                    source_size: MtlSize::new(64, 2, 1),
+                    destination_buffer: Some(&out),
+                    destination_offset: 0,
+                    destination_bytes_per_row: 256,
+                    destination_bytes_per_image: 512,
+                    options: None,
+                };
+                let recorded = crate::core::platform::Encoded::RECORDED;
+                assert_eq!(encoder.encode(copy), recorded);
+                assert_eq!(encoder.encode(BlitCmd::EndEncoding), recorded);
+                drop(encoder);
+                (commands, out)
+            };
+            // What it read, once committed and complete, and whether its commit synced a byte.
+            let ran = |(commands, out): (RtObj<RtCommandBuffer>, RtObj<RtBuffer>)| {
+                let before = synced();
+                assert_eq!(commands.commit(), Ok(()));
+                commands.wait_until_completed();
+                let bytes = read(out.contents(), 512);
+                assert!(bytes.iter().all(|b| *b == bytes[0]), "{bytes:x?}");
+                (bytes[0], synced() != before)
+            };
+
+            // Never committed: it takes nothing, and the next takes the bytes written since.
+            write(0x21);
+            drop(reads(&texture));
+            write(0x22);
+            assert_eq!(ran(reads(&texture)), (0x22, true), "its first take");
+            let kept = counted(TILED_KEPT_CODE);
+            write(0x23);
+            for texture in [&texture, &view, &texture] {
+                assert_eq!(ran(reads(texture)), (0x22, false), "no take, no sync");
+            }
+            assert_eq!(counted(TILED_KEPT_CODE), kept + 3);
+
+            // Told of the write, through the view too, and taken once.
+            for (told, value) in [(&texture, 0x24), (&view, 0x25)] {
+                write(value);
+                told.did_modify_data();
+                drop(reads(&view));
+                assert_eq!(ran(reads(&texture)), (value, true), "told of the write");
+                assert_eq!(ran(reads(&view)), (value, false), "and once");
+            }
+
+            // Both used it before either was committed: the first committed takes the bytes.
+            write(0x26);
+            texture.did_modify_data();
+            let (first, second) = (reads(&texture), reads(&view));
+            write(0x27);
+            assert_eq!(ran(second), (0x27, true), "committed first");
+            write(0x28);
+            assert_eq!(ran(first), (0x27, false), "encoded first");
+        }
     }
 
     /// On the GPU the test holds: a texture over a buffer over a copy whose GPU writes are
