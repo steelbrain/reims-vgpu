@@ -576,15 +576,17 @@ messages an adapter's firmware causes.
   are for macOS 14 to 11, each from the Darwin of its release's last versions. An arm64 guest has
   macOS 26's, 15's and 14's, built for arm64e: Ambrosia places all on any macOS, so each must link
   on every one, and Graft keeps each off the others.
-- **AWDL**, the direct link between Apple devices that AirDrop uses, is in a second kext each for
-  macOS 26, 15 and 14 on x86-64, `ReimsWlanAwdl.kext`, `ReimsWlan15Awdl.kext` and
-  `ReimsWlan14Awdl.kext`: the same driver with an interface more, `awdl0` (`ReimsWlanAwdl.cpp`), over
-  the device's second side, which has registers and rings of its own. The device says whether the
-  host has AWDL and on which channels; where it has none, macOS is told of none. Graft binds a kext
-  as a whole, so what only AWDL takes from macOS is in these: where Graft refuses one, the plain
-  kext of that macOS, which comes after it with a lower score, takes the device. The arm64e set
-  has one, for macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl does not
-  give it to an arm64 VM yet.
+- **AWDL**, the direct link between Apple devices that AirDrop uses, is in a second kext for each
+  of these releases on x86-64, `ReimsWlanAwdl.kext` for macOS 26 and `ReimsWlan15Awdl.kext` to
+  `ReimsWlan11Awdl.kext` for the others: the same driver with an interface more, `awdl0`
+  (`ReimsWlanAwdl.cpp`), over the device's second side, which has registers and rings of its own.
+  macOS 13 and older hand its frames over as buffers and not through rings of their own
+  (`ReimsWlanAwdlEthernet.cpp`), and there the driver itself brings the link up. The device says
+  whether the host has AWDL and on which channels; where it has none, macOS is told of none. Graft
+  binds a kext as a whole, so what only AWDL takes from macOS is in these: where Graft refuses one,
+  the plain kext of that macOS, which comes after it with a lower score, takes the device. The
+  arm64e set has one, for macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl
+  does not give it to an arm64 VM yet.
 - **macOS 14 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
   answers what network is joined and how a join ended, and tells of its end itself
   (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio

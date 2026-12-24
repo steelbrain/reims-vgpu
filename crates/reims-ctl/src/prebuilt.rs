@@ -59,15 +59,17 @@ pub const WIFI_KEXTS: [&str; 6] = [
     "ReimsWlan11.kext",
 ];
 
-/// The first of [`WIFI_KEXTS`], for macOS 26, 15 and 14, with AWDL, AirDrop's direct link between two
-/// computers, for a VM whose card has it ([`crate::airdrop`]). Each matches the same card with the
-/// higher score, so it stands right before the plain driver of its macOS in the set, and an image
-/// with it holds both: the plain one takes the card where Graft refuses this one. On a card without
-/// AWDL each is the plain driver.
-pub const AWDL_KEXTS: [&str; 3] = [
+/// [`WIFI_KEXTS`] with AWDL, AirDrop's direct link between two computers, for a VM whose card has it
+/// ([`crate::airdrop`]). Each matches the same card with the higher score, so it stands right before
+/// the plain driver of its macOS in the set, and an image with it holds both: the plain one takes the
+/// card where Graft refuses this one. On a card without AWDL each is the plain driver.
+pub const AWDL_KEXTS: [&str; 6] = [
     "ReimsWlanAwdl.kext",
     "ReimsWlan15Awdl.kext",
     "ReimsWlan14Awdl.kext",
+    "ReimsWlan13Awdl.kext",
+    "ReimsWlan12Awdl.kext",
+    "ReimsWlan11Awdl.kext",
 ];
 
 /// The drivers of QEMU's Wi-Fi card a VM's OpenCore image is to hold.
@@ -678,6 +680,16 @@ mod tests {
             ],
         },
         Kext {
+            bundle: "ReimsWlan13Awdl.kext",
+            executable: Some("Contents/MacOS/ReimsWlan13"),
+            min_kernel: Some("22.6.0"),
+            max_kernel: Some("22.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w13a</plist>"),
+                ("Contents/MacOS/ReimsWlan13", b"\xcf\xfa\xed\xfe w13a"),
+            ],
+        },
+        Kext {
             bundle: "ReimsWlan13.kext",
             executable: Some("Contents/MacOS/ReimsWlan13"),
             min_kernel: Some("22.6.0"),
@@ -688,6 +700,16 @@ mod tests {
             ],
         },
         Kext {
+            bundle: "ReimsWlan12Awdl.kext",
+            executable: Some("Contents/MacOS/ReimsWlan12"),
+            min_kernel: Some("21.6.0"),
+            max_kernel: Some("21.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w12a</plist>"),
+                ("Contents/MacOS/ReimsWlan12", b"\xcf\xfa\xed\xfe w12a"),
+            ],
+        },
+        Kext {
             bundle: "ReimsWlan12.kext",
             executable: Some("Contents/MacOS/ReimsWlan12"),
             min_kernel: Some("21.6.0"),
@@ -695,6 +717,16 @@ mod tests {
             files: &[
                 ("Contents/Info.plist", b"<plist>w12</plist>"),
                 ("Contents/MacOS/ReimsWlan12", b"\xcf\xfa\xed\xfe w12"),
+            ],
+        },
+        Kext {
+            bundle: "ReimsWlan11Awdl.kext",
+            executable: Some("Contents/MacOS/ReimsWlan11"),
+            min_kernel: Some("20.6.0"),
+            max_kernel: Some("20.99.99"),
+            files: &[
+                ("Contents/Info.plist", b"<plist>w11a</plist>"),
+                ("Contents/MacOS/ReimsWlan11", b"\xcf\xfa\xed\xfe w11a"),
             ],
         },
         Kext {
