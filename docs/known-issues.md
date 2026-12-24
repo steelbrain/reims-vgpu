@@ -720,6 +720,13 @@ brings the picture back in an Apple silicon guest. To keep the display from slee
 Settings in the guest, then Lock Screen, and set the time after which the display turns off to
 Never, or run `sudo pmset -a displaysleep 0` in its Terminal.
 
+## You can't add a display to a running Apple silicon VM
+
+An Apple silicon guest counts its displays once, as it starts. So `reims-ctl displays --connect` and
+`--disconnect` work only on an Intel Mac VM, and refuse on an Apple silicon one. To add or remove a
+display, stop the VM, change its number of displays in reims-ctl and start it again. Restarting
+macOS from its Apple menu isn't enough.
+
 ## On macOS 12, a program that compiles an MPSGraph network can hang
 
 MPSGraph is Apple's framework for machine learning. A program can compile a network ahead with an
