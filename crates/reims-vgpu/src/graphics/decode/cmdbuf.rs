@@ -11158,10 +11158,10 @@ mod tests {
     /// A buffer that asks, behind one of its queue that does not and that no thread has taken, is
     /// answered on a doorbell's thread with it, calling nothing of the platform's: its
     /// `CB_SUBMITTED` alone, as the one ahead owes its `CB_SCHEDULED`. Each begin takes its own
-    /// place, so the platform sees the calls two decodes make, in ring order, and each gets its
-    /// other records after. Where the one ahead would wait at its take, for an event, or the queue
-    /// has room for one buffer alone, neither is answered, with nothing taken; and one let go of
-    /// takes the one behind it along.
+    /// place, so the platform sees the calls it makes for two taken as any, in ring order, and each
+    /// gets its other records after as those do, where the one ahead faults too. Where the one
+    /// ahead would wait at its take, for an event, or the queue has room for one buffer alone,
+    /// neither is answered, with nothing taken; and one let go of takes the one behind it along.
     #[test]
     fn a_buffer_is_answered_at_the_doorbell_behind_one_that_does_not_ask() {
         const SUB: u32 = RGFX_EVT_CB_SUBMITTED;
@@ -11169,18 +11169,6 @@ mod tests {
         let device = p.device();
         create_events(&p, &mut dec, 0);
         let plain = |cb: u64| command_buffer_message(cb, cb, &render_ops());
-        let mark = p.call_log().mark();
-        for message in [plain(100), asking(101, 101)] {
-            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
-        }
-        let decoded = p.call_log().sels_since(mark);
-        p.world().complete_all(CompleteOn::Caller);
-        let mut records = std::mem::take(&mut *posted.lock());
-        records.retain(|r| r.0 != SUB);
-        records
-            .iter_mut()
-            .for_each(|r| (r.1, r.2) = (r.1 + 2, r.2 + 2));
-
         let answer = |dec: &GraphicsDecoder<FakePlatform>, messages: &[&[u8]]| {
             let posted = Arc::clone(&posted);
             dec.decoders().answer_at_doorbell(
@@ -11193,45 +11181,85 @@ mod tests {
                 |_| {},
             )
         };
-        let messages = [plain(102), asking(103, 103)];
-        let both = [&messages[0][..], &messages[1][..]];
-        let mark = p.call_log().mark();
-        assert_eq!(answer(&dec, &both), Ok(2));
-        assert!(p.call_log().sels_since(mark).is_empty(), "a platform call");
-        assert_eq!(*posted.lock(), [(SUB, 103, 103)]);
-        for message in &messages {
+        // Carries `message` out as its queue's thread does, a stand-in for it where its walk
+        // faults; whether it did.
+        let carry_out = |dec: &mut GraphicsDecoder<FakePlatform>, message: &[u8]| {
             let begun = dec
                 .begin_taken(&device, message, Some(1), false)
                 .unwrap()
                 .unwrap();
+            let faulted = refusing(|| dec.finish_command_buffer(&device, message, begun)).is_err();
+            if faulted {
+                assert!(dec.stand_in_for_failed(&device, message).unwrap());
+            }
+            dec.end_message();
+            faulted
+        };
+        // The one ahead a draw in a pass, then a draw with no encoder open, whose walk faults.
+        let faulty = op(
+            RGFX_OP_RENDER_DRAW_PRIMITIVES,
+            RgfxOpDrawPrimitives {
+                primitive_type: 3,
+                vertex_start: 0,
+                vertex_count: 3,
+            }
+            .as_bytes(),
+        );
+        for (at, ahead, faults) in [(100, render_ops(), false), (110, faulty, true)] {
+            let messages = |cb: u64| {
+                [
+                    command_buffer_message(cb, cb, &ahead),
+                    asking(cb + 1, cb + 1),
+                ]
+            };
+            let mark = p.call_log().mark();
+            for (n, message) in messages(at).iter().enumerate() {
+                assert_eq!(carry_out(&mut dec, message), faults && n == 0);
+            }
+            let taken = p.call_log().sels_since(mark);
+            p.world().complete_all(CompleteOn::Caller);
+            let mut records = std::mem::take(&mut *posted.lock());
+            records.retain(|r| r.0 != SUB);
+            records
+                .iter_mut()
+                .for_each(|r| (r.1, r.2) = (r.1 + 2, r.2 + 2));
+
+            let messages = messages(at + 2);
+            let mark = p.call_log().mark();
+            assert_eq!(answer(&dec, &[&messages[0], &messages[1]]), Ok(2));
+            assert!(p.call_log().sels_since(mark).is_empty(), "a platform call");
+            assert_eq!(*posted.lock(), [(SUB, at + 3, at + 3)]);
+            for (n, message) in messages.iter().enumerate() {
+                assert_eq!(carry_out(&mut dec, message), faults && n == 0);
+            }
+            assert!(!let_go_of_answer(&dec), "the begins took the places");
+            assert_eq!(p.call_log().sels_since(mark), taken);
+            p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(posted.lock()[0], (SUB, at + 3, at + 3));
             assert_eq!(
-                dec.finish_command_buffer(&device, message, begun).unwrap(),
-                Ok(())
+                posted.lock()[1..],
+                records,
+                "the one ahead faults: {faults}"
             );
+            posted.lock().clear();
         }
-        assert!(!let_go_of_answer(&dec), "the begins took the places");
-        assert_eq!(p.call_log().sels_since(mark), decoded);
-        p.world().complete_all(CompleteOn::Caller);
-        assert_eq!(posted.lock()[0], (SUB, 103, 103));
-        assert_eq!(posted.lock()[1..], records);
-        posted.lock().clear();
 
         let mut waits = event_op(RGFX_OP_WAIT_EVENT, 7, 1);
         waits.extend(render_ops());
-        let waits = command_buffer_message(104, 104, &waits);
-        let refused = answer(&dec, &[&waits, &asking(105, 105)]);
+        let waits = command_buffer_message(124, 124, &waits);
+        let refused = answer(&dec, &[&waits, &asking(125, 125)]);
         assert_eq!(refused, Err(trip::Count::AskEvent));
         assert!(!let_go_of_answer(&dec), "nothing taken");
         let in_flight = Arc::clone(&dec.queue_counts(1).unwrap().in_flight);
         in_flight.fetch_add(TAKE_IN_FLIGHT_MAX - 1, Ordering::AcqRel);
-        let refused = answer(&dec, &[&plain(104), &asking(105, 105)]);
+        let refused = answer(&dec, &[&plain(124), &asking(125, 125)]);
         assert_eq!(refused, Err(trip::Count::AskQueue));
         in_flight.fetch_sub(TAKE_IN_FLIGHT_MAX - 1, Ordering::AcqRel);
         assert!(posted.lock().is_empty() && !let_go_of_answer(&dec));
 
         // The guest rewrote the one ahead: neither place is kept for another buffer.
-        assert_eq!(answer(&dec, &[&plain(104), &asking(105, 105)]), Ok(2));
-        assert_eq!(dec.decode(&device, &plain(106)).unwrap(), Ok(()));
+        assert_eq!(answer(&dec, &[&plain(124), &asking(125, 125)]), Ok(2));
+        assert_eq!(dec.decode(&device, &plain(126)).unwrap(), Ok(()));
         assert!(!let_go_of_answer(&dec), "let go of together");
     }
 
