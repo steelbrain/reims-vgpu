@@ -37,7 +37,8 @@ use std::time::Duration;
 pub enum Webcam {
     #[default]
     Off,
-    /// The first camera the VM can be given, looked for at each start ([`first`]).
+    /// The first camera the VM can be given, looked for at each start ([`pick`]). A VM that runs
+    /// keeps the one it has.
     Default,
     /// This one, and no other.
     Device(UsbDevice),
@@ -236,7 +237,8 @@ pub(crate) fn at_its_port(d: &HostDevice) -> UsbDevice {
 }
 
 /// The one of `cameras` a VM of the settings `c` is given, which has `mine` now, or why it is
-/// given none. Nothing for a VM whose webcam is off.
+/// given none. Nothing for a VM whose webcam is off. By `default`, `mine` stays the VM's for as
+/// long as it is plugged in, whichever other camera is free.
 fn pick(
     c: &VmConfig,
     cameras: &[Camera],
@@ -271,7 +273,9 @@ fn pick(
         Webcam::Default => {
             let mut rest = (cameras.iter()).filter(|k| !c.usb.iter().any(|u| k.device.is(u)));
             let first = rest.clone().next();
-            match (rest.find(|k| k.kept.is_none()), first) {
+            let has = |k: &&Camera| mine.is_some_and(|m| k.device.is(m));
+            let own = rest.clone().find(has);
+            match (own.or_else(|| rest.find(|k| k.kept.is_none())), first) {
                 (Some(k), _) => Ok(at_its_port(&k.device)),
                 (None, None) => Err("no USB camera is plugged into this host".into()),
                 (None, Some(k)) => {
@@ -544,8 +548,8 @@ pub fn follow(vm: &Vm, host: Host) -> Result<Vec<String>> {
     let shown = |u: &UsbDevice| cameras.iter().map(|k| &k.device).find(|d| d.is(u));
     // The one it had, where QEMU has it still. One given by name since stays.
     let had = mine.as_ref().map(usb::qemu_id);
-    let by_name = (mine.as_ref().and_then(shown))
-        .is_some_and(|d| vm.config.usb.iter().any(|u| d.is(u)));
+    let by_name =
+        (mine.as_ref().and_then(shown)).is_some_and(|d| vm.config.usb.iter().any(|u| d.is(u)));
     let has = usb::given(&mut q)?;
     let had: Vec<String> = had
         .filter(|id| has.contains(id) && !by_name)
@@ -717,6 +721,17 @@ mod tests {
         assert_eq!(e, "no USB camera is plugged into this host");
     }
 
+    /// A VM that runs with one camera and is set to `default` keeps it, though another comes
+    /// first and is free, and gets that one once its own is unplugged.
+    #[test]
+    fn default_stays_with_the_camera_the_vm_has() {
+        let ds = devices();
+        let mine = Some("046d:0825@3-1");
+        let get = |ds: &[HostDevice]| picked("default", &seen(ds, mine, None), mine);
+        assert_eq!(get(&ds).unwrap(), DESK);
+        assert_eq!(get(&ds[..2]).unwrap(), FHD);
+    }
+
     /// A webcam chosen by the user is given though a program uses it, and not where another VM
     /// has it.
     #[test]
@@ -734,7 +749,7 @@ mod tests {
     /// is written before its QEMU runs, reads back as it was, and goes with its webcam.
     #[test]
     fn a_vm_claims_its_webcam() {
-        let dir = std::env::temp_dir().join(format!("reims-ctl-claim-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reims-ctl-camclaim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read_claim(&dir), None);
         let camera = at_its_port(&devices()[2]);

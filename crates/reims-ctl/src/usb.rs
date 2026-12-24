@@ -47,7 +47,6 @@ use crate::host::{Host, Os, Profile};
 #[cfg(not(windows))]
 use crate::vm::parse_usb_port;
 use crate::vm::{UsbDevice, Vm};
-#[cfg(not(windows))]
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
