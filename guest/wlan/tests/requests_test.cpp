@@ -91,7 +91,7 @@ uint32_t slotOf(const char *method)
 	return found;
 }
 #else
-// macOS 13 and 12 name a request by its number, whose table is the one the kext answers by.
+// macOS 13, 12 and 11 name a request by its number, whose table is the one the kext answers by.
 struct Number {
 	const char *method;
 	uint32_t number;

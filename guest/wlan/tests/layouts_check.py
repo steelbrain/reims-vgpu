@@ -3,10 +3,10 @@
 
     python3 -I -B tests/layouts_check.py RELEASE LAYOUTS
 
-RELEASE is the macOS the kext is for, 26, 15, 14, 13 or 12; LAYOUTS is the layouts.json of its build. Graft
+RELEASE is the macOS the kext is for, 26, 15 or 14 to 11; LAYOUTS is the layouts.json of its build. Graft
 refuses a guest whose classes have other sizes or slot counts than these, and calls none by name,
 so a wrong declaration would show only in a guest. The numbers here are the test's own, as read of
-macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8 and 12.7.6, with slots counted from a class's first method.
+macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11, with slots counted from a class's first method.
 """
 
 import json
@@ -122,6 +122,8 @@ EXPECTED["13"] = EXPECTED["12"] = {
         346: "__ZN16IO80211Interface14handleDebugCmdEP24apple80211_debug_command",
     }),
 }
+# macOS 11's controller has 16 bytes more, and no other slots.
+EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
 

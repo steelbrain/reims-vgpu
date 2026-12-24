@@ -1,0 +1,50 @@
+{
+  "libraries": [
+    {
+      "id": "com.apple.iokit.IO80211Family",
+      "classes": [
+        "IO80211Controller",
+        "IO80211Interface",
+        "IO80211WorkLoop"
+      ]
+    },
+    {
+      "id": "com.apple.iokit.IONetworkingFamily",
+      "anchor": "IONetworkController",
+      "classes": [
+        "IONetworkController",
+        "IOEthernetController",
+        "IONetworkInterface",
+        "IOEthernetInterface",
+        "IONetworkMedium",
+        "IOOutputQueue",
+        "IOBasicOutputQueue",
+        "IOGatedOutputQueue"
+      ]
+    }
+  ],
+  "classes": [
+    {
+      "name": "IO80211Controller",
+      "header": "abi/macos13/IO80211Controller.h",
+      "library": 0
+    },
+    {
+      "name": "IO80211Interface",
+      "header": "abi/macos13/IO80211Interface.h",
+      "library": 0
+    }
+  ],
+  "consumers": [
+    {
+      "name": "ReimsWlan",
+      "header": "ReimsWlan.hpp",
+      "parent": 0
+    },
+    {
+      "name": "ReimsWlanInterface",
+      "header": "ReimsWlanInterface.hpp",
+      "parent": 1
+    }
+  ]
+}

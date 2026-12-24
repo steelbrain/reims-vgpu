@@ -1,6 +1,6 @@
-// The SDK's network controller as macOS 12 has it. Two of its methods, allocatePacketNoWait() and
+// The SDK's network controller as macOS 12 and 11 have it. Two of its methods, allocatePacketNoWait() and
 // setHardwareAssists(), came with macOS 13, in slots that were reserved until then. Graft refuses a
-// kext built to find them there, so for macOS 12 they have the reserved slots' names, which it
+// kext built to find them there, so for those two they have the reserved slots' names, which it
 // passes over; the kext calls neither.
 
 #pragma once

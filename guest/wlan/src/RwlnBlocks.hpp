@@ -1,6 +1,6 @@
 /*
- * How much of a caller's block the kext reads or writes for each request it takes on macOS 13 and
- * 12, by the request's number. It is never more than the smallest block any caller hands over,
+ * How much of a caller's block the kext reads or writes for each request it takes on macOS 13,
+ * 12 and 11, by the request's number. It is never more than the smallest block any caller hands over,
  * some of them on their own stack, and a request with no block here is refused, whatever the
  * layouts of a later release hold. Nothing here needs the kernel, so the native tests run it
  * (tests/blocks_test.cpp).
@@ -21,9 +21,9 @@ struct RwlnBlock {
 };
 
 // A Wi-Fi driver of these releases keeps a scan's result itself: its block has room for the
-// result's address. For the elements of the network joined, macOS 12 gives the address of a buffer.
-// Its request for that network itself comes with the asking program's own memory, which a driver
-// cannot write as it stands, so there it is refused.
+// result's address. For the elements of the network joined, macOS 12 and 11 give the address of
+// a buffer. macOS 12's request for that network itself comes with the asking program's own memory,
+// which a driver cannot write as it stands, so there it is refused; macOS 11 has no such request.
 static constexpr RwlnBlock kRwlnBlocks[] = {
     {0x01, 0x28, 0, false},    // SSID
     {0x02, 0x0c, 0, false},    // AUTH_TYPE

@@ -1,4 +1,4 @@
-// What the kext writes for macOS 14, 13 and 12 alone (RwlnPayloads14.hpp), at their offsets.
+// What the kext writes for macOS 14 to 11 alone (RwlnPayloads14.hpp), at their offsets.
 #include "RwlnPayloads.hpp"
 #include "check.hpp"
 
@@ -8,8 +8,9 @@
 
 namespace {
 
-// How long a scan's result is.
-constexpr size_t kResult = RWLN_MACOS >= 14 ? 0x4cc : 0x48c;
+// How long a scan's result is, and where its elements are.
+constexpr size_t kResult = RWLN_MACOS >= 14 ? 0x4cc : RWLN_MACOS >= 12 ? 0x48c : 0x498;
+constexpr size_t kAt = RWLN_MACOS >= 12 ? 0x8c : 0x98;
 
 RwlNetwork network(uint32_t elements)
 {
@@ -51,8 +52,11 @@ void results()
 	          rwlnGet<uint32_t>(d.data(), 0x28) == 9 && rwlnGet<uint32_t>(d.data(), 0x2c) == 48,
 	      "its rates");
 	check(rwlnGet<uint16_t>(d.data(), 0x8a) == kWhole &&
-	          std::memcmp(&d[0x8c], kElements, kWhole) == 0 && d[0x8c + kWhole] == 0,
+	          std::memcmp(&d[kAt], kElements, kWhole) == 0 && d[kAt + kWhole] == 0,
 	      "its whole elements");
+#if RWLN_MACOS < 12
+	check(rwlnGet<uint8_t *>(d.data(), 0x90) == &d[kAt], "by their address");
+#endif
 	check(d[kResult - 1] == 0 && d[kResult] == 0xee, "the result, and nothing past it");
 
 	// More elements than there is room for, and more rates.
@@ -64,7 +68,7 @@ void results()
 	rwlnPutScanResult(d.data(), network(static_cast<uint32_t>(many.size())), many.data());
 	check(d[0x22] == 15 && d[0x24 + 4 * 15] == 7, "15 rates, and then the name");
 	const uint16_t all = rwlnGet<uint16_t>(d.data(), 0x8a);
-	check(all <= kResult - 0x8c && all == (RWLN_MACOS >= 14 ? 4 * 262 + 10 : 3 * 262 + 20) &&
+	check(all <= kResult - kAt && all == (RWLN_MACOS >= 14 ? 4 * 262 + 10 : 3 * 262 + 20) &&
 	          d[kResult] == 0xee,
 	      "as many elements as there is room for");
 }

@@ -98,7 +98,7 @@ public:
 #endif
 };
 #else
-// macOS 13's and 12's, in ReimsWlanEthernet.cpp: a network driver as IOKit has them.
+// macOS 13's, 12's and 11's, in ReimsWlanEthernet.cpp: a network driver as IOKit has them.
 class ReimsWlan : public IO80211Controller {
 	OSDeclareDefaultStructors(ReimsWlan)
 

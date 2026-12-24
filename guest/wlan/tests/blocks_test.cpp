@@ -1,4 +1,4 @@
-// The block each numbered request is answered in on macOS 13 and 12: every request the kext takes
+// The block each numbered request is answered in on macOS 13, 12 and 11: every request the kext takes
 // has a size, and an answer stays inside what the caller has room for.
 
 #include "RwlnBlocks.hpp"
@@ -17,7 +17,7 @@ int main()
 	without += rwlnBlock(number, #method[0] == 's') == nullptr;
 	RWLN_NUMBERED(RWLN_SIZED)
 #undef RWLN_SIZED
-	check(without == (RWLN_MACOS >= 13 ? 0 : 1), "every request has a block, but for one on macOS 12");
+	check(without == (RWLN_MACOS >= 13 ? 0 : 1), "every request has a block, but for one on macOS 12 and 11");
 	for (const RwlnBlock &block : kRwlnBlocks) {
 		check(block.get <= kRwlnBlockMax && block.set <= kRwlnBlockMax, "a block fits the room");
 		for (const RwlnBlock &other : kRwlnBlocks)

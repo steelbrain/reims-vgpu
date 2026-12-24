@@ -33,7 +33,9 @@ int main()
 	check(!rwlnKernelKnown("root:xnu-11417.140.69.712.69~1/RELEASE_X86_64"), "macOS 15.8.1");
 	check(!rwlnKernelKnown("root:xnu-11417.140.69.713.47~21/RELEASE_X86_64"),
 	      "a longer build number of 15's");
-	check(!rwlnKernelKnown("root:xnu-7195.50.7.100.1~1/RELEASE_X86_64"), "macOS 11");
+	check(rwlnKernelKnown("root:xnu-7195.141.49.702.12~1/RELEASE_X86_64") == (RWLN_MACOS == 11),
+	      "macOS 11.7.11 and 11.7.10");
+	check(!rwlnKernelKnown("root:xnu-7195.50.7.100.1~1/RELEASE_X86_64"), "macOS 11.1");
 	check(!rwlnKernelKnown("xnu-12377.161.15.701.48"), "a version cut short");
 	check(!rwlnKernelKnown(""), "nothing");
 	// The xnu of Darwin 25 alone, or of 24 or 23, so that a kext given to another macOS against its
@@ -42,7 +44,8 @@ int main()
 	                        : RWLN_MACOS == 15 ? "xnu-11417."
 	                        : RWLN_MACOS == 14 ? "xnu-10063."
 	                        : RWLN_MACOS == 13 ? "xnu-8796."
-	                                           : "xnu-8020.";
+	                        : RWLN_MACOS == 12 ? "xnu-8020."
+	                                           : "xnu-7195.";
 	for (const char *known : kRwlnKernels)
 		check(std::strncmp(known, xnu, std::strlen(xnu)) == 0, "a kernel of the kext's own macOS");
 	std::printf("build_test: OK (%d checks)\n", checks);

@@ -1,5 +1,5 @@
 /*
- * The controller and the interface's data path on macOS 13 and 12, where a Wi-Fi driver of this
+ * The controller and the interface's data path on macOS 13, 12 and 11, where a Wi-Fi driver of this
  * kind is a network driver as IOKit has them (abi/macos13): the frames are mbufs, which macOS sends
  * from an output queue and is given by inputPacket(), and its requests come by number to one method
  * of the controller. The rest is the same as on the later releases: the device's side, the link and

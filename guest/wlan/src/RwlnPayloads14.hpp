@@ -8,7 +8,10 @@
 
 #pragma once
 
-static constexpr size_t kRwlnScanResultSize = RWLN_MACOS >= 14 ? 0x4cc : 0x48c;
+// How long a scan's result is, and where its elements lie: in it, or on macOS 11 behind the address
+// it has of them, which here are the bytes after the 0x98 of the result itself.
+static constexpr size_t kRwlnResultElements = RWLN_MACOS >= 12 ? 0x8c : 0x98;
+static constexpr size_t kRwlnScanResultSize = RWLN_MACOS >= 14 ? 0x4cc : kRwlnResultElements + 0x400;
 
 // The name of the network joined (SSID).
 static constexpr size_t kRwlnNameSize = 0x28;
@@ -20,9 +23,8 @@ inline void rwlnPutName(void *data, const RwlNetwork &network)
 	memcpy(static_cast<uint8_t *>(data) + 8, network.ssid, network.ssid_length);
 }
 
-// Where a scan's result has its fields, and how much room for elements it has.
+// Where a scan's result has its rates, and how much room for elements it has.
 static constexpr size_t kRwlnResultRates = 0x24, kRwlnResultRatesMax = 15;
-static constexpr size_t kRwlnResultElements = 0x8c;
 static constexpr size_t kRwlnResultElementsMax = kRwlnScanResultSize - kRwlnResultElements;
 
 // A network as a scan's result, or as the one joined (SCAN_RESULT, CURRENT_NETWORK).
@@ -56,6 +58,9 @@ inline void rwlnPutScanResult(void *data, const RwlNetwork &network, const uint8
 	});
 	bytes[0x22] = static_cast<uint8_t>(rates);
 	rwlnPut<uint16_t>(data, 0x8a, static_cast<uint16_t>(used));
+#if RWLN_MACOS < 12
+	rwlnPut<const uint8_t *>(data, 0x90, bytes + kRwlnResultElements);
+#endif
 }
 
 // The security element of the network joined, whole (RSN_IE); false where it has none.
@@ -77,7 +82,7 @@ inline bool rwlnPutSecurity(void *data, const RwlNetwork &network, const uint8_t
 }
 
 // All of its elements (AP_IE_LIST), as many as there is room for. macOS 13 and 14 have the room in
-// the block itself; macOS 12 gives a buffer of its own, by its length and its address.
+// the block itself; macOS 12 and 11 give a buffer of their own, by its length and its address.
 static constexpr size_t kRwlnElementsRoom = 0x400;
 static constexpr size_t kRwlnElementsSize = RWLN_MACOS >= 13 ? 8 + kRwlnElementsRoom : 0x10;
 inline bool rwlnPutElements(void *data, const RwlNetwork &network, const uint8_t *elements)
