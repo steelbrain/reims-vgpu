@@ -239,6 +239,14 @@ rust_licences() {
       cargo metadata --format-version 1 --filter-platform "$target" \
         --manifest-path "$(native "$m/Cargo.toml")" >"$dirs/$(basename "$(cd "$m" && pwd)").json" ||
         { cp "$dirs/lock" "$m/Cargo.lock"; exit 1; }
+      # Its metadata names the GPU renderers iced can have as well, which it is built without: a
+      # crate that is off, and that a feature names as `crate?/feature`, is in it. cargo tree has
+      # the crates of the build.
+      if [[ $m == crates/reims-ctl-gui ]]; then
+        cargo tree --edges normal,build --prefix none --no-dedupe --format '{p}' --target "$target" \
+          --manifest-path "$(native "$m/Cargo.toml")" >"$dirs/reims-ctl-gui.built" ||
+          { cp "$dirs/lock" "$m/Cargo.lock"; exit 1; }
+      fi
       cp "$dirs/lock" "$m/Cargo.lock"
     done
     echo "$(unix "$(rustc --print sysroot)")/share/doc/rust"
@@ -258,10 +266,14 @@ for path in sys.argv[4:]:
         d = json.load(f)
     package = {p["id"]: p for p in d["packages"]}
     node = {n["id"]: n for n in d["resolve"]["nodes"]}
+    built = None
+    if os.path.exists(path[: -len("json")] + "built"):
+        with open(path[: -len("json")] + "built", encoding="utf-8") as f:
+            built = {tuple(l.split()[:2]) for l in f if l.strip()}
     todo, seen = [i for i in d["workspace_members"] if package[i]["name"] != "xtask"], set()
     while todo:
         i = todo.pop()
-        if i in seen:
+        if i in seen or built is not None and (package[i]["name"], "v" + package[i]["version"]) not in built:
             continue
         seen.add(i)
         todo += [e["pkg"] for e in node[i]["deps"] if any(k["kind"] != "dev" for k in e["dep_kinds"])]
