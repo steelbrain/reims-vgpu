@@ -22,7 +22,11 @@
 //!   picture, and of two it makes every other picture from a key frame on one no other predicts
 //!   from. A key frame asked at such a picture came one later (measured, the same GPU and day), so
 //!   its caller makes a new encoder for one there. An encoder of two layers goes on from the first
-//!   picture of a stream of one ([`Encoder::go_on_from`]), where it codes it to the same bytes.
+//!   picture of a stream of one ([`Encoder::go_on_from`]), where it codes it to the same bytes:
+//!   its headers say other references, which [`crate::codec::encode::h264_written`] makes alike.
+//!   The pictures between cost bytes: at QP 28 of the tests' moving pictures 10 to 17 KB each at
+//!   1920x1080, where one layer's took 1 to 7, and 5 to 8 KB at 1280x720 for 1 to 3 (measured, the
+//!   same GPU and day). So a stream has them only where the guest asks two layers.
 //! - **Against the guest's software encoder** it loses on that GPU, so a guest is offered it for
 //!   low-latency sessions alone, which macOS never codes in software. In a macOS 26.7.2 guest,
 //!   asked for 8 Mbit/s at 1920x1080, it gave 45.9 dB in 6.4 Mbit/s and macOS's software 47.9 dB in
