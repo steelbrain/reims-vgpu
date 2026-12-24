@@ -1020,6 +1020,12 @@ can't save a VM it says why, and the VM runs on as it was. These are the usual c
   stop the VM and start it again: the installer goes at that start.
 - **The disc of files you sent it is in.** Eject the disc named Files in macOS, then suspend again.
 
+A VM set to `--disk-controller virtio` could be suspended but not brought back, up to the version of
+24 December 2026: QEMU ended at each start. A VM keeps the version it was suspended with, so an
+update doesn't bring back one you suspended before it. `reims-ctl start NAME --discard-suspended`
+boots it fresh, which loses what was unsaved in its open apps. Shut a running one down once after
+you update, and suspend it only then. New VMs have their disk on NVMe, which this didn't touch.
+
 A suspended VM comes back only on the GPU and graphics driver it was suspended on, so start it again
 before you update the driver. On an Intel GPU, another build of the same driver version can count as
 an update too.
