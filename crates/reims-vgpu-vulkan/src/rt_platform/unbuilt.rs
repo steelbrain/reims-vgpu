@@ -102,10 +102,6 @@ pub enum Unbuilt {
     /// command, which answer 0 or nil; a buffer of a resource index, which answers nil; and the
     /// reservation of their resource indices (type 5), which reserves nothing.
     Icb,
-    /// A compute pipeline state of OpenCL mode whose kernel uses a buffer past the last index rt
-    /// binds (`super::pipeline`): an OpenCL kernel of 29 arguments or more, which Metal runs. Its
-    /// creation answers nil and an `NSError`.
-    KernelBuffers,
     /// Dynamic libraries (`newDynamicLibrary:error:`): rt has none. A creation answers nil.
     DynamicLibrary,
     /// A reservation of resource indices of a type core never reserves (other than 0, 1 and 5).
@@ -125,7 +121,6 @@ impl Unbuilt {
             Unbuilt::RenderPass => "rt-unbuilt-render-pass",
             Unbuilt::RateMap => "rt-unbuilt-rate-map",
             Unbuilt::Icb => "rt-unbuilt-icb",
-            Unbuilt::KernelBuffers => "rt-unbuilt-kernel-buffers",
             Unbuilt::DynamicLibrary => "rt-unbuilt-dynamic-library",
             Unbuilt::ResourceType => "rt-unbuilt-resource-type",
         }
@@ -142,7 +137,6 @@ impl Unbuilt {
             Unbuilt::RenderPass => "a render pass at these sample positions",
             Unbuilt::RateMap => "a rasterization rate map",
             Unbuilt::Icb => "an indirect command buffer's resource index",
-            Unbuilt::KernelBuffers => "an OpenCL kernel of so many buffers",
             Unbuilt::DynamicLibrary => "a dynamic library",
             Unbuilt::ResourceType => "a reservation of resource indices of another type",
         }
@@ -177,22 +171,6 @@ fn refused_piece(piece: Unbuilt, sel: &'static str, what: Option<&dyn std::fmt::
 /// code.
 pub fn refused_error(piece: Unbuilt, sel: &'static str) -> NsErrorText {
     refuse(piece, sel);
-    unbuilt_error(piece)
-}
-
-/// [`refused_error`], the first refusal's line naming `what` too ([`refuse_with`]), which the
-/// `NSError` does not.
-pub fn refused_error_with(
-    piece: Unbuilt,
-    sel: &'static str,
-    what: &dyn std::fmt::Display,
-) -> NsErrorText {
-    refuse_with(piece, sel, what);
-    unbuilt_error(piece)
-}
-
-/// The `NSError` of a creator refused for the unbuilt `piece`.
-fn unbuilt_error(piece: Unbuilt) -> NsErrorText {
     NsErrorText {
         domain: RT_DOMAIN.to_owned(),
         code: 0,
@@ -858,7 +836,6 @@ mod tests {
             Unbuilt::RenderPass,
             Unbuilt::RateMap,
             Unbuilt::Icb,
-            Unbuilt::KernelBuffers,
             Unbuilt::DynamicLibrary,
             Unbuilt::ResourceType,
         ]

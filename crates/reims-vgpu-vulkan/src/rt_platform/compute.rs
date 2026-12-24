@@ -616,7 +616,7 @@ mod tests {
         ComputePassDesc, FullComputePipelineDesc, HeapDesc, OptionSet, SamplerDesc, TextureDesc,
     };
     use crate::rt_platform::diag::gaps_named;
-    use crate::rt_platform::unbuilt::{RtRefusal, Unbuilt};
+    use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{RtBuffer, RtComputePipeline, RtQueue};
 
     const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
@@ -712,16 +712,11 @@ mod tests {
         }
     }
 
-    /// A pipeline state of OpenCL mode binds a kernel's buffers three past their own indices. One
-    /// whose kernel uses a buffer past the last index rt binds is refused as it is made, counted
-    /// under its piece, for 29 buffers, whose state rt makes: its dispatch would run with no
-    /// buffer where the bind was refused, and its command buffer complete. The same kernel is made
-    /// without OpenCL mode. One whose last used buffer is at the last index runs, with all its
-    /// buffers read. So does one that declares three more that it never uses: the binds of those
-    /// are refused, and the encoder's other binds and the command buffer go on without them: the
-    /// guest's OpenCL binds each argument the kernel lists, used or not.
+    /// A pipeline state of OpenCL mode binds a kernel's buffers three past their own indices, past
+    /// the 31 of Metal's own table too: a kernel whose last buffer is at index 30, one whose last is
+    /// at 31, and one that declares more that it never uses each read all their buffers.
     #[test]
-    fn opencl_kernels_run_up_to_the_last_buffer_index() {
+    fn opencl_kernels_bind_buffers_past_metals_table() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let queue = device.new_command_queue().expect("a command queue");
@@ -734,15 +729,6 @@ mod tests {
             device.new_compute_pipeline_state_full(&desc)
         };
 
-        let code = Unbuilt::KernelBuffers.code();
-        let refused = counted(code);
-        let error = state("sums_29", true).expect_err("no state of 29 buffers in OpenCL mode");
-        assert_eq!(counted(code), refused + 1);
-        assert_eq!(
-            error.description,
-            "an OpenCL kernel of so many buffers is not built on metal2vulkan-runtime \
-             (rt-unbuilt-kernel-buffers)"
-        );
         assert!(state("sums_29", false).expect("a state").is_some());
 
         let holding = |values: [u32; 4]| {
@@ -755,9 +741,13 @@ mod tests {
         // own.
         let hidden = holding([0; 4]);
         let inputs: Vec<_> = (1..31_u32).map(|n| holding([1 << n, n, 1, 0])).collect();
-        // The sums of the inputs 1 to 27.
-        let sums: [u32; 4] = [(1 << 28) - 2, 27 * 28 / 2, 27, 0];
-        for (name, buffers) in [("sums_28", 28), ("sums_28_of_31", 31)] {
+        for (name, buffers, last) in [
+            ("sums_28", 28, 27),
+            ("sums_29", 29, 28),
+            ("sums_28_of_31", 31, 27),
+        ] {
+            // The sums of the inputs 1 to `last`.
+            let sums: [u32; 4] = [(2 << last) - 2, last * (last + 1) / 2, last, 0];
             let made = state(name, true).expect("a state").expect("a state");
             let out = holding([0; 4]);
             let own = [Some(&out)].into_iter().chain(inputs.iter().map(Some));
