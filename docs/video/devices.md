@@ -749,6 +749,15 @@ runtime device's DXGI adapter, from NV12, whatever its vendor
   the one GPU measured, 4.0 KB a picture for 3.0 at 1920x1080 and QP 28. A stream has them only
   where the app asks two layers (**measured**, driver 31.0.101.2140, 2026-12-24, potluck job
   120221).
+- **With the host's display off, a frame can take half a second more.** The Intel UHD 630 then
+  starts all work it gets now and then late, this encoder's too ([qemu.md](../qemu.md), "Windows
+  hosts: timing with the display on"). Of 1,975 frames of 1920x1080 at about 16 a second, 93 took
+  476 to 526 ms, and a query of ours submitted 50 ms into such a wait was done only as the wait
+  ended. At 30 a second none of 395 did, nor of 790 of 1280x720 at about 35 a second, and with the
+  display on none of 4,740 at any of these rates. Giving the encoder a Direct3D 11 device changed
+  nothing (18 of 395, for 19 and 25 without one), nor did other work on the GPU every 16 ms (17), so
+  it is left to a device of its own (**measured**, driver 31.0.101.2140, 2026-12-24, potluck jobs
+  120302 and 120332).
 - **A frame's planes** are read as host bytes, a plane in a device cache through the session's
   staging, and copied by the CPU into the encoder's own buffer.
 - **The stream** is the encoder's own, its parameter sets too, but the guest gets them once with

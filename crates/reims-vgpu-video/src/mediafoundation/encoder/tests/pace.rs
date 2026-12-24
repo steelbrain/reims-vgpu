@@ -138,7 +138,7 @@ struct Arm {
     /// Whether a screen is drawn beside it.
     screen: bool,
     /// The milliseconds from one picture's start to the next's, their pictures drawn before; `None`
-    /// where each is drawn just before it is encoded, 40 to 100 ms the GPU has nothing to do in.
+    /// where each is drawn just before it is encoded, some 50 ms at 1920x1080 and 25 at 1280x720.
     pace: Option<u64>,
 }
 

@@ -34,6 +34,10 @@
 //!   their references lie two pictures apart: at QP 28 the tests' moving pictures took 4.0 KB each
 //!   at 1920x1080, key frames aside, where one layer's took 3.0, and 2.1 KB at 1280x720 for 1.6
 //!   (measured, the same). So a stream has them only where the guest asks two layers.
+//! - **Its Direct3D 11 device** is its own: it takes one of ours (`MFT_MESSAGE_SET_D3D_MANAGER`),
+//!   and coded no picture sooner on it. With the host's display off, one in twenty pictures
+//!   about 60 ms apart took half a second more on either device, as that GPU then starts its work
+//!   late (measured, the same GPU and day; docs/video/devices.md).
 //! - **Against the guest's software encoder** it loses on that GPU, so a guest is offered it for
 //!   low-latency sessions alone, which macOS never codes in software. In a macOS 26.7.2 guest,
 //!   asked for 8 Mbit/s at 1920x1080, it gave 45.9 dB in 6.4 Mbit/s and macOS's software 47.9 dB in
