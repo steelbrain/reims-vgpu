@@ -4486,8 +4486,12 @@ macOS's own program shuts down:
   timeout, which waits for the guest as long as it takes, sends no request.
   The request asks no session, so it is also what is left where macOS answers
   neither the keys nor the button. At a locked screen an arm64 macOS 27.3 did
-  not shut down at them in 90 s, and did 6 s after the request (measured). The
-  login window and a second user signed in were not measured.
+  not shut down at them in 90 s, and did 6 s after the request (measured). At
+  its login window an arm64 macOS 26.6.2 ignored them for the 30 s until the
+  request, and was off 5 s after it; its desktop shut down 6 s after the keys
+  (measured). A VM with no reims-graphics device never gets the request, and a
+  stop at its login window ends at the power-off. A second user signed in was
+  not measured.
 - **What stays uncovered.** The boot that writes the job: a fresh install's
   first Setup Assistant, and the first boot on kexts that add it. A boot
   that rewrites a changed job still has the one launchd read at its start.
