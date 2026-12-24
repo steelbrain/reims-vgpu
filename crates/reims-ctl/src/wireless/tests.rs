@@ -1,7 +1,6 @@
 use super::*;
 use crate::host::Arch;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 
 const LINUX: Host = Host {
     os: Os::Linux,
@@ -648,41 +647,4 @@ fn a_macos_without_a_driver_is_named() {
         "Wi-Fi works in macOS 14.6.1, 15.6.1 and 26.6.2. Any other macOS, 27 too, shows no Wi-Fi \
          and stays on the wired network"
     );
-}
-
-/// The builds are those the drivers themselves have (guest/wlan/src/RwlnBuild.hpp), whose arm64
-/// ones come first, and the x86-64 ones that share a kernel with one of those
-/// (guest/wlan/tests/one-kernel.txt).
-#[test]
-fn the_builds_with_wifi_are_the_drivers() {
-    let wlan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/wlan");
-    let list = std::fs::read_to_string(wlan.join("src/RwlnBuild.hpp")).unwrap();
-    let shared = std::fs::read_to_string(wlan.join("tests/one-kernel.txt")).unwrap();
-    let (arm64, x86) = list.split_once("#elif RWLN_AWDL").unwrap();
-    let builds = |said: &str| -> Vec<(String, String)> {
-        (said.split(", "))
-            .filter_map(|one| one.trim_end_matches(')').split_once(" ("))
-            .map(|(version, build)| (version.into(), build.into()))
-            .collect()
-    };
-    let of = |text: &str| -> BTreeSet<(String, String)> {
-        (text.lines())
-            .filter(|l| l.trim_start().starts_with("\"xnu-"))
-            .filter_map(|l| l.split_once("// macOS "))
-            .flat_map(|(_, said)| builds(said))
-            .collect()
-    };
-    let ours = |builds: &[(&str, &str)]| -> BTreeSet<(String, String)> {
-        (builds.iter())
-            .map(|(v, b)| (v.to_string(), b.to_string()))
-            .collect()
-    };
-    assert_eq!(of(arm64), ours(&ARM64_BUILDS));
-    let mut x86 = of(x86);
-    for line in shared.lines().filter(|l| !l.starts_with('#')) {
-        let all = builds(line);
-        assert!(x86.contains(&all[0]), "{line}");
-        x86.extend(all);
-    }
-    assert_eq!(x86, ours(&X86_64_BUILDS));
 }

@@ -12,6 +12,8 @@
 //!   `CFLAGS`, and linked with the `LDFLAGS` by the toolchain's own lld (rust-lld, as GNU's
 //!   `ld.lld`), so the build needs clang and no lld of the host's. Where clang can't build it,
 //!   reims-ctl carries no module, says so as it builds, and refuses to start an arm64 VM;
+//! - the macOS builds the guest's Wi-Fi drivers start on, from their own list
+//!   (`src/wlan_builds.rs`), for reims-ctl to say which macOS has Wi-Fi;
 //! - reims-ctl's build stamp, the commit its checkout is at (`src/build_stamp.rs`), and its
 //!   version, that commit's (`src/build_version.rs`).
 
@@ -23,6 +25,8 @@ use std::process::Command;
 mod build_stamp;
 #[path = "src/build_version.rs"]
 mod build_version;
+#[path = "src/wlan_builds.rs"]
+mod wlan_builds;
 
 fn main() {
     stamp();
@@ -44,6 +48,34 @@ fn main() {
         set_code(&crate_dir.join("../../guest/prebuilt"), "guest/prebuilt"),
     );
     std::fs::write(&out, set).unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
+    let out = out_dir.join("wlan_builds.rs");
+    let builds = wlan_code(&crate_dir.join("../../guest/wlan/src/RwlnBuild.hpp"));
+    std::fs::write(&out, builds).unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
+}
+
+/// The Wi-Fi drivers' own list of builds, at `list`, as the constants of `src/wireless.rs`.
+fn wlan_code(list: &Path) -> String {
+    println!("cargo::rerun-if-changed={}", list.display());
+    let text =
+        std::fs::read_to_string(list).unwrap_or_else(|e| panic!("read {}: {e}", list.display()));
+    let (arm64, x86_64) =
+        wlan_builds::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
+    let mut code = String::new();
+    for (name, whose, builds) in [
+        ("ARM64", "an arm64 VM's", &arm64),
+        ("X86_64", "an x86-64 VM's", &x86_64),
+    ] {
+        writeln!(
+            code,
+            "/// The releases and builds {whose} Wi-Fi driver starts on and has run in, the oldest first.\n\
+             const {name}_RUN: &[(&str, &str)] = &{:?};\n\
+             /// Those it starts on too, for their kernel, and which no VM of ours has run.\n\
+             const {name}_TOO: &[(&str, &str)] = &{:?};",
+            builds.run, builds.too
+        )
+        .unwrap();
+    }
+    code
 }
 
 /// The set in `prebuilt` (`name` in messages), as an `Option<&[Kext]>` expression.

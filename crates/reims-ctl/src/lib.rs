@@ -70,6 +70,8 @@ mod view;
 mod vm;
 mod webcam;
 mod wireless;
+#[cfg(test)]
+mod wlan_builds;
 mod work;
 
 /// What a desktop interface runs on.

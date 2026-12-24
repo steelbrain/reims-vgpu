@@ -774,56 +774,33 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
     said
 }
 
-/// The macOS releases a driver of the VM's Wi-Fi card starts on, as docs/wireless.md has them
-/// (guest/wlan/src/RwlnBuild.hpp): on an x86-64 VM and on an arm64 one.
-const X86_64_MACOS: [&str; 11] = [
-    "11.7.11", "12.7.6", "13.7.8", "14.8.9", "14.8.10", "15.7.9", "15.8.2", "15.8.5", "26.6.1",
-    "26.7.2", "26.7.5",
-];
-const ARM64_MACOS: [&str; 3] = ["14.6.1", "15.6.1", "26.6.2"];
+// What the drivers of the VM's Wi-Fi card start on, as their own list has it
+// (guest/wlan/src/RwlnBuild.hpp, `wlan_builds.rs`).
+include!(concat!(env!("OUT_DIR"), "/wlan_builds.rs"));
 
-/// Each release and build a driver of the card has in its list: 11.7.10's kernel is 11.7.11's, and
-/// 14.8.10's is 14.8.9's.
-const X86_64_BUILDS: [(&str, &str); 12] = [
-    ("26.6.1", "25G76"),
-    ("26.7.2", "25G332"),
-    ("26.7.5", "25G450"),
-    ("15.7.9", "24G830"),
-    ("15.8.2", "24H232"),
-    ("15.8.5", "24H350"),
-    ("14.8.9", "23J631"),
-    ("14.8.10", "23J643"),
-    ("13.7.8", "22H730"),
-    ("12.7.6", "21H1320"),
-    ("11.7.11", "20G1443"),
-    ("11.7.10", "20G1427"),
-];
-const ARM64_BUILDS: [(&str, &str); 3] = [
-    ("26.6.2", "25G83"),
-    ("15.6.1", "24G90"),
-    ("14.6.1", "23G93"),
-];
+/// For a VM of `profile`, the releases and builds a driver has run in, and those it starts on too.
+fn driver_builds(profile: Profile) -> [&'static [(&'static str, &'static str)]; 2] {
+    match profile {
+        Profile::VmappleArm64 => [ARM64_RUN, ARM64_TOO],
+        _ => [X86_64_RUN, X86_64_TOO],
+    }
+}
 
 /// Whether a driver of the Wi-Fi card starts in `macos` on a VM of `profile`: by its build, and by
 /// its version where that isn't known.
 pub fn has_wifi_driver(profile: Profile, macos: &Macos) -> bool {
-    let builds: &[(&str, &str)] = match profile {
-        Profile::VmappleArm64 => &ARM64_BUILDS,
-        _ => &X86_64_BUILDS,
-    };
     let is = |(version, build): &(&str, &str)| match &macos.build {
         Some(own) => build == own,
         None => *version == macos.version,
     };
-    builds.iter().any(is)
+    driver_builds(profile).into_iter().flatten().any(is)
 }
 
-/// The releases of macOS in which a VM of `profile` can have Wi-Fi, the oldest first.
-pub fn macos_with_wifi(profile: Profile) -> &'static [&'static str] {
-    match profile {
-        Profile::VmappleArm64 => &ARM64_MACOS,
-        _ => &X86_64_MACOS,
-    }
+/// The releases of macOS in which a VM of `profile` has had Wi-Fi, the oldest first, as
+/// docs/wireless.md has them.
+pub fn macos_with_wifi(profile: Profile) -> Vec<&'static str> {
+    let [run, _] = driver_builds(profile);
+    run.iter().map(|(version, _)| *version).collect()
 }
 
 /// What a VM of `profile` that has the Wi-Fi card is told of the macOS its disk holds, `held`: that

@@ -19,6 +19,9 @@
 // the order in which the family takes an adapter's messages, and where it panics.
 // An arm64 kernel has the version text of the x86-64 one of its build, up to the architecture's
 // name, so each architecture has a list of its own, and so has the kext with AWDL.
+// The comments are what reims-ctl tells its users by, which reads them as it is built
+// (crates/reims-ctl/src/wlan_builds.rs): the releases with that kernel that a guest has run, and
+// after a semicolon those with it that none has.
 static constexpr const char *kRwlnKernels[] = {
 #if (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 26
     "xnu-12377.161.14~5", // macOS 26.6.2 (25G83)
@@ -40,13 +43,13 @@ static constexpr const char *kRwlnKernels[] = {
     "xnu-11417.140.69.713.47~2", // macOS 15.8.2 (24H232)
     "xnu-11417.140.69.714.21~3", // macOS 15.8.5 (24H350)
 #elif RWLN_MACOS >= 14 // this and the older ones with AWDL too
-    "xnu-10063.141.1.713.39~1", // macOS 14.8.9 (23J631)
+    "xnu-10063.141.1.713.39~1", // macOS 14.8.9 (23J631), 14.8.10 (23J643)
 #elif RWLN_MACOS >= 13
     "xnu-8796.141.3.713.2~2", // macOS 13.7.8 (22H730)
 #elif RWLN_MACOS >= 12
     "xnu-8020.240.18.709.2~1", // macOS 12.7.6 (21H1320)
 #else
-    "xnu-7195.141.49.702.12~1", // macOS 11.7.11 (20G1443), 11.7.10 (20G1427)
+    "xnu-7195.141.49.702.12~1", // macOS 11.7.11 (20G1443); 11.7.10 (20G1427) too
 #endif
 };
 
