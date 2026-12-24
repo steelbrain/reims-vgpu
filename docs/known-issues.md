@@ -561,6 +561,9 @@ VM](wireless.md)):
   VM, run `reims-ctl receive mac ~/from-mac`: macOS gets an empty disk named OUTBOX. Copy the file to
   it, eject it and run the command again, which saves the file on your computer. From there you can
   send it to the other device.
+- A file you send with AirDrop may not arrive. We've tried two computers with their own Wi-Fi cards, a
+  macOS 26.7.2 VM on each: a small file arrived in one direction, but a 5 MB file in the other
+  direction didn't, and the VM that sent it said Declined. We're looking for the cause.
 
 ## Some disk files don't get smaller when you delete files in macOS
 

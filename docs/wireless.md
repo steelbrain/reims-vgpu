@@ -106,8 +106,9 @@ In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
 
 A macOS 26.7.2 VM has sent a file to another one on a second computer over the computers' own Wi-Fi
-cards and Bluetooth adapters. Everything else in this table we've tried over simulated Wi-Fi only,
-each release with a macOS 26.7.2 VM:
+cards and Bluetooth adapters. A 5 MB file in the other direction didn't arrive
+([known issues](known-issues.md#your-wi-fi-and-bluetooth-in-a-vm-have-limits)). Everything else in
+this table we've tried over simulated Wi-Fi only, each release with a macOS 26.7.2 VM:
 
 | macOS | receives files | sends files |
 |---|---|---|
