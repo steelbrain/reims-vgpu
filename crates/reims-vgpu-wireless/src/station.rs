@@ -293,8 +293,9 @@ const LATE: Duration = Duration::from_millis(500);
 /// that was paused. So a guest that has taken no event for this long is taken for paused.
 const SILENT: Duration = Duration::from_secs(30);
 /// Once the host is on a network its user chose, no join of another one is carried out for this
-/// long ([`Choice::On`]). macOS stays on a network once it is on it, which takes it 1 s to 5 s.
-const SETTLES: Duration = Duration::from_secs(15);
+/// long, and for as long again after each that is refused ([`Choice::On`]). macOS asks in rounds
+/// until it is on a network, up to 12 s from one to the next, and then no more.
+const SETTLES: Duration = Duration::from_secs(30);
 /// For this long after it takes events again, a leave of its ends no connection of the host's.
 const AWAKE: Duration = Duration::from_secs(10);
 
@@ -320,7 +321,7 @@ enum Choice {
     /// so this lasts: until the host is on a network again, or the guest's Wi-Fi comes on, which a
     /// person can turn off and on.
     Off,
-    /// The host is on a network again, and until then macOS may not have heard of it.
+    /// The host is on a network again, and until then macOS may still ask for another.
     On(Instant),
 }
 
@@ -601,6 +602,7 @@ impl State {
             Some(_) if self.powered && self.chosen() => {
                 self.give_up_join();
                 self.push(records::join_failed(id, JoinFailure::Other.into()));
+                self.show_choice();
             }
             Some(join) if self.powered => {
                 self.end_join(records::Failed::Replaced);
@@ -625,6 +627,19 @@ impl State {
             Some(Choice::Off) => true,
             Some(Choice::On(until)) => now() < until,
             None => false,
+        }
+    }
+
+    /// After a join that is refused: the guest is to be on the network the host's user chose. As
+    /// its link to the one before ends, macOS may leave by itself while it asks for another, which
+    /// is no leave of this one: so it is told again.
+    fn show_choice(&mut self) {
+        if let Some(Choice::On(until)) = &mut self.choice {
+            *until = now() + SETTLES;
+            if !self.told {
+                self.hidden = false;
+                self.tell(0);
+            }
         }
     }
 

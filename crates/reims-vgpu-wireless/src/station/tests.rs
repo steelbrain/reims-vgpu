@@ -789,14 +789,42 @@ fn a_network_the_host_s_user_chose_is_not_left_for_another_at_once() {
         ]
     );
     assert_eq!(p.asked(), [], "the host stays where its user put it");
-    // More of the same connection makes the time no longer.
-    let mut state = p.station.shared.state.lock();
-    if let Some(Choice::On(until)) = &mut state.choice {
-        *until -= SETTLES;
+    // Each that is refused makes the time longer, and more of the same connection does not.
+    let passes = |time| {
+        let mut state = p.station.shared.state.lock();
+        if let Some(Choice::On(until)) = &mut state.choice {
+            *until -= time;
+        }
+    };
+    for id in 7..10 {
+        passes(SETTLES - Duration::from_secs(1));
+        p.station.request(&open(id, "work"));
+        assert_eq!(p.events(), [refused(id)]);
     }
-    drop(state);
+    passes(SETTLES);
     p.report(connection("home", 40));
     joins_cafe(&p);
+}
+
+/// As macOS 26 does it: the link to the network before ends, and it leaves while it asks for that
+/// one again.
+#[test]
+fn a_guest_that_leaves_as_it_is_refused_is_shown_the_chosen_network_again() {
+    let p = taken_off();
+    p.report(connection("home", 36));
+    p.station.request(&open(2, "cafe"));
+    p.station.request(&leave());
+    let up = Seen::Up { id: 0, channel: 36 };
+    let down = Seen::Down(RWL_DOWN_LEFT);
+    assert_eq!(p.events(), [up.clone(), refused(2), down]);
+    p.station.request(&open(3, "cafe"));
+    assert_eq!(p.events(), [refused(3), up], "the end of the join first");
+    p.station.request(&open(4, "cafe"));
+    assert_eq!(p.events(), [refused(4)], "it knows");
+    assert_eq!(p.held(Duration::ZERO), [], "the host leaves nothing");
+    // A leave with no join behind it is a person's.
+    p.station.request(&leave());
+    assert_eq!(p.events(), [Seen::Down(RWL_DOWN_LEFT)]);
 }
 
 /// Where the radio tells of the other network first, the guest is not kept from it for good.
