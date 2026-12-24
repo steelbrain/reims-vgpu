@@ -278,8 +278,10 @@ impl App {
 
     fn key(&mut self, k: Key) -> Task<Message> {
         match k {
-            Key::Next => return operation::focus_next(),
-            Key::Previous => return operation::focus_previous(),
+            Key::Next => return operation::focus_next().chain(crate::reveal::focused()),
+            Key::Previous => {
+                return operation::focus_previous().chain(crate::reveal::focused());
+            }
             Key::New => {
                 if let Some(b) = &self.board
                     && b.dialog.is_none()

@@ -12,6 +12,7 @@ pub mod app;
 pub mod icon;
 #[cfg(any(test, feature = "shots"))]
 pub mod pages;
+mod reveal;
 pub mod theme;
 pub mod view;
 pub mod widget;
