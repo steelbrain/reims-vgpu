@@ -12,9 +12,8 @@ use crate::kernel::Wifi;
 use crate::packet::Packets;
 use crate::stamp::Stamp;
 
-/// The most nodes the card knows for the guest at once: those a guest's end keeps, and the one that
-/// isn't there.
-const MOST_KNOWN: usize = 17;
+/// The most nodes the card knows for the guest at once, the most a guest's end keeps.
+const MOST_KNOWN: usize = 16;
 /// How long the host's connection may be away, in microseconds, before the card is asked whether
 /// it still works. One that moves to another access point is back before.
 const AWAY: u64 = 5_000_000;
@@ -22,9 +21,6 @@ const AWAY: u64 = 5_000_000;
 /// How soon after the interfaces were made, in microseconds, a connection that goes away went
 /// because of them.
 const EARLY: u64 = 20_000_000;
-
-/// When the node that isn't there was used last: it never makes room for another.
-const ALWAYS: u64 = u64::MAX;
 
 /// A node the card knows for the guest.
 struct Known {
@@ -90,7 +86,7 @@ impl Radio {
         let owner = wifi.group_owner(card.number, address, channel, mhz)?;
         let listener = wifi.listener(card.number, address)?;
         packets.bind(listener)?;
-        let mut radio = Radio {
+        Ok(Radio {
             connected: connected(&card, &there),
             wifi,
             card,
@@ -105,11 +101,7 @@ impl Radio {
             since: now,
             looked: now,
             away: None,
-        };
-        // Not every card sends frames for all where its group has no node: it has one that isn't
-        // there, for as long as the group.
-        radio.know(random()?, ALWAYS)?;
-        Ok(radio)
+        })
     }
 
     /// How long the card has sent so far, in milliseconds, where its driver says so.
@@ -156,7 +148,6 @@ impl Radio {
     /// Has the card forget the node not used for the longest, and says whether there was one.
     fn forget_one(&mut self) -> io::Result<bool> {
         let nodes = self.known.iter().enumerate();
-        let nodes = nodes.filter(|(_, k)| k.used != ALWAYS);
         let Some((n, _)) = nodes.min_by_key(|(_, k)| k.used) else {
             return Ok(false);
         };
