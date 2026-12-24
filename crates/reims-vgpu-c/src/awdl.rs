@@ -361,6 +361,13 @@ mod tests {
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), buf.len()), 0);
             rvg_awdl_request(a, std::ptr::null(), 0);
             rvg_awdl_request(a, on.as_ptr(), on.len());
+            // From a thread of the library's, once that found no service.
+            for _ in 0..20_000 {
+                if wakes.load(Ordering::SeqCst) > 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             assert_eq!(wakes.load(Ordering::SeqCst), 1);
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), 27), 0);
             assert_eq!(rvg_awdl_next_event(a, buf.as_mut_ptr(), buf.len()), 28);
