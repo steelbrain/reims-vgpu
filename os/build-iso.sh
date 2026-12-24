@@ -151,6 +151,16 @@ bsdtar -xf "$fit"/packages/cachyos-calamares-*.pkg.tar.zst -C "$fit/calamares" \
 built=$(sed -n 's/^builddate = \([0-9]*\)$/\1/p' "$fit/calamares/.PKGINFO")
 [[ -n $built ]] || die "cachyos-calamares names no day it was built on"
 
+# thrice COMMAND...: runs it, up to three times: the archive is one server, with no mirror.
+thrice() {
+    local n
+    for n in 1 2 3; do
+        "$@" > /dev/null && return
+        ((n == 3)) || sleep 20
+    done
+    die "Arch Linux's archive did not answer (pacman's error above)"
+}
+
 # from_archive LIBRARY: the package that had LIBRARY in Arch Linux's repositories on the day the
 # installer was built, or on the last of the 14 days before it that had one: CachyOS builds on
 # mirrors that can be behind. Sets `package`, its name, and `file`, the package's file, which
@@ -166,14 +176,14 @@ from_archive() {
                 '[core]' "Server = https://archive.archlinux.org/repos/$day/\$repo/os/\$arch" \
                 '[extra]' "Server = https://archive.archlinux.org/repos/$day/\$repo/os/\$arch" \
                 > "$db/pacman.conf"
-            pacman --config "$db/pacman.conf" --dbpath "$db" -Sy > /dev/null
-            pacman --config "$db/pacman.conf" --dbpath "$db" -Fy > /dev/null
+            thrice pacman --config "$db/pacman.conf" --dbpath "$db" -Sy
+            thrice pacman --config "$db/pacman.conf" --dbpath "$db" -Fy
         fi
         package=$(pacman --config "$db/pacman.conf" --dbpath "$db" -Fq "usr/lib/$1" | head -n 1) || true
         [[ -n $package ]] || continue
         file=$(pacman --config "$db/pacman.conf" --dbpath "$db" -Spdd --print-format '%f' "$package")
-        pacman --config "$db/pacman.conf" --dbpath "$db" -Swdd --noconfirm \
-            --cachedir "$fit/packages" "$package" > /dev/null
+        thrice pacman --config "$db/pacman.conf" --dbpath "$db" -Swdd --noconfirm \
+            --cachedir "$fit/packages" "$package"
         package=${package##*/} file=$fit/packages/$file
         [[ -f $file ]] || die "pacman downloaded no $file"
         echo "build-iso: the repositories lack the installer's $1: taking it from ${file##*/} of $day"
