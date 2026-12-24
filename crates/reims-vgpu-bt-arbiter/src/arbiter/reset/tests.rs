@@ -531,8 +531,8 @@ fn call(handle: u16, peer: [u8; 6]) -> Vec<u8> {
 }
 
 /// [`raw`] over R with four SCO buffers, where the guest has a classic link to the headset on
-/// 0x0040, authenticated, with a call on it on 0x0101, and the host a classic link to the speaker on 0x0041
-/// with a call on it on 0x0102; every answer taken.
+/// 0x0040, authenticated, with a call on it on 0x0101, and the host a classic link to the
+/// speaker on 0x0041 with a call on it on 0x0102; every answer taken.
 fn both_calling() -> Arbiter {
     let mut a = raw();
     if let Some(claims) = a.claims.as_mut() {

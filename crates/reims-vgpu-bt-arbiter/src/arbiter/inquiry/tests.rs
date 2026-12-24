@@ -432,6 +432,31 @@ fn a_search_waits_until_the_guests_pairing_ended() {
     assert_eq!(hci::peer_at(&found[0].params, 1), PEER);
 }
 
+/// While the guest's new link is not authenticated, no inquiry runs on R, so its next create has
+/// none to cancel; once it is and one runs, the next create cancels it first.
+#[test]
+fn a_create_cancels_an_inquiry_where_one_runs() {
+    let mut a = raw();
+    let toward = |peer| command(0x0405, &create_connection(peer));
+    let searches = command(INQUIRY, &inquiry(GIAC, 8, 0));
+    a.input(End::Guest, &toward(PEER));
+    answer_r(&mut a);
+    a.input(End::Real, &connection_complete(0, 0x0041, PEER));
+    a.input(End::Guest, &searches);
+    assert!(a.next_packet(End::Real).is_none(), "the guest may pair");
+    a.input(End::Guest, &toward(PEER_2));
+    assert_eq!(answer_r(&mut a), [toward(PEER_2)]);
+    // Page Timeout; the first link still holds the inquiry back.
+    a.input(End::Real, &connection_complete(0x04, 0, PEER_2));
+    assert!(a.next_packet(End::Real).is_none());
+    let paired = event(hci::AUTHENTICATION_COMPLETE, &[0, 0x41, 0]);
+    a.input(End::Real, &paired);
+    assert_eq!(answer_r(&mut a), [searches]);
+    a.input(End::Guest, &toward(PEER_2));
+    let cancel = command(INQUIRY_CANCEL, &[]);
+    assert_eq!(answer_r(&mut a), [cancel, toward(PEER_2)]);
+}
+
 /// The guest's link holds the host's search back no longer than its pairing may take: it goes on
 /// where the link ends, and at the latest once the time for a pairing is over.
 #[test]
