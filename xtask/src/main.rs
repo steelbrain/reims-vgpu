@@ -137,6 +137,14 @@ fn check_testkit() -> Res<bool> {
     Ok(show("testkit", &lint::testkit_manifests(&lib, &manifests)))
 }
 
+/// README.md's check ([`lint::readme`]).
+fn check_readme() -> Res<bool> {
+    let root = repo_root();
+    let text = read(&root.join("README.md"))?;
+    let rep = lint::readme(&text, |p| root.join(p).exists());
+    Ok(show("readme", &rep))
+}
+
 /// Runs one of the check's cargo steps, in the environment the check started in: incremental, as
 /// cargo's dev and test profiles are, so a check run again after a fix rebuilds only what changed.
 fn cargo(args: &[&str]) -> Res<bool> {
@@ -354,6 +362,7 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         // First, as the cheapest: a path Windows refuses stops every checkout there.
         ok &= check_paths()?;
         ok &= check_testkit()?;
+        ok &= check_readme()?;
         ok &= header::cmd_header(&["--check".to_owned()])?;
         // The option ROM and the guest's kexts reims-ctl carries are built from the tree's
         // sources: a change to what they are built from (the wire header among them) without

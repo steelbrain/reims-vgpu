@@ -52,7 +52,8 @@ make qemu           # then QEMU's qemu-system-x86_64 with reims-graphics-pci, in
 cargo xtask check   # lints, rustfmt, clippy and every test (Checking a change)
 ```
 
-The Makefile's header lists every target. README.md lists the requirements.
+The Makefile's header lists every target.
+[docs/development.md](docs/development.md) lists the requirements.
 
 ## Where things are
 
@@ -66,7 +67,7 @@ The Makefile's header lists every target. README.md lists the requirements.
 | the display's shaders | `crates/reims-vgpu-vulkan/src/gpu/shaders.metal` |
 | the Vulkan platform | `crates/reims-vgpu-vulkan`'s `RtPlatform` (`src/rt_platform.rs`, `src/rt_platform/`), over metal2vulkan's runtime, metal2vulkan-runtime, at the commit of its public repository `Cargo.toml` names; where its answers can differ from Metal's, and what it has not built or rt refuses, is [docs/accuracy-ledger.md](docs/accuracy-ledger.md) |
 | core: the platform traits, the runtime, raises and deaths, the guest's RAM, the testkit | `crates/reims-vgpu-vulkan/src/core.rs` and `core/`, the Vulkan crate's module `core`; the testkit is its `testkit` feature |
-| the Vulkan platform's metallibs, which every build copies, but a Mac's where a shader's source changed since | `crates/reims-vgpu-vulkan/metallibs`, written on a Mac by `cargo xtask metallibs` (README.md, Building) |
+| the Vulkan platform's metallibs, which every build copies, but a Mac's where a shader's source changed since | `crates/reims-vgpu-vulkan/metallibs`, written on a Mac by `cargo xtask metallibs` (docs/development.md, "Building") |
 | a display's own window, and the register of what it does | `crates/reims-vgpu-window`, its `features.md` and its manual walk on macOS, `scripts/internal/walk_window_macos.sh`; the wiring is `crates/reims-vgpu/src/window.rs` |
 | the reims-graphics device's video on the host, on NVDEC or VA-API, and on a Mac on VideoToolbox | `crates/reims-vgpu-video`, in modules: `core` (what the arms share: their runtime, locks, a guest surface's memory and bounded waits), `codec` (the codecs above the hardware), and on Linux `vaapi` and `nvidia`, on Windows `vaapi` and on macOS `videotoolbox` (the hardware's); its subcrate `conformance` is the test streams' readers and writers; the arms are reims-vgpu's `crates/reims-vgpu/src/graphics/{nvidia,vaapi,videotoolbox,video_choice,video_host}.rs`, on the runtime in `crates/reims-vgpu/src/video/runtime.rs` |
 | the video docs | [docs/video](docs/video): `devices.md` is what the device answers and what a decode does, `backends.md` the arms, the crate and the conformance suite (`crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`), `core.md`, `vaapi.md` and `nvidia.md` its modules, `hand-overs.md` every point where one API writes a picture and another reads it, with its wait and test, `bugs.md` what is wrong or put off |
@@ -140,7 +141,8 @@ Run the checks a change can reach, and no others. Measured on the M3 Max on
 | `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
 | `firmware/ambrosia` | `make -C firmware/ambrosia bundle`; where what it does with the device changes, an arm64 guest's boot on Ambrosia with the device and the module ([docs/qemu.md](docs/qemu.md), "arm64 guests") |
 | `vendor/qemu` | `make qemu`, then the device realized paused (`-S`); where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
-| docs and comments | nothing |
+| `README.md` | `cargo test -p xtask readme` (its length, and its links) |
+| other docs and comments | nothing |
 
 The table's notes:
 1. "A boot is the only check", below, says why and how.
@@ -337,6 +339,14 @@ agents' and queues' included.
   the guest or host observes. They do not cite the earlier ports, which
   stay at their tags (`byte-exact-parity`, `rust-port-parity`,
   `native-parity`).
+- **README.md is an introduction, not a record.** It is one short page for
+  someone who visits the project for the first time: what it is, what it
+  runs on, how to start, and where to read on. A feature, a tested system, a
+  requirement, a workaround or a how-to goes into the doc it belongs to
+  under `docs/` (a user's into install.md, using-reims-ctl.md or
+  known-issues.md), never into README.md. The check refuses a README.md of
+  more than 400 words (`lint::readme`): shorten it, and do not raise the
+  limit without the owner's word.
 - **Linux, Windows and macOS hosts; the Mac builds arm64.** The library
   runs on Linux as `x86_64-unknown-linux-gnu` and on Windows as
   `x86_64-pc-windows-gnullvm`, each built on its own host, Windows' under

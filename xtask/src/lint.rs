@@ -3,7 +3,8 @@
 //!   `core` module declares its `testkit` module under `#[cfg(any(test, feature = "testkit"))]`,
 //!   and only dev-dependencies turn on any crate's feature of that name, so a product build cannot
 //!   name it, and has none of the video crate's test-only delays (`video_delay`);
-//! - the paths' check ([`windows_paths`]): every path git tracks checks out on Windows.
+//! - the paths' check ([`windows_paths`]): every path git tracks checks out on Windows;
+//! - README.md's ([`readme`]): it stays a short introduction, and its links lead somewhere.
 
 /// A check's result: errors fail the command.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -131,9 +132,60 @@ pub fn windows_paths(paths: &[String]) -> Report {
     rep
 }
 
+/// The most words README.md has: it introduces the project to someone who visits it for the first
+/// time, and what a user or a contributor looks up is in `docs/` (AGENTS.md, "Rules for changing
+/// code").
+const README_WORDS: usize = 400;
+
+/// Checks README.md (`text`): it has no more than [`README_WORDS`] words, and `exists` finds each
+/// file of the repository it links to or shows.
+pub fn readme(text: &str, exists: impl Fn(&str) -> bool) -> Report {
+    let mut rep = Report::default();
+    let words = text.split_whitespace().count();
+    if words > README_WORDS {
+        rep.errors.push(format!(
+            "README.md has {words} words, and {README_WORDS} are the most: it is an introduction \
+             for a first visit, so put details, tested systems and how-tos into docs/"
+        ));
+    }
+    for link in text.split("](").skip(1) {
+        let Some((to, _)) = link.split_once(')') else {
+            continue;
+        };
+        let path = to.split_once('#').map_or(to, |(path, _)| path);
+        if !path.is_empty() && !path.contains("://") && !exists(path) {
+            rep.errors
+                .push(format!("README.md links to {path}, which is not there"));
+        }
+    }
+    rep
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This tree's README.md passes; one that grew past the limit, or links to a file that moved,
+    /// fails.
+    #[test]
+    fn the_readme_stays_a_short_introduction() {
+        let root = crate::util::repo_root();
+        let exists = |p: &str| root.join(p).exists();
+        let ours = std::fs::read_to_string(root.join("README.md")).unwrap();
+        assert_eq!(readme(&ours, exists).errors, Vec::<String>::new());
+        let long = "word ".repeat(README_WORDS);
+        assert!(readme(&long, exists).errors.is_empty());
+        let r = readme(&format!("{long}more"), exists);
+        assert_eq!(r.errors.len(), 1, "{:#?}", r.errors);
+        let r = readme(
+            "[a](docs/gone.md#x) [b](https://example.com) [c](#d)",
+            exists,
+        );
+        assert_eq!(
+            r.errors,
+            ["README.md links to docs/gone.md, which is not there"]
+        );
+    }
 
     /// A path holding a device name Windows keeps, with an extension or none, in any case, fails,
     /// as `aux.rs` failed every Windows checkout; names that only start like one pass.
