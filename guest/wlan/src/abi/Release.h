@@ -1,9 +1,12 @@
-// The macOS release whose Wi-Fi classes a build declares: 26, or 15, whose classes have other sizes
-// and slots. A class's size and slots are fixed where a class derived from it is compiled, so
+// The macOS release whose Wi-Fi classes a build declares: 26, 15 or 14, whose classes have other
+// sizes and slots. A class's size and slots are fixed where a class derived from it is compiled, so
 // there is a kext for each (../../Makefile), and RWLN_MACOS says which one this is.
+//
+// On 15 and 26 the family has a Wi-Fi core of its own (WCL), which keeps what a scan heard, picks
+// the access point of a join and holds the link. On 14 the driver does that itself.
 
 #pragma once
 
-#if !defined(RWLN_MACOS) || (RWLN_MACOS != 15 && RWLN_MACOS != 26)
+#if !defined(RWLN_MACOS) || (RWLN_MACOS != 14 && RWLN_MACOS != 15 && RWLN_MACOS != 26)
 #error "RWLN_MACOS is not a release whose Wi-Fi classes are declared here"
 #endif

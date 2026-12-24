@@ -7,8 +7,15 @@
 // number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
 // more or less, its slots from there on are a few off. A return type is not in a method's exported
 // name, so those of methods we neither call nor override are a guess.
+// macOS 14's is in macos14.
 
 #pragma once
+
+#include "Release.h"
+
+#if RWLN_MACOS < 15
+#include "macos14/IO80211InfraInterface.h"
+#else
 
 #include "IO80211SkywalkInterface.h"
 #include <stdint.h>
@@ -179,3 +186,5 @@ protected:
 
 static_assert(sizeof(IO80211InfraInterface) == kIO80211InfraInterfaceSize,
               "IO80211InfraInterface has another size");
+
+#endif

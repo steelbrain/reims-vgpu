@@ -19,8 +19,11 @@ struct Place {
 	const char *method;
 	uint32_t in26, in15; // 0: the release has no such request
 };
+#if RWLN_MACOS >= 15
 constexpr uint32_t kFirst26 = 469, kFirst15 = 465;
 constexpr uint32_t kFirst = RWLN_MACOS == 26 ? kFirst26 : kFirst15;
+constexpr uint32_t kCount = RWLN_MACOS == 26 ? 199 : 190;
+constexpr uint32_t in(const Place &place) { return RWLN_MACOS == 26 ? place.in26 : place.in15; }
 const Place kPlaces[] = {
     {"getCHANNEL", 469, 465},
     {"getSIB_COEX_STATUS", 530, 526},
@@ -46,6 +49,34 @@ const Place kPlaces[] = {
     {"setBTCOEX_EXT_PROFILE", 662, 0},
     {"setMITIGATE_INTERFERENCE", 667, 0},
 };
+#else
+struct Place14 {
+	const char *method;
+	uint32_t slot;
+};
+constexpr uint32_t kFirst = 451, kCount = 231;
+constexpr uint32_t in(const Place14 &place) { return place.slot; }
+const Place14 kPlaces[] = {
+    {"getSSID", 451},
+    {"getBSSID", 457},
+    {"getSCAN_RESULT", 458},
+    {"getSTATE", 459},
+    {"getRSSI", 462},
+    {"getSUPPORTED_CHANNELS", 464},
+    {"getMCS_VHT", 491},
+    {"getHW_ADDR", 527},
+    {"getBLOCKED_BANDS", 564},
+    {"setSSID", 565},
+    {"setSCAN_REQ", 572},
+    {"setASSOCIATE", 573},
+    {"setDISASSOCIATE", 574},
+    {"setSCANCACHE_CLEAR", 592},
+    {"setABORT_SCAN", 633},
+    {"setWCL_ASSOCIATE", 660},
+    {"setOS_FEATURE_FLAGS", 672},
+    {"setBLOCKED_BANDS", 681},
+};
+#endif
 
 uint32_t slotOf(const char *method)
 {
@@ -63,9 +94,9 @@ uint32_t slotOf(const char *method)
 
 int main()
 {
-	check(kRwlnRequests == (RWLN_MACOS == 26 ? 199 : 190), "how many requests there are");
-	for (const Place &place : kPlaces)
-		check(slotOf(place.method) == (RWLN_MACOS == 26 ? place.in26 : place.in15), place.method);
+	check(kRwlnRequests == kCount, "how many requests there are");
+	for (const auto &place : kPlaces)
+		check(slotOf(place.method) == in(place), place.method);
 	std::printf("requests_test: OK (%d checks)\n", checks);
 	return 0;
 }

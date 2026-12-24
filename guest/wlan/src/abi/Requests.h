@@ -5,7 +5,7 @@
 // The requests an adapter's interface answers (IO80211InfraProtocol.h): 199 on macOS 26.7 and 190
 // on 15.8, in the order of their slots. The two releases have them in six runs of the same order;
 // between the runs each has some of its own. The numbers are the slots of macOS 26, from 471 on, or
-// of 15, from 467 on, where only 15 has the request.
+// of 15, from 467 on, where only 15 has the request. macOS 14's are in Requests14.h.
 //
 // RWLN_REQUESTS lists them once. What ReimsWlanInterface does with each is its first word:
 // ANSWER, a method of its own; ACCEPT, taken with success, where macOS configures what the host's
@@ -247,7 +247,7 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setOS_ELIGIBILITY, apple80211_os_eligibility *) /* 667 */ \
 	X(REFUSE, setTX_MODE_CONFIG, apple80211_tx_mode_config *) /* 668 */ \
 	X(REFUSE, setMITIGATE_INTERFERENCE, apple80211_mitigate_interference *) /* 669 */
-#else
+#elif RWLN_MACOS >= 15
 #define RWLN_REQUESTS(X) \
 	RWLN_REQUESTS_1(X) \
 	X(REFUSE, getWIFI_BT_5G_POLICY, apple80211_wifi_bt_5g_policy_t *) /* 529 */ \
@@ -260,6 +260,8 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setWIFI_BT_5G_POLICY, apple80211_wifi_bt_5g_policy_t *) /* 602 */ \
 	RWLN_REQUESTS_6(X) \
 	X(REFUSE, setMWS_ACCESSORY_POWER_LIMIT_WIFI_ENH, apple80211_mws_accessory_power_limit *) /* 656 */
+#else
+#include "Requests14.h"
 #endif
 // clang-format on
 

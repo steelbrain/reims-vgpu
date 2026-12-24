@@ -3,10 +3,10 @@
 
     python3 -I -B tests/layouts_check.py RELEASE LAYOUTS
 
-RELEASE is the macOS the kext is for, 26 or 15; LAYOUTS is the layouts.json of its build. Graft
+RELEASE is the macOS the kext is for, 26, 15 or 14; LAYOUTS is the layouts.json of its build. Graft
 refuses a guest whose classes have other sizes or slot counts than these, and calls none by name,
 so a wrong declaration would show only in a guest. The numbers here are the test's own, as read of
-macOS 26.7.2 and 15.8.2, with slots counted from a class's first method.
+macOS 26.7.2, 15.8.2 and 14.8.9, with slots counted from a class's first method.
 """
 
 import json
@@ -16,7 +16,8 @@ PURE = "___cxa_pure_virtual"
 INFRA = "__ZN21IO80211InfraInterface"
 SKYWALK = "__ZN23IO80211SkywalkInterface"
 NETWORK = "__ZN25IOSkywalkNetworkInterface"
-# Of each class its size, its slot count and the slots where the two releases part.
+CONTROLLER = "__ZN17IO80211Controller"
+# Of each class its size, its slot count and the slots where the releases part.
 EXPECTED = {
     "26": {
         "IO80211Controller": (0x128, 463, {}),
@@ -62,9 +63,50 @@ EXPECTED = {
             464: INFRA + "13createLQMDataEv",
         }),
     },
+    "14": {
+        "IO80211Controller": (0x128, 471, {
+            394: PURE,
+            395: CONTROLLER + "15createWorkQueueEv",
+            396: "__ZNK17IO80211Controller12getWorkQueueEv",
+            400: CONTROLLER + "21useAppleRSNSupplicantEP23IO80211VirtualInterface",
+            407: CONTROLLER + "24apple80211SkywalkRequestEjiP23IO80211SkywalkInterfacePvS2_",
+            408: PURE,
+            412: CONTROLLER + "13enableFeatureE18IO80211FeatureCodePv",
+            413: PURE,
+            420: PURE,
+            436: CONTROLLER + "26getFaultReporterFromDriverEv",
+            444: CONTROLLER + "15attachInterfaceEP8OSObjectP9IOService",
+            452: CONTROLLER + "7disableEP23IO80211SkywalkInterface",
+            469: CONTROLLER + "11postMessageEjPvmjS0_",
+            470: CONTROLLER + "16setMulticastListEPK10ether_addrj",
+        }),
+        "IO80211InfraProtocol": (0x120, 682, {
+            128: "__ZN18IOSkywalkInterface13willTerminateEP9IOServicej",
+            291: INFRA + "18setInterfaceEnableEb",
+            318: NETWORK + "24reportDetailedLinkStatusEPK14if_link_status",
+            320: NETWORK + "21deregisterLogicalLinkEv",
+            333: INFRA + "18getHardwareAddressEP10ether_addr",
+            334: INFRA + "18setHardwareAddressEP10ether_addr",
+            354: INFRA + "11postMessageEjPvmb",
+            367: INFRA + "17isDebounceOnGoingEv",
+            368: INFRA + "12setLinkStateE16IO80211LinkStatejbj",
+            369: INFRA + "9linkStateEv",
+            389: INFRA + "16getWmeTxCountersEPy",
+            392: INFRA + "8willRoamEP10ether_addrj",
+            406: INFRA + "24createLinkQualityMonitorEP11IO80211PeerP9IOService",
+            412: SKYWALK + "4initEP9IOService",
+            415: SKYWALK + "14setSelfMacAddrEP10ether_addr",
+            416: SKYWALK + "13getPacketPoolEP8OSString",
+            427: SKYWALK + "15getCurrentBssidEv",
+            445: SKYWALK + "9getRingMDEP20IO80211APIUserClienty",
+            446: INFRA + "20setLinkStateInternalE16IO80211LinkStatejbjR34apple80211_link_changed_event_data",
+            448: INFRA + "15setCurrentBssidEP10ether_addr",
+            450: INFRA + "20getWCL_TX_RX_LATENCYEP28apple80211_wcl_tx_rx_latency",
+        }),
+    },
 }
 # The first of the requests, which are pure to the last slot.
-REQUESTS = {"26": 469, "15": 465}
+REQUESTS = {"26": 469, "15": 465, "14": 451}
 
 
 def main(argv):

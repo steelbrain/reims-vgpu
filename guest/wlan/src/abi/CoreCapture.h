@@ -58,6 +58,7 @@ public:
 	static CCFaultReporter *withStreamWorkloop(CCDataStream *stream, IOWorkLoop *workLoop);
 };
 
+// macOS 14 has none, and takes the reporter below it.
 class IO80211FaultReporter {
 public:
 	static IO80211FaultReporter *allocWithParams(CCFaultReporter *reporter);

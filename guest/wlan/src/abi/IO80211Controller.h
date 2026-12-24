@@ -6,12 +6,19 @@
 // methods in their slots' order and the methods it exports. A number is a slot, counted from the
 // vtable's first word. A return type is not in a method's exported name, so those of methods we
 // neither call nor override are a guess.
+// macOS 14's is in macos14.
 //
 // Four slots of IONetworkController's, 327 to 330, are reserved by name in the SDK's header, and in
 // macOS 15.8.2's kernel hold outputStart, setInputPacketPollingEnable, pollInputPackets and
 // networkInterfaceNotification: a derived class must not take them for unused.
 
 #pragma once
+
+#include "Release.h"
+
+#if RWLN_MACOS < 15
+#include "macos14/IO80211Controller.h"
+#else
 
 #include <IOKit/network/IOEthernetController.h>
 #include <stdint.h>
@@ -163,3 +170,5 @@ protected:
 };
 
 static_assert(sizeof(IO80211Controller) == 0x128, "IO80211Controller has another size");
+
+#endif

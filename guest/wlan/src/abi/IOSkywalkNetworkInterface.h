@@ -46,12 +46,15 @@ public:
 	IOReturn enable(uint32_t a1) override; // 268
 	IOReturn disable(uint32_t a1) override; // 269
 
-	// Its own, slots 284 to 334, and to 333 on macOS 15.
+	// Its own, slots 284 to 334, and to 333 on macOS 14 and 15. 14 has the first two at 321 and 322,
+	// and those between two lower than 15.
+#if RWLN_MACOS >= 15
 	// 284
 	virtual IOReturn registerNetworkInterfaceWithLogicalLink(
 	        IOSkywalkNetworkInterface::RegistrationInfo const *a1, IOSkywalkLogicalLink *a2,
 	        IOSkywalkPacketBufferPool *a3, IOSkywalkPacketBufferPool *a4, uint32_t a5);
 	virtual IOReturn deregisterLogicalLink(); // 285
+#endif
 	// 286
 	virtual IOReturn initBSDInterfaceParameters(ifnet_init_eparams *a1, sockaddr_dl **a2) = 0;
 	virtual IOReturn prepareBSDInterface(__ifnet *a1, uint32_t a2); // 287
@@ -96,6 +99,12 @@ public:
 	virtual const char *classNameOverride(); // 321
 	virtual IOReturn deferBSDAttach(bool a1); // 322
 	virtual IOReturn reportDetailedLinkStatus(if_link_status const *a1); // 323
+#if RWLN_MACOS < 15
+	virtual IOReturn registerNetworkInterfaceWithLogicalLink(
+	        IOSkywalkNetworkInterface::RegistrationInfo const *a1, IOSkywalkLogicalLink *a2,
+	        IOSkywalkPacketBufferPool *a3, IOSkywalkPacketBufferPool *a4, uint32_t a5);
+	virtual IOReturn deregisterLogicalLink();
+#endif
 	virtual IOReturn getTSOOptions(IOSkywalkNetworkInterface::IOSkywalkTSOOptions *a1); // 324
 	virtual void _RESERVEDIOSkywalkNetworkInterface0();
 	virtual void _RESERVEDIOSkywalkNetworkInterface1();

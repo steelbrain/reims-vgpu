@@ -27,6 +27,7 @@ class IOSkywalkEthernetInterface : public IOSkywalkNetworkInterface {
 	OSDeclareDefaultStructors(IOSkywalkEthernetInterface)
 
 public:
+	struct RegistrationInfo;
 	// Apple overrides these, so a qualified call must name this class's own.
 	void free() override; // 20
 	bool init(OSDictionary *a1) override; // 75
@@ -48,7 +49,12 @@ public:
 	uint32_t getInitialMedia() override; // 312
 	const char *getBSDNamePrefix() override; // 319
 
-	// Its own, slots 335 to 354.
+	// Its own, slots 335 to 354. macOS 14 has one more ahead of them, at 334.
+#if RWLN_MACOS < 15
+	virtual IOReturn registerNetworkInterfaceWithLogicalLink(
+	        IOSkywalkEthernetInterface::RegistrationInfo const *a1, IOSkywalkLogicalLink *a2,
+	        IOSkywalkPacketBufferPool *a3, IOSkywalkPacketBufferPool *a4, uint32_t a5);
+#endif
 	virtual IOReturn getHardwareAddress(ether_addr *a1); // 335
 	virtual IOReturn setHardwareAddress(ether_addr *a1); // 336
 	virtual void setLinkLayerAddress(ether_addr *a1); // 337
@@ -71,7 +77,6 @@ public:
 	virtual void _RESERVEDIOSkywalkEthernetInterface9();
 	virtual void _RESERVEDIOSkywalkEthernetInterface10();
 
-	struct RegistrationInfo;
 	IOReturn initRegistrationInfo(RegistrationInfo *info, uint32_t version, unsigned long size);
 
 protected:
