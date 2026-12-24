@@ -201,6 +201,12 @@ pub struct Ctx {
     pub audio_backend: String,
     /// The host's sound devices ([`input_apart`], [`sound_note`]).
     pub sound: crate::os::SoundDevices,
+    /// The host's pinnable sound devices now, on the VM's audio backend ([`crate::os::pinnable_devices`]):
+    /// so a start can see that a pinned microphone or speaker is absent from the host and record
+    /// silence or fall to the default rather than another device ([`stream_present`]). Empty with
+    /// `missing_tool` where the host can't list them (no pactl), where a pin is then trusted as
+    /// given and left to the session manager.
+    pub pinnable: crate::os::PinnableDevices,
     /// Whether the host's KVM offers VMX to guests ([`crate::host::kvm_nested_vmx`]).
     pub nested_vmx: bool,
     /// Whether an x86-64 VM on WHPX runs in a partition without nested virtualization
@@ -1147,14 +1153,27 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     let backend = audio_backend(vm, ctx);
     let audio = &vm.config.audio;
     let output_off = audio.output.is_off();
+    let can_pin = backend_pins(backend);
+    let missing = ctx.pinnable.missing_tool.is_some();
+    // A pinned stream whose host device the host no longer has, seen before QEMU starts: the
+    // microphone then records silence (`input_none` below) and the speaker falls to the default
+    // (`spk_absent` drops its name), never another device. Where the host can't list its devices,
+    // the pin is trusted as given and left to the session manager ([`stream_present`]).
+    let mic_absent = !stream_present(&audio.input, &ctx.pinnable.inputs, missing, can_pin);
+    let spk_absent = !stream_present(&audio.output, &ctx.pinnable.outputs, missing, can_pin);
     // The input records silence where the microphone is off, where it is pinned to a device this
-    // backend can't pin (so the guest never records a different microphone than the one chosen,
-    // [`stream_fallback`]), or on DirectSound with no recording device.
+    // backend can't pin or the host no longer has (so the guest never records a different
+    // microphone than the one chosen, [`stream_fallback`]), or on DirectSound with no recording
+    // device.
     let input_none = audio.input.is_off()
-        || (audio.input.pinned().is_some() && !backend_pins(backend))
+        || (audio.input.pinned().is_some() && !can_pin)
+        || mic_absent
         || input_apart(backend, ctx.sound);
-    let pin = |dir: &str, s: &crate::vm::AudioStream| {
+    // A pinned device's option, empty where its host device is gone so the stream follows the
+    // system default.
+    let pin = |dir: &str, s: &crate::vm::AudioStream, absent: bool| {
         s.pinned()
+            .filter(|_| !absent)
             .map_or(String::new(), |d| pin_opt(backend, dir, d))
     };
 
@@ -1167,9 +1186,13 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
         let in_pin = if input_none {
             String::new()
         } else {
-            pin("in", &audio.input)
+            pin("in", &audio.input, mic_absent)
         };
-        format!("{}{}{in_pin}", audiodev(backend), pin("out", &audio.output))
+        format!(
+            "{}{}{in_pin}",
+            audiodev(backend),
+            pin("out", &audio.output, spk_absent)
+        )
     };
     a.extend(["-audiodev".to_string(), snd0]);
 
@@ -1181,7 +1204,11 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
     } else if output_off {
         a.extend([
             "-audiodev".to_string(),
-            format!("{}{}", in_audiodev(backend), pin("in", &audio.input)),
+            format!(
+                "{}{}",
+                in_audiodev(backend),
+                pin("in", &audio.input, mic_absent)
+            ),
         ]);
         "sndin"
     } else {
@@ -1202,6 +1229,59 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
         ),
     ]);
     a
+}
+
+/// Whether a stream can be honoured as set on `backend` with the host's devices now: a stream that
+/// is off or follows the default always can; a pinned one only where `backend` can pin (`can_pin`)
+/// and the host has a device of that name among `list` (the direction's pinnable devices), or where
+/// the host can't list its devices (`missing`), when the pin is trusted as given and left to the
+/// session manager. A pinned stream a backend can't pin at all is handled apart ([`stream_fallback`]),
+/// so this returns true there and leaves that path to decide.
+fn stream_present(
+    stream: &crate::vm::AudioStream,
+    list: &[crate::os::PinnableDevice],
+    missing: bool,
+    can_pin: bool,
+) -> bool {
+    match stream.pinned() {
+        None => true,
+        Some(d) => !can_pin || missing || list.iter().any(|x| x.name == d),
+    }
+}
+
+/// The warning a start and `show` give where a VM's pinned microphone or speaker is not among the
+/// host's devices now, so the start can't honour it: the microphone is turned off (records silence)
+/// and the speaker falls to the system default, never another device ([`stream_present`],
+/// [`virtio_sound`]). `pinnable` is the host's pinnable devices on `backend`; none where the host
+/// can't list them (the pin is trusted then) or the stream is off, follows the default, or its
+/// device is present. `which` is "microphone" or "speaker".
+pub fn absent_pin_note(
+    which: &str,
+    backend: &str,
+    stream: &crate::vm::AudioStream,
+    pinnable: &crate::os::PinnableDevices,
+) -> Option<String> {
+    let can_pin = backend_pins(backend);
+    let missing = pinnable.missing_tool.is_some();
+    let list = if which == "microphone" {
+        &pinnable.inputs
+    } else {
+        &pinnable.outputs
+    };
+    let device = stream.pinned()?;
+    if stream_present(stream, list, missing, can_pin) {
+        return None;
+    }
+    let effect = if which == "microphone" {
+        "so the microphone is off and the guest records silence rather than another device"
+    } else {
+        "so the speaker uses the system default"
+    };
+    Some(format!(
+        "this host has no {which} named {device:?} now (it may be unplugged, or the pin was made \
+         on another computer), {effect}; reims-ctl audio-devices lists the devices there are, and \
+         set the {which} to one of them, or to off or default"
+    ))
 }
 
 /// The warning a start and `show` give where a VM arrives with a stream pinned to a host device
@@ -1594,6 +1674,13 @@ pub(crate) mod tests {
             sound: crate::os::SoundDevices {
                 output: true,
                 input: true,
+            },
+            // The tests can't list the host's real devices, so pins are trusted (missing_tool), as
+            // on a host without pactl; `the_microphone_and_speaker_fall_back_when_the_pin_is_gone`
+            // sets explicit device lists to drive the absent-pin path.
+            pinnable: crate::os::PinnableDevices {
+                missing_tool: Some("pactl"),
+                ..Default::default()
             },
             nested_vmx: false,
             whpx_nested_virt_off: false,
@@ -3727,6 +3814,64 @@ pub(crate) mod tests {
             a.iter()
                 .any(|x| x.contains("alsa,id=snd0") && x.contains("out.dev=hw:CARD=PCH,,DEV=0")),
             "{a:?}"
+        );
+    }
+
+    /// A pinned microphone or speaker whose host device is gone when the VM starts: reims-ctl sees
+    /// it before QEMU does, so the microphone records silence on its own `none` audiodev and the
+    /// speaker drops its name to follow the system default, never another device, and QEMU still
+    /// runs. A present device is pinned as given; where the host can't list its devices (no pactl),
+    /// the pin is trusted and left to the session manager.
+    #[test]
+    fn the_microphone_and_speaker_fall_back_when_the_pin_is_gone() {
+        use crate::vm::AudioStream::Device;
+        let dev = |name: &str| crate::os::PinnableDevice {
+            name: name.into(),
+            description: String::new(),
+        };
+        let args = |pinnable: crate::os::PinnableDevices| {
+            let mut vm = q35_vm();
+            vm.config.audio.input = Device("mic-here".into());
+            vm.config.audio.output = Device("spk-here".into());
+            let ctx = Ctx {
+                pinnable,
+                ..ctx(linux())
+            };
+            invocation(&vm, &ctx).unwrap().args
+        };
+        let both_named = |a: &[String]| {
+            a.iter()
+                .any(|x| x.contains("out.name=spk-here") && x.contains("in.name=mic-here"))
+        };
+
+        // Both present: the pins are honoured, their names on snd0.
+        let present = crate::os::PinnableDevices {
+            inputs: vec![dev("mic-here")],
+            outputs: vec![dev("spk-here")],
+            missing_tool: None,
+        };
+        assert!(both_named(&args(present)), "present pins should be named");
+
+        // Both gone from the host: the microphone records silence (its own `none`), the speaker
+        // drops its name to the default, and no device name is emitted.
+        let gone = crate::os::PinnableDevices {
+            missing_tool: None,
+            ..crate::os::PinnableDevices::default()
+        };
+        let a = args(gone);
+        assert!(has(&a, &["-audiodev", "none,id=sndin"]), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("in.name=")), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("out.name=")), "{a:?}");
+
+        // The host can't list its devices (no pactl): the pin is trusted and left to the session
+        // manager, so the names are still emitted.
+        let cant = crate::os::PinnableDevices {
+            missing_tool: Some("pactl"),
+            ..crate::os::PinnableDevices::default()
+        };
+        assert!(
+            both_named(&args(cant)),
+            "a pin is trusted where the host can't list devices"
         );
     }
 

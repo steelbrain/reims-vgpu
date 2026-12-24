@@ -1444,6 +1444,18 @@ fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
             crate::os::sound_devices(),
         ));
         w.extend(crate::qemu::stream_notes(&backend, &vm.config.audio));
+        // A pinned microphone or speaker the host no longer has: say the start can't honour it
+        // (the microphone records silence, the speaker uses the default). Only where a stream is
+        // pinned, so the host's devices are listed only when it matters.
+        if vm.config.audio.input.pinned().is_some() || vm.config.audio.output.pinned().is_some() {
+            let pinnable = crate::os::pinnable_devices(&backend);
+            for (which, s) in [
+                ("microphone", &vm.config.audio.input),
+                ("speaker", &vm.config.audio.output),
+            ] {
+                w.extend(crate::qemu::absent_pin_note(which, &backend, s, &pinnable));
+            }
+        }
     }
     let graphics = vm.config.graphics();
     if !graphics.library() {
@@ -1898,6 +1910,22 @@ fn context_of(
         host_cpus: crate::create::host_cpus(),
         audio_backend: default_audio_backend(vm, backends),
         sound: crate::os::sound_devices(),
+        // The host's pinnable devices on the backend this VM's streams will use, so a start sees a
+        // pinned microphone or speaker that the host no longer has; only worth listing where the
+        // VM has audio on and a device could be pinned.
+        pinnable: {
+            let backend = vm
+                .config
+                .audio
+                .backend
+                .clone()
+                .unwrap_or_else(|| default_audio_backend(vm, backends));
+            if vm.config.audio.enabled && crate::qemu::backend_pins(&backend) {
+                crate::os::pinnable_devices(&backend)
+            } else {
+                crate::os::PinnableDevices::default()
+            }
+        },
         nested_vmx: crate::host::kvm_nested_vmx(),
         whpx_nested_virt_off: whpx_nested_virt_off(vm, host, &qemu),
         model_without_avx2: crate::host::host_model_without_avx2(),

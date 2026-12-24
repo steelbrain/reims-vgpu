@@ -801,13 +801,15 @@ impl std::fmt::Display for AudioStream {
 impl std::str::FromStr for AudioStream {
     type Err = std::convert::Infallible;
 
-    /// `off` and `default` are the two words; anything else is a device name. A host device named
-    /// `off` or `default` cannot be pinned, which the `set` command's help says.
+    /// `off` and `default`, in any case of letters, are the two words; anything else is a device
+    /// name, kept as given. Taking them in any case means an old vm.toml that a past reims-ctl saved
+    /// as `Off` or `OFF` reads back as off, never as a device of that name; a host device named off
+    /// or default cannot be pinned, which the `set` command's help says.
     fn from_str(s: &str) -> std::result::Result<AudioStream, Self::Err> {
-        Ok(match s {
+        Ok(match s.to_ascii_lowercase().as_str() {
             "off" => AudioStream::Off,
             "default" => AudioStream::Default,
-            other => AudioStream::Device(other.to_string()),
+            _ => AudioStream::Device(s.to_string()),
         })
     }
 }

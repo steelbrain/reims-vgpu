@@ -3292,14 +3292,103 @@ fn same_file(a: &Path, b: &Path) -> bool {
     )
 }
 
+/// Resolves a `--audio-input`/`--audio-output` value to an [`vm::AudioStream`], refusing anything
+/// that would pin a host device the person did not choose. `off` and `default`, in any case of
+/// letters, are the two words; an empty value is refused. Otherwise it is a device, matched against
+/// the host's pinnable `which` devices ("microphone" or "speaker"), which `list_audio` lists, by
+/// its technical name or (case-insensitively) its description, and the match's technical name is
+/// what is saved -- so a pasted description resolves to its name. A value that matches nothing is
+/// refused, listing what the host has, so a typo, "none", or an oddly-cased "Off" can never become
+/// a silent pin to a different device. Where this host can't pin at all ([`qemu::host_can_pin`]) a
+/// device is refused outright; where it can pin but can't list its devices (no pactl), an
+/// exact-looking name is taken as given, with a warning that it can't be checked here.
+fn resolve_audio_stream(
+    flag: &str,
+    which: &str,
+    value: &str,
+    backend: &Option<String>,
+    host: Host,
+    list_audio: &dyn Fn(&Option<String>, Host) -> crate::os::PinnableDevices,
+) -> Result<vm::AudioStream> {
+    let v = value.trim();
+    match v.to_ascii_lowercase().as_str() {
+        "off" => return Ok(vm::AudioStream::Off),
+        "default" => return Ok(vm::AudioStream::Default),
+        _ => {}
+    }
+    if v.is_empty() {
+        bail!(
+            "{flag} needs off, default, or a host device; an empty value is refused. reims-ctl \
+             audio-devices lists the devices to pin."
+        );
+    }
+    if !crate::qemu::host_can_pin(backend, host) {
+        bail!(
+            "this host's audio backend can't pin a device, so {flag} {value:?} is refused: set it \
+             to off or default. Pinning a device needs a Linux host with PipeWire, PulseAudio or \
+             ALSA."
+        );
+    }
+    let devices = list_audio(backend, host);
+    let list = if which == "microphone" {
+        &devices.inputs
+    } else {
+        &devices.outputs
+    };
+    if let Some(d) = list.iter().find(|d| d.name == v) {
+        return Ok(vm::AudioStream::Device(d.name.clone()));
+    }
+    let by_desc: Vec<&crate::os::PinnableDevice> = list
+        .iter()
+        .filter(|d| !d.description.is_empty() && d.description.eq_ignore_ascii_case(v))
+        .collect();
+    match by_desc.as_slice() {
+        [d] => return Ok(vm::AudioStream::Device(d.name.clone())),
+        [_, _, ..] => bail!(
+            "{flag} {value:?} names more than one {which} by its description; pass the name in \
+             parentheses that reims-ctl audio-devices lists."
+        ),
+        [] => {}
+    }
+    if devices.missing_tool.is_some() {
+        crate::os::warn(&format!(
+            "warning: {flag} {value:?} can't be checked here, as the host's devices can't be \
+             listed (no pactl); it is taken as a device name as given. If nothing on the host has \
+             that name, the VM starts with the {which} off."
+        ));
+        return Ok(vm::AudioStream::Device(v.to_string()));
+    }
+    let have: Vec<String> = list
+        .iter()
+        .map(|d| {
+            if d.description.is_empty() {
+                d.name.clone()
+            } else {
+                format!("{} ({})", d.description, d.name)
+            }
+        })
+        .collect();
+    let listing = if have.is_empty() {
+        format!("this host lists no {which} to pin")
+    } else {
+        format!("the host's {which}s are:\n  {}", have.join("\n  "))
+    };
+    bail!(
+        "{flag} {value:?} matches no host device, so it is refused and nothing is saved. \
+         {listing}\nPass off, default, or a name above; reims-ctl audio-devices lists them."
+    );
+}
+
 /// Gives `vm` the settings `a` names: its GPU is `gpu`, the one `a` names, and a sound backend is
-/// refused where it is not among `backends`, those of the VM's QEMU.
+/// refused where it is not among `backends`, those of the VM's QEMU. `list_audio` lists the host's
+/// pinnable sound devices, to resolve a `--audio-input`/`--audio-output` device ([`resolve_audio_stream`]).
 fn apply_set(
     vm: &mut Vm,
     a: &SetArgs,
     gpu: Option<vm::Gpu>,
     backends: &[String],
     host: Host,
+    list_audio: &dyn Fn(&Option<String>, Host) -> crate::os::PinnableDevices,
 ) -> Result<()> {
     let c = &mut vm.config;
     let given = &a.settings;
@@ -3348,30 +3437,29 @@ fn apply_set(
     if let Some(b) = &a.audio_backend {
         c.audio.backend = (b != "auto" && !b.is_empty()).then(|| b.clone());
     }
+    // Each stream is resolved against the host's own devices, so nothing but off, default, or a
+    // device the host really has can be saved: a typo, "none", an odd-cased "Off", an empty value
+    // or a pasted description never becomes a silent pin to a device the person did not choose
+    // ([`resolve_audio_stream`]).
     if let Some(s) = &a.audio_input {
-        c.audio.input = s.parse().expect("AudioStream::from_str is infallible");
+        c.audio.input = resolve_audio_stream(
+            "--audio-input",
+            "microphone",
+            s,
+            &c.audio.backend,
+            host,
+            list_audio,
+        )?;
     }
     if let Some(s) = &a.audio_output {
-        c.audio.output = s.parse().expect("AudioStream::from_str is infallible");
-    }
-    // A device pin only works on a Linux backend (pipewire/pa/alsa). Refuse one given now where
-    // this host can't honour it, so no one chooses a microphone and the guest records a different
-    // one; off and default are always fine.
-    if !crate::qemu::host_can_pin(&c.audio.backend, host) {
-        for (flag, given) in [
-            ("--audio-input", &a.audio_input),
-            ("--audio-output", &a.audio_output),
-        ] {
-            if let Some(v) = given
-                && v.parse::<vm::AudioStream>().unwrap().pinned().is_some()
-            {
-                bail!(
-                    "this host's audio backend can't pin a device, so {flag} {v:?} is refused: \
-                     set it to off or default. Pinning a device needs a Linux host with PipeWire, \
-                     PulseAudio or ALSA."
-                );
-            }
-        }
+        c.audio.output = resolve_audio_stream(
+            "--audio-output",
+            "speaker",
+            s,
+            &c.audio.backend,
+            host,
+            list_audio,
+        )?;
     }
     if let Some(b) = given.network {
         c.network.enabled = b;
@@ -3436,7 +3524,9 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             crate::usb::refuse_in_use_here(&pinned)?;
             crate::webcam::refuse_taken(vm)?;
         }
-        apply_set(vm, &a, gpu, &backends, host)?;
+        apply_set(vm, &a, gpu, &backends, host, &|b, h| {
+            crate::os::pinnable_devices(&b.clone().unwrap_or_else(|| host_audio_backend(h)))
+        })?;
         if a.settings.wireless == Some(true) {
             crate::wireless::check_vm(vm, host)?;
         }
@@ -5214,54 +5304,125 @@ mod tests {
             os: crate::host::Os::Mac,
             arch: crate::host::Arch::Aarch64,
         };
+        // The host the resolver sees: one microphone and one speaker, each with a name and a
+        // description, listed where the host can pin.
+        let dev = |name: &str, description: &str| crate::os::PinnableDevice {
+            name: name.into(),
+            description: description.into(),
+        };
+        let devices = |_backend: &Option<String>, h: Host| {
+            if h.os == crate::host::Os::Linux {
+                crate::os::PinnableDevices {
+                    inputs: vec![dev("alsa_input.usb-mic", "USB Microphone")],
+                    outputs: vec![dev("alsa_output.pci-0000_00_1f.3", "Built-in Audio")],
+                    missing_tool: None,
+                }
+            } else {
+                crate::os::PinnableDevices::default()
+            }
+        };
         let try_apply = |argv: &[&str], host| {
             let a = set_args(argv);
             let mut vm = Vm {
                 dir: "/vms/t".into(),
                 config: toml::from_str(&config("")).unwrap(),
             };
-            apply_set(&mut vm, &a, None, &[], host).map(|()| vm.config.audio)
+            apply_set(&mut vm, &a, None, &[], host, &devices).map(|()| vm.config.audio)
         };
         let apply = |argv: &[&str]| try_apply(argv, linux).unwrap();
+        let err = |argv: &[&str], host| format!("{:#}", try_apply(argv, host).unwrap_err());
 
-        // A device pin is refused where the host can't honour it (macOS here), and accepted on
-        // Linux; off and default are fine on any host.
-        let e =
-            try_apply(&["reims-ctl", "set", "t", "--audio-input", "Built-in"], mac).unwrap_err();
-        assert!(format!("{e:#}").contains("can't pin a device"), "{e:#}");
-        assert!(try_apply(&["reims-ctl", "set", "t", "--audio-input", "off"], mac).is_ok());
-        assert!(try_apply(&["reims-ctl", "set", "t", "--audio-output", "default"], mac).is_ok());
+        // A device is refused where the host can't pin at all (macOS); off and default are fine
+        // there, in any case of letters.
         assert!(
-            try_apply(
-                &["reims-ctl", "set", "t", "--audio-input", "Built-in"],
-                linux
+            err(
+                &["reims-ctl", "set", "t", "--audio-input", "USB Microphone"],
+                mac
             )
-            .is_ok()
+            .contains("can't pin a device")
         );
+        assert_eq!(
+            try_apply(&["reims-ctl", "set", "t", "--audio-input", "OFF"], mac)
+                .unwrap()
+                .input,
+            Off
+        );
+        assert_eq!(
+            try_apply(&["reims-ctl", "set", "t", "--audio-output", "Default"], mac)
+                .unwrap()
+                .output,
+            Default
+        );
+
         // Nothing given: the streams keep the config's defaults (both follow the host default).
         let a = apply(&["reims-ctl", "set", "t"]);
         assert_eq!((a.input, a.output), (Default, Default));
-        // Each word and a device name.
-        let a = apply(&["reims-ctl", "set", "t", "--audio-input", "off"]);
-        assert_eq!((a.input, a.output), (Off, Default));
-        let a = apply(&[
-            "reims-ctl",
-            "set",
-            "t",
-            "--audio-input",
-            "default",
-            "--audio-output",
-            "off",
-        ]);
-        assert_eq!((a.input, a.output), (Default, Off));
-        let a = apply(&[
-            "reims-ctl",
-            "set",
-            "t",
-            "--audio-output",
-            "alsa_output.pci-0000_00_1f.3",
-        ]);
-        assert_eq!(a.output, Device("alsa_output.pci-0000_00_1f.3".into()));
+        // off and default in any case of letters.
+        assert_eq!(
+            apply(&["reims-ctl", "set", "t", "--audio-input", "Off"]).input,
+            Off
+        );
+        assert_eq!(
+            apply(&["reims-ctl", "set", "t", "--audio-output", "default"]).output,
+            Default
+        );
+
+        // A device by its technical name, and by its description (resolved to the name).
+        assert_eq!(
+            apply(&[
+                "reims-ctl",
+                "set",
+                "t",
+                "--audio-input",
+                "alsa_input.usb-mic"
+            ])
+            .input,
+            Device("alsa_input.usb-mic".into())
+        );
+        assert_eq!(
+            apply(&["reims-ctl", "set", "t", "--audio-input", "USB Microphone"]).input,
+            Device("alsa_input.usb-mic".into())
+        );
+        assert_eq!(
+            apply(&["reims-ctl", "set", "t", "--audio-output", "Built-in Audio"]).output,
+            Device("alsa_output.pci-0000_00_1f.3".into())
+        );
+
+        // Anything the host does not have is refused and nothing is saved: a typo, "none", an empty
+        // value, or a word the person meant as off. Each refusal lists what there is.
+        for bad in ["usb-mic", "none", "", "Built-in", "USB Mic"] {
+            let e = err(&["reims-ctl", "set", "t", "--audio-input", bad], linux);
+            assert!(e.contains("refused"), "{bad:?}: {e}");
+        }
+        // A microphone's description does not name a speaker.
+        assert!(
+            err(
+                &["reims-ctl", "set", "t", "--audio-output", "USB Microphone"],
+                linux
+            )
+            .contains("refused")
+        );
+
+        // Where the host can't list its devices (no pactl), an exact name is taken as given.
+        let no_tool = |_: &Option<String>, _: Host| crate::os::PinnableDevices {
+            missing_tool: Some("pactl"),
+            ..crate::os::PinnableDevices::default()
+        };
+        let mut vm = Vm {
+            dir: "/vms/t".into(),
+            config: toml::from_str(&config("")).unwrap(),
+        };
+        apply_set(
+            &mut vm,
+            &set_args(&["reims-ctl", "set", "t", "--audio-input", "some.device"]),
+            None,
+            &[],
+            linux,
+            &no_tool,
+        )
+        .unwrap();
+        assert_eq!(vm.config.audio.input, Device("some.device".into()));
+
         // The master switch is separate and keeps working.
         assert!(!apply(&["reims-ctl", "set", "t", "--audio", "false"]).enabled);
     }
