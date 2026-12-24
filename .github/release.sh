@@ -85,16 +85,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # A weekly's tag is the version; a nightly's is the version after `nightly-`.
 VERSION_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}'
-# The newest glibc a Linux archive may need: Debian 13's, the system release.yml builds the Linux
-# archives on, so that they run there and on the distributions with a newer glibc. release.yml
-# names Debian 13's image by its digest, which moves with this and only with it.
-GLIBC_FLOOR=2.41
+# The newest glibc a Linux archive may need: Ubuntu 24.04's, the oldest system the archives are
+# known to run on. release.yml builds them on Debian 13, whose glibc is 2.41, and names its image by
+# its digest: the programs take no symbol of glibc newer than this.
+GLIBC_FLOOR=2.39
 # The libraries a Linux archive's programs may name, which a user's distribution gives them: Debian
 # 13, Arch Linux and Fedora 44 each have every one, under this name (their package lists of
-# 2026-12-23), and so does openSUSE (Tumbleweed and Leap 16.0, 2026-12-24). A name goes in only
-# once a program built on Debian 13 is seen to load it on all four. The archive's QEMU named
-# libbz2.so.1.0, which Fedora calls libbz2.so.1, and libncursesw.so.6, whose symbols have other
-# versions on openSUSE, and did not start there.
+# 2026-12-23), and so do openSUSE (Tumbleweed and Leap 16.0) and Ubuntu 24.04 (2026-12-24). A name
+# goes in only once a program built on Debian 13 is seen to load it on all of them. The archive's
+# QEMU named libbz2.so.1.0, which Fedora calls libbz2.so.1, and libncursesw.so.6, whose symbols have
+# other versions on openSUSE, and did not start there.
 LINUX_LIBRARIES=(ld-linux-x86-64.so.2 ld-linux-aarch64.so.1 libX11.so.6 libasound.so.2 libc.so.6
   libcairo.so.2 libepoxy.so.0 libfdt.so.1 libgbm.so.1 libgcc_s.so.1 libgdk-3.so.0
   libgdk_pixbuf-2.0.so.0 libgio-2.0.so.0 libglib-2.0.so.0 libgmodule-2.0.so.0 libgnutls.so.30
@@ -368,11 +368,11 @@ third_party() { # PLATFORM ARCHIVE-ROOT
       desktop_lacks
       echo "- To find the package of a library NAME above: on Fedora, \`sudo dnf install 'NAME()(64bit)'\`"
       echo "  installs it; on Arch Linux, \`pacman -F NAME\` names it, after \`sudo pacman -Fy\`."
-      # The floor, not the newest glibc symbol the programs name: they were linked against Debian
-      # 13's releases of the libraries above, which a system older than Debian 13 may not have,
-      # whatever glibc it has. check fails where a program needs a glibc newer than the floor.
-      echo "- glibc $GLIBC_FLOOR or later, Debian 13's: the programs were built there, against"
-      echo "  its glibc and its releases of the libraries above."
+      # The floor, not the newest glibc symbol the programs name: a system older than that has
+      # libraries above, glib among them, that lack what the programs take of Debian 13's. check
+      # fails where a program needs a glibc newer than the floor.
+      echo "- glibc $GLIBC_FLOOR or later, Ubuntu 24.04's. The programs were built on Debian 13, against"
+      echo "  its releases of the libraries above."
       echo "- A Vulkan loader and driver, and for the guest's video VA-API's libva or NVIDIA's"
       echo "  driver: the library opens them as it runs."
       ;;
@@ -838,7 +838,7 @@ VERSION names the commit and vendor/qemu's commit, THIRD-PARTY.txt lists what in
 and what its programs need from the system, and guest/ and firmware/prebuilt/ hold the guest's
 kexts and the device's option ROM that its reims-ctl carries, with their records.
 
-- Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Debian 13's, the
+- Linux binaries are built on Debian 13. They need glibc $GLIBC_FLOOR or later, Ubuntu 24.04's, the
   shared libraries THIRD-PARTY.txt lists, and a Vulkan driver from your distribution.
 $(desktop_lacks)
 - macOS binaries are ad-hoc signed, not notarized. They need Homebrew's packages that

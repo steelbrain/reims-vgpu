@@ -210,12 +210,14 @@ nightly:
   names a crate that the list lacks.
   VERSION's `committed` line is the commit's time in UTC, by which `reims-ctl update` orders two
   builds of one day.
-- The Linux archives need glibc 2.41, Debian 13's, or a newer one (`release.sh`'s `GLIBC_FLOOR`),
-  and the libraries of Debian 13 or newer ones: they are built in Debian 13's container, and linked
-  against its libraries. The check of an archive fails where one of its ELF files does not load in
-  that container, a library, version or symbol it names missing (`ldd -r`), needs a newer glibc, or
-  names a library that `release.sh`'s `LINUX_LIBRARIES` does not list: those that Debian 13, Arch
-  Linux and Fedora 44 each have under the same name. bzip2's library has no one name (Debian's
+- The Linux archives need glibc 2.39, Ubuntu 24.04's, or a newer one (`release.sh`'s
+  `GLIBC_FLOOR`). They are built in Debian 13's container, and linked against its libraries. Its glib
+  is newer than Ubuntu 24.04's, so `scripts/install-ctl.sh` keeps QEMU's files to glib 2.66's
+  functions. The check of an archive fails where one of its ELF files does not load in that
+  container, a library, version or symbol it names missing (`ldd -r`), needs a newer glibc, or names a
+  library that `release.sh`'s `LINUX_LIBRARIES` does not list: those that Debian 13, Ubuntu 24.04,
+  Arch Linux, Fedora 44 and openSUSE each have under the same name. ncurses is not one, as openSUSE's
+  has other symbol versions than Debian's, so QEMU is built without its curses display. bzip2's library has no one name (Debian's
   `libbz2.so.1.0` is `libbz2.so.1` in Fedora), so QEMU links Debian's static one. `qemu-nbd`, which
   names libselinux and which nothing of ours runs, is left out. QEMU is built against Debian 13's
   SPICE server, 0.15, and libslirp, 4.8. It leaves out the SPICE server 0.16's multi-plane GL

@@ -224,14 +224,19 @@ fi
 # QEMU's curses display is disabled there too: Debian's ncurses gives its
 # symbols versions that openSUSE's has not, so an archive built on Debian with
 # it does not start on openSUSE, and on Fedora each start warns of them.
-# reims-ctl never asks QEMU for that display.
+# reims-ctl never asks QEMU for that display. And QEMU's limit on glib's
+# functions (include/glib-compat.h's GLIB_VERSION_MAX_ALLOWED) is given for
+# every file: the D-Bus code that gdbus-codegen writes includes no header of
+# QEMU's, and calls a function of glib 2.84 where the build's glib has it,
+# which keeps the archive's QEMU from starting on Ubuntu 24.04.
+GLIB_LIMIT=--extra-cflags=-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_66
 case "$OS/$ARCH" in
   Linux/x86_64)
     PLATFORM=linux-x86_64
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --enable-gtk
       --enable-slirp --enable-libusb --enable-spice --enable-gnutls
-      --enable-zstd --disable-vnc-jpeg --disable-curses)
+      --enable-zstd --disable-vnc-jpeg --disable-curses "$GLIB_LIMIT")
     ;;
   MINGW*/x86_64 | MSYS*/x86_64)
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
@@ -291,7 +296,7 @@ case "$OS/$ARCH" in
     QEMU_TARGETS=(aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-kvm --disable-sdl --disable-gtk --enable-slirp
       --enable-libusb --enable-gnutls --enable-zstd --disable-vnc-jpeg
-      --disable-curses)
+      --disable-curses "$GLIB_LIMIT")
     ;;
   *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
