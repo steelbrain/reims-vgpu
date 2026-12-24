@@ -218,8 +218,8 @@ To uninstall, see [docs/uninstall.md](docs/uninstall.md); your VMs are in one of
 displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
 edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
 logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
-host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has gets
-the host's count.
+host's details into Downloads for a bug report. A VM asking for more vCPUs than the host has
+threads gets one for each.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run

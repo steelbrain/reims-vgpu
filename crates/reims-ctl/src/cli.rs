@@ -1388,7 +1388,7 @@ fn delete_downloads(names: &[String], yes: bool) -> Result<()> {
 // What create and set both take. No doc comment: clap would give it to both as their own help.
 #[derive(Args)]
 pub struct Settings {
-    /// vCPUs
+    /// vCPUs: count the host's cores, not its threads
     #[arg(long)]
     pub cpus: Option<u32>,
     /// RAM, such as 8G

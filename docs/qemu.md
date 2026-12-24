@@ -2414,19 +2414,20 @@ as given.
 
 - **A host whose cores are of one kind**: one for each core, at least 2 and
   at most 8. With SMT that is half the logical CPUs.
-- **A Linux host whose kernel lists efficiency cores beside others**, a
-  hybrid Intel CPU: its performance cores plus half its efficiency cores, at
-  least 2 and at most 16.
+- **An x86-64 host that lists efficiency cores beside others**, a hybrid
+  Intel CPU: its performance cores plus half its efficiency cores, at least 2
+  and at most 16. Linux and Windows both list them; the count was measured on
+  Linux alone.
 - **Every other host**: half its logical CPUs, at least 2 and at most 8.
-  That is a hybrid CPU under Windows, a Mac, an arm64 Linux host, and one
-  whose cores do not read.
+  That is a Mac, an arm64 Linux host, and one whose cores do not read.
 
 Whatever its count, a VM gets at most as many vCPUs as there are CPUs
 reims-ctl may run on (`vm_cpus` and `host_cpus`, `create.rs`): on Linux
 those of its affinity mask, fewer where its cgroup's CPU quota allows
 fewer; on Windows those of its process's affinity mask; on a Mac the online
 CPUs. The start prints one line, `mac: the VM asks for 16 vCPUs; this host
-has 7, so it gets 7`, and the VM's `vm.toml` keeps the count it asks for.
+has 7 threads, so it gets 7`, and the VM's `vm.toml` keeps the count it asks
+for.
 
 Measured 2026-12-23 on a Ryzen 9 7940HS (8 cores) under its Radeon 780M,
 macOS 26.7.2, three boots at each count, the first of them cold, with QEMU

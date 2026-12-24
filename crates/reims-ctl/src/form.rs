@@ -38,6 +38,8 @@ pub struct Field {
     pub help: String,
     pub value: Value,
     pub show_if: Option<(&'static str, Vec<&'static str>)>,
+    /// The number past which a text field says more, and what ([`Field::note`]).
+    pub over: Option<(u32, String)>,
 }
 
 impl Field {
@@ -53,6 +55,7 @@ impl Field {
                 path: false,
             },
             show_if: None,
+            over: None,
         }
     }
 
@@ -81,6 +84,7 @@ impl Field {
             help: help.into(),
             value: Value::Choice { options, index },
             show_if: None,
+            over: None,
         }
     }
 
@@ -91,6 +95,7 @@ impl Field {
             help: help.into(),
             value: Value::Toggle(on),
             show_if: None,
+            over: None,
         }
     }
 
@@ -99,6 +104,21 @@ impl Field {
             *placeholder = p.into();
         }
         self
+    }
+
+    /// Has the field say what `over` holds while its number is above the one there.
+    pub fn over(mut self, over: Option<(u32, String)>) -> Field {
+        self.over = over;
+        self
+    }
+
+    /// What to say of the number that is filled in, which is taken all the same.
+    pub fn note(&self) -> Option<&str> {
+        let Value::Text { text, .. } = &self.value else {
+            return None;
+        };
+        let (most, said) = self.over.as_ref()?;
+        (text.trim().parse::<u32>().ok()? > *most).then_some(said)
     }
 
     /// Shows the field while the field `key` shows with one of `values`, and always in a form
@@ -362,7 +382,11 @@ impl Form {
     pub fn render(&self, f: &mut Frame, area: Rect) {
         let visible = self.visible();
         let width = area.width.saturating_sub(4).clamp(area.width.min(40), 110);
-        let help = &self.fields[self.focus].help;
+        let focused = &self.fields[self.focus];
+        let help = &match focused.note() {
+            Some(note) => format!("{} {note}", focused.help),
+            None => focused.help.clone(),
+        };
         let help_lines = wrap_count(help, width.saturating_sub(4)) as u16;
         // The running work's step, the error, or what Tab found, above the help, and a blank
         // line.

@@ -168,7 +168,15 @@ pub fn vm_cpus(asked: u32, present: u32) -> u32 {
     asked.min(present.max(1))
 }
 
-/// What a start says, after "the VM", where a VM asks for more vCPUs than the host has
+/// `present` logical CPUs by the name people know them by, as a CPU's cores are fewer.
+fn threads(present: u32) -> String {
+    match present {
+        1 => "1 thread".into(),
+        n => format!("{n} threads"),
+    }
+}
+
+/// What a start says, after "the VM", where a VM asks for more vCPUs than the host has threads
 /// ([`vm_cpus`]); None where it gets what it asks for.
 pub fn cpus_note(asked: u32, present: u32) -> Option<String> {
     let gets = vm_cpus(asked, present);
@@ -176,7 +184,8 @@ pub fn cpus_note(asked: u32, present: u32) -> Option<String> {
         return None;
     }
     Some(format!(
-        "asks for {asked} vCPUs; this host has {present}, so it gets {gets}"
+        "asks for {asked} vCPUs; this host has {}, so it gets {gets}",
+        threads(present)
     ))
 }
 
@@ -195,7 +204,10 @@ pub fn cpus_line(asked: u32, present: u32) -> String {
     if gets == asked {
         return asked.to_string();
     }
-    format!("{asked} (this host has {present}: the VM gets {gets})")
+    format!(
+        "{asked} (this host has {}: the VM gets {gets})",
+        threads(present)
+    )
 }
 
 /// The host's RAM in MiB.
@@ -206,10 +218,10 @@ pub fn host_memory_mib() -> u64 {
 /// A new VM's vCPUs, where its create names none ([`cpus_for`], of [`crate::os::host_cores`]):
 /// - on a CPU whose cores are of one kind, one for each core, whatever its threads, at least 2 and
 ///   at most 8;
-/// - on a Linux host whose kernel lists efficiency cores beside others (a hybrid Intel CPU), its
+/// - on an x86-64 host that lists efficiency cores beside others (a hybrid Intel CPU), its
 ///   performance cores and half its efficiency cores, at least 2 and at most 16;
-/// - on any other host, half its logical CPUs, at least 2 and at most 8: a hybrid CPU under
-///   Windows, a Mac, an arm64 Linux host, and one whose cores cannot be read.
+/// - on any other host, half its logical CPUs, at least 2 and at most 8: a Mac, an arm64 Linux
+///   host, and one whose cores cannot be read.
 ///
 /// One for each core was measured with 4 and with 6 cores, one thread of each, of a Ryzen 9 7940HS
 /// under its Radeon 780M, macOS 26.7.2, three boots at each count, the host's compositor on the
@@ -226,8 +238,8 @@ pub fn host_memory_mib() -> u64 {
 /// Editor (0.963 to 0.980) ran slower at 16, where a third of the vCPUs' time fell on efficiency
 /// cores; 12 missed only by 1 ms of Heaven's p99 interval, the log's resolution. The half weight
 /// comes from that one host's shape: another hybrid shape's count is extrapolated (6 performance
-/// and 8 efficiency cores give 10, 2 and 8 give 6), and a host of one kind above 8 cores keeps 8,
-/// unmeasured.
+/// and 8 efficiency cores give 10, 2 and 8 give 6), and so is Windows, as that host ran Linux; a
+/// host of one kind above 8 cores keeps 8, unmeasured.
 pub fn default_cpus() -> u32 {
     cpus_for(host_cpus(), crate::os::host_cores())
 }
@@ -247,6 +259,65 @@ pub fn cpus_for(logical: u32, cores: Option<HostCores>) -> u32 {
         Some(c) => (c.performance + c.efficiency / 2).clamp(2, 16),
         None => (logical / 2).clamp(2, 8),
     }
+}
+
+/// What a form says of a VM's CPU cores: the host's cores, and its threads named as such, as a
+/// thread is no core to give away, and the count to give a VM ([`default_cpus`]).
+pub fn cpus_help() -> String {
+    cpus_help_for(default_cpus(), host_cpus(), shown_cores())
+}
+
+/// The count past which a form's CPU cores are more than the host has, and what it says then; None
+/// where the cores aren't known, or run one thread each, as a VM gets no more than those anyway
+/// ([`vm_cpus`]).
+pub fn cpus_over() -> Option<(u32, String)> {
+    cpus_over_for(host_cpus(), shown_cores()?)
+}
+
+/// The host's cores as a form names them.
+#[cfg(not(target_os = "macos"))]
+fn shown_cores() -> Option<HostCores> {
+    crate::os::host_cores()
+}
+
+/// The Mac's cores as a form names them: together, as its chips' kinds have names of their own.
+#[cfg(target_os = "macos")]
+fn shown_cores() -> Option<HostCores> {
+    crate::os::physical_cores().map(|performance| HostCores {
+        performance,
+        efficiency: 0,
+    })
+}
+
+/// [`cpus_help`] of a host of `logical` CPUs and `cores`, where those are known, for which `count`
+/// is recommended.
+fn cpus_help_for(count: u32, logical: u32, cores: Option<HostCores>) -> String {
+    let has = match cores {
+        None => format!("runs {logical} threads"),
+        Some(c) => {
+            let n = c.performance + c.efficiency;
+            let kinds = match c {
+                HostCores { efficiency: 0, .. } | HostCores { performance: 0, .. } => String::new(),
+                c => format!(
+                    ", {} performance and {} efficiency",
+                    c.performance, c.efficiency
+                ),
+            };
+            let threads = match logical > n {
+                true => format!(" ({logical} threads)"),
+                false => String::new(),
+            };
+            format!("has {n} cores{kinds}{threads}")
+        }
+    };
+    format!("This host {has}: we recommend {count}.")
+}
+
+/// [`cpus_over`] of a host of `logical` CPUs and `cores`.
+fn cpus_over_for(logical: u32, cores: HostCores) -> Option<(u32, String)> {
+    let n = cores.performance + cores.efficiency;
+    let said = format!("That is more than this host's {n} cores, which the VM's CPUs then share.");
+    (logical > n).then_some((n, said))
 }
 
 /// The host's physical cores by kind, each core once however many threads it runs. A CPU of one
@@ -301,23 +372,25 @@ impl HostCores {
         })
     }
 
-    /// The cores of a CPU of one kind, from the records Windows' `GetLogicalProcessorInformationEx`
-    /// writes of its cores: each a 32-bit relationship, its own size in 32 bits, a byte of flags and
-    /// the core's efficiency class. None for cores of two classes, a hybrid CPU, and where the bytes
-    /// hold no whole record. Windows' alone, and the tests'.
+    /// The cores in the records Windows' `GetLogicalProcessorInformationEx` writes of them: each a
+    /// 32-bit relationship, its own size in 32 bits, a byte of flags and the core's efficiency
+    /// class, which is higher for a faster core. The highest class's are the performance cores, and
+    /// the others' the efficiency ones, as a hybrid Intel CPU's low-power ones are on Linux. None
+    /// where the bytes hold no whole record. Windows' alone, and the tests'.
     #[cfg(any(windows, test))]
     pub fn of_records(mut records: &[u8]) -> Option<HostCores> {
-        let (mut cores, mut classes) = (0, std::collections::BTreeSet::new());
+        let mut classes = Vec::new();
         while !records.is_empty() {
             let size = u32::from_ne_bytes(records.get(4..8)?.try_into().ok()?);
             let record = records.get(..size as usize)?;
-            classes.insert(*record.get(9)?);
-            cores += 1;
+            classes.push(*record.get(9)?);
             records = &records[record.len()..];
         }
-        (classes.len() == 1).then_some(HostCores {
-            performance: cores,
-            efficiency: 0,
+        let fastest = *classes.iter().max()?;
+        let performance = classes.iter().filter(|c| **c == fastest).count() as u32;
+        Some(HostCores {
+            performance,
+            efficiency: classes.len() as u32 - performance,
         })
     }
 }
@@ -2392,6 +2465,53 @@ mod tests {
         assert_eq!(cpus_for(1, one_kind(1)), 2);
     }
 
+    /// The forms name cores as cores and threads as threads: 8 cores of 16 threads are not 16. More
+    /// than the cores is noted, where the threads would let a VM have them.
+    #[test]
+    fn a_form_names_the_host_s_cores_and_not_its_threads_as_cores() {
+        let cores = |performance, efficiency| HostCores {
+            performance,
+            efficiency,
+        };
+        for (logical, cores, said, over) in [
+            (
+                16,
+                cores(8, 0),
+                "This host has 8 cores (16 threads): we recommend 8.",
+                Some(8),
+            ),
+            (
+                20,
+                cores(6, 8),
+                "This host has 14 cores, 6 performance and 8 efficiency (20 threads): we \
+                 recommend 10.",
+                Some(14),
+            ),
+            (
+                24,
+                cores(8, 16),
+                "This host has 24 cores, 8 performance and 16 efficiency: we recommend 16.",
+                None,
+            ),
+            // A Mac of 12 and 4.
+            (
+                16,
+                cores(16, 0),
+                "This host has 16 cores: we recommend 8.",
+                None,
+            ),
+        ] {
+            let count = cpus_for(logical, Some(cores));
+            assert_eq!(cpus_help_for(count, logical, Some(cores)), said);
+            assert_eq!(cpus_over_for(logical, cores).map(|o| o.0), over, "{said}");
+        }
+        assert_eq!(
+            cpus_help_for(cpus_for(8, None), 8, None),
+            "This host runs 8 threads: we recommend 4."
+        );
+        assert!(cpus_help().ends_with(&format!("we recommend {}.", default_cpus())));
+    }
+
     /// Cores that are not known give half the logical CPUs, at least 2 and at most 8.
     #[test]
     fn default_cpus_of_unknown_cores_is_half_the_logical_cpus() {
@@ -2400,9 +2520,10 @@ mod tests {
     }
 
     /// Windows' records of a CPU's cores: six of one class are six cores, whatever each record's
-    /// size; cores of two classes, no record, a record cut short and one of no size are none.
+    /// size, and of two or three classes the highest's are the performance ones; no record, a
+    /// record cut short and one of no size are none.
     #[test]
-    fn windows_records_count_the_cores_of_one_class() {
+    fn windows_records_count_the_cores_of_each_class() {
         let record = |class: u8, size: u32| {
             let mut record = vec![0u8; size as usize];
             record[4..8].copy_from_slice(&size.to_ne_bytes());
@@ -2413,8 +2534,13 @@ mod tests {
         let cores = HostCores::of_records(&six);
         assert_eq!(cores.map(|c| (c.performance, c.efficiency)), Some((6, 0)));
         assert_eq!(cpus_for(6, cores), 6);
-        let two_kinds = [record(1, 48), record(0, 48)].concat();
-        assert_eq!(HostCores::of_records(&two_kinds), None);
+        let of = |classes: &[(u8, u32)]| {
+            let each = classes.iter().flat_map(|&(c, n)| (0..n).map(move |_| c));
+            let records: Vec<u8> = each.flat_map(|class| record(class, 48)).collect();
+            HostCores::of_records(&records).map(|c| (c.performance, c.efficiency))
+        };
+        assert_eq!(of(&[(1, 6), (0, 8)]), Some((6, 8)));
+        assert_eq!(of(&[(0, 8), (2, 6), (1, 2)]), Some((6, 10)));
         assert_eq!(HostCores::of_records(&[]), None);
         assert_eq!(HostCores::of_records(&six[..six.len() - 1]), None);
         assert_eq!(HostCores::of_records(&[0; 48]), None);
@@ -2428,13 +2554,16 @@ mod tests {
         assert_eq!(vm_cpus(16, 8), 8);
         assert_eq!(
             cpus_note(16, 8).as_deref(),
-            Some("asks for 16 vCPUs; this host has 8, so it gets 8")
+            Some("asks for 16 vCPUs; this host has 8 threads, so it gets 8")
         );
         assert_eq!(
             cpus_comment(16, 8),
-            "\nThe VM asks for 16 vCPUs; this host has 8, so it gets 8."
+            "\nThe VM asks for 16 vCPUs; this host has 8 threads, so it gets 8."
         );
-        assert_eq!(cpus_line(16, 8), "16 (this host has 8: the VM gets 8)");
+        assert_eq!(
+            cpus_line(16, 8),
+            "16 (this host has 8 threads: the VM gets 8)"
+        );
         for asked in [8, 4] {
             assert_eq!(vm_cpus(asked, 8), asked);
             assert_eq!(cpus_note(asked, 8), None);
@@ -2449,7 +2578,7 @@ mod tests {
         assert_eq!(vm_cpus(cpus_for(1, None), 1), 1);
         assert_eq!(
             cpus_note(cpus_for(1, None), 1).as_deref(),
-            Some("asks for 2 vCPUs; this host has 1, so it gets 1")
+            Some("asks for 2 vCPUs; this host has 1 thread, so it gets 1")
         );
     }
 

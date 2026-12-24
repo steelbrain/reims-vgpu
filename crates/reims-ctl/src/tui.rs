@@ -2587,8 +2587,9 @@ impl App {
                 "cpus",
                 "CPU cores",
                 &c.cpus.to_string(),
-                &format!("vCPUs; this host has {}.", create::host_cpus()),
-            ),
+                &create::cpus_help(),
+            )
+            .over(create::cpus_over()),
             Field::text("memory", "Memory", &format_mib(c.memory_mib), "Such as 8G."),
         ];
         // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
@@ -3679,8 +3680,9 @@ fn place_fields() -> Vec<Field> {
             "cpus",
             "CPU cores",
             &create::default_cpus().to_string(),
-            &format!("vCPUs; this host has {}.", create::host_cpus()),
-        ),
+            &create::cpus_help(),
+        )
+        .over(create::cpus_over()),
         Field::text(
             "memory",
             "Memory",

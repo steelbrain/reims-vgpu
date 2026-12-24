@@ -109,8 +109,8 @@ fn stamp(fmt: &str, t: &super::LocalTime, offset: i64) -> String {
     out
 }
 
-/// The host's cores, where they are of one kind ([`crate::create::HostCores::of_records`]); None on
-/// a hybrid CPU, and where Windows does not say.
+/// The host's cores by kind ([`crate::create::HostCores::of_records`]); None where Windows does not
+/// say.
 pub fn host_cores() -> Option<crate::create::HostCores> {
     use windows_sys::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, RelationProcessorCore,

@@ -187,6 +187,24 @@ pub fn host_cores() -> Option<crate::create::HostCores> {
     None
 }
 
+/// The Mac's cores, of every kind, each once.
+#[cfg(target_os = "macos")]
+pub fn physical_cores() -> Option<u32> {
+    let mut n: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: hw.physicalcpu is an int.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"hw.physicalcpu".as_ptr(),
+            (&mut n as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    u32::try_from(n).ok().filter(|n| read == 0 && *n > 0)
+}
+
 /// The logical CPUs this process may run on, where std's count misses a limit
 /// ([`crate::create::host_cpus`]): none here, as std's count takes Linux's affinity mask and
 /// cgroup quota, and a Mac has neither.
