@@ -2,14 +2,14 @@
 // waits for them.
 //
 // A CPU lock of a surface waits for the GPU's pending writes to it, in any process, the one that
-// committed them included, and a read-write lock waits for nothing more: a pending buffer that
-// only reads the surface holds no lock (measured on a MacBook Pro's AMD Radeon Pro 5300M and Intel
-// UHD 630 under macOS 26.7, guest/bundle/tools/lock_probe.m; the M3 Max differs, its read-write
-// lock waiting for pending reads too). The bundle names each command buffer's written surfaces to
-// the kext as it commits it, with the buffer's queue and seqno. A queue's command buffers complete
-// in order, so once its buffer at seqno n has finished with its results in the surface's pages,
-// so have all of the queue's before it, and a write is kept per surface and queue as the queue's
-// last seqno that writes the surface.
+// committed them included. A pending buffer that only reads the surface holds no lock (measured on
+// a MacBook Pro's AMD Radeon Pro 5300M and Intel UHD 630 under macOS 26.7,
+// guest/bundle/tools/lock_probe.m), but an arm64 guest's read-write lock, which waits for it as an
+// Apple GPU's does (RgfxSurfaceReads.hpp). The bundle names each command buffer's written surfaces
+// to the kext as it commits it, with the buffer's queue and seqno. A queue's command buffers
+// complete in order, so once its buffer at seqno n has finished with its results in the surface's
+// pages, so have all of the queue's before it, and a write is kept per surface and queue as the
+// queue's last seqno that writes the surface.
 //
 // A write retires one of two ways. The bundle's retire call, once the buffer's completion is
 // delivered and a copy of the surface written back to its pages, retires the queue's writes up to

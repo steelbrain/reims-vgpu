@@ -36,6 +36,15 @@ struct RgfxVectorCounts {
 	// slept in all, in ns (RgfxAcceleratorLocks.cpp, op 2).
 	uint64_t lockSleeps;
 	uint64_t lockSleptNs;
+#if defined(__arm64e__)
+	// The read-write locks that slept for the GPU's reads of their surface (RgfxSurfaceReads.hpp),
+	// the time they waited in all and the longest, in ns, and those that went on with a read
+	// pending at kRgfxReadWaitMs.
+	uint64_t readWaits;
+	uint64_t readWaitedNs;
+	uint64_t readWaitMostNs;
+	uint64_t readsPassed;
+#endif
 	// The waiters' takes of the control ring that kicked the work loop (rgfxTakeKicks), and the
 	// passes that kicked it for a post of their own retried (rgfxPassRetry).
 	uint64_t takeKicks;

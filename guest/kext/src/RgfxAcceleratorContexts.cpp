@@ -4034,6 +4034,12 @@ void RgfxAccelerator::publishVectorCounts()
 	    {"LockWakes", rgfxVectorRead(c.lockWakes)},
 	    {"LockSleeps", rgfxVectorRead(c.lockSleeps)},
 	    {"LockSleptNs", rgfxVectorRead(c.lockSleptNs)},
+#if defined(__arm64e__)
+	    {"ReadWaits", rgfxVectorRead(c.readWaits)},
+	    {"ReadWaitedNs", rgfxVectorRead(c.readWaitedNs)},
+	    {"ReadWaitMostNs", rgfxVectorRead(c.readWaitMostNs)},
+	    {"ReadsPassed", rgfxVectorRead(c.readsPassed)},
+#endif
 	    {"TakeKicks", rgfxVectorRead(c.takeKicks)},
 	    {"RetryKicks", rgfxVectorRead(c.retryKicks)},
 	    {"WatchedRings", __atomic_load_n(&watchedCount, __ATOMIC_RELAXED)},
