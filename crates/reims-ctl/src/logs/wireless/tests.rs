@@ -161,11 +161,26 @@ fn the_macos_releases_are_the_documents() {
     };
     assert_eq!(
         of("26.7.2"),
-        "macOS: 26.7.2, which a driver of the Wi-Fi card is for"
+        "macOS: 26.7.2, which a driver of the Wi-Fi card is for (its build isn't known)"
     );
     assert_eq!(
         of("27.0"),
-        "macOS: 27.0, which no driver of the Wi-Fi card is for"
+        "macOS: 27.0, which no driver of the Wi-Fi card is for (its build isn't known)"
+    );
+    let build = |build: &str| {
+        let found = Macos {
+            version: "26.7.2".into(),
+            build: Some(build.into()),
+        };
+        guest(Profile::Q35X86_64, Some(vec![found]))
+    };
+    assert_eq!(
+        build("25G332"),
+        "macOS: 26.7.2, which a driver of the Wi-Fi card is for (build 25G332 is in its list)"
+    );
+    assert_eq!(
+        build("25G999"),
+        "macOS: 26.7.2, which no driver of the Wi-Fi card is for (build 25G999 isn't in its list)"
     );
 }
 
@@ -378,6 +393,10 @@ fn talkative(env: &Env) -> Host {
         "etc/passwd",
         "root:x:0:0::/root:/bin/sh\nperci:x:1000:1000:Percival Quillfeather,Neverland:/home/perci:/bin/sh\n",
     );
+    write(
+        "etc/NetworkManager/conf.d/20-x.conf",
+        "[device]\n# Neverland\nwifi.backend = iwd\n",
+    );
     write("proc/10/comm", "NetworkManager\n");
     write("proc/11/comm", "bluetoothd\n");
     write("proc/12/comm", "Zorblatt\n");
@@ -430,6 +449,13 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
          \u{65e5}\u{672c}\u{8a9e} and Fernweh: \u{1f98a} and Percival's phone\n",
     );
     let vm = crate::logs::tests::vm_logging(&env, &log);
+    let mut vm = vm;
+    vm.config.usb = vec![crate::vm::UsbDevice {
+        id: "8087:0026".into(),
+        port: None,
+        name: "Percival's AX201 Bluetooth".into(),
+        serial: Some("SER1ALNUMBER".into()),
+    }];
     let earlier = log.replace("the network refused the key", "no such network answers");
     std::fs::write(vm.logs_dir().join("qemu.1.log"), earlier).unwrap();
     std::fs::write(
@@ -467,7 +493,12 @@ fn no_name_or_address_is_in_any_file_of_the_zip() {
     for line in [
         "this computer runs: Arch Linux, Linux 7.2.4",
         "NetworkManager: runs, 1.54.1",
+        "  its Wi-Fi backend: iwd, by its settings; iwd runs: no",
         "  it manages the Wi-Fi card: yes",
+        "the guest's Wi-Fi driver used the card in the last start: yes",
+        "the VM is given the Bluetooth adapter 8087:0026 as a USB device: macOS's Bluetooth is \
+         that one, not the one this computer shares, and the VM has this computer's Wi-Fi only with \
+         wireless on",
         "  it lets this session join networks: yes; look for networks: not known",
         "Wi-Fi card 1: PCI 14c3:0616, driver mt7921e",
         "  driver version 7.2.4, firmware version ____010000-20240716 (and more)",

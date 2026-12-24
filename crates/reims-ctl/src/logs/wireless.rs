@@ -272,12 +272,19 @@ fn the_vm(vm: &Vm, os: Os, running: Option<i32>) -> String {
 
 /// Which macOS the VM's disk holds, `found`, and whether a driver of its Wi-Fi card starts on it.
 fn guest(profile: Profile, found: Option<Vec<Macos>>) -> String {
-    let known = crate::wireless::macos_with_wifi(profile);
+    let plain = |b: &&str| b.len() < 12 && b.bytes().all(|b| b.is_ascii_alphanumeric());
     let releases: Vec<String> = (found.unwrap_or_default().iter())
-        .map(|m| version(&m.version))
-        .map(|v| match known.contains(&v.as_str()) {
-            true => format!("{v}, which a driver of the Wi-Fi card is for"),
-            false => format!("{v}, which no driver of the Wi-Fi card is for"),
+        .map(|m| {
+            let has = crate::wireless::has_wifi_driver(profile, m);
+            let build = match m.build.as_deref().filter(plain) {
+                Some(b) => format!("build {b} {} in its list", if has { "is" } else { "isn't" }),
+                None => "its build isn't known".into(),
+            };
+            format!(
+                "{}, which {} driver of the Wi-Fi card is for ({build})",
+                version(&m.version),
+                if has { "a" } else { "no" }
+            )
         })
         .collect();
     match releases.is_empty() {

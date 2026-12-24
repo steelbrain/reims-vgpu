@@ -184,3 +184,29 @@ failure|2026-12-24 10:11:12|0x48014\r
     assert_eq!(none[0], "Wi-Fi card: Windows names none");
     assert!(!none.join("\n").contains("Zorblatt"));
 }
+
+/// Whether a driver in the guest ever used the card parts "no driver" from every other cause.
+#[test]
+fn a_driver_that_used_the_card_is_told_from_none() {
+    let log = |by: &str, rest: &str| {
+        format!("reims-ctl {by} started t at 2026-12-24 10:11:00 +0000\n{rest}\n")
+    };
+    let own = env!("REIMS_CTL_VERSION");
+    let card = "-device 'reims-wlan,id=wlan'\n";
+    let line = |said: &str| format!("{card}reims-vgpu INFO reims_vgpu::station: station: {said}");
+    assert!(used(None).starts_with("not known"));
+    assert!(used(Some(&log(own, "-device x"))).contains("had no Wi-Fi card"));
+    assert!(used(Some(&log(own, card))).starts_with("no, so macOS"));
+    let hosts = line("the host's NetworkManager is back");
+    assert!(used(Some(&log(own, &hosts))).starts_with("no, so macOS"));
+    assert!(used(Some(&log("2026-12-05.c5bc54c", card))).starts_with("not known"));
+    for said in [
+        "the guest's Wi-Fi driver made its first request",
+        "the guest joined a network",
+        "the host is on a network: it scans for the guest once a minute at most",
+    ] {
+        for by in [own, "2026-12-05.c5bc54c"] {
+            assert_eq!(used(Some(&log(by, &line(said)))), "yes", "{said}");
+        }
+    }
+}

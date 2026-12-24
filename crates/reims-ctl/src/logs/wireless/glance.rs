@@ -12,15 +12,34 @@ use crate::vm::Vm;
 pub(super) fn glance(vm: &Vm, os: Os, host: &Host, running: bool) -> String {
     let c = &vm.config;
     let macos = crate::macos::on_disk(&vm.disk(), c.disk_format).ok();
-    let mut says = vec![guest(c.profile, macos), system(os, host)];
+    let mut says = vec![match c.wireless {
+        true => "wireless: on",
+        false => {
+            "wireless: off, so the VM has no Wi-Fi: reims-ctl set VM --wireless turns it on, for \
+             its next start"
+        }
+    }
+    .to_owned()];
+    says.extend(usb_bluetooth(vm));
+    says.push(guest(c.profile, macos));
+    says.extend(image(vm));
+    let log = vm.qemu_log();
+    says.push(format!(
+        "the guest's Wi-Fi driver used the card in the last start: {}",
+        used(log_of(&log).as_deref())
+    ));
+    says.push(system(os, host));
     says.push(format!(
         "this reims-ctl: {}",
         build(env!("REIMS_CTL_VERSION"))
     ));
     says.extend(installed_qemu(c.profile));
-    let head = crate::runtime::run_log(&vm.qemu_log());
-    let there = vm.qemu_log().is_file();
-    says.push(last_start(there.then_some(&head), c.wireless, running));
+    let head = crate::runtime::run_log(&log);
+    says.push(last_start(
+        log.is_file().then_some(&head),
+        c.wireless,
+        running,
+    ));
     match os {
         Os::Linux => {
             let installed = Files::host().installed();
@@ -34,6 +53,145 @@ pub(super) fn glance(vm: &Vm, os: Os, host: &Host, running: bool) -> String {
         }
     }
     says.join("\n")
+}
+
+/// What a VM is told of the Bluetooth adapters its settings give it as USB devices: macOS then has
+/// that one.
+fn usb_bluetooth(vm: &Vm) -> Vec<String> {
+    let chosen = &vm.config.usb;
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    let here = crate::usb::host_devices();
+    let is = |u: &crate::vm::UsbDevice| {
+        u.name.to_lowercase().contains("bluetooth")
+            || (here.iter()).any(|d| d.is(u) && d.kinds.contains(&"Bluetooth"))
+    };
+    let ids = chosen.iter().filter(|u| is(u)).filter_map(|u| u.ids().ok());
+    ids.map(|(vendor, product)| {
+        format!(
+            "the VM is given the Bluetooth adapter {vendor:04x}:{product:04x} as a USB device: \
+             macOS's Bluetooth is that one, not the one this computer shares, and the VM has this \
+             computer's Wi-Fi only with wireless on"
+        )
+    })
+    .collect()
+}
+
+/// Whether an x86-64 VM's OpenCore image has our driver of its Wi-Fi card, whether a start keeps it
+/// so, and when it was made.
+fn image(vm: &Vm) -> Vec<String> {
+    let Some(q) = &vm.config.q35 else {
+        return Vec::new();
+    };
+    let written = |path: &std::path::Path| {
+        let at = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let at = at.and_then(super::run::micros).map(super::run::utc);
+        at.unwrap_or_else(|| "at an unknown time".into())
+    };
+    let Some(drivers) = crate::opencore::wifi_drivers(vm) else {
+        return vec![
+            "the VM's OpenCore image has our Wi-Fi driver: not known, as it can't be read".into(),
+        ];
+    };
+    let whose = if crate::opencore::missing_guest_kexts(vm).is_some() {
+        "it has none of our drivers, as an image of the user's own, so no start adds them: \
+         reims-ctl update-opencore does"
+    } else if crate::opencore::older_guest_kexts(vm).is_some() {
+        "the VM's next start puts our newest drivers in it"
+    } else {
+        "a start changes nothing in it"
+    };
+    vec![
+        format!(
+            "the VM's OpenCore image has our Wi-Fi driver: {}; {whose}",
+            yes(!drivers.is_empty())
+        ),
+        format!(
+            "  the image was last written {}, the VM's settings {}",
+            written(&vm.path(&q.opencore)),
+            written(&vm.path(std::path::Path::new(crate::vm::CONFIG_FILE)))
+        ),
+    ]
+}
+
+/// The text of the VM's log at `path`, its first part where it is a long one; None where there is
+/// none.
+fn log_of(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let log = std::fs::File::open(path).ok()?;
+    log.take(crate::logs::LOG_CAP)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether the guest's Wi-Fi driver used the card, by the VM's `log`: the library says so at its
+/// first request, and an older one's log shows it by what a request brings about alone.
+fn used(log: Option<&str>) -> &'static str {
+    let Some(log) = log else {
+        return "not known, as there is no log of one";
+    };
+    if !super::devices(log).contains("the Wi-Fi card") {
+        return "no, as the VM had no Wi-Fi card";
+    }
+    let of_a_request = [
+        "station: the guest",
+        "station: a malformed request",
+        "scans for the guest",
+        "station: the host's connection for a join",
+        "awdl: ",
+    ];
+    let mut lines = log.lines().filter_map(super::wireless_line);
+    if lines.any(|l| of_a_request.iter().any(|said| l.contains(said))) {
+        return "yes";
+    }
+    match started_by(log) {
+        Some(env!("REIMS_CTL_VERSION")) => {
+            "no, so macOS has no driver running for it, or never got so far"
+        }
+        _ => "not known, as another version started the VM, whose log may not say",
+    }
+}
+
+/// The version of the reims-ctl that wrote the last start's line in `log`.
+fn started_by(log: &str) -> Option<&str> {
+    log.lines().rev().find_map(|line| {
+        let (version, _) = line.strip_prefix("reims-ctl ")?.split_once(" started ")?;
+        Some(build(version))
+    })
+}
+
+/// The program that has NetworkManager's Wi-Fi: iwd where its settings say so, and else
+/// wpa_supplicant. Of its files, the last of the folder that counts most decides.
+fn backend(host: &Host) -> String {
+    let of = |path: &str| {
+        let text = host.file(path)?;
+        let set = text.lines().rev().find_map(|l| {
+            let (key, value) = l.split_once('=')?;
+            (key.trim() == "wifi.backend").then(|| value.trim() == "iwd")
+        });
+        set
+    };
+    let within = |folder: &str| {
+        let names = host.dir(folder);
+        let conf = names.iter().rev().filter(|n| n.ends_with(".conf"));
+        conf.filter_map(|n| of(&format!("{folder}/{n}"))).next()
+    };
+    let set = within("etc/NetworkManager/conf.d")
+        .or_else(|| of("etc/NetworkManager/NetworkManager.conf"))
+        .or_else(|| within("run/NetworkManager/conf.d"))
+        .or_else(|| within("usr/lib/NetworkManager/conf.d"));
+    let (program, why) = match set {
+        Some(true) => ("iwd", "by its settings"),
+        Some(false) => ("wpa_supplicant", "by its settings"),
+        None => ("wpa_supplicant", "its usual one"),
+    };
+    format!(
+        "{program}, {why}; {program} runs: {}",
+        yes(host.runs(program))
+    )
 }
 
 /// The system the computer runs.
@@ -110,11 +268,7 @@ fn last_start(head: Option<&str>, wireless: bool, running: bool) -> String {
              Wi-Fi card, of what came of a join, and of its Bluetooth and AirDrop. {again}"
         );
     };
-    let by = head.lines().rev().find_map(|line| {
-        let (version, _) = line.strip_prefix("reims-ctl ")?.split_once(" started ")?;
-        Some(build(version))
-    });
-    let mut says = match by {
+    let mut says = match started_by(head) {
         Some(env!("REIMS_CTL_VERSION")) => "the VM's last start: by this reims-ctl".to_owned(),
         by => format!(
             "the VM's last start: by another reims-ctl, {}. So its logs may lack lines this one's \
@@ -350,6 +504,7 @@ fn linux(host: &Host) -> Vec<String> {
             Some("auth") => "only with a password, so not a VM",
             _ => "not known",
         };
+        says.push(format!("  its Wi-Fi backend: {}", backend(host)));
         says.push(format!("  it manages the Wi-Fi card: {managed}"));
         says.push(format!(
             "  it lets this session join networks: {}; look for networks: {}",
