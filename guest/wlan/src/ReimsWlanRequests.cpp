@@ -351,7 +351,7 @@ IOReturn ReimsWlanInterface::getASSOCIATION_STATUS(apple80211_assoc_status_data 
 {
 	RWLN_TAKE(getASSOCIATION_STATUS);
 	rwlnPut<uint32_t>(data, 0, 1);
-	rwlnPut<uint32_t>(data, 4, joinStatus);
+	rwlnPut<uint32_t>(data, 4, rwlnJoinStands(joinId != 0 || taken, joinStatus));
 	return kIOReturnSuccess;
 }
 

@@ -154,6 +154,12 @@ inline void rwlnPutJoinEnd(void *data, const uint8_t bssid[6], const RwlnOutcome
 	memcpy(static_cast<uint8_t *>(data) + 0x18, bssid, 6);
 }
 
+// How a join stands, as macOS 14 and older ask for it (ASSOCIATION_STATUS): an end's status, 0 where
+// it worked, or that there is none yet. macOS 13 asks every 20 ms from the start of a join, and took
+// the status of the join before for the new one's.
+static constexpr uint32_t kRwlnJoinRuns = 0xffff;
+inline uint32_t rwlnJoinStands(bool runs, uint32_t ended) { return runs ? kRwlnJoinRuns : ended; }
+
 // What a join that worked is told by, beside the link itself (ReimsWlanInterface::announce).
 template <typename Tell>
 inline void rwlnTellJoined(void *, const RwlNetwork &network, const void *, Tell tell)

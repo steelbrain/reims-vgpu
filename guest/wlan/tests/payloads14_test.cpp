@@ -151,6 +151,17 @@ void ends()
 	check(a[4] == 0x7f, "the adapter is there");
 }
 
+// A right password straight after a wrong one: macOS 13.7.8 asked before the join had an end, was
+// given the first one's, and left.
+void a_join_that_runs_has_no_end_yet()
+{
+	const uint32_t refused = rwlnJoinFailure(RWL_JOIN_FAILED_KEY).status;
+	check(refused != 0 && rwlnJoinStands(false, refused) == refused, "a join that was refused");
+	check(rwlnJoinStands(true, refused) == 0xffff, "the next one is not, while it runs");
+	check(rwlnJoinStands(true, 0) == 0xffff, "nor has it worked yet");
+	check(rwlnJoinStands(false, 0) == 0, "until it has");
+}
+
 } // namespace
 #endif
 
@@ -160,6 +171,7 @@ int main()
 	results();
 	joined();
 	ends();
+	a_join_that_runs_has_no_end_yet();
 #else
 	check(kRwlnScanDone == 0xed, "the later releases have their own");
 #endif
