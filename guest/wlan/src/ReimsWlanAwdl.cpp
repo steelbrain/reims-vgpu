@@ -179,11 +179,11 @@ bool ReimsWlanAwdl::publish()
 	registerService(kIOServiceAsynchronous);
 	setRunningState(false);
 	// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
-	// now, so it stays where the device refuses its side: one that hears nobody.
+	// now, so it stays where the device refuses its side: one that hears nobody, until the device
+	// takes it.
 	gated([this] {
 		published = true;
-		if (const char *refusal = side->start())
-			IOLog("ReimsWlan: no AWDL: %s\n", refusal);
+		ready();
 		serviceSoon();
 		return kIOReturnSuccess;
 	});
@@ -435,12 +435,32 @@ void ReimsWlanAwdl::service()
 		passTimer->setTimeoutMS(1); // macOS had no room for a packet given back
 }
 
+// Whether the device's side runs, started anew where it does not. It holds nothing macOS has set
+// then. The guest's log hears of the first refusals alone, as the device may go on for good.
+bool ReimsWlanAwdl::ready()
+{
+	if (side->running())
+		return true;
+	if (const char *what = side->start()) {
+		if (refusals++ < kToldOf)
+			IOLog("ReimsWlan: no AWDL for now: %s\n", what);
+		return false;
+	}
+	refusals = 0;
+	return true;
+}
+
+// It is started again after a while where macOS wants AWDL still, or once it does.
 void ReimsWlanAwdl::failed(const char *what)
 {
-	IOLog("ReimsWlan: AWDL stops: %s\n", what);
+	if (failures++ < kToldOf)
+		IOLog("ReimsWlan: AWDL stops: %s\n", what);
 	side->stop();
 	on = false;
 	clock.forget();
+	windowTimer->cancelTimeout();
+	if (wanted)
+		retryTimer->setTimeoutMS(rwlnAwdlAgainMs(refusals));
 }
 
 // True: it left events for the next pass.
@@ -491,7 +511,7 @@ void ReimsWlanAwdl::onState(uint32_t state)
 	clock.forget();
 	windowTimer->cancelTimeout();
 	if (wanted && state != RWL_AWDL_OFF)
-		retryTimer->setTimeoutMS(kAgainMs);
+		retryTimer->setTimeoutMS(rwlnAwdlAgainMs(0));
 }
 
 // A frame's body goes to the family in a buffer of its own, which the family gives back.
@@ -634,12 +654,15 @@ void ReimsWlanAwdl::turn(bool now)
 	windowTimer->cancelTimeout();
 	if (now) {
 		due = kPower | given;
-		postDue();
+		if (ready())
+			postDue();
+		else
+			retryTimer->setTimeoutMS(rwlnAwdlAgainMs(refusals));
 		return;
 	}
 	due = 0;
 	RwlAwdlPower power = {};
-	if (!post(&power, RWL_AWDL_REQUEST_POWER, sizeof(power), 0))
+	if (side->running() && !post(&power, RWL_AWDL_REQUEST_POWER, sizeof(power), 0))
 		failed("the device takes no requests"); // so it does not send on
 }
 

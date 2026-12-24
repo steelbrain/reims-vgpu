@@ -194,6 +194,16 @@ void clocks()
 	check(std::memcmp(kNone, said.master, 6) == 0, "no master named");
 }
 
+// What the waits come to where a device goes on refusing its side.
+void refusals()
+{
+	check(rwlnAwdlAgainMs(0) == 5000 && rwlnAwdlAgainMs(1) == 10000 && rwlnAwdlAgainMs(3) == 40000,
+	      "a refused side is asked for later each time");
+	check(rwlnAwdlAgainMs(4) == 80000 && rwlnAwdlAgainMs(5) == 80000 &&
+	          rwlnAwdlAgainMs(0xffffffff) == 80000,
+	      "but never later than this");
+}
+
 } // namespace
 
 int main()
@@ -203,6 +213,7 @@ int main()
 	records();
 	messages();
 	clocks();
+	refusals();
 	std::printf("awdl_test: OK (%d checks)\n", checks);
 	return 0;
 }

@@ -28,6 +28,10 @@ static_assert(kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize <
                   kRwlnAwdlSequenceSize,
               "a round's channels do not fit their block");
 
+// How long after the host could not have AWDL on it is asked again, in ms, and longer after each
+// time in a row that the device refused its side.
+inline uint32_t rwlnAwdlAgainMs(uint32_t refusals) { return 5000u << (refusals < 4 ? refusals : 4); }
+
 inline bool rwlnAwdlEnabled(const void *data) { return rwlnGet<uint32_t>(data, 8) != 0; }
 inline void rwlnPutAwdlEnabled(void *data, bool on)
 {

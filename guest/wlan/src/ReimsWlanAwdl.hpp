@@ -66,8 +66,8 @@ public:
 private:
 	static constexpr uint32_t kDepth = 0x100, kPoolPackets = 0x400, kPoolBuffer = 0x800;
 	static constexpr uint32_t kHeadroom = 0x40, kReceiveBudget = 128;
-	// How long after the host could not have AWDL on it is asked again, in ms.
-	static constexpr uint32_t kAgainMs = 5000;
+	// How many failures of one kind the guest's log hears of.
+	static constexpr uint32_t kToldOf = 4;
 	// How much of a window may be over before the message of its start says nothing any more, in us.
 	static constexpr uint32_t kLate = RwlnAwdlClock::kWindow / 2;
 
@@ -90,6 +90,7 @@ private:
 
 	// The device's side, under the gate.
 	void service();
+	bool ready();
 	void failed(const char *what);
 	bool takeEvents();
 	bool takeFrames();
@@ -134,6 +135,8 @@ private:
 
 	bool published, enabled;
 	bool ended; // unpublished
+	uint32_t refusals; // of the device's side in a row
+	uint32_t failures; // in all, of one that ran
 	bool wanted;  // macOS has AWDL on
 	bool on;      // the host has
 	uint32_t given; // of Set, what macOS has set
