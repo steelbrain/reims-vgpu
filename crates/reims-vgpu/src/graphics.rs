@@ -2240,6 +2240,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 command_zeros: (decoder.command_zeros())
                     .map_err(|why| Refused::save(Error::HostResources, why))?,
                 dropped_commands: decoder.dropped_commands(),
+                kept_commands: (decoder.kept_commands(&control.device))
+                    .map_err(|why| Refused::save(Error::HostResources, why))?,
                 next_identifier: control.device.next_unique_identifier(),
                 displays: (control.presented.iter().zip(&control.colors))
                     .map(|(presented, staging)| snapshot::SavedDisplay {
@@ -2613,6 +2615,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 pool.read_bytes(ps, &mut from)?;
             }
             (control.private_blocks).read_bytes(&snap.private_blocks, &mut from)?;
+            (control.decoder()).keep_commands_again(&control.device, &snap.kept_commands)?;
             (control.decoder()).read_object_blocks(
                 &snap.object_blocks,
                 &snap.dropped_commands,

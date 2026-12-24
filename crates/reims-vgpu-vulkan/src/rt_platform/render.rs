@@ -1630,7 +1630,7 @@ mod tests {
     use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::icb::{
-        IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _,
+        IcbRenderCmd, IndirectCommandBuffer as _, IndirectRenderCommand as _, KeptCommands,
     };
     use crate::core::platform::resource::{
         Buffer as _, Heap as _, Library as _, RenderPipeline as _, Texture as _,
@@ -6164,8 +6164,9 @@ mod tests {
     /// A command of a buffer made with `supportDynamicAttributeStride` draws a state whose vertex
     /// layout's stride is set per bind (`MTLBufferLayoutStrideDynamic`) at the stride the CPU binds
     /// its vertex buffer with, and at a stride of 0 after a plain bind, where the triangle covers
-    /// no pixel. No record holds a stride, so such a buffer's commands take no block of the host's.
-    /// Where rt makes no indirect command buffer on the device, the test prints so and stops.
+    /// no pixel. No record holds a stride: a save reads it of the command, and it is set again on a
+    /// buffer made again. Where rt makes no indirect command buffer on the device, the test prints
+    /// so and stops.
     #[test]
     fn an_indirect_draw_fetches_at_the_stride_of_its_bind_on_vulkan() {
         let platform = RtPlatform::new();
@@ -6183,7 +6184,7 @@ mod tests {
             ..fixed
         };
         assert!(device.indirect_command_buffer_length(&fixed, 1).is_some());
-        assert_eq!(device.indirect_command_buffer_length(&desc, 1), None);
+        assert!(device.indirect_command_buffer_length(&desc, 1).is_some());
         let icb = device.new_indirect_command_buffer(&desc, 1, 0);
         let icb = &icb.expect("a buffer of strides");
         let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
@@ -6237,6 +6238,22 @@ mod tests {
         assert_eq!(drawn(strided(12)), green);
         assert_eq!(drawn(plain()), red);
         assert_eq!(drawn(strided(12)), green);
+        let kept = [KeptCommands {
+            first: 0,
+            count: 1,
+            pipeline: 0,
+            draw: None,
+            strides: vec![12],
+            barrier: false,
+        }];
+        let read = |icb| device.kept_commands(icb, &|_| None).expect("read");
+        assert_eq!(read(icb), kept);
+        let again = device.new_indirect_command_buffer(&desc, 1, 0);
+        let again = &again.expect("a buffer of strides");
+        assert_eq!(read(again), []);
+        let set = device.keep_commands_again(again, &kept, &|_| None);
+        assert_eq!(set, Ok(()));
+        assert_eq!(read(again), kept);
         assert_eq!(refusals(), before, "nothing refused");
     }
 
@@ -6347,9 +6364,10 @@ mod tests {
     /// buffer, a reset one draws nothing until it is encoded again, and a blit's copy carries the
     /// state to a buffer of the same kind. Refused, each counted, the command left as it was: a nil
     /// state (Metal's) and one made without `supportIndirectCommandBuffers` (rt's gap); and a copy
-    /// into a buffer whose commands inherit theirs, which copies nothing (Metal's). Its records
-    /// lie in no block of the host's, as a load would make it again without the states. Where rt
-    /// makes no indirect command buffer on the device, the test prints so and stops.
+    /// into a buffer whose commands inherit theirs, which copies nothing (Metal's). No record holds
+    /// a state: a save reads each by the id the guest holds it under, and is refused for one it
+    /// holds no more, another state under the same id among them. Where rt makes no indirect
+    /// command buffer on the device, the test prints so and stops.
     #[test]
     fn indirect_commands_draw_with_their_own_states_on_vulkan() {
         let platform = RtPlatform::new();
@@ -6367,7 +6385,7 @@ mod tests {
             inherit_pipeline_state: false,
             ..inheriting
         };
-        assert_eq!(device.indirect_command_buffer_length(&own, 3), None);
+        assert!(device.indirect_command_buffer_length(&own, 3).is_some());
         assert!(
             device
                 .indirect_command_buffer_length(&inheriting, 3)
@@ -6501,6 +6519,29 @@ mod tests {
         encoded_by_cpu(icb, 0, [of(unflagged)]);
         assert_eq!(since(), [1, 1]);
         assert_eq!(drawn(alone(icb, 0, 1)), magenta);
+
+        // Command 0 draws with `blues`, command 1 with `every`, and command 2 was given none.
+        let live = |states: &[(u64, &RtObj<RtRenderPipeline>)]| {
+            for &(id, state) in states {
+                crate::rt_platform::fault::name_render_pipeline(state, id);
+            }
+            device.kept_commands(icb, &|id| {
+                let state = states.iter().find(|&&(live, _)| live == id);
+                state.map(|(_, state)| state.clone_ref())
+            })
+        };
+        let of_state = |first, pipeline| KeptCommands {
+            first,
+            count: 1,
+            pipeline,
+            draw: None,
+            strides: Vec::new(),
+            barrier: false,
+        };
+        let both = live(&[(7, every), (8, blues)]);
+        assert_eq!(both, Ok(vec![of_state(0, 8), of_state(1, 7)]));
+        assert!(live(&[(7, every)]).is_err(), "the guest let go of `blues`");
+        assert!(live(&[(7, every), (7, blues)]).is_err(), "one id, two states");
 
         // A copy of commands 0 and 1 over 1 and 2 of the other buffer; one into the inheriting
         // buffer, whose command draws as before.

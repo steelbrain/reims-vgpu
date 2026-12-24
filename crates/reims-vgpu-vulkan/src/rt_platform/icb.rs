@@ -25,11 +25,14 @@
 //! - **Its memory.** Its records lie in a block the host took for them where a VM can be suspended
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
-//!   the address of the device's zeros, which the host has rt take again too. No record holds a
-//!   command's own pipeline state or its vertex buffers' strides, which rt keeps on the CPU, so a
-//!   buffer of commands that set theirs, or that may bind a stride, lies in rt's own memory
-//!   everywhere, which no later process takes again: a VM isn't suspended while its guest holds
-//!   one. No record holds a command's barrier either, which a VM's suspend loses.
+//!   the address of the device's zeros, which the host has rt take again too.
+//! - **What no record holds** of a command rt keeps on the CPU: its own pipeline state, the
+//!   primitive type its draw names (with a strip's index type), its vertex buffers' strides and its
+//!   barrier. A save reads them with a copy of the records ([`kept`]), each state by the guest's id
+//!   it is tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
+//!   records' bytes, whose copy is of a command buffer committed after those calls and so replaces
+//!   what they wrote of the records. A command may hold a state its guest let go of, which nothing
+//!   makes again: that save is refused.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -105,8 +108,11 @@ use metal2vulkan::metal::PrimitiveType;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Platform;
-use crate::core::platform::icb::{IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand};
+use crate::core::platform::icb::{
+    IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand, KeptCommands, KeptDraw,
+};
 use crate::core::platform::made_again::take_place;
+use crate::core::platform::resource::Buffer as _;
 use crate::core::platform::types::NsRange;
 use crate::core::platform::values::IcbDesc;
 use crate::recorder::recorded;
@@ -116,7 +122,7 @@ use super::compute::small;
 use super::pipeline::next_identifier;
 use super::render::{indices, primitive};
 use super::unbuilt::{Unbuilt, refuse, rt_refused};
-use super::{RtBuffer, RtDevice, RtObj, RtPlatform};
+use super::{RtBuffer, RtDevice, RtObj, RtPlatform, RtRenderPipeline};
 
 /// The creator's selector.
 const MAKE: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
@@ -264,12 +270,9 @@ fn described(desc: &IcbDesc) -> rt::IndirectCommandBufferDescriptor {
 }
 
 /// The bytes the records of `max_count` commands of `desc` take in a block of the host's (rt's
-/// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer, and for one
-/// whose commands set their own pipeline states or may bind strides, which the records don't hold:
-/// its block's bytes wouldn't make it again.
+/// `indirect_command_buffer_size_and_align`); `None` where rt makes no such buffer.
 pub(super) fn length(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<u64> {
-    let kept_by_rt = !desc.inherit_pipeline_state || desc.support_dynamic_attribute_stride;
-    if desc.resource_index.is_some() || kept_by_rt {
+    if desc.resource_index.is_some() {
         return None;
     }
     let taken =
@@ -314,6 +317,208 @@ pub(super) fn make(device: &RtDevice, desc: &IcbDesc, max_count: u64) -> Option<
             None
         }
     }
+}
+
+/// The commands whose records one copy of a save's reads ([`kept`]): at most 2.3 MiB of them.
+const READ_AT_ONCE: u32 = 4096;
+
+/// What a refusal of rt's in [`kept`] is counted and told as.
+fn unread(error: rt::Error) -> String {
+    rt_refused("copy_indirect_commands_to_buffer", &error);
+    format!("an app's recorded GPU commands could not be read: {error}")
+}
+
+/// What a refusal of rt's in [`keep_again`] is counted and told as.
+fn unkept(error: rt::Error) -> String {
+    rt_refused("indirectRenderCommandAtIndex:", &error);
+    format!("an app's recorded GPU commands could not be set again: {error}")
+}
+
+/// Whether `state` is the state `live`, which the guest holds under the id both are tagged with:
+/// rt's clones of one state share its tag, and another state, one the guest held under the same id
+/// before, has its own. `live` has its tag back after; only a fault's report reads it meanwhile.
+fn is_live(live: &rt::RenderPipelineState, state: &rt::RenderPipelineState) -> bool {
+    let id = live.tag();
+    live.set_tag(!id);
+    let is = state.tag() == !id;
+    live.set_tag(id);
+    is
+}
+
+/// What the CPU set of `icb`'s commands that their records don't hold (the module's docs, "What no
+/// record holds"), in runs, for a save: read by copies of the records of [`READ_AT_ONCE`] commands
+/// each, waited for. `pipeline` answers the guest's live state of an id. Err: why it can't be
+/// saved.
+pub(super) fn kept(
+    device: &RtObj<RtDevice>,
+    icb: &RtObj<RtIcb>,
+    pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
+) -> Result<Vec<KeptCommands>, String> {
+    let size = icb.rt.size();
+    let length = icb.rt.records_length(size.min(READ_AT_ONCE));
+    let bytes = super::buffer::scratch_of_length(device, "newBufferWithLength:options:", length, 0)
+        .ok_or("the host has no memory to read an app's recorded GPU commands in")?;
+    let queue = device.rt().new_command_queue(1).map_err(unread)?;
+    let mut kept: Vec<KeptCommands> = Vec::new();
+    let mut first = 0;
+    while first < size {
+        let end = first.saturating_add(READ_AT_ONCE).min(size);
+        let cb = queue.command_buffer().map_err(unread)?;
+        let mut blit = cb.blit_command_encoder().map_err(unread)?;
+        let records = blit
+            .copy_indirect_commands_to_buffer(&icb.rt, first..end, bytes.rt(), 0)
+            .map_err(unread)?;
+        blit.end_encoding();
+        cb.commit().map_err(unread)?;
+        cb.wait_until_completed().map_err(unread)?;
+        if cb.status() != rt::CommandBufferStatus::Completed {
+            return Err(format!(
+                "a read of an app's recorded GPU commands ended with {:?}",
+                cb.error()
+            ));
+        }
+        let length = usize::try_from(records.length()).map_err(|e| e.to_string())?;
+        // SAFETY: a Shared buffer at least as long, whose one writer completed.
+        let read = unsafe { std::slice::from_raw_parts(bytes.contents().as_ptr::<u8>(), length) };
+        for (command, record) in (first..end).zip(records.commands(read).map_err(unread)?) {
+            let one = kept_of(command, &record, pipeline)?;
+            match kept.last_mut() {
+                Some(run) if run.first.saturating_add(run.count) == command && alike(run, &one) => {
+                    run.count = run.count.saturating_add(1);
+                }
+                _ if sets_nothing(&one) => {}
+                _ => kept.push(one),
+            }
+        }
+        first = end;
+    }
+    Ok(kept)
+}
+
+/// Whether the commands of `run` and `one` are set alike.
+fn alike(run: &KeptCommands, one: &KeptCommands) -> bool {
+    (run.pipeline, run.draw, run.barrier) == (one.pipeline, one.draw, one.barrier)
+        && run.strides == one.strides
+}
+
+/// Whether `one` says nothing of its command that a new buffer's doesn't.
+fn sets_nothing(one: &KeptCommands) -> bool {
+    one.pipeline == 0 && one.draw.is_none() && one.strides.is_empty() && !one.barrier
+}
+
+/// [`kept`]'s of command `command`, which `record` reads.
+fn kept_of(
+    command: u32,
+    record: &rt::CommandRecord,
+    pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
+) -> Result<KeptCommands, String> {
+    let id = match &record.render_pipeline_state {
+        None => 0,
+        Some(state) => {
+            let id = state.tag();
+            let live = pipeline(id).is_some_and(|live| is_live(live.rt(), state));
+            if !live {
+                return Err(
+                    "An app holds recorded GPU commands that draw with a render pipeline it has \
+                     let go of, which a resumed VM could not make again. Quit the app that draws \
+                     with them, such as a game, and suspend the VM again"
+                        .to_owned(),
+                );
+            }
+            id
+        }
+    };
+    let draw = match record.draw {
+        Some(rt::RecordedDraw::Primitives { primitive_type, .. }) => Some((primitive_type, None)),
+        Some(rt::RecordedDraw::IndexedPrimitives {
+            primitive_type,
+            index_type,
+            ..
+        }) => Some((primitive_type, Some(index_type.as_raw()))),
+        _ => None,
+    };
+    let draw = draw.filter(|&(primitive_type, _)| primitive_type != PrimitiveType::Triangle);
+    let strided = record.vertex_strides.iter().any(|&stride| stride != 0);
+    Ok(KeptCommands {
+        first: command,
+        count: 1,
+        pipeline: id,
+        draw: draw.map(|(primitive_type, index_type)| KeptDraw {
+            primitive_type: primitive_type.as_raw(),
+            index_type,
+        }),
+        strides: if strided {
+            record.vertex_strides.clone()
+        } else {
+            Vec::new()
+        },
+        barrier: record.barrier,
+    })
+}
+
+/// Sets `kept` of `icb`'s commands again (the module's docs, "What no record holds"). A primitive
+/// type is set by a draw of nothing, which the records' bytes replace. Err: what is refused.
+pub(super) fn keep_again(
+    device: &RtObj<RtDevice>,
+    icb: &RtObj<RtIcb>,
+    kept: &[KeptCommands],
+    pipeline: &dyn Fn(u64) -> Option<RtObj<RtRenderPipeline>>,
+) -> Result<(), String> {
+    let refused = |stopped: Stop| match stopped {
+        Stop::Rt(error) => unkept(error),
+        Stop::Metal(what) => format!("an app's recorded GPU commands name {what}"),
+        Stop::Unbuilt(_) | Stop::Skipped => {
+            "an app's recorded GPU commands could not be set again".to_owned()
+        }
+    };
+    let indexed = |run: &KeptCommands| run.draw.is_some_and(|draw| draw.index_type.is_some());
+    // The indices of a draw of none of them.
+    let none = if kept.iter().any(indexed) {
+        let made = super::buffer::scratch_of_length(device, "newBufferWithLength:options:", 4, 0);
+        Some(made.ok_or("the host has no memory to set an app's recorded GPU commands again")?)
+    } else {
+        None
+    };
+    for run in kept {
+        let state = match run.pipeline {
+            0 => None,
+            id => Some(pipeline(id).ok_or_else(|| {
+                format!("render pipeline {id:#x} of an app's recorded GPU commands is missing")
+            })?),
+        };
+        let draw = match run.draw {
+            None => None,
+            Some(draw) => {
+                let of = primitive(u64::from(draw.primitive_type)).map_err(refused)?;
+                Some((of, draw.index_type.map(u64::from).zip(none.as_ref())))
+            }
+        };
+        for index in run.first..run.first.saturating_add(run.count) {
+            let command = icb.rt.indirect_render_command(index).map_err(unkept)?;
+            if let Some(state) = &state {
+                (command.set_render_pipeline_state(state.rt())).map_err(unkept)?;
+            }
+            match draw {
+                None => {}
+                Some((of, None)) => command.draw_primitives(of, 0, 0, 0, 0).map_err(unkept)?,
+                Some((of, Some((ty, none)))) => {
+                    let none = indices(none, 0, ty).map_err(refused)?;
+                    (command.draw_indexed_primitives(of, 0, none, 0, 0, 0)).map_err(unkept)?;
+                }
+            }
+            for (slot, &stride) in (0..).zip(&run.strides) {
+                if stride != 0 {
+                    let stride = u64::from(stride);
+                    (command.set_vertex_buffer_with_attribute_stride(None, 0, stride, slot))
+                        .map_err(unkept)?;
+                }
+            }
+            if run.barrier {
+                command.set_barrier().map_err(unkept)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl IndirectCommandBuffer<RtPlatform> for RtObj<RtIcb> {

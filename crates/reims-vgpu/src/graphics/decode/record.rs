@@ -45,7 +45,8 @@
 //!
 //! **An indirect command buffer or a visible function table** lies in a block of the host's own,
 //! which the save writes and the load takes again ([`super::object_blocks`]); its bytes are the
-//! object's commands or entries, whoever wrote them.
+//! object's commands or entries, whoever wrote them, but for what the CPU set of a command that no
+//! byte of it holds, which goes with them ([`super::object_blocks::SavedKept`]).
 //!
 //! **A video session** is made again by its create, and then given what its next pictures predict
 //! from, the part of its stream it kept ([`super::GraphicsVideoSession::saved`]): a decoder's. An

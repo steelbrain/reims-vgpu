@@ -11,6 +11,34 @@
 use super::types::{MtlRegion, MtlSize};
 use super::{Handle, Platform};
 
+/// What the CPU set of `count` neighbouring commands of an indirect command buffer from `first`,
+/// each the same, that the bytes of the buffer's block don't hold: a save keeps it beside them
+/// ([`GpuDevice::kept_commands`](super::device::GpuDevice::kept_commands)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptCommands {
+    /// The first command.
+    pub first: u32,
+    /// The commands.
+    pub count: u32,
+    /// The guest's id of the render pipeline state each sets; 0 where it sets none.
+    pub pipeline: u64,
+    /// What each one's draw assembles, where that is no list of triangles.
+    pub draw: Option<KeptDraw>,
+    /// The strides its vertex buffers were bound with, by index; empty where each is 0.
+    pub strides: Vec<u32>,
+    /// Whether each has a barrier.
+    pub barrier: bool,
+}
+
+/// What a command's draw assembles ([`KeptCommands::draw`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptDraw {
+    /// The draw's `MTLPrimitiveType`.
+    pub primitive_type: u32,
+    /// An indexed draw's `MTLIndexType`.
+    pub index_type: Option<u32>,
+}
+
 /// `MTLIndirectCommandBuffer` (with `MTLIndirectCommandBufferSPI`).
 pub trait IndirectCommandBuffer<P: Platform>: Handle {
     /// sel: gpuResourceID

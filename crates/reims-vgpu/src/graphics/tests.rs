@@ -3403,16 +3403,26 @@ fn make_library(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest, obj_id
 /// A `RENDER_PIPELINE_CREATE` of pipeline `obj_id` from functions `vmain` and `fmain` of library
 /// `library`, colour attachment 0 BGRA8Unorm.
 fn render_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
+    render_pipeline_of(obj_id, [(library, "vmain"), (library, "fmain")], |_| {})
+}
+
+/// [`render_pipeline_create`]'s, from the vertex and the fragment function each of a library by its
+/// name, as `change` leaves its message.
+fn render_pipeline_of(
+    obj_id: u64,
+    [vertex, fragment]: [(u64, &str); 2],
+    change: impl FnOnce(&mut RgfxRenderPipelineCreate),
+) -> Vec<u8> {
     let head = size_of::<RgfxRenderPipelineCreate>() as u32;
-    let (vertex, fragment) = (b"vmain".as_slice(), b"fmain".as_slice());
+    let ((vertex_library, vertex), (fragment_library, fragment)) = (vertex, fragment);
     let mut colors = [RgfxColorAttachmentDesc::default(); 8];
     colors[0].pixel_format = 80;
     colors[0].write_mask = 0xf;
-    let m = RgfxRenderPipelineCreate {
+    let mut m = RgfxRenderPipelineCreate {
         header: RgfxMsgHeader::of(RGFX_CMD_RENDER_PIPELINE_CREATE, 0, 0),
         obj_id,
-        vertex_library_obj_id: library,
-        fragment_library_obj_id: library,
+        vertex_library_obj_id: vertex_library,
+        fragment_library_obj_id: fragment_library,
         vertex_name_offset: head,
         vertex_name_len: vertex.len() as u32,
         fragment_name_offset: head + vertex.len() as u32,
@@ -3422,9 +3432,10 @@ fn render_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
         colors,
         ..RgfxRenderPipelineCreate::default()
     };
+    change(&mut m);
     let mut bytes = m.as_bytes().to_vec();
-    bytes.extend_from_slice(vertex);
-    bytes.extend_from_slice(fragment);
+    bytes.extend_from_slice(vertex.as_bytes());
+    bytes.extend_from_slice(fragment.as_bytes());
     bytes.resize(bytes.len().next_multiple_of(8), 0);
     bytes
 }

@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use super::caps::{DeviceCaps, IdentityCaps};
 use super::host_range::HostRange;
+use super::icb::KeptCommands;
 use super::types::{ArgumentLayout, NsErrorText, PixelFormatInfo, SizeAndAlign};
 use super::values::{
     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
@@ -378,6 +379,30 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// such buffer or places none, whose memory is then its own.
     fn indirect_command_buffer_length(&self, _desc: &IcbDesc, _max_count: u64) -> Option<u64> {
         None
+    }
+    /// No Metal counterpart: what the CPU set of `icb`'s commands that the bytes of its block
+    /// don't hold, in runs of commands alike, in their order, those it set nothing of left out: for
+    /// a save of a device whose GPU work is done. `pipeline` answers the guest's live render
+    /// pipeline state of an id. Err, in words for the VM's user: why it can't be saved, a command
+    /// that sets a state the guest let go of among the reasons.
+    fn kept_commands(
+        &self,
+        _icb: &P::Icb,
+        _pipeline: &dyn Fn(u64) -> Option<P::RenderPipeline>,
+    ) -> Result<Vec<KeptCommands>, String> {
+        Ok(Vec::new())
+    }
+    /// No Metal counterpart: sets `kept` of `icb`'s commands again, as
+    /// [`kept_commands`](Self::kept_commands) read it of the buffer `icb` is made again of. The
+    /// block's bytes come after it: until then each command draws nothing. Err: what the platform
+    /// refused.
+    fn keep_commands_again(
+        &self,
+        _icb: &P::Icb,
+        _kept: &[KeptCommands],
+        _pipeline: &dyn Fn(u64) -> Option<P::RenderPipeline>,
+    ) -> Result<(), String> {
+        Ok(())
     }
     /// sel: newRenderPipelineStateWithDescriptor:error: — from a render pipeline descriptor
     /// made from `desc` (a raise from its colour attachment lookup comes first). No path reaches

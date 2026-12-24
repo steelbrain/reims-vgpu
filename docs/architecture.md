@@ -1007,6 +1007,10 @@ taken again at their addresses in another process.
   decode session keeps as it decodes (`reims-vgpu-video`'s `codec/kept.rs`), and not as the
   hardware's pictures. The session made again hands them to its decoder before its next picture
   (`graphics/video_host.rs`, "A session saved"). An encode session refuses the save.
+- **An indirect command buffer** is saved as its block's bytes and what the CPU set of its commands
+  that no byte holds: each one's own pipeline state, its draw's primitive type, its strides and its
+  barrier (`reims-vgpu-vulkan/src/rt_platform/icb.rs`, "What no record holds"). A load sets these
+  again ahead of the bytes.
 - **The load** goes into a device that has made nothing on the GPU yet (`loads_snapshot`). It takes
   every block and import at its address first, then makes the objects in the order they were first
   made, checks what each answers against what the guest read of the first one, and gives the bytes
@@ -1032,7 +1036,8 @@ taken again at their addresses in another process.
   passes on as its migration's error, and the VM runs on. What refuses a save is a driver that gives
   no block again at its address, a video encode session, a decode session whose stream has run past
   its bound (64 MiB) since the last picture a decoder can start at, an object in memory its app gave
-  back since, and work the guest still waits for.
+  back since, a command of an indirect command buffer that draws with a pipeline state its app has let
+  go of, and work the guest still waits for.
 
 15.2 and 15.4 are retired with the paravirtualized device's two-tier lifetimes and device state.
 

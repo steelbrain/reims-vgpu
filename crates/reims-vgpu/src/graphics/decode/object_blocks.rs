@@ -1,13 +1,17 @@
 //! The blocks the guest's indirect command buffers and visible function tables lie in, where a VM
 //! can be suspended ([`crate::pool::ObjectBlocks`]): taken as each is made, held by its entry, and
 //! saved with their bytes. An indirect command buffer's bytes are its commands, as the platform
-//! has them, and a table's its entries. What this decoder itself keeps of an indirect command
-//! buffer, the commands it drops ([`super::icb::Dropped`]), is saved beside them.
+//! has them, and a table's its entries. What the CPU set of a command that the bytes don't hold
+//! (its own pipeline state, its draw's primitive type, its strides and its barrier) is saved beside
+//! them ([`SavedKept`]), and so is what this decoder itself keeps of an indirect command buffer,
+//! the commands it drops ([`super::icb::Dropped`]).
 
 use std::sync::Arc;
 
-use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::icb::KeptCommands;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
+use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
 use super::{GraphicsDecoder, ObjHandle, context_of};
 use crate::graphics::snapshot::VgpuSnapshot;
@@ -23,6 +27,16 @@ pub(crate) struct SavedDropped {
     pub(crate) index: u64,
     /// Whether what its encode named was refused for memory.
     pub(crate) memory: bool,
+}
+
+/// What the CPU set of an indirect command buffer's commands that its bytes don't hold, as a
+/// snapshot carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SavedKept {
+    /// The indirect command buffer.
+    pub(crate) obj_id: u64,
+    /// In runs of commands alike.
+    pub(crate) kept: Vec<KeptCommands>,
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -99,6 +113,65 @@ impl<P: Platform> GraphicsDecoder<P> {
             });
         }
         saved
+    }
+
+    /// The live render pipeline state `obj_id`.
+    pub(crate) fn live_render_pipeline(&self, obj_id: u64) -> Option<P::RenderPipeline> {
+        let context = self.context_state(context_of(obj_id))?;
+        context.with_live(obj_id, |entry| match &entry.handle {
+            ObjHandle::RenderPipeline(state) => Some(state.clone_ref()),
+            _ => None,
+        })?
+    }
+
+    /// The live indirect command buffer `obj_id`.
+    pub(crate) fn live_icb(&self, obj_id: u64) -> Option<P::Icb> {
+        let context = self.context_state(context_of(obj_id))?;
+        context.with_live(obj_id, |entry| match &entry.handle {
+            ObjHandle::Icb(icb) => Some(icb.clone_ref()),
+            _ => None,
+        })?
+    }
+
+    /// What the CPU set of the live indirect command buffers' commands that their bytes don't hold,
+    /// by the buffers' ids, for a save of a quiesced device whose GPU work is done. Err: why it
+    /// can't be saved.
+    pub(crate) fn kept_commands(&self, device: &P::Device) -> Result<Vec<SavedKept>, String> {
+        let mut icbs = Vec::new();
+        for context in self.contexts_in_order() {
+            context.for_each_live(|obj_id, entry| {
+                if let ObjHandle::Icb(icb) = &entry.handle {
+                    icbs.push((obj_id, icb.clone_ref()));
+                }
+            });
+        }
+        icbs.sort_unstable_by_key(|&(obj_id, _)| obj_id);
+        let mut saved = Vec::new();
+        for (obj_id, icb) in icbs {
+            let kept = device.kept_commands(&icb, &|id| self.live_render_pipeline(id))?;
+            if !kept.is_empty() {
+                saved.push(SavedKept { obj_id, kept });
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Sets what `saved` holds of the indirect command buffers' commands again: once every object
+    /// is made again, and before their bytes are ([`Self::read_object_blocks`]).
+    pub(crate) fn keep_commands_again(
+        &self,
+        device: &P::Device,
+        saved: &[SavedKept],
+    ) -> Result<(), Refused> {
+        for one in saved {
+            let refused = |why| Refused::load(crate::Error::HostResources, why);
+            let icb = self.live_icb(one.obj_id).ok_or_else(|| {
+                refused(format!("indirect command buffer {:#x} was not made again", one.obj_id))
+            })?;
+            (device.keep_commands_again(&icb, &one.kept, &|id| self.live_render_pipeline(id)))
+                .map_err(refused)?;
+        }
+        Ok(())
     }
 
     /// The live indirect command buffer `obj_id` drops its command `index`, for the tests.

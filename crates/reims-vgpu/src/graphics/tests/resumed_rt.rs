@@ -3,13 +3,16 @@
 //! device goes before the next is made, as a QEMU ends before the one that resumes its VM starts;
 //! the guest's RAM stays, which a host saves itself. Each load runs on half the stack QEMU's has.
 
+use reims_vgpu_graphics::icb::*;
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, NsRange};
-use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc, ResolveDesc};
+use reims_vgpu_vulkan::core::platform::values::{
+    AttachmentDesc, RenderPassDesc, ResolveDesc, TextureDesc,
+};
 
 use super::records::managed_buffer;
 use super::*;
@@ -50,6 +53,38 @@ const CLEAR: ClearColor = ClearColor {
     alpha: 1.0,
 };
 const CLEARED: [u8; 4] = [0x99, 0x66, 0x33, 0xff];
+
+/// The objects of the tests of indirect commands: the libraries of [`VBUF`] and [`COLOR`], a
+/// pipeline that writes every channel and one that writes blue alone, and the indirect command
+/// buffer.
+const LIBRARIES: [u64; 2] = [PRIVATE + 10, PRIVATE + 11];
+const EVERY: u64 = PRIVATE + 12;
+const BLUES: u64 = PRIVATE + 13;
+const ICB: u64 = PRIVATE + 14;
+
+/// `render_vbuf`, which takes each vertex's position from vertex buffer 0 and its colour from
+/// buffer 1, and `render_color`, which returns that colour.
+const VBUF: &[u8] = include_bytes!("../../../../../tests/shaders/render_vbuf.metallib");
+const COLOR: &[u8] = include_bytes!("../../../../../tests/shaders/render_color.metallib");
+
+/// What the indirect commands read of the Private buffer: a line through the second of a target's
+/// four rows of texels, one through its third, a triangle over all of it, and the colours green and
+/// blue; and, at [`INDICES`], the 16-bit indices 0 and 1.
+const SCENE: [[f32; 4]; 9] = [
+    [-1.5, 0.25, 0.0, 1.0],
+    [1.5, 0.25, 0.0, 1.0],
+    [-1.5, -0.25, 0.0, 1.0],
+    [1.5, -0.25, 0.0, 1.0],
+    [-1.0, -1.0, 0.0, 1.0],
+    [3.0, -1.0, 0.0, 1.0],
+    [-1.0, 3.0, 0.0, 1.0],
+    [0.0, 1.0, 0.0, 1.0],
+    [0.0, 0.0, 1.0, 1.0],
+];
+/// The places of the colours in [`SCENE`].
+const GREEN: usize = 7;
+const BLUE: usize = 8;
+const INDICES: u64 = 0x200;
 
 /// The bytes of the region the guest wrote its blocks' runs in, by their offset.
 const RUNS: (u64, usize) = (SURFACE_BLOCK, SURFACE_BLOCK_SIZE as usize);
@@ -124,6 +159,48 @@ impl Vm {
             guest,
             pieces,
         }
+    }
+
+    /// A device over the guest's RAM `ram` whose driver took what a VM that can be suspended takes
+    /// and started it: with the features it took, and whether the device takes an import again at
+    /// its address. `None`, saying so, on one that gives no address again, where no VM is
+    /// suspended.
+    fn begun(ram: &guest_ram::Ram) -> Option<(Vm, u64, bool)> {
+        let mut vm = Vm::made(ram, false);
+        let gpu = vm.platform.metal_device(None).unwrap();
+        println!("rt's device: {}", gpu.facts().name);
+        if !gpu.rt().buffer_device_address_capture_replay() || !cfg!(target_os = "linux") {
+            println!("the device gives no address again; unchecked");
+            return None;
+        }
+        let takes_imports = takes_imports(gpu.rt());
+        println!("it takes an import again at its address: {takes_imports}");
+        drop(gpu);
+        let offered = [RGFX_REG_FEATURES_LO, RGFX_REG_FEATURES_HI];
+        let offered = offered.map(|register| vm.device.mmio_read(register.into()));
+        let wanted = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE)
+            | RGFX_FEATURE_PRIVATE_BLOCKS
+            | RGFX_FEATURE_IMPORT_ADDRESSES
+            | RGFX_FEATURE_POOL
+            | RGFX_FEATURE_POOL_ADDRESSES
+            | RGFX_FEATURE_MANAGED_AT_COPY
+            | if takes_imports {
+                0
+            } else {
+                u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER)
+            }
+            | RGFX_FEATURE_PAGES_16K;
+        let taken = wanted & (u64::from(offered[1]) << 32 | u64::from(offered[0]));
+        (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
+        (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
+        // The take of `POOL` asks for the headroom's pieces, which the save then holds.
+        assert_ne!(taken & RGFX_FEATURE_POOL, 0, "the pool is offered");
+        for _ in 0..HEADROOM / BLOCK_LEN {
+            let piece = vm.pieces.recv_timeout(Duration::from_secs(10)).unwrap();
+            vm.device.pool_added(piece).unwrap();
+        }
+        (vm.device).mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+        Some((vm, taken, takes_imports))
     }
 
     fn send(&mut self, message: Vec<u8>) {
@@ -263,6 +340,173 @@ impl Vm {
             .to_vec()
     }
 
+    /// Writes `bytes` to buffer `obj_id` from `offset` on, on the GPU.
+    fn write(&self, obj_id: u64, offset: u64, bytes: &[u8]) {
+        let gpu = self.platform.metal_device(None).unwrap();
+        let from = gpu.new_buffer_of_length(bytes.len() as u64, 0).unwrap();
+        // SAFETY: a Shared buffer as long as `bytes`, which nothing reads before the blit below.
+        unsafe {
+            let at = from.contents().as_ptr::<u8>();
+            at.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        }
+        self.blit(vec![BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&from),
+            source_offset: 0,
+            destination_buffer: Some(&self.buffer(obj_id)),
+            destination_offset: offset,
+            size: bytes.len() as u64,
+        }]);
+    }
+
+    /// Makes render pipeline `obj_id` of the libraries [`LIBRARIES`], which commands may name and
+    /// which writes the channels `write_mask` names of an RGBA8Unorm target.
+    fn pipeline(&mut self, obj_id: u64, write_mask: u32) {
+        let [vertex, fragment] = LIBRARIES;
+        let functions = [(vertex, "render_vbuf"), (fragment, "render_color")];
+        self.send(render_pipeline_of(obj_id, functions, |m| {
+            m.colors[0].pixel_format = 70;
+            m.colors[0].write_mask = write_mask;
+            m.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED | RGFX_RENDER_PIPELINE_SUPPORT_ICB;
+        }));
+        expect_reflection(&mut self.guest, obj_id, RGFX_PIPELINE_OK);
+    }
+
+    /// Makes what the tests' indirect commands draw with: the scene ([`SCENE`]) in the Private
+    /// buffer, the libraries, and the pipelines [`EVERY`] and [`BLUES`]; then the indirect command
+    /// buffer [`ICB`] of `flags`, of plain and indexed draws. False, saying so, where the GPU makes
+    /// none.
+    fn draws_indirectly(&mut self, flags: u32) -> bool {
+        self.send(resource_id_chunk(1, 0));
+        self.send(private_take(1, 0x1_0000));
+        let (status, block, _) = private_block(&mut self.guest);
+        assert_eq!(status, RGFX_STATUS_OK);
+        self.send(private_buffer_at(PRIVATE, block, LENGTH));
+        self.settled();
+        let floats = SCENE.as_flattened().iter().flat_map(|v| v.to_le_bytes());
+        self.write(PRIVATE, 0, &floats.collect::<Vec<u8>>());
+        self.write(PRIVATE, INDICES, &[0, 0, 1, 0]);
+        for (library, bytes) in LIBRARIES.into_iter().zip([VBUF, COLOR]) {
+            let create = keyed_library_create(library, bytes, None);
+            let status = answered(&self.device, &mut self.guest, create);
+            assert_eq!(status, RGFX_STATUS_OK);
+        }
+        self.pipeline(EVERY, 0xf);
+        self.pipeline(BLUES, 2);
+        let create = RgfxIcbCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_CREATE, 0, 0),
+            obj_id: ICB,
+            max_command_count: 3,
+            command_types: 3,
+            flags,
+            max_vertex_buffer_bind_count: 2,
+            ..RgfxIcbCreate::default()
+        };
+        self.send(create.as_bytes().to_vec());
+        let made = next_event(&mut self.guest, RGFX_EVT_ICB_STATE);
+        let made = RgfxIcbState::read_from_bytes(&made).unwrap();
+        if made.status != RGFX_STATUS_OK {
+            println!("the device makes no indirect command buffer; unchecked");
+        }
+        made.status == RGFX_STATUS_OK
+    }
+
+    /// Encodes command `index` of [`ICB`] by the CPU: with pipeline `pipeline`, where it is not 0,
+    /// the positions from [`SCENE`]'s `first` on, the colour at its `color`, and `draw`, a draw's
+    /// op and body; behind a barrier where `barrier`.
+    fn encodes(
+        &mut self,
+        index: u32,
+        (pipeline, first, color): (u64, usize, usize),
+        (op, draw): (u16, &[u8]),
+        barrier: bool,
+    ) {
+        let record = |op, body: &[u8]| {
+            let head = RgfxIcbRecord {
+                op,
+                size: (size_of::<RgfxIcbRecord>() + body.len()) as u16,
+                command_index: index,
+            };
+            [head.as_bytes(), body].concat()
+        };
+        let bound = |index, at: usize| {
+            let buffer = RgfxIcbBuffer {
+                obj_id: PRIVATE,
+                offset: 16 * at as u64,
+                index,
+                reserved_14: 0,
+            };
+            record(RGFX_ICB_OP_VERTEX_BUFFER, buffer.as_bytes())
+        };
+        let mut records = vec![bound(0, first), bound(1, color), record(op, draw)];
+        if pipeline != 0 {
+            let of = RgfxIcbObject { obj_id: pipeline };
+            records.push(record(RGFX_ICB_OP_RENDER_PIPELINE, of.as_bytes()));
+        }
+        if barrier {
+            records.push(record(RGFX_ICB_OP_RENDER_SET_BARRIER, &[]));
+        }
+        let write = RgfxIcbWrite {
+            header: RgfxMsgHeader::of(RGFX_CMD_ICB_WRITE, 0, 0),
+            obj_id: ICB,
+        };
+        self.send([write.as_bytes(), &records.concat()].concat());
+        self.settled();
+    }
+
+    /// The rows of a target of 4 by 4 texels, cleared to opaque red, once a render pass executed
+    /// the commands of [`ICB`], with pipeline `pipeline` set in it where it is not 0: each row's
+    /// one colour.
+    fn executed(&self, pipeline: u64) -> [[u8; 4]; 4] {
+        let gpu = self.platform.metal_device(None).unwrap();
+        let target = gpu.new_texture(&self.platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.unwrap();
+        let (icb, state) = {
+            let decoder = self.device.control.decoder();
+            let state = decoder.live_render_pipeline(pipeline);
+            (decoder.live_icb(ICB).unwrap(), state)
+        };
+        assert_eq!(state.is_some(), pipeline != 0);
+        let queue = gpu.new_command_queue().unwrap();
+        let cb = queue.command_buffer().unwrap();
+        let red = ClearColor {
+            red: 1.0,
+            alpha: 1.0,
+            ..ClearColor::default()
+        };
+        let pass = RenderPassDesc::of_color(AttachmentDesc {
+            load_action: 2,
+            clear: red,
+            ..AttachmentDesc::color(&target)
+        });
+        let pass = cb.render_encoder(&pass).unwrap();
+        if let Some(state) = &state {
+            let set = RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(state),
+            };
+            pass.encode(set).go_on();
+        }
+        let execute = RenderCmd::ExecuteCommandsInBuffer {
+            indirect_command_buffer: &icb,
+            execution_range: NsRange::new(0, 3),
+        };
+        pass.encode(execute).go_on();
+        pass.encode(RenderCmd::EndEncoding).go_on();
+        cb.commit().unwrap();
+        cb.wait_until_completed();
+        assert_eq!(cb.error(), None);
+        let mut texels = [[[0; 4]; 4]; 4];
+        target.read_pixels(texels.as_flattened_mut().as_flattened_mut(), 16);
+        texels.map(|row| {
+            assert_eq!(row, [row[0]; 4], "{texels:?}");
+            row[0]
+        })
+    }
+
     /// The GPU addresses of the buffers.
     fn addresses(&self) -> [Option<u64>; 3] {
         [PRIVATE, SHARED, MANAGED].map(|obj_id| self.device.decoder_gpu_address(obj_id))
@@ -338,40 +582,9 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let cpu =
         || unsafe { std::slice::from_raw_parts_mut(ram.at.add(page as usize), 2 * page as usize) };
     cpu().fill(0x11);
-    let mut vm = Vm::made(&ram, false);
-    let gpu = vm.platform.metal_device(None).unwrap();
-    println!("rt's device: {}", gpu.facts().name);
-    if !gpu.rt().buffer_device_address_capture_replay() || !cfg!(target_os = "linux") {
-        println!("the device gives no address again; unchecked");
+    let Some((mut vm, taken, takes_imports)) = Vm::begun(&ram) else {
         return;
-    }
-    let takes_imports = takes_imports(gpu.rt());
-    println!("it takes an import again at its address: {takes_imports}");
-    drop(gpu);
-    let offered = [RGFX_REG_FEATURES_LO, RGFX_REG_FEATURES_HI];
-    let offered = offered.map(|register| vm.device.mmio_read(register.into()));
-    let wanted = u64::from(RGFX_FEATURE_SURFACE_PAGES | RGFX_FEATURE_SURFACE_CACHE)
-        | RGFX_FEATURE_PRIVATE_BLOCKS
-        | RGFX_FEATURE_IMPORT_ADDRESSES
-        | RGFX_FEATURE_POOL
-        | RGFX_FEATURE_POOL_ADDRESSES
-        | RGFX_FEATURE_MANAGED_AT_COPY
-        | if takes_imports {
-            0
-        } else {
-            u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER)
-        }
-        | RGFX_FEATURE_PAGES_16K;
-    let taken = wanted & (u64::from(offered[1]) << 32 | u64::from(offered[0]));
-    (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), taken as u32);
-    (vm.device).mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (taken >> 32) as u32);
-    // The take of `POOL` asks for the headroom's pieces, which the save then holds.
-    assert_ne!(taken & RGFX_FEATURE_POOL, 0, "the pool is offered");
-    for _ in 0..HEADROOM / BLOCK_LEN {
-        let piece = vm.pieces.recv_timeout(Duration::from_secs(10)).unwrap();
-        vm.device.pool_added(piece).unwrap();
-    }
-    (vm.device).mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    };
 
     vm.send(resource_id_chunk(1, 0));
     vm.send(private_take(1, 0x1_0000));
@@ -507,4 +720,107 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     if !one {
         assert_eq!(vm.read(UNWRITTEN, LENGTH), cpu()[..LENGTH as usize]);
     }
+}
+
+/// The body of a plain draw of `count` vertices as `MTLPrimitiveType` `primitive_type`.
+fn plain_draw(primitive_type: u32, count: u32) -> RgfxIcbDraw {
+    RgfxIcbDraw {
+        primitive_type,
+        vertex_count: count,
+        instance_count: 1,
+        ..RgfxIcbDraw::default()
+    }
+}
+
+/// The RAM of a test that uses none of it: the pool's headroom, which bounds the pool's range.
+fn unused_ram() -> guest_ram::Ram {
+    guest_ram::guest_ram(2 * HEADROOM, false)
+}
+
+/// On the Vulkan platform, the commands of an indirect command buffer that inherits its pipeline
+/// state draw after a VM's resume what they drew before: the lines of a plain and of an indexed
+/// draw stay lines, and the barrier of the second is kept, and so again after the resumed VM is
+/// suspended. Nothing is checked on a device that gives no address again, or that makes no such
+/// buffer.
+#[test]
+fn on_vulkan_a_resumed_guest_s_indirect_lines_are_lines() {
+    let ram = unused_ram();
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    if !vm.draws_indirectly(RGFX_ICB_INHERIT_PIPELINE_STATE) {
+        return;
+    }
+    let line = plain_draw(1, 2);
+    vm.encodes(0, (0, 0, GREEN), (RGFX_ICB_OP_DRAW, line.as_bytes()), false);
+    let indexed = RgfxIcbDrawIndexed {
+        primitive_type: 1,
+        index_count: 2,
+        index_type: 0,
+        instance_count: 1,
+        index_buffer_obj_id: PRIVATE,
+        index_buffer_offset: INDICES,
+        ..RgfxIcbDrawIndexed::default()
+    };
+    let indexed = (RGFX_ICB_OP_DRAW_INDEXED, indexed.as_bytes());
+    vm.encodes(1, (0, 2, BLUE), indexed, true);
+    let rows = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 0, 0, 255],
+    ];
+    assert_eq!(vm.executed(EVERY), rows);
+    let kept = |vm: &Vm| header_of(&saved(&vm.device).unwrap()).kept_commands;
+    let before = kept(&vm);
+    let barriers: Vec<_> = (before[0].kept.iter())
+        .map(|run| (run.first, run.count, run.barrier))
+        .collect();
+    assert_eq!(barriers, [(0, 1, false), (1, 1, true)]);
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(vm.executed(EVERY), rows);
+        assert_eq!(kept(&vm), before);
+    }
+}
+
+/// On the Vulkan platform, the commands of an indirect command buffer that set their own pipeline
+/// states draw with them after a VM's resume, a triangle and then a strip of lines over it, in an
+/// encoder with none set. A command that holds a state its guest let go of refuses the save, also
+/// once the guest gave the state's id to another; with the buffer gone the VM is suspended again.
+/// Nothing is checked on a device that gives no address again, or that makes no such buffer.
+#[test]
+fn on_vulkan_a_resumed_guest_s_indirect_commands_draw_with_their_own_states() {
+    let ram = unused_ram();
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    if !vm.draws_indirectly(0) {
+        return;
+    }
+    let (triangle, strip) = (plain_draw(3, 3), plain_draw(2, 2));
+    let triangle = (RGFX_ICB_OP_DRAW, triangle.as_bytes());
+    vm.encodes(0, (EVERY, 4, GREEN), triangle, false);
+    let strip = (RGFX_ICB_OP_DRAW, strip.as_bytes());
+    vm.encodes(2, (BLUES, 0, BLUE), strip, true);
+    let mut rows = [[0, 255, 0, 255]; 4];
+    rows[1] = [0, 255, 255, 255];
+    assert_eq!(vm.executed(0), rows);
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(vm.executed(0), rows);
+    }
+
+    let refused = |vm: &Vm| {
+        let refused = saved(&vm.device).unwrap_err();
+        assert!(refused.why().contains("let go of"), "{}", refused.why());
+    };
+    vm.send(object_destroy(BLUES));
+    vm.settled();
+    refused(&vm);
+    vm.pipeline(BLUES, 2);
+    refused(&vm);
+    vm.send(object_destroy(ICB));
+    vm.settled();
+    vm.resumed(&ram);
 }

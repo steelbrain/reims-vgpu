@@ -23,6 +23,7 @@ use reims_vgpu_graphics::wire::{
     RgfxSurfacePagesLayout, RgfxTextureDescriptor,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::icb::{KeptCommands, KeptDraw};
 use reims_vgpu_vulkan::core::platform::made_again::{ImportCapture, Number};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::texture_contents::ContentsInfo;
@@ -37,7 +38,7 @@ use crate::refused::Refused;
 use crate::snapshot_bytes::{Reader, Writer, damaged};
 
 use super::color::{self, ColorStaging, DisplayColor, Table};
-use super::decode::object_blocks::SavedDropped;
+use super::decode::object_blocks::{SavedDropped, SavedKept};
 use super::decode::record::{Holds, TextureHeld};
 use super::decode::shared_textures::SavedStorage;
 use super::decode::shares::{SavedHolder, SavedShare};
@@ -47,7 +48,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 13;
+pub(crate) const SNAPSHOT_VERSION: u32 = 14;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -198,6 +199,8 @@ pub(crate) struct VgpuSnapshot {
     pub(crate) command_zeros: Option<BlockCapture>,
     /// The commands the decoder drops of the indirect command buffers.
     pub(crate) dropped_commands: Vec<SavedDropped>,
+    /// What the CPU set of the indirect command buffers' commands that their bytes don't hold.
+    pub(crate) kept_commands: Vec<SavedKept>,
     /// The `uniqueIdentifier` the next pipeline state takes: those below are the guest's.
     pub(crate) next_identifier: u64,
     /// What each display shows, display `i`'s at index `i`.
@@ -378,6 +381,26 @@ impl<'a> Dec<'a> {
             _ => None,
         }
     }
+    fn kept(&mut self) -> Option<KeptCommands> {
+        Some(KeptCommands {
+            first: self.u32()?,
+            count: self.u32()?,
+            pipeline: self.u64()?,
+            draw: match self.flag()? {
+                false => None,
+                true => {
+                    let primitive_type = self.u32()?;
+                    let (indexed, index_type) = (self.flag()?, self.u32()?);
+                    Some(KeptDraw {
+                        primitive_type,
+                        index_type: indexed.then_some(index_type),
+                    })
+                }
+            },
+            strides: self.read_vec(4, Dec::u32)?,
+            barrier: self.flag()?,
+        })
+    }
     fn entries(&mut self) -> Option<Vec<[f32; 4]>> {
         self.read_vec(16, |d| {
             let [x, y, z, w] = [d.u32()?, d.u32()?, d.u32()?, d.u32()?];
@@ -485,6 +508,13 @@ impl VgpuSnapshot {
         let mut held = (contents)
             .chain(self.object_blocks.iter().map(|one| one.obj_id))
             .chain(self.dropped_commands.iter().map(|one| one.obj_id))
+            .chain(self.kept_commands.iter().map(|one| one.obj_id))
+            .chain(
+                (self.kept_commands.iter())
+                    .flat_map(|one| &one.kept)
+                    .map(|kept| kept.pipeline)
+                    .filter(|&pipeline| pipeline != 0),
+            )
             .chain(
                 self.shares
                     .iter()
@@ -705,6 +735,22 @@ impl VgpuSnapshot {
             e.u64(one.obj_id);
             e.u64(one.index);
             e.u8(u8::from(one.memory));
+        });
+        e.list(&self.kept_commands, |e, one| {
+            e.u64(one.obj_id);
+            e.list(&one.kept, |e, kept| {
+                e.u32(kept.first);
+                e.u32(kept.count);
+                e.u64(kept.pipeline);
+                e.u8(u8::from(kept.draw.is_some()));
+                if let Some(draw) = kept.draw {
+                    e.u32(draw.primitive_type);
+                    e.u8(u8::from(draw.index_type.is_some()));
+                    e.u32(draw.index_type.unwrap_or(0));
+                }
+                e.list(&kept.strides, |e, &stride| e.u32(stride));
+                e.u8(u8::from(kept.barrier));
+            });
         });
         e.u64(self.next_identifier);
 
@@ -929,6 +975,12 @@ impl VgpuSnapshot {
                 memory: d.flag()?,
             })
         })?;
+        let kept_commands = d.read_vec(12, |d| {
+            Some(SavedKept {
+                obj_id: d.u64()?,
+                kept: d.read_vec(22, Dec::kept)?,
+            })
+        })?;
         let next_identifier = d.u64()?;
 
         let displays = d.read_vec(16, Dec::display)?;
@@ -959,6 +1011,7 @@ impl VgpuSnapshot {
             object_blocks,
             command_zeros,
             dropped_commands,
+            kept_commands,
             next_identifier,
             displays,
             live_values,
@@ -1076,6 +1129,7 @@ mod tests {
             object_blocks: Vec::new(),
             command_zeros: None,
             dropped_commands: Vec::new(),
+            kept_commands: Vec::new(),
             next_identifier: 0,
             displays: Vec::new(),
             live_values: LiveValues::default(),
@@ -1091,10 +1145,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 158);
+        assert_eq!(encoded.len(), 162);
         for offset in [
-            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 122, 134,
-            138, 142, 146, 150, 154,
+            12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 122, 126,
+            138, 142, 146, 150, 154, 158,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1245,6 +1299,28 @@ mod tests {
         held.texture_contents = vec![(Holds::Texture(4), None)];
         assert!(whole(&held).unwrap_err().contains("no object 0x4"));
 
+        let mut held = snap(vec![made(1, &[]), made(2, &[])]);
+        let kept = |obj_id, pipeline| {
+            let run = KeptCommands {
+                first: 0,
+                count: 1,
+                pipeline,
+                draw: None,
+                strides: Vec::new(),
+                barrier: true,
+            };
+            SavedKept {
+                obj_id,
+                kept: vec![run],
+            }
+        };
+        held.kept_commands = vec![kept(1, 0), kept(1, 2)];
+        assert_eq!(whole(&held), Ok(()));
+        for bad in [kept(4, 0), kept(1, 4)] {
+            held.kept_commands = vec![bad];
+            assert!(whole(&held).unwrap_err().contains("no object 0x4"));
+        }
+
         let mut damaged = snap(Vec::new());
         damaged.device_snapshot.push(0);
         assert!(whole(&damaged).is_err());
@@ -1307,6 +1383,28 @@ mod tests {
             index: 3,
             memory: true,
         }];
+        let plain = KeptCommands {
+            first: 2,
+            count: 5,
+            pipeline: 0,
+            draw: None,
+            strides: Vec::new(),
+            barrier: true,
+        };
+        let lines = |index_type| KeptCommands {
+            pipeline: 8,
+            draw: Some(KeptDraw {
+                primitive_type: 2,
+                index_type,
+            }),
+            strides: vec![0, 12],
+            barrier: false,
+            ..plain.clone()
+        };
+        snap.kept_commands = vec![SavedKept {
+            obj_id: 9,
+            kept: vec![plain.clone(), lines(None), lines(Some(0)), lines(Some(1))],
+        }];
         snap.next_identifier = 77;
         snap.libraries = vec![SavedLibrary(vec![1, 2, 3])];
         snap.shares = vec![SavedShare {
@@ -1368,6 +1466,7 @@ mod tests {
         assert_eq!(read.object_blocks, snap.object_blocks);
         assert_eq!(read.command_zeros, Some(capture));
         assert_eq!(read.dropped_commands, snap.dropped_commands);
+        assert_eq!(read.kept_commands, snap.kept_commands);
         assert_eq!(read.next_identifier, 77);
 
         let library = Replay::Library { at: 1, key: None };
