@@ -1125,8 +1125,10 @@ It was built in stages, which the sections are named after:
       `AllowFrameReordering` says: AppleGVA's H.264 encoder then plans no B
       pictures, as on the iMac Pro and the 2019 Mac Pro. On a Radeon 780M and
       an RX 7900 XTX that gave 0.2 dB less to 1.3 dB more at a bitrate, and
-      0.5 dB less for a fast film of 1280x720 at 1.5 Mbit/s (**measured**,
-      macOS 26.7.2 guest, against "built in", 2026-12-24). On a host that
+      0.5 dB less for a fast film of 1280x720 at 1.5 Mbit/s. On an RTX 5080
+      it gave film 0.23 dB less to 0.03 dB more, at up to 1.3% fewer bytes,
+      and a desktop with text 1.6 to 3.7 dB more (**measured**, macOS 26.7.2
+      guest, against "built in", 2026-12-24). On a host that
       encodes no ordinary H.264, as a Windows one without NVENC, the device
       stays "built in" (`place_built_in`): macOS codes those sessions in its
       own software, which takes 2vuy as it is. An arm64 guest's
