@@ -70,6 +70,7 @@ IOReturn ReimsWlanInterface::getHW_SUPPORTED_CHANNELS(apple80211_sup_channel_dat
 	return kIOReturnSuccess;
 }
 
+#if RWLN_MACOS >= 15
 // Not asked of on macOS 15 (ReimsWlan.cpp's taken()), whose block is not known here.
 IOReturn ReimsWlanInterface::getWCL_CHANNELS_INFO(apple80211ChannelInfo *data)
 {
@@ -79,6 +80,7 @@ IOReturn ReimsWlanInterface::getWCL_CHANNELS_INFO(apple80211ChannelInfo *data)
 	rwlnPutCoreChannels(data);
 	return kIOReturnSuccess;
 }
+#endif
 
 IOReturn ReimsWlanInterface::getHW_ADDR(apple80211_hw_mac_address *data)
 {
