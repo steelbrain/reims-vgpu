@@ -1943,6 +1943,24 @@ RGFX_ANSWERS(BOOL, rgfxAppleRules, YES)
 	return _caps.valid() && _caps.supportsSampleCount(static_cast<uint32_t>(sampleCount));
 }
 
+// Where a pass of `count` samples that sets no positions has them, sample i at i. They are Metal's
+// (measured: the M3 Max at 1, 2 and 4 samples, tools/samplepos_probe.m, and the AMD 5300M at 8), and
+// where the host draws, whose GPU has Vulkan's standard sample locations, the same ones. A count the
+// device makes no texture of writes nothing: Metal's own devices end the process there.
+- (void)getDefaultSamplePositions:(MTLSamplePosition *)positions count:(NSUInteger)count
+{
+	static const MTLSamplePosition kOne[] = {{0.5f, 0.5f}};
+	static const MTLSamplePosition kTwo[] = {{0.75f, 0.75f}, {0.25f, 0.25f}};
+	static const MTLSamplePosition kFour[] = {{0.375f, 0.125f}, {0.875f, 0.375f}, {0.125f, 0.625f}, {0.625f, 0.875f}};
+	static const MTLSamplePosition kEight[] = {{0.5625f, 0.3125f}, {0.4375f, 0.6875f}, {0.8125f, 0.5625f},
+	                                           {0.3125f, 0.1875f}, {0.1875f, 0.8125f}, {0.0625f, 0.4375f},
+	                                           {0.6875f, 0.9375f}, {0.9375f, 0.0625f}};
+	if (positions == nullptr || ![self supportsTextureSampleCount:count])
+		return;
+	const MTLSamplePosition *from = count == 1 ? kOne : count == 2 ? kTwo : count == 4 ? kFour : kEight;
+	std::copy_n(from, count, positions);
+}
+
 // --- MTLDeviceSPI (overridden; forward-declared in RgfxMetalPrivate.h) --------
 
 RGFX_ANSWERS(NSUInteger, maxVertexSamplers,

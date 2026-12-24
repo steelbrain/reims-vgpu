@@ -19,7 +19,8 @@
 // device's nil, as the x86 Macs answer (measured: macOS 26.7.1, the AMD Radeon Pro 5300M and the
 // Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
 // (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
-// (checkName), and the other name MPS's code gets (checkMpsName); and that each call Metal's device ends the process at for its argument
+// (checkName), and the other name MPS's code gets (checkMpsName); its default sample positions
+// (checkSamplePositions); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
@@ -40,6 +41,7 @@
 #include <unistd.h>
 
 #include <string>
+#include <vector>
 
 extern char **environ;
 
@@ -308,6 +310,61 @@ void checkName(Class device, const char *bundle)
 	}
 }
 
+// The device's default sample positions (src/RgfxMetalDevice.mm), of its own and not its base's: at
+// each sample count its caps hold, Metal's (measured: the M3 Max at 1, 2 and 4 samples, the AMD
+// 5300M at 8), with nothing written past them; at a count they do not hold, nothing written. The
+// device is made as checkName's is.
+void checkSamplePositions(Class device, const char *bundle)
+{
+	struct Position {
+		float x, y;
+	};
+	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto load = image ? reinterpret_cast<Load>(dlsym(image, "_ZN8RgfxCaps4loadERK14RgfxDeviceInfo")) : nullptr;
+	SEL ask = sel_registerName("getDefaultSamplePositions:count:");
+	Method mine = class_getInstanceMethod(device, ask), base = class_getInstanceMethod(class_getSuperclass(device), ask);
+	if (load == nullptr || mine == nullptr ||
+	    (base != nullptr && method_getImplementation(mine) == method_getImplementation(base))) {
+		fail(@"the bundle exports no RgfxCaps::load, or the device leaves getDefaultSamplePositions:count: to its base");
+		return;
+	}
+	id d = ((id(*)(id, SEL))objc_msgSend)((id)device, sel_registerName("alloc"));
+	void *caps = const_cast<void *>(((const void *(*)(id, SEL))objc_msgSend)(d, sel_registerName("caps")));
+	const std::vector<Position> wants[] = {
+	    {{0.5f, 0.5f}},
+	    {{0.75f, 0.75f}, {0.25f, 0.25f}},
+	    {{0.375f, 0.125f}, {0.875f, 0.375f}, {0.125f, 0.625f}, {0.625f, 0.875f}},
+	    {{0.5625f, 0.3125f}, {0.4375f, 0.6875f}, {0.8125f, 0.5625f}, {0.3125f, 0.1875f},
+	     {0.1875f, 0.8125f}, {0.0625f, 0.4375f}, {0.6875f, 0.9375f}, {0.9375f, 0.0625f}},
+	};
+	const Position unwritten = {-1.0f, -1.0f};
+	for (const bool eight : {true, false}) {
+		static RgfxDeviceInfo info;
+		memset(&info, 0, sizeof(info));
+		info.version = RGFX_DEVICE_INFO_VERSION;
+		for (int i = 0; i < 4; i++)
+			info.sample_counts[i] = i < 3 || eight;
+		if (!load(caps, info)) {
+			fail(@"RgfxCaps::load refused a device info of sample counts");
+			return;
+		}
+		for (NSUInteger count = 0; count <= 9; count++) {
+			std::vector<Position> want, got(10, unwritten);
+			for (const auto &w : wants)
+				if (w.size() == count && (count < 8 || eight))
+					want = w;
+			want.resize(10, unwritten);
+			((void (*)(id, SEL, Position *, NSUInteger))objc_msgSend)(d, ask, got.data(), count);
+			for (size_t i = 0; i < got.size(); i++)
+				if (got[i].x != want[i].x || got[i].y != want[i].y)
+					fail([NSString stringWithFormat:@"getDefaultSamplePositions: of %lu samples answers (%g, %g) at %zu "
+					                                @"(want (%g, %g))",
+					                                (unsigned long)count, got[i].x, got[i].y, i, want[i].x, want[i].y]);
+		}
+	}
+}
+
 // The device's name for MPS's code (src/RgfxMpsCaller.hpp says why it is another): for an address in
 // an image of the system's own MPS, a nested framework's and MPSGraph's among them, the host's
 // name without "AMD", "Intel" and "NVIDIA"; for one in Metal, Core ML, Vision, Foundation or this
@@ -528,6 +585,7 @@ int main(int argc, char **argv)
 		checkUrlRefusals(device);
 		checkName(device, argv[1]);
 		checkMpsName(argv[1]);
+		checkSamplePositions(device, argv[1]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);
 		NSDictionary<NSString *, NSValue *> *ours = ownMethods(device);

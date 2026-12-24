@@ -464,7 +464,7 @@ functionHandleWithFunction:resourceIndex: metal raises an unrecognized selector,
 genericAddressSpaceDispatchInfo base %base-spi
 getBVHBuilderLock base %base-spi
 getCompilerConnectionManager: base %base-spi
-getDefaultSamplePositions:count: base %base-spi
+getDefaultSamplePositions:count: implemented
 getMostCompatibleArchitecture: base %base-spi
 getRawBVHBuilderPtr base %base-spi
 getShaderCacheKeys base %base-spi
