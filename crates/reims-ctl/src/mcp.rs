@@ -56,6 +56,10 @@ const KEPT_VIEWS: usize = 32;
 const WIDTH: u32 = 1280;
 const WIDTH_AFTER: u32 = 1024;
 
+/// The largest PNG of a picture whose size the call does not say: under 1 MiB in base64, past
+/// which some clients take no answer. A photo as the wallpaper makes one so large.
+const MOST_PNG: usize = 750 << 10;
+
 /// The most steps of one `do`, and the pause between two, in which macOS takes the first.
 const MOST_STEPS: usize = 50;
 const BETWEEN: Duration = Duration::from_millis(100);
@@ -1215,7 +1219,8 @@ impl Server {
         let mut content = Vec::new();
         if a.picture.unwrap_or(true) {
             let max = (Some(a.max_width.unwrap_or(WIDTH)), a.max_height);
-            content = self.show(&vm, a.display, &p, max)?;
+            let own = a.max_width.is_none() && a.max_height.is_none();
+            content = self.show(&vm, a.display, &p, max, own)?;
         }
         if let Some(to) = to {
             let to = save(&to, &p.png()?)?;
@@ -1329,19 +1334,27 @@ impl Server {
     }
 
     /// The content that shows `p`, taken at the display's own pixels, at most `max` in size, with
-    /// the view number a point of it goes by.
+    /// the view number a point of it goes by. Where that size is our `own`, not the call's, it is
+    /// smaller for a picture past [`MOST_PNG`].
     fn show(
         &mut self,
         vm: &Vm,
         display: u32,
         p: &Picture,
-        max: (Option<u32>, Option<u32>),
+        mut max: (Option<u32>, Option<u32>),
+        own: bool,
     ) -> Result<Vec<Value>> {
         if max.0 == Some(0) || max.1 == Some(0) {
             bail!("a picture is at least 1 pixel across and down");
         }
-        let (w, h) = screen::shrunk(p.w, p.h, max);
-        let rgb = crate::view::encode::scale(&p.rgb, p.w, p.h, w, h);
+        let (w, h, png) = loop {
+            let (w, h) = screen::shrunk(p.w, p.h, max);
+            let png = png(&crate::view::encode::scale(&p.rgb, p.w, p.h, w, h), w, h)?;
+            if !own || png.len() <= MOST_PNG {
+                break (w, h, png);
+            }
+            max.0 = Some((w / 8 * 7).max(1));
+        };
         self.taken += 1;
         let view = View {
             number: self.taken,
@@ -1363,7 +1376,7 @@ impl Server {
         if self.views.len() > KEPT_VIEWS {
             self.views.pop_front();
         }
-        let data = String::from_utf8(base64(&png(&rgb, w, h)?))?;
+        let data = String::from_utf8(base64(&png))?;
         Ok(vec![
             json!({ "type": "image", "data": data, "mimeType": "image/png" }),
             text(said),
@@ -1410,9 +1423,10 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
         let max = (Some(max_width.unwrap_or(WIDTH_AFTER)), None);
+        let own = max_width.is_none();
         // The action is done, whatever became of its picture: a click may have shut the VM down.
         match screen::picture(vm, display, &Cut::default(), &self.dir)
-            .and_then(|p| self.show(vm, display, &p, max))
+            .and_then(|p| self.show(vm, display, &p, max, own))
         {
             Ok(p) => content.splice(0..0, p).for_each(drop),
             Err(e) => content.push(text(format!("no picture of it: {e:#}"))),
@@ -1854,7 +1868,7 @@ mod tests {
             let f = screen::grab(&target, "mac", &ppm).unwrap();
             Picture::of(&f, &Cut::default()).unwrap()
         };
-        let content = server.show(&vm, 0, &grab(), (Some(4), None)).unwrap();
+        let content = server.show(&vm, 0, &grab(), (Some(4), None), false).unwrap();
         assert_eq!(content[0]["type"], "image");
         assert_eq!(content[0]["mimeType"], "image/png");
         assert_eq!(
@@ -1875,7 +1889,7 @@ mod tests {
             (0.75f64 * 32767.0).round() as u64
         );
         for _ in 0..KEPT_VIEWS {
-            server.show(&vm, 0, &grab(), (None, None)).unwrap();
+            server.show(&vm, 0, &grab(), (None, None), true).unwrap();
         }
         let gone = server.view(1, vm.name()).unwrap_err().to_string();
         assert!(gone.contains("take a screenshot"), "{gone}");
@@ -1883,6 +1897,42 @@ mod tests {
         last.refuse_resized((8, 4)).unwrap();
         let e = last.refuse_resized((16, 8)).unwrap_err().to_string();
         assert!(e.starts_with("display 0 is 16x8 now, and was 8x4"), "{e}");
+    }
+
+    /// A picture that would come past what clients take is given smaller, but not one whose size
+    /// the call asked for.
+    #[test]
+    fn a_large_picture_is_given_smaller_unless_its_size_was_asked() {
+        let env = Env::new("mcp-large");
+        let mut server = server(&[]);
+        let vm = Vm {
+            dir: env.root.clone(),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        // Noise, which no PNG makes smaller.
+        let (w, h, mut n) = (1280, 720, 1u32);
+        let mut noise = || {
+            n ^= n << 13;
+            n ^= n >> 17;
+            n ^= n << 5;
+            (n >> 8) as u8
+        };
+        let p = Picture {
+            w,
+            h,
+            rgb: (0..w * h * 3).map(|_| noise()).collect(),
+            area: Area { x: 0, y: 0, w, h },
+            of: (w, h),
+        };
+        let max = (Some(WIDTH), None);
+        let sent = |c: &[Value]| c[0]["data"].as_str().unwrap().len();
+        let asked = server.show(&vm, 0, &p, max, false).unwrap();
+        assert!(sent(&asked) > 1 << 20);
+        assert_eq!(server.views[0].size, (w, h));
+        let own = server.show(&vm, 0, &p, max, true).unwrap();
+        assert!(sent(&own) < 1 << 20);
+        let shown = server.views[1].size;
+        assert!(shown.0 < w && shown.0 > 300, "{shown:?}");
     }
 
     /// While a call runs a ping is answered; the call, cancelled, ends without an answer, and the
