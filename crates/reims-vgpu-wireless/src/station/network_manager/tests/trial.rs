@@ -775,10 +775,22 @@ fn a_station() {
     say("nothing is left");
 }
 
-/// As a guest that has WPA3 joins, which gives the password itself: the word in the key's place.
 #[test]
 #[ignore = "joins the trial's access point by its password with the host's idle Wi-Fi"]
 fn a_station_with_a_password() {
+    a_station_by_password(JoinFailure::Key);
+}
+
+/// iwd does not say that a network refused a WPA3 password.
+#[test]
+#[ignore = "joins the trial's WPA3 access point by iwd with the host's idle Wi-Fi"]
+fn a_station_with_a_wpa3_password_on_iwd() {
+    a_station_by_password(JoinFailure::Other);
+}
+
+/// As a guest that has WPA3 joins, which gives the password itself: the word in the key's place.
+/// The host has `reason` for a wrong one.
+fn a_station_by_password(reason: JoinFailure) {
     let Given {
         key: password,
         names,
@@ -792,11 +804,7 @@ fn a_station_with_a_password() {
     station.find(name);
     let key = |word: &str| Key::Password(Secret::new(word.as_bytes()));
     station.join_by(name, Security::Wpa3, key("not this one"));
-    station.refused(
-        29,
-        JoinFailure::Key,
-        "the wrong password was refused as one",
-    );
+    station.refused(29, reason, "the wrong password had its answer");
     station.join_by(name, Security::Wpa3, key(&password));
     station.up(name, 29, "joined");
     addressed(&mut caller, &radio);
@@ -832,7 +840,8 @@ fn a_station_of_a_silent_network() {
             Some(())
         }
         // iwd gives such a network up by itself, within a second.
-        Report::JoinFailed(_) => {
+        Report::JoinFailed(reason) => {
+            assert!(reason != JoinFailure::Key, "told as a wrong key");
             say("the host gave it up");
             Some(())
         }

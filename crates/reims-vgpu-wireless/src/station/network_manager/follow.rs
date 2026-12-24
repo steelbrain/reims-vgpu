@@ -234,6 +234,9 @@ pub(super) struct Follower {
     quality: Option<Instant>,
     /// The host's Wi-Fi link is up ([`Follower::linked`]).
     link: bool,
+    /// The connection whose link came up last: its network took the radio in, and the two were to
+    /// prove the key to each other next.
+    let_in: Option<String>,
     /// The signal of that link, while the radio is connected.
     strength: Option<Strength>,
     /// NetworkManager's objects have just been read: a link among them is not new.
@@ -278,6 +281,7 @@ impl Follower {
             addressless: Vec::new(),
             quality: None,
             link: false,
+            let_in: None,
             strength: None,
             read: false,
             said: None,
@@ -362,6 +366,7 @@ impl Follower {
         self.given_up = None;
         self.earlier = None;
         self.tried = None;
+        self.let_in = None;
         if self.scan.take().is_some() {
             (self.reports)(Report::ScanFailed);
         }
@@ -851,6 +856,9 @@ impl Follower {
         let had = std::mem::replace(&mut self.link, link);
         if had && self.link_lost() {
             self.scans.broken(now);
+        }
+        if link && !had {
+            self.let_in = self.active().map(str::to_owned);
         }
         if let Some(Joining {
             step: Step::Answered,
@@ -1501,7 +1509,13 @@ impl Follower {
             return;
         }
         let failure = match state {
+            // NetworkManager gives this reason for every join that iwd says failed, one of a
+            // network that never answered among them.
+            FAILED if on_iwd && reason == NO_SECRETS && self.let_in != on => JoinFailure::Other,
             FAILED => match reason {
+                // Of iwd's, the link came up first: the network answered, and the check of the
+                // key had no good end. iwd asks for the password again after that, also where
+                // the network went away in the middle of the check, which it cannot tell apart.
                 NO_SECRETS => JoinFailure::Key,
                 SUPPLICANT_TIMEOUT => JoinFailure::Timeout,
                 SSID_NOT_FOUND => JoinFailure::NotFound,
@@ -1537,8 +1551,10 @@ impl Follower {
                  this macOS gives only the key: join the network on the host first");
         }
         let own = joining.made.is_none();
-        // The user's profile may hold a key that is not the network's any more.
-        let old_key = failure == JoinFailure::Key && own && !matches!(joining.join.key, Key::None);
+        // The user's profile may hold a key that is not the network's any more. iwd does not say
+        // so of a WPA3 password, nor where the profile has no key to give.
+        let refused = failure == JoinFailure::Key || (on_iwd && reason == NO_SECRETS);
+        let old_key = refused && own && !matches!(joining.join.key, Key::None);
         if old_key || (wants_password && !again && !own) {
             self.make(now);
         } else {

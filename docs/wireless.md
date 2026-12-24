@@ -61,7 +61,11 @@ password itself in these cases:
 - or your user may not save networks for everyone in NetworkManager.
 
 Join such a network on your computer first, and the VM uses it too. `reims-ctl show mac` says when
-this applies. We've tried iwd with simulated networks only.
+this applies.
+
+With iwd, macOS can't always tell a wrong password from a network that stopped answering: a wrong
+WPA3 password shows as a join that failed, and a WPA2 network that goes away just as it checks your
+password shows as a wrong password. We've tried iwd with simulated networks only.
 
 The first start after you turn wireless on makes an Intel Mac VM a new OpenCore image, which adds the
 Wi-Fi driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own,

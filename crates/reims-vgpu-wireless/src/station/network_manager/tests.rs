@@ -371,6 +371,14 @@ impl Played {
         self.state(70, 0);
     }
 
+    /// The network takes the radio in, checks the key for about three seconds, and ends the link.
+    fn lets_in(&mut self) {
+        for flags in [0x1_0003, 1] {
+            self.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(flags))]);
+            self.after(Duration::from_secs(3));
+        }
+    }
+
     fn connects(&mut self, path: &str, point: &str) {
         self.associates(point);
         self.change(path, ACTIVE, &[("State", Arg::Word(2))]);
@@ -926,13 +934,11 @@ fn a_scan_by_iwd_ends_as_the_networks_come() {
 fn a_master_key_iwd_wants_a_password_for_is_tried_once_more() {
     let member = "AddAndActivateConnection2";
     let played = |reason| {
-        let mut objects = host(false);
-        objects[2].1 = iwds_point("Loft", "00:01:02:00:00:05", WPA2);
-        objects.truncate(3);
-        let mut played = Played::with(["yes"; 4], &objects);
         let master = Key::Pmk(Secret::new(&[0xab; 32]));
-        played.join("Loft", Security::Wpa2, master);
-        played.starts(member, JOINED, NEW_PROFILE, None);
+        let mut played = joins_by_iwd(Security::Wpa2, master);
+        if reason == 7 {
+            played.lets_in();
+        }
         played.state(120, reason);
         played
     };
@@ -946,6 +952,132 @@ fn a_master_key_iwd_wants_a_password_for_is_tried_once_more() {
     let mut wrong = played(7);
     assert_eq!(wrong.reports(), ["join failed: key"]);
     assert!(!wrong.named().0.iter().any(|call| call == member));
+}
+
+/// A host whose Wi-Fi iwd has, on no network, that starts on a join of Loft.
+fn joins_by_iwd(security: Security, key: Key) -> Played {
+    let mut objects = host(false);
+    objects[2].1 = iwds_point("Loft", "00:01:02:00:00:05", WPA2);
+    let can = ("WirelessCapabilities", Arg::Word(0x68));
+    objects[0].1[1].1.push(can);
+    objects.truncate(3);
+    let mut played = Played::with(["yes"; 4], &objects);
+    played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(1))]);
+    played.join("Loft", security, key);
+    played.starts("AddAndActivateConnection2", JOINED, NEW_PROFILE, None);
+    played
+}
+
+fn a_password() -> Key {
+    Key::Password(Secret::new(b"correct horse"))
+}
+
+/// NetworkManager has the reason 7, no secrets, for whatever iwd says of a join but that it
+/// failed. The network took the radio in before it could refuse the key.
+#[test]
+fn iwds_network_that_let_the_host_in_refused_the_key() {
+    let master = Key::Pmk(Secret::new(&[0xab; 32]));
+    for (security, key) in [(Security::Wpa2, master), (Security::Wpa2Wpa3, a_password())] {
+        let mut played = joins_by_iwd(security, key);
+        played.lets_in();
+        assert_eq!(played.reports(), [""; 0]);
+        played.state(120, 7);
+        assert_eq!(played.reports(), ["join failed: key"]);
+    }
+}
+
+/// The link can come up before NetworkManager has answered that it connects.
+#[test]
+fn iwds_link_counts_for_its_join_before_the_answer_too() {
+    let mut objects = host(false);
+    objects[2].1 = iwds_point("Loft", "00:01:02:00:00:05", WPA2);
+    objects.truncate(3);
+    let mut played = Played::with(["yes"; 4], &objects);
+    played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(1))]);
+    played.join("Loft", Security::Wpa2Wpa3, a_password());
+    let calls = played.calls();
+    played.add(JOINED, &active(NEW_PROFILE, 1));
+    played.change(RADIO, DEVICE, &[("ActiveConnection", Arg::Path(JOINED))]);
+    played.state(50, 0);
+    played.lets_in();
+    let args = [Arg::Path(NEW_PROFILE), Arg::Path(JOINED), Arg::Map(&[])];
+    played.answer(&calls, "AddAndActivateConnection2", &args);
+    played.state(120, 7);
+    assert_eq!(played.reports(), ["join failed: key"]);
+}
+
+/// A network that answers nobody. WPA3 checks the password before it lets anyone in, so that a
+/// wrong one looks the same from here.
+#[test]
+fn iwds_network_that_did_not_let_the_host_in_refused_no_key() {
+    let mut played = joins_by_iwd(Security::Wpa2Wpa3, a_password());
+    played.state(120, 7);
+    assert_eq!(played.reports(), ["join failed: other"]);
+}
+
+/// NetworkManager has no access point of iwd's to connect to, or iwd none of the network's.
+#[test]
+fn iwds_network_out_of_reach_refused_no_key() {
+    let mut played = joins_by_iwd(Security::Wpa2Wpa3, a_password());
+    played.remove(LOFT, POINT);
+    played.state(120, 10);
+    assert_eq!(played.reports(), ["join failed: other"]);
+}
+
+/// iwd says the same of a network that goes in the middle of the key's check as of a wrong key,
+/// and asks for the password again after both. One that goes later has taken the key.
+#[test]
+fn iwds_network_that_goes_in_the_middle() {
+    let mut played = joins_by_iwd(Security::Wpa2Wpa3, a_password());
+    played.lets_in();
+    played.state(120, 7);
+    assert_eq!(played.reports(), ["join failed: key"]);
+
+    let mut played = joins_by_iwd(Security::Wpa2Wpa3, a_password());
+    played.lets_in();
+    played.state(120, 8);
+    assert_eq!(played.reports(), ["join failed: other"]);
+}
+
+/// The link of the connection a join replaces is not the join's own.
+#[test]
+fn the_link_before_a_join_on_iwd_says_nothing_of_its_key() {
+    let mut objects = host(true);
+    for (at, name) in [(1, "Attic"), (2, "Loft")] {
+        objects[at].1 = iwds_point(name, "00:01:02:00:00:05", WPA2);
+    }
+    let mut played = Played::with(["yes"; 4], &objects);
+    let flags = |flags| [("InterfaceFlags", Arg::Word(flags))];
+    played.change(RADIO, DEVICE, &flags(0x1_0003));
+    played.reports();
+    played.join("Loft", Security::Wpa2Wpa3, a_password());
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Attic"))]);
+    let member = "AddAndActivateConnection2";
+    played.starts(member, JOINED, NEW_PROFILE, Some(HOME));
+    played.change(RADIO, DEVICE, &flags(1));
+    played.state(120, 7);
+    assert_eq!(played.reports(), ["down", "join failed: other"]);
+}
+
+/// The user's own profile may have an old WPA3 password, which iwd does not say: the guest's is
+/// tried, as after any other key that is refused.
+#[test]
+fn an_unclear_end_of_the_users_own_profile_on_iwd_has_the_guests_key_tried() {
+    let mut objects = host(false);
+    objects[2].1 = iwds_point("Loft", "00:01:02:00:00:05", BOTH);
+    let mut played = Played::with(["yes"; 4], &objects);
+    played.change(RADIO, DEVICE, &[("InterfaceFlags", Arg::Word(1))]);
+    played.join("Loft", Security::Wpa2Wpa3, a_password());
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Loft"))]);
+    played.starts("ActivateConnection", JOINED, HOME_PROFILE, None);
+    played.state(120, 7);
+    assert_eq!(played.reports(), [""; 0]);
+    let member = "AddAndActivateConnection2";
+    played.starts(member, LATER, NEXT_PROFILE, Some(JOINED));
+    played.state(120, 7);
+    assert_eq!(played.reports(), ["join failed: other"]);
 }
 
 /// iwd takes WPA2's master key from its own file for the network alone, which NetworkManager
