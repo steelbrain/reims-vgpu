@@ -828,7 +828,10 @@ impl Service {
         let frame = Frame { bytes, ..frame };
         // What the card never said anything of makes room.
         radio.count_the_lost(now);
-        let takes = !frame.one || radio.takes(frame.to());
+        // An action frame waits for nothing, and would be lost to its node's few.
+        let takes = !frame.one
+            || radio.takes(frame.to())
+            || Frame::acts(&frame.bytes) && radio.flights.room();
         match radio.pace.given(frame, takes, now) {
             Turn::Now(frame) => self.transmit(frame),
             Turn::Later => None,

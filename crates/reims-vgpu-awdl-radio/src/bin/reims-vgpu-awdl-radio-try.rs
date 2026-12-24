@@ -393,7 +393,9 @@ mod unix {
                 .collect();
             let want = if heard { (5, 0) } else { (0, 5) };
             // The cards here acknowledge for an interface at the address alone, so each comes once.
-            let good = outcomes(&mine) == want && (came.len() >= 5) == on_air;
+            // A node that acknowledges none gets no more after the first few.
+            let least = if heard { 5 } else { 1 };
+            let good = outcomes(&mine) == want && (came.len() >= least) == on_air;
             said.is(
                 good,
                 &format!(
