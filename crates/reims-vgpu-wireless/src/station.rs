@@ -134,7 +134,7 @@ pub struct Network {
     pub width: u16,
     /// Its signal in dBm.
     pub signal: i16,
-    /// The noise in dBm, 0 where the host does not say.
+    /// The noise in dBm, 0 where the host does not say: the guest is then told a usual one.
     pub noise: i16,
     /// The time between its beacons, in units of 1024 µs.
     pub beacon_interval: u16,
@@ -160,7 +160,7 @@ pub struct Quality {
     pub receive_kbps: u32,
     /// The signal in dBm.
     pub signal: i16,
-    /// The noise in dBm, 0 where the host does not say.
+    /// The noise in dBm, 0 where the host does not say: the guest is then told a usual one.
     pub noise: i16,
     /// The width in MHz.
     pub width: u16,

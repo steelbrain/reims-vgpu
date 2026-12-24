@@ -184,7 +184,7 @@ pub(super) fn power(on: bool) -> Vec<u8> {
     record(RWL_REQUEST_POWER, 0, &u32::from(on).to_le_bytes())
 }
 
-fn scan(id: u32, name: &str) -> Vec<u8> {
+pub(super) fn scan(id: u32, name: &str) -> Vec<u8> {
     let mut body = vec![0; 32];
     body[..name.len()].copy_from_slice(name.as_bytes());
     body.extend((name.len() as u32).to_le_bytes());
@@ -201,6 +201,67 @@ fn join(id: u32, name: &str, security: u8, kind: u8, key: &[u8]) -> Vec<u8> {
 
 pub(super) fn open(id: u32, name: &str) -> Vec<u8> {
     join(id, name, RWL_SECURITY_OPEN, RWL_KEY_NONE, &[])
+}
+
+/// A station whose guest's Wi-Fi is on, and what tells it of the host's radio.
+pub(super) fn reported() -> (Station, Reports) {
+    let mut reports = None;
+    let station = Station::new(
+        || {},
+        |to| {
+            reports = Some(to);
+            Ok(Box::new(Scripted(Arc::default())))
+        },
+    )
+    .unwrap();
+    station.request(&power(true));
+    (station, reports.unwrap())
+}
+
+/// The signal and the noise of each network, link and quality the guest is told next.
+pub(super) fn noises(station: &Station) -> Vec<(i16, i16)> {
+    let mut told = Vec::new();
+    while let Some(event) = station.next_event(RWL_EVENT_MAX as usize) {
+        let at = |at: usize| i16::from_le_bytes([event[at], event[at + 1]]);
+        let network = |base: usize| {
+            let signal = at(base + offset_of!(RwlNetwork, signal));
+            (signal, at(base + offset_of!(RwlNetwork, noise)))
+        };
+        let quality = |base: usize| {
+            let signal = at(base + offset_of!(RwlQuality, signal));
+            (signal, at(base + offset_of!(RwlQuality, noise)))
+        };
+        match word(&event, 0) {
+            RWL_EVENT_NETWORK => told.push(network(offset_of!(RwlNetworkEvent, network))),
+            RWL_EVENT_LINK if word(&event, offset_of!(RwlLink, up)) == 1 => {
+                told.push(network(offset_of!(RwlLink, network)));
+                told.push(quality(offset_of!(RwlLink, quality)));
+            }
+            RWL_EVENT_QUALITY => told.push(quality(offset_of!(RwlQualityEvent, quality))),
+            _ => {}
+        }
+    }
+    told
+}
+
+#[test]
+fn a_noise_the_host_says_is_told_as_it_is() {
+    let (station, report) = reported();
+    let mut home = network("home", 36);
+    home.noise = -88;
+    let quality = |signal: i16| Quality {
+        noise: -88,
+        ..quality(signal)
+    };
+    report(Report::Connection(Some(Connection {
+        network: home.clone(),
+        quality: quality(-50),
+    })));
+    assert_eq!(noises(&station), [(-50, -88); 2]);
+    station.request(&scan(1, ""));
+    report(Report::Networks(vec![home]));
+    report(Report::Quality(quality(-60)));
+    assert_eq!(noises(&station), [(-50, -88), (-60, -88)]);
 }
 
 fn leave() -> Vec<u8> {

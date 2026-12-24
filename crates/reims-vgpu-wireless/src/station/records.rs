@@ -131,6 +131,17 @@ fn proof(security: u8, kind: u8, key: &[u8]) -> Option<(Security, Key)> {
     }
 }
 
+/// The noise in dBm the guest is told where the host does not say it: a channel of 20 MHz has -101
+/// dBm of its own at room temperature, and a receiver adds about 6 dB. macOS takes 0 for a noise
+/// of 0 dBm, far above any signal.
+const NOISE: i16 = -95;
+
+/// The noise to tell beside `signal`, of what the host `said`: a radio hears no signal that is
+/// under the noise.
+fn noise(said: i16, signal: i16) -> i16 {
+    if said == 0 { NOISE.min(signal) } else { said }
+}
+
 /// An event being written: `size` bytes of zeros behind its header, filled by offset.
 struct Event(Vec<u8>);
 
@@ -172,7 +183,7 @@ impl Event {
         );
         self.put(
             base + offset_of!(RwlNetwork, noise),
-            network.noise.to_le_bytes(),
+            noise(network.noise, network.signal).to_le_bytes(),
         );
         self.put(
             base + offset_of!(RwlNetwork, beacon_interval),
@@ -204,7 +215,10 @@ impl Event {
             base + offset_of!(RwlQuality, signal),
             q.signal.to_le_bytes(),
         );
-        self.put(base + offset_of!(RwlQuality, noise), q.noise.to_le_bytes());
+        self.put(
+            base + offset_of!(RwlQuality, noise),
+            noise(q.noise, q.signal).to_le_bytes(),
+        );
         self.put(base + offset_of!(RwlQuality, width), q.width.to_le_bytes());
         self.put(
             base + offset_of!(RwlQuality, phy),

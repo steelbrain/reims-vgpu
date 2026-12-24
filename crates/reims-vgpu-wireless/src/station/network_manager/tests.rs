@@ -7,6 +7,7 @@ use std::io::Write;
 use std::mem::offset_of;
 use std::os::unix::net::UnixListener;
 
+use super::super::tests::{noises, reported, scan};
 use super::super::{JoinFailure, Key, Report, Secret, Security, Station, wire};
 use super::bus::{Arg, Head, Value};
 use super::*;
@@ -1643,6 +1644,26 @@ impl Radio for Idle {
     fn join(&mut self, _: Join) {}
     fn give_up_join(&mut self) {}
     fn leave(&mut self) {}
+}
+
+/// NetworkManager says no noise: macOS is told a usual one, never above the signal.
+#[test]
+fn macos_is_told_a_noise_under_every_signal() {
+    let (station, reports) = reported();
+    let mut played = Played::telling(Some(reports));
+    let mut objects = host(true);
+    // Loft is as weak as NetworkManager says it.
+    objects[2].1[0].1[9].1 = Arg::Byte(0);
+    played.answer_all(YES, &objects);
+    assert_eq!(noises(&station), [(-52, -95); 2], "the link");
+    station.request(&scan(1, ""));
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    assert_eq!(noises(&station), [(-52, -95), (-100, -100)]);
+    played.after(Duration::from_secs(5));
+    assert_eq!(noises(&station), [(-52, -95)], "how the link does");
 }
 
 /// NetworkManager on 6 GHz, and what the station's guest is told: a link's join, channel and

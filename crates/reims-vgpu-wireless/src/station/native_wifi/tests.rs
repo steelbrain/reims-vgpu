@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use super::super::host::Look;
-use super::super::tests::{open, power};
+use super::super::tests::{noises, open, power, reported, scan};
 use super::super::{Band, Join, JoinFailure, Key, Name, Report, Secret, Security, Station};
 use super::calls::*;
 use super::points::tests::{point, rsn};
@@ -244,11 +244,21 @@ fn world(connected: bool) -> World {
 impl Played {
     /// The radio, started on `world`.
     fn with(world: World) -> Played {
+        Played::telling(world, None)
+    }
+
+    /// One that tells a station too, where one is given.
+    fn telling(world: World, station: Option<Reports>) -> Played {
         let world = Arc::new(Mutex::new(world));
         let reports: Arc<Mutex<Vec<String>>> = Arc::default();
         let (opens, keeps) = (world.clone(), reports.clone());
         let mut follower = Follower::new(
-            Arc::new(move |report| keeps.lock().push(show(&report))),
+            Arc::new(move |report| {
+                keeps.lock().push(show(&report));
+                if let Some(station) = &station {
+                    station(report);
+                }
+            }),
             Box::new(move || {
                 let all = opens.lock().fails.get("all").copied();
                 let service: Box<dyn Calls> = Box::new(Service(opens.clone()));
@@ -862,6 +872,31 @@ fn how_a_connection_does() {
     let played = Played::with(with);
     assert_eq!(played.reports(), ["up Attic"]);
     assert_eq!(played.asked(), ["channel"]);
+}
+
+/// Windows says no noise: macOS is told a usual one, never above the signal
+#[test]
+fn macos_is_told_a_noise_under_every_signal() {
+    for listed in [true, false] {
+        let mut with = world(true);
+        with.points[0].signal = -42;
+        with.points[1].signal = -110;
+        with.points[2].signal = -70;
+        if !listed {
+            with.points.remove(0);
+        }
+        let (station, reports) = reported();
+        let mut played = Played::telling(with, Some(reports));
+        let signal = if listed { -42 } else { -60 };
+        assert_eq!(noises(&station), [(signal, -95); 2], "the link");
+        station.request(&scan(1, ""));
+        played.scan();
+        played.notice(Notice::Scanned);
+        let heard = [(-42, -95), (-110, -110), (-70, -95)];
+        assert_eq!(noises(&station), heard[usize::from(!listed)..]);
+        played.later(5);
+        assert_eq!(noises(&station), [(-60, -95)], "how the link does");
+    }
 }
 
 /// The host's access point on 6 GHz, in Windows' list and missing from it

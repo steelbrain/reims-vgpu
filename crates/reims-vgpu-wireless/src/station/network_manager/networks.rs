@@ -1,7 +1,8 @@
 //! What macOS is told of an access point, from what NetworkManager says of it. NetworkManager
 //! passes no beacon on, so what it leaves out is worked out here, or set where nothing tells:
 //! - the signal: it gives percent, made from dBm by a formula of its own, which is turned round;
-//! - the noise: 0, "not said"; the beacon interval: 100, what access points come set to;
+//! - the noise: 0, "not said", for which the guest is told a usual one; the beacon interval: 100,
+//!   what access points come set to;
 //! - the middle of the width: 5 and 6 GHz have one block of each width a channel can lie in. On
 //!   2.4 GHz a 40 MHz network may reach either way, so it is told as 20 MHz wide, which it is too;
 //! - 320 MHz is told as the 160 MHz around the primary channel: two blocks of 320 overlap there;
