@@ -92,7 +92,13 @@ pub fn group<'a>(
 /// A field in a row: what it is at the left, and what sets it at the right, or below where that is
 /// wide.
 fn line(f: &Field, whole: bool) -> E<'_> {
+    let note = f.note().map(|said| {
+        small(said).style(|theme: &Theme| text::Style {
+            color: Some(tones(theme).warn),
+        })
+    });
     let what = column![text(f.label.as_str()).font(STRONG).size(14), help(f, whole)]
+        .push(note)
         .spacing(4)
         .width(Length::FillPortion(3));
     let set = control(f);

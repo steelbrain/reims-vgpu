@@ -1130,6 +1130,9 @@ impl Desk {
                 form.error = None;
                 for field in &mut form.fields {
                     field.help = plain(&field.help);
+                    if let Some((_, said)) = &mut field.over {
+                        *said = plain(said);
+                    }
                 }
                 Dialog::Form {
                     id: f.id,
