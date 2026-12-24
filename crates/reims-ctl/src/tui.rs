@@ -3989,7 +3989,21 @@ fn audio_stream_field(
     let mut options = opts(&[("off", "Off"), ("default", "System default")]);
     if can_pin {
         for d in devices {
-            options.push((d.name.clone(), d.label().to_string()));
+            // Two devices of one model share a description; where it isn't unique, add the
+            // technical name so the person can tell them apart and never pick the wrong one (the
+            // set command likewise refuses an ambiguous description and asks for the name).
+            let ambiguous = !d.description.is_empty()
+                && devices
+                    .iter()
+                    .filter(|o| o.description == d.description)
+                    .count()
+                    > 1;
+            let shown = if ambiguous {
+                format!("{} ({})", d.description, d.name)
+            } else {
+                d.label().to_string()
+            };
+            options.push((d.name.clone(), shown));
         }
         if let AudioStream::Device(name) = current
             && !options.iter().any(|o| o.0 == *name)
@@ -7353,6 +7367,31 @@ mod tests {
                 ("default", "System default"),
                 ("alsa_input.pci.analog", "Built-in Audio Analog Stereo"),
                 ("usb_mic", "usb_mic"),
+            ])
+        );
+
+        // Two devices of one model share a description: each gets its technical name added, so the
+        // person can tell them apart.
+        let twins = [
+            dev("alsa_input.usb-a", "USB Microphone"),
+            dev("alsa_input.usb-b", "USB Microphone"),
+        ];
+        let f = audio_stream_field(
+            "audio_input",
+            "Microphone",
+            &AudioStream::Default,
+            &twins,
+            true,
+            true,
+            "h",
+        );
+        assert_eq!(
+            options(&f),
+            opts(&[
+                ("off", "Off"),
+                ("default", "System default"),
+                ("alsa_input.usb-a", "USB Microphone (alsa_input.usb-a)"),
+                ("alsa_input.usb-b", "USB Microphone (alsa_input.usb-b)"),
             ])
         );
 
