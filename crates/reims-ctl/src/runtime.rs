@@ -1185,7 +1185,8 @@ fn join_group(name: &str, over_ssh: bool) -> String {
 /// of Linux's, which every open source driver draws through, that the account may not open, and
 /// what lets it. None where each opens, or fails otherwise.
 pub fn closed_render_node() -> Option<String> {
-    if !cfg!(target_os = "linux") {
+    // The tests open none of their host's GPUs, whichever of them another job holds.
+    if !cfg!(target_os = "linux") || cfg!(test) {
         return None;
     }
     let closed = |node: &PathBuf| {
