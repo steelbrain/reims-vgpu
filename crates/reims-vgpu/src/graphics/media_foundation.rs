@@ -11,8 +11,8 @@
 //!   nothing, as before, and the log says why. A guest restored from a snapshot may ask for a
 //!   session as the trial runs: the session waits for it.
 //! - **What it answers**: low-latency sessions of H.264 alone
-//!   (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`), of the profiles the trial passed, from NV12, up to
-//!   the largest picture it coded, at a constant QP: AppleGVA's own rate control picks each
+//!   (`RGFX_VIDEO_ENCODE_CAP_INTERACTIVE_ALONE`), of the profiles the trial passed, from NV12, up
+//!   to the largest picture it coded, at a constant QP: AppleGVA's own rate control picks each
 //!   picture's. macOS codes every other session in its own software, which does better than the
 //!   encoder tried (`reims_vgpu_video::mediafoundation`), and fails a low-latency one that no
 //!   driver takes.
@@ -24,8 +24,12 @@
 //!   late is a new encoder's first.
 //! - **A frame** is read as host bytes ([`FrameSource::host`]), the guest's pages or the session's
 //!   staging, and copied into the encoder's own by the CPU, on the session's encode thread.
+//! - **One picture is with a session's encoder at a time**, however many frames the guest sends at
+//!   once: the session's one encode thread hands over the next once the last one's access unit is
+//!   back ([`Encoder::encode`]).
 //! - **A frame that fails** lets the encoder go, and the next frame makes one of the same settings,
-//!   an IDR picture first.
+//!   an IDR picture first. An encoder that missed a deadline is the session's last, as its device
+//!   may still be at the picture: each later frame fails at once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -301,8 +305,9 @@ impl HostH264 {
             self.layers = if reference { Layers::One } else { Layers::Two };
             if encoder.is_second() {
                 let mut next = make(&settings, self.layers)?;
-                next.go_on_from(encoder, &self.written)?;
+                let went_on = next.go_on_from(encoder, &self.written);
                 *encoder = next;
+                went_on?;
             } else if !reference {
                 // Coded as a reference it would break a receiver that leaves it out. Left out
                 // here, the next predicts from the last reference.
@@ -346,7 +351,11 @@ impl<P: Platform> HostEncoder<P> for HostH264 {
         out: &mut [u8],
     ) -> Result<Encoded, BackendError> {
         let encoded = self.encode_from(frame, source, out);
-        if encoded.is_err() {
+        if let Err(why) = &encoded {
+            // Its device may still be at a late picture, so the session puts none beside it.
+            if self.made.get().is_ok_and(|encoder| encoder.is_late()) {
+                self.made.give_up(why.to_string());
+            }
             self.made.unmake();
         }
         encoded?.ok_or_else(|| "a picture no other predicts from, past a stream's second".into())

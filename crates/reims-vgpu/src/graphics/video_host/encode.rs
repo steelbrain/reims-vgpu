@@ -133,6 +133,8 @@ pub(crate) struct MadeEncoder<E> {
     /// each later frame that carries none makes one of them, until one is made, as the guest sends
     /// its settings once. Set only while `encoder` is `None`.
     unmade: Option<RgfxVideoEncodeSettings>,
+    /// Why no encoder is made or used any more ([`Self::give_up`]).
+    given_up: Option<String>,
     /// The makes the test fails before they reach the backend.
     #[cfg(test)]
     pub(crate) fail_makes: usize,
@@ -144,6 +146,7 @@ impl<E> Default for MadeEncoder<E> {
             encoder: None,
             settings: None,
             unmade: None,
+            given_up: None,
             #[cfg(test)]
             fail_makes: 0,
         }
@@ -153,6 +156,9 @@ impl<E> Default for MadeEncoder<E> {
 impl<E> MadeEncoder<E> {
     /// The encoder; `Err` where none is made.
     pub(crate) fn get(&mut self) -> Result<&mut E, BackendError> {
+        if let Some(why) = &self.given_up {
+            return Err(why.clone().into());
+        }
         let encoder = self.encoder.as_mut();
         encoder.ok_or_else(|| "an encode with no settings".into())
     }
@@ -172,6 +178,14 @@ impl<E> MadeEncoder<E> {
         }
     }
 
+    /// Lets go of an encoder that missed a deadline, and makes no other: its device may still be at
+    /// the frame, so each later frame of the session fails with `why`, and none is put behind it.
+    #[cfg(any(windows, test))]
+    pub(crate) fn give_up(&mut self, why: String) {
+        self.encoder = None;
+        self.given_up = Some(why);
+    }
+
     /// Takes the settings a frame carries, `carried`, from it on, and answers the encoder: `make`
     /// makes one where they start a new sequence ([`new_sequence`]) or none is made, else `change`
     /// takes them from the old ones, its second argument, to the new. Where the frame carries none
@@ -188,6 +202,9 @@ impl<E> MadeEncoder<E> {
             &RgfxVideoEncodeSettings,
         ) -> Result<(), BackendError>,
     ) -> Result<&mut E, BackendError> {
+        if self.given_up.is_some() {
+            return self.get();
+        }
         let Some(settings) = carried.copied().or(self.unmade) else {
             return self.get();
         };
@@ -761,6 +778,8 @@ impl Outcome {
 /// those whose source the GPU copied out of a device cache first.
 #[derive(Debug, Default)]
 struct Counts {
+    /// Why the last frame that failed did.
+    last_failure: String,
     frames: [u64; 3],
     staged: u64,
     /// The time those copies took, all told.
@@ -775,6 +794,15 @@ struct Counts {
 }
 
 impl Counts {
+    /// Whether the log says a frame's failure `why`, before it is counted: the session's first
+    /// [`FAILURES_LOGGED`], but a run of the same once, as each frame past an encoder that missed
+    /// a deadline fails alike.
+    fn is_new_failure(&mut self, why: String) -> bool {
+        let is_new = self.frames[2] < FAILURES_LOGGED && why != self.last_failure;
+        self.last_failure = why;
+        is_new
+    }
+
     /// What the end's line says of the frames' times; nothing where there were none.
     fn times(&self) -> String {
         let frames = u32::try_from(self.frames.iter().sum::<u64>()).unwrap_or(u32::MAX);
@@ -863,6 +891,7 @@ impl<P: Platform> HostEncodeSession<P> {
                 return None;
             }
         };
+        log::info!("hardware video: {name}: an encode session started");
         Some(Self {
             codec,
             name,
@@ -1012,8 +1041,8 @@ fn encode_frames<P: Platform>(
                 (outcome, encoded.result(), staged)
             }
             Err(error) => {
-                let failed = counts.lock().frames[2];
-                if failed < FAILURES_LOGGED {
+                let said = counts.lock().is_new_failure(error.to_string());
+                if said {
                     log::error!(
                         kind:% = error;
                         "hardware video: {name}: a frame was not encoded: {error}"

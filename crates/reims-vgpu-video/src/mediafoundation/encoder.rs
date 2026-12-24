@@ -64,6 +64,8 @@ pub struct Encoder {
     times: Times,
     /// Why it encodes no more: a call of its own failed, or it missed a deadline.
     failed: Option<String>,
+    /// Whether it missed a deadline.
+    late: bool,
 }
 
 /// Where an encoder's pictures spent their time, all told, for the log.
@@ -110,6 +112,11 @@ impl Encoder {
         self.given == 1
     }
 
+    /// Whether it missed a deadline: its device may still be at its last picture.
+    pub fn is_late(&self) -> bool {
+        self.late
+    }
+
     /// The layers it was made with.
     pub fn layers(&self) -> Layers {
         self.layers
@@ -123,7 +130,7 @@ impl Encoder {
 
     /// Codes the one picture `other` coded, `written`, so that this encoder, new and of the same
     /// settings but its layers, goes on where that one stands. `Err` where `other` coded more, or
-    /// where the picture comes out in other bytes, whose stream this one's pictures do not continue.
+    /// where the picture comes out in other bytes, whose stream this one's pictures do not go on.
     pub fn go_on_from(&mut self, other: &Self, written: &[u8]) -> Result<(), String> {
         let (1, Some(first), Some(qp)) = (other.given, other.kept.last(), other.qp) else {
             return Err("the stream is past its first picture".to_owned());
@@ -193,6 +200,7 @@ impl Encoder {
             kept: Vec::new(),
             times: Times::default(),
             failed: None,
+            late: false,
         })
     }
 
@@ -434,7 +442,7 @@ impl Encoder {
     fn wait(&mut self, done: impl Fn(&Self) -> bool) -> Result<bool, String> {
         let runtime = Arc::clone(&self.runtime);
         let until = deadline(&*runtime);
-        poll_until(&*runtime, until, || {
+        let was = poll_until(&*runtime, until, || {
             loop {
                 match next_event(&self.events) {
                     Ok(Some(Event::NeedInput)) => self.asked = self.asked.saturating_add(1),
@@ -445,7 +453,9 @@ impl Encoder {
                 }
             }
         })
-        .unwrap_or(Ok(false))
+        .unwrap_or(Ok(false));
+        self.late |= was == Ok(false);
+        was
     }
 }
 

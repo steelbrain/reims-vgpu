@@ -558,6 +558,51 @@ fn an_encoder_that_failed_is_made_again_of_its_settings() {
     );
 }
 
+/// An encoder that missed a deadline is the session's last: no later frame makes another, whose
+/// frame would be with the device beside the late one, whether it carries settings or not.
+#[test]
+fn an_encoder_that_missed_a_deadline_is_the_last() {
+    let mut made = MadeEncoder::<u32>::default();
+    let count = std::cell::Cell::new(0);
+    let make = |_: &RgfxVideoEncodeSettings| -> Result<u32, BackendError> {
+        count.set(count.get() + 1);
+        Ok(count.get())
+    };
+    let keep = |_: &mut u32,
+                _: &RgfxVideoEncodeSettings,
+                _: &RgfxVideoEncodeSettings|
+     -> Result<(), BackendError> { Ok(()) };
+    assert!(made.take(Some(&settings()), make, keep).is_ok());
+    made.give_up("no access unit in time".to_owned());
+    let other = RgfxVideoEncodeSettings {
+        height: 16,
+        ..settings()
+    };
+    for carried in [None, Some(&settings()), Some(&other)] {
+        let refused = made.take(carried, make, keep);
+        assert!(refused.is_err_and(|why| why.to_string().contains("in time")));
+        assert!(made.get().is_err());
+    }
+    made.unmake();
+    assert!(made.take(Some(&other), make, keep).is_err());
+    assert_eq!(count.get(), 1, "no encoder made beside the late frame");
+    // A session the guest opens after it has an encoder of its own.
+    let mut next = MadeEncoder::<u32>::default();
+    assert!(next.take(Some(&settings()), make, keep).is_ok());
+}
+
+/// Frames that fail alike one after another are logged once, and another failure again.
+#[test]
+fn a_run_of_the_same_failure_is_said_once() {
+    let mut counts = Counts::default();
+    let said = ["late", "late", "late", "refused", "late"].map(|why| {
+        let said = counts.is_new_failure(why.to_owned());
+        counts.frames[2] += 1;
+        said
+    });
+    assert_eq!(said, [true, false, false, true, true]);
+}
+
 /// A source plane in a device cache is copied by the GPU into the staging buffer, its rows at
 /// their pitch, before the frame reads it there; a plane in pages beside it is read in place.
 #[test]
