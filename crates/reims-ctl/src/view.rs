@@ -99,9 +99,7 @@ const KEYS_PER_SEC: f64 = 100.0;
 /// anything.
 pub fn run(vm: &Vm, opts: &Options) -> Result<Option<String>> {
     let name = vm.name().to_string();
-    if runtime::pid(vm).is_none() {
-        bail!("{name} is not running: reims-ctl start {name}");
-    }
+    runtime::refuse_silent(vm)?;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         bail!("reims-ctl view draws in a terminal: run it in one");
     }
@@ -196,9 +194,7 @@ pub fn run(vm: &Vm, opts: &Options) -> Result<Option<String>> {
 /// Saves what `vm`'s display `display` shows as a PNG at `out`.
 pub fn screenshot(vm: &Vm, display: u32, out: &Path) -> Result<()> {
     let name = vm.name();
-    if runtime::pid(vm).is_none() {
-        bail!("{name} is not running: reims-ctl start {name}");
-    }
+    runtime::refuse_silent(vm)?;
     let dir = FrameDir::new()?;
     let target = Target {
         head: display,
@@ -282,9 +278,9 @@ impl Target {
 }
 
 /// The directory QEMU writes frames into, removed when the viewer ends or the screenshot is
-/// taken. A viewer that a signal
-/// ended (killed, or its terminal closed) leaves its directory, a frame of up to some MB, in
-/// memory where it is under `/dev/shm`; the next viewer removes it ([`sweep_frame_dirs`]).
+/// taken. One that a signal ended (killed, or its terminal closed) leaves its directory, a frame
+/// of up to some MB, in memory where it is under `/dev/shm`; the next viewer or screenshot removes
+/// it ([`sweep_frame_dirs`]).
 struct FrameDir(PathBuf);
 
 impl FrameDir {

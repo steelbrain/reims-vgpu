@@ -337,6 +337,20 @@ fn resume_wait(vm: &Vm) -> Duration {
     }
 }
 
+/// Refuses a VM whose QEMU answers nobody: one that is not running, and one that is being
+/// suspended, whose QEMU answers the suspend alone until it ends, so that a command to it would
+/// wait and then blame a program connected to its socket.
+pub fn refuse_silent(vm: &Vm) -> Result<()> {
+    let name = vm.name();
+    if !running(vm) {
+        bail!("{name} is not running: reims-ctl start {name}");
+    }
+    if crate::suspend::under_way(vm) {
+        bail!("{name} is being suspended, and turns off by itself once it is saved");
+    }
+    Ok(())
+}
+
 /// [`resume`], where `start` starts the VM, headless where told.
 fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     let name = vm.name();
@@ -410,9 +424,7 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
 /// connected state has one.
 pub fn displays(vm: &Vm, connect: &[u32], disconnect: &[u32]) -> Result<String> {
     let name = vm.name();
-    if !running(vm) {
-        bail!("{name} is not running");
-    }
+    refuse_silent(vm)?;
     let mut q = qmp::Qmp::connect(&vm.qmp_socket(), qmp::ANSWER)?;
     let now = q
         .display("connected")
@@ -7701,7 +7713,7 @@ mod tests {
     }
 
     /// While a suspend is under way, whose QEMU answers it alone, the VM's state says so at once,
-    /// asking QEMU nothing; the VM is neither paused nor cut off, though its guest stands still.
+    /// asking QEMU nothing, and so do the commands that work its screen; the VM is neither paused nor cut off, though its guest stands still.
     #[test]
     fn a_vm_being_suspended_says_so() {
         let f = FakeQemu::new("suspending", "paused", false);
@@ -7714,6 +7726,15 @@ mod tests {
             state_line(&f.vm, Some(p), state.as_ref()),
             format!("being suspended (pid {p}): it turns off by itself once it is saved")
         );
+        let out = f.vm.dir.join("screen.png");
+        for refused in [
+            crate::view::screenshot(&f.vm, 0, &out),
+            crate::view::run(&f.vm, &Default::default()).map(drop),
+            displays(&f.vm, &[1], &[]).map(drop),
+        ] {
+            let said = refused.unwrap_err().to_string();
+            assert!(said.contains("is being suspended"), "{said}");
+        }
         assert!(f.commands().is_empty());
         drop(suspend);
         assert_eq!(paused(&f.vm, PAUSE_WAIT).unwrap(), Some(Paused::CutOff));
