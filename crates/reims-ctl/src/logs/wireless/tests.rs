@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::testenv::Env;
 
 /// The report of a card's abilities, as `iw phy` writes it for one that has two channels and one
