@@ -916,6 +916,11 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
         self.get_logged(TEXTURE_SLOT_WRITES, vec![Arg::U64(index)], || None)
     }
 
+    /// Logged as [`KEPT_ADDRESSES`]; the script's answer, else every slot, as nothing is known.
+    fn kept_addresses(&self) -> u32 {
+        self.get_logged(KEPT_ADDRESSES, vec![], || u32::MAX)
+    }
+
     /// Noted beside the call log
     /// ([`World::prepared`](super::super::objects::World::prepared)), and held where the test
     /// asked, then the script's step for [`PREPARE`]: a death dies here; it makes nothing. Where
@@ -1020,6 +1025,22 @@ fn prepared(
 /// the enum's order, then the slot.
 pub const TEXTURE_SLOT_WRITES: &str = "textureSlotWrites";
 
+/// The fake's name for [`ComputePipeline::kept_addresses`] and [`RenderPipeline::kept_addresses`],
+/// which no selector of Metal's is: a render pipeline's call names its function by its place in
+/// the enum's order.
+pub const KEPT_ADDRESSES: &str = "keptAddresses";
+
+/// `function`'s place in the enum's order, by which a render pipeline's call names it.
+fn place_of(function: RenderFunction) -> u64 {
+    match function {
+        RenderFunction::Vertex => 0,
+        RenderFunction::Fragment => 1,
+        RenderFunction::Tile => 2,
+        RenderFunction::Object => 3,
+        RenderFunction::Mesh => 4,
+    }
+}
+
 impl RenderPipeline for Fk<kind::RenderPipeline> {
     fn gpu_resource_id(&self) -> u64 {
         self.gpu_resource_id_value()
@@ -1071,15 +1092,15 @@ impl RenderPipeline for Fk<kind::RenderPipeline> {
 
     /// Logged as [`TEXTURE_SLOT_WRITES`]; the script's answer, else none known.
     fn texture_slot_writes(&self, function: RenderFunction, index: u64) -> Option<bool> {
-        let function = match function {
-            RenderFunction::Vertex => 0,
-            RenderFunction::Fragment => 1,
-            RenderFunction::Tile => 2,
-            RenderFunction::Object => 3,
-            RenderFunction::Mesh => 4,
-        };
-        let args = vec![Arg::U64(function), Arg::U64(index)];
+        let args = vec![Arg::U64(place_of(function)), Arg::U64(index)];
         self.get_logged(TEXTURE_SLOT_WRITES, args, || None)
+    }
+
+    /// Logged as [`KEPT_ADDRESSES`]; the script's answer, else every slot, as nothing is known.
+    fn kept_addresses(&self, function: RenderFunction) -> u32 {
+        self.get_logged(KEPT_ADDRESSES, vec![Arg::U64(place_of(function))], || {
+            u32::MAX
+        })
     }
 
     /// Noted beside the call log, then scripted as [`FINISH`] (this module's `finish`).

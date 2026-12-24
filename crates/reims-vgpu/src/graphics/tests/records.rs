@@ -13,7 +13,7 @@ use decode::refused::Cause;
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::testkit::GuestRam;
-use reims_vgpu_vulkan::core::testkit::impls::resource::CONTENTS_PIECE;
+use reims_vgpu_vulkan::core::testkit::impls::resource::{CONTENTS_PIECE, KEPT_ADDRESSES};
 
 /// Blocks at addresses that go up from [`BASE`], with bytes, each taken again at its address:
 /// what metal2vulkan-runtime's device gives.
@@ -1777,6 +1777,126 @@ fn a_save_is_refused_while_anything_holds_an_address_that_would_not_come_back() 
     assert_ne!(vm.pages_block(1, pages, &[(7, 2)], 0), 0);
     let why = vm.refused();
     assert!(why.contains("0 GPU object(s) and 1 block(s)"), "{why}");
+}
+
+/// A guest whose platform gives no import back at its address, which drew and dispatched with a
+/// buffer over its own memory at slot 2 of its vertex function and of its kernel, the slot bound
+/// before the pipeline and after it, where the pipelines answer `kept`: the slots whose buffers'
+/// addresses a function may keep. It let go of its pipelines since where `gone`.
+fn given_to_shaders(kept: u32, gone: bool) -> Machine {
+    use reims_vgpu_graphics::ops::compute::{
+        RGFX_OP_COMPUTE_SET_BUFFER, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
+    };
+    use reims_vgpu_graphics::ops::render::{
+        RGFX_OP_RENDER_DRAW_PRIMITIVES, RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER, RgfxOpDrawPrimitives, RgfxOpSetBuffer,
+        RgfxOpSetPipelineState,
+    };
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
+        RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_RT_SIZE, RgfxComputePassDesc,
+        RgfxRenderPassDesc,
+    };
+    let mut vm = Machine::booted_elsewhere();
+    let script = vm.platform.script();
+    script.always(KEPT_ADDRESSES, Step::value(kept));
+    let [pages, ..] = REGION_BLOCKS;
+    let [library, draws, dispatches, buffer] = [10, 11, 12, 13].map(|n| obj(1, n));
+    let mut ring = vm.queue(1, 1, 0);
+    vm.library(library);
+    vm.pipeline(draws, render_pipeline_create(draws, library));
+    vm.pipeline(dispatches, compute_pipeline_create(dispatches, library));
+    vm.pages_block(1, pages, &[(7, 2)], 0);
+    vm.send(buffer_over_block(&vm, buffer, pages, 0));
+    vm.settled(1);
+    let pass = RgfxRenderPassDesc {
+        flags: RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
+        render_target_width: 64,
+        render_target_height: 64,
+        default_raster_sample_count: 1,
+        ..RgfxRenderPassDesc::default()
+    };
+    let bind = RgfxOpSetBuffer {
+        buffer_obj_id: buffer,
+        offset: 0,
+        index: 2,
+    };
+    let draw = RgfxOpDrawPrimitives {
+        primitive_type: 3,
+        vertex_start: 0,
+        vertex_count: 3,
+    };
+    let state = |pipeline_obj_id| RgfxOpSetPipelineState { pipeline_obj_id };
+    let (drawn, dispatched) = (state(draws), state(dispatches));
+    let draw_state = (RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, drawn.as_bytes());
+    let kernel_state = (
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
+        dispatched.as_bytes(),
+    );
+    let vertices = (RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes());
+    let kernel_buffer = (RGFX_OP_COMPUTE_SET_BUFFER, bind.as_bytes());
+    let draw = (RGFX_OP_RENDER_DRAW_PRIMITIVES, draw.as_bytes());
+    let end = (RGFX_OP_ENCODER_END, [].as_slice());
+    let begin = (RGFX_OP_ENCODER_BEGIN_RENDER, pass.as_bytes());
+    let compute = RgfxComputePassDesc::default();
+    let begin_compute = (RGFX_OP_ENCODER_BEGIN_COMPUTE, compute.as_bytes());
+    // The bind next to its draw goes out with it; the bind ahead of the pipeline does not.
+    for (cb, ops) in [
+        (100, vec![begin, draw_state, vertices, draw, end]),
+        (101, vec![begin, vertices, draw_state, draw, end]),
+        (102, vec![begin_compute, kernel_state, kernel_buffer, end]),
+        (103, vec![begin_compute, kernel_buffer, kernel_state, end]),
+    ] {
+        ring.send(&vm.device, command_buffer_of(obj(1, 1), cb, &ops));
+    }
+    committed(&vm.platform, 4);
+    vm.platform.world().complete_all(CompleteOn::Caller);
+    for _ in 0..4 {
+        let bytes = ring.event().expect("a completion");
+        let done = RgfxCbComplete::read_from_bytes(&bytes).unwrap();
+        assert_eq!(done.status, RGFX_CB_OK);
+    }
+    if gone {
+        vm.send(object_destroy(draws));
+        vm.send(object_destroy(dispatches));
+        vm.settled(1);
+    }
+    vm
+}
+
+/// A buffer over the guest's own memory whose address its draws and dispatches had, and no
+/// function of theirs may have kept, holds no save, whether or not their pipelines live yet: it
+/// comes back at another address. The pipelines are asked by the save, and by no bind or draw
+#[test]
+fn an_address_no_function_may_have_kept_holds_no_save() {
+    // Another slot's address is no matter of the buffer's.
+    for (kept, gone) in [(0, false), (0, true), (!(1 << 2), false)] {
+        let vm = given_to_shaders(kept, gone);
+        let asked = || vm.platform.call_log().count(KEPT_ADDRESSES);
+        assert_eq!(asked(), 0, "asked before a save");
+        vm.resumed();
+        assert_eq!(asked(), 2, "each pipeline once");
+    }
+}
+
+/// One whose address a function may have kept refuses the save, whose line says which slot had it
+/// and names the pipeline's functions
+#[test]
+fn an_address_a_function_may_have_kept_refuses_the_save() {
+    for gone in [false, true] {
+        let vm = given_to_shaders(1 << 2, gone);
+        let why = vm.refused();
+        assert!(why.contains("1 GPU object(s) (1 "), "{why}");
+        assert!(
+            why.ends_with(&format!(
+                "one is {:#x} bytes long, and its address may be kept from vertex buffer slot 2 by \
+                 pipeline {:#x} (its functions: vmain, fmain)",
+                vm.page(),
+                obj(1, 11)
+            )),
+            "{why}"
+        );
+    }
 }
 
 /// A save is refused where the id of a heap over the region the guest destroyed, with a buffer

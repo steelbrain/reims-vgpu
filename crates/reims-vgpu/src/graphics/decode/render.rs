@@ -81,9 +81,12 @@ fn bind_buffers<'a, P: Platform>(
     (marks, stage, first): (&Marks, Stage, u64),
     buffers: &mut Listed<Option<&'a P::Buffer>>,
 ) -> RaiseResult<()> {
-    bind_each(es, (marks, stage, Bound::Buffer, first), buffers, |_, e| {
-        objs.slot_buffer(stage, e.buffer_obj_id)
-    })
+    bind_each(
+        es,
+        (marks, stage, Bound::Buffer, first),
+        buffers,
+        |index, e| objs.slot_buffer((stage, index), e.buffer_obj_id),
+    )
 }
 
 /// The offsets of a buffer-binding array, in order.
@@ -595,7 +598,7 @@ pub(crate) fn decode_op<P: Platform>(
             let buffer = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Vertex, Bound::Buffer, m.index),
-                objs.slot_buffer(Stage::Vertex, m.buffer_obj_id)
+                objs.slot_buffer((Stage::Vertex, m.index), m.buffer_obj_id)
             );
             send!(RenderCmd::SetVertexBuffer {
                 buffer,
@@ -608,7 +611,7 @@ pub(crate) fn decode_op<P: Platform>(
             let buffer = refused::bind!(
                 pass.refused,
                 Slot::new(Stage::Fragment, Bound::Buffer, m.index),
-                objs.slot_buffer(Stage::Fragment, m.buffer_obj_id)
+                objs.slot_buffer((Stage::Fragment, m.index), m.buffer_obj_id)
             );
             send!(RenderCmd::SetFragmentBuffer {
                 buffer,
@@ -754,6 +757,7 @@ pub(crate) fn decode_op<P: Platform>(
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
             let range = (m.range_location, m.range_length);
             objs.note_icb_execute(m.indirect_command_buffer_obj_id, range.0, range.1);
+            objs.slots_inherited();
             send!(RenderCmd::ExecuteCommandsInBuffer {
                 indirect_command_buffer: icb,
                 execution_range: NsRange {
@@ -766,6 +770,7 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxOpExecuteCommandsIndirect = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
             let range_buffer = objs.require_buffer(m.indirect_range_buffer_obj_id)?;
+            objs.slots_inherited();
             send!(RenderCmd::ExecuteCommandsIndirect {
                 indirect_commandbuffer: icb,
                 indirect_range_buffer: range_buffer,
@@ -1005,8 +1010,8 @@ pub(crate) fn decode_op<P: Platform>(
             let (range, es) = bound_run::<RgfxBufferStrideBinding>(tag, payload)?;
             let at = (&pass.refused, Stage::Vertex, Bound::Buffer, range.location);
             let mut buffers = Listed::new(es.len());
-            bind_each(&es, at, &mut buffers, |_, e| {
-                objs.slot_buffer(Stage::Vertex, e.buffer_obj_id)
+            bind_each(&es, at, &mut buffers, |index, e| {
+                objs.slot_buffer((Stage::Vertex, index), e.buffer_obj_id)
             })?;
             let offsets = Listed::of(es.len(), es.iter().map(|e| e.offset));
             let strides = Listed::of(es.len(), es.iter().map(|e| e.stride));

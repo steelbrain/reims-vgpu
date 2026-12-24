@@ -3756,6 +3756,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.encoder_unshaped.borrow_mut().clear();
         self.slot_shapes.borrow_mut().clear();
         self.slot_pipeline.set(0);
+        self.slot_addresses.borrow_mut().clear();
         self.firsts.set((0, 0));
         self.events_walked.set(0);
     }
@@ -4556,7 +4557,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 let m = read::<RgfxOpSetBuffer>(body)?;
                 RunCmd::VertexBuffer {
-                    buffer: (self.slot_buffer(refused::Stage::Vertex, m.buffer_obj_id)).ok()?,
+                    buffer: (self.slot_buffer((refused::Stage::Vertex, m.index), m.buffer_obj_id))
+                        .ok()?,
                     offset: m.offset,
                     index: m.index,
                 }
@@ -4571,7 +4573,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
                 let m = read::<RgfxOpSetBuffer>(body)?;
                 RunCmd::FragmentBuffer {
-                    buffer: (self.slot_buffer(refused::Stage::Fragment, m.buffer_obj_id)).ok()?,
+                    buffer: (self
+                        .slot_buffer((refused::Stage::Fragment, m.index), m.buffer_obj_id))
+                    .ok()?,
                     offset: m.offset,
                     index: m.index,
                 }
@@ -4646,12 +4650,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                     start: draw.vertex_start,
                     count: draw.vertex_count,
                 };
-                let buffer = (self.slot_buffer(refused::Stage::Vertex, bind.buffer_obj_id)).ok()?;
+                let buffer = (self
+                    .slot_buffer((refused::Stage::Vertex, bind.index), bind.buffer_obj_id))
+                .ok()?;
                 (buffer, draw.primitive_type, vertices)
             }
             RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => {
                 let (draw, _) = RgfxOpDrawIndexedPrimitives::read_from_prefix(body).ok()?;
-                let buffer = (self.slot_buffer(refused::Stage::Vertex, bind.buffer_obj_id)).ok()?;
+                let buffer = (self
+                    .slot_buffer((refused::Stage::Vertex, bind.index), bind.buffer_obj_id))
+                .ok()?;
                 let vertices = Vertices::Indexed {
                     count: draw.index_count,
                     index_type: draw.index_type,

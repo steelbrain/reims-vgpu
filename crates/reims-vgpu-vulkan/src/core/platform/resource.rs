@@ -528,6 +528,15 @@ pub trait ComputePipeline<P: Platform>: Handle {
     fn texture_slot_writes(&self, _index: u64) -> Option<bool> {
         None
     }
+    /// No Metal counterpart: the buffer slots (`setBuffer:offset:atIndex:`), a bit each, whose
+    /// buffer's address the kernel may keep past its dispatch: it makes a number of the pointer,
+    /// stores it, encodes it into a command, or hands it on where the platform does not follow it.
+    /// A slot's bit is clear only where every use of its pointer is known to be an access or an
+    /// address compare; the default, which knows nothing, has every bit set. The answer may take a
+    /// look at the kernel's code, so it is asked where no guest's work waits for it.
+    fn kept_addresses(&self) -> u32 {
+        u32::MAX
+    }
     /// No Metal counterpart: makes ahead, on the calling thread, what a dispatch of the state
     /// makes at its first use, so the dispatch finds it made: a platform whose pipeline depends
     /// on the dispatch's threadgroup size, threadgroup memory lengths, imageblock size or grid
@@ -634,6 +643,12 @@ pub trait RenderPipeline: Handle {
     /// platform knows no slot's access, the default.
     fn texture_slot_writes(&self, _function: RenderFunction, _index: u64) -> Option<bool> {
         None
+    }
+    /// No Metal counterpart: the buffer slots of `function`'s stage of the pipeline whose buffer's
+    /// address it may keep past its draw, as [`ComputePipeline::kept_addresses`] answers a
+    /// kernel's: every one where nothing is known, the default.
+    fn kept_addresses(&self, _function: RenderFunction) -> u32 {
+        u32::MAX
     }
     /// No Metal counterpart: the second step of the state's make, as
     /// [`ComputePipeline::finish`] is a compute state's, run once on the thread that made it

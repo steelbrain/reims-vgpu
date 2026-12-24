@@ -43,6 +43,7 @@
 //! [`Context::escaped_copies`]: super::tables::Context::escaped_copies
 //! [`Context::escapes`]: super::tables::Context::escapes
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -51,8 +52,10 @@ use reims_vgpu_vulkan::answer::{Counter, count_measure};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{EscapedCopies, EscapedCopy};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::first_time;
 
+use super::refused::Stage;
 use super::tables::Entry;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, context_of, read};
 
@@ -107,9 +110,9 @@ pub(crate) enum NoCopy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum HandedTo {
-    /// A buffer slot of a compute encoder.
+    /// A kernel that may keep the address of what it is bound.
     Kernel = 1,
-    /// A buffer slot of a render encoder.
+    /// A draw whose functions may keep the address of what they are bound.
     Draw = 2,
     /// A command of an indirect command buffer, whose memory holds the address.
     Icb = 4,
@@ -118,15 +121,172 @@ pub(crate) enum HandedTo {
     Guest = 8,
 }
 
+/// The most pipelines whose answers a buffer waits to ask for ([`Handed::bound`]): one past them
+/// asks the oldest's.
+const MOST_ASKED: usize = 256;
+
+/// What a no-copy buffer's address was ever handed to. A handle: its clones are the same buffer's.
+///
+/// A shader handed the address of a buffer it is bound holds it past its run only where it keeps
+/// it, which its code tells (`kept_addresses`, the platform's pipelines'). The answer takes a look
+/// at the code, and only a save needs it: a bind notes the pipeline and the slot, and the pipelines
+/// are asked as a save looks at the buffer ([`Handed::ask`]). The buffer holds each such pipeline
+/// until then, as the guest may let go of it.
+#[derive(Clone, Default)]
+pub(crate) struct Handed(Arc<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    /// What the address was handed to for good, as [`HandedTo`]'s bits.
+    to: AtomicU8,
+    /// The first slot whose function may have kept it.
+    at: OnceLock<KeptAt>,
+    /// The pipelines the buffer was bound with and that are not asked yet, by their numbers, which
+    /// no two of the VM's have, and the function's stage.
+    bound: Mutex<BTreeMap<(u64, Stage), Bound>>,
+}
+
+/// The slots of a pipeline's function a buffer was bound at, a bit each.
+struct Bound {
+    pipeline: u64,
+    slots: u32,
+    keeper: Arc<dyn Keeper>,
+}
+
+/// A pipeline whose functions a buffer's address was handed to.
+pub(crate) trait Keeper: Send + Sync {
+    /// The buffer slots, a bit each, whose buffer's address the function of `stage` may keep.
+    fn kept_addresses(&self, stage: Stage) -> u32;
+    /// Its functions' names, for a refused save's line.
+    fn functions(&self) -> Vec<String>;
+}
+
+/// The slot whose function may have kept a buffer's address: of `stage`, at `index`, in the
+/// pipeline `pipeline` of the functions `functions`; 0 where a command of an indirect command
+/// buffer may have had it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KeptAt {
+    pub(crate) stage: Stage,
+    pub(crate) index: u64,
+    pub(crate) pipeline: u64,
+    pub(crate) functions: Vec<String>,
+}
+
+impl Handed {
+    /// The buffer's address was handed to `to`, which holds it.
+    fn hand(&self, to: HandedTo) {
+        let bit = to as u8;
+        if self.0.to.load(Ordering::Relaxed) & bit == 0 {
+            self.0.to.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    /// The function at `at` may have kept the buffer's address: handed to a kernel or a draw, by
+    /// the stage, whose other pipelines need no asking then, and the first such slot kept, for a
+    /// refused save's line.
+    pub(crate) fn kept(&self, at: KeptAt) {
+        let to = handed_to(at.stage);
+        self.hand(to);
+        let _ = self.0.at.set(at);
+        let asked = {
+            let mut bound = self.0.bound.lock();
+            let all = std::mem::take(&mut *bound);
+            let (asked, rest): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                (all.into_iter()).partition(|((_, stage), _)| handed_to(*stage) == to);
+            *bound = rest;
+            asked
+        };
+        drop(asked);
+    }
+
+    /// The buffer is bound at slot `index` of `stage` with the pipeline `pipeline`, of the VM's
+    /// number `number` for it: noted, for [`Self::ask`], with what `keeper` makes where it is the
+    /// first such bind.
+    pub(crate) fn bound(
+        &self,
+        (stage, index): (Stage, u64),
+        (pipeline, number): (u64, u64),
+        keeper: impl FnOnce() -> Arc<dyn Keeper>,
+    ) {
+        let Some(slot) = u32::try_from(index).ok().and_then(|i| 1u32.checked_shl(i)) else {
+            return self.kept(KeptAt {
+                stage,
+                index,
+                pipeline,
+                functions: Vec::new(),
+            });
+        };
+        let oldest = {
+            let mut bound = self.0.bound.lock();
+            if let Some(noted) = bound.get_mut(&(number, stage)) {
+                noted.slots |= slot;
+                return;
+            }
+            let oldest = (bound.len() >= MOST_ASKED)
+                .then(|| bound.pop_first())
+                .flatten();
+            let noted = Bound {
+                pipeline,
+                slots: slot,
+                keeper: keeper(),
+            };
+            bound.insert((number, stage), noted);
+            oldest
+        };
+        if let Some(((_, stage), bound)) = oldest {
+            self.ask_one(stage, &bound);
+        }
+    }
+
+    /// Asks each pipeline the buffer was bound with, and not asked since, whether its function may
+    /// have kept the buffer's address ([`Self::kept`]), and lets go of it.
+    fn ask(&self) {
+        let all = std::mem::take(&mut *self.0.bound.lock());
+        for ((_, stage), bound) in &all {
+            self.ask_one(*stage, bound);
+        }
+    }
+
+    /// [`Self::ask`] of the pipeline of `bound`, bound for its function of `stage`.
+    fn ask_one(&self, stage: Stage, bound: &Bound) {
+        if self.to(handed_to(stage)) {
+            return;
+        }
+        let kept = bound.slots & bound.keeper.kept_addresses(stage);
+        if kept != 0 {
+            self.kept(KeptAt {
+                stage,
+                index: kept.trailing_zeros().into(),
+                pipeline: bound.pipeline,
+                functions: bound.keeper.functions(),
+            });
+        }
+    }
+
+    /// Whether the buffer's address was ever handed to `to` for good, the pipelines not asked yet
+    /// aside.
+    fn to(&self, to: HandedTo) -> bool {
+        self.0.to.load(Ordering::Relaxed) & to as u8 != 0
+    }
+}
+
+/// What a buffer slot of `stage` hands an address to.
+pub(crate) fn handed_to(stage: Stage) -> HandedTo {
+    if stage == Stage::Kernel {
+        HandedTo::Kernel
+    } else {
+        HandedTo::Draw
+    }
+}
+
 /// A no-copy buffer's escape: what it lies over, and whether the guest noted that its identity
 /// escaped. Set once, never cleared.
 pub(crate) struct Escape {
     over: NoCopy,
     escaped: AtomicBool,
-    /// What it was ever handed to ([`Escape::hand`]), as [`HandedTo`]'s bits: a shader may have
-    /// stored the address it was given, and an indirect command buffer holds it, which no note
-    /// tells.
-    handed: AtomicU8,
+    /// What it was ever handed to ([`Escape::hand`]): a shader may have stored the address it was
+    /// given, and an indirect command buffer holds it, which no note tells.
+    handed: Handed,
     /// Where it lies over a copy of its pages and escaped, its context's count of such buffers
     /// ([`super::tables::Context::escaped_copies`]), which it added itself to at its first note
     /// and leaves at its drop.
@@ -169,7 +329,7 @@ impl Escape {
         Escape {
             over,
             escaped: AtomicBool::new(false),
-            handed: AtomicU8::new(0),
+            handed: Handed::default(),
             copies: OnceLock::new(),
             listed: OnceLock::new(),
         }
@@ -182,21 +342,38 @@ impl Escape {
 
     /// The buffer's address was handed to `to`.
     pub(crate) fn hand(&self, to: HandedTo) {
-        let bit = to as u8;
-        if self.handed.load(Ordering::Relaxed) & bit == 0 {
-            self.handed.fetch_or(bit, Ordering::Relaxed);
-        }
+        self.handed.hand(to);
+    }
+
+    /// The buffer's record of what its address was handed to, for a slot of `stage` it is bound
+    /// at; `None` where such a slot's function kept the address for good before, as another adds
+    /// nothing.
+    pub(crate) fn handed_at(&self, stage: Stage) -> Option<Handed> {
+        (!self.handed.to(handed_to(stage))).then(|| self.handed.clone())
+    }
+
+    /// The first slot whose function may have kept the buffer's address, of those the pipelines it
+    /// was bound with answered.
+    pub(crate) fn kept_at(&self) -> Option<&KeptAt> {
+        self.handed.ask();
+        self.handed.0.at.get()
     }
 
     /// Whether nothing holds the buffer's address: no note of the guest's says that it escaped, and
-    /// it was handed to nothing. A resumed VM's buffer may lie at another then.
+    /// it was handed to nothing that may have kept it, as the pipelines it was bound with answer
+    /// now. A resumed VM's buffer may lie at another then.
     pub(crate) fn unheld(&self) -> bool {
-        !self.escaped() && self.handed.load(Ordering::Relaxed) == 0
+        if self.escaped() {
+            return false;
+        }
+        self.handed.ask();
+        self.handed.0.to.load(Ordering::Relaxed) == 0
     }
 
-    /// Whether the buffer's address was ever handed to `to`.
+    /// Whether the buffer's address was ever handed to `to`, where it may have been kept.
     pub(crate) fn handed(&self, to: HandedTo) -> bool {
-        self.handed.load(Ordering::Relaxed) & to as u8 != 0
+        self.handed.ask();
+        self.handed.to(to)
     }
 
     /// Whether the guest noted that the buffer's identity escaped.
@@ -489,7 +666,7 @@ mod tests {
             (Stage::Kernel, 12),
             (Stage::Fragment, 12),
         ] {
-            assert!(r.dec.slot_buffer(stage, obj_id).unwrap().is_some());
+            assert!(r.dec.slot_buffer((stage, 0), obj_id).unwrap().is_some());
         }
         for obj_id in [12, 13, 13] {
             assert!(r.dec.icb_buffer(obj_id).unwrap().is_some());
@@ -507,6 +684,79 @@ mod tests {
             ),
             "{said}"
         );
+    }
+
+    /// A pipeline that answers `.0`, and counts how often it was asked at `.1`.
+    struct Answers(u32, Arc<AtomicUsize>);
+
+    impl Keeper for Answers {
+        fn kept_addresses(&self, _stage: Stage) -> u32 {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0
+        }
+
+        fn functions(&self) -> Vec<String> {
+            vec!["f".to_owned()]
+        }
+    }
+
+    /// An address a function of one stage may have kept is held for its kind of encoder, whose
+    /// other pipelines are not asked; the first slot kept is told of. A slot past the answer's
+    /// bits, and a command of an indirect command buffer's, hold it unasked
+    #[test]
+    fn an_address_is_held_by_the_first_function_that_may_keep_it() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let keeper = |kept| {
+            let answers = Answers(kept, Arc::clone(&asked));
+            move || Arc::new(answers) as Arc<dyn Keeper>
+        };
+        let escape = Escape::made(NoCopy::Pages);
+        let handed = escape.handed_at(Stage::Vertex).unwrap();
+        handed.bound((Stage::Vertex, 3), (7, 1), keeper(1 << 4));
+        handed.bound((Stage::Fragment, 1), (8, 2), keeper(0b110));
+        handed.bound((Stage::Fragment, 2), (8, 2), || {
+            unreachable!("noted before")
+        });
+        handed.bound((Stage::Vertex, 0), (9, 3), keeper(1));
+        handed.bound((Stage::Kernel, 0), (10, 4), keeper(0));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(!escape.unheld());
+        assert_eq!(asked.load(Ordering::Relaxed), 3, "not the third draw's");
+        let at = KeptAt {
+            stage: Stage::Fragment,
+            index: 1,
+            pipeline: 8,
+            functions: vec!["f".to_owned()],
+        };
+        assert_eq!(escape.kept_at(), Some(&at));
+        assert!(escape.handed(HandedTo::Draw) && !escape.handed(HandedTo::Kernel));
+        assert!(escape.handed_at(Stage::Vertex).is_none());
+        assert!(escape.handed_at(Stage::Kernel).is_some());
+
+        let escape = Escape::made(NoCopy::Pages);
+        let handed = escape.handed_at(Stage::Kernel).unwrap();
+        handed.bound((Stage::Kernel, 32), (7, 1), || unreachable!("held unasked"));
+        assert!(!escape.unheld());
+    }
+
+    /// A buffer bound with more pipelines than it waits to ask asks the oldest made as each comes,
+    /// and holds no more of them
+    #[test]
+    fn a_buffer_bound_with_many_pipelines_asks_the_oldest() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let escape = Escape::made(NoCopy::Pages);
+        let handed = escape.handed_at(Stage::Vertex).unwrap();
+        let most = MOST_ASKED as u64;
+        for number in 0..most + 3 {
+            handed.bound((Stage::Vertex, 0), (number, number), || {
+                Arc::new(Answers(0, Arc::clone(&asked)))
+            });
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        assert_eq!(Arc::strong_count(&asked), MOST_ASKED + 1);
+        assert!(escape.unheld());
+        assert_eq!(asked.load(Ordering::Relaxed), MOST_ASKED + 3);
+        assert_eq!(Arc::strong_count(&asked), 1, "each let go of");
     }
 
     /// A draw the walk sends together with those beside it hands its vertex buffer to a draw, as

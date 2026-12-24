@@ -672,6 +672,44 @@ enum ObjHandle<P: Platform> {
     Refused(refused::Refused),
 }
 
+/// A compute pipeline a no-copy buffer was bound with, and its record, which names its kernel
+/// ([`GraphicsDecoder::note_bound`]).
+struct KernelKeeper<P: Platform>(P::ComputePipeline, Arc<record::Record<P>>);
+
+impl<P: Platform> escape::Keeper for KernelKeeper<P> {
+    fn kept_addresses(&self, stage: refused::Stage) -> u32 {
+        match stage {
+            refused::Stage::Kernel => self.0.kept_addresses(),
+            _ => u32::MAX,
+        }
+    }
+
+    fn functions(&self) -> Vec<String> {
+        self.1.functions()
+    }
+}
+
+/// A render pipeline a no-copy buffer was bound with, as [`KernelKeeper`] is a compute one.
+struct DrawKeeper<P: Platform>(P::RenderPipeline, Arc<record::Record<P>>);
+
+impl<P: Platform> escape::Keeper for DrawKeeper<P> {
+    fn kept_addresses(&self, stage: refused::Stage) -> u32 {
+        use refused::Stage;
+        self.0.kept_addresses(match stage {
+            Stage::Vertex => RenderFunction::Vertex,
+            Stage::Fragment => RenderFunction::Fragment,
+            Stage::Tile => RenderFunction::Tile,
+            Stage::Object => RenderFunction::Object,
+            Stage::Mesh => RenderFunction::Mesh,
+            Stage::Kernel | Stage::Encoder => return u32::MAX,
+        })
+    }
+
+    fn functions(&self) -> Vec<String> {
+        self.1.functions()
+    }
+}
+
 impl<P: Platform> ObjHandle<P> {
     /// The kind's name (for the tests' failure messages).
     #[cfg(test)]
@@ -1867,6 +1905,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// has bound, 0 for none ([`Self::pipeline_bound`]).
     slot_shapes: RefCell<Vec<(refused::Stage, u64, surface_cache::shapes::ShapeUse)>>,
     slot_pipeline: Cell<u64>,
+    /// The no-copy buffers bound at slots of the encoder being walked, each by its slot, whose
+    /// addresses no function kept for good ([`Self::note_slot_address`]).
+    slot_addresses: RefCell<Vec<(refused::Stage, u64, escape::Handed)>>,
     /// The encoder being walked is a blit encoder, which writes only the destinations its ops
     /// name ([`Self::texture_written`]), whatever its textures' usage.
     in_blit: Cell<bool>,
@@ -2188,6 +2229,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             encoder_unshaped: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
             slot_pipeline: Cell::new(0),
+            slot_addresses: RefCell::new(Vec::new()),
             in_blit: Cell::new(false),
             work_names: RefCell::new(None),
             firsts: Cell::new((0, 0)),
@@ -7992,10 +8034,16 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The encoder being walked bound the pipeline `id` (0 for none, or one whose create the host
-    /// refused): each view of a shape's image bound at a slot that it may write is noted written
-    /// from now ([`Self::note_slot_shape`]).
+    /// refused): each no-copy buffer bound at a slot notes that it was bound with it
+    /// ([`Self::note_slot_address`]), and each view of a shape's image bound at a slot that it may
+    /// write is noted written from now ([`Self::note_slot_shape`]).
     pub(crate) fn pipeline_bound(&self, id: u64) {
         self.slot_pipeline.set(id);
+        if id != 0 {
+            for (stage, index, handed) in self.slot_addresses.borrow().iter() {
+                self.note_bound((*stage, *index), handed);
+            }
+        }
         if id == 0 || self.slot_shapes.borrow().is_empty() {
             return;
         }
@@ -8035,6 +8083,81 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let pipeline = self.get_render_pipeline(id).ok().flatten()?;
         Some(pipeline.texture_slot_writes(function, index))
+    }
+
+    /// The no-copy buffer of `handed`, at slot `index` of `stage`'s buffers, was bound with the
+    /// pipeline the encoder being walked has bound, if one is: noted, for a save to ask whether
+    /// its function may have kept the address ([`escape::Handed::bound`]), and taken as kept where
+    /// the pipeline does not resolve.
+    fn note_bound(&self, (stage, index): (refused::Stage, u64), handed: &escape::Handed) {
+        let pipeline = self.slot_pipeline.get();
+        if pipeline == 0 {
+            return;
+        }
+        let entry = self.entry(pipeline);
+        let bound = entry.and_then(|entry| Some((&entry.handle, entry.record.as_ref()?)));
+        match bound {
+            Some((ObjHandle::ComputePipeline(state), record)) => {
+                handed.bound((stage, index), (pipeline, record.number()), || {
+                    Arc::new(KernelKeeper(state.clone_ref(), Arc::clone(record)))
+                });
+            }
+            Some((ObjHandle::RenderPipeline(state), record)) => {
+                handed.bound((stage, index), (pipeline, record.number()), || {
+                    Arc::new(DrawKeeper(state.clone_ref(), Arc::clone(record)))
+                });
+            }
+            _ => handed.kept(escape::KeptAt {
+                stage,
+                index,
+                pipeline,
+                functions: Vec::new(),
+            }),
+        }
+    }
+
+    /// `buffer`, of `escape` where it is a no-copy one (`None` for nil), is bound at slot `index` of
+    /// `stage`'s buffers in the encoder being walked, in place of what the slot held. Its address
+    /// is held from then on where a function that runs with it keeps it: the pipeline bound, and
+    /// each bound later while the slot has it, is noted ([`Self::note_bound`]), and a command of an
+    /// indirect command buffer that runs with the slots as they are is taken to keep it
+    /// ([`Self::slots_inherited`]). Where no save is asked for (no records are kept), or the
+    /// platform gives the buffer's memory back at its address, nothing asks: it is taken as held.
+    #[inline]
+    fn note_slot_address(
+        &self,
+        (stage, index): (refused::Stage, u64),
+        bound: Option<(&escape::Escape, &P::Buffer)>,
+    ) {
+        if !self.slot_addresses.borrow().is_empty() {
+            (self.slot_addresses.borrow_mut()).retain(|(s, i, _)| (*s, *i) != (stage, index));
+        }
+        let Some((escape, buffer)) = bound else {
+            return;
+        };
+        let Some(handed) = escape.handed_at(stage) else {
+            return;
+        };
+        if !self.records() || buffer.import_capture().is_some() {
+            escape.hand(escape::handed_to(stage));
+            return;
+        }
+        self.note_bound((stage, index), &handed);
+        (self.slot_addresses.borrow_mut()).push((stage, index, handed));
+    }
+
+    /// The encoder being walked runs commands of an indirect command buffer, which may take its
+    /// slots' buffers with pipelines of their own: each no-copy buffer bound is noted kept
+    /// ([`Self::note_slot_address`]).
+    pub(crate) fn slots_inherited(&self) {
+        for (stage, index, handed) in self.slot_addresses.borrow_mut().drain(..) {
+            handed.kept(escape::KeptAt {
+                stage,
+                index,
+                pipeline: 0,
+                functions: Vec::new(),
+            });
+        }
     }
 
     /// The use `used` of a view of a shape's image (`None` for any other
@@ -8084,6 +8207,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     fn slots_end(&self) {
         use reims_vgpu_vulkan::core::num::ToU64 as _;
         self.slot_pipeline.set(0);
+        self.slot_addresses.borrow_mut().clear();
         let bound = std::mem::take(&mut *self.slot_shapes.borrow_mut());
         if !bound.is_empty() {
             let reads = bound.len().to_u64();
@@ -8206,37 +8330,34 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.require_buffer(id).map(Some)
     }
 
-    /// The buffer `id` names, as [`Self::get_buffer`] answers it, bound at a buffer slot of
-    /// `stage` in the encoder being walked ([`Self::handed_buffer`]).
+    /// The buffer `id` names, as [`Self::get_buffer`] answers it, bound at slot `index` of
+    /// `stage`'s buffers in the encoder being walked ([`Self::note_slot_address`]).
     pub(crate) fn slot_buffer(
         &self,
-        stage: refused::Stage,
+        (stage, index): (refused::Stage, u64),
         id: u64,
     ) -> RaiseResult<Option<&P::Buffer>> {
-        let to = if stage == refused::Stage::Kernel {
-            escape::HandedTo::Kernel
-        } else {
-            escape::HandedTo::Draw
-        };
-        self.handed_buffer(to, id)
+        if id == 0 {
+            self.note_slot_address((stage, index), None);
+            return Ok(None);
+        }
+        let (entry, buffer) = self.buffer_entry(id)?;
+        self.note_slot_address((stage, index), entry.escape.as_ref().map(|e| (e, buffer)));
+        self.note_over_cache(entry);
+        self.cache_memory(id, entry, buffer)?;
+        Ok(Some(buffer))
     }
 
     /// The buffer `id` names, as [`Self::get_buffer`] answers it, encoded into an indirect command
-    /// buffer, whose memory holds its address from then on ([`Self::handed_buffer`]).
+    /// buffer, whose memory holds its address from then on: a no-copy buffer keeps that it was, for
+    /// a refused snapshot's census ([`escape::Escape::hand`]).
     pub(crate) fn icb_buffer(&self, id: u64) -> RaiseResult<Option<&P::Buffer>> {
-        self.handed_buffer(escape::HandedTo::Icb, id)
-    }
-
-    /// The buffer `id` names, as [`Self::get_buffer`] answers it, its address handed to `to`: a
-    /// no-copy buffer keeps that it was, for a refused snapshot's census
-    /// ([`escape::Escape::hand`]).
-    fn handed_buffer(&self, to: escape::HandedTo, id: u64) -> RaiseResult<Option<&P::Buffer>> {
         if id == 0 {
             return Ok(None);
         }
         let (entry, buffer) = self.buffer_entry(id)?;
         if let Some(escape) = &entry.escape {
-            escape.hand(to);
+            escape.hand(escape::HandedTo::Icb);
         }
         self.note_over_cache(entry);
         self.cache_memory(id, entry, buffer)?;

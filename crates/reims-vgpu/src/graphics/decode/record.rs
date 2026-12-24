@@ -65,17 +65,20 @@ use std::sync::{Arc, OnceLock};
 
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
-    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_DEPTH_STENCIL_CREATE,
-    RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE, RGFX_CMD_HEAP_CREATE,
-    RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_OBJECT_DESTROY,
-    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
+    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE,
+    RGFX_CMD_FENCE_CREATE, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
+    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
+    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
     RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW,
     RGFX_CMD_VIDEO_SESSION_CREATE, RgfxBufferOverPages, RgfxBufferOverSurfacePages,
-    RgfxHeapOverHostMemory, RgfxMsgHeader, RgfxObjectDestroy, RgfxPageRun, RgfxSharedTextureCreate,
-    RgfxSharedTextureImport, RgfxSurfacePages,
+    RgfxComputePipelineCreate, RgfxHeapOverHostMemory, RgfxMsgHeader, RgfxObjectDestroy,
+    RgfxPageRun, RgfxRenderPipelineCreate, RgfxSharedTextureCreate, RgfxSharedTextureImport,
+    RgfxSurfacePages,
 };
+use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable as _;
 use reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::made_again::Number;
@@ -223,6 +226,33 @@ impl<P: Platform> Record<P> {
         self.parents
             .iter()
             .find_map(|parent| parent.imports_pages())
+    }
+
+    /// The names of a pipeline's vertex and fragment functions, or its kernel's, for a refused
+    /// save's line; none for any other object, or a mesh pipeline.
+    pub(super) fn functions(&self) -> Vec<String> {
+        let Make::Message { create, .. } = &self.make else {
+            return Vec::new();
+        };
+        let names = match type_of(create) {
+            RGFX_CMD_RENDER_PIPELINE_CREATE => read::<RgfxRenderPipelineCreate>(create).map(|m| {
+                vec![
+                    (m.vertex_name_offset, m.vertex_name_len),
+                    (m.fragment_name_offset, m.fragment_name_len),
+                ]
+            }),
+            RGFX_CMD_COMPUTE_PIPELINE_CREATE => {
+                read::<RgfxComputePipelineCreate>(create).map(|m| vec![(m.name_offset, m.name_len)])
+            }
+            _ => None,
+        };
+        (names.unwrap_or_default().into_iter())
+            .filter(|&(_, len)| len != 0)
+            .filter_map(|(at, len)| {
+                let name = create.get(at.to_usize()..)?.get(..len.to_usize())?;
+                Some(String::from_utf8_lossy(name).into_owned())
+            })
+            .collect()
     }
 
     /// The number of the record of the buffer over an IOSurface's block the object lies over, or
@@ -650,6 +680,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let mut one = Census::default();
                     one.add(entry);
                     one.why(why);
+                    one.held(entry);
                     ((id, number), one)
                 };
                 match (again(entry, imports), &entry.record) {

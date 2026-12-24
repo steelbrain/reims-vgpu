@@ -7,7 +7,8 @@ use std::fmt;
 use reims_vgpu_vulkan::core::platform::Platform;
 
 use super::ObjHandle;
-use super::escape::HandedTo;
+use super::escape::{HandedTo, KeptAt};
+use super::refused::Stage;
 use super::tables::Entry;
 use super::unkept::Kind;
 
@@ -28,6 +29,46 @@ pub(crate) struct Census {
     kinds: BTreeMap<&'static str, usize>,
     objects: usize,
     whys: BTreeMap<&'static str, usize>,
+    held: Option<Held>,
+}
+
+/// A no-copy buffer whose address something holds, for a refused save's line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Held {
+    len: u64,
+    /// The first slot whose function may have kept its address.
+    at: Option<KeptAt>,
+}
+
+impl fmt::Display for Held {
+    /// Its length, and where a shader may have kept its address.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "one is {:#x} bytes long", self.len)?;
+        let Some(at) = &self.at else {
+            return Ok(());
+        };
+        let stage = match at.stage {
+            Stage::Vertex => "vertex",
+            Stage::Fragment => "fragment",
+            Stage::Tile => "tile",
+            Stage::Object => "object",
+            Stage::Mesh => "mesh",
+            Stage::Kernel | Stage::Encoder => "kernel",
+        };
+        let index = at.index;
+        write!(
+            f,
+            ", and its address may be kept from {stage} buffer slot {index} by "
+        )?;
+        match at.pipeline {
+            0 => f.write_str("a command of an indirect command buffer")?,
+            id => write!(f, "pipeline {id:#x}")?,
+        }
+        if !at.functions.is_empty() {
+            write!(f, " (its functions: {})", at.functions.join(", "))?;
+        }
+        Ok(())
+    }
 }
 
 impl Census {
@@ -70,9 +111,28 @@ impl Census {
         *self.whys.entry(why).or_default() += 1;
     }
 
-    /// The reasons it was told ([`Self::why`]) and their counts, as its `Display` has the kinds.
+    /// `entry`, one it counted, for its line where it is a no-copy buffer whose address something
+    /// holds: the first such one is told of.
+    pub(super) fn held<P: Platform>(&mut self, entry: &Entry<P>) {
+        let (ObjHandle::Buffer(buffer), Some(escape)) = (&entry.handle, &entry.escape) else {
+            return;
+        };
+        if self.held.is_none() && !escape.unheld() {
+            self.held = Some(Held {
+                len: buffer.length(),
+                at: escape.kept_at().cloned(),
+            });
+        }
+    }
+
+    /// The reasons it was told ([`Self::why`]) and their counts, as its `Display` has the kinds,
+    /// then the first buffer it tells of ([`Self::held`]).
     pub(crate) fn whys(&self) -> String {
-        listed(&self.whys)
+        let whys = listed(&self.whys);
+        match &self.held {
+            Some(held) => format!("{whys}; {held}"),
+            None => whys,
+        }
     }
 
     /// Counts what `other` counted too.
@@ -83,6 +143,9 @@ impl Census {
         }
         for (why, n) in other.whys {
             *self.whys.entry(why).or_default() += n;
+        }
+        if self.held.is_none() {
+            self.held = other.held;
         }
     }
 

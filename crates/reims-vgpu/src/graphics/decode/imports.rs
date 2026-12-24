@@ -12,16 +12,20 @@
 //! **Where no import is taken again** (Mesa's Intel driver): a buffer over one is made again at
 //! whatever address its new import has, where nothing holds the old one
 //! ([`super::escape::Escape::unheld`]): the guest did not place it there, did not ask for the
-//! address and noted no escape of it, and no kernel, draw or indirect command buffer was given it,
-//! whose shader could have stored it. The guest's bundle asks the address of one buffer over the
-//! region in each process too, its copy reserve, to learn that the host made it, and keeps none of
-//! it, so that ask holds nothing. A save is refused while one is held. **Measured** 2026-12-22
-//! on an Iris Xe (Mesa ANV 26.2.6), an x86-64 macOS 26.7.2 guest with a WebGL page, Photos, Maps,
-//! Chess and QuickTime Player open: 84 to 203 such buffers live, none escaped, none given to a
-//! kernel, a draw or an indirect command buffer, and one texture over each of those over an app's
-//! pages, which the load makes again at the index the guest holds. There too, a desktop with a WebGL
-//! page held 137 and 139 of them at two suspends in a row, 24 of them copy reserves: neither save
-//! was refused, and both came back drawn as they were.
+//! address and noted no escape of it, no command of an indirect command buffer names the buffer,
+//! and no kernel or draw it was bound for runs a function that may have kept its address, as the
+//! pipelines answer when a save asks
+//! ([`ComputePipeline::kept_addresses`](reims_vgpu_vulkan::core::platform::resource::ComputePipeline::kept_addresses)).
+//! The guest's bundle asks the address of one buffer over the region in each process too, its copy
+//! reserve, to learn that the host made it, and keeps none of it, so that ask holds nothing. A
+//! save is refused while one is held. **Measured** 2026-12-22 on an Iris Xe (Mesa ANV 26.2.6), an
+//! x86-64 macOS 26.7.2 guest with a WebGL page, Photos, Maps, Chess and QuickTime Player open: 84
+//! to 203 such buffers live, none escaped, and none seen given to a kernel, a draw or an indirect
+//! command buffer, though a bind right before its draw was not counted then: WindowServer makes
+//! such binds on every desktop. One texture lay over each of those over an app's pages, which the
+//! load makes again at the index the guest holds. There too, a desktop with a WebGL page held 137
+//! and 139 of them at two suspends in a row, 24 of them copy reserves: neither save was refused,
+//! and both came back drawn as they were.
 //!
 //! An IOSurface's pages take no such import: the guest is told no GPU address in them, and its
 //! block's device cache is given again beside the objects (`super::surface_cache::saved`).

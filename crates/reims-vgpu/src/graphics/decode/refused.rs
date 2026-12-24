@@ -231,7 +231,7 @@ pub(crate) fn posted_create(message: &[u8]) -> Option<(u32, u64)> {
 }
 
 /// The stage of an encoder a binding is made for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Stage {
     Vertex,
     Fragment,

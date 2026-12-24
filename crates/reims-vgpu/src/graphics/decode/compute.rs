@@ -231,7 +231,7 @@ pub(crate) fn decode_op<P: Platform>(
                 &recs,
                 (marks, Stage::Kernel, Bound::Buffer, range.location),
                 &mut buffers,
-                |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
+                |index, r| objs.slot_buffer((Stage::Kernel, index), r.buffer_obj_id),
             )?;
             let offsets = Listed::of(recs.len(), recs.iter().map(|r| r.offset));
             send!(ComputeCmd::SetBuffers {
@@ -247,7 +247,7 @@ pub(crate) fn decode_op<P: Platform>(
                 &recs,
                 (marks, Stage::Kernel, Bound::Buffer, range.location),
                 &mut buffers,
-                |_, r| objs.slot_buffer(Stage::Kernel, r.buffer_obj_id),
+                |index, r| objs.slot_buffer((Stage::Kernel, index), r.buffer_obj_id),
             )?;
             let offsets = Listed::of(recs.len(), recs.iter().map(|r| r.offset));
             let strides = Listed::of(recs.len(), recs.iter().map(|r| r.stride));
@@ -476,6 +476,7 @@ pub(crate) fn decode_op<P: Platform>(
             // Both the ICB and the range buffer must name an object.
             let icb = objs.require_indirect_command_buffer(m.indirect_commandbuffer_obj_id)?;
             let range_buffer = objs.require_buffer(m.indirect_range_buffer_obj_id)?;
+            objs.slots_inherited();
             send!(ComputeCmd::ExecuteCommandsIndirect {
                 indirect_commandbuffer: icb,
                 indirect_range_buffer: range_buffer,
@@ -487,6 +488,7 @@ pub(crate) fn decode_op<P: Platform>(
             // The ICB must name an object.
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
             objs.note_icb_execute(m.indirect_command_buffer_obj_id, m.location, m.length);
+            objs.slots_inherited();
             send!(ComputeCmd::ExecuteCommandsInBuffer {
                 indirect_command_buffer: icb,
                 execution_range: NsRange::new(m.location, m.length),
