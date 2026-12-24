@@ -1109,18 +1109,18 @@ fn given(vm: &str, disks: bool, v: GivenView) -> Dialog {
     Dialog::Given {
         vm: vm.to_string(),
         disks,
-        intro: v.intro,
-        none: v.none,
+        intro: plain(&v.intro),
+        none: v.none.as_deref().map(plain),
         rows: (v.rows.into_iter())
             .map(|r| Device {
                 name: r.name,
                 what: r.what,
-                notes: r.notes,
+                notes: r.notes.iter().map(|n| plain(n)).collect(),
                 given: r.given,
                 here: r.here,
             })
             .collect(),
-        hints: v.hints,
+        hints: v.hints.iter().map(|h| plain(h)).collect(),
     }
 }
 
@@ -1227,6 +1227,9 @@ pub fn plain(s: &str) -> String {
             s = s.replace(keyed, said);
         }
     }
+    s = (s.replace("vCPUs; this host has", "This computer has"))
+        .replace("This host", "This computer")
+        .replace("this host", "this computer");
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
     while let Some(i) = rest.find(" (") {

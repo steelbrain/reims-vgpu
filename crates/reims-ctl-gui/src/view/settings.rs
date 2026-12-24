@@ -96,10 +96,10 @@ pub fn page<'a>(
         .align_y(iced::Center)
         .into(),
         None => row![
-            button(Look::Main, None, "Save").on(Message::Submit),
             button(Look::Plain, None, "Cancel").on(Message::Ask(Ask::Close)),
+            iced::widget::space().width(iced::Fill),
+            button(Look::Main, None, "Save").on(Message::Submit),
         ]
-        .spacing(10)
         .into(),
     };
     super::page(

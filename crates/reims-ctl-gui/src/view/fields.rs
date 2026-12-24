@@ -112,6 +112,16 @@ fn line(f: &Field, whole: bool) -> E<'_> {
     container(all).padding([15, 18]).width(Fill).into()
 }
 
+/// What a field that everyone sees is, in fewer and plainer words than its help, which "More"
+/// shows.
+const PLAIN: &[(&str, &str)] = &[
+    ("disk_size", "The most it can grow to. It takes only what macOS writes."),
+    ("resolution", "The size its window opens at, in width x height."),
+    ("displays", "How many displays macOS has, each in a window of its own."),
+    ("network", "The VM gets on the network through this computer."),
+    ("wireless", "macOS uses this computer's Wi-Fi and Bluetooth, and so does this computer still."),
+];
+
 /// The first sentence of `help`, and the rest.
 pub fn brief(help: &str) -> (&str, &str) {
     match help.find(". ") {
@@ -121,7 +131,10 @@ pub fn brief(help: &str) -> (&str, &str) {
 }
 
 fn help(f: &Field, whole: bool) -> E<'_> {
-    let (first, rest) = brief(&f.help);
+    let (first, rest) = match PLAIN.iter().find(|p| p.0 == f.key) {
+        Some((_, plain)) => (*plain, f.help.as_str()),
+        None => brief(&f.help),
+    };
     if rest.is_empty() {
         return small(first).into();
     }
@@ -210,7 +223,7 @@ pub fn control(f: &Field) -> E<'_> {
                 .into();
             }
             input
-                .width(if wide(f) { Fill } else { Length::Fixed(230.0) })
+                .width(if wide(f) { Fill } else { Length::Fixed(270.0) })
                 .into()
         }
     }

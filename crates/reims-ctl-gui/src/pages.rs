@@ -255,14 +255,14 @@ pub fn all(mode: Mode, desktop: Option<(u32, u32, Vec<u8>)>) -> Vec<(&'static st
             Dialog::Given {
                 vm: "tahoe".into(),
                 disks: false,
-                intro: "This host's USB devices. One you give tahoe is the guest's, from its next \
+                intro: "This computer's USB devices. One you give tahoe is the guest's, from its next \
                         start, until the VM stops or you take it back; one not plugged in joins the \
                         guest when it is."
                     .into(),
                 none: None,
                 rows: vec![
                     device("Apple iPhone", "05ac:12a8", &[], true, false),
-                    device("SanDisk Ultra", "0781:5581", &["holds a disk this host uses"], false, true),
+                    device("SanDisk Ultra", "0781:5581", &["holds a disk this computer uses"], false, true),
                 ],
                 hints: Vec::new(),
             },

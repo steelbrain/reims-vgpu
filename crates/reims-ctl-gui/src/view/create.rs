@@ -87,7 +87,10 @@ pub fn page<'a>(
         Step::Check => button(Look::Main, None, "Create").on(Message::Submit),
     };
     super::page(
-        column![title("New VM"), steps(f.step)].spacing(12).into(),
+        column![title("New VM"), steps(f.step)]
+            .spacing(12)
+            .padding(iced::padding::bottom(8))
+            .into(),
         inner.push(shown).into(),
         Some(row![back, space().width(Fill), next].into()),
     )
@@ -120,12 +123,11 @@ fn macos<'a>(app: &'a App, board: &'a Board, f: &'a Filling, kind: &'static str)
     match fields::shown(f, key) {
         Some(Field {
             value: reims_ctl::desktop::Value::Choice { options, index },
-            help,
             ..
         }) => {
             all = all
                 .push(heading("Which macOS do you want?"))
-                .push(quiet(fields::brief(help).0))
+                .push(quiet("reims-ctl gets it from Apple."))
                 .push(fields::radios(key, options, *index));
         }
         _ => {
@@ -163,7 +165,10 @@ fn kinds<'a>(all: &'a [Kind], now: &str) -> E<'a> {
             column![text(k.label).font(STRONG).size(14), small(how)].spacing(2),
         )
         .width(Fill)
-        .on_maybe((!on).then_some(Message::Ask(Ask::Create(k.id))))
+        .on(match on {
+            true => Message::Step(Step::Macos),
+            false => Message::Ask(Ask::Create(k.id)),
+        })
         .into()
     });
     column![heading("Kind of Mac"), column(rows).spacing(6)]

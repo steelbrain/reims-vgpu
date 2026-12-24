@@ -114,16 +114,16 @@ pub fn given<'a>(
                         about.push_str(" · ");
                         about.push_str(n);
                     }
-                    let (look, label) = if d.given {
-                        (Look::Plain, "Take back")
+                    let label = if d.given {
+                        "Take back"
                     } else {
-                        (Look::Main, "Give to the VM")
+                        "Give to the VM"
                     };
                     row![
                         column![text(d.name.as_str()).font(STRONG).size(14), small(about)]
                             .spacing(2)
                             .width(Fill),
-                        button(look, None, label).on(Message::Ask(Ask::Give(i))),
+                        button(Look::Plain, None, label).on(Message::Ask(Ask::Give(i))),
                     ]
                     .spacing(12)
                     .align_y(Center)

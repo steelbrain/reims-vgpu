@@ -83,10 +83,19 @@ fn state(card: &Card) -> E<'_> {
     if card.cpus > 0 {
         s.push_str(&format!(
             " · {} CPU cores · {} of memory",
-            card.cpus, card.memory
+            card.cpus,
+            gigabytes(&card.memory)
         ));
     }
     quiet(s).into()
+}
+
+/// "12G", as reims-ctl writes sizes, as a person does.
+fn gigabytes(s: &str) -> String {
+    match s.strip_suffix('G') {
+        Some(n) => format!("{n} GB"),
+        None => s.to_string(),
+    }
 }
 
 fn has(card: &Card, c: VmCommand) -> bool {
@@ -202,9 +211,13 @@ fn guide<'a>(card: &'a Card, g: &'a reims_ctl::desktop::InstallGuide) -> E<'a> {
         ),
         (
             body(format!(
-                "Open Disk Utility. Select \"{}\", click Erase, and choose the format APFS. Then \
+                "Open Disk Utility and select {}. Click Erase, and choose the format APFS. Then \
                  quit Disk Utility.",
-                g.media
+                // A name as Disk Utility shows it, or a sentence that says which.
+                match g.media.ends_with("Media") {
+                    true => format!("\"{}\"", g.media),
+                    false => g.media.clone(),
+                }
             ))
             .into(),
             false,

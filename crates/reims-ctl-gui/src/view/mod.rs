@@ -108,7 +108,18 @@ fn selected(board: &Board) -> Option<&Card> {
 }
 
 fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
-    let shown = selected(board).map(|c| &c.name);
+    // A page of its own that is open over them, and is about none of them, has none stand out.
+    let elsewhere = matches!(
+        board.dialog,
+        Some(
+            Dialog::Downloads { .. }
+                | Dialog::Form {
+                    purpose: Purpose::Create(_),
+                    ..
+                }
+        )
+    );
+    let shown = selected(board).map(|c| &c.name).filter(|_| !elsewhere);
     let vms = board.vms.iter().map(|v| {
         let on = app.page == Page::Vm && Some(&v.name) == shown;
         let line = row![
@@ -134,7 +145,7 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
     });
     let mut list = column![].spacing(2);
     list = list.extend(vms);
-    let new = button(Button::Main, Some(icon::PLUS), "New VM")
+    let new = button(Button::Plain, Some(icon::PLUS), "New VM")
         .width(Fill)
         .on_maybe(board.kinds.first().map(|k| Message::Ask(Ask::Create(k.id))));
     let side = column![
@@ -150,7 +161,12 @@ fn sidebar<'a>(app: &'a App, board: &'a Board) -> E<'a> {
             matches!(board.dialog, Some(Dialog::Downloads { .. }))
         )
         .on(Message::Ask(Ask::Downloads)),
-        nav(icon::COMPUTER, "This computer", app.page == Page::Host).on(Message::Page(Page::Host)),
+        nav(
+            icon::COMPUTER,
+            "This computer",
+            app.page == Page::Host && board.dialog.is_none()
+        )
+        .on(Message::Page(Page::Host)),
     ]
     .spacing(10);
     container(side)
@@ -349,8 +365,8 @@ fn problem<'a>(s: impl text::IntoFragment<'a>) -> E<'a> {
     notice(icon::ALERT, |t| t.warn, body(s).width(Fill))
 }
 
-fn error<'a>(s: impl text::IntoFragment<'a>) -> E<'a> {
-    notice(icon::ALERT, |t| t.bad, body(s).width(Fill))
+fn error<'a>(s: &str) -> E<'a> {
+    notice(icon::ALERT, |t| t.bad, body(capital(s)).width(Fill))
 }
 
 /// The dot of a VM's state.

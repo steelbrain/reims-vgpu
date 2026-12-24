@@ -22,6 +22,13 @@ pub fn welcome(board: &Board) -> E<'_> {
     ]
     .spacing(18)
     .max_width(560);
+    // What stands in a VM's way comes before the button that makes one.
+    if !bad.is_empty() {
+        let list = (bad.iter()).map(|c| problem(format!("{}: {}", named(&c.what), c.detail)));
+        all = all
+            .push(heading("Look at this first"))
+            .push(column(list).spacing(10));
+    }
     all = match board.kinds.first() {
         Some(k) => all.push(
             button(Look::Main, Some(icon::PLUS), "Create your first VM")
@@ -29,23 +36,24 @@ pub fn welcome(board: &Board) -> E<'_> {
         ),
         None => all.push(problem("reims-ctl can't run VMs on this computer.")),
     };
-    all = all.push(match &board.checks {
-        None => small("Checking this computer…").into(),
-        Some(_) if bad.is_empty() => ready(),
-        Some(_) => {
-            let list = bad
-                .iter()
-                .map(|c| problem(format!("{}: {}", capital(&c.what), c.detail)));
-            column![heading("Look at this first"), column(list).spacing(10)]
-                .spacing(10)
-                .into()
-        }
-    });
+    if board.checks.is_none() {
+        all = all.push(small("Checking this computer…"));
+    } else if bad.is_empty() {
+        all = all.push(ready());
+    }
     let all = container(all).padding([48, 40]).center_x(Fill);
     iced::widget::scrollable(all)
         .height(Fill)
         .style(crate::theme::scroll)
         .into()
+}
+
+/// What reims-ctl doctor calls `what`, as a person writes it.
+fn named(what: &str) -> String {
+    match what {
+        "cpu" | "gpu" | "kvm" | "qemu" | "usb" => what.to_uppercase(),
+        _ => capital(what),
+    }
 }
 
 fn ready<'a>() -> E<'a> {
@@ -95,7 +103,7 @@ fn check(c: &Check) -> E<'_> {
     };
     row![
         icon::small(i, 18.0, color),
-        text(capital(&c.what)).font(STRONG).size(13).width(170),
+        text(named(&c.what)).font(STRONG).size(13).width(170),
         small(c.detail.as_str())
             .width(Fill)
             .wrapping(text::Wrapping::WordOrGlyph),
