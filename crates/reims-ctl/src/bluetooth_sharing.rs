@@ -46,7 +46,7 @@ const SYSTEMD: &str = "/run/systemd/system";
 pub const INSTALL: &str = "reims-ctl bluetooth-sharing install";
 
 /// What an install does, said before it asks.
-const WHAT: &str = "\
+pub const WHAT: &str = "\
 To share this host's Bluetooth with your VMs, reims-ctl installs a system service, once, with sudo:
   the program /usr/local/libexec/reims-vgpu-bt-arbiter
   the systemd unit /etc/systemd/system/reims-vgpu-bt-arbiter.socket
@@ -59,6 +59,9 @@ A VM with wireless on can connect to Bluetooth devices you paired with this host
 or a phone, without asking you again. Such a device may then reconnect to the VM while the VM runs,
 and not to this host. So turn wireless on only for VMs you trust.
 reims-ctl bluetooth-sharing remove takes it out again.";
+
+/// What it asks then.
+pub const QUESTION: &str = "Install it now with sudo?";
 
 /// The files the service is made of, and what it is found by: the host's own, or a test's.
 pub struct Files {
@@ -366,12 +369,11 @@ pub const NOT_LISTENING: &str = "it is stopped (systemctl status reims-vgpu-bt-a
 /// Whether the user, told what an install does ([`WHAT`]), wants it: asked by `confirm`.
 fn offer(confirm: &dyn Fn(&str) -> bool) -> bool {
     println!("{WHAT}");
-    confirm("Install it now with sudo?")
+    confirm(QUESTION)
 }
 
-/// Installs the service for the user that runs reims-ctl, or renews it, once `confirm` said yes to
-/// what it does.
-pub fn install(host: Host, confirm: &dyn Fn(&str) -> bool) -> Result<String> {
+/// The program an [`install`] gives the service, or why the user can't install it on `host`.
+pub fn installable(host: Host) -> Result<PathBuf> {
     refuse_elsewhere(host)?;
     if user() == 0 {
         bail!(
@@ -379,7 +381,13 @@ pub fn install(host: Host, confirm: &dyn Fn(&str) -> bool) -> Result<String> {
              the service is that user's alone"
         );
     }
-    let program = beside_qemu()?;
+    beside_qemu()
+}
+
+/// Installs the service for the user that runs reims-ctl, or renews it, once `confirm` said yes to
+/// what it does.
+pub fn install(host: Host, confirm: &dyn Fn(&str) -> bool) -> Result<String> {
+    let program = installable(host)?;
     if !offer(confirm) {
         return Ok("Nothing was installed".into());
     }
@@ -416,13 +424,12 @@ fn refuse_elsewhere(host: Host) -> Result<()> {
 }
 
 /// Runs the shell script `script` as root through sudo, which asks for the user's password at
-/// their terminal, with `input` as its standard input.
+/// their terminal, with `input` as its standard input. Ctrl-C there ends sudo alone
+/// ([`crate::os::run_in_terminal`]): the interface may be making a VM meanwhile.
 fn as_root(script: &str, input: Stdio) -> Result<()> {
-    let status = Command::new("sudo")
-        .args(["sh", "-c", script])
-        .stdin(input)
-        .status();
-    match status {
+    let mut sudo = Command::new("sudo");
+    sudo.args(["sh", "-c", script]).stdin(input);
+    match crate::os::run_in_terminal(sudo) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             bail!("sudo is not installed, which the Bluetooth sharing service is installed with")
         }

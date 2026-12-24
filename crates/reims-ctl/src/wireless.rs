@@ -447,6 +447,11 @@ pub fn lacks_the_service(vm: &Vm, host: Host) -> bool {
     bluetooth.is_some_and(NoBluetooth::is_the_services)
 }
 
+/// Whether `vm` would have Bluetooth but for that service, which the user can install.
+pub fn can_install_the_service(vm: &Vm, host: Host) -> bool {
+    lacks_the_service(vm, host) && bluetooth_sharing::installable(host).is_ok()
+}
+
 /// What `vm`, with wireless on, does without on `host`, a sentence each; and that the host's
 /// sharing service is an older install's. An answer is kept for a few seconds: the interface asks
 /// each second of the VM it shows, and it takes three runs of `nmcli`.

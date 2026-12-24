@@ -19,7 +19,10 @@ use crate::release::Kind;
 use crate::runtime::{StartWindow, State};
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
-use crate::{cells, disks, install, logs, opencore, paths, reims_util, runtime, update, usb};
+use crate::{
+    bluetooth_sharing, cells, disks, install, logs, opencore, paths, reims_util, runtime, update,
+    usb,
+};
 use anyhow::{Context, Result, bail};
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
@@ -375,6 +378,8 @@ enum Action {
     },
     /// Shows the VM's snapshots again.
     Snapshots(String),
+    /// Installs the host's Bluetooth sharing service, for the VM ([`sharing_offer`]).
+    InstallSharing(String),
     Quit,
 }
 
@@ -439,6 +444,14 @@ enum Level {
     Error,
 }
 
+/// What the host answers of wireless as it is turned on for a VM; a test answers for it.
+struct HostWireless {
+    /// Refuses it where the VM can have none of it.
+    check: fn(&Vm, Host) -> Result<(), crate::wireless::Refusal>,
+    /// Whether to offer the Bluetooth sharing service.
+    offers_service: fn(&Vm, Host) -> bool,
+}
+
 struct App {
     host: Host,
     rows: Vec<VmRow>,
@@ -467,6 +480,13 @@ struct App {
     pending_page: Option<(String, Vec<PathBuf>)>,
     /// A VM for the run loop to show in the terminal viewer, which needs the terminal.
     pending_view: Option<Vm>,
+    /// The VM for whose Bluetooth the run loop is to install the host's sharing service, as sudo
+    /// needs the terminal.
+    pending_sharing: Option<String>,
+    /// The VM whose wireless was just turned on, to offer that service for once no other view is
+    /// open.
+    wireless_on: Option<String>,
+    host_wireless: HostWireless,
     /// The macOS versions reims-util downloads, read when the first x86-64 VM's form opens.
     macos_versions: Option<Result<Vec<reims_util::Version>, String>>,
     /// Apple's catalog of IPSWs, once read.
@@ -520,6 +540,12 @@ impl App {
             pending_select: None,
             pending_page: None,
             pending_view: None,
+            pending_sharing: None,
+            wireless_on: None,
+            host_wireless: HostWireless {
+                check: crate::wireless::check_vm,
+                offers_service: crate::wireless::can_install_the_service,
+            },
             macos_versions: None,
             ipsw_catalog: None,
             ipsws_asked: false,
@@ -1052,6 +1078,9 @@ impl App {
             if let Some(vm) = self.pending_view.take() {
                 self.show_screen(terminal, &vm)?;
             }
+            if let Some(vm) = self.pending_sharing.take() {
+                self.install_sharing(terminal, &vm)?;
+            }
             while let Ok(m) = self.rx.try_recv() {
                 self.message(m);
             }
@@ -1064,16 +1093,25 @@ impl App {
         Ok(())
     }
 
-    /// Shows a VM's logs in less, on the plain terminal: its own selection then copies their
-    /// text, a long line whole. Without less, the QEMU log shows in a view of reims-ctl's own.
-    fn page(&mut self, terminal: &mut DefaultTerminal, vm: &str, files: &[PathBuf]) -> Result<()> {
+    /// Leaves the interface's screen for the plain terminal while `run` runs there.
+    fn on_plain_terminal<T>(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        run: impl FnOnce() -> T,
+    ) -> Result<T> {
         self.hand_over()?;
         crate::os::restore_terminal();
-        let status = run_less(files);
+        let result = run();
         enable_raw_mode()?;
         execute!(std::io::stdout(), EnterAlternateScreen)?;
         terminal.clear()?;
-        match status {
+        Ok(result)
+    }
+
+    /// Shows a VM's logs in less, on the plain terminal: its own selection then copies their
+    /// text, a long line whole. Without less, the QEMU log shows in a view of reims-ctl's own.
+    fn page(&mut self, terminal: &mut DefaultTerminal, vm: &str, files: &[PathBuf]) -> Result<()> {
+        match self.on_plain_terminal(terminal, || run_less(files))? {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.open_log(vm, false),
             Err(e) => self.say(&format!("less: {e}"), Level::Error),
@@ -1083,13 +1121,8 @@ impl App {
 
     /// Shows a running VM's screen in the terminal (view.rs) until its Control-].
     fn show_screen(&mut self, terminal: &mut DefaultTerminal, vm: &Vm) -> Result<()> {
-        self.hand_over()?;
-        crate::os::restore_terminal();
-        let result = crate::view::run(vm, &crate::view::Options::default());
-        enable_raw_mode()?;
-        execute!(std::io::stdout(), EnterAlternateScreen)?;
-        terminal.clear()?;
-        match result {
+        let view = || crate::view::run(vm, &crate::view::Options::default());
+        match self.on_plain_terminal(terminal, view)? {
             // The viewer says something after only as the VM stops (view::run).
             Ok(Some(m)) => self.say_state(&m, Level::Info, vm.name(), None),
             Ok(None) => {}
@@ -1097,6 +1130,28 @@ impl App {
         }
         let _ = self.reload();
         Ok(())
+    }
+
+    /// Installs the host's Bluetooth sharing service on the plain terminal, where sudo asks for the
+    /// password: [`sharing_offer`] had the yes to it.
+    fn install_sharing(&mut self, terminal: &mut DefaultTerminal, vm: &str) -> Result<()> {
+        let host = self.host;
+        let install = || bluetooth_sharing::install(host, &|_| true);
+        match self.on_plain_terminal(terminal, install)? {
+            Ok(said) => self.say(&said, Level::Ok),
+            Err(e) => self.failed(vm, format!("{e:#}")),
+        }
+        let _ = self.reload();
+        self.open_waiting();
+        Ok(())
+    }
+
+    /// Says the error `e` of `vm`'s, which shows whole where the status line cuts it.
+    fn failed(&mut self, vm: &str, e: String) {
+        self.say(&format!("{vm}: {e}"), Level::Error);
+        if cut_in_status(vm, &e) {
+            self.failed_errors.push((vm.to_string(), e));
+        }
     }
 
     fn message(&mut self, m: Msg) {
@@ -1143,18 +1198,23 @@ impl App {
                     Ok(said) => {
                         self.say(&said.line, Level::Ok);
                         self.stated = said.stated;
+                        if let Some((FormKind::Create(_), f)) = &form
+                            && f.is_shown("wireless")
+                            && f.toggle("wireless")
+                        {
+                            self.wireless_on = Some(vm);
+                        }
                     }
-                    Err(e) => {
-                        self.say(&format!("{vm}: {e}"), Level::Error);
+                    Err(e) => match form {
                         // It opens again as it was submitted, with the error to fix.
-                        if let Some((kind, mut f)) = form {
+                        Some((kind, mut f)) => {
+                            self.say(&format!("{vm}: {e}"), Level::Error);
                             f.busy = None;
                             f.error = Some(e);
                             self.failed_forms.push((kind, f));
-                        } else if cut_in_status(&vm, &e) {
-                            self.failed_errors.push((vm, e));
                         }
-                    }
+                        None => self.failed(&vm, e),
+                    },
                 }
                 let _ = self.reload();
             }
@@ -1176,7 +1236,7 @@ impl App {
                 }
             }
         }
-        self.open_failed();
+        self.open_waiting();
     }
 
     // ------------------------------------------------------------ keys
@@ -1236,12 +1296,12 @@ impl App {
             }
             None => self.main_key(k),
         }
-        self.open_failed();
+        self.open_waiting();
     }
 
-    /// Opens a form whose work failed, or shows an error the status line cut, once no other view
-    /// is open.
-    fn open_failed(&mut self) {
+    /// Opens a form whose work failed, shows an error the status line cut, or offers the Bluetooth
+    /// sharing service for a VM whose wireless was turned on, once no other view is open.
+    fn open_waiting(&mut self) {
         if self.overlay.is_some() {
             return;
         }
@@ -1254,6 +1314,11 @@ impl App {
                 scroll: 0,
                 kind: TextKind::Help,
             });
+        } else if let Some(vm) = self.wireless_on.take()
+            && (self.vm_named(&vm))
+                .is_some_and(|v| (self.host_wireless.offers_service)(&v, self.host))
+        {
+            self.overlay = Some(sharing_offer(vm));
         }
     }
 
@@ -1624,6 +1689,7 @@ impl App {
                 })
             }
             Action::Quit => self.quit = true,
+            Action::InstallSharing(vm) => self.pending_sharing = Some(vm),
             Action::Snapshots(vm) => self.open_snapshots_of(&vm),
             Action::TakeSnapshot { vm, name, copy } => self.take_snapshot(&vm, name, copy),
             Action::RestoreSnapshot { vm, snapshot } => {
@@ -2770,7 +2836,7 @@ impl App {
                     apply_edit(vm, f, self.gpus.as_deref())?;
                     let wireless = vm.config.wireless && !wireless;
                     if wireless {
-                        crate::wireless::check_vm(vm, self.host)?;
+                        (self.host_wireless.check)(vm, self.host)?;
                     }
                     // A change of graphics makes the OpenCore image for them, where the VM is
                     // stopped; while it runs, its next start makes one without reims-vgpu's kexts
@@ -2791,6 +2857,9 @@ impl App {
                     }
                     Ok((installer, picker, image, wireless))
                 })?;
+                if wireless {
+                    self.wireless_on = Some(name.clone());
+                }
                 let note = if runtime::running(&vm) {
                     " (at its next start)"
                 } else {
@@ -3301,6 +3370,32 @@ fn key_hints() -> Line<'static> {
     Line::from(spans)
 }
 
+/// The offer to install the host's Bluetooth sharing service, as wireless is turned on for `vm`:
+/// what `reims-ctl set --wireless` says and asks, its lines joined where a sentence goes on, for the
+/// view to wrap.
+fn sharing_offer(vm: String) -> Overlay {
+    let mut body = String::new();
+    let mut last = "";
+    for line in bluetooth_sharing::WHAT.lines() {
+        // A row of the list starts with a space.
+        let own = last.ends_with(['.', ':']) || last.starts_with(' ') || line.starts_with(' ');
+        if !last.is_empty() {
+            body.push(if own { '\n' } else { ' ' });
+        }
+        body.push_str(line);
+        last = line;
+    }
+    Overlay::Confirm {
+        title: bluetooth_sharing::QUESTION.into(),
+        body,
+        options: vec![
+            ("Not now", Action::None),
+            ("Install", Action::InstallSharing(vm)),
+        ],
+        choice: 0,
+    }
+}
+
 /// The question before an update of an install that follows the releases of `kind`, with `note`,
 /// what the update does to what runs now.
 fn release_offer(
@@ -3479,8 +3574,8 @@ fn wireless_field(on: bool) -> Field {
         "Wireless",
         on,
         "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and 26, \
-         where NetworkManager runs it, Bluetooth once reims-ctl bluetooth-sharing install, run in a \
-         terminal, has installed the sharing service.",
+         where NetworkManager runs it, Bluetooth through a sharing service, which reims-ctl offers \
+         to install where it is missing.",
     )
 }
 
@@ -5949,6 +6044,101 @@ mod tests {
             let mut vm = vm_row("t").vm.unwrap();
             apply_edit(&mut vm, form(&app), None).unwrap();
             assert_eq!(vm.config.wireless, !on);
+        }
+    }
+
+    /// The offer of the Bluetooth sharing service says what `reims-ctl set --wireless` does, whole
+    /// in a small terminal, with its answers.
+    #[test]
+    fn the_sharing_offer_shows_whole_in_a_small_terminal() {
+        let mut app = test_app(vec![vm_row("t")]);
+        app.overlay = Some(sharing_offer("t".into()));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buf = terminal.backend().buffer();
+        // Inside the question's border: it is 76 columns wide, in the middle.
+        let shown = text_of(buf, Rect::new(3, 0, 74, 24));
+        let words: Vec<_> = bluetooth_sharing::WHAT.split_whitespace().collect();
+        assert!(shown.contains(&words.join(" ")), "{shown}");
+        assert!(shown.contains(bluetooth_sharing::QUESTION), "{shown}");
+        assert!(shown.contains("› Not now Install"), "{shown}");
+    }
+
+    /// An app whose one VM, t, is on disk, on a host that gives it wireless but for the sharing
+    /// service, which it lacks where `lacks`.
+    fn app_without_sharing(env: &crate::testenv::Env, lacks: bool) -> App {
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        vm.save().unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let mut app = App::with(LINUX);
+        app.gpus = Some(Vec::new());
+        app.host_wireless = HostWireless {
+            check: |_, _| Ok(()),
+            offers_service: if lacks { |_, _| true } else { |_, _| false },
+        };
+        app.reload().unwrap();
+        app.table.select(Some(0));
+        app
+    }
+
+    /// Whether the question about the sharing service is open.
+    fn asks_of_sharing(app: &App) -> bool {
+        matches!(&app.overlay, Some(Overlay::Confirm { title, .. })
+            if title == bluetooth_sharing::QUESTION)
+    }
+
+    /// An edit that turns wireless on asks about the sharing service once it is saved, where the
+    /// host lacks it alone; a yes has the run loop install it, a no does nothing, and a save that
+    /// leaves wireless on asks no more.
+    #[test]
+    fn turning_wireless_on_offers_the_sharing_service_once() {
+        let env = crate::testenv::Env::new("tui-sharing-edit");
+        let save = |app: &mut App, turn: bool| {
+            app.open_edit();
+            while turn && form(app).focused_key() != "wireless" {
+                press(app, [KeyCode::Down]);
+            }
+            if turn {
+                press(app, [KeyCode::Char(' ')]);
+            }
+            app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        };
+        for (lacks, yes) in [(false, false), (true, false), (true, true)] {
+            let mut app = app_without_sharing(&env, lacks);
+            save(&mut app, true);
+            assert!(app.rows[0].vm.as_ref().unwrap().config.wireless);
+            assert_eq!(asks_of_sharing(&app), lacks);
+            if yes {
+                press(&mut app, [KeyCode::Right]);
+            }
+            press(&mut app, [KeyCode::Enter]);
+            assert_eq!(app.pending_sharing.take(), yes.then(|| "t".to_string()));
+            app.overlay = None;
+            save(&mut app, false);
+            assert!(app.overlay.is_none());
+        }
+    }
+
+    /// A new VM made with wireless on asks it too, once no other view is open.
+    #[test]
+    fn a_vm_made_with_wireless_offers_the_sharing_service() {
+        let env = crate::testenv::Env::new("tui-sharing-create");
+        for on in [true, false] {
+            let mut app = app_without_sharing(&env, true);
+            let mut f = Form::new("t", "create", vec![wireless_field(on)]);
+            f.busy = Some((1, "creating".into()));
+            app.overlay = Some(Overlay::Form(FormKind::Create(Profile::Q35X86_64), f));
+            press(&mut app, [KeyCode::Esc, KeyCode::Char('?')]);
+            app.message(Msg::Done("t".into(), 1, Ok("created t".to_string().into())));
+            assert!(matches!(app.overlay, Some(Overlay::Text { .. })));
+            press(&mut app, [KeyCode::Esc]);
+            assert_eq!(asks_of_sharing(&app), on);
         }
     }
 
