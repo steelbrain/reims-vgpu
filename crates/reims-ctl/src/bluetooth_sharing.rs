@@ -269,11 +269,6 @@ impl Files {
     /// it, or else the first by index. What an adapter's is, `address_of` its index says. None where
     /// that does not tell, as of an adapter that says none and may be the one written down.
     pub fn shared_address(&self, address_of: &dyn Fn(u16) -> Option<Address>) -> Option<Address> {
-        self.shared(address_of).map(|(_, address)| address)
-    }
-
-    /// The index and the address of the adapter of [`Files::shared_address`].
-    fn shared(&self, address_of: &dyn Fn(u16) -> Option<Address>) -> Option<(u16, Address)> {
         let there: Vec<_> = (self.adapters().into_iter())
             .map(|index| (index, address_of(index)))
             .collect();
@@ -281,38 +276,27 @@ impl Files {
         let taken = chosen(&there, recorded)?;
         let address = there.iter().find(|(index, _)| *index == taken)?.1;
         let unsure = recorded.is_some() && there.iter().any(|(_, a)| a.is_none());
-        address
-            .filter(|_| address == recorded || !unsure)
-            .map(|address| (taken, address))
+        address.filter(|_| address == recorded || !unsure)
     }
 
     /// Whether the adapter the service shares leaves advertising sets to a guest
-    /// ([`crate::bluetooth_advertising`]): as the service wrote down; or, where it never took
-    /// that adapter and is the service this install carries, as `bluez` says of the adapter's
-    /// index.
-    pub fn leaves_sets(
-        &self,
-        address_of: &dyn Fn(u16) -> Option<Address>,
-        bluez: &dyn Fn(u16) -> bool,
-    ) -> bool {
-        self.leaves_sets_with(address_of, bluez, beside_qemu().ok().as_deref(), user())
+    /// ([`crate::bluetooth_advertising`]), as the service wrote down, and the service is the one
+    /// this install carries: an older one, put back, leaves the newer one's word there.
+    pub fn leaves_sets(&self, address_of: &dyn Fn(u16) -> Option<Address>) -> bool {
+        self.leaves_sets_with(address_of, beside_qemu().ok().as_deref(), user())
     }
 
     /// [`Files::leaves_sets`] with the program `carried` and the service's `user`.
     fn leaves_sets_with(
         &self,
         address_of: &dyn Fn(u16) -> Option<Address>,
-        bluez: &dyn Fn(u16) -> bool,
         carried: Option<&Path>,
         user: u32,
     ) -> bool {
-        let Some((index, address)) = self.shared(address_of) else {
-            return false;
-        };
-        match bluetooth_advertising::written(&self.state.join(SETS), address) {
-            Some(sets) => sets > 0,
-            None => carried.is_some_and(|program| !self.stale(program, user)) && bluez(index),
-        }
+        carried.is_some_and(|program| !self.stale(program, user))
+            && (self.shared_address(address_of))
+                .and_then(|address| bluetooth_advertising::written(&self.state.join(SETS), address))
+                .is_some_and(|sets| sets > 0)
     }
 
     /// Whether a VM of this user's can use the Bluetooth sharing service.

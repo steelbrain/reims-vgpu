@@ -5,7 +5,7 @@ use crate::vm::ImageFormat;
 
 /// A config.plist whose NVRAM is `nvram`, indented as reims-util writes one, with enough of the
 /// rest to have some.
-fn config(nvram: &str) -> String {
+pub(crate) fn config(nvram: &str) -> String {
     let more: String = (0..200)
         .map(|i| format!("\n\t\t<key>K{i}</key>\n\t\t<false/>"))
         .collect();
@@ -16,7 +16,7 @@ fn config(nvram: &str) -> String {
 }
 
 /// NVRAM as reims-util's images have it, with the boot arguments `args`.
-fn made(args: &str) -> String {
+pub(crate) fn made(args: &str) -> String {
     format!(
         "<key>NVRAM</key>\n\t<dict>\n\t\t<key>Add</key>\n\t\t<dict>\n\t\t\t<key>{APPLE_NVRAM}</key>\n\
          \t\t\t<dict>\n\t\t\t\t<key>boot-args</key>\n\t\t\t\t<string>{args}</string>\n\
@@ -191,6 +191,25 @@ fn the_sets_argument_comes_and_goes_with_the_hosts_adapter() {
     let sets = as_named(&bare, Named::AdapterWithSets).unwrap();
     assert_eq!(args(&sets).unwrap(), format!("{SETS} {TRANSPORT}"));
     assert_eq!(args(&turned(&sets, false).unwrap()), None);
+}
+
+/// An older reims-ctl's start in between leaves the argument for advertising sets out of its
+/// record, and in the image; it goes again as a newer one's start has no sets.
+#[test]
+fn an_older_record_does_not_keep_the_sets_argument() {
+    let sets = as_named(&config(&made("-v")), Named::AdapterWithSets).unwrap();
+    let older = sets.replacen(
+        &format!("{SETS} {TRANSPORT} Delete:"),
+        &format!("{TRANSPORT} Delete:"),
+        1,
+    );
+    assert_ne!(older, sets);
+    assert_eq!(args(&older).unwrap(), format!("{SETS} -v {TRANSPORT}"));
+    let none = as_named(&older, Named::Adapter).unwrap();
+    assert_eq!(args(&none).unwrap(), format!("-v {TRANSPORT}"));
+    let again = as_named(&older, Named::AdapterWithSets).unwrap();
+    assert_eq!(args(&again).unwrap(), format!("{SETS} -v {TRANSPORT}"));
+    assert_eq!(args(&turned(&again, false).unwrap()).unwrap(), "-v");
 }
 
 /// What the user changed since the names went in is theirs: arguments added after ours stay as

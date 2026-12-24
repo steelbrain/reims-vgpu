@@ -261,6 +261,9 @@ pub struct Ctx {
     /// The file the VM's Bluetooth adapter has its address from
     /// ([`crate::wireless::address_file`]).
     pub bluetooth_address: Option<PathBuf>,
+    /// Whether the VM uses that adapter's advertising sets
+    /// ([`crate::bluetooth_advertising::told`]).
+    pub bluetooth_sets: bool,
 }
 
 /// Whether the system disk keeps each cluster the guest TRIMs, QEMU's qcow2 `discard-no-unref=on`
@@ -394,6 +397,16 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
         }
         if let Some(pci) = dri_prime {
             env.push(("DRI_PRIME".into(), pci));
+        }
+    }
+    // Whether the VM's Bluetooth adapter has advertising sets is the start's to say, not the
+    // shell's.
+    if ctx.wireless.bluetooth {
+        let variable = crate::bluetooth_advertising::VARIABLE;
+        if ctx.bluetooth_sets {
+            env.push((variable.into(), "1".into()));
+        } else {
+            unset.push(variable.into());
         }
     }
     if library && let Some((k, v)) = crate::gpu::driver_option(ctx.host, crate::gpu::in_environment)
@@ -1453,6 +1466,7 @@ pub(crate) mod tests {
             disk_counts_lazily: false,
             wireless: Default::default(),
             bluetooth_address: None,
+            bluetooth_sets: false,
         }
     }
 
@@ -2683,6 +2697,29 @@ pub(crate) mod tests {
         let kept = of(&invocation(&vm, &kept).unwrap().args);
         let file = ",host-address-file=/vms/a,,b/bluetooth-address";
         assert_eq!(kept, [bluetooth[0], &format!("{}{file}", bluetooth[1])]);
+        // Only a VM that uses the adapter's sets has the variable, and one with the adapter alone
+        // has the shell's taken out.
+        let sets = |bluetooth, bluetooth_sets| {
+            let given = crate::wireless::Given {
+                bluetooth,
+                ..Default::default()
+            };
+            let ctx = Ctx {
+                wireless: given,
+                bluetooth_sets,
+                ..ctx(linux())
+            };
+            let inv = invocation(&vm, &ctx).unwrap();
+            let variable = "REIMS_VGPU_BLUETOOTH_SETS";
+            let set = inv.env.iter().find(|(k, _)| k == variable);
+            (
+                set.map(|(_, v)| v.clone()),
+                inv.unset.iter().any(|k| k == variable),
+            )
+        };
+        assert_eq!(sets(true, true), (Some("1".into()), false));
+        assert_eq!(sets(true, false), (None, true));
+        assert_eq!(sets(false, false), (None, false));
         // AirDrop's link is the Wi-Fi card's, over the service's socket.
         let ctx = Ctx {
             wireless: crate::wireless::Given {

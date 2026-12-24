@@ -79,11 +79,10 @@ fn the_shared_address_is_the_adapters_the_service_takes() {
     assert_eq!(files.shared_address(&silent), None);
 }
 
-/// A guest has advertising sets as the service wrote down of the adapter it shares. BlueZ is asked,
-/// of that adapter, only where the service wrote nothing of it, and only with the service this
-/// install carries, as an older one tells a guest of none.
+/// A guest has advertising sets as the service wrote down of the adapter it shares, where the
+/// service installed is the one this install carries: an older one tells a guest of none.
 #[test]
-fn the_guests_sets_are_the_services_word_or_bluezs() {
+fn the_guests_sets_are_the_services_word() {
     let env = crate::testenv::Env::new("bluetooth-sets");
     let files = files(&env.root);
     let node = env.root.join("devices/pci/usb1/hci3");
@@ -92,42 +91,34 @@ fn the_guests_sets_are_the_services_word_or_bluezs() {
     let address = |last: u16| Address::new([2, 0, 0, 0, 0, u8::try_from(last).unwrap()]);
     let carried = env.root.join("carried");
     fs::write(&carried, "new").unwrap();
-    let asked = std::cell::Cell::new(None);
-    let leaves = |two: bool, carried: Option<&Path>| {
-        asked.set(None);
-        let bluez = |index| {
-            asked.set(Some(index));
-            two
-        };
-        files.leaves_sets_with(&address, &bluez, carried, 1000)
-    };
-    // Nothing installed, or an older service.
-    assert!(!leaves(true, Some(&carried)) && asked.get().is_none());
+    let leaves = |carried: Option<&Path>| files.leaves_sets_with(&address, carried, 1000);
+    // Nothing installed, or an older service, whatever is written there.
+    let sets = files.state.join(SETS);
+    fs::write(&sets, "02:00:00:00:00:03 11\n").unwrap();
+    assert!(!leaves(Some(&carried)));
     let part = files.bluetooth_part(1000, 3);
     fs::create_dir_all(files.bluetooth.program.parent().unwrap()).unwrap();
     fs::write(&files.bluetooth.program, "old").unwrap();
     fs::write(&files.bluetooth.socket_unit, &part.socket_text).unwrap();
     fs::write(&files.bluetooth.service_unit, &part.service_text).unwrap();
-    assert!(!leaves(true, Some(&carried)) && asked.get().is_none());
-    // This install's, which has not run yet.
+    assert!(!leaves(Some(&carried)));
+    // This install's, by what it wrote of its adapter.
     fs::write(&files.bluetooth.program, "new").unwrap();
-    assert!(leaves(true, Some(&carried)) && asked.get() == Some(3));
-    assert!(!leaves(false, Some(&carried)) && asked.get() == Some(3));
-    assert!(!leaves(true, None) && asked.get().is_none());
-    // Its word goes, whatever BlueZ has, of its adapter alone.
-    let sets = files.state.join(SETS);
-    for (word, has, asks) in [
-        ("02:00:00:00:00:03 11\n", true, false),
-        ("02:00:00:00:00:03 0\n", false, false),
-        ("02:00:00:00:00:04 11\n", false, true),
+    assert!(leaves(Some(&carried)) && !leaves(None));
+    for (word, has) in [
+        ("02:00:00:00:00:03 1\n", true),
+        ("02:00:00:00:00:03 0\n", false),
+        ("02:00:00:00:00:04 11\n", false),
     ] {
         fs::write(&sets, word).unwrap();
-        assert_eq!(leaves(!has, Some(&carried)), has || asks, "{word}");
-        assert_eq!(asked.get().is_some(), asks, "{word}");
+        assert_eq!(leaves(Some(&carried)), has, "{word}");
     }
+    // It has not taken an adapter yet.
+    fs::remove_file(&sets).unwrap();
+    assert!(!leaves(Some(&carried)));
     // An adapter that says no address is not told from another.
-    let bluez = |_| true;
-    assert!(!files.leaves_sets_with(&|_| None, &bluez, Some(&carried), 1000));
+    fs::write(&sets, "02:00:00:00:00:03 11\n").unwrap();
+    assert!(!files.leaves_sets_with(&|_| None, Some(&carried), 1000));
 }
 
 /// The adapter reims-ctl goes by is the one the service takes, in every case the service's own test

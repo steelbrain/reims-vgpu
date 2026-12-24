@@ -1853,6 +1853,7 @@ fn context_of(
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
         bluetooth_address: crate::wireless::address_file(vm, wireless.bluetooth, &qemu),
+        bluetooth_sets: wireless.bluetooth && crate::bluetooth_advertising::told(vm),
         wireless,
         qemu,
     }
@@ -2402,8 +2403,7 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
         }
         let named = match given {
             false => Named::Nothing,
-            true if crate::bluetooth_advertising::uses_sets(vm) => Named::AdapterWithSets,
-            true => Named::Adapter,
+            true => crate::bluetooth_advertising::named(vm),
         };
         match crate::opencore::match_bluetooth(vm, named) {
             Ok(true) if given => {

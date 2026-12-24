@@ -14,7 +14,9 @@
 //! The image may be the user's own, with names of its own: one that is there already stays as it
 //! is, either argument among them, and what is added is written down in Add beside it,
 //! under [`RECORD`], so that taking it out again leaves the user's. OpenCore skips a key that
-//! starts with `#`; its own Sample.plist has such a one in that dictionary.
+//! starts with `#`; its own Sample.plist has such a one in that dictionary. In an image with that
+//! record, a `bt_pcie_srs=1` before all other arguments is taken for reims-ctl's
+//! ([`with_bluetooth`]).
 //!
 //! The text is edited and not written anew from what it holds, so the rest of the user's file
 //! stays as they wrote it. It keeps its length, which a write into a qcow2 image needs
@@ -65,7 +67,10 @@ pub fn with_bluetooth(bytes: &[u8], named: Named) -> Result<Option<Vec<u8>>> {
     // Without what was added before, which today's names replace.
     let mut text = old.to_string();
     let mut without = had.clone();
-    if let Some(added) = Added::of(&had) {
+    if let Some(mut added) = Added::of(&had) {
+        // An older reims-ctl that starts the VM in between writes a record of its own, which does
+        // not know this argument, and leaves it where a newer one put it: before all others.
+        added.sets |= arguments(&had).split_whitespace().next() == Some(SETS);
         added.take_out(&mut text)?;
         added.undo(&mut without);
         ensure!(
@@ -308,13 +313,24 @@ fn complete(config: &plist::Dictionary, named: Named) -> bool {
 /// Whether the boot arguments of `config` have `argument`, whatever its value.
 fn has_argument(config: &plist::Dictionary, argument: &str) -> bool {
     let name = argument.split('=').next();
-    let args = at(config, &ADD)
+    (arguments(config).split_whitespace()).any(|a| a.split('=').next() == name)
+}
+
+/// The boot arguments of `config`, empty for none.
+fn arguments(config: &plist::Dictionary) -> &str {
+    at(config, &ADD)
         .and_then(plist::Value::as_dictionary)
         .and_then(|d| d.get(BOOT_ARGS))
-        .and_then(plist::Value::as_string);
-    args.unwrap_or_default()
-        .split_whitespace()
-        .any(|a| a.split('=').next() == name)
+        .and_then(plist::Value::as_string)
+        .unwrap_or_default()
+}
+
+/// Whether the boot arguments of `config` have macOS use advertising sets: the last that names them
+/// says so.
+pub fn uses_sets(config: &plist::Dictionary) -> bool {
+    let name = SETS.split('=').next();
+    let mut last_first = arguments(config).split_whitespace().rev();
+    last_first.find(|a| a.split('=').next() == name) == Some(SETS)
 }
 
 /// The boot arguments `args` without the last `argument` and the space before it, or after it
@@ -552,4 +568,4 @@ fn fit(mut text: String, length: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

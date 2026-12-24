@@ -425,6 +425,14 @@ pub fn match_bluetooth(vm: &Vm, named: Named) -> Result<bool> {
     })
 }
 
+/// Whether a VM's OpenCore image has macOS use its Bluetooth adapter's advertising sets
+/// ([`Named::AdapterWithSets`]), whoever wrote the argument there; not for one that does not read.
+pub fn uses_bluetooth_sets(vm: &Vm) -> bool {
+    (vm.config.q35.as_ref())
+        .and_then(|q| Config::read(&vm.path(&q.opencore), q.opencore_format).ok())
+        .is_some_and(|config| nvram::uses_sets(&config.0))
+}
+
 /// Whether a VM's OpenCore image shows its boot picker; `None` for an image reims-ctl cannot
 /// read, or a VM with no OpenCore.
 pub fn shows_picker(vm: &Vm) -> Option<bool> {
@@ -5533,6 +5541,13 @@ pub(crate) mod tests {
         );
         std::fs::write(dir.join(crate::vm::CONFIG_FILE), config).unwrap();
         Vm::load(dir).unwrap()
+    }
+
+    /// A VM in `dir` on reims-vgpu's device, whose raw OpenCore image has the boot arguments
+    /// `args`.
+    pub(crate) fn with_boot_args(dir: &Path, args: &str) -> Vm {
+        let config = nvram::tests::config(&nvram::tests::made(args));
+        on_reims_vgpu(dir, &image(config.as_bytes()), ImageFormat::Raw)
     }
 
     /// The executable of A.kext the tests carry.
