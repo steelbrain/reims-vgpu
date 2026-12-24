@@ -133,6 +133,30 @@ fn refuse_older(name: &str, now: &Macos, to: &Macos) -> Result<()> {
     }
 }
 
+/// Whether we have upgraded a VM from `now` to `to`: the user is told where we have not.
+fn tried(now: &Macos, to: &Macos) -> bool {
+    (&*now.version, &*to.version) == ("26.6.2", "27.3.1")
+}
+
+/// Refuses an upgrade of `vm` where `free`, the space free in its directory, is short of `need`,
+/// `copy` bytes of it for the snapshot of the VM as it was, on a file system that makes no copy
+/// without writing it.
+fn check_copy(vm: &Vm, free: u64, need: u64, copy: u64) -> Result<()> {
+    use crate::reims_util::size;
+    if free < need {
+        bail!(
+            "upgrading {} needs about {} free in {}, {} of it to keep the VM as it is in a \
+             snapshot, and there are {}: free some space",
+            vm.name(),
+            size(need),
+            paths::tilde(&vm.dir),
+            size(copy),
+            size(free)
+        );
+    }
+    Ok(())
+}
+
 /// Removes what an upgrade of `vm` that was killed left in its directory, where none runs.
 pub fn tidy(vm: &Vm) {
     let _ = std::fs::remove_dir_all(vm.dir.join(BUILDING));
@@ -178,12 +202,28 @@ pub fn run(
         restore::check_download_space(&what, *total, *have, &ipsw::dir(), &vm.dir, "")?;
     }
     let before = snapshot::free_name(vm, &format!("before macOS {}", to.version))?;
-    let copy = (snapshot::take_copy(vm)?)
-        .map(|c| format!(" It's slow: {}.", c.line))
-        .unwrap_or_default();
+    let copy = match snapshot::take_copy(vm)? {
+        Some(c) => {
+            let (total, rest) = match &found {
+                ipsw::Found::Here(p) => (p.metadata().map_or(0, |m| m.len()), 0),
+                ipsw::Found::Download { total, have, .. } => (*total, total.saturating_sub(*have)),
+            };
+            let need = rest + restore::space_needed(total) + c.bytes;
+            check_copy(vm, reims_restore::pipeline::free_space(&vm.dir)?, need, c.bytes)?;
+            format!(" It's slow: {}.", c.line)
+        }
+        None => String::new(),
+    };
+    let untried = match tried(&now, &to) {
+        true => "",
+        false => {
+            " We have not tried this upgrade, only the one from 26.6.2 to 27.3.1: look at your \
+             files and apps in the new macOS before you delete the snapshot."
+        }
+    };
     if !agreed(&format!(
         "Upgrade {name} from macOS {} to {}? Its files, apps, users and settings stay, and it is \
-         kept as it is now in the snapshot {before:?}, to go back to.{copy}",
+         kept as it is now in the snapshot {before:?}, to go back to.{untried}{copy}",
         now.describe(),
         to.describe()
     )) {

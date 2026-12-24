@@ -158,6 +158,7 @@ fn an_upgraded_vm_goes_back_to_any_snapshot_of_before() {
         "{asked}"
     );
     assert!(asked.contains("\"before macOS 27.3.1\""), "{asked}");
+    assert!(!asked.contains("not tried"), "{asked}");
     let back = "reims-ctl snapshot restore t \"before macOS 27.3.1\"";
     assert!(said.contains(back), "{said}");
     assert_eq!(holds(&vm), new());
@@ -211,6 +212,26 @@ fn an_upgrade_that_does_not_end_leaves_the_vm_as_it_was() {
         &cancel,
     );
     assert!(no.unwrap().is_none());
+    // Of an upgrade we have not tried, the question says so.
+    let untried = Fake {
+        latest: ("27.3.2", "26C99"),
+        ..works()
+    };
+    let mut asked = String::new();
+    let refuse = &mut |q: &str| {
+        asked = q.to_string();
+        false
+    };
+    run(&vm, "latest", refuse, &mut |_| {}, &untried, &cancel).unwrap();
+    assert!(asked.contains("We have not tried this upgrade"), "{asked}");
+    let e = check_copy(&vm, (70 << 30) - 1, 70 << 30, 20 << 30).unwrap_err();
+    let e = e.to_string();
+    assert!(
+        e.starts_with("upgrading t needs about 75.2 GB free in "),
+        "{e}"
+    );
+    assert!(e.contains("21.5 GB of it to keep the VM"), "{e}");
+    check_copy(&vm, 70 << 30, 70 << 30, 20 << 30).unwrap();
     assert_eq!(holds(&vm), old());
     assert_eq!(names(&vm), ["mine"]);
     nothing_left(&vm);

@@ -214,7 +214,10 @@ pub(crate) fn restore(
         system.sb.alloc_count * u64::from(container.block_size()),
         images,
     );
-    check_space(&r.dir, free_space(&r.dir)?, need)?;
+    match old {
+        None => check_space(&r.dir, free_space(&r.dir)?, need)?,
+        Some(_) => check_upgrade_space(&r.dir, free_space(&r.dir)?, need)?,
+    }
     cancelled(cancel)?;
 
     step(events, "Asking Apple to sign the VM's tickets");
@@ -334,7 +337,7 @@ pub(crate) fn restore(
     let files = Files::new(&r.dir);
     let made = match old {
         None => files.make(r.disk_size),
-        Some(o) => files.make_from(o),
+        Some(o) => files.make_from(o, need),
     };
     if let Err(e) = made {
         files.discard();
@@ -506,6 +509,18 @@ pub fn check_space(dir: &Path, free: u64, need: u64) -> Result<()> {
     Ok(())
 }
 
+/// [`check_space`] for an upgrade, whose VM stays where it is.
+fn check_upgrade_space(dir: &Path, free: u64, need: u64) -> Result<()> {
+    ensure!(
+        free >= need,
+        "the upgrade needs about {} free in {}, and there are {}: free some space",
+        size(need),
+        dir.display(),
+        size(free)
+    );
+    Ok(())
+}
+
 /// Space on a disk as a person is told it, in the units file managers count in: "6 MB",
 /// "1.1 GB".
 pub fn size(bytes: u64) -> String {
@@ -584,8 +599,9 @@ impl Files {
 
     /// The files of an upgrade of `old`: the disk holds the bytes it keeps ([`upgrade::Old::kept`])
     /// and nothing else, as holes. It is a clone, with the rest punched out of it, where the file
-    /// system makes both, and else a copy of those bytes.
-    fn make_from(&self, old: &upgrade::Old) -> Result<()> {
+    /// system makes both, and else a copy of those bytes, which must fit beside the `need` bytes
+    /// the upgrade writes.
+    fn make_from(&self, old: &upgrade::Old, need: u64) -> Result<()> {
         let to = self.part(DISK);
         let (kept, len) = (old.kept(), old.table.sectors * crate::gpt::SECTOR);
         let punched = || {
@@ -594,6 +610,8 @@ impl Files {
         };
         if !clone_file(&old.disk, &to) || punched().is_err() {
             remove(&to)?;
+            let copied: u64 = kept.iter().map(|(a, b)| b - a).sum();
+            check_upgrade_space(&self.dir, free_space(&self.dir)?, need + copied)?;
             let from =
                 File::open(&old.disk).with_context(|| format!("open {}", old.disk.display()))?;
             copy_ranges(&from, len, &kept, &to)?;
@@ -1467,7 +1485,7 @@ pub mod testkit {
     #[cfg(test)]
     pub(crate) fn upgrades_disks(d: &Path, old: &upgrade::Old) -> [PathBuf; 2] {
         let f = Files::new(d);
-        f.make_from(old).unwrap();
+        f.make_from(old, 0).unwrap();
         let copied = d.join("copied");
         let len = old.table.sectors * crate::gpt::SECTOR;
         copy_ranges(&File::open(&old.disk).unwrap(), len, &old.kept(), &copied).unwrap();
@@ -2217,6 +2235,9 @@ mod tests {
         let e = check_space(&d, need - 1, need).unwrap_err().to_string();
         assert!(e.contains("21.5 GB"), "{e}");
         assert!(free_space(&d.join("not/made/yet")).unwrap() > 0);
+        assert!(check_upgrade_space(&d, need, need).is_ok());
+        let e = check_upgrade_space(&d, need - 1, need).unwrap_err();
+        assert!(e.to_string().ends_with(": free some space"), "{e}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
