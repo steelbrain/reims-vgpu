@@ -284,7 +284,7 @@ fn squares(a: &Picture, b: &Picture, area: Option<Area>) -> Option<Vec<usize>> {
     let w = b.w as usize;
     let (columns, rows) = area.map_or((0..w, 0..b.h as usize), |a| {
         let (x, y) = (a.x as usize, a.y as usize);
-        (x..x + a.w as usize, y..y + a.h as usize)
+        (x..(x + a.w as usize).min(w), y..y + a.h as usize)
     });
     let across = w.div_ceil(SQUARE);
     let mut n = vec![0; across * (b.h as usize).div_ceil(SQUARE)];
@@ -294,7 +294,7 @@ fn squares(a: &Picture, b: &Picture, area: Option<Area>) -> Option<Vec<usize>> {
         if !rows.contains(&y) || was == is {
             continue;
         }
-        for x in columns.clone().filter(|&x| was.get(x) != is.get(x)) {
+        for x in columns.clone().filter(|&x| differ(&was[x], &is[x])) {
             n[y / SQUARE * across + x / SQUARE] += 1;
         }
     }
@@ -313,16 +313,25 @@ pub fn rest(time: Duration, cut: &dyn Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
+/// How far apart two shades of 256 are that look the same: a login window of macOS 26.7.2 that
+/// stands still goes up and down by 2 all over.
+const SAME_SHADE: u8 = 4;
+
+/// Whether the pixels `a` and `b` look different.
+fn differ(a: &[u8; 3], b: &[u8; 3]) -> bool {
+    (a.iter().zip(b)).any(|(a, b)| a.abs_diff(*b) > SAME_SHADE)
+}
+
 /// Whether `b` shows something else than `a`: more than a thousandth of the pixels, so that a
 /// blinking caret or a clock on a whole display is no change.
 fn changed(a: &Picture, b: &Picture) -> bool {
     let pixels = |p: &Picture| p.w as usize * p.h as usize;
-    let differ = || {
+    let others = || {
         let (a, b) = (a.rgb.as_chunks::<3>().0, b.rgb.as_chunks::<3>().0);
         let both = a.iter().zip(b);
-        both.filter(|(a, b)| a != b).count()
+        both.filter(|(a, b)| differ(a, b)).count()
     };
-    (a.w, a.h) != (b.w, b.h) || differ() * 1000 > pixels(a)
+    (a.w, a.h) != (b.w, b.h) || others() * 1000 > pixels(a)
 }
 
 /// The side, in pixels, of the squares a display is looked at in for its [`changes`].
@@ -344,7 +353,7 @@ pub fn changes(a: &Picture, b: &Picture) -> Vec<Area> {
         if was == is {
             continue;
         }
-        for x in (0..w).filter(|&x| was[x] != is[x]) {
+        for x in (0..w).filter(|&x| differ(&was[x], &is[x])) {
             let square = &mut squares[y / SQUARE * across + x / SQUARE];
             *square = Some(square.map_or([x, x, y, y], |s| joined(s, [x, x, y, y])));
         }
@@ -855,13 +864,13 @@ mod tests {
             };
             wait(until, Duration::from_millis(limit), &|| false, look).unwrap()
         };
-        let third = |n: u32| of(if n < 3 { &[] } else { &[1; 9] });
+        let third = |n: u32| of(if n < 3 { &[] } else { &[9; 9] });
         assert!(run(Until::Change, 5000, &third).is_some_and(|t| t >= 2 * LOOK));
         assert!(run(Until::Settle, 5000, &third).is_some_and(|t| t >= 2 * LOOK + STILL));
-        let caret = |n: u32| of(&[(n % 2) as u8]);
+        let caret = |n: u32| of(&[(n % 2) as u8 * 9]);
         assert_eq!(run(Until::Change, 600, &caret), None);
         assert!(run(Until::Settle, 5000, &caret).is_some());
-        let film = |n: u32| of(&[n as u8; 1600]);
+        let film = |n: u32| of(&[n as u8 * 9; 1600]);
         assert_eq!(run(Until::Settle, 1500, &film), None);
         let e = wait(Until::Settle, STILL, &|| true, || Ok(film(0))).unwrap_err();
         assert_eq!(e.to_string(), "cancelled");
@@ -869,8 +878,9 @@ mod tests {
 
     /// What was begun is shown once the display, changed since the picture before, stands still: a
     /// change that came before the first look counts, one that comes late is waited for, and so is
-    /// one after another in places that had not changed. A caret, a clock and what is outside the
-    /// area looked at are no change, and a video that plays on ends the wait with a word for it.
+    /// one after another in places that had not changed. A caret, a clock, a shade no one sees and
+    /// what is outside the area looked at are no change, and a video that plays on ends the wait
+    /// with a word for it.
     #[test]
     fn what_was_begun_is_waited_for_until_it_is_shown() {
         // A display of 160x160: `grey` in the rows of `at`, and a caret of 4 pixels while `caret`.
@@ -906,14 +916,16 @@ mod tests {
         let still = |_: u32| of(160, 0..9, 5, false);
         let late = |n: u32| of(160, 0..n.saturating_sub(2).min(3) * 40, 5, n % 2 > 0);
         let blinks = |n: u32| of(160, 0..0, 5, n % 2 > 0);
-        let plays = |n: u32| of(160, 0..30, n as u8, false);
+        let plays = |n: u32| of(160, 0..30, n as u8 * 9, false);
+        let glows = |n: u32| of(160, 0..160, n as u8 % 3, false);
         let grows = |n: u32| of(160, 0..n * 16, 5, false);
         let resized = |_: u32| of(170, 0..0, 5, false);
         // The pictures, the area, the longest, then what came of it and the least it takes.
-        let cases: [(Looks, Option<Area>, Duration, Shown, Duration); 7] = [
+        let cases: [(Looks, Option<Area>, Duration, Shown, Duration); 8] = [
             (&still, None, s(20), Shown::All, STILL),
             (&late, None, s(20), Shown::All, STILL + 4 * LOOK),
             (&blinks, None, s(20), Shown::Nothing, s(2)),
+            (&glows, None, s(20), Shown::Nothing, s(2)),
             (&still, Some(side), s(20), Shown::Nothing, s(2)),
             (&plays, None, s(20), Shown::Plays, PLAYS),
             (&grows, None, s(1), Shown::Changing, s(1)),
@@ -961,7 +973,7 @@ mod tests {
         let picture = |changed: &[(u32, u32)]| {
             let mut rgb = vec![7; (w * h * 3) as usize];
             for (x, y) in changed {
-                rgb[((y * w + x) * 3 + 1) as usize] = 8;
+                rgb[((y * w + x) * 3 + 1) as usize] = 20;
             }
             Picture {
                 w,

@@ -2611,7 +2611,7 @@ mod tests {
                 "screendump" => {
                     if now.1 > 0 {
                         now.1 -= 1;
-                        now.0 += u8::from(now.1 == 0);
+                        now.0 += u8::from(now.1 == 0) * 16;
                     }
                     let mut ppm = b"P6\n80 40\n255\n".to_vec();
                     ppm.resize(ppm.len() + 80 * 40 * 3, now.0);
@@ -2638,7 +2638,7 @@ mod tests {
         let short = json!({ "seconds": 0.5, "picture": false });
         let waited = said("press_keys", press(json!({})));
         let after = said("wait", short.clone());
-        grey.lock().unwrap().0 = 9;
+        grey.lock().unwrap().0 = 99;
         let between = said("wait", json!({ "seconds": 5, "picture": false }));
         let quick = said("press_keys", press(json!({ "wait": false })));
         let later = said("wait", json!({ "seconds": 5, "picture": false }));
@@ -2814,7 +2814,7 @@ mod tests {
         let picture = |changed: &[(u32, u32)]| {
             let mut rgb = vec![7; (w * h * 3) as usize];
             for (x, y) in changed {
-                rgb[((y * w + x) * 3) as usize] = 8;
+                rgb[((y * w + x) * 3) as usize] = 20;
             }
             Picture {
                 w,
