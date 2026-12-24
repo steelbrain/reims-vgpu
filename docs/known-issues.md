@@ -1112,8 +1112,9 @@ turn all of them off.
 To move to a newer macOS, shut the VM down and run `reims-ctl upgrade NAME`. It downloads the new
 macOS from Apple, about 25 GB, and puts it around the VM's files, apps, users and settings. The VM
 as it was becomes a snapshot, such as "before macOS 27.3.1", and `reims-ctl snapshot restore` goes
-back to it. An upgrade that fails or is stopped leaves the VM as it was. We have upgraded VMs from
-macOS 26.6.2 to 27.3.1. It refuses, before the download:
+back to it. The first start after the upgrade takes about a minute longer, as macOS brings its own
+files on the disk to the new version. An upgrade that fails or is stopped leaves the VM as it was.
+We have upgraded VMs from macOS 26.6.2 to 27.3.1. It refuses, before the download:
 
 - a VM with FileVault on. Turn it off in System Settings, under Privacy & Security, wait until the
   disk is decrypted, and shut the VM down.

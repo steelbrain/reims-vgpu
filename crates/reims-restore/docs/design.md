@@ -511,9 +511,13 @@ There is no EACS: the Data volume is there. In its place Preboot gets `/<G>/var/
 asks for macOS's own migration: the first start is in the boot mode `migration`, and BaseSystem's
 `migrationModeSwitcher` runs `templateMigrator`, which sets the Data volume's content aside, copies
 the new macOS's `/System/Library/Templates/Data` in its place and moves back what is the user's
-**[read from 27.3.1's code]**. Without it `/Library/Apple`, `/private/etc` and the rest of the old
-macOS's template stay, and 27.3.1 says at the login that XProtect is damaged, as 26.6.2's is
-**[measured]**. SIP lets nothing in macOS write the file, so only an upgrade from outside can.
+**[read from 27.3.1's code]**. A 26.6.2 VM's first start as 27.3.1 did all that in the one boot,
+about 85 s without a display, removed the request, and left `/Library/Apple` the template's, byte
+for byte. Every user file outside `~/Library` was as before, by owner, mode, size and time, and so
+were the users, their passwords and secure tokens, an installed package and an app **[measured]**.
+Without the request `/Library/Apple`, `/private/etc` and the rest of the old macOS's template stay,
+and 27.3.1 says at the login that XProtect is damaged, as 26.6.2's is **[measured]**. SIP lets
+nothing in macOS write the file, so only an upgrade from outside can.
 
 Refused are an encrypted Data volume, one with snapshots, a disk whose
 guest was not shut down (its block 0 is not the newest checkpoint), and any volume role, feature,

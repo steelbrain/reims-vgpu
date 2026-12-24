@@ -215,10 +215,11 @@ pub fn run(
     tidy(vm);
     done?;
     Ok(Some(format!(
-        "{name}: upgraded from macOS {} to {}\n{name} as it was is the snapshot {before:?}. To go \
-         back to it, losing what changes from now on: reims-ctl snapshot restore {name} \
-         {before:?}\nIt takes more space as {name} changes. Once you no longer want it: reims-ctl \
-         snapshot delete {name} {before:?}",
+        "{name}: upgraded from macOS {} to {}\nIts next start takes about a minute longer: macOS \
+         brings its own files on the disk to the new version then.\n{name} as it was is the \
+         snapshot {before:?}. To go back to it, losing what changes from now on: reims-ctl \
+         snapshot restore {name} {before:?}\nIt takes more space as {name} \
+         changes. Once you no longer want it: reims-ctl snapshot delete {name} {before:?}",
         now.describe(),
         to.describe()
     )))
