@@ -1,6 +1,7 @@
 use super::*;
 use crate::host::Arch;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 const LINUX: Host = Host {
     os: Os::Linux,
@@ -459,10 +460,43 @@ fn a_macos_without_a_driver_is_named() {
     );
     assert_eq!(says(x86, &["26.7.2"]), None);
     assert_eq!(says(arm64, &["26.6.2"]), None);
+    let build = |version: &str, build: &str| Macos {
+        version: version.into(),
+        build: Some(build.into()),
+    };
+    assert_eq!(no_driver(x86, Some(&[build("26.7.2", "25G332")])), None);
+    assert_eq!(no_driver(x86, Some(&[build("11.7.10", "20G1427")])), None);
+    let another = no_driver(x86, Some(&[build("26.7.2", "25G999")])).unwrap();
+    assert!(another.starts_with("No Wi-Fi in macOS 26.7.2 (25G999): we have"));
     assert_eq!(no_driver(x86, None), None);
     assert_eq!(
         no_driver(arm64, None).unwrap(),
         "Wi-Fi works in macOS 14.6.1, 15.6.1 and 26.6.2. Any other macOS, 27 too, shows no Wi-Fi \
          and stays on the wired network"
     );
+}
+
+/// The builds are those the drivers themselves have (guest/wlan/src/RwlnBuild.hpp), whose arm64
+/// ones come first.
+#[test]
+fn the_builds_with_wifi_are_the_drivers() {
+    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../guest/wlan/src/RwlnBuild.hpp");
+    let list = std::fs::read_to_string(list).unwrap();
+    let (arm64, x86) = list.split_once("#elif RWLN_AWDL").unwrap();
+    let of = |text: &str| -> BTreeSet<(String, String)> {
+        (text.lines())
+            .filter(|l| l.trim_start().starts_with("\"xnu-"))
+            .filter_map(|l| l.split_once("// macOS "))
+            .flat_map(|(_, said)| said.split(", "))
+            .filter_map(|one| one.trim_end_matches(')').split_once(" ("))
+            .map(|(version, build)| (version.into(), build.into()))
+            .collect()
+    };
+    let ours = |builds: &[(&str, &str)]| -> BTreeSet<(String, String)> {
+        (builds.iter())
+            .map(|(v, b)| (v.to_string(), b.to_string()))
+            .collect()
+    };
+    assert_eq!(of(arm64), ours(&ARM64_BUILDS));
+    assert_eq!(of(x86), ours(&X86_64_BUILDS));
 }

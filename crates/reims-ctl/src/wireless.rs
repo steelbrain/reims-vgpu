@@ -681,6 +681,39 @@ const X86_64_MACOS: [&str; 9] = [
 ];
 const ARM64_MACOS: [&str; 3] = ["14.6.1", "15.6.1", "26.6.2"];
 
+/// Each release and build a driver of the card has in its list: 11.7.10's kernel is 11.7.11's.
+const X86_64_BUILDS: [(&str, &str); 10] = [
+    ("26.6.1", "25G76"),
+    ("26.7.2", "25G332"),
+    ("26.7.5", "25G450"),
+    ("15.7.9", "24G830"),
+    ("15.8.2", "24H232"),
+    ("14.8.9", "23J631"),
+    ("13.7.8", "22H730"),
+    ("12.7.6", "21H1320"),
+    ("11.7.11", "20G1443"),
+    ("11.7.10", "20G1427"),
+];
+const ARM64_BUILDS: [(&str, &str); 3] = [
+    ("26.6.2", "25G83"),
+    ("15.6.1", "24G90"),
+    ("14.6.1", "23G93"),
+];
+
+/// Whether a driver of the Wi-Fi card starts in `macos` on a VM of `profile`: by its build, and by
+/// its version where that isn't known.
+pub fn has_wifi_driver(profile: Profile, macos: &Macos) -> bool {
+    let builds: &[(&str, &str)] = match profile {
+        Profile::VmappleArm64 => &ARM64_BUILDS,
+        _ => &X86_64_BUILDS,
+    };
+    let is = |(version, build): &(&str, &str)| match &macos.build {
+        Some(own) => build == own,
+        None => *version == macos.version,
+    };
+    builds.iter().any(is)
+}
+
 /// The releases of macOS in which a VM of `profile` can have Wi-Fi, the oldest first.
 pub fn macos_with_wifi(profile: Profile) -> &'static [&'static str] {
     match profile {
@@ -697,9 +730,13 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     let releases = macos_with_wifi(profile);
     let (last, before) = releases.split_last()?;
     let works = format!("Wi-Fi works in macOS {} and {last}", before.join(", "));
-    let without: Vec<&str> = (held.unwrap_or_default().iter())
-        .map(|m| m.version.as_str())
-        .filter(|v| !releases.contains(v))
+    let without: Vec<String> = (held.unwrap_or_default().iter())
+        .filter(|m| !has_wifi_driver(profile, m))
+        .map(|m| match releases.contains(&m.version.as_str()) {
+            // Another build of a release that has one.
+            true => m.describe(),
+            false => m.version.clone(),
+        })
         .collect();
     if !without.is_empty() {
         return Some(format!(
