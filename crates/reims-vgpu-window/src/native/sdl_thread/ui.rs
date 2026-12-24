@@ -493,8 +493,6 @@ fn wait_in_sdl() {
     };
     #[cfg(target_os = "windows")]
     let wait = super::super::windows::drag::wait().unwrap_or(WAIT_MS);
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let wait = WAIT_MS;
     // SAFETY: SDL's video runs on this thread.
     if unsafe { SDL_WaitEventTimeout(&mut event, wait) } {
         dispatch(&event);
