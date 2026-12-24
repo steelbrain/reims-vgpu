@@ -175,24 +175,49 @@ fn opened(data: &[u8]) -> Result<Picture> {
 }
 
 /// Looks for `piece` in the pictures `look` takes of a display, for at most `limit`: the last of
-/// them, and where in it the piece is, none where it did not come. A piece that is there is looked
-/// at once more, until it has stopped moving. An error where `cut` ends it.
+/// them, and where in it the piece is, none where it did not come ([`first`]).
 pub fn find(
     piece: &Piece,
     limit: Duration,
     cut: &dyn Fn() -> bool,
-    mut look: impl FnMut() -> Result<Picture>,
+    look: impl FnMut() -> Result<Picture>,
 ) -> Result<(Picture, Vec<Area>)> {
+    let sought = [Sought { piece, gone: false }];
+    let (now, came) = first(&sought, limit, cut, look)?;
+    Ok((now, came.map_or_else(Vec::new, |(_, places)| places)))
+}
+
+/// A piece a display is watched for: until it is there, or until it is `gone`.
+pub struct Sought<'a> {
+    pub piece: &'a Piece,
+    pub gone: bool,
+}
+
+/// Watches the pictures `look` takes of a display, for at most `limit`, for the first of `sought`
+/// to come true: the last picture, and which it is with the piece's places in it. Each has to be
+/// so in two pictures, a piece in the same places, so that one that moves has stopped; at the
+/// limit in one. An error where `cut` ends it.
+pub fn first(
+    sought: &[Sought],
+    limit: Duration,
+    cut: &dyn Fn() -> bool,
+    mut look: impl FnMut() -> Result<Picture>,
+) -> Result<(Picture, Option<(usize, Vec<Area>)>)> {
     let began = Instant::now();
-    let mut last = None;
+    let mut last = vec![None; sought.len()];
     loop {
         let now = look()?;
-        let places = piece.places(&now);
-        let stands = !places.is_empty() && last.as_ref() == Some(&places);
-        if stands || began.elapsed() >= limit {
-            return Ok((now, places));
+        let over = began.elapsed() >= limit;
+        for (i, (s, last)) in sought.iter().zip(&mut last).enumerate() {
+            let places = s.piece.places(&now);
+            if places.is_empty() == s.gone && (over || last.as_ref() == Some(&places)) {
+                return Ok((now, Some((i, places))));
+            }
+            *last = Some(places);
         }
-        last = Some(places);
+        if over {
+            return Ok((now, None));
+        }
         rest(LOOK, cut)?;
     }
 }
@@ -316,5 +341,38 @@ mod tests {
         let look = || Ok(display(size, &[]));
         let e = find(&piece, LOOK, &|| true, look).unwrap_err();
         assert_eq!(e.to_string(), "cancelled");
+    }
+
+    /// Of several pieces watched for the first that comes ends the wait, or the first that goes
+    /// where that is what is waited for: gone from two pictures, not from one alone.
+    #[test]
+    fn the_first_of_several_pieces_ends_the_wait() {
+        let size = (300, 200);
+        let (bar, done) = ((10, 20, 0b1010_0101), (60, 20, 0b0110_1001));
+        let both = display(size, &[bar, done]);
+        let bar_piece = Piece::of(&both, button(10, 20)).unwrap();
+        let done_piece = Piece::of(&both, button(60, 20)).unwrap();
+        let run = |bar_gone: bool, shown: &dyn Fn(u32) -> Picture| {
+            let piece = |piece, gone| Sought { piece, gone };
+            let sought = [piece(&done_piece, false), piece(&bar_piece, bar_gone)];
+            let mut n = 0;
+            let look = || {
+                n += 1;
+                Ok(shown(n))
+            };
+            let limit = Duration::from_secs(if bar_gone { 60 } else { 0 });
+            first(&sought, limit, &|| false, look).unwrap().1
+        };
+        let comes = |n: u32| match n {
+            1 => display(size, &[bar]),
+            _ => display(size, &[bar, done]),
+        };
+        assert_eq!(run(true, &comes), Some((0, vec![button(60, 20)])));
+        let goes = |n: u32| match n {
+            2 | 4.. => display(size, &[]),
+            _ => display(size, &[bar]),
+        };
+        assert_eq!(run(true, &goes), Some((1, vec![])));
+        assert_eq!(run(false, &|_| display(size, &[])), None);
     }
 }

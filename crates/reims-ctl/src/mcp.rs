@@ -20,7 +20,7 @@
 use crate::ask::{LIMIT, ask_within};
 use crate::film::{self, Film, How};
 use crate::hands::{self, Button, Chord, Hands, Spot};
-use crate::piece::{self, Piece};
+use crate::piece::{self, Piece, Sought};
 use crate::qmp::Qmp;
 use crate::screen::{self, Area, Cut, Displays, FrameDir, Picture, Shown, Target, Watch};
 use crate::view::encode::{base64, png};
@@ -66,6 +66,9 @@ const WIDTH_AFTER: u32 = 1024;
 /// The largest PNG of a picture whose size the call does not say: under 1 MiB in base64, past
 /// which some clients take no answer. A photo as the wallpaper makes one so large.
 const MOST_PNG: usize = 750 << 10;
+
+/// The most further pieces one `find` watches for.
+const MOST_PIECES: usize = 4;
 
 /// The most steps of one `do`, and the pause between two, in which macOS takes the first.
 const MOST_STEPS: usize = 50;
@@ -422,6 +425,17 @@ fn tools() -> Vec<Value> {
         "required": ["x", "y", "width", "height"],
         "additionalProperties": false
     });
+    let piece = json!({
+        "view": { "type": "integer", "description":
+            "The view number of the picture the piece is in, from its answer" },
+        "x": { "type": "integer", "minimum": 0, "description":
+            "The piece's left edge, in that picture's pixels" },
+        "y": { "type": "integer", "minimum": 0, "description": "Its top" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "gone": { "type": "boolean", "description":
+            "Wait until it is there no more (default false)" }
+    });
     let tool = |name: &str, looks: bool, said: &str, properties: Value, needs: &[&str]| {
         json!({
             "name": name,
@@ -665,16 +679,23 @@ fn tools() -> Vec<Value> {
             "Find a piece of an earlier picture on its display again, wherever it is now, and wait \
              for it where it is not there: a button, an icon, a word. It answers with a new \
              picture and where in it the piece is. It compares pixels, so the piece has to look \
-             as it did, at its size: take one close round what you look for",
+             as it did, at its size: take one close round what you look for. With gone it waits \
+             until the piece is there no more, as a progress bar or a Cancel button at the end. \
+             With `or` the first of several pieces ends the wait, and the answer says which",
             json!({
                 "vm": vm,
-                "view": { "type": "integer", "description":
-                    "The view number of the picture the piece is in, from its answer" },
-                "x": { "type": "integer", "minimum": 0, "description":
-                    "The piece's left edge, in that picture's pixels" },
-                "y": { "type": "integer", "minimum": 0, "description": "Its top" },
-                "width": { "type": "integer", "minimum": 1 },
-                "height": { "type": "integer", "minimum": 1 },
+                "view": piece["view"], "x": piece["x"], "y": piece["y"],
+                "width": piece["width"], "height": piece["height"], "gone": piece["gone"],
+                "or": {
+                    "type": "array", "maxItems": MOST_PIECES,
+                    "description": "Further pieces to watch for on the same display",
+                    "items": {
+                        "type": "object",
+                        "properties": piece,
+                        "required": ["view", "x", "y", "width", "height"],
+                        "additionalProperties": false
+                    }
+                },
                 "seconds": { "type": "number", "minimum": 0, "maximum": 120, "description":
                     "The longest to wait for it (default 10)" },
                 "max_width": width
@@ -924,8 +945,25 @@ struct Find {
     y: u32,
     width: u32,
     height: u32,
+    #[serde(default)]
+    gone: bool,
+    #[serde(default)]
+    or: Vec<AskedPiece>,
     seconds: Option<f64>,
     max_width: Option<u32>,
+}
+
+/// A further piece of a [`Find`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskedPiece {
+    view: u64,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    gone: bool,
 }
 
 #[derive(Deserialize)]
@@ -1647,17 +1685,68 @@ impl Server {
 
     fn find(&mut self, a: Find, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         let limit = seconds("seconds", a.seconds, 10.0, screen::LONGEST_WAIT)?;
+        let (x, y, width, height) = (a.x, a.y, a.width, a.height);
+        let mut asked = vec![AskedPiece {
+            view: a.view,
+            x,
+            y,
+            width,
+            height,
+            gone: a.gone,
+        }];
+        if a.or.len() > MOST_PIECES {
+            bail!("or is at most {MOST_PIECES} pieces, not {}", a.or.len());
+        }
+        asked.extend(a.or);
         let (view, vm) = self.view(a.view, &a.vm)?;
-        let (x, y, w, h) = (a.x, a.y, a.width, a.height);
-        let piece = view.piece(Area { x, y, w, h })?;
+        let mut pieces = Vec::new();
+        for p in &asked {
+            let of = self.view(p.view, &a.vm)?.0;
+            if of.display != view.display {
+                bail!(
+                    "view {} is of display {}, and view {} of display {}: one find watches one \
+                     display",
+                    view.number,
+                    view.display,
+                    of.number,
+                    of.display
+                );
+            }
+            let (x, y, w, h) = (p.x, p.y, p.width, p.height);
+            pieces.push(of.piece(Area { x, y, w, h })?);
+        }
+        let sought = pieces.iter().zip(&asked);
+        let sought = sought.map(|(piece, p)| Sought {
+            piece,
+            gone: p.gone,
+        });
+        let sought: Vec<_> = sought.collect();
         let look = || screen::picture(&vm, view.display, &Cut::default(), &self.dir);
-        let (now, places) = piece::find(&piece, limit, stop, look)?;
+        let began = Instant::now();
+        let (now, came) = piece::first(&sought, limit, stop, look)?;
+        let took = began.elapsed().as_secs_f64();
         let max = (Some(a.max_width.unwrap_or(WIDTH_AFTER)), None);
         let own = a.max_width.is_none();
         let mut content = self.show(&vm, view.display, &now, max, own)?;
         let of = now.of;
         let size = self.views.back().map_or(of, |v| v.size);
-        content.push(text(where_it_is(&places, limit, of, size)));
+        let said = match came {
+            Some((i, places)) => match asked[i].gone {
+                true => format!("{} gone, after {took:.1} s", nth(i, asked.len())),
+                false if asked.len() == 1 => where_it_is(&places, limit, of, size),
+                false => format!(
+                    "{} there. {}",
+                    nth(i, asked.len()),
+                    where_it_is(&places, limit, of, size)
+                ),
+            },
+            None if asked.len() > 1 => {
+                format!("none of the {} came, after {took:.1} s", asked.len())
+            }
+            None if a.gone => format!("it is still there, after {took:.1} s"),
+            None => where_it_is(&[], limit, of, size),
+        };
+        content.push(text(said));
         self.seen = Some((a.vm, view.display, now));
         Ok(content)
     }
@@ -1986,6 +2075,15 @@ fn what_changed(was: &Picture, now: &Picture, size: (u32, u32)) -> String {
     format!("changed since before it, in this picture's pixels: {told}{rest}")
 }
 
+/// The subject of what is said of the piece `i` of the `all` that one `find` watches for.
+fn nth(i: usize, all: usize) -> String {
+    match (i, all) {
+        (_, 1) => "it is".into(),
+        (0, _) => "the first piece is".into(),
+        (i, _) => format!("piece {i} of `or` is"),
+    }
+}
+
 /// What `find` says of the `places` it found in `limit` on a display of `of`, in the pixels of a
 /// picture of it of `size`.
 fn where_it_is(places: &[Area], limit: Duration, of: (u32, u32), size: (u32, u32)) -> String {
@@ -2240,6 +2338,11 @@ mod tests {
                     ("log", _) => json!("serial"),
                     ("files", _) => json!(["/a"]),
                     ("steps", _) => json!([{ "tool": "press_keys", "keys": "tab" }]),
+                    ("or", _) => {
+                        json!([{
+                            "view": 1, "x": 1, "y": 1, "width": 1, "height": 1, "gone": true
+                        }])
+                    }
                     ("modifiers" | "keys", _) => json!("cmd"),
                     (_, "string") => json!("mac"),
                     (_, "boolean") => json!(true),

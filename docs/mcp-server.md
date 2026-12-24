@@ -33,7 +33,7 @@ prints (`where.exe reims-ctl` on Windows).
 | `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |
 | `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
 | `wait` | waits for what comes later, such as a download's end: until the screen shows something new and stands still |
-| `find` | finds a button, an icon or a word from an earlier picture again, wherever it is now, or waits for it |
+| `find` | finds a button, an icon or a word from an earlier picture again, wherever it is now, or waits until it comes or goes. It can watch for several, and ends at the first |
 | `send_files` | gives the VM copies of files the client names, on a read-only disc that shows up in Finder |
 | `do` | several of the steps above in one call, with one picture at the end |
 | `record` | records the screen to a new file, up to a minute, without sound. `do` can record its steps too |
