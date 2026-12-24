@@ -1068,7 +1068,7 @@ bool ReimsWlanInterface::postBare(uint32_t kind, uint32_t id)
 void ReimsWlanInterface::postPower()
 {
 	RwlPower request = {};
-	request.on = powered ? 1 : 0;
+	request.on = !powered ? 0 : kRwlnSixGhz ? 1 | RWL_POWER_SIX : 1;
 	post(&request, RWL_REQUEST_POWER, sizeof(request), 0);
 }
 

@@ -74,15 +74,22 @@ static constexpr size_t kRwlnBeaconMax = kRwlnBeaconHeader + RWL_ELEMENTS_MAX;
 
 // --- Channels -----------------------------------------------------------------------------------
 
-// Whether macOS is told of a network on this band. How it marks a 6 GHz channel is not known here,
-// and marked as 5 GHz it would name another channel, so those networks are left out.
-inline bool rwlnBandKnown(uint8_t band) { return band == RWL_BAND_2 || band == RWL_BAND_5; }
+// Whether macOS is told of the 6 GHz band, and the device so (postPower): macOS 26 is. macOS 15 has
+// the band too, but no guest has shown it, so there the host tells such a network on 5 GHz.
+static constexpr bool kRwlnSixGhz = RWLN_MACOS >= 26;
+
+// Whether macOS is told of a network on this band. One that it is not told of is left out: marked
+// as another band's, its number would name another channel.
+inline bool rwlnBandKnown(uint8_t band)
+{
+	return band == RWL_BAND_2 || band == RWL_BAND_5 || (kRwlnSixGhz && band == RWL_BAND_6);
+}
 
 // The channel in a beacon message: the middle of the whole width in the low byte, the primary's
 // place among the 20 MHz channels, lowest first, from bit 8, the width from bit 11 and the band.
 inline uint16_t rwlnChannelSpec(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
 {
-	const uint16_t on = band == RWL_BAND_5 ? 0xc000 : 0;
+	const uint16_t on = band == RWL_BAND_6 ? 0x4000 : band == RWL_BAND_5 ? 0xc000 : 0;
 	const unsigned parts = width >= 160 ? 8 : width >= 80 ? 4 : width >= 40 ? 2 : 1;
 	const uint16_t wide = parts == 8 ? 0x2800 : parts == 4 ? 0x2000 : parts == 2 ? 0x1800 : 0x1000;
 	const int lowest = center - 2 * static_cast<int>(parts - 1);
@@ -93,10 +100,12 @@ inline uint16_t rwlnChannelSpec(uint8_t band, uint8_t channel, uint8_t center, u
 	return static_cast<uint16_t>(center | (place / 4) << 8 | wide | on);
 }
 
-// A channel's flags in the requests about channels: the band and the width. 160 MHz is told as
-// 80, as its own flag is not known here.
+// A channel's flags in the requests about channels: the band and the width. On 5 GHz 160 MHz is
+// told as 80. The family takes few sums of these, and on 6 GHz a band and a width alone.
 inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
 {
+	if (band == RWL_BAND_6)
+		return 0x2000 | (width >= 160 ? 0x800 : width >= 80 ? 0x400 : width >= 40 ? 0x4 : 0x2);
 	uint32_t flags = band == RWL_BAND_5 ? 0x10 : 0x8;
 	if (band == RWL_BAND_5 && channel >= 52 && channel <= 144)
 		flags |= 0x100; // shared with radar
@@ -110,7 +119,8 @@ inline uint32_t rwlnChannelFlags(uint8_t band, uint8_t channel, uint8_t center, 
 }
 
 // The channels the adapter offers, 20 MHz each: the host's radio decides what it really uses, so
-// these are what macOS may show and ask for.
+// these are what macOS may show and ask for. The block has room for kRwlnChannelsMax.
+static constexpr uint32_t kRwlnChannelsMax = 128;
 inline uint32_t rwlnPutChannels(void *data)
 {
 	uint32_t n = 0;
@@ -128,6 +138,8 @@ inline uint32_t rwlnPutChannels(void *data)
 		put(c, 0x10);
 	for (uint32_t c = 149; c <= 165; c += 4)
 		put(c, 0x10);
+	for (uint32_t c = 1; kRwlnSixGhz && c <= 233; c += 4)
+		put(c, 0x2000);
 	rwlnPut<uint32_t>(data, 0, 1);
 	rwlnPut<uint32_t>(data, 4, n);
 	return n;
@@ -536,12 +548,14 @@ inline uint32_t rwlnBeaconsIn(uint64_t ms, uint16_t interval)
 }
 
 // The capability bits WTLWireless reports (abi/NOTICE), which hold for any adapter: those that come
-// of a chip's or its firmware's features stay clear, but on macOS 26 for the two named here. Without
-// both, macOS finds no way into a network of WPA3 alone and says so to its user before it asks the
-// driver; the host's adapter does what they promise. The block is 0x18 bytes on macOS 15 and four
-// more on 26, which stay as the caller has them.
+// of a chip's or its firmware's features stay clear, but on macOS 26 for the three named here.
+// Without the first two, macOS finds no way into a network of WPA3 alone and says so to its user
+// before it asks the driver; the host's adapter does what they promise. The third says that there
+// may be networks on 6 GHz. The block is 0x18 bytes on macOS 15 and four more on 26, which stay as
+// the caller has them.
 static constexpr uint32_t kRwlnProtectedFrames = 52; // protected management frames
 static constexpr uint32_t kRwlnPasswordKey = 75;     // WPA3's way to prove a password
+static constexpr uint32_t kRwlnSixGhzBand = 94;      // the 6 GHz band
 inline void rwlnPutCapabilities(void *data)
 {
 	static constexpr uint8_t kBits[0x14] = {0x6f, 0xe6, 0x73, 0x04, 0, 0x41, 0x04, 0, 0x01, 0x02};
@@ -551,6 +565,7 @@ inline void rwlnPutCapabilities(void *data)
 	if (RWLN_MACOS >= 26) {
 		bits[kRwlnProtectedFrames / 8] |= 1u << kRwlnProtectedFrames % 8;
 		bits[kRwlnPasswordKey / 8] |= 1u << kRwlnPasswordKey % 8;
+		bits[kRwlnSixGhzBand / 8] |= 1u << kRwlnSixGhzBand % 8;
 	}
 }
 

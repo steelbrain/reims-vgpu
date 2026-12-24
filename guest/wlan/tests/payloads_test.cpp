@@ -11,9 +11,10 @@ namespace {
 // Where the two releases' layouts part, in numbers of the test's own.
 struct Expected {
 	size_t beaconFlags, elements, beaconMax, extended, security, associate, capabilities;
+	bool sixGhz;
 };
-constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c};
-constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18};
+constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c, true};
+constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18, false};
 constexpr Expected kIs = RWLN_MACOS == 26 ? k26 : k15;
 
 RwlNetwork network(uint8_t band, uint8_t channel, uint8_t center, uint16_t width)
@@ -43,12 +44,27 @@ void channels()
 	check(rwlnChannelSpec(RWL_BAND_5, 44, 42, 80) == 0xe22a, "44, 80 MHz, the third of four");
 	check(rwlnChannelSpec(RWL_BAND_5, 64, 50, 160) == 0xef32, "64, 160 MHz, the last of eight");
 	check(rwlnChannelSpec(RWL_BAND_5, 100, 42, 80) == 0xd064, "a width the numbers do not bear out");
+	check(rwlnChannelSpec(RWL_BAND_6, 5, 5, 20) == 0x5005, "6 GHz's channel 5");
+	check(rwlnChannelSpec(RWL_BAND_6, 37, 39, 80) == 0x6127, "its 37, 80 MHz, the second of four");
+	check(rwlnChannelSpec(RWL_BAND_6, 233, 233, 20) == 0x50e9, "its last");
+	check(rwlnChannelSpec(RWL_BAND_6, 5, 15, 160) == 0x690f, "its 5, 160 MHz, the second of eight");
 	check(rwlnChannelFlags(RWL_BAND_2, 1, 3, 40) == (0x8 | 0x4 | 0x200), "1, 40 MHz upwards");
 	check(rwlnChannelFlags(RWL_BAND_5, 52, 58, 80) == (0x10 | 0x100 | 0x400), "52, radar, 80 MHz");
 	check(rwlnChannelFlags(RWL_BAND_5, 149, 149, 20) == (0x10 | 0x2), "149");
-	std::vector<uint8_t> list(8 + 12 * 64);
+	check(rwlnChannelFlags(RWL_BAND_6, 5, 5, 20) == 0x2002 &&
+	          rwlnChannelFlags(RWL_BAND_6, 5, 3, 40) == 0x2004 &&
+	          rwlnChannelFlags(RWL_BAND_6, 101, 103, 80) == 0x2400 &&
+	          rwlnChannelFlags(RWL_BAND_6, 5, 15, 160) == 0x2800,
+	      "6 GHz, its widths, and no radar there");
+	std::vector<uint8_t> list(8 + 12 * kRwlnChannelsMax);
 	const uint32_t n = rwlnPutChannels(list.data());
-	check(n == 38 && rwlnGet<uint32_t>(list.data(), 4) == n, "the channels offered");
+	check(n == (kIs.sixGhz ? 97 : 38) && n <= kRwlnChannelsMax &&
+	          rwlnGet<uint32_t>(list.data(), 4) == n,
+	      "the channels offered");
+	const size_t last = 8 + 12 * (n - 1);
+	check(rwlnGet<uint32_t>(list.data(), last + 4) == (kIs.sixGhz ? 233 : 165) &&
+	          rwlnGet<uint32_t>(list.data(), last + 8) == (kIs.sixGhz ? 0x2082 : 0x92),
+	      "the last of them");
 	check(rwlnGet<uint32_t>(list.data(), 8 + 12 * 13 + 4) == 36 &&
 	          rwlnGet<uint32_t>(list.data(), 8 + 12 * 13 + 8) == 0x92,
 	      "36 follows 13");
@@ -66,7 +82,10 @@ void networks()
 	n.elements_length = RWL_ELEMENTS_MAX + 1;
 	check(says(rwlnNetworkFault(n, 1u << 20), "elements"), "elements past their most");
 	n = network(RWL_BAND_6, 5, 7, 80);
-	check(says(rwlnNetworkFault(n, 0), "band"), "a 6 GHz network");
+	check(kIs.sixGhz ? rwlnNetworkGood(n, 0) : says(rwlnNetworkFault(n, 0), "band"),
+	      "a 6 GHz network, on macOS 26");
+	n = network(RWL_BAND_6 + 1, 5, 7, 80);
+	check(says(rwlnNetworkFault(n, 0), "band"), "a band there is not");
 	n = network(RWL_BAND_2, 1, 1, 20);
 	n.ssid_length = 33;
 	check(says(rwlnNetworkFault(n, 0), "name"), "a name too long");
@@ -337,6 +356,7 @@ void link()
 	check(does(14) && !does(7) && !does(33), "WPA2, but no hotspot and none of WPA3's fast roaming");
 	check(does(52) == (RWLN_MACOS >= 26) && does(75) == (RWLN_MACOS >= 26),
 	      "WPA3's protected management frames and its password, on macOS 26");
+	check(does(94) == kIs.sixGhz, "the 6 GHz band, on macOS 26");
 	check(rwlnLinkMeasure(-60) == 100 && rwlnLinkMeasure(-80) == 50 && rwlnLinkMeasure(-90) == 20,
 	      "the network stack's measure");
 }
