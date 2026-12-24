@@ -659,6 +659,14 @@ display refresh shows about 30% of its frames a refresh late, because under the 
 power policy its CPU runs the guest's and the host's graphics work at about 1.3 GHz, too slow to
 finish each frame within one refresh.
 
+## macOS's own screen recording misses some frames of a 60 fps animation
+
+In a VM with a 60 Hz display, a recording made with macOS's own screen recorder leaves out about 3%
+of the frames of a 60 fps animation. They go missing one at a time, about twice a second, so smooth
+motion in the file makes a small jump there. The VM's window shows every frame. macOS takes a
+picture for the recording every 17.2 ms on average, while the display shows a new one every 16.7 ms.
+We measured this on macOS 26.7.2 in an Intel Mac VM, on an AMD Radeon 780M under Linux.
+
 ## The pointer can move differently while the guest shares its screen
 
 When a game hides the mouse cursor while its window has the keyboard and your pointer is over the
