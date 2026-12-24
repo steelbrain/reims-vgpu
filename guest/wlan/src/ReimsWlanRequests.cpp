@@ -512,7 +512,7 @@ IOReturn ReimsWlanInterface::setASSOCIATE(apple80211_assoc_data *data)
 }
 
 #if RWLN_MACOS >= 15
-IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
+IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *data)
 {
 	counted(kRequest_setWCL_LEAVE_NETWORK);
 #else
@@ -521,11 +521,17 @@ IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *data)
 	counted(kRequest_setDISASSOCIATE);
 	noted('l', 0, data ? rwlnGet<uint32_t>(data, 4) : ~0u);
 #endif
-	return gated([this] {
+	return gated([this, data] {
 		lookAtConsole();
 		const uint32_t spared = hostLink.spared;
 		const bool wished = hostLink.leave(joinId != 0, uptimeMs());
 		happened(hostLink.spared != spared ? 's' : 'l');
+#if RWLN_MACOS >= 26
+		if (data)
+			memcpy(leaves[leavesCount++ % kLeaves], data, kRwlnLeaveSaid);
+#else
+		(void)data;
+#endif
 		joinId = 0;
 		taking = taken = false;
 		joinTimer->cancelTimeout();

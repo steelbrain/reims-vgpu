@@ -1410,6 +1410,17 @@ void ReimsWlanInterface::report()
 		put += static_cast<size_t>(snprintf(text + put, kSize - put, "%c %llu ", times[i % kTimes].what,
 		                                    times[i % kTimes].at));
 	setProperty("Times", text);
+#if RWLN_MACOS >= 26
+	// What it said with the last of those leaves, oldest first: the codes, without the address.
+	put = 0;
+	text[0] = 0;
+	for (uint32_t i = leavesCount > kLeaves ? leavesCount - kLeaves : 0; i < leavesCount; i++) {
+		for (const uint8_t byte : leaves[i % kLeaves])
+			put += static_cast<size_t>(snprintf(text + put, kSize - put, "%02x", byte));
+		put += static_cast<size_t>(snprintf(text + put, kSize - put, " "));
+	}
+	setProperty("Leaves", text);
+#endif
 	size_t at = 0;
 	text[0] = 0;
 	for (uint32_t i = 0; i < 0x100 && at + 24 < kSize; i++)

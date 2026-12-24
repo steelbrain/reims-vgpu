@@ -270,6 +270,10 @@ inline void rwlnPutFrame(void *data, const RwlNetwork &network, const uint8_t *e
 	rwlnPut<uint32_t>(data, 0x00, static_cast<uint32_t>(at));
 }
 
+// How much of macOS 26's request to leave a network (WCL_LEAVE_NETWORK, 0x1c bytes) is codes: an
+// access point's address follows.
+static constexpr size_t kRwlnLeaveSaid = 0x13;
+
 // What the family asks about the network joined once the link is up (WCL_EXTENDED_BSS_INFO): its
 // rates, its HT and VHT coding sets and its security element, whole. The four versions the caller
 // wrote stay.

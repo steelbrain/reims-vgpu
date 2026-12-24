@@ -249,6 +249,12 @@ private:
 		uint64_t at;
 	} times[kTimes];
 	uint32_t timesCount;
+#if RWLN_MACOS >= 26
+	// What macOS said with its last leaves, for the registry.
+	static constexpr uint32_t kLeaves = 8;
+	uint8_t leaves[kLeaves][kRwlnLeaveSaid];
+	uint32_t leavesCount;
+#endif
 	// When the machine last went to sleep or woke, in ms since the start times two, and one more for
 	// a wake: written past the gate, by the power management's thread, and taken by lookAtConsole().
 	IONotifier *sleepInterest;
