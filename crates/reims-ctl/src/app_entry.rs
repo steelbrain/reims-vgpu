@@ -222,11 +222,17 @@ fn plist() -> String {
 	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-</dict>
+{USAGE}</dict>
 </plist>
 "#
     )
 }
+
+/// What macOS shows where it asks the person for the microphone, the camera or a folder: it asks in
+/// the name of the program that a VM was started from. QEMU's own texts (its qemu-Info.plist), and
+/// reims-ctl-gui, whose build script reads them here, holds them too.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const USAGE: &str = include_str!("app_entry/usage.xml");
 
 /// The app's identifier, by which [`write_app`] knows one that reims-ctl wrote.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
