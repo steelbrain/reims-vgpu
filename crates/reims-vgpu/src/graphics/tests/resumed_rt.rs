@@ -366,6 +366,7 @@ impl Vm {
         self.send(render_pipeline_of(obj_id, functions, |m| {
             m.colors[0].pixel_format = 70;
             m.colors[0].write_mask = write_mask;
+            m.max_vertex_amplification_count = 1;
             m.flags = RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED | RGFX_RENDER_PIPELINE_SUPPORT_ICB;
         }));
         expect_reflection(&mut self.guest, obj_id, RGFX_PIPELINE_OK);
