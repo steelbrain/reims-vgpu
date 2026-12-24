@@ -580,9 +580,9 @@ messages an adapter's firmware causes.
   macOS 26 and 15 on x86-64, `ReimsWlanAwdl.kext` and `ReimsWlan15Awdl.kext`: the same driver with
   an interface more, `awdl0` (`ReimsWlanAwdl.cpp`), over the device's second side, which has
   registers and rings of its own. The device says whether the host has AWDL and on which channels;
-  where it has none, macOS is told of none. Graft binds a kext as a whole, so what only AWDL takes from macOS is in these: where
-  Graft refuses one, the plain kext of that macOS, which comes after it with a lower score, takes
-  the device.
+  where it has none, macOS is told of none. Graft binds a kext as a whole, so what only AWDL takes
+  from macOS is in these: where Graft refuses one, the plain kext of that macOS, which comes after
+  it with a lower score, takes the device.
 - **macOS 14 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
   answers what network is joined and how a join ended, and tells of its end itself
   (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio
