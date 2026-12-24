@@ -1750,9 +1750,12 @@ mod tests {
         ]
     }
 
-    /// The most of `compiles`, each 40 ms and for a context of its own, that ran at once on eight
-    /// driver threads of a host whose free memory `room` answers. Each ran.
-    fn most_at_once(compiles: &[CompileOf], room: Room) -> usize {
+    /// That `want` of `compiles`, each for a context of its own, ran at once on eight driver
+    /// threads of a host whose free memory `room` answers, and never more. Each ran. Each waits
+    /// until `want` run beside each other, however late a loaded host starts the last thread, and
+    /// 40 ms from then, in which one too many would show.
+    #[track_caller]
+    fn assert_most_at_once(compiles: &[CompileOf], room: Room, want: usize) {
         let pool = pool_in(9, room);
         let counts = Arc::new((
             AtomicUsize::new(0),
@@ -1766,6 +1769,10 @@ mod tests {
             let job: CompileJob = Box::new(move || {
                 let (running, most, ran) = &*counts;
                 most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let late = Instant::now() + Duration::from_secs(10);
+                while most.load(Ordering::SeqCst) < want && Instant::now() < late {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 std::thread::sleep(Duration::from_millis(40));
                 running.fetch_sub(1, Ordering::SeqCst);
                 ran.fetch_add(1, Ordering::SeqCst);
@@ -1776,7 +1783,7 @@ mod tests {
         pool.release();
         pool.wait_idle();
         assert_eq!(counts.2.load(Ordering::SeqCst), compiles.len(), "each ran");
-        counts.1.load(Ordering::SeqCst)
+        assert_eq!(counts.1.load(Ordering::SeqCst), want, "at once");
     }
 
     /// Compute creates run side by side only as the host's free memory holds them: one at a time
@@ -1787,10 +1794,10 @@ mod tests {
     fn compute_creates_run_side_by_side_as_the_host_s_memory_holds_them() {
         let [finishes, ahead, _] = six_creates();
         for six in [finishes, ahead] {
-            assert_eq!(most_at_once(&six, || Some(2 * COMPUTE_MOST - 1)), 1);
-            assert_eq!(most_at_once(&six, || Some(2 * COMPUTE_MOST)), 2);
-            assert_eq!(most_at_once(&six, || Some(u64::MAX)), 6);
-            assert_eq!(most_at_once(&six, || None), 6);
+            assert_most_at_once(&six, || Some(2 * COMPUTE_MOST - 1), 1);
+            assert_most_at_once(&six, || Some(2 * COMPUTE_MOST), 2);
+            assert_most_at_once(&six, || Some(u64::MAX), 6);
+            assert_most_at_once(&six, || None, 6);
         }
     }
 
@@ -1799,9 +1806,9 @@ mod tests {
     #[test]
     fn with_no_memory_free_render_finishes_run_together_and_compute_ones_do_not() {
         let [finishes, ahead, renders] = six_creates();
-        assert_eq!(most_at_once(&renders, || Some(0)), 6);
-        assert_eq!(most_at_once(&finishes, || Some(0)), 1);
-        assert_eq!(most_at_once(&ahead, || Some(0)), 1);
+        assert_most_at_once(&renders, || Some(0), 6);
+        assert_most_at_once(&finishes, || Some(0), 1);
+        assert_most_at_once(&ahead, || Some(0), 1);
     }
 
     /// Library makes, pipeline replies and render finishes run side by side however short the
@@ -1815,7 +1822,7 @@ mod tests {
             CompileKind::Finish,
         ] {
             let six = [CompileOf::new(kind, 0); 6];
-            assert_eq!(most_at_once(&six, unread), 6, "{kind:?}");
+            assert_most_at_once(&six, unread, 6);
         }
     }
 
@@ -1877,9 +1884,9 @@ mod tests {
             Some(u64::MAX)
         };
         let [finishes, ..] = six_creates();
-        assert_eq!(most_at_once(&finishes[..1], room), 1);
+        assert_most_at_once(&finishes[..1], room, 1);
         assert_eq!(READS.load(Ordering::SeqCst), 0);
-        assert_eq!(most_at_once(&finishes, room), 6);
+        assert_most_at_once(&finishes, room, 6);
         assert_eq!(READS.load(Ordering::SeqCst), 1);
     }
 

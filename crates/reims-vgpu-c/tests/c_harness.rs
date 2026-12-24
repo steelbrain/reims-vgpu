@@ -176,15 +176,14 @@ fn c_harness_passes() {
     );
     let out = run(&h, &[]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(stdout.contains("harness: ok"), "{stdout}");
+    // Shown where the test fails: the library's lines on stderr name what was still running where
+    // the quiesce answers false.
+    println!("{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success());
+    assert!(stdout.contains("harness: ok"));
     // By lines, which end in "\r\n" where the harness, a C program, writes its stdout on Windows.
     let answered = "harness: quiesce answered true";
-    assert!(stdout.lines().any(|line| line == answered), "{stdout}");
+    assert!(stdout.lines().any(|line| line == answered));
 }
 
 /// A create refused once the GPU device is open leaves none live: the host has no device to
