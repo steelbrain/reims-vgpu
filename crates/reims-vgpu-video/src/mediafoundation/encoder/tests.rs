@@ -15,6 +15,9 @@ use crate::vaapi::{Display, Frame, H264Decoder, PlaneRows};
 mod display;
 mod pace;
 
+/// The encoder's setting at its fastest.
+const FASTEST: u32 = Speed::Fastest.setting();
+
 /// The first DXGI adapter.
 fn adapter() -> Com {
     const IID_IDXGI_FACTORY1: Guid = guid(
@@ -88,8 +91,14 @@ fn the_driver_s_encoder_does_what_a_guest_asks() {
     for profile in found.profiles {
         for size in [found.min_size, found.max_size] {
             let settings = settings(profile, size);
-            let mut encoder = Encoder::new(first_adapter(), &settings, Layers::One, &runtime)
-                .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
+            let mut encoder = Encoder::new(
+                first_adapter(),
+                &settings,
+                Layers::One,
+                Speed::Fastest,
+                &runtime,
+            )
+            .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
             let source = TrialPicture::new(size[0], size[1]);
             for i in 0..2 {
                 out.clear();
@@ -127,7 +136,7 @@ fn measure_the_start() {
         at("the encoder");
         let taken = WIDEST.map(|size| encoder.takes(Profile::H264High, size));
         at("five sizes asked");
-        encoder.configure(&settings, Layers::One, SPEED).unwrap();
+        encoder.configure(&settings, Layers::One, FASTEST).unwrap();
         at("its settings");
         let mut source = TrialPicture::new(TRIED_SIZE[0], TRIED_SIZE[1]);
         let mut out = Vec::new();
@@ -167,7 +176,8 @@ fn what_it_codes_decodes_to_its_source() {
                 matrix: 6,
             });
             let mut encoder =
-                Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
+                Encoder::new(adapter, &settings, Layers::One, Speed::Fastest, &runtime)
+                    .expect("an encoder");
             let mut decoder = H264Decoder::new_annex_b(&display);
             let mut source = TrialPicture::new(size[0], size[1]);
             let mut decoded = 0;
@@ -222,7 +232,8 @@ fn pictures_coded_out_of_order_decode_at_their_places() {
             let mut settings = settings(profile, size);
             settings.coding_order = true;
             let mut encoder =
-                Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
+                Encoder::new(adapter, &settings, Layers::One, Speed::Balanced, &runtime)
+                    .expect("an encoder");
             let mut decoder = H264Decoder::new_annex_b(&display);
             decoder.set_output_order(OutputOrder::Display);
             let mut source = TrialPicture::new(size[0], size[1]);
@@ -273,8 +284,9 @@ fn two_layers_decode_without_every_other_picture() {
     ] {
         for size in [[640, 480], [1280, 720], [1920, 1080]] {
             let settings = settings(profile, size);
-            let mut encoder = Encoder::new(adapter, &settings, Layers::Two, &runtime)
-                .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
+            let mut encoder =
+                Encoder::new(adapter, &settings, Layers::Two, Speed::Fastest, &runtime)
+                    .unwrap_or_else(|why| panic!("{profile:?} {size:?}: {why}"));
             let mut source = TrialPicture::new(size[0], size[1]);
             let mut units = Vec::new();
             for i in 0..14 {
@@ -329,7 +341,9 @@ fn two_layers_go_on_from_one_s_first_picture() {
     let display = Display::open_adapter(Some(adapter), Arc::clone(&runtime)).expect("a VA display");
     for size in [[640, 480], [854, 480], [1280, 720], [1920, 1080]] {
         let settings = settings(Profile::H264High, size);
-        let make = |layers| Encoder::new(adapter, &settings, layers, &runtime).expect("an encoder");
+        let make = |layers| {
+            Encoder::new(adapter, &settings, layers, Speed::Fastest, &runtime).expect("an encoder")
+        };
         let mut one = make(Layers::One);
         let mut source = TrialPicture::new(size[0], size[1]);
         source.draw(0);
@@ -414,8 +428,8 @@ fn measure_the_qps_of_two_layers() {
         ]
         .map(|asked| (selects, asked))
     }) {
-        let mut encoder =
-            Encoder::new(adapter, &settings, Layers::Two, &runtime).expect("an encoder");
+        let mut encoder = Encoder::new(adapter, &settings, Layers::Two, Speed::Fastest, &runtime)
+            .expect("an encoder");
         let accepted = encoder.selects;
         encoder.selects &= selects;
         let mut decoder = H264Decoder::new_annex_b(&display);
@@ -465,7 +479,8 @@ fn measure_two_layers_beside_one() {
         ] {
             let started = runtime.now();
             let mut encoder =
-                Encoder::new(first_adapter(), &settings, layers, &runtime).expect("an encoder");
+                Encoder::new(first_adapter(), &settings, layers, Speed::Fastest, &runtime)
+                    .expect("an encoder");
             let mut source = TrialPicture::new(size[0], size[1]);
             let mut said = Vec::new();
             let mut slow = Slow::default();
@@ -547,7 +562,8 @@ fn no_key_frame_comes_unasked_and_encoders_come_and_go() {
     let adapter = first_adapter();
     let settings = settings(Profile::H264High, [320, 240]);
     let mut source = TrialPicture::new(320, 240);
-    let mut encoder = Encoder::new(adapter, &settings, Layers::One, &runtime).expect("an encoder");
+    let mut encoder = Encoder::new(adapter, &settings, Layers::One, Speed::Fastest, &runtime)
+        .expect("an encoder");
     let mut out = Vec::new();
     for i in 0..1500 {
         source.draw(i % 64);
@@ -559,7 +575,7 @@ fn no_key_frame_comes_unasked_and_encoders_come_and_go() {
     }
     drop(encoder);
     for i in 0..40 {
-        let mut encoder = Encoder::new(adapter, &settings, Layers::One, &runtime)
+        let mut encoder = Encoder::new(adapter, &settings, Layers::One, Speed::Fastest, &runtime)
             .unwrap_or_else(|why| panic!("encoder {i}: {why}"));
         out.clear();
         encoder
@@ -601,8 +617,14 @@ fn measure_the_sizes() {
                 source
             })
             .collect();
-        let mut encoder =
-            Encoder::new(first_adapter(), &settings, Layers::One, &runtime).expect("an encoder");
+        let mut encoder = Encoder::new(
+            first_adapter(),
+            &settings,
+            Layers::One,
+            Speed::Fastest,
+            &runtime,
+        )
+        .expect("an encoder");
         let mut out = Vec::new();
         let mut took = Vec::new();
         let mut used = Duration::ZERO;
@@ -664,20 +686,20 @@ fn measure_the_stages() {
     // The size, the speed, whether samples are kept, the idle in ms before each picture, whether
     // each picture has the same QP, and whether the process's timers run at 1 ms.
     for (size, speed, kept, idle, one_qp, quick) in [
-        ([1920, 1080], SPEED, false, 0, false, true),
-        ([1920, 1080], SPEED, true, 0, false, true),
-        ([1920, 1080], SPEED, true, 0, false, false),
-        ([1920, 1080], SPEED, true, 4, false, true),
-        ([1920, 1080], SPEED, true, 0, true, true),
+        ([1920, 1080], FASTEST, false, 0, false, true),
+        ([1920, 1080], FASTEST, true, 0, false, true),
+        ([1920, 1080], FASTEST, true, 0, false, false),
+        ([1920, 1080], FASTEST, true, 4, false, true),
+        ([1920, 1080], FASTEST, true, 0, true, true),
         ([1920, 1080], 50, true, 0, false, true),
         ([1920, 1080], 100, true, 0, false, true),
-        ([1920, 1080], SPEED, false, 0, false, true),
-        ([1920, 1080], SPEED, true, 0, false, true),
-        ([1280, 720], SPEED, true, 0, false, true),
+        ([1920, 1080], FASTEST, false, 0, false, true),
+        ([1920, 1080], FASTEST, true, 0, false, true),
+        ([1280, 720], FASTEST, true, 0, false, true),
         ([1280, 720], 50, true, 0, false, true),
-        ([1080, 1920], SPEED, true, 0, false, true),
+        ([1080, 1920], FASTEST, true, 0, false, true),
         ([1080, 1920], 50, true, 0, false, true),
-        ([1088, 1920], SPEED, true, 0, false, true),
+        ([1088, 1920], FASTEST, true, 0, false, true),
     ] {
         if quick {
             // SAFETY: as above; undone below.
@@ -746,7 +768,7 @@ fn measure_the_stages() {
     }
     let display =
         Display::open_adapter(Some(first_adapter()), Arc::clone(&runtime)).expect("a VA display");
-    for speed in [SPEED, 50, 100] {
+    for speed in [FASTEST, 50, 100] {
         for qp in [24, 32, 40] {
             let size = [1280, 720];
             let mut encoder = make(size, speed);

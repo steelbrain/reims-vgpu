@@ -247,7 +247,7 @@ fn measure(arm: Arm) {
         aware = (encoder.transform.attributes().unwrap()).get_u32(&SA_D3D11_AWARE);
         let device = arm.device.then(|| give_a_device(&encoder.transform));
         let query = device.as_ref().filter(|_| arm.query).map(Query::new);
-        (encoder.configure(&settings, Layers::One, SPEED))
+        (encoder.configure(&settings, Layers::One, FASTEST))
             .unwrap_or_else(|why| panic!("{}: {why}, aware {aware:?}", arm.name));
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {

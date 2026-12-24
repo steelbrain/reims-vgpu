@@ -13,12 +13,12 @@
 //!   held of the two there are, as the attribute of an input sample
 //!   (`MFSampleExtension_VideoEncodeQP`) was ignored (measured, Intel UHD Graphics 630, driver
 //!   31.0.101.2140, 2026-12-24).
-//! - **Its speed**, where it has the setting (`CODECAPI_AVEncCommonQualityVsSpeed`), is its fastest
-//!   for a low-latency session, 0 of 100: at 1920x1080 a picture was coded in 9.6 ms for 12.4 at the
-//!   encoder's own setting. What it gives up is bytes at the guest's QPs. An ordinary session, whose
-//!   frames come in coding order, is a file more often than a screen someone waits for, and gets 50:
-//!   at QPs of 22 to 37 its pictures took 6 to 9% fewer bytes of film than at 0 and 44 to 49% fewer
-//!   of a desktop with text, and a picture of 1920x1080 16 to 20 ms with its copy for 13 to 18. The
+//! - **Its speed**, where it has the setting (`CODECAPI_AVEncCommonQualityVsSpeed`), is its
+//!   fastest for a low-latency session, 0 of 100: at 1920x1080 a picture was coded in 9.6 ms for
+//!   12.4 at the encoder's own setting. What it gives up is bytes at the guest's QPs. An ordinary
+//!   session is a file more often than a screen someone waits for, and gets 50 ([`Speed`]): at QPs
+//!   of 22 to 37 its pictures took 6 to 9% fewer bytes of film than at 0 and 44 to 49% fewer of a
+//!   desktop with text, and a picture of 1920x1080 16 to 20 ms with its copy for 13 to 18. The
 //!   encoder's best, 100, took 1 to 3 and 7 to 10 points more off, in 27 to 32 ms (measured, the
 //!   same GPU and day).
 //! - **Two temporal layers** ([`Layers::Two`]) are how it leaves a picture out of its references:
@@ -65,4 +65,4 @@
 mod encoder;
 mod ffi;
 
-pub use encoder::{Encoder, Layers, Support, support};
+pub use encoder::{Encoder, Layers, Speed, Support, support};

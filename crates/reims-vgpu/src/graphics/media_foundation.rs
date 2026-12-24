@@ -34,8 +34,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P,
-    RGFX_VIDEO_RATE_CQP, RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_PICTURE_I,
+    RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CQP, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE_CAP_INTERACTIVE, RGFX_VIDEO_ENCODE_CAP_REORDERED,
@@ -43,7 +43,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_video::codec::encode::{Plane, Profile};
 use reims_vgpu_video::core::runtime::{Bell, Runtime, park_for_good};
-use reims_vgpu_video::mediafoundation::{Encoder, Layers, Support, support};
+use reims_vgpu_video::mediafoundation::{Encoder, Layers, Speed, Support, support};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
@@ -274,8 +274,9 @@ impl HostH264 {
         }
         let (luid, runtime) = (self.luid, &self.runtime);
         let make = |settings: &RgfxVideoEncodeSettings, layers| -> Result<Encoder, BackendError> {
+            let speed = speed_of(settings);
             let settings = settings_of(RGFX_VIDEO_CODEC_H264, settings, None)?;
-            Ok(Encoder::new(luid, &settings, layers, runtime)?)
+            Ok(Encoder::new(luid, &settings, layers, speed, runtime)?)
         };
         // Of a running sequence the QP alone changes for it, and whether later pictures predict
         // from this one, which come with each frame.
@@ -362,10 +363,43 @@ impl<P: Platform> HostEncoder<P> for HostH264 {
     }
 }
 
+/// A low-latency session's encoder is as quick as it goes, an ordinary one's codes smaller
+/// ([`Speed`]).
+fn speed_of(settings: &RgfxVideoEncodeSettings) -> Speed {
+    if settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0 {
+        Speed::Fastest
+    } else {
+        Speed::Balanced
+    }
+}
+
 /// The rows of `p` as the encoder reads a plane.
 fn plane(p: &SourcePlane) -> Result<Plane<'_>, BackendError> {
     Ok(Plane {
         data: p.bytes()?,
         bytes_per_row: p.bytes_per_row,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session is low-latency by its own flag, whatever order its frames come in: an ordinary
+    /// one whose frames come in display order codes smaller too
+    #[test]
+    fn a_low_latency_session_alone_has_the_encoders_fastest() {
+        use reims_vgpu_graphics::ops::video::RGFX_VIDEO_ENCODE_REORDERED;
+        let of = |flags| {
+            speed_of(&RgfxVideoEncodeSettings {
+                flags,
+                ..Default::default()
+            })
+        };
+        assert_eq!(of(0), Speed::Balanced);
+        assert_eq!(of(RGFX_VIDEO_ENCODE_REORDERED), Speed::Balanced);
+        assert_eq!(of(RGFX_VIDEO_ENCODE_INTERACTIVE), Speed::Fastest);
+        let disposable = RGFX_VIDEO_ENCODE_INTERACTIVE | RGFX_VIDEO_ENCODE_NON_REFERENCE;
+        assert_eq!(of(disposable), Speed::Fastest);
+    }
 }

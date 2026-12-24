@@ -20,11 +20,24 @@ const SECOND: u64 = 10_000_000;
 /// The QP range of H.264 at 8 bits.
 const MOST_QP: u8 = 51;
 
-/// The encoder's quality against its speed, of 100, for frames in display order: its fastest
-/// (module doc).
-const SPEED: u32 = 0;
-/// The same for frames in coding order, an ordinary session's: between its fastest and its best.
-const BALANCED: u32 = 50;
+/// The encoder's speed against its quality (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speed {
+    /// Its fastest, for a low-latency session.
+    Fastest,
+    /// Halfway to its best, for an ordinary one.
+    Balanced,
+}
+
+impl Speed {
+    /// The encoder's setting, of 100: its quality against its speed.
+    const fn setting(self) -> u32 {
+        match self {
+            Self::Fastest => 0,
+            Self::Balanced => 50,
+        }
+    }
+}
 
 /// The samples kept for the pictures to come: one, and one for each the encoder still holds.
 const KEPT: usize = 4;
@@ -144,6 +157,7 @@ impl Encoder {
         luid: [u8; 8],
         settings: &EncoderSettings,
         layers: Layers,
+        speed: Speed,
         runtime: &Arc<dyn Runtime>,
     ) -> Result<Self, String> {
         // Each call into the driver's encoder is a step of the host's exit gate: once the
@@ -157,12 +171,7 @@ impl Encoder {
             .first()
             .ok_or("the GPU's driver gives Windows no H.264 encoder")?;
         let mut encoder = Self::of(api, first, settings, runtime)?;
-        let speed = if settings.coding_order {
-            BALANCED
-        } else {
-            SPEED
-        };
-        encoder.configure(settings, layers, speed)?;
+        encoder.configure(settings, layers, speed.setting())?;
         Ok(encoder)
     }
 
@@ -690,7 +699,7 @@ pub fn support(luid: [u8; 8], runtime: &Arc<dyn Runtime>) -> Result<Support, Str
     let taken = WIDEST.map(|size| (size, encoder.takes(profile, size)));
     let square = WIDEST.map(|[width, _]| encoder.takes(profile, [width, width]));
 
-    encoder.configure(&settings, Layers::One, SPEED)?;
+    encoder.configure(&settings, Layers::One, Speed::Fastest.setting())?;
     let picture =
         tried(&mut encoder, luid, &settings, runtime).map_err(|why| format!("{name}: {why}"))?;
     if time_at(SLOWEST, picture) > FRAME {
@@ -733,7 +742,7 @@ fn tried(
     let mut source = TrialPicture::new(settings.width, settings.height);
     let mut out = Vec::new();
     let mut quickest = Duration::MAX;
-    let mut two = Encoder::new(luid, settings, Layers::Two, runtime)?;
+    let mut two = Encoder::new(luid, settings, Layers::Two, Speed::Fastest, runtime)?;
     for (i, qp) in TRIED_QPS.into_iter().enumerate() {
         source.draw(i);
         out.clear();
