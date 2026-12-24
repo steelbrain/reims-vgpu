@@ -103,8 +103,12 @@
 //!   which rt's pass keeps none of: `super::descriptor`); the tile function's buffers, textures and
 //!   samplers, and the tile and object threadgroup memory lengths (rt makes no state with a tile
 //!   function, or with an object function that takes threadgroup memory as an argument); and, each
-//!   at Metal's default, a line width of 1, primitive restart enabled and one vertex amplification
-//!   view.
+//!   at Metal's default, primitive restart enabled and one vertex amplification view.
+//! - **The line width** (`setLineWidth:`) is rt's, which takes every width. Where the device has
+//!   Vulkan's `wideLines` (the `rt capabilities:` line at its open names it, `wide_lines`), rt draws
+//!   the encoder's later lines at the width Metal does, to a whole number of pixels by Vulkan's rule
+//!   and no wider than the device draws, and at 1 pixel below that; on any other device, a Mac's
+//!   among them, every line is 1 pixel wide (docs/accuracy-ledger.md).
 //! - **The visibility result mode** is rt's: `Boolean` and `Counting` count the encoder's later
 //!   draws, to the next mode set, and rt's pass writes the count at the mode's offset of its
 //!   visibility result buffer as it ends; `Disabled`, at any offset, ends the count. Metal's
@@ -120,10 +124,7 @@
 //!   docs/accuracy-ledger.md).
 //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: tile
 //!   dispatches, and the private settings of other than Metal's default rt has none of (the
-//!   provoking vertex, primitive restart disabled and vertex amplification). So is a line
-//!   width other than 1, which is set nowhere, so the encoder's later lines draw 1 pixel wide: rt
-//!   keeps such a width but refuses each draw of lines under it (`Gap::Draw` of `LineWidth`),
-//!   which would draw them not at all.
+//!   provoking vertex, primitive restart disabled and vertex amplification).
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
@@ -645,7 +646,7 @@ impl RtRenderEncoder {
             RenderCmd::SetVisibilityResultMode { mode, offset } => {
                 e.set_visibility_result_mode(visibility_mode(mode)?, offset)?;
             }
-            RenderCmd::SetLineWidth { line_width } => unbuilt_unless(line_width == 1.0)?,
+            RenderCmd::SetLineWidth { line_width } => e.set_line_width(line_width),
             RenderCmd::SetTessellationFactorScale { scale } => {
                 e.set_tessellation_factor_scale(scale);
             }
@@ -2523,11 +2524,120 @@ mod tests {
         check_draw_batch(DrawBatchCase::Unbind)
     }
 
-    /// A draw rt refuses as its gap (a line of width 2) is reported once, and the draws after it
-    /// go on: as the commands one at a time do.
+    /// Lines draw at the width the encoder's `setLineWidth:` set, from the next draw on: 3 rows of
+    /// pixels for a horizontal line of width 3 where the device has `wideLines`, and 1 where it has
+    /// not; 1 at the widths 1, 0.5 and 0, and in the next encoder, which starts at 1. Filled
+    /// triangles among them draw as at any width. No width is refused, and a batch's draws are the
+    /// draws one at a time.
     #[test]
-    fn draw_batches_report_a_gap_and_continue_on_vulkan() -> Result<(), &'static str> {
-        check_draw_batch(DrawBatchCase::Gap)
+    fn lines_draw_at_the_encoder_s_width_on_vulkan() -> Result<(), &'static str> {
+        const SIDE: usize = 16;
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().ok_or("no Vulkan device")?;
+        let queue = device.new_command_queue().ok_or("no command queue")?;
+        let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
+        let green = [0, 255, 0, 255];
+        // A triangle left of the target, which draws nothing, and a line across it along the
+        // middle of its row 7.
+        let mut bytes = Vec::new();
+        for (x, y) in [
+            (-9.0f32, 0.0f32),
+            (-8.0, 0.0),
+            (-9.0, 1.0),
+            (-1.0, 0.0625),
+            (1.0, 0.0625),
+        ] {
+            bytes.extend_from_slice(&x.to_le_bytes());
+            bytes.extend_from_slice(&y.to_le_bytes());
+            bytes.extend_from_slice(&green);
+        }
+        let buffer = shared(&device, &bytes);
+        let draw = |primitive_type, start, count| VertexDraw {
+            buffer: Some(&buffer),
+            offset: 0,
+            index: 0,
+            primitive_type,
+            vertices: Vertices::Run { start, count },
+        };
+        // `MTLPrimitiveTypeLine`, between two of triangles.
+        let draws = [draw(TRIANGLE, 0, 3), draw(1, 3, 2), draw(TRIANGLE, 0, 3)];
+        let codes = [
+            RtRefusal::Refused.code(),
+            RtRefusal::Ours.code(),
+            RtRefusal::Gap.code(),
+            Unbuilt::RenderCommand.code(),
+        ];
+        let before = codes.map(counted);
+        // The rows whose middle pixel the line covers, after `widths` set in their order, drawn in
+        // the encoder they were set in or, where `next`, in the one after it.
+        let rows = |widths: &[f32], next: bool, batch: bool| {
+            let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: SIDE.to_u64(),
+                height: SIDE.to_u64(),
+                usage: 5,
+                ..TextureDesc::default()
+            }));
+            let target = target.ok_or("no render target")?;
+            let cb = queue.command_buffer().ok_or("no command buffer")?;
+            for (load, last) in [(2, !next), (1, true)] {
+                let encoder = cb.render_encoder(&pass(&target, load));
+                let encoder = encoder.ok_or("no render encoder")?;
+                let encode = |cmd| assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+                encode(RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                });
+                if load == 2 {
+                    for &line_width in widths {
+                        encode(RenderCmd::SetLineWidth { line_width });
+                    }
+                }
+                if last {
+                    let run = draws.map(RunCmd::VertexDraw);
+                    let answer = match batch {
+                        true => encoder.encode_run(&run),
+                        false => encode_each(&encoder, &run),
+                    };
+                    assert_eq!(answer, Encoded::RECORDED);
+                }
+                encode(RenderCmd::EndEncoding);
+                if last {
+                    break;
+                }
+            }
+            assert_eq!(cb.commit(), Ok(()));
+            cb.wait_until_completed();
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+            let mut pixels = vec![0; SIDE * SIDE * 4];
+            target.read_pixels(&mut pixels, SIDE * 4);
+            let covered = |row: &usize| pixels[(row * SIDE + SIDE / 2) * 4..][..4] == green;
+            Ok::<_, &'static str>((0..SIDE).filter(covered).collect::<Vec<_>>())
+        };
+        let raw = device.rt().raw();
+        // SAFETY: the handle is the instance's, which outlives the device.
+        let features = unsafe { (raw.instance).get_physical_device_features(raw.physical_device) };
+        let wide = match features.wide_lines == ash::vk::TRUE {
+            true => vec![6, 7, 8],
+            false => vec![7],
+        };
+        for (widths, next, covered) in [
+            (&[][..], false, vec![7]),
+            (&[3.0], false, wide.clone()),
+            (&[3.0, 1.0], false, vec![7]),
+            (&[1.0, 3.0], false, wide),
+            (&[0.5], false, vec![7]),
+            (&[0.0], false, vec![7]),
+            (&[3.0], true, vec![7]),
+        ] {
+            for batch in [false, true] {
+                let drawn = rows(widths, next, batch)?;
+                assert_eq!(
+                    drawn, covered,
+                    "{widths:?}, the next encoder {next}, batch {batch}"
+                );
+            }
+        }
+        assert_eq!(codes.map(counted), before);
+        Ok(())
     }
 
     /// Each draw's bound buffer is named for the command buffers in flight, once a bind, as the
@@ -2553,8 +2663,6 @@ mod tests {
         Existing,
         /// A bind of no buffer between two of one.
         Unbind,
-        /// A draw rt refuses as its gap between two it draws.
-        Gap,
         /// The names of the buffers the draws bind.
         Names,
         /// Indexed draws and a draw of primitives, one of a bad index type among them.
@@ -2657,17 +2765,6 @@ mod tests {
                 encoder.encode(RenderCmd::SetVisibilityResultMode { mode: 2, offset: 0 }),
                 Encoded::RECORDED
             );
-            if case == DrawBatchCase::Gap {
-                // Triangles still draw; the line in the middle hits rt's DrawKind::LineWidth.
-                encoder
-                    .open
-                    .lock()
-                    .borrow_mut()
-                    .rt
-                    .as_mut()
-                    .ok_or("no rt encoder")?
-                    .set_line_width(2.0);
-            }
             if ended {
                 assert_eq!(encoder.encode(RenderCmd::EndEncoding), Encoded::RECORDED);
             }
@@ -2718,20 +2815,6 @@ mod tests {
                     32,
                     [0, 1, 0],
                 ),
-                DrawBatchCase::Gap => (
-                    vec![
-                        draw_a,
-                        VertexDraw {
-                            primitive_type: 1,
-                            vertices: Vertices::Run { start: 0, count: 2 },
-                            ..draw_b
-                        },
-                        next_a,
-                    ],
-                    cyan,
-                    32,
-                    [0, 0, 1],
-                ),
                 DrawBatchCase::Names => (vec![draw_a, next_a, draw_b, draw_b], blue, 64, [0, 0, 0]),
                 DrawBatchCase::Indexed => (
                     vec![draw_a, indexed(0, 0), indexed(9, 0), indexed(0, 6)],
@@ -2745,13 +2828,9 @@ mod tests {
             assert_eq!(batch, render(&draws, false, true, false, false)?);
             let mut bound = Ids::default();
             bound.add(7);
-            match case {
-                DrawBatchCase::Gap => bound.add(0),
-                DrawBatchCase::Names => {
-                    bound.add(0);
-                    bound.add(0);
-                }
-                _ => {}
+            if case == DrawBatchCase::Names {
+                bound.add(0);
+                bound.add(0);
             }
             // The run answers refused where rt refused a bind or a draw of it.
             let answer = match refused {
@@ -3602,6 +3681,11 @@ mod tests {
             RenderCmd::SetLineWidth { line_width: 2.0 },
             RenderCmd::SetVisibilityResultMode { mode: 0, offset: 0 },
             RenderCmd::SetLineWidth { line_width: 1.0 },
+            // Primitive restart disabled: not built.
+            RenderCmd::SetPrimitiveRestartEnabled {
+                enabled: false,
+                index: 0,
+            },
             RenderCmd::SetPrimitiveRestartEnabled {
                 enabled: true,
                 index: 0,

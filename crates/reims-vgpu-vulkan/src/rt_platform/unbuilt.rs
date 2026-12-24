@@ -84,9 +84,8 @@ pub enum Unbuilt {
     /// What of heaps is not built yet (`super::heap`): a sparse heap, whose ranges rt maps no
     /// tiles of. Each answers nil.
     Heap,
-    /// Render commands rt has no form of: tile dispatches, the private settings of other than
-    /// Metal's default rt has none of, and a line width other than 1, at which rt draws no line
-    /// (`super::render`). Each encodes nothing.
+    /// Render commands rt has no form of: tile dispatches, and the private settings of other than
+    /// Metal's default rt has none of (`super::render`). Each encodes nothing.
     RenderCommand,
     /// A copy between a buffer and a texture with blit options other than one plane of depth and
     /// stencil (`MTLBlitOption`: PVRTC rows, or more than one option), which rt has no form of. It
@@ -1129,14 +1128,14 @@ mod tests {
         let line = detail_line("drawMeshThreadgroups:", &layers, None);
         assert!(line.contains("a pass of 12 layers"), "{line}");
         assert!(line.contains("maxMeshOutputLayers of 8"), "{line}");
-        let wide = rt::Error::Unsupported(rt::Gap::Draw {
-            kind: rt::DrawKind::LineWidth,
+        let edges = rt::Error::Unsupported(rt::Gap::Draw {
+            kind: rt::DrawKind::FillMode,
         });
         assert_eq!(
-            detail_line("drawPrimitives:vertexStart:vertexCount:", &wide, None),
-            "reims-vgpu: drawPrimitives:vertexStart:vertexCount:: metal2vulkan-runtime refused it \
-             (a draw with LineWidth is not built; Unsupported(Draw { kind: LineWidth \
-             })); the first of Draw-LineWidth (rt-refused-gap)\n"
+            detail_line("setTriangleFillMode:", &edges, None),
+            "reims-vgpu: setTriangleFillMode:: metal2vulkan-runtime refused it (a draw with \
+             FillMode is not built; Unsupported(Draw { kind: FillMode })); the first of \
+             Draw-FillMode (rt-refused-gap)\n"
         );
         let format = rt::Error::Unsupported(rt::Gap::TextureFormat {
             pixel_format: rt::PixelFormat::BGRA8Unorm,
@@ -1372,13 +1371,13 @@ mod tests {
         let (vertex, vertex_said) = function(SMALL, "render_small");
         let (fragment, fragment_said) = function(COLOR, "render_color");
         let sel = "dispatchThreads:threadsPerThreadgroup:";
-        let wide = rt::Error::Unsupported(rt::Gap::Draw {
-            kind: rt::DrawKind::LineWidth,
+        let edges = rt::Error::Unsupported(rt::Gap::Draw {
+            kind: rt::DrawKind::FillMode,
         });
         let lines = || {
             [
-                kind_line(sel, RtRefusal::Gap, &said(&wide)),
-                detail_line(sel, &wide, Some(&"a draw")),
+                kind_line(sel, RtRefusal::Gap, &said(&edges)),
+                detail_line(sel, &edges, Some(&"a draw")),
                 refusal_line(Unbuilt::RenderCommand, sel, None),
             ]
         };
@@ -1386,7 +1385,7 @@ mod tests {
         assert_eq!(
             plain[0],
             "reims-vgpu: dispatchThreads:threadsPerThreadgroup:: metal2vulkan-runtime refused it \
-             (a draw with LineWidth is not built); refused (rt-refused-gap), the first of its \
+             (a draw with FillMode is not built); refused (rt-refused-gap), the first of its \
              kind\n"
         );
         let with = |tail: &str| {
@@ -1412,10 +1411,10 @@ mod tests {
         assert_eq!(around, with(&kernel_tail));
         assert_eq!(lines(), plain);
         let sel = "newComputePipelineStateWithFunction:error:";
-        let answered = naming_functions(vec![("kernel", kernel)], || rt_refused_error(sel, &wide));
+        let answered = naming_functions(vec![("kernel", kernel)], || rt_refused_error(sel, &edges));
         assert_eq!(
             answered.description,
-            "metal2vulkan-runtime refused it: a draw with LineWidth is not built \
+            "metal2vulkan-runtime refused it: a draw with FillMode is not built \
              (rt-refused-gap)"
         );
     }

@@ -1377,10 +1377,10 @@ struct RtForms<'a> {
     /// attachment reads its tile image in place (rt's `UndefinedFetchInHelpers` note),
     /// `unified_layouts`, under which every image's home is the general layout,
     /// `pipeline_libraries`, under which each render content's `VkPipeline`s are links of its
-    /// graphics pipeline libraries, and `raster_order`, under which a device without the
-    /// feedback loop orders a subpass's reads of its own colours as input attachments within a
-    /// draw.
-    floor: [(&'static str, bool); 14],
+    /// graphics pipeline libraries, `raster_order`, under which a device without the feedback
+    /// loop orders a subpass's reads of its own colours as input attachments within a draw, and
+    /// `wide_lines`, without which every line is 1 pixel wide.
+    floor: [(&'static str, bool); 15],
     /// The translator's profile's `limits().max_compute_shared_memory_size`.
     max_compute_shared_memory_size: u32,
     /// The profile's `push_window()`.
@@ -1422,7 +1422,8 @@ impl<'a> RtForms<'a> {
                 tile_image_color_read,
                 unified_layouts,
                 pipeline_libraries,
-                raster_order
+                raster_order,
+                wide_lines
             ),
             max_compute_shared_memory_size: profile.limits().max_compute_shared_memory_size,
             push_window: profile.push_window(),
@@ -2824,6 +2825,7 @@ mod tests {
                 ("unified_layouts", true),
                 ("pipeline_libraries", false),
                 ("raster_order", true),
+                ("wide_lines", false),
             ],
             max_compute_shared_memory_size: 65536,
             push_window: 256,
@@ -2838,8 +2840,9 @@ mod tests {
              maximal_reconvergence false, subgroup_uniform_control_flow true, \
              texel_offset_operand false, attachment_reads true, feedback_loop false, \
              tile_image_color_read false, unified_layouts true, pipeline_libraries false, \
-             raster_order true; profile: max_compute_shared_memory_size 65536, push_window 256, \
-             subgroups [32, 64]; unified_memory false; driver_bugs [PipelineLibraries]"
+             raster_order true, wide_lines false; profile: max_compute_shared_memory_size 65536, \
+             push_window 256, subgroups [32, 64]; unified_memory false; driver_bugs \
+             [PipelineLibraries]"
         );
     }
 
