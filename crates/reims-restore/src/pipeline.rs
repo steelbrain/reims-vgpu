@@ -86,7 +86,8 @@ pub const EACS_AUX: &str = "aux.pre-eacs";
 /// system makes one, for [`finish_eacs`] to start the VM again from after a first boot whose
 /// EACS failed. Where none is kept, such a boot leaves the VM to be restored again.
 pub const EACS_DISK: &str = "disk.pre-eacs";
-/// Until [`finish_eacs`]: how many first boots failed EACS and had the VM started again.
+/// Until [`finish_eacs`]: how many first boots failed EACS, or ended before it made the Data
+/// volume, and had the VM started again.
 pub const EACS_TRIES: &str = "eacs-tries";
 /// The first boots a VM gets to make its Data volume by EACS before [`finish_eacs`] gives up.
 ///
@@ -706,10 +707,13 @@ impl std::error::Error for GiveUp {}
 /// - After one that made the Data volume but left EACS's request on Preboot (`Main::request`),
 ///   which would have the next boot run EACS again and delete what this puts back, it puts the
 ///   same back but keeps the copies and counts the boot in [`EACS_AGAIN`].
+/// - After one that ended with the request left and no Data volume, though the keystore had made
+///   its keys (a power-off, or the crash of the program that runs EACS), it puts the same back,
+///   keeps the copies too and counts the boot in [`EACS_TRIES`].
 ///
-/// Each readies one more first boot ([`Finish::BootAgain`]), up to [`EACS_MAX_TRIES`] first boots
-/// of the first kind and [`EACS_MAX_AGAIN`] of the second, after which it leaves the VM as it is
-/// and gives up ([`GiveUp`]). A run cut short can run again.
+/// Each readies one more first boot ([`Finish::BootAgain`]), up to [`EACS_MAX_AGAIN`] first boots
+/// that made the Data volume and left the request and [`EACS_MAX_TRIES`] of the others, after
+/// which it leaves the VM as it is and gives up ([`GiveUp`]). A run cut short can run again.
 pub fn finish_eacs(dir: &Path) -> Result<Finish> {
     use reims_apfs::file_at::FileAt as _;
     let (isc, pre_aux) = (dir.join(EACS_ISC), dir.join(EACS_AUX));
@@ -742,10 +746,12 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
     if main.request.is_none() && !main.data {
         return start_again(dir, Again::CutShort);
     }
-    let again = dir.join(EACS_AGAIN);
-    let boots_left_it = match &main.request {
-        Some(path) => {
-            let n = count_at(&again) + 1;
+    // One more first boot where the request is left: the file its boots are counted in, this one's
+    // count, and what to say.
+    let next = match &main.request {
+        Some(path) if main.data => {
+            let count = dir.join(EACS_AGAIN);
+            let n = count_at(&count) + 1;
             if n >= EACS_MAX_AGAIN {
                 return Err(GiveUp(format!(
                     "macOS's first boot made its Data volume but left the request for it on \
@@ -754,9 +760,32 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
                 ))
                 .into());
             }
-            n
+            let why = format!(
+                "macOS's first boot made its Data volume but left the request for it on Preboot \
+                 ({path}), so the next boot makes it again: the restore's LocalPolicy and policy \
+                 nonces are back for that boot (try {} of {EACS_MAX_AGAIN})",
+                n + 1
+            );
+            Some((count, n, why))
         }
-        None => 0,
+        Some(_) => {
+            let count = dir.join(EACS_TRIES);
+            let n = count_at(&count) + 1;
+            if n >= EACS_MAX_TRIES {
+                return Err(GiveUp(format!(
+                    "macOS's first boot did not make its Data volume in {EACS_MAX_TRIES} tries \
+                     (the last ended before it did): restore the VM again"
+                ))
+                .into());
+            }
+            let why = format!(
+                "macOS's first boot ended before it made its Data volume: starting it again (try \
+                 {} of {EACS_MAX_TRIES})",
+                n + 1
+            );
+            Some((count, n, why))
+        }
+        None => None,
     };
     aux::put_back_policy_entries(&mut a, &restored)?;
 
@@ -787,22 +816,17 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
     }
     synced(&disk).context("flush the disk")?;
     put_aux(dir, &a)?;
-    if let Some(path) = main.request {
-        std::fs::write(&again, format!("{boots_left_it}\n"))
-            .with_context(|| format!("write {}", again.display()))?;
-        return Ok(Finish::BootAgain(format!(
-            "macOS's first boot made its Data volume but left the request for it on Preboot \
-             ({path}), so the next boot makes it again: the restore's LocalPolicy and policy \
-             nonces are back for that boot (try {} of {EACS_MAX_AGAIN})",
-            boots_left_it + 1
-        )));
+    if let Some((count, n, why)) = next {
+        std::fs::write(&count, format!("{n}\n"))
+            .with_context(|| format!("write {}", count.display()))?;
+        return Ok(Finish::BootAgain(why));
     }
     for f in [
         &isc,
         &pre_aux,
         &dir.join(EACS_DISK),
         &dir.join(EACS_TRIES),
-        &again,
+        &dir.join(EACS_AGAIN),
     ] {
         remove(f)?;
     }
@@ -1764,6 +1788,45 @@ mod tests {
         assert!(e.contains("was cut short"), "{e}");
         assert_eq!(std::fs::read(d.join(DISK)).unwrap(), b"the restored disk");
         assert_eq!(std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(), "1\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A first boot that ended after the keystore made its keys, with EACS's request left and no
+    /// Data volume yet, as one whose eraser crashed can: finishing puts the restore's iSC and
+    /// nonces back, needs no copy of the disk, says that no Data volume was made, and counts the
+    /// boot among the [`EACS_MAX_TRIES`] tries, not the [`EACS_MAX_AGAIN`] of a boot that made it.
+    #[test]
+    fn a_first_boot_that_ended_before_its_data_volume_is_a_try() {
+        let (d, t, n, _) = restored_for_eacs();
+        let restored_isc = isc_crc(&d, &t);
+        let ended = || {
+            boot_by_eacs(&d, &t, &n);
+            write_main(&d.join(DISK), &t, n.group, true, false);
+            finish_eacs(&d)
+        };
+        for k in 1..=EACS_MAX_AGAIN {
+            assert_eq!(
+                ended().unwrap(),
+                Finish::BootAgain(format!(
+                    "macOS's first boot ended before it made its Data volume: starting it again \
+                     (try {} of {EACS_MAX_TRIES})",
+                    k + 1
+                ))
+            );
+            assert_eq!(isc_crc(&d, &t), restored_isc);
+            assert_eq!(count_at(&d.join(EACS_TRIES)), k);
+            assert!(!d.join(EACS_AGAIN).exists());
+            assert!(d.join(EACS_ISC).is_file() && d.join(EACS_AUX).is_file());
+        }
+        // Where nothing helps, it ends after the last try, with what the boots did.
+        std::fs::write(d.join(EACS_TRIES), format!("{}\n", EACS_MAX_TRIES - 1)).unwrap();
+        let e = ended().unwrap_err();
+        assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
+        assert_eq!(
+            e.to_string(),
+            "macOS's first boot did not make its Data volume in 20 tries (the last ended before \
+             it did): restore the VM again"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 

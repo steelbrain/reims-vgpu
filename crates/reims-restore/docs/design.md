@@ -432,7 +432,10 @@ Data out and has the first boot make it, by EACS:
   emulated first boot reims-ctl reads the kernel's console, which says that the program crashed, from a
   buffer in QEMU's memory (`first_boot.rs`), ends QEMU and starts the boot again. The disk needs
   nothing put back, and the boot counts in `eacs-tries` as a failed one does
-  (`pipeline::eraser_crashed`).
+  (`pipeline::eraser_crashed`). Where that boot had made the keystore's keys, as such a one had
+  **[measured once]**, `finish_eacs` puts the iBoot system container and the nonces back and counts
+  it in `eacs-tries` itself, as it does any boot that ended with the request left and no Data
+  volume, one the user stopped among them.
 - What makes a VM's first start succeed is those tries. reims-ctl also gives that boot, and no
   later one, the kernel argument `serial=3`, in the `BootArgs` of Ambrosia's configuration bundle
   (`FIRST_BOOT_ARGS`, crates/reims-ctl/src/prebuilt.rs), and sends its serial port nowhere
