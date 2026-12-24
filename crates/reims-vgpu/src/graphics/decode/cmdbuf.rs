@@ -16990,7 +16990,7 @@ mod tests {
         dealt(375, &short);
         assert_eq!(rate.dealt_in(SPLIT_AFTER), None, "walked on one thread");
 
-        let on_mac = |mac, other| if cfg!(target_os = "macos") { mac } else { other };
+        let on_mac = |a, b| if cfg!(target_os = "macos") { a } else { b };
         assert_eq!(dealt(376, &ops), on_mac(4, 9), "none dealt before it");
         assert!(rate.dealt_in(SPLIT_AFTER).is_some(), "its walk noted");
 
@@ -17021,7 +17021,8 @@ mod tests {
         };
         assert_eq!(dealt(380, &long), 1 + later, "no third of a long buffer");
         rate.dealt(4 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
-        assert_eq!(dealt(381, &long), 9, "chunks a thread walks in that time");
+        let walked = (32 * chunk(DEAL_CHUNK_BYTES)).div_ceil(chunk(4 * DEAL_CHUNK_BYTES));
+        assert_eq!(dealt(381, &long), 1 + walked, "as long as a thread walks");
         rate.dealt(100 * DEAL_CHUNK_BYTES, SPLIT_AFTER);
         assert_eq!(
             dealt(382, &long),
