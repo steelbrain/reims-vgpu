@@ -302,6 +302,17 @@ pub enum Cmd {
         #[arg(long, value_name = "SECONDS", default_value = "0", value_parser = up_to_longest)]
         seconds: Duration,
     },
+    /// Let an AI client see and work the VMs' screens, over the Model Context Protocol on stdin
+    /// and stdout
+    ///
+    /// Let an AI client see the VMs' screens, work their mouse and keyboard, and start and stop
+    /// them. The client runs this command itself and speaks the Model Context Protocol on its
+    /// stdin and stdout: docs/mcp-server.md says how to set one up. The client can do in a VM
+    /// what a person at its screen can. It can't change a VM's settings or delete one.
+    McpServer {
+        /// The VMs the client may see; all of them where none is named
+        names: Vec<String>,
+    },
     /// Print a shell script that starts a VM as reims-ctl start does: it has reims-ctl ready the
     /// VM first, as a start does (its OpenCore image's drivers, its logs), then runs the QEMU
     /// command start runs, its output going to the VM's logs/qemu.log. Where the command start
@@ -1576,6 +1587,7 @@ pub fn main(cli: Cli) -> Result<i32> {
                 hands.press(k, 1, seconds)?;
             }
         }
+        Cmd::McpServer { names } => crate::mcp::run(names)?,
         Cmd::Command {
             name,
             output,

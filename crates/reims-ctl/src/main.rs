@@ -31,6 +31,7 @@ mod install;
 mod ipsw;
 mod logs;
 mod macos;
+mod mcp;
 mod migrate;
 mod opencore;
 mod os;

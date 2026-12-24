@@ -248,6 +248,7 @@ reims-ctl resume mac            # free space first: a VM pauses when this host's
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
 reims-ctl command mac           # a shell script that starts it as start does, with the QEMU command it runs
 reims-ctl screenshot mac        # save what its screen shows as a PNG
+reims-ctl mcp-server mac        # let an AI client use its screen, mouse and keyboard: docs/mcp-server.md
 reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report
 reims-ctl update                # see "Update" above
 ```

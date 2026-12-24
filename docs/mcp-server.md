@@ -1,0 +1,64 @@
+# Let an AI client use a VM
+
+`reims-ctl mcp-server` lets an AI client that speaks the Model Context Protocol (MCP) see your VMs'
+screens, use their mouse and keyboard, and start and stop them.
+
+The client can do in a VM what you can do at its screen. That includes what the VM reaches: your
+network, and any account you are signed in to there. Use a VM made for it if that worries you.
+
+## Set it up
+
+Most clients take a list of servers in JSON, and start this one themselves:
+
+```json
+{
+  "mcpServers": {
+    "reims-ctl": { "command": "reims-ctl", "args": ["mcp-server", "mac"] }
+  }
+}
+```
+
+`mac` is the name of the VM the client may use. Name more than one if you like. With no name it may
+use them all. If the client can't find `reims-ctl`, give its full path, which `which reims-ctl`
+prints (`where.exe reims-ctl` on Windows).
+
+## What it can do
+
+| Tools | What they do |
+|---|---|
+| `list_vms`, `vm_status` | say which VMs there are and how they are |
+| `start_vm`, `stop_vm`, `suspend_vm`, `resume_vm` | the same as the commands of those names |
+| `screenshot` | a picture of a display, at the size the client asks for, or of one part of it. It can also save one to a new PNG file |
+| `click`, `move`, `drag`, `scroll` | the mouse, at a spot of a picture the client was given |
+| `type_text`, `press_keys` | the keyboard: text, single keys and shortcuts |
+
+It can't change a VM's settings, make or delete a VM, or run a command on your computer.
+`stop_vm` asks macOS to shut down and never cuts its power. The only file it writes is a new
+picture, where the client says; it replaces none.
+
+## Good to know
+
+- **You share the mouse and keyboard.** If you use the VM's window while the client works, you can
+  disturb each other. After each action the client gets a new picture, so it can see what happened.
+- **Text is typed as on a US keyboard.** If the VM uses another keyboard layout, some characters come
+  out different. Text with a character that a US keyboard doesn't have, such as é, isn't typed at
+  all, and the client is told which one.
+- **The mouse needs a VM with one display.** With two or more plugged in, the client gets pictures and
+  can type, and is told why it can't click. `reims-ctl displays mac --disconnect 1` unplugs one.
+- **What the VM shows can mislead the client.** A web page or a mail can hold text written to make an
+  AI do something. The server tells the client not to follow it, but can't make sure of that.
+
+## The same from a terminal
+
+Each has a command, for scripts and for trying things out:
+
+```sh
+reims-ctl screenshot mac --max-width 1280 -o screen.png
+reims-ctl click mac 640 400 --size 1280x720    # a spot of a 1280x720 picture of the display
+reims-ctl drag mac 100,100 400,300
+reims-ctl scroll mac 640 400 --down 5
+reims-ctl type mac "hello"
+reims-ctl key mac cmd+space
+```
+
+`reims-ctl click --help` and the others say what else they take.
