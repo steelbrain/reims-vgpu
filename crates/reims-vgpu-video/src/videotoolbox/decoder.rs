@@ -711,14 +711,14 @@ mod tests {
         assert_eq!(av1_sequence(&[0x0a, 0x05, 0x00]), None, "an OBU past its end");
     }
 
-    /// Our AV1 streams decode on the hardware decoder to dav1d's frames, in the decoder's order,
-    /// as an MP4 track carries their samples: each stream's frames that differ and each failed
-    /// sample are printed, and all but film grain's and superres's are to be the same.
+    /// Our AV1 streams decode on the hardware decoder to dav1d's frames, film grain applied, in
+    /// the decoder's order, as an MP4 track carries their samples. VideoToolbox makes no hardware
+    /// session of the 98x62 one: it answers `kVTVideoDecoderMalfunctionErr`.
     #[test]
     #[ignore = "needs VideoToolbox's hardware decoder of AV1: run on a Mac host that has one"]
     fn av1_streams_decode_on_the_hardware_decoder_to_dav1ds_frames() {
         assert!(super::super::hardware_decodes(Codec::Av1), "no AV1 here");
-        let mut wrong = Vec::new();
+        let (mut wrong, mut refused) = (Vec::new(), Vec::new());
         for stream in av1::tests::STREAMS.iter().filter(|s| s.decodes) {
             let format = if stream.bit_depth > 8 { *b"x420" } else { *b"420v" };
             let samples: Vec<Vec<u8>> = (av1::tests::samples(stream.ivf).into_iter())
@@ -726,8 +726,15 @@ mod tests {
                 .collect();
             let sequence = av1_sequence(&samples[0]).expect("a sequence header");
             let destination = landing(format, stream.size);
-            let mut decoder = Decoder::new(Codec::Av1, &[&sequence], &destination, true)
-                .expect("a hardware session");
+            let mut decoder =
+                match Decoder::new(Codec::Av1, &[&sequence], &destination, true) {
+                    Ok(decoder) => decoder,
+                    Err(error) => {
+                        eprintln!("{}, {:?}: {error}", stream.name, stream.size);
+                        refused.push((stream.name, error.status));
+                        continue;
+                    }
+                };
             let got: Vec<Result<Option<String>, i32>> = (samples.iter())
                 .map(|sample| {
                     (decoder.decode(&[sample]))
@@ -741,23 +748,19 @@ mod tests {
             let failed: Vec<i32> = got.iter().filter_map(|got| got.clone().err()).collect();
             let want = av1::tests::md5s(stream.md5);
             let same = shown.iter().zip(&want).filter(|(a, b)| a == b).count();
-            let bare = stream.md5_without_grain.map_or(0, |md5s| {
-                let bare = av1::tests::md5s(md5s);
-                shown.iter().zip(&bare).filter(|(a, b)| a == b).count()
-            });
             eprintln!(
-                "{}: {} samples, {} shown, {same} of {} the same, {bare} the same without grain, \
-                 failed {failed:?}",
+                "{}: {} samples, {} shown, {same} of {} the same, failed {failed:?}",
                 stream.name,
                 samples.len(),
                 shown.len(),
                 want.len()
             );
-            if shown != want && !matches!(stream.name, "aom-grain" | "aom-superres") {
+            if shown != want {
                 wrong.push(stream.name);
             }
         }
         assert_eq!(wrong, Vec::<&str>::new());
+        assert_eq!(refused, [("aom-odd", -12911)]);
     }
 
     /// `kVTVideoDecoderBadDataErr`.
