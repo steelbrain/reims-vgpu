@@ -448,6 +448,11 @@ VM](wireless.md)):
 - In macOS 15 the guest can't join a network that uses WPA3 only. Networks that offer WPA2 and WPA3
   work. Join a WPA3-only one on your computer instead, and the guest uses it too. The same goes for
   networks on 6 GHz alone, which don't offer WPA2. macOS 15 shows them as 5 GHz ones.
+- On some Wi-Fi cards your computer's connection can drop for about 7 seconds when the guest looks
+  for networks. We saw it on a computer with a MediaTek MT7921 card. While your computer is on
+  Wi-Fi, the guest has it look once a minute at most, so a network that has just appeared can take a
+  minute to show up in the guest. If the drops bother you, turn Wi-Fi off in the guest: it then looks
+  for no networks, and stays online over its wired network.
 - While the guest is on a Wi-Fi network, its wired network shows as unplugged. It comes back about
   5 seconds after the guest leaves Wi-Fi.
 - For about 5 seconds after your computer moves between access points of one network, the guest can't
