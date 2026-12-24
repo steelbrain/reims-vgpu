@@ -21,9 +21,11 @@ $(BUILD)/tests/wire_test: tests/wire_test.cpp $(TEST_DEPS)
 	$(TEST_CXX) $< -o $@
 
 # Graft binds what the kext takes from Apple's Wi-Fi kexts. One such name left to the kernel's own
-# linker, for want of its class in graft*.json, keeps the whole kext out of the guest's kernel.
+# linker, for want of its class in graft*.json, keeps the whole kext out of the guest's kernel. An
+# x86-64 kext holds no such name; an arm64e one lists those Graft binds too, and `make kc-check` in
+# ../ holds it to a guest's kernel.
 test: $(TESTS) $(BINARY) signing-test
-	@! nm -u $(BINARY) | grep -E 'IO80211|IOSkywalk' || { echo 'linked past Graft'; exit 1; }
+	$(if $(filter x86_64,$(ARCH_NAME)),@! nm -u $(BINARY) | grep -E 'IO80211|IOSkywalk' || { echo 'linked past Graft'; exit 1; })
 	@for t in $(TESTS); do $$t || exit 1; done
 	@python3 -I -B tests/layouts_check.py $(RWLN_MACOS) $(ARCH_NAME) $(BUILD)/graft/layouts.json $(if $(AWDL),awdl)
 
