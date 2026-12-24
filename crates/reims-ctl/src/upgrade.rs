@@ -135,7 +135,7 @@ fn refuse_older(name: &str, now: &Macos, to: &Macos) -> Result<()> {
 
 /// Whether we have upgraded a VM from `now` to `to`: the user is told where we have not.
 fn tried(now: &Macos, to: &Macos) -> bool {
-    (&*now.version, &*to.version) == ("26.6.2", "27.3.1")
+    ["15.6.1", "26.6.2"].contains(&&*now.version) && to.version == "27.3.1"
 }
 
 /// Refuses an upgrade of `vm` where `free`, the space free in its directory, is short of `need`,
@@ -218,8 +218,8 @@ pub fn run(
     let untried = match tried(&now, &to) {
         true => "",
         false => {
-            " We have not tried this upgrade, only the one from 26.6.2 to 27.3.1: look at your \
-             files and apps in the new macOS before you delete the snapshot."
+            " We have not tried this upgrade, only those from 15.6.1 and 26.6.2 to 27.3.1: look at \
+             your files and apps in the new macOS before you delete the snapshot."
         }
     };
     if !agreed(&format!(

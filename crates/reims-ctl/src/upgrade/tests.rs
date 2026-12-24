@@ -224,6 +224,15 @@ fn an_upgrade_that_does_not_end_leaves_the_vm_as_it_was() {
     };
     run(&vm, "latest", refuse, &mut |_| {}, &untried, &cancel).unwrap();
     assert!(asked.contains("We have not tried this upgrade"), "{asked}");
+    let m = |version: &str| Macos {
+        version: version.into(),
+        build: None,
+    };
+    for now in ["15.6.1", "26.6.2"] {
+        assert!(tried(&m(now), &m("27.3.1")), "{now}");
+        assert!(!tried(&m(now), &m("27.3.2")), "{now}");
+    }
+    assert!(!tried(&m("15.6"), &m("27.3.1")));
     let e = check_copy(&vm, (70 << 30) - 1, 70 << 30, 20 << 30).unwrap_err();
     let e = e.to_string();
     assert!(
