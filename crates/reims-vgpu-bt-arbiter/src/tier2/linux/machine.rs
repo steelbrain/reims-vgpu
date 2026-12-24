@@ -39,8 +39,8 @@ fn serve(guests: &str) -> io::Result<Death> {
     log::info!("R is the radio, guests connect at {guests}");
     let mut a = Arbiter::new(Config::default());
     let ends = Ends {
-        real: real.into(),
         host: host.into(),
+        real: real.into(),
         guest_uid: Some(runner::socket_owner(&listener)?),
         guests: listener,
         records: None,

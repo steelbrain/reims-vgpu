@@ -135,6 +135,9 @@ impl Side {
     }
 }
 
+/// How A ended, and A.
+type Ran = (std::io::Result<Death>, Arbiter);
+
 /// A running in a thread of its own over socketpairs, R's side the virtual controller in
 /// another, and the test's sides of H's end, the guests' socket and the stop end.
 struct Running {
@@ -143,7 +146,7 @@ struct Running {
     stop: UnixStream,
     /// R's side, to close it.
     r: UnixStream,
-    runner: JoinHandle<(std::io::Result<Death>, Arbiter)>,
+    runner: JoinHandle<Ran>,
     /// Told, once R's side read its end's close, how many links R had then and how many once
     /// released.
     r_ended: mpsc::Receiver<(usize, usize)>,
@@ -311,8 +314,8 @@ fn start_how(virt: Virt, how: How) -> Running {
             };
             let mut a = Arbiter::new(config);
             let ends = Ends {
-                real: a_real.into(),
                 host: a_host.into(),
+                real: a_real.into(),
                 guests: listener,
                 guest_uid: how.guest_uid,
                 records: how.records,
@@ -512,6 +515,75 @@ fn when_rs_end_closes_a_dies() {
     assert_eq!(death.unwrap(), Death::RealGone);
     t.host.closes("H's end");
     guest.closes("G's end");
+}
+
+/// Which of `t`'s ends A closes first as `ends` has it end: its death, and whether H's was first.
+/// An epoll set gives the ends that hung up in the order they did (fs/eventpoll.c: each goes to
+/// its ready list's end as it does).
+#[cfg(target_os = "linux")]
+fn first_closed(t: Running, ends: impl FnOnce(Running) -> JoinHandle<Ran>) -> (Death, bool) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let sides = [t.host.stream.try_clone(), t.r.try_clone()].map(Result::unwrap);
+    // SAFETY: epoll_create1 takes flags alone, and gives a descriptor nothing else owns.
+    let set = unsafe { OwnedFd::from_raw_fd(libc::epoll_create1(libc::EPOLL_CLOEXEC)) };
+    for (n, side) in sides.iter().enumerate() {
+        let mut hung_up = libc::epoll_event {
+            events: u32::try_from(libc::EPOLLHUP).unwrap(),
+            u64: u64::try_from(n).unwrap(),
+        };
+        let (set, side) = (set.as_raw_fd(), side.as_raw_fd());
+        // SAFETY: both descriptors are open, and `hung_up` is live for the call, which reads it.
+        let added = unsafe { libc::epoll_ctl(set, libc::EPOLL_CTL_ADD, side, &raw mut hung_up) };
+        assert_eq!(added, 0);
+    }
+    let (death, _) = ends(t).join().unwrap();
+    let mut first = libc::epoll_event { events: 0, u64: 9 };
+    // SAFETY: `set` is open, and `first` has room for the one event asked for.
+    let got = unsafe { libc::epoll_wait(set.as_raw_fd(), &raw mut first, 1, 0) };
+    assert_eq!(got, 1);
+    (death.unwrap(), first.u64 == 0)
+}
+
+/// Whatever ends A, H's end closes before R's: the host's Bluetooth service never sees R come
+/// back beside H, whose address is R's, and refuse it.
+#[cfg(target_os = "linux")]
+#[test]
+fn hs_end_closes_before_rs_whatever_ends_a() {
+    let stop = |t: Running| {
+        drop(t.stop);
+        t.runner
+    };
+    assert_eq!(first_closed(start(r()), stop), (Death::Stopped, true));
+    let with_a_guest = |t: Running| {
+        let _guest = t.attached();
+        drop(t.stop);
+        t.runner
+    };
+    let t = start(r());
+    assert_eq!(first_closed(t, with_a_guest), (Death::Stopped, true));
+    let alone = |t: Running| t.runner;
+    assert_eq!(first_closed(start_idle(), alone), (Death::Idle, true));
+    let (t, mut switches) = start_switched();
+    let off = |t: Running| {
+        switch::set(&mut switches, 7, true).unwrap();
+        t.runner
+    };
+    assert_eq!(first_closed(t, off), (Death::SwitchedOff, true));
+    // R's side still open, so that A's close of it is seen.
+    let gone = |t: Running| {
+        t.r.shutdown(Shutdown::Write).unwrap();
+        t.runner
+    };
+    assert_eq!(first_closed(start(r()), gone), (Death::RealGone, true));
+    let mut features = Caps::default().features;
+    features[4] &= !0x40;
+    let without_le = Virt::new(Caps {
+        features,
+        ..Caps::default()
+    });
+    let (death, host_first) = first_closed(start(without_le), alone);
+    assert_eq!(death, Death::Refused("R has no LE"));
+    assert!(host_first);
 }
 
 /// A guest that stops reading never stalls the host: its end holds one packet partly

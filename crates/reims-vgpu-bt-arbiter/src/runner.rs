@@ -64,6 +64,16 @@
 //! net/bluetooth/hci_sock.c:934-952, hci_sync.c:3873). H's end closing alone closes that end,
 //! counted, and the arbiter goes on, the packets for it going nowhere.
 //!
+//! **H's end closes before R's**, whatever ends the runner ([`Ends`], `Ports`). H has R's address,
+//! and the host's Bluetooth service, BlueZ, keeps one adapter of an address: where the kernel
+//! hands R back while BlueZ still has H, it refuses R as a second one, H then goes, and the host
+//! is left with no adapter until BlueZ starts again (read in BlueZ 5.87, src/adapter.c,
+//! read_info_complete; seen once on a real adapter). The close of /dev/vhci removes H before it
+//! returns (hci_vhci.c, vhci_release), so BlueZ is told of H's end before R's return, in that
+//! order. Where the process is killed the kernel closes its files, the highest descriptor first
+//! (fs/file.c, close_files; older kernels ran the puts it deferred in that order), so R's is
+//! opened before H's.
+//!
 //! A write to H failing with ENXIO is H down, not gone: the kernel takes no packet into a
 //! controller whose index is neither up nor initialising, as H's is while the host's stack has
 //! it powered off, and vhci's write returns that error (read-from-code: hci_core.c:2884-2888 in
@@ -159,13 +169,14 @@ pub enum Death {
     Refused(&'static str),
 }
 
-/// A's ends: R's user channel, H's controller, and the socket G's guests connect to.
+/// A's ends: R's user channel, H's controller, and the socket G's guests connect to. Dropped, H's
+/// closes before R's, as the fields are in that order: see the module's documentation.
 #[derive(Debug)]
 pub struct Ends {
-    /// R's.
-    pub real: OwnedFd,
     /// H's.
     pub host: OwnedFd,
+    /// R's.
+    pub real: OwnedFd,
     /// The guests' listening socket: each guest's stream is G's end in turn.
     pub guests: UnixListener,
     /// The user whose guests alone are taken, the socket's owner ([`socket_owner`]), where one
@@ -193,26 +204,14 @@ struct Port {
 }
 
 impl Port {
-    /// `end`, open on `fd` where one is given.
-    fn new(end: End, fd: Option<OwnedFd>) -> io::Result<Port> {
-        let mut port = Port {
+    /// `end`, open on `fd`, which is non-blocking, where one is given.
+    fn new(end: End, fd: Option<OwnedFd>) -> Port {
+        Port {
             end,
-            file: None,
+            file: fd.map(File::from),
             pending: Vec::new(),
             sent: 0,
-        };
-        if let Some(fd) = fd {
-            port.open(fd)?;
         }
-        Ok(port)
-    }
-
-    /// The end opens on `fd`, made non-blocking.
-    fn open(&mut self, fd: OwnedFd) -> io::Result<()> {
-        let file = File::from(fd);
-        nonblocking(&file)?;
-        self.file = Some(file);
-        Ok(())
     }
 
     /// Whether a packet is partly written.
@@ -254,6 +253,21 @@ impl Port {
     }
 }
 
+/// The runner's ends. Dropped, H's closes before R's, as the fields are in that order: see the
+/// module's documentation.
+struct Ports {
+    host: Port,
+    real: Port,
+    guest: Port,
+}
+
+impl Ports {
+    /// The ends in the order a turn serves them.
+    fn each(&mut self) -> [&mut Port; 3] {
+        [&mut self.real, &mut self.host, &mut self.guest]
+    }
+}
+
 /// Runs `a` over `ends` until A dies: see the module's documentation. Err where poll itself
 /// failed, or the guests' socket did.
 pub fn run(a: &mut Arbiter, mut ends: Ends, stop: OwnedFd) -> io::Result<Death> {
@@ -280,6 +294,10 @@ fn turns(
     records: Option<&Path>,
 ) -> io::Result<Death> {
     let start = origin();
+    // Before any end is taken out of `ends`, which closes them in their order where this fails.
+    ends.guests.set_nonblocking(true)?;
+    nonblocking(&ends.host)?;
+    nonblocking(&ends.real)?;
     let owner = ends.guest_uid;
     let idle = ends.idle_ms;
     let mut switch = ends.switch;
@@ -287,12 +305,11 @@ fn turns(
     // Since when no guest is attached, while none is.
     let mut alone: Option<u64> = None;
     let guests = ends.guests;
-    guests.set_nonblocking(true)?;
-    let mut ports = [
-        Port::new(End::Real, Some(ends.real))?,
-        Port::new(End::Host, Some(ends.host))?,
-        Port::new(End::Guest, None)?,
-    ];
+    let mut ports = Ports {
+        host: Port::new(End::Host, Some(ends.host)),
+        real: Port::new(End::Real, Some(ends.real)),
+        guest: Port::new(End::Guest, None),
+    };
     let mut buf = vec![0u8; READ_BYTES];
     // Why A ends and until when it waits for its links' ends, once it was told to stop.
     let mut ending: Option<(Death, u64)> = None;
@@ -315,7 +332,7 @@ fn turns(
         {
             a.note(SETS_UNSAVED);
         }
-        for port in &mut ports {
+        for port in ports.each() {
             if port.flush(a).is_err() {
                 if port.end == End::Real {
                     return Ok(Death::RealGone);
@@ -333,7 +350,7 @@ fn turns(
                 return Ok(death);
             }
         }
-        let [r, h, g] = &ports;
+        let g = &ports.guest;
         alone = g.file.is_none().then(|| alone.unwrap_or(now));
         let leave = idle.zip(alone).map(|(ms, since)| since.saturating_add(ms));
         if ending.is_none() && leave.is_some_and(|at| now >= at) && a.host_links() == 0 {
@@ -352,8 +369,8 @@ fn turns(
         let taking = ending.is_none() && (g.file.is_some() || a.guest_may_attach());
         let mut fds = [
             readable(stop.as_raw_fd(), ending.is_none()),
-            poll_fd(r),
-            poll_fd(h),
+            poll_fd(&ports.real),
+            poll_fd(&ports.host),
             poll_fd(g),
             switch
                 .as_ref()
@@ -380,7 +397,7 @@ fn turns(
                 }
             }
         }
-        for (port, ready) in ports.iter_mut().zip(ready) {
+        for (port, ready) in ports.each().into_iter().zip(ready) {
             if !ready {
                 continue;
             }
@@ -392,8 +409,7 @@ fn turns(
             }
         }
         if arrived && ending.is_none() {
-            let [_, _, g] = &mut ports;
-            take(a, g, &guests, owner)?;
+            take(a, &mut ports.guest, &guests, owner)?;
         }
         a.at(millis(start));
     }
@@ -538,9 +554,10 @@ fn take(
     };
     if owner.is_some_and(|uid| peer_uid(&stream).ok() != Some(uid)) {
         a.note(GUEST_NOT_OWNER);
-    } else if g.file.is_some() || g.open(stream.into()).is_err() {
+    } else if g.file.is_some() || stream.set_nonblocking(true).is_err() {
         a.note(GUEST_REFUSED);
     } else {
+        g.file = Some(File::from(OwnedFd::from(stream)));
         a.attach_guest();
     }
     Ok(())
@@ -679,12 +696,12 @@ fn wait(fds: &mut [libc::pollfd], timeout: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes `file` non-blocking: its other file status flags (append, async I/O, direct I/O) are
+/// Makes `fd` non-blocking: its other file status flags (append, async I/O, direct I/O) are
 /// cleared, none of which A's ends use.
-fn nonblocking(file: &File) -> io::Result<()> {
-    // SAFETY: fcntl's F_SETFL takes an int and no pointer, and `file` owns its descriptor and
+fn nonblocking(fd: &OwnedFd) -> io::Result<()> {
+    // SAFETY: fcntl's F_SETFL takes an int and no pointer, and `fd` owns its descriptor and
     // keeps it open for the whole call.
-    let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let r = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     if r < 0 {
         return Err(io::Error::last_os_error());
     }

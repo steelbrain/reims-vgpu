@@ -171,6 +171,7 @@ mod linux {
             }
             Err(e) => return Err(e),
         };
+        // After R's: on a kill the kernel closes H's descriptor, the higher, before R's.
         let (host, h) = ends::host()?;
         let at = match bound {
             Some(path) => path.display().to_string(),
@@ -189,11 +190,12 @@ mod linux {
         if records.is_none() {
             log::info!("no state directory: key records kept for this run alone");
         }
+        let owner = runner::socket_owner(&listener)?;
         let mut a = Arbiter::new(Config::default());
         let ends = Ends {
-            real,
             host,
-            guest_uid: Some(runner::socket_owner(&listener)?),
+            real,
+            guest_uid: Some(owner),
             guests: listener,
             records,
             guest_sets: state_file(chosen::GUEST_SETS),
