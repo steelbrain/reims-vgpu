@@ -105,6 +105,8 @@ pub(super) struct Follower {
     scan: Option<Instant>,
     scans: Scans,
     kept: Kept,
+    /// The network the last scan for the guest broke the link to, until the host is on one again.
+    broken: Option<Name>,
     join: Option<Joining>,
     /// The profile of the connection the host had before the guest's joins, to go back to where
     /// they fail. It is kept until the host is connected again or the guest leaves, as a join may
@@ -134,6 +136,7 @@ impl Follower {
             scan: None,
             scans: Scans::default(),
             kept: Kept::default(),
+            broken: None,
             join: None,
             earlier: None,
             back: None,
@@ -313,6 +316,10 @@ impl Follower {
             signal: network.signal,
             ..quality
         };
+        // What was kept is of the place the host was in.
+        if self.broken.take().is_some_and(|name| name != network.name) {
+            self.kept.clear();
+        }
         self.quality = Some(now + QUALITY_EVERY);
         self.told = Some(Told {
             connection: Connection { network, quality },
@@ -395,7 +402,10 @@ impl Follower {
                 // Another's scan leaves what is kept: to read the networks each time would show
                 // the user that the location is used, though the guest looks for none.
                 if self.scan.take().is_some() {
-                    self.kept.clear();
+                    // One that broke the link has heard little.
+                    if self.broken.is_none() {
+                        self.kept.clear();
+                    }
                     self.networks(now);
                 }
             }
@@ -504,13 +514,21 @@ impl Follower {
         if attempt.name != told.connection.network.name.bytes() && !attempt.name.is_empty() {
             return;
         }
+        let name = told.connection.network.name.clone();
         let ours = std::mem::take(&mut self.leaving) || self.join.is_some() || self.back.is_some();
-        self.down();
+        let lost = !ours && is_loss(attempt.reason);
+        if lost && self.scans.broken(now) {
+            // The link comes back, and the next scan is far away: what was heard stays.
+            let kept = std::mem::take(&mut self.kept);
+            self.down();
+            self.kept = kept;
+            self.broken = Some(name);
+        } else {
+            self.down();
+        }
         if !ours {
             self.earlier = None;
-            if is_loss(attempt.reason) {
-                self.scans.broken(now);
-            } else {
+            if !lost {
                 self.report(Report::Left);
             }
         }
@@ -810,6 +828,7 @@ impl Does for Follower {
             self.networks(now);
             return;
         }
+        self.broken = None;
         let name = name.map(Name::bytes);
         match self.ask(now, |calls, radio| calls.scan(radio, name)) {
             Ok(()) => self.scan = Some(now + SCAN_WITHIN),

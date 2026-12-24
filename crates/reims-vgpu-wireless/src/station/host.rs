@@ -207,15 +207,16 @@ impl Scans {
         }
     }
 
-    /// The host's link has broken, which neither its user nor the guest asked for.
-    pub(super) fn broken(&mut self, now: Instant) {
+    /// The host's link has broken, which neither its user nor the guest asked for: whether a scan
+    /// for the guest did it.
+    pub(super) fn broken(&mut self, now: Instant) -> bool {
         let by_it = match self.last {
             Some(Last::Runs) => true,
             Some(Last::Ended(end)) => now.duration_since(end) <= BREAKS_WITHIN,
             Some(Last::Broke) | None => false,
         };
         if !by_it {
-            return;
+            return false;
         }
         self.last = Some(Last::Broke);
         self.apart = (2 * self.apart).clamp(BROKEN_APART, BROKEN_APART_MAX);
@@ -224,6 +225,7 @@ impl Scans {
                 "station: a scan for the guest broke the host's Wi-Fi link: it scans for the guest \
                  much less often while the host is on a network");
         }
+        true
     }
 
     /// The radio did not take the last scan, or is another now: the next is asked for again.

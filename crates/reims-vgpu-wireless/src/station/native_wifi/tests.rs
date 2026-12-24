@@ -483,10 +483,47 @@ fn a_network_the_host_forgets_between_scans_is_shown_and_joined() {
     let mut played = Played::on(true);
     assert_eq!(scan(&mut played), ["heard Attic Loft Shed"]);
     hears(&played, &["Attic"]);
+    played.now += Duration::from_secs(10);
     played.ended("Attic", LOST);
     played.connected("Attic", "Attic", Mode::Auto);
     assert_eq!(played.reports(), ["down", "up Attic"]);
     assert_eq!(scan(&mut played), ["heard Attic"]);
+}
+
+/// Such a scan hears the host's network alone, and the next is far away: what was kept stays, but
+/// not for another network the host is on after it
+#[test]
+fn what_was_kept_stays_where_a_scan_breaks_the_hosts_link() {
+    for (next, shows) in [
+        ("Attic", "heard Attic Loft Shed"),
+        ("Loft", "heard Attic Loft"),
+    ] {
+        let mut played = Played::on(true);
+        played.scan();
+        played.notice(Notice::Scanned);
+        assert_eq!(played.reports()[0], "heard Attic Loft Shed");
+        played.now += Duration::from_secs(60);
+        played.scan();
+        assert_eq!(played.asked(), ["scan", "scan"]);
+        played.world.lock().points = vec![heard("Attic", &[2])];
+        played.ended("Attic", LOST);
+        played.notice(Notice::Scanned);
+        assert_eq!(played.reports(), ["down", "heard Attic Loft Shed"]);
+        played.world.lock().points.push(heard("Loft", &[2]));
+        played.connected(next, next, Mode::Auto);
+        played.scan();
+        assert_eq!(played.asked(), NOTHING);
+        assert_eq!(played.reports()[1], shows);
+    }
+    // The next scan of the radio's starts afresh, also while the host is on no network.
+    let mut played = Played::on(true);
+    played.scan();
+    played.ended("Attic", LOST);
+    played.notice(Notice::Scanned);
+    played.world.lock().points = vec![heard("Loft", &[2])];
+    played.scan();
+    played.notice(Notice::Scanned);
+    assert_eq!(played.reports()[2..], ["heard Loft"]);
 }
 
 /// A scan for it could cost the host its link, and macOS asks for a WPA3 this radio may be without
