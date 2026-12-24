@@ -17,6 +17,16 @@
 //! with one and then reads everything of its controller again, so an arbiter that came, or came
 //! back, while the virtual machine ran is linked to where its user turns Bluetooth off and on.
 //!
+//! It is linked to without them too. While the model answers alone and the guest uses its
+//! controller, having sent it more than an HCI Reset since the last one, as macOS sends one alone
+//! where its user turns Bluetooth off, the model looks for the arbiter from time to time
+//! (`Pace::look_wait`): it links, and asks the arbiter with an HCI Reset of its own whether it
+//! serves the guest, as a socket that listens may belong to a service that can't. Only the
+//! arbiter's answer has the model tell the guest, by the Hardware Error below, that its controller
+//! failed, and the guest's reset takes the link over; until it does, the model answers the guest
+//! as before. A look that finds no arbiter, or one that lets the link go unanswered, the guest
+//! never hears of.
+//!
 //! While linked, the guest's commands that [`forwards`] names go to the arbiter, as do its ACL
 //! and SCO data, and the arbiter's answers, events and data come back to the guest as they
 //! arrive, on a thread of the link's own. That is every standard command, BR/EDR's as well as
@@ -42,8 +52,8 @@
 //! which a controller that failed sends: its stack is to drop its links and reset it, and that
 //! reset links again. An arbiter that closes a link before it answered anything, as one that has
 //! another guest or no adapter does, brings no such event, and one that dies again after each
-//! return brings it a few times in a minute at most: past that the guest's Bluetooth is the
-//! model's until the guest resets it of its own, so a guest never resets in a loop.
+//! return brings it a few times in a minute at most, and then ever more rarely, as the looks for
+//! a service whose links end soon get further apart, so a guest never resets in a loop.
 //!
 //! A service that can't share, for want of an adapter say, starts at the model's link, closes it
 //! and ends, and systemd starts it no more than a few times in a minute: past that its unit has
@@ -97,6 +107,19 @@ const REFUSED_WAIT: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 const REFUSED_WAIT_MOST: Duration = Duration::from_secs(40);
 
+/// The wait before the model looks for the arbiter (INFERRED: one that is started or installed
+/// again is found soon after), doubled for each link in a row that ended before it had
+/// [`LASTED`], up to [`LOOK_WAIT_MOST`].
+#[cfg(unix)]
+const LOOK_WAIT: Duration = Duration::from_secs(5);
+/// See [`LOOK_WAIT`]: a service that can't share is started, and ends, at most once in it for a
+/// virtual machine's looks.
+#[cfg(unix)]
+const LOOK_WAIT_MOST: Duration = Duration::from_secs(5 * 60);
+/// How long a link that served the guest is up before the service counts as one that stays.
+#[cfg(unix)]
+const LASTED: Duration = Duration::from_secs(60);
+
 /// When the model may link again, by how its last links ended.
 #[cfg(unix)]
 #[derive(Debug, Default)]
@@ -106,10 +129,19 @@ pub(super) struct Pace {
     ended: VecDeque<Instant>,
     /// The wait after the last of them; none once a link served the guest.
     wait: Duration,
+    /// When the last link was made.
+    linked: Option<Instant>,
+    /// The links in a row the arbiter ended before they had [`LASTED`].
+    short: u32,
 }
 
 #[cfg(unix)]
 impl Pace {
+    /// A link was made at `now`.
+    pub(super) fn linked(&mut self, now: Instant) {
+        self.linked = Some(now);
+    }
+
     /// A link ended at `now`, by the arbiter or as it failed where `by_arbiter` says so, else by
     /// the guest's power-on; `served` says whether the guest had anything from the arbiter on it.
     /// One that served the guest until its own power-on left the service running.
@@ -121,11 +153,37 @@ impl Pace {
             self.wait = next.clamp(REFUSED_WAIT, REFUSED_WAIT_MOST);
         }
         if by_arbiter || !served {
-            if self.ended.len() >= LINKS_MOST {
-                self.ended.pop_front();
-            }
-            self.ended.push_back(now);
+            self.cost_a_start(now);
         }
+        let up = |at: Instant| now.saturating_duration_since(at);
+        if served && self.linked.is_some_and(|at| up(at) >= LASTED) {
+            self.short = 0;
+        } else if by_arbiter {
+            self.short = self.short.saturating_add(1);
+        }
+    }
+
+    /// A look's link ended at `now` that the guest had not taken over, by the arbiter or as it
+    /// failed where `by_arbiter` says so. The guest's own links wait no longer for it.
+    pub(super) fn look_ended(&mut self, now: Instant, by_arbiter: bool) {
+        self.cost_a_start(now);
+        if by_arbiter {
+            self.short = self.short.saturating_add(1);
+        }
+    }
+
+    /// Keeps `now` as the end of a link that may have cost the service a start.
+    fn cost_a_start(&mut self, now: Instant) {
+        if self.ended.len() >= LINKS_MOST {
+            self.ended.pop_front();
+        }
+        self.ended.push_back(now);
+    }
+
+    /// How long from now the model next looks for the arbiter.
+    pub(super) fn look_wait(&self) -> Duration {
+        let longer = 1u32.checked_shl(self.short).unwrap_or(u32::MAX);
+        LOOK_WAIT.saturating_mul(longer).min(LOOK_WAIT_MOST)
     }
 
     /// Whether the model may link at `now`.

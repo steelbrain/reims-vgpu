@@ -572,6 +572,157 @@ fn the_links_stay_below_the_service_units_limit_of_starts() {
     }
 }
 
+/// The waits between looks: each link in a row that ended before it had lasted doubles the next,
+/// served or not, a look's or the guest's, up to a bound; one that lasted ends that.
+#[test]
+fn the_looks_for_a_service_get_rarer_while_its_links_end_soon() {
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut pace = Pace::default();
+    let mut waits = vec![pace.look_wait().as_secs()];
+    for time in 0..8 {
+        pace.linked(at(time));
+        match time % 3 {
+            0 => pace.look_ended(at(time), true),
+            served => pace.ended(at(time + 1), true, served == 1),
+        }
+        waits.push(pace.look_wait().as_secs());
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    pace.linked(at(10));
+    pace.ended(at(80), true, true);
+    assert_eq!(pace.look_wait().as_secs(), 5, "it lasted");
+    let mut pace = Pace::default();
+    pace.look_ended(at(0), true);
+    assert!(pace.may_link(at(0)), "the guest's own link waits for none");
+}
+
+/// The answer to HCI Reset, and the event of a controller that failed.
+fn done() -> Vec<u8> {
+    commands::complete(commands::RESET, &[0])
+}
+
+/// See [`done`].
+fn failed() -> Vec<u8> {
+    h4::event(commands::HARDWARE_ERROR, &[0])
+}
+
+/// A device no arbiter listens for, whose guest has reset its controller and uses it, and the
+/// arbiter that then starts.
+fn started_later() -> (Arbiter, Device) {
+    let mut a = Arbiter::absent();
+    let d = a.silent_device(&Arc::new(Told::default()));
+    d.write(&command(commands::RESET, &[]));
+    assert_eq!(take(&d, done().len()), done());
+    used(&d);
+    a.listener = Some(UnixListener::bind(&a.socket.0).unwrap());
+    (a, d)
+}
+
+/// The guest reads LE's buffer size, and the model answers it.
+fn used(d: &Device) {
+    d.write(&command(0x2002, &[]));
+    assert_eq!(returns(&take(d, 6 + 4), 0x2002)[0], 0);
+}
+
+/// The link of the device's next look: the guest's identity, and the look's own HCI Reset.
+fn looked(a: &Arbiter, d: &Device) -> Link {
+    d.look_now();
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(link.command(), (commands::RESET, Vec::new()));
+    link
+}
+
+/// A service that starts while the machine runs is found by a look: the guest is told that its
+/// controller failed once the service answered, and not before, the model answering it until its
+/// reset, which goes to the service, as all it sends after.
+#[test]
+fn a_service_that_starts_later_is_found() {
+    let (a, d) = started_later();
+    let mut link = looked(&a, &d);
+    used(&d);
+    assert_eq!(d.pending(), 0, "told nothing before the service answered");
+    link.send(&done());
+    assert_eq!(take(&d, failed().len()), failed());
+    used(&d);
+    d.write(&command(commands::RESET, &[]));
+    assert_eq!(link.command(), (commands::RESET, Vec::new()));
+    link.send(&done());
+    assert_eq!(take(&d, done().len()), done());
+    d.write(&command(0x2002, &[]));
+    assert_eq!(link.command().0, 0x2002);
+    assert!(!d.looks(), "linked");
+    assert_eq!(count(&d, "sharing", "found again by a look"), 1);
+}
+
+/// A guest that resets its controller before the service answered the look takes the link over,
+/// and the look's answer is its own: one HCI Reset is sent, and one answer comes.
+#[test]
+fn a_guests_reset_takes_a_looks_link_over() {
+    let (a, d) = started_later();
+    let mut link = looked(&a, &d);
+    d.write(&command(commands::RESET, &[]));
+    link.send(&done());
+    assert_eq!(take(&d, done().len()), done());
+    d.write(&command(0x2002, &[]));
+    assert_eq!(link.command().0, 0x2002, "no other reset");
+    assert_eq!(d.pending(), 0, "no failure told");
+}
+
+/// A service that died and stays away is found once it is back, with no reset of the guest's in
+/// between: the guest's first reset, after it was told of the death, found none.
+#[test]
+fn a_service_that_was_away_is_found_when_it_is_back() {
+    let (mut a, d) = started_later();
+    d.write(&command(commands::RESET, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+    assert_eq!(link.command().0, commands::RESET);
+    link.send(&done());
+    assert_eq!(take(&d, done().len()), done());
+    a.listener = None;
+    std::fs::remove_file(&a.socket.0).unwrap();
+    drop(link);
+    assert_eq!(take(&d, failed().len()), failed());
+    d.write(&command(commands::RESET, &[]));
+    assert_eq!(take(&d, done().len()), done(), "the model's");
+    used(&d);
+    a.listener = Some(UnixListener::bind(&a.socket.0).unwrap());
+    let mut link = looked(&a, &d);
+    link.send(&done());
+    assert_eq!(take(&d, failed().len()), failed());
+}
+
+/// A look at a service that can't share, or that has another guest, tells the guest nothing, and
+/// the next look is due. A guest whose last command was HCI Reset, its user having turned
+/// Bluetooth off, is not looked for: its next reset links.
+#[test]
+fn a_look_that_finds_no_service_and_a_guest_that_is_off_are_left_alone() {
+    let (a, d) = started_later();
+    drop(looked(&a, &d));
+    counted(&d, "sharing", "link ended: the arbiter closed it", 1);
+    assert_eq!(d.pending(), 0, "the guest hears nothing");
+    assert!(d.looks());
+    drop(d);
+    let (mut a, d) = started_later();
+    a.listener = None;
+    std::fs::remove_file(&a.socket.0).unwrap();
+    d.write(&command(commands::RESET, &[]));
+    assert_eq!(take(&d, done().len()), done());
+    a.listener = Some(UnixListener::bind(&a.socket.0).unwrap());
+    d.look_now();
+    let deadline = Instant::now() + PATIENCE;
+    while d.looks() {
+        assert!(Instant::now() < deadline, "the look not over in time");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(a.idle(), "no link while it is off");
+    d.write(&command(commands::RESET, &[]));
+    let mut link = a.take();
+    assert_eq!(link.command().0, HELLO);
+}
+
 /// While linked, the guest's classic commands go to the arbiter, as its LE commands do: a
 /// connection's creation and acceptance, the pairing's replies, inquiry and names, the
 /// synchronous links and the writes of the adapter's single-valued state. The model keeps only
