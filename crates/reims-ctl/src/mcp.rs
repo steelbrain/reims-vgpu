@@ -18,6 +18,7 @@
 
 use crate::film::{self, Film, How};
 use crate::hands::{self, AS_US_KEYBOARD, Button, Chord, Hands, Spot};
+use crate::piece::{self, Piece};
 use crate::qmp::Qmp;
 use crate::screen::{self, Area, Cut, Displays, FrameDir, Picture, Target, Until};
 use crate::view::encode::{base64, png};
@@ -50,6 +51,10 @@ const MOST_TEXT: usize = 10_000;
 
 /// The pictures whose pixels a call can still point at.
 const KEPT_VIEWS: usize = 32;
+
+/// How much memory their own pixels take, for `find`, before the oldest go. Packed, a screen of
+/// windows takes a few hundred KB, and one filled by a photo about as much as its pixels.
+const KEPT_PIXELS: usize = 64 << 20;
 
 /// How wide a picture is where the call does not say: one asked for, and one that follows an
 /// action.
@@ -95,7 +100,7 @@ picture's pixels, whatever its size, and the click lands on the same spot of the
 the picture an action answers with before the next one: a person may be using the same mouse and \
 keyboard at the VM's window. Where you know the next steps, give them to `do` in one call, with a \
 `wait` where the screen takes time, rather than looking after each. Pass an area where one part of \
-the screen matters.
+the screen matters. To wait for a button you saw before, or to learn where it is now, use find.
 
 Text is typed as a US keyboard's keys, so on a VM with another keyboard layout some characters \
 come out different: check the picture.
@@ -570,6 +575,28 @@ fn tools() -> Vec<Value> {
             &["vm", "for"],
         ),
         tool(
+            "find",
+            true,
+            "Find a piece of an earlier picture on its display again, wherever it is now, and wait \
+             for it where it is not there: a button, an icon, a word. It answers with a new \
+             picture and where in it the piece is. It compares pixels, so the piece has to look \
+             as it did, at its size: take one close round what you look for",
+            json!({
+                "vm": vm,
+                "view": { "type": "integer", "description":
+                    "The view number of the picture the piece is in, from its answer" },
+                "x": { "type": "integer", "minimum": 0, "description":
+                    "The piece's left edge, in that picture's pixels" },
+                "y": { "type": "integer", "minimum": 0, "description": "Its top" },
+                "width": { "type": "integer", "minimum": 1 },
+                "height": { "type": "integer", "minimum": 1 },
+                "seconds": { "type": "number", "minimum": 0, "maximum": 120, "description":
+                    "The longest to wait for it (default 10)" },
+                "max_width": width
+            }),
+            &["vm", "view", "x", "y", "width", "height"],
+        ),
+        tool(
             "do",
             false,
             "Do several steps in one call, with one picture after the last: faster and cheaper than \
@@ -783,6 +810,19 @@ struct Wait {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Find {
+    vm: String,
+    view: u64,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    seconds: Option<f64>,
+    max_width: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Do {
     vm: String,
     view: Option<u64>,
@@ -869,9 +909,53 @@ struct View {
     area: Area,
     size: (u32, u32),
     of: (u32, u32),
+    /// Its area's own pixels, packed, while they are kept.
+    pixels: Option<Arc<Vec<u8>>>,
 }
 
 impl View {
+    /// The part of the display that the box `a` of the picture shows.
+    fn part(&self, a: Area) -> Result<Area> {
+        let (w, h) = self.size;
+        let past = |at: u32, long: u32, all: u32| u64::from(at) + u64::from(long) > u64::from(all);
+        if a.w == 0 || a.h == 0 || past(a.x, a.w, w) || past(a.y, a.h, h) {
+            bail!(
+                "{},{} {}x{} is not all in view {}, which is {w}x{h}",
+                a.x,
+                a.y,
+                a.w,
+                a.h,
+                self.number
+            );
+        }
+        let (x, w) = scaled(a.x, a.w, w, self.area.w);
+        let (y, h) = scaled(a.y, a.h, h, self.area.h);
+        let (x, y) = (self.area.x + x, self.area.y + y);
+        Ok(Area { x, y, w, h })
+    }
+
+    /// The piece of the display that the box `a` of the picture shows.
+    fn piece(&self, a: Area) -> Result<Piece> {
+        let part = self.part(a)?;
+        let Some(pixels) = &self.pixels else {
+            bail!(
+                "the pixels of view {} are no longer kept: take a screenshot",
+                self.number
+            );
+        };
+        let (w, h) = (self.area.w, self.area.h);
+        let rgb = zstd::bulk::decompress(pixels, w as usize * h as usize * 3)?;
+        let (area, of) = (self.area, self.of);
+        let picture = Picture {
+            w,
+            h,
+            rgb,
+            area,
+            of,
+        };
+        Piece::of(&picture, part)
+    }
+
     /// The spot of the display that the picture's `x`, `y` shows.
     fn spot(&self, x: f64, y: f64) -> Result<Spot> {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
@@ -899,6 +983,25 @@ impl View {
         }
         Ok(())
     }
+}
+
+/// The pixels `at` and the `long - 1` after it of `from`, on the same thing at `to` pixels: the
+/// first, and how many, grown to whole ones.
+fn scaled(at: u32, long: u32, from: u32, to: u32) -> (u32, u32) {
+    let (at, long) = (u64::from(at), u64::from(long));
+    let (from, to) = (u64::from(from), u64::from(to));
+    let first = at * to / from;
+    (
+        first as u32,
+        (((at + long) * to).div_ceil(from) - first) as u32,
+    )
+}
+
+/// The part `a` of a display of `of`, in the pixels of a picture of the whole of it of `size`.
+fn in_picture(a: Area, of: (u32, u32), size: (u32, u32)) -> Area {
+    let (x, w) = scaled(a.x, a.w, of.0, size.0);
+    let (y, h) = scaled(a.y, a.h, of.1, size.1);
+    Area { x, y, w, h }
 }
 
 /// `n`, or `default` where the call gave none; an error past `most`.
@@ -1022,6 +1125,7 @@ impl Server {
                 self.after(&vm, 0, a.picture, a.max_width, "pressed", stop)
             }
             "wait" => self.wait(read(name, args)?, stop),
+            "find" => self.find(read(name, args)?, stop),
             "do" => self.steps(read(name, args)?, stop),
             "record" => {
                 let a: Record = read(name, args)?;
@@ -1249,6 +1353,21 @@ impl Server {
         self.after(&vm, a.display, a.picture, a.max_width, &said, stop)
     }
 
+    fn find(&mut self, a: Find, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
+        let limit = seconds("seconds", a.seconds, 10.0, screen::LONGEST_WAIT)?;
+        let (view, vm) = self.view(a.view, &a.vm)?;
+        let (x, y, w, h) = (a.x, a.y, a.width, a.height);
+        let piece = view.piece(Area { x, y, w, h })?;
+        let look = || screen::picture(&vm, view.display, &Cut::default(), &self.dir);
+        let (now, places) = piece::find(&piece, limit, stop, look)?;
+        let max = (Some(a.max_width.unwrap_or(WIDTH_AFTER)), None);
+        let own = a.max_width.is_none();
+        let mut content = self.show(&vm, view.display, &now, max, own)?;
+        let size = self.views.back().map_or(now.of, |v| v.size);
+        content.push(text(where_it_is(&places, limit, now.of, size)));
+        Ok(content)
+    }
+
     /// The steps of a `do`, one after another up to the first that fails, and the picture after.
     fn steps(&mut self, a: Do, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
         if !(1..=MOST_STEPS).contains(&a.steps.len()) {
@@ -1367,6 +1486,8 @@ impl Server {
             area: p.area,
             size: (w, h),
             of: p.of,
+            // Only `find` needs them.
+            pixels: zstd::bulk::compress(&p.rgb, 1).ok().map(Arc::new),
         };
         let mut said = format!(
             "view {}: {w}x{h}, of display {display}, which is {}x{}",
@@ -1379,6 +1500,11 @@ impl Server {
         self.views.push_back(view);
         if self.views.len() > KEPT_VIEWS {
             self.views.pop_front();
+        }
+        let mut kept = 0;
+        for v in self.views.iter_mut().rev() {
+            kept += v.pixels.as_ref().map_or(0, |p| p.len());
+            v.pixels.take_if(|_| kept > KEPT_PIXELS);
         }
         let data = String::from_utf8(base64(&png))?;
         Ok(vec![
@@ -1468,15 +1594,8 @@ fn what_changed(was: &Picture, now: &Picture, size: (u32, u32)) -> String {
     if parts.is_empty() {
         return "nothing on the display has changed yet".into();
     }
-    // From its first pixel to past its last, in whole pixels of the picture.
-    let along = |at: u32, long: u32, size: u32, of: u32| {
-        let scaled = |n: u32| u64::from(n) * u64::from(size);
-        let from = scaled(at) / u64::from(of);
-        (from, scaled(at + long).div_ceil(u64::from(of)) - from)
-    };
     let told = parts.iter().take(TOLD_PARTS).map(|p| {
-        let (x, w) = along(p.x, p.w, size.0, now.of.0);
-        let (y, h) = along(p.y, p.h, size.1, now.of.1);
+        let Area { x, y, w, h } = in_picture(*p, now.of, size);
         format!("{x},{y} {w}x{h}")
     });
     let told = told.collect::<Vec<_>>().join(" and ");
@@ -1485,6 +1604,26 @@ fn what_changed(was: &Picture, now: &Picture, size: (u32, u32)) -> String {
         n => format!(", and {n} smaller"),
     };
     format!("changed since before it, in this picture's pixels: {told}{rest}")
+}
+
+/// What `find` says of the `places` it found in `limit` on a display of `of`, in the pixels of a
+/// picture of it of `size`.
+fn where_it_is(places: &[Area], limit: Duration, of: (u32, u32), size: (u32, u32)) -> String {
+    let told = places.iter().map(|p| {
+        let Area { x, y, w, h } = in_picture(*p, of, size);
+        format!("{},{} ({x},{y} {w}x{h})", x + w / 2, y + h / 2)
+    });
+    let told = told.collect::<Vec<_>>();
+    match &told[..] {
+        [] => format!("it is not on the display, after {} s", limit.as_secs_f64()),
+        [one] => format!("found: its middle is at {one} in this picture"),
+        [first, others @ ..] => format!(
+            "found {} of it: the middle of the one most like it is at {first} in this picture, \
+             the others' at {}",
+            told.len(),
+            others.join(" and ")
+        ),
+    }
 }
 
 /// A call's arguments, those of the tool `name`.
@@ -1637,6 +1776,7 @@ mod tests {
             area: Area { x, y, w, h },
             size,
             of,
+            pixels: None,
         }
     }
 
@@ -1759,6 +1899,61 @@ mod tests {
             let e = part.spot(x, y).unwrap_err().to_string();
             assert!(e.ends_with("is outside view 7, which is 100x50"), "{e}");
         }
+    }
+
+    /// A box in a picture is the display's pixels it shows any of, in a smaller picture and in one
+    /// of an area, and a box past its edge is refused; `find` takes the piece there from the
+    /// display's own pixels, and names a view whose pixels are gone.
+    #[test]
+    fn a_box_of_a_view_is_a_piece_of_its_display() {
+        let area = |x, y, w, h| Area { x, y, w, h };
+        let part = view([100, 50, 100, 50], (40, 20), (200, 100));
+        assert_eq!(part.part(area(0, 0, 40, 20)).unwrap(), part.area);
+        assert_eq!(part.part(area(1, 1, 3, 2)).unwrap(), area(102, 52, 8, 6));
+        for past in [area(38, 0, 3, 1), area(0, 19, 1, 2), area(0, 0, 0, 1)] {
+            let e = part.part(past).unwrap_err().to_string();
+            assert!(e.ends_with("is not all in view 7, which is 40x20"), "{e}");
+        }
+        let e = part.piece(area(0, 0, 9, 9)).err().unwrap().to_string();
+        assert!(e.starts_with("the pixels of view 7 are no longer"), "{e}");
+
+        let env = Env::new("mcp-piece");
+        let mut server = server(&[]);
+        let vm = Vm {
+            dir: env.root.clone(),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        // A display 64x32 with one mark on it, 8x4 at `x`, `y`.
+        let shown = |x: usize, y: usize| {
+            let mut rgb = vec![9; 64 * 32 * 3];
+            for row in y..y + 4 {
+                rgb[(row * 64 + x) * 3..][..8 * 3].fill(99);
+            }
+            Picture {
+                w: 64,
+                h: 32,
+                rgb,
+                area: area(0, 0, 64, 32),
+                of: (64, 32),
+            }
+        };
+        let half = (Some(32), None);
+        server.show(&vm, 0, &shown(10, 10), half, false).unwrap();
+        let piece = server.views[0].piece(area(4, 4, 6, 4)).unwrap();
+        let places = piece.places(&shown(40, 20));
+        assert_eq!(places, [area(38, 18, 12, 8)]);
+        let said = |places: &[Area]| {
+            where_it_is(places, Duration::from_millis(1500), (64, 32), (32, 16))
+        };
+        assert_eq!(
+            said(&places),
+            "found: its middle is at 22,11 (19,9 6x4) in this picture"
+        );
+        assert_eq!(said(&[]), "it is not on the display, after 1.5 s");
+        let two = said(&[places[0], area(0, 0, 12, 8)]);
+        assert!(two.starts_with("found 2 of it: "), "{two}");
+        let ends = " at 22,11 (19,9 6x4) in this picture, the others' at 3,2 (0,0 6x4)";
+        assert!(two.ends_with(ends), "{two}");
     }
 
     /// A step is read as its tool's call reads it, before any runs, with the VM and the view the

@@ -4,6 +4,7 @@ use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::film;
 use crate::hands::{self, Button, Chord, Hands, Spot};
 use crate::host::{Host, Profile};
+use crate::piece::{self, Piece};
 use crate::runtime::State;
 use crate::screen::{self, Area, Cut, FrameDir, Target};
 use crate::view::keys::Mods;
@@ -319,6 +320,25 @@ pub enum Cmd {
         #[arg(long, value_name = "X,Y,WIDTH,HEIGHT", value_parser = area)]
         area: Option<Area>,
         /// The longest to wait, up to 120 s
+        #[arg(long, value_name = "SECONDS", default_value = "10", value_parser = up_to_a_wait)]
+        seconds: Duration,
+    },
+    /// Find a piece of an earlier picture on a running VM's screen, or wait for it
+    ///
+    /// Find a button, an icon or a word on a running VM's screen, wherever it is, by a picture of
+    /// it, and wait for it where it isn't there. It prints where its middle is, as click takes it;
+    /// one line for each where there are several, the one most like it first. It compares pixels,
+    /// so the piece has to look as it does in the picture, at its size. It ends with an error where
+    /// it doesn't come in time.
+    Find {
+        name: String,
+        /// A PNG of the piece alone, as screenshot --area saves one
+        piece: PathBuf,
+        /// Which of the VM's displays, from 0
+        #[arg(long, value_name = "N", default_value_t = 0,
+              value_parser = clap::value_parser!(u32).range(..i64::from(vm::DISPLAYS_MAX)))]
+        display: u32,
+        /// The longest to wait for it, up to 120 s
         #[arg(long, value_name = "SECONDS", default_value = "10", value_parser = up_to_a_wait)]
         seconds: Duration,
     },
@@ -1664,6 +1684,25 @@ pub fn main(cli: Cli) -> Result<i32> {
                     },
                     seconds.as_secs_f64()
                 );
+            }
+        }
+        Cmd::Find {
+            name,
+            piece,
+            display,
+            seconds,
+        } => {
+            let piece = Piece::read(&piece)?;
+            let vm = Registry::load()?.open(&name)?;
+            crate::os::set_at_interrupt(&INTERRUPTED);
+            let dir = FrameDir::new()?;
+            let look = || screen::picture(&vm, display, &Cut::default(), &dir);
+            let (_, places) = piece::find(&piece, seconds, &interrupted, look)?;
+            if places.is_empty() {
+                bail!("it is not on the display, after {} s", seconds.as_secs_f64());
+            }
+            for p in places {
+                println!("{} {}", p.x + p.w / 2, p.y + p.h / 2);
             }
         }
         Cmd::Record {
@@ -4883,6 +4922,8 @@ mod tests {
             "reims-ctl record t --fps 11",
             "reims-ctl record t --seconds 61",
             "reims-ctl wait t change --seconds 121",
+            "reims-ctl find t",
+            "reims-ctl find t p.png --seconds 121",
             "reims-ctl key t hyper+c",
         ] {
             assert!(parse(refused).is_err(), "{refused}");

@@ -37,6 +37,7 @@ mod migrate;
 mod opencore;
 mod os;
 mod paths;
+mod piece;
 mod prebuilt;
 mod processor;
 mod qemu;

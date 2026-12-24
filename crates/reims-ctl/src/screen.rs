@@ -138,7 +138,7 @@ pub enum Until {
 }
 
 /// Between two looks of a wait: QEMU tells nobody that a display shows something new.
-const LOOK: Duration = Duration::from_millis(250);
+pub const LOOK: Duration = Duration::from_millis(250);
 /// How long a picture stands still to be settled.
 const STILL: Duration = Duration::from_secs(1);
 /// The longest a wait takes.
@@ -156,13 +156,7 @@ pub fn wait(
     let mut last = look()?;
     let mut still = Instant::now();
     loop {
-        let next = Instant::now() + LOOK;
-        while Instant::now() < next {
-            if cut() {
-                bail!("cancelled");
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        rest(LOOK, cut)?;
         let now = look()?;
         let changed = changed(&last, &now);
         let come = match until {
@@ -180,6 +174,18 @@ pub fn wait(
             return Ok(None);
         }
     }
+}
+
+/// Waits for `time`; an error where `cut` ends it.
+pub fn rest(time: Duration, cut: &dyn Fn() -> bool) -> Result<()> {
+    let until = Instant::now() + time;
+    while Instant::now() < until {
+        if cut() {
+            bail!("cancelled");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 /// Whether `b` shows something else than `a`: more than a thousandth of the pixels, so that a
