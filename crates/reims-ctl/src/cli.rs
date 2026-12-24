@@ -463,11 +463,13 @@ pub enum Cmd {
         #[arg(long, short, requires = "remove")]
         yes: bool,
     },
-    /// Show, install or remove the service that shares this host's Bluetooth with VMs (Linux)
+    /// Show, install or remove the services that share this host's Bluetooth with VMs, and give
+    /// them AirDrop (Linux)
     ///
     /// Show, install or remove the service that shares this host's Bluetooth with the VMs that
-    /// have --wireless on, while this host goes on using it. An install or a removal asks for
-    /// sudo, and an install says first what it installs.
+    /// have --wireless on, while this host goes on using it, and the one that gives them AirDrop
+    /// where this host's Wi-Fi card can do it. An install or a removal asks for sudo, and an
+    /// install says first what it installs.
     #[command(name = "bluetooth-sharing")]
     BluetoothSharing {
         /// What to do; how the service stands without it
@@ -1408,8 +1410,8 @@ pub struct Settings {
     /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). Linux hosts:
     /// Wi-Fi in macOS 11 to 15 and 26, or in an arm64 VM's 14.6.1, 15.6.1 and 26.6.2, where
     /// NetworkManager runs it; Bluetooth in x86-64 VMs, once the sharing service is installed
-    /// (reims-ctl bluetooth-sharing install). Windows hosts: x86-64 VMs only, Wi-Fi only, in
-    /// macOS 15 and 26
+    /// (reims-ctl bluetooth-sharing install), and with it AirDrop in macOS 26.7.2, where the Wi-Fi
+    /// card can do it. Windows hosts: x86-64 VMs only, Wi-Fi only, in macOS 15 and 26
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub wireless: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none

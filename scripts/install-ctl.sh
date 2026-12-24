@@ -1070,9 +1070,9 @@ if [[ $SKIP_QEMU == 0 ]]; then
   else
     DESTDIR="$STAGE" ninja -C "$BUILD" install >/dev/null
     cp "$DIST/bin/$HELPER" "$STAGE$PREFIX/bin/"
-    # The Bluetooth sharing service's program, which nothing runs from there:
-    # reims-ctl bluetooth-sharing install installs the service from it.
-    [[ $OS != Linux ]] || cp "$DIST/bin/reims-vgpu-bt-arbiter" "$STAGE$PREFIX/bin/"
+    # The Bluetooth sharing and AirDrop services' programs, which nothing runs from there:
+    # reims-ctl bluetooth-sharing install installs the services from them.
+    [[ $OS != Linux ]] || cp "$DIST/bin/reims-vgpu-bt-arbiter" "$DIST/bin/reims-vgpu-awdl-radio" "$STAGE$PREFIX/bin/"
   fi
   if [[ $OS == Darwin ]]; then
     mac_vulkan_links "$STAGE$PREFIX/lib"

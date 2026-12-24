@@ -42,8 +42,9 @@ executable to compile a kernel's pipeline past rt's stage bound
 (`crates/reims-vgpu-vulkan/src/rt_platform/stage.rs`). A QEMU without it
 beside it refuses those pipelines' makes, and skips a dispatch of one, whose
 command buffer then fails with Metal's `Internal` error (1). On Linux it copies
-`bin/reims-vgpu-bt-arbiter` too, the program of the host's Bluetooth sharing
-service, from which `reims-ctl bluetooth-sharing install` installs the service
+`bin/reims-vgpu-bt-arbiter` and `bin/reims-vgpu-awdl-radio` too, the programs of
+the host's Bluetooth sharing and AirDrop services, from which `reims-ctl
+bluetooth-sharing install` installs the services
 (`crates/reims-ctl/src/bluetooth_sharing.rs`).
 
 `make qemu` runs `cargo xtask dist`, which writes the library into the dist

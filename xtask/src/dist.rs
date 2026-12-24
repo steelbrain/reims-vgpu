@@ -11,9 +11,9 @@
 //! - `bin/reims-vgpu-compile` (`.exe` on Windows), the program the library starts beside its
 //!   host's executable to compile a kernel past rt's stage bound ([`HELPER`]). A host's install
 //!   puts it beside the host's executable.
-//! - on Linux, `bin/reims-vgpu-bt-arbiter`, the program of the host's Bluetooth sharing service
-//!   ([`ARBITER`]), which QEMU's install puts beside QEMU too, for reims-ctl to install the
-//!   service from.
+//! - on Linux, `bin/reims-vgpu-bt-arbiter` and `bin/reims-vgpu-awdl-radio`, the programs of the
+//!   host's Bluetooth sharing and AirDrop services ([`SERVICES`]), which QEMU's install puts beside
+//!   QEMU too, for reims-ctl to install the services from.
 //! - `lib/pkgconfig/reims-vgpu.pc`. Its `Libs.private` names every library a static link of the
 //!   archive needs.
 //! - `share/doc/reims-vgpu/`: the license, `LICENSE` and the texts in `LICENSES/` it points at,
@@ -69,8 +69,9 @@ pub const WIRE_HEADERS: [(&str, &str); 2] = [
 /// The stage helper's program (`reims_vgpu_vulkan::rt_platform::stage`), `reims-vgpu-vulkan`'s,
 /// in the tree's `bin` with the OS's executable suffix ([`helper_file`]).
 pub const HELPER: &str = "reims-vgpu-compile";
-/// The Bluetooth sharing service's program, `reims-vgpu-bt-arbiter`'s, in a Linux tree's `bin`.
-pub const ARBITER: &str = "reims-vgpu-bt-arbiter";
+/// The programs of the Bluetooth sharing service and of AirDrop's, in a Linux tree's `bin`, each
+/// its crate's of the same name.
+pub const SERVICES: [&str; 2] = ["reims-vgpu-bt-arbiter", "reims-vgpu-awdl-radio"];
 /// The file that states the license, in the repository and in the tree's [`doc_dir`].
 pub const LICENSE: &str = "LICENSE";
 /// The directory of the license's texts, `<SPDX identifier>.txt` each, in the repository and in
@@ -153,7 +154,7 @@ pub fn helper_file() -> String {
     format!("{HELPER}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// The Cargo arguments that build the helper, [`HELPER`], and on Linux [`ARBITER`], in the
+/// The Cargo arguments that build the helper, [`HELPER`], and on Linux [`SERVICES`], in the
 /// profile, with the OS's `own`: `reims-vgpu-c` is selected beside their packages, so the crates
 /// they share are resolved with the library's build's features, and built once.
 fn helper_args(o: &Options, own: &[String]) -> Vec<String> {
@@ -161,7 +162,9 @@ fn helper_args(o: &Options, own: &[String]) -> Vec<String> {
     args.extend(strs(&["-p", "reims-vgpu-c", "-p", "reims-vgpu-vulkan"]));
     args.extend(strs(&["--bin", HELPER]));
     if cfg!(target_os = "linux") {
-        args.extend(strs(&["-p", ARBITER, "--bin", ARBITER]));
+        for service in SERVICES {
+            args.extend(strs(&["-p", service, "--bin", service]));
+        }
     }
     args.extend_from_slice(own);
     args
@@ -190,8 +193,10 @@ fn dist(tools: &mut dyn Tools, o: &Options, target_dir: &Path, header: &Path) ->
     tools.run(&cargo, &helper_args(o, &own))?;
     install(&built.join(helper_file()), &helper, 0o755)?;
     if cfg!(target_os = "linux") {
-        let arbiter = o.out.join("bin").join(ARBITER);
-        install(&built.join(ARBITER), &arbiter, 0o755)?;
+        for service in SERVICES {
+            let program = o.out.join("bin").join(service);
+            install(&built.join(service), &program, 0o755)?;
+        }
     }
     Ok(o.out.clone())
 }
@@ -409,7 +414,9 @@ pub(crate) mod testing {
         let release = super::native::build_dir(&target).join("release");
         put(&release.join("libreims_vgpu_c.a"), "archive");
         put(&release.join(super::helper_file()), "helper");
-        put(&release.join(super::ARBITER), "arbiter");
+        for service in super::SERVICES {
+            put(&release.join(service), service);
+        }
         let header = root.join("reims_vgpu.h");
         put(&header, "header");
         (root, target, header)

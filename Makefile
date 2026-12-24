@@ -9,8 +9,8 @@
 #               its C API, linked statically through pkg-config, in
 #               build/qemu (docs/qemu.md), with a copy of the dist tree's
 #               stage helper, reims-vgpu-compile, beside it, and on Linux
-#               of the Bluetooth sharing service's program,
-#               reims-vgpu-bt-arbiter
+#               of the Bluetooth sharing and AirDrop services' programs,
+#               reims-vgpu-bt-arbiter and reims-vgpu-awdl-radio
 #   make vulkan-links
 #               on a Mac, links in build/lib to Homebrew's Vulkan loader and
 #               Mesa's KosmicKrisp driver, which the library's rt platform
@@ -45,9 +45,10 @@ RUST_DIST := $(RUST_TARGET)/dist-vulkan
 # from beside the process's executable
 # (crates/reims-vgpu-vulkan/src/rt_platform/stage.rs).
 HELPER := reims-vgpu-compile$(if $(filter Windows_NT,$(OS)),.exe)
-# The Bluetooth sharing service's program, which reims-ctl installs the service
-# from (crates/reims-ctl/src/bluetooth_sharing.rs): a Linux dist tree has it.
-ARBITER := $(if $(filter Linux,$(shell uname -s)),reims-vgpu-bt-arbiter)
+# The Bluetooth sharing and AirDrop services' programs, which reims-ctl installs
+# the services from (crates/reims-ctl/src/bluetooth_sharing.rs): a Linux dist
+# tree has them.
+SERVICES := $(if $(filter Linux,$(shell uname -s)),reims-vgpu-bt-arbiter reims-vgpu-awdl-radio)
 
 .PHONY: all qemu vulkan-links check-ctl clean
 
@@ -105,7 +106,7 @@ qemu: all vendor/qemu/configure vulkan-links
 	@git -C "$(QEMU_SRC)" rev-parse HEAD >"$(QEMU_BUILD)/qemu-source" 2>/dev/null || rm -f "$(QEMU_BUILD)/qemu-source"
 	ninja -C "$(QEMU_BUILD)" $(filter-out -j,$(filter -j%,$(MAKEFLAGS))) qemu-system-x86_64
 	cp -p "$(RUST_DIST)/bin/$(HELPER)" "$(QEMU_BUILD)/$(HELPER)"
-	$(if $(ARBITER),cp -p "$(RUST_DIST)/bin/$(ARBITER)" "$(QEMU_BUILD)/$(ARBITER)")
+	$(if $(SERVICES),cp -p $(SERVICES:%="$(RUST_DIST)/bin/%") "$(QEMU_BUILD)/")
 
 # On a Mac, the library's rt platform loads the Vulkan loader and Mesa's
 # KosmicKrisp driver only from beside the process's executable or from ../lib

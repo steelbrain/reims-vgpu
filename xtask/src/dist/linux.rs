@@ -222,8 +222,11 @@ pub mod tests {
         assert_eq!(read("bin/reims-vgpu-compile"), "helper");
         assert_eq!(mode(&out.join("lib/libreims_vgpu.a")), 0o644);
         assert_eq!(mode(&out.join("bin/reims-vgpu-compile")), 0o755);
-        assert_eq!(read("bin/reims-vgpu-bt-arbiter"), "arbiter");
-        assert_eq!(mode(&out.join("bin/reims-vgpu-bt-arbiter")), 0o755);
+        for service in ["reims-vgpu-bt-arbiter", "reims-vgpu-awdl-radio"] {
+            let program = format!("bin/{service}");
+            assert_eq!(read(&program), service);
+            assert_eq!(mode(&out.join(&program)), 0o755);
+        }
         let work = target.join("dist-localized");
         let keep = work.join("keep-global-symbols");
         assert_eq!(
@@ -262,7 +265,8 @@ pub mod tests {
         assert!(
             calls[7].ends_with(
                 " build --profile release -p reims-vgpu-c -p reims-vgpu-vulkan \
-                 --bin reims-vgpu-compile -p reims-vgpu-bt-arbiter --bin reims-vgpu-bt-arbiter"
+                 --bin reims-vgpu-compile -p reims-vgpu-bt-arbiter --bin reims-vgpu-bt-arbiter \
+                 -p reims-vgpu-awdl-radio --bin reims-vgpu-awdl-radio"
             ),
             "{}",
             calls[7]
