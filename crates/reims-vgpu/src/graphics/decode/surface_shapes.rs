@@ -8924,9 +8924,8 @@ mod tests {
         }
 
         /// The byte the test writes at byte `at` of the plane's texels, laid out with no gap:
-        /// never 0, other than its neighbours', and below 0x7c, so no half float of them is a
-        /// NaN: RADV's copies of a compressed half-float image make each signalling NaN 0xfe00
-        /// (measured on a Radeon 780M, a 3840 x 2160 image; not with `RADV_DEBUG=nodcc`).
+        /// never 0, and other than its neighbours'. Below 0x7c, so no half float is a NaN, whose
+        /// bits a driver's copy of a compressed half-float image may change (RADV's does).
         fn byte(at: u64) -> u8 {
             1 + (at % 113) as u8
         }
