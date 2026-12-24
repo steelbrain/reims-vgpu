@@ -1015,6 +1015,12 @@ doesn't see that the VM runs on the other: it calls the VM stopped, and a start 
 can spoil the VM that runs. Shut the VM down on one computer before you use it on the other. This
 is about one VM's folder; different VMs on the same share are fine.
 
+## Deleting a VM can delete a disk that a VM on an unattached drive uses
+
+If a VM's folder is on a drive you mount at a path of your own, such as `/data`, attach that drive
+before you delete another VM with its files: without it, reims-ctl can't see that the VM may use a
+disk in the folder it deletes, and that disk would be lost.
+
 ## Some VMs can't be suspended
 
 `reims-ctl suspend` works for Intel Mac guests on Linux, with KVM and an AMD or Intel GPU. Where it
