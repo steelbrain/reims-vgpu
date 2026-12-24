@@ -6509,39 +6509,55 @@ mod tests {
         assert_eq!(format!("{e:#}"), "kv-26 already runs (pid 4242)");
     }
 
+    /// The shell script of a QEMU that writes its pid to the file `$0` and runs while that file is
+    /// there, so for as long as the test's directory, however slow the host is.
+    #[cfg(unix)]
+    const RUNS_WITH_ITS_PID_FILE: &str =
+        "echo $$ > \"$0\"; while [ -e \"$0\" ]; do sleep 0.1; done";
+
     /// A start whose QEMU exits before it writes its pid file, as QEMU does where it cannot set
     /// up a host port to forward, says so once QEMU's process has ended, run detached as a start
-    /// runs it, not 10 s in (a start so refused waited 10-11 s); one whose pid file names another
-    /// running QEMU says which, though that one answers; and one whose own QEMU answers runs.
+    /// runs it, not 10 s in (a start so refused waited 10-11 s): here the wait for a process that
+    /// can't be watched never runs out, so only the process's end can make it say so. One whose
+    /// pid file names another running QEMU says which, though that one answers; and one whose own
+    /// QEMU answers runs.
     #[test]
     fn a_start_whose_qemu_exits_before_its_pid_file_says_so_once_it_ends() {
         let env = crate::testenv::Env::new("came-up");
         let pidfile = env.root.join("qemu.pid");
-        // A stand-in QEMU that runs about 2 s and ends with no pid file written.
+        // A stand-in QEMU that runs while this file is there and writes no pid file.
+        let runs = env.root.join("runs");
+        std::fs::write(&runs, "").unwrap();
         #[cfg(unix)]
         let stand_in = {
             let mut c = std::process::Command::new("sh");
-            c.args(["-c", "sleep 2"]);
+            c.args(["-c", "while [ -e \"$0\" ]; do sleep 0.1; done"]);
+            c.arg(&runs);
             c
         };
         #[cfg(windows)]
         let stand_in = {
-            let cmd = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-            let mut c = std::process::Command::new(cmd);
-            c.args(["/c", "ping -n 3 127.0.0.1"]);
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "runtime::tests::fake_qemu", "--nocapture"]);
+            c.env("REIMS_CTL_TEST_QEMU_WHILE", &runs);
             c
         };
         let log = std::fs::File::create(env.root.join("qemu.log")).unwrap();
         let detached = crate::os::spawn_detached(stand_in, log).unwrap();
-        let t = Instant::now();
-        assert!(!detached.ended(), "it runs");
-        let came = came_up(&|| pid_at(&pidfile), &|| false, &detached, PID_FILE_WAIT);
-        let took = t.elapsed();
+        // It is told to end at the start's third look, so the first two find it running.
+        let looks = std::cell::Cell::new(0);
+        let look = || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 3 {
+                assert!(!detached.ended(), "it runs");
+                std::fs::remove_file(&runs).unwrap();
+            }
+            pid_at(&pidfile)
+        };
+        let came = came_up(&look, &|| false, &detached, Duration::MAX);
         assert_eq!(came, CameUp::Exited);
-        assert!(
-            took >= Duration::from_secs(1) && took < Duration::from_secs(6),
-            "said {took:?} in, for a QEMU that ran about 2 s"
-        );
+        assert!(looks.get() > 3, "said at look {}", looks.get());
+        assert!(detached.ended());
         let mut running = test_qemu(&pidfile, 30);
         let came = came_up(&|| pid_at(&pidfile), &|| true, &detached, PID_FILE_WAIT);
         let _ = running.kill();
@@ -6550,7 +6566,7 @@ mod tests {
         #[cfg(unix)]
         {
             let mut own = std::process::Command::new("sh");
-            own.args(["-c", "echo $$ > \"$0\"; sleep 3; :"]);
+            own.args(["-c", RUNS_WITH_ITS_PID_FILE]);
             own.arg(&pidfile);
             let log = std::fs::File::create(env.root.join("qemu.log")).unwrap();
             let detached = crate::os::spawn_detached(own, log).unwrap();
@@ -6568,7 +6584,7 @@ mod tests {
         let env = crate::testenv::Env::new("came-up-slow");
         let pidfile = env.root.join("qemu.pid");
         let mut slow = std::process::Command::new("sh");
-        slow.args(["-c", "sleep 1; echo $$ > \"$0\"; sleep 3; :"]);
+        slow.args(["-c", &format!("sleep 1; {RUNS_WITH_ITS_PID_FILE}")]);
         slow.arg(&pidfile);
         let log = std::fs::File::create(env.root.join("qemu.log")).unwrap();
         let detached = crate::os::spawn_detached(slow, log).unwrap();
@@ -6579,10 +6595,16 @@ mod tests {
     }
 
     /// What [`test_qemu`] runs as a QEMU on Windows: this test binary, which writes its pid to
-    /// the file `REIMS_CTL_TEST_QEMU_PIDFILE` names and runs on; in a run of the tests, nothing.
+    /// the file `REIMS_CTL_TEST_QEMU_PIDFILE` names and runs on, or writes none and runs while the
+    /// file `REIMS_CTL_TEST_QEMU_WHILE` names is there; in a run of the tests, nothing.
     #[cfg(windows)]
     #[test]
     fn fake_qemu() {
+        if let Some(runs) = std::env::var_os("REIMS_CTL_TEST_QEMU_WHILE") {
+            while Path::new(&runs).exists() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         if let Some(pidfile) = std::env::var_os("REIMS_CTL_TEST_QEMU_PIDFILE") {
             let secs = std::env::var("REIMS_CTL_TEST_QEMU_SECS")
                 .ok()
