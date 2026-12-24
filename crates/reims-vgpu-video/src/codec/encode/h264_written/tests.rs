@@ -137,7 +137,8 @@ fn an_idr_picture_goes_out_with_its_sets_and_our_vui_and_a_later_one_as_its_slic
 }
 
 /// The same picture of an encoder of one layer and of one of two, which say other references in
-/// their SPS and other priorities, goes out as the same bytes.
+/// their SPS and other priorities, goes out as the same bytes. Its two reference frames make no
+/// decoder hold a picture back: the VUI says that none waits for a later one.
 #[test]
 fn one_layer_and_two_begin_alike() {
     let set = pps(Profile::H264High, 26);
@@ -162,6 +163,9 @@ fn one_layer_and_two_begin_alike() {
     let sps = Sps::parse(&units(&sent[0])[0]).unwrap();
     assert_eq!(sps.max_num_ref_frames, 2);
     assert!(sps.gaps_in_frame_num_value_allowed_flag);
+    let vui = sps.vui.unwrap();
+    assert_eq!(vui.max_num_reorder_frames, Some(0));
+    assert_eq!(vui.max_dec_frame_buffering, Some(2));
 }
 
 #[test]
