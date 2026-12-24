@@ -556,8 +556,18 @@ enum Event {
 
 /// Runs reims-util with `--json` and `args`, passing its steps and notes to `progress`, and its
 /// progress as [`DownloadLine`] tells it, at most once a second but for the first and the last;
-/// returns its result.
+/// returns its result. Where the computer has no network at all ([`no_network`]), its second try
+/// is its last ([`Offline`]).
 fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Value> {
+    run_on(args, progress, &no_network)
+}
+
+/// [`run`], with `no_network` telling whether the computer has none.
+fn run_on(
+    args: &[&OsStr],
+    progress: &mut dyn FnMut(&str),
+    no_network: &dyn Fn() -> bool,
+) -> Result<serde_json::Value> {
     let bin = binary()?;
     // A stale reims-util is said once a process, at the first run.
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -587,6 +597,7 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
     });
     let mut step = String::new();
     let mut shown = DownloadLine::default();
+    let mut offline = Offline::default();
     let mut result = None;
     let stdout = child.stdout.take().context("reims-util's output")?;
     for line in BufReader::new(stdout).lines() {
@@ -597,10 +608,21 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
             Event::Step { message } => {
                 step = lower_first(&message);
                 shown = DownloadLine::default();
+                offline.step();
                 progress(&step);
             }
-            Event::Note { message } => progress(&message),
+            Event::Note { message } => {
+                if offline.gives_up(&message, no_network) {
+                    // What it has of the file stays, and the next run goes on from there.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let what = if step.is_empty() { "reims-util" } else { &step };
+                    bail!("{what}: this computer has no network connection");
+                }
+                progress(&message)
+            }
             Event::Progress { done, total } => {
+                offline.progress(done);
                 if let Some(line) = shown.line(&step, done, total) {
                     progress(&line);
                 }
@@ -616,6 +638,46 @@ fn run(args: &[&OsStr], progress: &mut dyn FnMut(&str)) -> Result<serde_json::Va
         Some(Err(m)) => bail!("{m}"),
         _ => bail!("reims-util failed ({status}): {}", err.trim()),
     }
+}
+
+/// Whether a run of reims-util goes on trying with no network. It tries a failed request ten times
+/// more, for three and a half minutes where each fails at once, which suits a server that is down
+/// or a connection that comes back; a start that only wanted a new OpenCore image would stand as
+/// long on a computer that is offline. So with no network at all, the second failure is the last,
+/// unless bytes have arrived in this run: a long download then waits for its network as before.
+#[derive(Default)]
+struct Offline {
+    failures: u32,
+    /// Where this step's download began, which is not 0 for one that goes on from an earlier run.
+    began: Option<u64>,
+    arrived: bool,
+}
+
+impl Offline {
+    fn step(&mut self) {
+        self.began = None;
+    }
+
+    fn progress(&mut self, done: u64) {
+        self.arrived |= done > *self.began.get_or_insert(done);
+    }
+
+    /// Whether `note` is the failure to stop at. reims-util notes each one it tries again after
+    /// as "<why>: trying again in 2 s".
+    fn gives_up(&mut self, note: &str, no_network: &dyn Fn() -> bool) -> bool {
+        self.failures += u32::from(note.contains(": trying again in "));
+        self.failures >= 2 && !self.arrived && no_network()
+    }
+}
+
+/// Whether the computer has no way out to a network: neither IPv4 nor IPv6 has a route to an
+/// address outside it. Connecting a UDP socket looks the route up and sends nothing, and the two
+/// addresses are ones kept for documentation, which no host has.
+fn no_network() -> bool {
+    let routed = |from: &str, to: &str| {
+        std::net::UdpSocket::bind(from).is_ok_and(|socket| socket.connect(to).is_ok())
+    };
+    !routed("0.0.0.0:0", "192.0.2.1:9") && !routed("[::]:0", "[2001:db8::1]:9")
 }
 
 /// "Downloading OpenCore 1.0.8" as reims-ctl's steps read: "downloading OpenCore 1.0.8". A step
@@ -1101,5 +1163,47 @@ not json
         assert!(e.ends_with(": oops"), "{e}");
         drop(env);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// With no network, a run of reims-util ends at its second failure and says why, and
+    /// reims-util with it. With a network, or once bytes have arrived, it tries on.
+    #[test]
+    fn a_download_with_no_network_gives_up_at_its_second_failure() {
+        let env = crate::testenv::Env::new("util-offline");
+        let failed = "io: Network is unreachable (os error 101): trying again in";
+        let script = |events: &str, then: &str| {
+            crate::testenv::program(
+                &env.root.join("reims-util"),
+                &format!("#!/bin/sh\ncat <<'EOF'\n{events}\nEOF\n{then}\n"),
+            )
+        };
+        let step = r#"{"event":"step","message":"Downloading OpenCore 1.0.8"}"#;
+        let note = |s: u32| format!(r#"{{"event":"note","message":"{failed} {s} s"}}"#);
+        let at = |done: u64| format!(r#"{{"event":"progress","done":{done},"total":100}}"#);
+        let done = r#"{"event":"done","result":{}}"#;
+        let ran = |offline: bool| {
+            let mut seen = Vec::new();
+            let r = run_on(&[], &mut |s| seen.push(s.to_string()), &|| offline);
+            let r = r.map(|_| ()).map_err(|e| format!("{e:#}"));
+            (r, seen.iter().filter(|s| s.contains(failed)).count())
+        };
+
+        // One that goes on from an earlier run's 40 bytes: none arrived in this one.
+        let began = [step.to_string(), at(40), note(2), note(4)].join("\n");
+        let bin = script(&began, "exec sleep 120");
+        env.set("REIMS_CTL_UTIL", &bin);
+        let started = std::time::Instant::now();
+        let why = "downloading OpenCore 1.0.8: this computer has no network connection";
+        assert_eq!(ran(true), (Err(why.to_string()), 1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+
+        script(&format!("{began}\n{done}"), "");
+        assert_eq!(ran(false), (Ok(()), 2));
+        let arrived = [step, &at(40), &at(60), &note(2), &note(4), done].join("\n");
+        script(&arrived, "");
+        assert_eq!(ran(true), (Ok(()), 2));
+        // One failure alone is tried again.
+        script(&[step, &note(2), done].join("\n"), "");
+        assert_eq!(ran(true), (Ok(()), 1));
     }
 }
