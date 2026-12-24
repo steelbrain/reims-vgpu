@@ -56,7 +56,7 @@
 //! Names, addresses and keys are never logged; of NetworkManager's errors the D-Bus name alone
 //! is, since their text may quote a network's name.
 
-mod bus;
+pub(crate) mod bus;
 mod follow;
 mod networks;
 mod objects;
@@ -80,7 +80,7 @@ use super::host::{Asker, Does, Look, Waiting, Way, Word, now, thread};
 use super::{Join, Name, Radio, Reports};
 
 /// The system bus.
-const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
+pub(crate) const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
 /// NetworkManager has said all the radio needs to start after this long, or does not answer.
 const START_WITHIN: Duration = Duration::from_secs(5);
 /// The bus lets this process in, and takes each message, in less than this.

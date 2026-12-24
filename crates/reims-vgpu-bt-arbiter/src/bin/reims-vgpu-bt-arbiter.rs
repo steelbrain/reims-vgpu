@@ -1,6 +1,10 @@
 //! reims-vgpu-bt-arbiter: one Bluetooth controller shared between the host's stack and a
 //! guest's ([`reims_vgpu_bt_arbiter`]).
 //!
+//! `reims-vgpu-bt-arbiter --mend` has the host's Bluetooth service have its adapter again, where it
+//! lost it as the service gave it back, and else does nothing (`reims_vgpu_bt_arbiter::mend`). It
+//! ends within 15 seconds, and well whatever it found.
+//!
 //! `reims-vgpu-bt-arbiter [--index N] [--guests PATH]` takes controller hciN as R over its user
 //! channel, and without `--index` the one it took first, which it records in the file `adapter` in
 //! its state directory, or where that is not there the first that is not a virtual one
@@ -59,13 +63,18 @@ mod linux {
     use std::process::ExitCode;
 
     use reims_vgpu_bt_arbiter::arbiter::{Arbiter, Config};
+    use reims_vgpu_bt_arbiter::mend::{self, Host, Mended, State};
     use reims_vgpu_bt_arbiter::runner::{self, Death, Ends};
     use reims_vgpu_bt_arbiter::service::{self, Listen};
     use reims_vgpu_bt_arbiter::{chosen, ends};
     use reims_vgpu_wireless::bluetooth::sharing;
 
     /// How the command line goes.
-    const USAGE: &str = "usage: reims-vgpu-bt-arbiter [--index N] [--guests PATH]";
+    const USAGE: &str = "usage: reims-vgpu-bt-arbiter [--index N] [--guests PATH] | --mend";
+
+    /// The longest a mend takes, in seconds: SIGALRM then ends the process, and so gives the
+    /// adapter back where it has it.
+    const MEND_S: libc::c_uint = 15;
 
     /// The records' file's name in the service's state directory.
     const RECORDS: &str = "classic-keys";
@@ -101,6 +110,10 @@ mod linux {
         if log::set_logger(&STDERR).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
+        if std::env::args_os().skip(1).eq(["--mend"]) {
+            mend();
+            return ExitCode::SUCCESS;
+        }
         let Some(args) = args() else {
             log::error!("{USAGE}");
             return ExitCode::from(2);
@@ -119,6 +132,30 @@ mod linux {
                 log::error!("{e}");
                 ExitCode::FAILURE
             }
+        }
+    }
+
+    /// Mends the adapter the service takes ([`mend::mend`]): what it did, where that is something,
+    /// goes to stderr.
+    fn mend() {
+        // SAFETY: alarm takes a number alone; the process keeps SIGALRM's default, its end.
+        unsafe { libc::alarm(MEND_S) };
+        // No adapter: none to lose.
+        let Ok((index, _)) = ends::chosen_real(recorded().1) else {
+            return;
+        };
+        match mend::mend(&mut mend::Adapter(index)) {
+            Ok(Mended::Untouched(_)) => {}
+            Ok(Mended::Back) => {
+                log::info!(
+                    "the host's Bluetooth had lost its adapter hci{index}, and has it again"
+                );
+            }
+            Ok(Mended::StillLost) => log::error!(
+                "the host's Bluetooth has lost its adapter hci{index}: `systemctl restart \
+                 bluetooth` as root, or restarting the computer, brings it back"
+            ),
+            Err(e) => log::warn!("whether the host's Bluetooth has its adapter is not known: {e}"),
         }
     }
 
@@ -227,10 +264,12 @@ mod linux {
         if let Some(index) = index {
             return Ok((index, ends::real(index)?));
         }
-        let file = state_file(chosen::FILE);
-        let bytes = file.as_ref().and_then(|file| fs::read(file).ok());
-        let recorded = bytes.and_then(|bytes| chosen::recorded(&bytes));
+        let (file, recorded) = recorded();
         let (index, address) = ends::chosen_real(recorded)?;
+        // The host has H from here on, and R again once the service ends.
+        if matches!(mend::Adapter(index).state(), Ok(State::Lost)) {
+            log::info!("the host's Bluetooth had lost its adapter hci{index}: it gets it back");
+        }
         let real = ends::real(index)?;
         if recorded.is_none()
             && let (Some(file), Some(address)) = (file, address)
@@ -239,6 +278,14 @@ mod linux {
             log::warn!("which adapter was taken is not recorded: {e}");
         }
         Ok((index, real))
+    }
+
+    /// The file that has the address of the adapter the service took first, and that address.
+    fn recorded() -> (Option<PathBuf>, Option<chosen::Address>) {
+        let file = state_file(chosen::FILE);
+        let bytes = file.as_ref().and_then(|file| fs::read(file).ok());
+        let recorded = bytes.and_then(|bytes| chosen::recorded(&bytes));
+        (file, recorded)
     }
 
     /// The file `name` in the service's state directory: the first directory of the list

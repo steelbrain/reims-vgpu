@@ -29,6 +29,8 @@
 //! end, from the inquiries' thread, which the first inquiry the model runs itself starts. The
 //! model calls nothing else back.
 
+#[cfg(target_os = "linux")]
+pub mod bluez;
 pub mod commands;
 mod device;
 pub mod h4;

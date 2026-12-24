@@ -92,6 +92,7 @@ pub mod ends;
 pub mod hci;
 pub mod init;
 pub mod lists;
+pub mod mend;
 pub mod owners;
 pub mod records;
 #[cfg(test)]

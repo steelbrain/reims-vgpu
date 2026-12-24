@@ -43,7 +43,9 @@ const HCIDEVDOWN: libc::Ioctl = 0x4004_48ca;
 const HCIGETDEVINFO: libc::Ioctl = 0x8004_48d3;
 /// Where that struct has the controller's address, after its index and its name.
 const INFO_ADDRESS: usize = 10;
-/// Set Powered's opcode (include/net/bluetooth/mgmt.h, MGMT_OP_SET_POWERED).
+/// Read Controller Information's opcode (include/net/bluetooth/mgmt.h, MGMT_OP_READ_INFO).
+const READ_INFO: u16 = 0x0004;
+/// Set Powered's (MGMT_OP_SET_POWERED).
 const SET_POWERED: u16 = 0x0005;
 /// The status of a controller the management interface does not have, one the kernel is still
 /// setting up among them (MGMT_STATUS_INVALID_INDEX).
@@ -53,9 +55,9 @@ const INVALID_INDEX: u8 = 0x11;
 const TRIES: u32 = 40;
 /// The time between two tries.
 const AGAIN: Duration = Duration::from_millis(250);
-/// How often a power-off's answer is waited for, [`ANSWER_MS`] each: 5 s in all.
+/// How often the management interface's answer is waited for, [`ANSWER_MS`] each: 5 s in all.
 const ANSWERS: u32 = 20;
-/// One wait for a power-off's answer, in milliseconds.
+/// One wait for its answer, in milliseconds.
 const ANSWER_MS: libc::c_int = 250;
 /// Where the kernel lists its controllers, and their links beside them.
 const CONTROLLERS: &str = "/sys/class/bluetooth";
@@ -184,19 +186,8 @@ fn refusal(errno: Option<i32>) -> Option<&'static str> {
 /// Powers controller `index` off through the management interface; where that does not answer or
 /// refuses, closes it. A controller the interface does not have yet is left to come up.
 fn power_off(index: u16) -> io::Result<()> {
-    let mut control = File::from(bound(NO_DEVICE, HCI_CHANNEL_CONTROL)?);
-    control.write_all(&set_powered_off(index))?;
-    let mut buf = [0u8; 512];
-    for _ in 0..ANSWERS {
-        if !readable(&control, ANSWER_MS)? {
-            continue;
-        }
-        let n = control.read(&mut buf)?;
-        match answered(buf.get(..n).unwrap_or_default(), index) {
-            None => {}
-            Some(0 | INVALID_INDEX) => return Ok(()),
-            Some(_) => break,
-        }
+    if let Some(0 | INVALID_INDEX) = manage(&set_powered_off(index), SET_POWERED, index)? {
+        return Ok(());
     }
     let raw = socket()?;
     // SAFETY: HCIDEVDOWN takes the controller's index as its integer argument, and `raw` is an
@@ -208,6 +199,60 @@ fn power_off(index: u16) -> io::Result<()> {
     Ok(())
 }
 
+/// The status the management interface answers `command` with, whose opcode and controller are
+/// `opcode` and `index`; None where it does not in time.
+fn manage(command: &[u8], opcode: u16, index: u16) -> io::Result<Option<u8>> {
+    let mut control = File::from(bound(NO_DEVICE, HCI_CHANNEL_CONTROL)?);
+    control.write_all(command)?;
+    let mut buf = [0u8; 512];
+    for _ in 0..ANSWERS {
+        if !readable(&control, ANSWER_MS)? {
+            continue;
+        }
+        let n = control.read(&mut buf)?;
+        let status = answered(buf.get(..n).unwrap_or_default(), opcode, index);
+        if status.is_some() {
+            return Ok(status);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the host's own stack has controller `index`: not one that a program has taken over its
+/// user channel, as the service takes R, nor one the kernel is still setting up
+/// (net/bluetooth/hci_sock.c, hci_mgmt_cmd).
+pub fn is_the_hosts(index: u16) -> io::Result<bool> {
+    let [op, op_hi] = READ_INFO.to_le_bytes();
+    let [i, i_hi] = index.to_le_bytes();
+    let status = manage(&[op, op_hi, i, i_hi, 0, 0], READ_INFO, index)?;
+    Ok(status == Some(0))
+}
+
+/// Whether the host has a virtual controller under the address of controller `index`, or one that
+/// has no address yet: H is one.
+pub fn has_a_twin(index: u16) -> io::Result<bool> {
+    let own = address(index)?;
+    let twins = listed()?.into_iter().filter_map(|(name, node)| {
+        let index = name.strip_prefix("hci")?.parse().ok()?;
+        node.starts_with(VIRTUAL).then_some(index)
+    });
+    // One that went since is none.
+    let mut addresses = twins.filter_map(|index| address(index).ok());
+    Ok(addresses.any(|twin| twin.is_none() || twin == own))
+}
+
+/// Whether controller `index` is switched off by its switch, in software or in hardware.
+pub fn is_switched_off(index: u16) -> io::Result<bool> {
+    let switch = match switch_of(index) {
+        Ok(switch) => format!("{CONTROLLERS}/hci{index}/rfkill{switch}"),
+        // A controller without one.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let is_set = |of: &str| Ok(fs::read_to_string(Path::new(&switch).join(of))?.trim() == "1");
+    Ok(is_set("soft")? || is_set("hard")?)
+}
+
 /// Set Powered's bytes for controller `index`, off: the opcode, the index, one byte of
 /// parameters, 0.
 fn set_powered_off(index: u16) -> [u8; 7] {
@@ -216,15 +261,14 @@ fn set_powered_off(index: u16) -> [u8; 7] {
     [op, op_hi, i, i_hi, 1, 0, 0]
 }
 
-/// Set Powered's status in `event`, where that is its answer for controller `index`: a Command
-/// Complete (0x0001) or a Command Status (0x0002), the index, the parameters' length, then the
-/// command's opcode and its status.
-fn answered(event: &[u8], index: u16) -> Option<u8> {
+/// The status in `event` of the command `opcode`, where that is its answer for controller
+/// `index`: a Command Complete (0x0001) or a Command Status (0x0002), the index, the parameters'
+/// length, then the command's opcode and its status.
+fn answered(event: &[u8], opcode: u16, index: u16) -> Option<u8> {
     let &[1 | 2, 0, i, i_hi, _, _, op, op_hi, status, ..] = event else {
         return None;
     };
-    let ours =
-        u16::from_le_bytes([i, i_hi]) == index && u16::from_le_bytes([op, op_hi]) == SET_POWERED;
+    let ours = u16::from_le_bytes([i, i_hi]) == index && u16::from_le_bytes([op, op_hi]) == opcode;
     ours.then_some(status)
 }
 
@@ -356,7 +400,7 @@ fn created(answer: &[u8]) -> Option<u16> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{INVALID_INDEX, answered, created, reals, set_powered_off};
+    use super::{INVALID_INDEX, SET_POWERED, created, reals, set_powered_off};
 
     /// The kernel's list as `reals` takes it.
     fn listed(entries: &[(&str, &str)]) -> Vec<(String, PathBuf)> {
@@ -390,6 +434,7 @@ mod tests {
     /// command's, another controller's, an event or a short read.
     #[test]
     fn a_power_off_takes_its_own_answer_alone() {
+        let answered = |event: &[u8], index| super::answered(event, SET_POWERED, index);
         assert_eq!(set_powered_off(0x0102), [0x05, 0, 0x02, 0x01, 1, 0, 0]);
         let complete = [1, 0, 2, 1, 7, 0, 0x05, 0, 0, 0xd0, 0, 0, 0];
         assert_eq!(answered(&complete, 0x0102), Some(0));

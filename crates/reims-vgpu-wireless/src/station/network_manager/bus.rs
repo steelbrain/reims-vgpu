@@ -1,4 +1,5 @@
-//! The part of D-Bus that following NetworkManager takes (the D-Bus specification, "Type System",
+//! The part of D-Bus that following NetworkManager, and one question to BlueZ
+//! ([`crate::bluetooth::bluez`]), take (the D-Bus specification, "Type System",
 //! "Message Protocol" and "Authentication Protocol"): one connection to the system bus, method
 //! calls written, and every kind of message read. Little-endian messages alone, as both ends are
 //! on one host; no file descriptors.
@@ -21,7 +22,7 @@ pub(super) const CALL: u8 = 1;
 /// A call's answer.
 pub(super) const RETURN: u8 = 2;
 /// A call's failure.
-pub(super) const ERROR: u8 = 3;
+pub(crate) const ERROR: u8 = 3;
 /// A signal.
 pub(super) const SIGNAL: u8 = 4;
 
@@ -111,7 +112,7 @@ impl Value {
 }
 
 /// A value to write.
-pub(super) enum Arg<'a> {
+pub(crate) enum Arg<'a> {
     Text(&'a str),
     Path(&'a str),
     Bool(bool),
@@ -297,15 +298,15 @@ impl Arg<'_> {
 
 /// A message's header fields.
 #[derive(Default)]
-pub(super) struct Head {
-    pub(super) path: Option<String>,
-    pub(super) interface: Option<String>,
-    pub(super) member: Option<String>,
+pub(crate) struct Head {
+    pub(crate) path: Option<String>,
+    pub(crate) interface: Option<String>,
+    pub(crate) member: Option<String>,
     /// The name of an error.
-    pub(super) error: Option<String>,
+    pub(crate) error: Option<String>,
     /// The serial of the call this answers.
     pub(super) reply: Option<u32>,
-    pub(super) destination: Option<String>,
+    pub(crate) destination: Option<String>,
     /// Who sent it, which the bus itself writes.
     pub(super) sender: Option<String>,
 }
@@ -320,11 +321,11 @@ const SENDER: u8 = 7;
 const SIGNATURE: u8 = 8;
 
 /// A message read.
-pub(super) struct Message {
-    pub(super) kind: u8,
+pub(crate) struct Message {
+    pub(crate) kind: u8,
     /// Its sender's number for it.
     pub(super) serial: u32,
-    pub(super) head: Head,
+    pub(crate) head: Head,
     signature: String,
     /// It may hold a key: NetworkManager's question for a new one shows the old.
     body: Secret,
@@ -666,6 +667,37 @@ pub(super) fn open(path: &Path, within: Duration) -> io::Result<(UnixStream, Inc
     stream.write_all(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")?;
     incoming.admitted()?;
     Ok((stream, incoming))
+}
+
+/// The answer to the one call that `head` and `args` make, over a connection of its own to the bus
+/// at `path`. No single write or read of it takes longer than `within`.
+///
+/// # Errors
+/// [`open`]'s, and where the bus lets the connection go or does not answer in time.
+pub(crate) fn ask(
+    path: &Path,
+    within: Duration,
+    head: &Head,
+    args: &[Arg<'_>],
+) -> io::Result<Message> {
+    /// The call's serial, behind the `Hello`'s.
+    const ASKED: u32 = 2;
+    let (mut to, mut from) = open(path, within)?;
+    let hello = Head {
+        path: Some("/org/freedesktop/DBus".into()),
+        interface: Some(BUS.into()),
+        member: Some("Hello".into()),
+        destination: Some(BUS.into()),
+        ..Head::default()
+    };
+    to.write_all(write(CALL, 1, &hello, &[]).bytes())?;
+    to.write_all(write(CALL, ASKED, head, args).bytes())?;
+    loop {
+        let message = from.next()?;
+        if message.head.reply == Some(ASKED) {
+            return Ok(message);
+        }
+    }
 }
 
 #[cfg(test)]
