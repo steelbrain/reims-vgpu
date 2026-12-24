@@ -165,7 +165,7 @@ fn put(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Writes the entries of `programs` into `dir`, and the icon they name to `icon`, and gives each
-/// entry's file with what became of it ([`write`]).
+/// entry's file with what became of it ([`write()`]).
 #[cfg(target_os = "linux")]
 fn write_all(
     dir: &Path,
