@@ -462,8 +462,9 @@ fn read_link(device: &Mutex<Inner>, mut stream: UnixStream, generation: u64, hos
 
 impl Inner {
     /// One thing the guest's bytes gave. While linked, the commands
-    /// [`super::sharing::forwards`] names and the ACL and SCO data go to the arbiter. The model answers any other command, and one
-    /// that cannot go, the link failing or gone; anything else it drops, counted.
+    /// [`super::sharing::forwards`] names and the ACL and SCO data go to the arbiter. The model
+    /// answers any other command, and one that cannot go, the link failing or gone; anything
+    /// else it drops, counted.
     fn split(&mut self, split: Split) {
         match split {
             Split::Packet {
