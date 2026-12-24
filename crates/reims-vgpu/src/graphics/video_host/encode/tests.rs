@@ -603,6 +603,70 @@ fn a_run_of_the_same_failure_is_said_once() {
     assert_eq!(said, [true, false, false, true, true]);
 }
 
+/// The frames an encoder has at once: the one it is at, and the most there were.
+#[derive(Default)]
+struct Busy {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+    order: Mutex<Vec<u64>>,
+}
+
+/// An encoder that takes a moment over each frame.
+struct Slow(Arc<Busy>);
+
+impl HostEncoder<P> for Slow {
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        Box::new(Widest(4096))
+    }
+
+    fn encode(
+        &mut self,
+        frame: &EncodeFrame,
+        _source: &mut FrameSource<'_, P>,
+        _out: &mut [u8],
+    ) -> Result<Encoded, BackendError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let busy = &self.0;
+        let now = busy.now.fetch_add(1, SeqCst) + 1;
+        busy.most.fetch_max(now, SeqCst);
+        busy.order.lock().push(frame.frame_index);
+        std::thread::sleep(Duration::from_millis(1));
+        busy.now.fetch_sub(1, SeqCst);
+        Ok(Encoded {
+            size: 1,
+            overflow: false,
+            keyframe: false,
+            parameter_sets: false,
+            frame_index: frame.frame_index,
+            picture_type: RGFX_VIDEO_PICTURE_P,
+        })
+    }
+}
+
+/// Sixty frames a guest sends at once are with the encoder one at a time, in their order: the next
+/// is handed over once the last one's access unit is back.
+#[test]
+fn frames_sent_at_once_are_encoded_one_at_a_time() {
+    let p = FakePlatform::new();
+    let busy = Arc::new(Busy::default());
+    let s = HostEncodeSession::<P>::new(
+        &p.device(),
+        StdRuntime::shared(),
+        RGFX_VIDEO_CODEC_H264,
+        "test",
+        Box::new(Slow(Arc::clone(&busy))),
+    )
+    .unwrap();
+    let (source, out) = (source(&p), buffer(&p, 4096, SHARED));
+    s.encode_settings(&settings()).unwrap();
+    for index in 0..60 {
+        assert_eq!(s.encode(&encode(&source, &out, index)).unwrap(), index + 1);
+    }
+    drop(s);
+    assert_eq!(*busy.order.lock(), (0..60).collect::<Vec<u64>>());
+    assert_eq!(busy.most.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// A source plane in a device cache is copied by the GPU into the staging buffer, its rows at
 /// their pitch, before the frame reads it there; a plane in pages beside it is read in place.
 #[test]
