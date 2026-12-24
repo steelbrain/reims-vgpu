@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Stage our configuration's bundle for Ambrosia, which the Makefile's config-bundle target packs.
 
-    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [WLAN WLAN14]
+    stage-config.py [--patches PATCHES] OUT CONFIG MODULE GRAFT REIMS_GRAPHICS RGFXGATE [WLAN WLAN15 WLAN14]
     stage-config.py --identifiers
 
 OUT is written afresh: CONFIG, the config.plist that names the module, with a Kernel > Add entry
 for each kext and the displays' nodes (Graphics > DisplayNode) as OUT/config.plist; MODULE as
 OUT/Drivers/ReimsGraphics.elf; and each kext as OUT/Kexts/<its name>.kext. The entries list the
 kexts in KEXTS' order, Graft before those that run on it, and the Wi-Fi card's drivers last where
-WLAN and WLAN14 are given, for a guest with QEMU's card (reims-wlan). With --patches, the Kernel >
+they are given, for a guest with QEMU's card (reims-wlan). With --patches, the Kernel >
 Patch of PATCHES, a property list of that alone (kvm.plist, for a guest under KVM), is appended to
 CONFIG's.
 
@@ -39,10 +39,11 @@ KEXTS = [
     ("REIMS_GRAPHICS", "ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RGFXGATE", "RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ]
-# The Wi-Fi card's drivers, for macOS 26 and 14, which only a guest that has the card is given. It is
-# given both, as nothing here knows its macOS: each starts on its own alone.
+# The Wi-Fi card's drivers, for macOS 26, 15 and 14, which only a guest that has the card is given. It
+# is given them all, as nothing here knows its macOS: each starts on its own alone.
 WLAN = [
     ("REIMS_WLAN", "ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan"),
+    ("REIMS_WLAN15", "ReimsWlan15.kext", "ai.aneesiqbal.ReimsWlan15"),
     ("REIMS_WLAN14", "ReimsWlan14.kext", "ai.aneesiqbal.ReimsWlan14"),
 ]
 

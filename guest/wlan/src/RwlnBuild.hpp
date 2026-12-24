@@ -22,6 +22,8 @@
 static constexpr const char *kRwlnKernels[] = {
 #if (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 26
     "xnu-12377.161.14~5", // macOS 26.6.2 (25G83)
+#elif (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 15
+    "xnu-11417.140.69~1", // macOS 15.6.1 (24G90)
 #elif defined(__arm64e__) || defined(RWLN_TEST_ARM64E)
     "xnu-10063.141.2~1", // macOS 14.6.1 (23G93)
 #elif RWLN_AWDL && RWLN_MACOS >= 26

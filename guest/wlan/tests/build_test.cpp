@@ -18,6 +18,10 @@ int main()
 	      "macOS 14.6.1");
 	check(!rwlnKernelKnown("root:xnu-10063.141.2~12/RELEASE_ARM64_VMAPPLE"),
 	      "a longer build number of 14's");
+	check(rwlnKernelKnown("Darwin Kernel Version 24.6.0: Mon Jul 14 2025; "
+	                      "root:xnu-11417.140.69~1/RELEASE_ARM64_VMAPPLE") == (RWLN_MACOS == 15),
+	      "macOS 15.6.1");
+	check(!rwlnKernelKnown("root:xnu-11417.140.69.713.47~2/RELEASE_ARM64_VMAPPLE"), "macOS 15.8.2");
 	check(!rwlnKernelKnown("root:xnu-12377.161.14~51/RELEASE_ARM64_VMAPPLE"), "a longer build number");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.701.48~2/RELEASE_ARM64_VMAPPLE"), "macOS 26.7.2");
 	check(!rwlnKernelKnown("root:xnu-13432.61.2~6/RELEASE_ARM64_VMAPPLE"), "macOS 27.3");

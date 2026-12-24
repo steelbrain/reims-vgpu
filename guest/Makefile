@@ -8,7 +8,7 @@
 # client that carries the Metal bundle (bundle/). Both sets hold
 # ReimsWlan (wlan/) too, the driver of QEMU's Wi-Fi device reims-wlan, dormant
 # as well: a kext for macOS 26, and one each for macOS 15 to 11, of which the
-# arm64e set has 14's alone; reims-ctl gives them to no VM without that device. Builds on a Mac
+# arm64e set has 15's and 14's; reims-ctl gives them to no VM without that device. Builds on a Mac
 # with Xcode alone: no KDK and nothing fetched.
 #
 #   make set [OUT=build/set]
