@@ -750,12 +750,12 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
     );
 }
 
-/// A picture whose GPU copy into the guest's surface fails once committed (its wait answers an
-/// error, as a lost device's does on the rt platform, the copy perhaps still running) fails as a
-/// malfunction, with no copy of the CPU's into the surface; the next picture is copied by the GPU
-/// as any. The first two pictures of the stream `RVG_VT_STREAM` names (Annex B: H.264 for a name
-/// ending `.264`, else HEVC; 8-bit 4:2:0) in a `420v` surface at VideoToolbox's layout, over
-/// whose pages the stand-in device's buffer lies.
+/// A picture whose GPU copy into the guest's surface fails once committed (its command buffer has
+/// not completed when its wait returns, the copy perhaps still running) fails as a malfunction,
+/// with no copy of the CPU's into the surface; the next picture is copied by the GPU as any. The
+/// first two pictures of the stream `RVG_VT_STREAM` names (Annex B: H.264 for a name ending
+/// `.264`, else HEVC; 8-bit 4:2:0) in a `420v` surface at VideoToolbox's layout, over whose pages
+/// the stand-in device's buffer lies.
 #[test]
 #[ignore = "needs VideoToolbox's hardware decoder and a stream: run on a Mac host"]
 fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
@@ -813,7 +813,6 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         pages: Pages::new(len),
     };
     let platform = FakePlatform::new();
-    platform.world().set_auto_complete(Some(CompleteOn::Caller));
     let keep = Arc::clone(&memory.pages);
     // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
     let bytes =
@@ -838,22 +837,19 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     };
     let count = crate::platform::counted;
     let sets = annex_b(&sets);
-    platform.script().push(
-        "waitUntilCompleted",
-        Step::Raise {
-            name: "NSInternalInconsistencyException".to_owned(),
-            reason: "the device is lost".to_owned(),
-        },
-    );
+    // The wait returns at once, the command buffer as its commit left it.
+    let returns = Step::value(false);
+    platform.script().push("waitUntilCompleted", returns);
     let failed = guest.decode(&sets, &annex_b(&aus[0]), &output, None);
     assert!(
-        matches!(&failed, Err(BackendError::Malfunction(why)) if why.contains("its wait")),
+        matches!(&failed, Err(BackendError::Malfunction(why)) if why.contains("copy failed")),
         "the first picture: {failed:?}"
     );
     assert_eq!(platform.call_log().count("commit"), 1, "the copy committed");
     assert_eq!(count(CPU_COPIED), 0, "no copy of the CPU's");
     assert_eq!(count(GPU_COPIED), 0);
 
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
     let landed = guest.decode(&[], &annex_b(&aus[1]), &output, None);
     assert_eq!(
         landed,
