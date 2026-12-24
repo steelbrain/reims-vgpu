@@ -126,21 +126,20 @@ mod tests {
             near.heard(node(n), Some(-30 - n.cast_signed()), 0);
         }
         near.written(node(39), 0);
-        let mut turns = [0; 40];
+        // When each had its last copy, and the longest any was without.
+        let (mut last, mut longest) = ([0; 40], 0);
         for now in 1..=100 {
             let copies: Vec<_> = near.now(now).into_iter().take(MOST).collect();
             assert_eq!(copies.len(), MOST);
             for address in copies {
                 near.copied(address, now);
-                turns[usize::from(address.0[5])] += 1;
+                last[usize::from(address.0[5])] = now;
             }
+            assert_eq!(last[39], now);
+            longest = longest.max(now - last.iter().min().unwrap());
         }
-        assert_eq!(turns[39], 100);
-        // Seven others each time, of 39.
-        assert!(
-            turns[..39].iter().all(|n| (17..=18).contains(n)),
-            "{turns:?}"
-        );
+        // Seven others with each frame, of 39.
+        assert_eq!(longest, 6 - 1);
         // One that the guest writes to all of still leaves the others some.
         for n in 0..40 {
             near.written(node(n), 101);
