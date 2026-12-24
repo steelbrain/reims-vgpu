@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
-use reims_vgpu_awdl::frame::copy_for;
+use reims_vgpu_awdl::frame::{self, Is, copy_for};
 use reims_vgpu_awdl::sequence::Slots;
 use reims_vgpu_awdl::service::{Channels, Inbox, Order, Plan, Report};
 use reims_vgpu_awdl::template::Served;
@@ -24,6 +24,7 @@ use crate::gate::{self, Often};
 use crate::host::{self, Seat};
 use crate::kernel::{self, Wifi, names};
 use crate::memory::{Found, Memory};
+use crate::near;
 use crate::netlink::Socket;
 use crate::pace::{Frame, Turn};
 use crate::packet::{self, Packets};
@@ -848,8 +849,11 @@ impl Service {
         } else {
             Vec::new()
         };
-        let mut copied = false;
+        let mut copies = 0;
         for node in near {
+            if copies == near::MOST {
+                break;
+            }
             if !radio.takes(node) || !radio.answers(node, now) {
                 continue;
             }
@@ -862,13 +866,15 @@ impl Service {
                 && self.given.packets.send(&radiotap::write(&copy, false))
             {
                 radio.flights.add(None, copy, now);
-                copied = true;
+                radio.near.copied(node, now);
+                copies = copies.saturating_add(1);
             }
         }
         if data {
-            return Some(copied);
+            return Some(copies > 0);
         }
         if one {
+            radio.near.written(to, now);
             if !radio.answers(to, now) {
                 self.counts.absent = self.counts.absent.saturating_add(1);
                 return Some(false);
@@ -918,7 +924,10 @@ impl Service {
                     count(&mut self.counts.long, "frames longer than the link has");
                     continue;
                 }
+                // A whole frame by which nodes find each other, from no access point.
+                let acts = frame::read(got.frame).is_ok_and(|f| matches!(f.is, Is::Action(_)));
                 if let Some(from) = from.and_then(|a| a.try_into().ok()).map(Address)
+                    && acts
                     && radio.is_node(from)
                 {
                     radio.near.heard(from, got.signal, now);

@@ -4,8 +4,12 @@
 
 use reims_vgpu_awdl::Address;
 
-/// The most nodes that get copies: those heard the loudest, which are the nearest.
-const MOST: usize = 8;
+/// The most nodes that get copies of one frame.
+pub const MOST: usize = 8;
+/// The most of those that are chosen because the guest wrote to them, as others are to find it too.
+const WRITTEN: usize = 4;
+/// How long after that, in microseconds, the guest has something to do with a node.
+const TALKS: u64 = 60_000_000;
 /// The most nodes kept.
 const KEPT: usize = 64;
 /// How long after it was last heard a node counts as near, in microseconds. Each says something
@@ -16,6 +20,10 @@ struct Node {
     address: Address,
     signal: i8,
     heard: u64,
+    /// When the guest last wrote to it alone.
+    written: Option<u64>,
+    /// When it last got a copy.
+    copied: Option<u64>,
 }
 
 /// The nodes.
@@ -44,14 +52,44 @@ impl Near {
             address,
             signal,
             heard: now,
+            written: None,
+            copied: None,
         });
     }
 
-    /// Those that get copies at `now`, the loudest first.
+    fn at(&mut self, address: Address) -> Option<&mut Node> {
+        self.0.iter_mut().find(|n| n.address == address)
+    }
+
+    /// The guest writes to the node at `address` alone.
+    pub fn written(&mut self, address: Address, now: u64) {
+        if let Some(node) = self.at(address) {
+            node.written = Some(now);
+        }
+    }
+
+    /// The node at `address` gets a copy.
+    pub fn copied(&mut self, address: Address, now: u64) {
+        if let Some(node) = self.at(address) {
+            node.copied = Some(now);
+        }
+    }
+
+    /// Those near at `now`, in the order in which [`MOST`] of them get copies: a few that the
+    /// guest writes to, and then the ones that have waited for the longest, the louder first.
+    /// Where more are near than get one, each has its turn.
     pub fn now(&mut self, now: u64) -> Vec<Address> {
         self.0.retain(|n| now.saturating_sub(n.heard) < LATELY);
-        self.0.sort_by_key(|n| std::cmp::Reverse(n.signal));
-        self.0.iter().take(MOST).map(|n| n.address).collect()
+        self.0
+            .sort_by_key(|n| (n.copied, std::cmp::Reverse(n.signal)));
+        let talks = |n: &&Node| n.written.is_some_and(|w| now.saturating_sub(w) < TALKS);
+        let first: Vec<_> = (self.0.iter().filter(talks))
+            .take(WRITTEN)
+            .map(|n| n.address)
+            .collect();
+        let others = self.0.iter().map(|n| n.address);
+        let others: Vec<_> = others.filter(|a| !first.contains(a)).collect();
+        [first, others].concat()
     }
 }
 
@@ -64,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn the_loudest_of_those_heard_lately_get_copies() {
+    fn those_heard_lately_get_copies_and_the_louder_first() {
         let mut near = Near::default();
         assert_eq!(near.now(0), []);
         near.heard(node(1), Some(-70), 0);
@@ -79,6 +117,35 @@ mod tests {
             near.heard(node(n), Some(-50), LATELY + u64::from(n));
         }
         assert_eq!(near.0.len(), KEPT);
-        assert_eq!(near.now(LATELY + 200).len(), MOST);
+    }
+
+    #[test]
+    fn in_a_crowd_each_node_has_its_turn_and_those_the_guest_writes_to_have_each() {
+        let mut near = Near::default();
+        for n in 0..40 {
+            near.heard(node(n), Some(-30 - n.cast_signed()), 0);
+        }
+        near.written(node(39), 0);
+        let mut turns = [0; 40];
+        for now in 1..=100 {
+            let copies: Vec<_> = near.now(now).into_iter().take(MOST).collect();
+            assert_eq!(copies.len(), MOST);
+            for address in copies {
+                near.copied(address, now);
+                turns[usize::from(address.0[5])] += 1;
+            }
+        }
+        assert_eq!(turns[39], 100);
+        // Seven others each time, of 39.
+        assert!(
+            turns[..39].iter().all(|n| (17..=18).contains(n)),
+            "{turns:?}"
+        );
+        // One that the guest writes to all of still leaves the others some.
+        for n in 0..40 {
+            near.written(node(n), 101);
+        }
+        let quiet = near.now(101).into_iter().take(MOST);
+        assert_eq!(quiet.collect::<std::collections::BTreeSet<_>>().len(), MOST);
     }
 }
