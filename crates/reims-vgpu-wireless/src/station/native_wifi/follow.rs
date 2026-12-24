@@ -581,9 +581,8 @@ impl Follower {
         }
         // A password opens a network of WPA2 and WPA3 by either, and the guest, which asks for
         // WPA3, cannot tell that this radio has none.
-        let either = |network: &Network| {
-            network.name == join.name && network.security == Security::Wpa2Wpa3
-        };
+        let either =
+            |network: &Network| network.name == join.name && network.security == Security::Wpa2Wpa3;
         if matches!(join.key, Key::Password(_))
             && (points.is_ok_and(|points| points.iter().any(|heard| either(&heard.network)))
                 || self.kept.of(&join.name, self.on()).any(either))
