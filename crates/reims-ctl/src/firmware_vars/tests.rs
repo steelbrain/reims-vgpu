@@ -23,8 +23,8 @@ fn kept(b: &[u8]) -> Vec<String> {
     let (mut at, mut names) = (VOLUME + 28, Vec::new());
     while b[at..at + 2] == [0xaa, 0x55] {
         let (name, data) = (u32_at(at + 36), u32_at(at + 40));
-        let words = b[at + 60..at + 60 + name - 2].chunks_exact(2);
-        let text: String = words.map(|w| w[0] as char).collect();
+        let (words, _) = b[at + 60..at + 60 + name - 2].as_chunks::<2>();
+        let text: String = words.iter().map(|w| w[0] as char).collect();
         if b[at + 2] == 0x3f && text.starts_with("S31Keep") {
             names.push(text);
         }

@@ -84,9 +84,8 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
 /// Whether the variable driver takes what `b` begins with for a store of `l`'s: a volume header
 /// and a store header that are whole.
 fn is_store(b: &[u8], l: &Layout) -> bool {
-    let sum = (b[..VOLUME].chunks_exact(2)).fold(0u16, |s, w| {
-        s.wrapping_add(u16::from_le_bytes([w[0], w[1]]))
-    });
+    let (words, _) = b[..VOLUME].as_chunks::<2>();
+    let sum = (words.iter()).fold(0u16, |s, w| s.wrapping_add(u16::from_le_bytes(*w)));
     let guid = &b[VOLUME..VOLUME + 16];
     b[16..32] == VOLUME_GUID
         && u64_at(b, 32) == Some(l.len as u64)
