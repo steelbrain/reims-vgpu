@@ -6194,9 +6194,17 @@ mod tests {
         let (mut child, mut keys) = on_a_terminal(name, CHILD, &env.root);
         let mut screen = keys.try_clone().unwrap();
         let (tx, shown) = channel();
+        // Where the interface asks where the cursor is, the terminal answers, as each does.
         std::thread::spawn(move || {
+            const ASKS: &[u8] = b"\x1b[6n";
             let mut some = [0; 4096];
+            let mut unread = Vec::new();
             while let Ok(n @ 1..) = screen.read(&mut some) {
+                unread.extend_from_slice(&some[..n]);
+                while let Some(at) = unread.windows(ASKS.len()).position(|w| w == ASKS) {
+                    unread.drain(..at + ASKS.len());
+                    let _ = screen.write_all(b"\x1b[1;1R");
+                }
                 if tx.send(some[..n].to_vec()).is_err() {
                     break;
                 }
