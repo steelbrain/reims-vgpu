@@ -2901,6 +2901,9 @@ impl App {
                     let graphics = vm.config.graphics();
                     let wireless = vm.config.wireless;
                     apply_edit(vm, f, self.gpus.as_deref())?;
+                    if vm.config.webcam != was.config.webcam {
+                        crate::webcam::refuse_taken(vm)?;
+                    }
                     let wireless = vm.config.wireless && !wireless;
                     if wireless {
                         (self.host_wireless.check)(vm, self.host)?;

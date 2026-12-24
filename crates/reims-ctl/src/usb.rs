@@ -48,7 +48,6 @@ use crate::host::{Host, Os, Profile};
 use crate::vm::parse_usb_port;
 use crate::vm::{UsbDevice, Vm};
 #[cfg(not(windows))]
-use crate::webcam::Webcam;
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -196,29 +195,56 @@ impl HostDevice {
     }
 }
 
-/// Whether a driver of the host's own has `d` now, as uvcvideo has a camera no VM was given. QEMU
-/// takes a device from the host's drivers as it opens it, before the guest first uses it. False
-/// on Windows, which reims-ctl doesn't ask.
-pub fn hosts_own(d: &HostDevice) -> bool {
+/// The program on the host that uses the camera `d`, where the host tells: on Linux, one that has
+/// a video device of `d`'s open, by its name, and else "another program" where `d` sends
+/// pictures. PipeWire keeps cameras open without using them, and isn't named. A program of
+/// another user's isn't seen, nor a camera that sends pictures by bulk transfers. Windows is not
+/// asked.
+pub fn used_by(d: &HostDevice) -> Option<String> {
     #[cfg(windows)]
     {
         let _ = d;
-        false
+        None
     }
     #[cfg(not(windows))]
     {
-        hosts_own_in(Path::new(SYSFS), d)
+        used_by_in(Path::new(SYSFS), Path::new("/proc"), d)
     }
 }
 
+/// [`used_by`], from `sysfs` and `proc`.
 #[cfg(not(windows))]
-fn hosts_own_in(sysfs: &Path, d: &HostDevice) -> bool {
+fn used_by_in(sysfs: &Path, proc: &Path, d: &HostDevice) -> Option<String> {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
     let interface = format!("{}:", d.port);
-    let entries = std::fs::read_dir(sysfs).into_iter().flatten().flatten();
-    entries
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&interface))
-        .filter_map(|e| std::fs::read_link(e.path().join("driver")).ok())
-        .any(|t| t.file_name().is_some_and(|n| n != "usbfs"))
+    let mut sends = false;
+    let mut nodes = Vec::new();
+    for e in entries(sysfs) {
+        if !e.file_name().to_string_lossy().starts_with(&interface) {
+            continue;
+        }
+        let dir = e.path();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        // A camera of isochronous transfers sends pictures in an alternate setting other than 0.
+        sends |= read("bInterfaceClass").trim() == "0e"
+            && (read("bAlternateSetting").trim().parse::<u32>()).is_ok_and(|n| n != 0);
+        let video = entries(&dir.join("video4linux"));
+        nodes.extend(video.map(|n| Path::new("/dev").join(n.file_name())));
+    }
+    let opens = |process: &Path| {
+        entries(&process.join("fd"))
+            .filter_map(|f| std::fs::read_link(f.path()).ok())
+            .any(|to| nodes.contains(&to))
+    };
+    let by_name = (!nodes.is_empty()).then(|| {
+        entries(proc)
+            .map(|e| e.path())
+            .filter(|p| p.join("fd").is_dir() && opens(p))
+            .filter_map(|p| std::fs::read_to_string(p.join("comm")).ok())
+            .map(|name| name.trim().to_string())
+            .find(|name| !matches!(name.as_str(), "pipewire" | "wireplumber"))
+    });
+    (by_name.flatten()).or_else(|| sends.then(|| "another program".into()))
 }
 
 /// What reims-ctl says where the host has no USB device to list but hubs.
@@ -824,7 +850,7 @@ pub(crate) fn take_out_these(q: &mut qmp::Qmp, ids: &[String]) -> Result<()> {
 /// is there for: the guest sees each plugged in. One it has already stays, and one QEMU does not
 /// take is the guest's at the VM's next boot.
 pub fn put_back(vm: &Vm, q: &mut qmp::Qmp) {
-    let webcam = crate::webcam::given(vm, Host::current());
+    let webcam = crate::webcam::take(vm, Host::current());
     for u in vm.config.usb.iter().chain(&webcam) {
         let _ = give(q, vm.config.profile, u);
     }
@@ -1104,7 +1130,7 @@ fn give_back() {
             return;
         }
         let vms = crate::vm::Registry::load().unwrap_or_default().vms;
-        let given = |vm: &Vm| !vm.config.usb.is_empty() || !vm.config.webcam.is_off();
+        let given = |vm: &Vm| !vm.config.usb.is_empty() || crate::webcam::last(vm).is_some();
         let (running, ended): (Vec<Vm>, Vec<Vm>) = (vms.iter())
             .filter_map(|e| Vm::load(&e.dir).ok())
             .filter(given)
@@ -1113,25 +1139,15 @@ fn give_back() {
             return;
         }
         let devices = host_devices();
-        // A webcam followed by default may have been any camera. One a running VM has is not
-        // undriven, as its QEMU holds it through usbfs.
-        let any_camera = || devices.iter().filter(|d| crate::webcam::is_camera(d));
-        let usb = |vms: Vec<Vm>, ended: bool| {
+        let usb = |vms: Vec<Vm>| {
             let of = |v: Vm| {
-                let mut had = v.config.usb;
-                match v.config.webcam {
-                    Webcam::Off => {}
-                    Webcam::Device(u) => had.push(u),
-                    Webcam::Default if ended => {
-                        had.extend(any_camera().map(|d| choice_of(d, &devices)))
-                    }
-                    Webcam::Default => {}
-                }
-                had
+                // The camera its QEMU was given, which its guest may not use yet.
+                let camera = crate::webcam::last(&v);
+                v.config.usb.into_iter().chain(camera)
             };
             vms.into_iter().flat_map(of).collect::<Vec<_>>()
         };
-        let (ended, running) = (usb(ended, true), usb(running, false));
+        let (ended, running) = (usb(ended), usb(running));
         for (d, interfaces) in undriven(&ended, &running, &devices, Path::new(SYSFS)) {
             let Ok(file) = std::fs::OpenOptions::new().write(true).open(d.file()) else {
                 continue;
@@ -2401,6 +2417,36 @@ mod tests {
         assert_eq!(left, [("1-1", vec![0, 1, 10]), ("1-1.1", vec![0])]);
     }
 
+    /// A camera is used by the program that has a video device of its open, but for PipeWire, and
+    /// by one that isn't named where it sends pictures. A program that has another camera open
+    /// doesn't use it.
+    #[cfg(unix)]
+    #[test]
+    fn a_camera_is_used_by_the_program_that_has_it_open() {
+        let s = Sysfs::new("used");
+        s.device("1-4", "5986:1193", 3, &[("product", "FHD Camera")])
+            .interface("1-4:1.0", "0e/01/00")
+            .interface("1-4:1.1", "0e/02/00");
+        std::fs::create_dir_all(s.0.join("1-4:1.0/video4linux/video2")).unwrap();
+        let d = &read_devices(&s.0, || "")[0];
+        let proc = Sysfs::new("used-proc");
+        let opens = |pid: &str, name: &str, node: &str| {
+            let fd = proc.0.join(pid).join("fd");
+            std::fs::create_dir_all(&fd).unwrap();
+            std::fs::write(proc.0.join(pid).join("comm"), format!("{name}\n")).unwrap();
+            std::os::unix::fs::symlink(node, fd.join("7")).unwrap();
+        };
+        let used = || used_by_in(&s.0, &proc.0, d);
+        assert_eq!(used(), None);
+        opens("100", "wireplumber", "/dev/video2");
+        opens("101", "firefox", "/dev/video0");
+        assert_eq!(used(), None);
+        std::fs::write(s.0.join("1-4:1.1/bAlternateSetting"), " 7\n").unwrap();
+        assert_eq!(used().as_deref(), Some("another program"));
+        opens("102", "zoom", "/dev/video2");
+        assert_eq!(used().as_deref(), Some("zoom"));
+    }
+
     /// A device one of whose interfaces a program holds through usbfs, its driver in sysfs, is
     /// held; one bound to a kernel driver alone is not. Given to a VM that is not running, a held
     /// device is said in one line, naming usbmuxd for an iPhone where a usbmuxd runs, which is
@@ -2432,8 +2478,6 @@ mod tests {
         assert_eq!(ports, ["1-2", "1-3", "1-4"]);
         let held: Vec<bool> = devices.iter().map(|d| d.held).collect();
         assert_eq!(held, [true, true, false]);
-        let hosts: Vec<bool> = devices.iter().map(|d| hosts_own_in(&s.0, d)).collect();
-        assert_eq!(hosts, [true, false, true]);
 
         let iphone = choice("05ac:12a8", None, "iPhone");
         let key = choice("1050:0407", None, "YubiKey");

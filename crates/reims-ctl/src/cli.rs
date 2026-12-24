@@ -909,12 +909,19 @@ const WEBCAMS_HELP: &str = "\
 Give a VM one with: reims-ctl set NAME --webcam WEBCAM, where WEBCAM is
 
   off      no webcam (the default)
-  default  the first in this list that no other VM or program has, looked for at each start
+  default  the first in this list that is free, looked for at each start
   or one of the list: its number, its ID (046d:0825), its port (3-2.1) or a word of its name
+
+A webcam is free where no other VM of yours has it, and no program on this host uses it. Only \
+Linux says whether one does, and not for every webcam and program: one it doesn't tell of, or \
+one you choose yourself, the VM takes from the program.
 
 While the VM runs, the webcam is the guest's alone: this host's own apps don't have it until the \
 VM stops or you turn it off. A webcam with a microphone brings it along, whatever the VM's audio \
 settings say. A change applies at once, to a running VM too.
+
+Tried with macOS 26 guests on Linux hosts, x86-64 and arm64, for live pictures. Other macOS \
+releases, Windows hosts and recording a video from a webcam have not been tried.
 
 Only USB webcams are listed. How this host lets a VM have one is what reims-ctl usb --help says of \
 any USB device.";
@@ -3342,6 +3349,7 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             before.webcam = w;
             let pinned: Vec<_> = vm.config.webcam.pinned().into_iter().collect();
             crate::usb::refuse_in_use_here(&pinned)?;
+            crate::webcam::refuse_taken(vm)?;
         }
         apply_set(vm, &a, gpu, &backends)?;
         if a.settings.wireless == Some(true) {
@@ -3701,8 +3709,12 @@ fn webcams(host: Host) -> Result<()> {
         println!("No USB webcam is plugged into this host.");
         return Ok(());
     }
-    for (i, r) in rows.iter().enumerate() {
-        let mark = if first == Some(i) { " (default)" } else { "" };
+    for (i, (r, why)) in rows.iter().enumerate() {
+        let mark = match why {
+            _ if first == Some(i) => " (default)".to_string(),
+            Some(why) => format!(" ({why})"),
+            None => String::new(),
+        };
         println!("{}{mark}", usb_line(i, None, r, &devices));
     }
     println!("Give a VM one with: reims-ctl set NAME --webcam NUMBER");

@@ -1919,10 +1919,19 @@ cameras as such a `usb-host` device, the last of the VM's
 - While the VM runs the host has no use of the camera, and the guest gets the
   whole device, a built-in microphone with it, whatever the VM's audio
   settings.
-- `default` is the first camera, by the host's bus and port, that the user may
-  open and no other VM or program has. Each start looks for it again. A camera
-  plugged in after a start that found none is the guest's from the next one.
-- A camera pinned by its IDs that isn't plugged in joins the guest when it is.
+- `default` is the first camera, by the host's bus and port, that is free as the
+  VM starts: the user may open it, no other VM of theirs has it, it isn't a disk
+  too, and no program uses it as far as the host tells. On Linux that is a
+  program of the user's that has its video device open, or a camera that sends
+  pictures in an alternate setting other than 0. A camera the host doesn't tell
+  of, or one the user chose, is taken from the program that uses it. Windows is
+  not asked.
+- A VM claims its camera before its QEMU runs, in `.reims-ctl-webcam` in its
+  directory, as QEMU holds a camera only once the guest uses it. No other VM is
+  given it until the first one stops or lets go of it. One whose camera another
+  VM has starts without it.
+- If the chosen camera isn't plugged in as the VM starts, the guest has none
+  until the next start, or until you give the setting again.
 - No other camera takes its place. If you pull the VM's camera out while the VM
   runs, another one of the same model stays this host's. Plugged back in at the
   same port, the camera is the guest's again. At another port, it is from the
@@ -1931,16 +1940,21 @@ cameras as such a `usb-host` device, the last of the VM's
 - If two cameras of the chosen model are plugged in as the VM starts, and you
   chose yours when it was the only one, the guest gets neither. Choose it again
   by its number in `reims-ctl webcams`.
-- If only another camera of the same model is plugged in, the VM takes it for
-  yours: the two look the same to reims-ctl.
+- If only another camera of the same model is plugged in as the VM starts, the
+  VM takes it for yours: the two look the same to reims-ctl.
 - On a running VM, a change of the setting takes the camera out or gives it at
-  once (QMP's `device_del` and `device_add`).
+  once (QMP's `device_del` and `device_add`), and touches no other USB device.
 - `reims-ctl webcams` lists the host's USB cameras. One built into a laptop is
   there where it is a USB device.
 
-**Unknown**: a camera in an arm64 guest, in an x86-64 guest on a Windows host,
-and in a macOS release other than 26. A VM on a Mac is given none: reims-ctl's
-QEMU there has no libusb.
+**Measured** with the setting, a made-up camera of 1280x720 MJPEG at 30 frames a
+second and macOS 26: an x86-64 guest had it within a second of `--webcam
+default` on a running VM and from a start, and an arm64 guest from its start.
+Photo Booth showed its pictures in both.
+
+**Unknown**: a camera in a guest on a Windows host or in a macOS release other
+than 26, and a video recorded from one. A VM on a Mac is given none:
+reims-ctl's QEMU there has no libusb.
 
 What you see with an iPhone or iPad given to a VM on a Linux host:
 - While the VM runs, the phone is the guest's. This host's own tools for

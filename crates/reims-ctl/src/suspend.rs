@@ -803,9 +803,11 @@ fn refuse_command(name: &str, args: &[String]) -> Result<()> {
 /// Refuses a VM that has one of the host's USB disks: the guest would find it gone, as if pulled
 /// out, with what it had not written yet lost.
 fn refuse_usb_storage(vm: &Vm, devices: &[crate::usb::HostDevice]) -> Result<()> {
+    let webcam = vm.config.webcam.pinned();
+    let given = |d: &crate::usb::HostDevice| vm.config.usb.iter().chain(webcam).any(|u| d.is(u));
     let has = devices
         .iter()
-        .find(|d| d.kinds.contains(&"storage") && vm.config.usb.iter().any(|u| d.is(u)));
+        .find(|d| d.kinds.contains(&"storage") && given(d));
     match has {
         Some(d) => bail!(
             "{0} has the USB disk {1}, which a suspend would pull out of it: eject it in macOS, \

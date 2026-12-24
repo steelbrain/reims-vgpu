@@ -1808,6 +1808,7 @@ impl AskedDriver {
 fn context(vm: &Vm, host: Host, asked: AskedDriver) -> Result<Ctx> {
     let ctx = context_but_gpu(vm, host)?;
     Ok(Ctx {
+        webcam: crate::webcam::take(vm, host),
         gpu_driver: asked.answer(vm),
         ..ctx
     })
