@@ -167,12 +167,20 @@ keys exit -k Return
 check "the shell's end closes the terminal" soon count 0
 picture 4-background
 
-# The bar's Terminal button, beside the first workspace's.
-click() { as swaymsg "seat - cursor set $1 $2, seat - cursor press button1, seat - cursor release button1" > /dev/null; }
-check "the bar is up" soon pgrep -u check -x waybar
-sleep 2
-click 80 12
-check "the bar's Terminal button opens a terminal" soon in_front foot
+# The bar's buttons, found by their background on a picture of the bar.
+color=$(sed -n '/#custom-terminal {/,/}/s/^ *background: #\([0-9a-f]\{6\}\);$/\1/p' /usr/lib/reimsos/waybar.css)
+bar() { python3 -I "$here/check-session-bar.py" "$@"; }
+buttons() { as grim -t ppm -g "0,0 ${width}x30" - | bar buttons "$color"; }
+shows() { [[ $(buttons | grep -c .) == "$1" ]]; }
+# Clicks the button at place $1 from the left; no such button is a failure that says so.
+press() {
+    local x y
+    read -r x y < <(buttons | sed -n "$1p") || { echo "      the bar shows no button $1"; return 1; }
+    as python3 -I - click "$x" "$y" "$width" "$height" < "$here/check-session-bar.py"
+}
+check "the bar shows its Terminal button" soon shows 1
+check "a click on it is made" press 1
+check "it opens a terminal" soon in_front foot
 picture 4-bar-terminal
 keys exit -k Return
 check "which closes" soon count 0
