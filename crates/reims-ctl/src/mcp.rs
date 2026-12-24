@@ -1868,7 +1868,7 @@ impl Server {
         };
         // The action is done, whatever became of its picture: a click may have shut the VM down.
         let (said, now) = match self.shown(vm, display, watch, stop) {
-            Ok((shown, now)) => (format!("{said}: {shown}"), Ok(now)),
+            Ok((shown, now)) => (format!("{said}\n{shown}"), Ok(now)),
             Err(e) => (said.to_string(), Err(e)),
         };
         self.answer(vm, display, (picture, max_width), &said, now)
@@ -2646,7 +2646,7 @@ mod tests {
         let _ = qemu.wait();
         let _ = std::fs::remove_file(&socket);
         let waited = waited.unwrap();
-        assert!(waited.starts_with("pressed: shown after "), "{waited}");
+        assert!(waited.starts_with("pressed\nshown after "), "{waited}");
         let after = after.unwrap();
         assert!(after.starts_with("hardly anything changed in "), "{after}");
         assert_eq!(quick.unwrap(), "pressed");
