@@ -371,9 +371,10 @@ On a Mac, an Apple silicon VM plays its sound on the Mac's sound output, in ster
 the Mac's microphone. The first time an app in the VM records, macOS asks whether the program you
 started the VM from, such as Terminal, may use the microphone. For a VM that starts at login, the
 question names `qemu-system-aarch64`. No VM asks as it starts. Until you answer, and after a No, the
-app in the VM records silence and doesn't say so. macOS doesn't ask again: after a No, allow it in
-System Settings, Privacy & Security, Microphone. `reims-ctl show` says where that is the reason. A VM
-you started over ssh records silence, and macOS doesn't ask.
+app in the VM records silence and doesn't say so. macOS doesn't ask again. To allow it after a No,
+turn on the program that the question named, in System Settings, Privacy & Security, Microphone.
+`reims-ctl show` says where a No is the reason. A VM you started over ssh records silence, and macOS
+doesn't ask.
 
 macOS can also ask at a VM's first sound, though the VM isn't recording. Some headsets and audio
 interfaces are one device to macOS, with a sound output and a microphone, and macOS asks this of other

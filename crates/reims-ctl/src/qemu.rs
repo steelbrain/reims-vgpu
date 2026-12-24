@@ -1105,12 +1105,14 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> 
 /// once, as the first app records, and never again after a No, so QEMU's backend reads the answer
 /// and warns in these words (vendor/qemu's `audio/coreaudio.m`).
 pub fn refused_note(log: &str) -> Option<String> {
-    crate::runtime::last_run_has(log, "coreaudio: macOS does not let QEMU use the microphone")
-        .then(|| {
-            "macOS doesn't let the VM use the microphone, so its apps recorded silence: allow it \
-             in System Settings, Privacy & Security, Microphone"
+    crate::runtime::last_run_has(log, "coreaudio: macOS does not let QEMU use the microphone").then(
+        || {
+            "macOS doesn't let the VM use the microphone, so its apps recorded silence: in System \
+             Settings, Privacy & Security, Microphone, turn on the program the VM was started \
+             from, such as Terminal, or qemu-system-aarch64"
                 .into()
-        })
+        },
+    )
 }
 
 /// Whether `vm` started on `host` has sound devices: with audio on, an x86-64 VM does, and an

@@ -2628,7 +2628,11 @@ impl App {
                 "audio",
                 "Audio",
                 c.audio.enabled,
-                if arm64 {
+                if self.host.os == Os::Mac {
+                    "Two virtio sound devices on the Mac's sound, a speaker and a microphone. When \
+                     an app in the VM first records, macOS asks whether it may use the microphone. \
+                     To allow it later: System Settings, Privacy & Security, Microphone."
+                } else if arm64 {
                     "Two virtio sound devices on the host's sound, a speaker and a microphone."
                 } else {
                     "Two virtio sound devices on the host's sound, a speaker and a microphone, and \
