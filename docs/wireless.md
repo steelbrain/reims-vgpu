@@ -1,8 +1,8 @@
 # Wi-Fi and Bluetooth in a VM
 
 On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and an Apple
-silicon VM its Wi-Fi. On a Windows host, an Intel Mac VM can use its Wi-Fi
-([below](#on-a-windows-host)). Your computer goes on using both:
+silicon VM its Wi-Fi. Your computer goes on using both. An Intel Mac VM on a Windows host can have
+Wi-Fi too, which we've tried less ([below](#on-a-windows-host)):
 
 ```sh
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
@@ -45,16 +45,23 @@ what you changed in it isn't carried over. A VM on VMware SVGA graphics can't ha
 
 ## On a Windows host
 
-On a Windows host, the same command gives an Intel Mac VM your PC's Wi-Fi, through Windows' own
-Wi-Fi service. Bluetooth stays with your PC, and an Apple silicon VM can't have wireless yet.
+On a Windows host, the same command gives an Intel Mac VM a Wi-Fi card that uses your PC's Wi-Fi,
+through Windows' own Wi-Fi service. Bluetooth stays with your PC, and an Apple silicon VM can't have
+wireless yet.
 
-We have tried joining a network from a VM on Windows only on made-up test networks so far, not on a
-real one.
+**We haven't seen a VM on Windows find or join a real Wi-Fi network yet.** We've tried both on
+simulated networks only, in macOS 15.8.2 and 26.7.2.
 
-Wi-Fi networks tell where a PC is, so Windows 11 shows them only to programs that may use your
-location. Windows may ask whether QEMU, which runs the VM, may use it. If macOS finds no networks,
-open Windows' Settings, Privacy & security > Location, and check that location is on, for desktop
-apps and for QEMU. You don't have to restart the VM: macOS looks again by itself.
+Wi-Fi networks tell where a PC is, so Windows 11, from version 24H2 on, shows them only to programs
+that may use your location. Windows may ask whether QEMU, which runs the VM, may use it. While
+location is off, or QEMU may not use it:
+
+- macOS finds no networks and can't join one. It doesn't show the network your PC is on either.
+- The VM stays online over its wired network.
+- `reims-ctl show mac` says that Windows' location is off, or that Windows showed the VM no networks.
+
+To change it, open Windows' Settings, Privacy & security > Location, and turn location on, for
+desktop apps and for QEMU. You don't have to restart the VM: macOS looks again by itself.
 
 ## Bluetooth
 
