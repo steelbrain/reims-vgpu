@@ -167,6 +167,8 @@ void peers()
 	          std::memcmp(said.data() + 8, kOther, 6) == 0 && said[0x0e] == 0 && said[0x1cf] == 0 &&
 	          said[0x1d0] == 0xee,
 	      "a peer is there");
+	rwlnPut<uint32_t>(d, 4, 0);
+	check(rwlnReadAwdlPeer(d).done == kRwlnAwdlPeerAdded, "as macOS 13 asks for one first");
 	rwlnPut<uint32_t>(d, 4, 2);
 	rwlnPutAwdlPeerDone(said.data(), rwlnReadAwdlPeer(d));
 	check(rwlnGet<uint32_t>(said.data(), 4) == 3 && std::memcmp(said.data() + 8, kOther, 6) == 0,

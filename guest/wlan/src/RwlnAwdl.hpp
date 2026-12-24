@@ -200,15 +200,16 @@ struct RwlnAwdlPeer {
 };
 static constexpr uint32_t kRwlnAwdlPeerDone = 0x33;
 static constexpr size_t kRwlnAwdlPeerDoneSize = 0x1d0;
-static constexpr uint32_t kRwlnAwdlPeerAdd = 6, kRwlnAwdlPeerRemove = 2; // as the request has them
+// As the request has them. macOS 13 asks with the first number until one was taken, and with the
+// second from then on; macOS 12 and 11 with the second alone.
+static constexpr uint32_t kRwlnAwdlPeerFirst = 0, kRwlnAwdlPeerAdd = 6, kRwlnAwdlPeerRemove = 2;
 static constexpr uint32_t kRwlnAwdlPeerAdded = 1, kRwlnAwdlPeerRemoved = 3;
 inline RwlnAwdlPeer rwlnReadAwdlPeer(const void *data)
 {
 	const uint32_t what = rwlnGet<uint32_t>(data, 0x04);
 	RwlnAwdlPeer peer = {};
-	peer.done = what == kRwlnAwdlPeerAdd      ? kRwlnAwdlPeerAdded
-	            : what == kRwlnAwdlPeerRemove ? kRwlnAwdlPeerRemoved
-	                                          : 0;
+	const bool add = what == kRwlnAwdlPeerFirst || what == kRwlnAwdlPeerAdd;
+	peer.done = add ? kRwlnAwdlPeerAdded : what == kRwlnAwdlPeerRemove ? kRwlnAwdlPeerRemoved : 0;
 	memcpy(peer.address, static_cast<const uint8_t *>(data) + 0x08, 6);
 	return peer;
 }
