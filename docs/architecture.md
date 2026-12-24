@@ -581,12 +581,13 @@ messages an adapter's firmware causes.
   `ReimsWlan11Awdl.kext` for the others: the same driver with an interface more, `awdl0`
   (`ReimsWlanAwdl.cpp`), over the device's second side, which has registers and rings of its own.
   macOS 13 and older hand its frames over as buffers and not through rings of their own
-  (`ReimsWlanAwdlEthernet.cpp`), and there the driver itself brings the link up. The device says
-  whether the host has AWDL and on which channels; where it has none, macOS is told of none. Graft
-  binds a kext as a whole, so what only AWDL takes from macOS is in these: where Graft refuses one,
-  the plain kext of that macOS, which comes after it with a lower score, takes the device. The
-  arm64e set has one, for macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl
-  does not give it to an arm64 VM yet.
+  (`ReimsWlanAwdlEthernet.cpp`). There the driver itself brings the link up, and macOS sends nothing
+  to anyone near until the driver has said that it is on its list. The device says whether the host
+  has AWDL and on which channels; where it has none, macOS is told of none. Graft binds a kext as a
+  whole, so what only AWDL takes from macOS is in these: where Graft refuses one, the plain kext of
+  that macOS, which comes after it with a lower score, takes the device. The arm64e set has one, for
+  macOS 26.6, whose classes are x86-64's with other slot numbers; reims-ctl does not give it to an
+  arm64 VM yet.
 - **macOS 14 and older have no Wi-Fi core.** The driver keeps what a scan heard (`RwlnHeard.hpp`),
   answers what network is joined and how a join ended, and tells of its end itself
   (`RwlnPayloads14.hpp`). macOS asks for a scan in parts, a few channels each; the host's radio
