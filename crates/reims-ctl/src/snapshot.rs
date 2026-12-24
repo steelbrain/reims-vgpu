@@ -1752,6 +1752,7 @@ pub fn put_upgrade(
             taken_ms: 0,
             migrations: level,
             memory: false,
+            by_go_back: false,
             upgrade: true,
             files: files.into_iter().map(|(_, rel)| rel).collect(),
             absent: Vec::new(),
