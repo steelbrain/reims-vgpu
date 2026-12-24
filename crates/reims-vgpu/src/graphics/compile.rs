@@ -2409,8 +2409,10 @@ mod tests {
         let ticket = pending.begin(id);
         std::thread::scope(|scope| {
             scope.spawn(|| pending.wait_on_lane(&[id], &pool));
-            std::thread::sleep(Duration::from_millis(2500));
+            // However long the host lets the waiter stand, it ends only once its line is there.
+            let said = crate::graphics::tests::eventually(|| !lines.lock().is_empty());
             pending.finish(ticket);
+            assert!(said, "the wait is said while it stands");
         });
         unblock_tx.send(()).expect("it still runs");
         pool.wait_idle();

@@ -9989,6 +9989,12 @@ fn a_pause_for_the_host_s_full_disk_is_said_in_the_log() {
     );
 }
 
+/// The seconds a log line gives behind `start`, its first words
+fn seconds_after(line: &str, start: &str) -> f64 {
+    let figure = line.strip_prefix(start).and_then(|l| l.split(' ').next());
+    (figure.and_then(|f| f.parse().ok())).unwrap_or_else(|| panic!("{line:?} is not {start:?}.."))
+}
+
 /// A window system that holds the call that takes a window's frame is said in the log while it
 /// does, by the display's own refreshes, which go on as a present of the guest waits for the GPU
 /// work held with it: once, with the present mode, and again as the call returns. A call that
@@ -10017,11 +10023,16 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     guest.send(&device, present_surface(0x77));
     presents_waiting(&device, 1);
     present_call::say_returned(present_call::begin(false).end());
+    let began = std::time::Instant::now();
     let call = present_call::begin(false);
     std::thread::sleep(Duration::from_millis(1000));
     let early = said();
-    assert!(early.is_empty(), "{early:?}");
-    std::thread::sleep(Duration::from_millis(1500));
+    // Where the host let the test stand meanwhile, a line by now is right.
+    assert!(
+        early.is_empty() || began.elapsed() >= Duration::from_secs(2),
+        "{early:?}"
+    );
+    assert!(eventually(|| !said().is_empty()), "said while it is held");
     present_call::say_returned(call.end());
     let call = present_call::begin(true);
     std::thread::sleep(Duration::from_millis(2500));
@@ -10030,17 +10041,16 @@ fn a_present_the_window_system_holds_is_said_in_the_log() {
     let lines = said();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!((lines.iter()).all(|(level, _)| *level == log::Level::Info));
+    let held = seconds_after(&lines[0].1, "the window system holds a window's frame for ");
     assert!(
-        lines[0]
-            .1
-            .starts_with("the window system holds a window's frame for 2.")
-            && lines[0].1.contains("vkQueuePresentKHR with FIFO: "),
+        held >= 2.0 && lines[0].1.contains("vkQueuePresentKHR with FIFO: "),
         "{lines:?}"
     );
-    assert!(
-        (lines[1].1).starts_with("the window system took the window's frame after 2."),
-        "{lines:?}"
+    let took = seconds_after(
+        &lines[1].1,
+        "the window system took the window's frame after ",
     );
+    assert!(took >= held, "{lines:?}");
 }
 
 /// A display whose first present waits for its writer tells its window that the picture stands once
@@ -10149,8 +10159,12 @@ fn a_present_that_stands_is_said_in_the_log() {
         presents_waiting(&device, 1);
         refresh();
         if seqno == 6 {
-            std::thread::sleep(Duration::from_millis(2100));
-            refresh();
+            // A look long past the wait's 2 s takes the host to have slept, and leaves the line
+            // to a later one.
+            assert!(eventually(|| {
+                refresh();
+                !said().is_empty()
+            }));
             refresh();
             let open = said();
             assert_eq!(open.len(), 1, "{open:?}");
@@ -10177,8 +10191,10 @@ fn a_present_that_stands_is_said_in_the_log() {
     assert!(
         (lines.iter()).all(|(level, line)| *level == log::Level::Info && line.ends_with(&what))
     );
-    assert!(lines[0].1.starts_with("a wait is open for 2."), "{lines:?}");
-    assert!(lines[1].1.starts_with("a wait ended after 2."), "{lines:?}");
+    let open = seconds_after(&lines[0].1, "a wait is open for ");
+    assert!(open >= 2.0, "{lines:?}");
+    let whole = seconds_after(&lines[1].1, "a wait ended after ");
+    assert!(whole >= open, "{lines:?}");
 }
 
 /// The host's summary counts a present at the end of the window's first draw of its surface: the

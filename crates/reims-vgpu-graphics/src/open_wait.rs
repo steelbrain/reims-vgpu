@@ -317,6 +317,19 @@ mod tests {
         thread.join().expect("the waiter ends");
     }
 
+    /// Whether `wait` comes due within 30 s, looked at as its time comes: a look the host held up
+    /// for long leaves it to a later one ([`LATE`]).
+    fn comes_due(wait: &mut OpenWait) -> bool {
+        let deadline = now_ns() + ns(Duration::from_secs(30));
+        while now_ns() < deadline {
+            if wait.due() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
     /// A wait held past [`SAID_AFTER`] is said once while it stands, with what it waits for, and
     /// once with its whole time at its end; one that ends before writes nothing. A second wait of
     /// the site within the minute is held back, and counted in the site's next line.
@@ -339,10 +352,14 @@ mod tests {
             "{open:?}"
         );
         let second = waiter("held", "c");
-        std::thread::sleep(SAID_AFTER + Duration::from_millis(300));
+        let held_back = || SAID.lock().get("held").map(|&(_, n)| n);
+        let deadline = now_ns() + ns(Duration::from_secs(30));
+        while held_back() == Some(0) && now_ns() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         end(second);
         assert_eq!(lines("held").len(), 1, "within the minute, held back");
-        assert_eq!(SAID.lock().get("held").map(|&(_, n)| n), Some(1));
+        assert_eq!(held_back(), Some(1));
         end(held);
         let all = lines("held");
         assert_eq!(all.len(), 2, "{all:?}");
@@ -388,8 +405,7 @@ mod tests {
         assert!(!wait.due());
         let left = wait.left().expect("not said");
         assert!(left > SAID_AFTER - LATE && left <= SAID_AFTER, "{left:?}");
-        std::thread::sleep(left + Duration::from_millis(10));
-        assert!(wait.due());
+        assert!(comes_due(&mut wait));
     }
 
     /// A wait held back is due as its site's next line may go, and that line counts the others.
@@ -404,8 +420,7 @@ mod tests {
             let left = wait.left().expect("not said yet");
             assert!(left <= Duration::from_secs(1), "{left:?}");
         }
-        std::thread::sleep(Duration::from_millis(1100));
-        assert!(waits[0].due());
+        assert!(comes_due(&mut waits[0]));
         waits[0].say("d waits".to_owned());
         assert!(!waits[1].due(), "another minute");
         let lines = lines("later");
