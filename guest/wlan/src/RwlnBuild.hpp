@@ -2,10 +2,10 @@
  * The kernels whose Wi-Fi classes the declarations in abi/ describe.
  *
  * Graft holds the running classes' sizes and slot counts to the compiled ones before it lets the
- * kext in. It cannot check the order of the requests a Wi-Fi interface answers, since no kernel
- * names a slot that its class leaves unanswered: a release that only reordered them would hand one
- * request to another's handler. So the kext starts on the kernels it knows alone, and on any other
- * macOS boots on without it.
+ * kext in, and the order of the requests they leave unanswered to that of Apple's own Wi-Fi driver,
+ * whose classes graft.json names as their siblings. It cannot check what a request's data looks
+ * like, nor the order in which the family takes an adapter's messages. So the kext starts on the
+ * kernels it knows alone, and on any other macOS boots on without it.
  */
 
 #pragma once
