@@ -445,8 +445,8 @@ mod tests {
     #[ignore = "needs a QEMU: REIMS_CTL_TEST_QEMU names its qemu-system-x86_64"]
     fn a_qemu_answers_on_its_unix_socket() {
         let qemu = std::env::var_os("REIMS_CTL_TEST_QEMU").expect("REIMS_CTL_TEST_QEMU");
-        let env = crate::testenv::Env::new("qmp-qemu");
-        let sock = env.root.join("qmp.sock");
+        let dir = crate::testenv::SocketDir::new("qmp-qemu");
+        let sock = dir.0.join("qmp.sock");
         let mut child = std::process::Command::new(qemu)
             .args([
                 "-machine",
