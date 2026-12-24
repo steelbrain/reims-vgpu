@@ -613,12 +613,13 @@ messages an adapter's firmware causes.
   26.7.2 and 26.7.5, each through a login, joins, a person's disconnect, Wi-Fi off and on, and a
   wake; macOS 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 through the same, and 15.7.9 through a
   login, a join, and Wi-Fi off and on, all of these on made-up networks and with no real radio; and
-  arm64 macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, on made-up networks
-  too. On another one, Graft refuses it by name where a class has another size or slot count, or its
-  unanswered requests are in another order than in Apple's own Wi-Fi driver, whose classes
-  `src/graft.json` names as siblings. Where all of that is the same the kext refuses by itself, as
-  neither can tell that a request's data is laid out the same: the kernel's version is then on the
-  device in the registry, as `ReimsWlanUnknownKernel`. The guest then has its wired card.
+  arm64 macOS 26.6.2 through a login, joins, Wi-Fi off and on, and a restart, and 14.6.1 through a
+  login, joins, and Wi-Fi off and on, on made-up networks too. On another one, Graft refuses it by
+  name where a class has another size or slot count, or its unanswered requests are in another order
+  than in Apple's own Wi-Fi driver, whose classes `src/graft.json` names as siblings. Where all of
+  that is the same the kext refuses by itself, as neither can tell that a request's data is laid out
+  the same: the kernel's version is then on the device in the registry, as `ReimsWlanUnknownKernel`.
+  The guest then has its wired card.
 - **One gate**: the family's work queue's. Its timers, and with them each pass over the device's
   rings, run on a kernel thread that holds the gate and is not the queue's own, where the family
   panics on a change of the link.
