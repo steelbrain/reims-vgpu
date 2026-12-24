@@ -6548,7 +6548,7 @@ mod tests {
 
         // An id the guest gave to one state and, once it let go of it, to another: both are tagged
         // with it alike, and a command that draws with one is saved while the guest holds that one
-        // and refused while it holds the other. Each state has its tag back after.
+        // and refused while it holds the other.
         for (drawn_with, other) in [(every, blues), (blues, every)] {
             let one = &make(&own);
             encoded_by_cpu(one, 0, [of(drawn_with)]);
@@ -6560,7 +6560,6 @@ mod tests {
             };
             assert_eq!(holding(drawn_with), Ok(vec![of_state(0, 9)]));
             assert!(holding(other).is_err(), "the other state of the id");
-            assert_eq!([every, blues].map(|state| state.rt().tag()), [9; 2]);
         }
 
         // A copy of commands 0 and 1 over 1 and 2 of the other buffer; one into the inheriting

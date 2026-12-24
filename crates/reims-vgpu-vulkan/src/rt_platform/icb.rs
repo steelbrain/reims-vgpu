@@ -334,23 +334,6 @@ fn unkept(error: rt::Error) -> String {
     format!("an app's recorded GPU commands could not be set again: {error}")
 }
 
-/// Whether `state` is the state `live`, which the guest holds under the id both are tagged with:
-/// rt's clones of one state share its tag, and another state, one the guest held under the same id
-/// before, has its own. rt has no public way to ask, so `live`'s tag is another for a moment and
-/// `state` is asked for it; `live` has its own back after.
-///
-/// Nothing else sets or reads the tag in that moment. A decoder's table sets it as it stores a
-/// state, and an encoder that sets the state reads it, for a lost device's report; a save runs with
-/// the guest's rings stopped, its compiles ended and its GPU work done, and the host's own encoders
-/// set none of the guest's states.
-fn is_live(live: &rt::RenderPipelineState, state: &rt::RenderPipelineState) -> bool {
-    let id = live.tag();
-    live.set_tag(!id);
-    let is = state.tag() == !id;
-    live.set_tag(id);
-    is
-}
-
 /// What the CPU set of `icb`'s commands that their records don't hold (the module's docs, "What no
 /// record holds"), in runs, for a save: read by copies of the records of [`READ_AT_ONCE`] commands
 /// each, waited for. `pipeline` answers the guest's live state of an id. Err: why it can't be
@@ -422,8 +405,8 @@ fn kept_of(
         None => 0,
         Some(state) => {
             let id = state.tag();
-            let live = pipeline(id).is_some_and(|live| is_live(live.rt(), state));
-            if !live {
+            // Another state may have had the id before the one the guest holds under it.
+            if !pipeline(id).is_some_and(|live| live.rt().is(state)) {
                 return Err(
                     "An app holds recorded GPU commands that draw with a render pipeline it has \
                      let go of, which a resumed VM could not make again. Quit the app that draws \
