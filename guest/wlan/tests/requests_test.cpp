@@ -80,6 +80,7 @@ const Place14 kPlaces[] = {
 };
 #endif
 
+#if RWLN_SKYWALK
 // The AWDL interface's, from slot 505 on in macOS 26.
 const char *const kAwdlNames[] = {
 #define RWLN_NAME(kind, method, argument) #method,
@@ -110,7 +111,6 @@ const AwdlPlace kAwdlPlaces[] = {
     {"setAWDL_RTG_PEER_STATS_CONFIG", 567},
 };
 
-#if RWLN_SKYWALK
 uint32_t slotOf(const char *method)
 {
 	uint32_t found = 0;
@@ -133,6 +133,11 @@ const Number kNumbers[] = {
     RWLN_NUMBERED(RWLN_NUMBER)
 #undef RWLN_NUMBER
 };
+const Number kAwdlNumbers[] = {
+#define RWLN_NUMBER(kind, method, argument, number, size) {#method, number},
+    RWLN_AWDL_NUMBERED(RWLN_NUMBER)
+#undef RWLN_NUMBER
+};
 #endif
 
 } // namespace
@@ -153,12 +158,20 @@ int main()
 			      "no number stands for two requests");
 	}
 #endif
+#if RWLN_SKYWALK
 	check(kRwlnAwdlRequests == (RWLN_MACOS >= 15 ? 63 : 62), "how many requests AWDL has");
 	for (const auto &place : kAwdlPlaces) {
 		// The last on macOS 26 and 15 follows one that 14 lacks.
 		const uint32_t at = place.slot - kAwdlFirst - (RWLN_MACOS < 15 && place.slot == 567);
 		check(std::strcmp(kAwdlNames[at], place.method) == 0, place.method);
 	}
+#else
+	check(kRwlnAwdlRequests == sizeof(kAwdlNumbers) / sizeof(kAwdlNumbers[0]), "each of AWDL's has a number");
+	for (const Number &one : kAwdlNumbers)
+		for (const Number &other : kAwdlNumbers)
+			check(&one == &other || one.number != other.number || one.method[0] != other.method[0],
+			      "no number stands for two of AWDL's requests");
+#endif
 	std::printf("requests_test: OK (%d checks)\n", checks);
 	return 0;
 }

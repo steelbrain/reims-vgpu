@@ -5,15 +5,22 @@
 #if RWLN_AWDL
 
 #include "ReimsWlan.hpp"
+#if RWLN_SKYWALK
 #include "RwlnPackets.hpp"
+#endif
 #include "abi/IO80211PeerManager.h"
 
 #include <IOKit/IOLib.h>
 #include <net/ethernet.h>
 #include <string.h>
 
+#if RWLN_SKYWALK
 #define super IO80211AWDLProtocol
 OSDefineMetaClassAndStructors(ReimsWlanAwdl, IO80211AWDLProtocol)
+#else
+#define super IO80211P2PInterface
+OSDefineMetaClassAndStructors(ReimsWlanAwdl, IO80211P2PInterface)
+#endif
 
 namespace {
 
@@ -24,7 +31,6 @@ template <typename T> void drop(T *&object)
 	object = nullptr;
 }
 
-constexpr uint32_t kAwdlRole = 6; // of an AWDL interface, as macOS numbers them
 const uint8_t kEveryone[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 enum Request : uint32_t {
@@ -72,13 +78,19 @@ ReimsWlanAwdl *ReimsWlanAwdl::withController(ReimsWlan *controller, RwlnSide *si
 	made->role.role = RWL_AWDL_MASTER;
 	memcpy(made->role.master, address, 6);
 	memcpy(made->role.top, address, 6);
-	if (!made->init(controller, &own, kAwdlRole, "awdl") || !made->attach(controller)) {
+	// Its own requests come from here on. macOS 13's family attaches what it had made itself.
+	if (!made->init(controller, &own, kRole, "awdl")
+#if RWLN_SKYWALK
+	    || !made->attach(controller)
+#endif
+	) {
 		made->release();
 		return nullptr;
 	}
 	return made;
 }
 
+#if RWLN_SKYWALK
 bool ReimsWlanAwdl::makeQueues()
 {
 	IOSkywalkPacketBufferPool::PoolOptions options = {};
@@ -107,6 +119,7 @@ bool ReimsWlanAwdl::makeQueues()
 	    this, 0);
 	return submission && sentQueue && receivedQueue;
 }
+#endif
 
 bool ReimsWlanAwdl::makeTimers()
 {
@@ -132,6 +145,7 @@ bool ReimsWlanAwdl::makeTimers()
 	return true;
 }
 
+#if RWLN_SKYWALK
 // The family needs the controller, which its start() takes, before the network stack attaches the
 // interface: deferBSDAttach(false), the controller's, comes last.
 bool ReimsWlanAwdl::begin()
@@ -178,9 +192,16 @@ bool ReimsWlanAwdl::publish()
 	}
 	registerService(kIOServiceAsynchronous);
 	setRunningState(false);
-	// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
-	// now, so it stays where the device refuses its side: one that hears nobody, until the device
-	// takes it.
+	started();
+	return true;
+}
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanAwdlEthernet.cpp
+
+// As with the station's (ReimsWlanInterface::publish), the network stack holds the interface by
+// now, so it stays where the device refuses its side: one that hears nobody, until the device
+// takes it.
+void ReimsWlanAwdl::started()
+{
 	gated([this] {
 		published = true;
 		if (!ready() && wanted)
@@ -188,7 +209,6 @@ bool ReimsWlanAwdl::publish()
 		serviceSoon();
 		return kIOReturnSuccess;
 	});
-	return true;
 }
 
 void ReimsWlanAwdl::unpublish()
@@ -202,9 +222,11 @@ void ReimsWlanAwdl::unpublish()
 		ended = true;
 		published = enabled = wanted = on = false;
 		side->stop();
+#if RWLN_SKYWALK
 		while (sentCount && sentQueue &&
 		       sentQueue->enqueuePackets(&sent[sentCount - 1], 1, 0) == kIOReturnSuccess)
 			sentCount--;
+#endif
 		sentCount = 0;
 		return kIOReturnSuccess;
 	});
@@ -218,6 +240,7 @@ void ReimsWlanAwdl::unpublish()
 		if (timer->getWorkLoop())
 			queue->removeEventSource(timer);
 	}
+#if RWLN_SKYWALK
 	IOSkywalkPacketQueue *queues[] = {submission, sentQueue, receivedQueue};
 	for (IOSkywalkPacketQueue *each : queues) {
 		if (!each)
@@ -230,6 +253,7 @@ void ReimsWlanAwdl::unpublish()
 	drop(sentQueue);
 	drop(receivedQueue);
 	drop(pool);
+#endif
 }
 
 void ReimsWlanAwdl::stop(IOService *provider)
@@ -250,12 +274,14 @@ void ReimsWlanAwdl::free()
 	super::free();
 }
 
+#if RWLN_SKYWALK
 const char *ReimsWlanAwdl::getBSDNamePrefix() { return "awdl"; }
 CCLogStream *ReimsWlanAwdl::getLogger() const { return controller->getLogger(); }
 #if RWLN_MACOS >= 15
 IO80211Controller *ReimsWlanAwdl::getController() { return controller; }
 #endif
 uint32_t ReimsWlanAwdl::getHardwareAssists() { return 0; }
+#endif
 
 // AWDL starts anew under an address macOS changes.
 IOReturn ReimsWlanAwdl::setMacAddress(ether_addr &address)
@@ -278,7 +304,7 @@ IOReturn ReimsWlanAwdl::setMacAddress(ether_addr &address)
 	});
 }
 
-#if RWLN_MACOS < 15
+#if RWLN_MACOS == 14
 // macOS 14 leaves it to the driver to have the family know the address, and AWDL's side of it told.
 IOReturn ReimsWlanAwdl::setAddress(ether_addr &address)
 {
@@ -293,6 +319,7 @@ IOReturn ReimsWlanAwdl::setAddress(ether_addr &address)
 
 // --- The data path ------------------------------------------------------------------------------
 
+#if RWLN_SKYWALK
 IOReturn ReimsWlanAwdl::enable(uint32_t options)
 {
 	const IOReturn result = super::enable(options);
@@ -388,6 +415,12 @@ void ReimsWlanAwdl::restartTransmit()
 	submission->requestDequeue(nullptr, 1);
 }
 
+bool ReimsWlanAwdl::deliver(const uint8_t *frame, uint32_t length)
+{
+	return rwlnGiveFrame(pool, receivedQueue, frame, length);
+}
+#endif // RWLN_SKYWALK; the other kind is in ReimsWlanAwdlEthernet.cpp
+
 // True: it left frames for the next pass.
 bool ReimsWlanAwdl::takeFrames()
 {
@@ -402,7 +435,7 @@ bool ReimsWlanAwdl::takeFrames()
 		const uint8_t *const frame = side->receiveBuffer(ring.slot());
 		if (!enabled || length < RWL_FRAME_MIN || length > RWL_FRAME_MAX)
 			counters.refusedFrames++;
-		else if (!rwlnGiveFrame(pool, receivedQueue, frame, length))
+		else if (!deliver(frame, length))
 			counters.dry++; // lost, as on the air
 		else {
 			counters.received++;
@@ -526,6 +559,8 @@ void ReimsWlanAwdl::tell(uint32_t code, void *data, size_t length)
 {
 #if RWLN_MACOS >= 15
 	controller->postMessage(this, code, data, length, true);
+#elif !RWLN_SKYWALK
+	postMessage(code, data, length);
 #else
 	postMessage(code, data, length, false); // the interface's own, as the station's
 #endif
@@ -555,6 +590,7 @@ void ReimsWlanAwdl::onFrame(const RwlHeader &header)
 		counters.bad++;
 		return;
 	}
+#if RWLN_SKYWALK
 	IO80211DynamicBufferPool *const heardPool = controller->awdlHeard();
 	IO80211Buffer *const buffer = heardPool ? heardPool->getBuffer() : nullptr;
 	if (!buffer) {
@@ -569,6 +605,9 @@ void ReimsWlanAwdl::onFrame(const RwlHeader &header)
 	rwlnPutAwdlHeard(about, frame);
 	counters.heard++;
 	bpfTapInput(buffer, kRwlnActionFrame, about, sizeof(about));
+#else
+	heard(frame, body, length);
+#endif
 }
 
 void ReimsWlanAwdl::onClock(const RwlAwdlClock &said)
@@ -632,7 +671,7 @@ void ReimsWlanAwdl::onSent(uint32_t id, uint32_t result)
 #if RWLN_MACOS >= 15
 	reportDataPathEvents(kRwlnAwdlSent, message, sizeof(message), true);
 #else
-	tell(kRwlnAwdlSent, message, 0); // macOS 14 is told of the block alone, not of its length
+	tell(kRwlnAwdlSent, message, 0); // macOS 14 and 13 are told of the block alone, not of its length
 #endif
 }
 
@@ -991,6 +1030,9 @@ void ReimsWlanAwdl::report()
 			    snprintf(text + at, kSize - at, "%s:%u ", kRequestNames[i], requestCounts[i]));
 	setProperty("Requests", text);
 	IOFree(text, kSize);
+#if !RWLN_SKYWALK
+	reportRefused();
+#endif
 }
 
 #endif

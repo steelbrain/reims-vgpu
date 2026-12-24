@@ -88,7 +88,7 @@ IOReturn ReimsWlanInterface::getWCL_CHANNELS_INFO(apple80211ChannelInfo *data)
 }
 #endif
 
-#if RWLN_MACOS >= 15 || RWLN_AWDL
+#if RWLN_SKYWALK && (RWLN_MACOS >= 15 || RWLN_AWDL)
 // Asked for only where the adapter does AWDL on two bands (ReimsWlan::isCommandProhibited()).
 IOReturn ReimsWlanInterface::getCHANNELS_INFO(apple80211_channels_info *data)
 {
@@ -103,7 +103,7 @@ IOReturn ReimsWlanInterface::getCHANNELS_INFO(apple80211_channels_info *data)
 }
 #endif
 
-#if RWLN_AWDL
+#if RWLN_AWDL && RWLN_SKYWALK
 // What AWDL's frames say of the link. Asked for only where the host tells it, as the above.
 IOReturn ReimsWlanInterface::getHT_CAPABILITY(apple80211_ht_capability *data)
 {
@@ -150,7 +150,7 @@ IOReturn ReimsWlanInterface::getOP_MODE(apple80211_opmode_data *data)
 	return kIOReturnSuccess;
 }
 
-#if RWLN_MACOS >= 15 || RWLN_AWDL
+#if RWLN_SKYWALK && (RWLN_MACOS >= 15 || RWLN_AWDL)
 // An interface beside the station's: the one of AWDL alone, where the kext and the host have it. The
 // block holds the address it is to have and its kind, and takes the name it got.
 IOReturn ReimsWlanInterface::setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *data)

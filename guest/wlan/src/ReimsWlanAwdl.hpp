@@ -1,6 +1,6 @@
 /*
  * ReimsWlanAwdl: the interface macOS calls awdl0, for AWDL, the link between nearby Apple devices
- * that AirDrop uses (macOS 26, and 15 and 14 on x86-64). macOS makes it by a request to the station's
+ * that AirDrop uses (macOS 26, and 15 to 13 on x86-64). macOS makes it by a request to the station's
  * interface once the adapter says it can do AWDL, which it does where the host's radio can.
  *
  * macOS's Wi-Fi family runs the protocol. What it sets here goes to the device (reims_wlan_wire.h) as
@@ -11,6 +11,9 @@
  * Everything runs on the controller's work queue, as the station's interface does
  * (ReimsWlanInterface.hpp), whose interrupt is this one's too. The side of the device behind it is one
  * of its own: what goes wrong here ends AWDL and leaves the Wi-Fi alone.
+ *
+ * macOS 13's interface is another kind, with frames in mbufs and its requests by number, as the
+ * station's is: what is its own is in ReimsWlanAwdlEthernet.cpp.
  */
 
 #pragma once
@@ -23,22 +26,34 @@
 
 #include "RwlnAwdl.hpp"
 #include "RwlnDevice.hpp"
+#if RWLN_SKYWALK
 #include "abi/IO80211AWDLProtocol.h"
 #include "abi/IO80211Buffer.h"
 #include "abi/IO80211WorkQueue.h"
 #include "abi/IOSkywalkPackets.h"
+using RwlnAwdlBase = IO80211AWDLProtocol;
+using RwlnAwdlQueue = IO80211WorkQueue;
+#else
+#include "abi/RequestsAwdl.h"
+#include "abi/macos13/IO80211VirtualInterface.h"
+using RwlnAwdlBase = IO80211P2PInterface;
+using RwlnAwdlQueue = IOWorkLoop;
+#endif
 
 class ReimsWlan;
 
-class ReimsWlanAwdl : public IO80211AWDLProtocol {
+class ReimsWlanAwdl : public RwlnAwdlBase {
 	OSDeclareDefaultStructors(ReimsWlanAwdl)
 
 public:
+	static constexpr uint32_t kRole = 6; // of an AWDL interface, as macOS numbers them
 	// Made and attached to its controller, for an address macOS gave; not registered yet.
 	static ReimsWlanAwdl *withController(ReimsWlan *controller, RwlnSide *side,
 	                                     const uint8_t address[6]);
+#if RWLN_SKYWALK
 	// Starts it under macOS's Wi-Fi family. False: it was refused, and may go.
 	bool begin();
+#endif
 	// Registers it with macOS as awdl0, with its packets and queues, and starts the device's side.
 	// False: macOS has no awdl0, and the interface stays, out of use, until the adapter goes.
 	bool publish();
@@ -51,6 +66,7 @@ public:
 
 	void stop(IOService *provider) override;
 	void free() override;
+#if RWLN_SKYWALK
 	IOReturn enable(uint32_t options) override;
 	IOReturn disable(uint32_t options) override;
 	const char *getBSDNamePrefix() override;
@@ -59,15 +75,27 @@ public:
 	IO80211Controller *getController() override;
 #endif
 	uint32_t getHardwareAssists() override;
+#else
+	// The controller's: the network stack has the interface up, or not; frames wait to be sent; a
+	// request of macOS's by its number.
+	void setEnabled(bool on);
+	void send();
+	IOReturn answer(int number, bool set, void *data);
+	void refuse(int number, bool set); // counts one the interface does not take
+#endif
 #if RWLN_MACOS >= 15
 	IOReturn setMacAddress(ether_addr &address) override;
 #else
-	// macOS 14 asks the controller for another address (ReimsWlan::setVirtualHardwareAddress).
+	// macOS 14 and 13 ask the controller for another address (ReimsWlan::setVirtualHardwareAddress).
 	IOReturn setMacAddress(ether_addr &address);
 	IOReturn setAddress(ether_addr &address);
 #endif
 
+#if RWLN_SKYWALK
 #define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data) override;
+#else
+#define RWLN_OVERRIDE(kind, method, argument) IOReturn method(argument data);
+#endif
 	RWLN_AWDL_REQUESTS(RWLN_OVERRIDE)
 #undef RWLN_OVERRIDE
 
@@ -93,8 +121,11 @@ private:
 		    this, &work, nullptr, nullptr, nullptr);
 	}
 
+#if RWLN_SKYWALK
 	bool makeQueues();
+#endif
 	bool makeTimers();
+	void started(); // published: the device's side starts, and starts again until it does
 
 	// The device's side, under the gate.
 	void service();
@@ -102,7 +133,13 @@ private:
 	void failed(const char *what);
 	bool takeEvents();
 	bool takeFrames();
+	bool deliver(const uint8_t *frame, uint32_t length);
+#if RWLN_SKYWALK
 	uint32_t submit(IOSkywalkPacket *const *packets, uint32_t count);
+#else
+	void heard(const RwlAwdlFrame &frame, const uint8_t *body, uint32_t length);
+	mbuf_t packetOf(const uint8_t *bytes, uint32_t length);
+#endif
 	void completeSent();
 	void restartTransmit();
 
@@ -129,15 +166,19 @@ private:
 
 	ReimsWlan *controller; // not held: the controller owns the interface
 	RwlnSide *side;
-	IO80211WorkQueue *queue;
+	RwlnAwdlQueue *queue;
+#if RWLN_SKYWALK
 	IOSkywalkPacketBufferPool *pool;
 	IOSkywalkTxSubmissionQueue *submission;
 	IOSkywalkTxCompletionQueue *sentQueue;
 	IOSkywalkRxCompletionQueue *receivedQueue;
+#endif
 	IOTimerEventSource *passTimer, *windowTimer, *retryTimer, *reportTimer;
 
+#if RWLN_SKYWALK
 	IOSkywalkPacket *sent[kDepth]; // copied to the device and not yet given back to macOS
-	uint32_t sentCount;
+#endif
+	uint32_t sentCount; // of them; macOS 13's go back at once
 	bool stalled; // the submission queue waits for room
 
 	bool published, enabled;
@@ -180,6 +221,12 @@ private:
 		uint32_t templates, repeats, sends, heardOf, unheardOf, state;
 	} counters;
 	uint32_t requestCounts[kRwlnAwdlRequests];
+#if !RWLN_SKYWALK
+	static constexpr uint32_t kNumbers = 0x240;
+	uint8_t refusedCounts[2][kNumbers]; // of a get and of a set, by the number
+	bool refusedChanged;
+	void reportRefused();
+#endif
 	bool reporting;
 };
 

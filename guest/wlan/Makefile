@@ -7,14 +7,14 @@
 #
 #   make        build/ReimsWlan.kext, for macOS 26, for macOS 15 to 11 one each,
 #               build/15/ReimsWlan15.kext and so on, and with AWDL (AWDL below) macOS 26's,
-#               build/awdl/ReimsWlanAwdl.kext, and 15's and 14's, build/15/awdl/ReimsWlan15Awdl.kext
-#               and build/14/awdl/ReimsWlan14Awdl.kext
+#               build/awdl/ReimsWlanAwdl.kext, and 15's to 13's, build/15/awdl/ReimsWlan15Awdl.kext
+#               and so on
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
 #               macOS 26's, 15's and 14's alone, and 26's with AWDL, for an arm64 guest, in a
 #               build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
-#   make test-15  one release's alone, or test-awdl, test-15-awdl or test-14-awdl
+#   make test-15  one release's alone, or test-awdl, test-15-awdl, test-14-awdl or test-13-awdl
 #   make clean  remove build/
 #
 # The family's classes have other sizes and slots on each release, which a kext derived from
@@ -30,7 +30,7 @@
 NAME     = ReimsWlan
 VERSION  = 1.0.0
 RWLN_MACOS = 26
-# 1: the kext for macOS 26, or 15 or 14 on x86-64, that has AWDL too, for a VM whose host offers it.
+# 1: the kext for macOS 26, or 15 to 13 on x86-64, that has AWDL too, for a VM whose host offers it.
 # It stands before the one that has not in what the VM boots with (its OpenCore image, or an arm64
 # VM's bundle for Ambrosia). Both match the device, and it comes first; where Graft refuses it, for
 # want of a class of AWDL's as it is declared here, the other takes the device.
@@ -67,7 +67,8 @@ CFLAGS   = $(FLAGS) -std=c11
 HEADERS = $(wildcard src/*.hpp src/abi/*.h src/abi/*/*.h) $(WIRE)/reims_wlan_wire.h
 OBJECTS = $(BUILD)/obj/$(if $(filter $(ETHERNET),$(RWLN_MACOS)),ReimsWlanEthernet,ReimsWlan).o $(BUILD)/obj/ReimsWlanInterface.o \
 	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o \
-	$(if $(AWDL),$(BUILD)/obj/ReimsWlanAwdl.o)
+	$(if $(AWDL),$(BUILD)/obj/ReimsWlanAwdl.o \
+	$(if $(filter $(ETHERNET),$(RWLN_MACOS)),$(BUILD)/obj/ReimsWlanAwdlEthernet.o))
 
 all: $(BINARY) $(NOTICE)
 
@@ -122,8 +123,9 @@ FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15-awdl = RWLN_MACOS=15 AWDL=1 BUILD=$(BUILD)/15/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14-awdl = RWLN_MACOS=14 AWDL=1 BUILD=$(BUILD)/14/awdl GRAFT_KEXT=$(GRAFT_KEXT)
+FOR_13-awdl = RWLN_MACOS=13 AWDL=1 BUILD=$(BUILD)/13/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 
-OLDER = 15 14 awdl $(if $(filter arm64e,$(ARCH_NAME)),,13 12 11 15-awdl 14-awdl)
+OLDER = 15 14 awdl $(if $(filter arm64e,$(ARCH_NAME)),,13 12 11 15-awdl 14-awdl 13-awdl)
 all: $(OLDER:%=all-%)
 $(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all
@@ -136,5 +138,5 @@ endif
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all all-11 all-12 all-13 all-14 all-15 all-awdl all-15-awdl all-14-awdl test-11 test-12 test-13 \
-	test-14 test-15 test-awdl test-15-awdl test-14-awdl clean
+.PHONY: all all-11 all-12 all-13 all-14 all-15 all-awdl all-15-awdl all-14-awdl all-13-awdl test-11 test-12 test-13 \
+	test-14 test-15 test-awdl test-15-awdl test-14-awdl test-13-awdl clean

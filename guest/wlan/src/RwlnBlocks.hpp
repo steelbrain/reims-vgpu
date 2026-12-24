@@ -13,11 +13,15 @@
 #include <string.h>
 
 #include "abi/Release.h"
+#if !RWLN_SKYWALK
+#include "abi/RequestsAwdl13.h"
+#endif
 
 struct RwlnBlock {
 	uint16_t number;
 	uint16_t get, set; // 0 where the kext does not take the request that way
 	bool bare;         // it sets something with no data to read, and may come with no block
+	bool back = false; // what it sets has an answer in the same block
 };
 
 // A Wi-Fi driver of these releases keeps a scan's result itself: its block has room for the
@@ -55,6 +59,9 @@ static constexpr RwlnBlock kRwlnBlocks[] = {
 #if RWLN_MACOS >= 13
     {0x67, 0x48c, 0, false}, // CURRENT_NETWORK
 #endif
+#if RWLN_AWDL
+    {0x5e, 0, 0x20, false, true}, // VIRTUAL_IF_CREATE, which gets the new interface's name
+#endif
     {0x9c, 0x20, 0, false},  // LINK_CHANGED_EVENT_DATA
     {0xc3, 0x14, 0, false},  // MCS_VHT
     {0xfe, 0x1d0, 0, false}, // HW_SUPPORTED_CHANNELS
@@ -76,6 +83,23 @@ inline const RwlnBlock *rwlnBlock(int number, bool set)
 			return (set ? block.set != 0 || block.bare : block.get != 0) ? &block : nullptr;
 	return nullptr;
 }
+
+#if !RWLN_SKYWALK
+// Those of awdl0, which has the numbers to itself: some are the station's too, with another block.
+static constexpr RwlnBlock kRwlnAwdlBlocks[] = {
+#define RWLN_BLOCK(kind, method, argument, number, size)                                           \
+	{number, #method[0] == 's' ? 0 : size, #method[0] == 's' ? size : 0, size == 0},
+    RWLN_AWDL_NUMBERED(RWLN_BLOCK)
+#undef RWLN_BLOCK
+};
+inline const RwlnBlock *rwlnAwdlBlock(int number, bool set)
+{
+	for (const RwlnBlock &block : kRwlnAwdlBlocks)
+		if (block.number == number && (set ? block.set != 0 || block.bare : block.get != 0))
+			return &block;
+	return nullptr;
+}
+#endif
 
 // Whether an address is the kernel's own: on x86-64 all of them, and no program's, have the top bit.
 inline bool rwlnInKernel(const void *address)

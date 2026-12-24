@@ -1,6 +1,7 @@
 // The block each numbered request is answered in on macOS 13, 12 and 11: every request the kext takes
 // has a size, and an answer stays inside what the caller has room for.
 
+#include "RwlnAwdl.hpp"
 #include "RwlnBlocks.hpp"
 #include "check.hpp"
 
@@ -26,6 +27,30 @@ int main()
 	check(rwlnBlock(0xb, false)->get == sizeof(void *), "a scan's result is given by its address");
 	check(rwlnBlock(0x16, true)->bare, "macOS leaves with no block too");
 	check(!rwlnBlock(0x23f, false) && !rwlnBlock(0xb, true), "what is not taken has no block");
+
+	// awdl0's, which has the numbers to itself.
+	static const struct {
+		int number;
+		bool set;
+		size_t size;
+	} kAwdl[] = {{0x75, false, kRwlnAwdlEnabledSize}, {0x75, true, kRwlnAwdlEnabledSize},
+	             {0x81, false, kRwlnAwdlSequenceSize}, {0x81, true, kRwlnAwdlSequenceSize},
+	             {0x84, false, kRwlnAwdlMasterChannelSize}, {0x84, true, kRwlnAwdlMasterChannelSize},
+	             {0x86, false, kRwlnAwdlSyncStateSize}, {0x86, true, kRwlnAwdlSyncStateSize},
+	             {0x9b, false, kRwlnAwdlElectionSize}, {0x9b, true, kRwlnAwdlElectionSize},
+	             {0x9a, false, kRwlnHtCapabilitySize}, {0xd6, false, kRwlnVhtCapabilitySize},
+	             {0x95, true, 0x38}, {0xe1, true, 0x38}, {0x97, true, 0x10}, {0x7e, true, 0x08}};
+	for (const auto &one : kAwdl) {
+		const RwlnBlock *const block = rwlnAwdlBlock(one.number, one.set);
+		check(block && (one.set ? block->set : block->get) == one.size && !block->bare,
+		      "a request of AWDL's has the block its answer reads or writes");
+	}
+	for (const RwlnBlock &block : kRwlnAwdlBlocks)
+		check(block.get <= kRwlnBlockMax && block.set <= kRwlnBlockMax, "AWDL's fit the room too");
+	check(rwlnAwdlBlock(0x04, true)->bare && !rwlnAwdlBlock(0x04, false),
+	      "a channel of awdl0's is taken unread, and none is told");
+	check(!rwlnAwdlBlock(0x14, true) && !rwlnAwdlBlock(0x5e, true), "nothing of the station's is awdl0's");
+	check((rwlnBlock(0x5e, true) != nullptr) == (RWLN_AWDL != 0), "an interface is made with AWDL alone");
 
 	check(rwlnInKernel(reinterpret_cast<void *>(0xffffffba71737c78)) &&
 	          !rwlnInKernel(reinterpret_cast<void *>(0x00007ff7bfeff000)),

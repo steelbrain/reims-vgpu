@@ -23,6 +23,8 @@
 #include "abi/IO80211Controller.h"
 #else
 #include "abi/macos13/IO80211Controller.h"
+
+#include <sys/errno.h>
 #endif
 
 class IO80211DynamicBufferPool;
@@ -123,6 +125,26 @@ public:
 #endif
 };
 #else
+static constexpr int kRwlnCapabilities = 0x0c; // the request for what the adapter can do
+
+// These releases take an answer as an errno: that there is no link, that it is busy, and so on.
+inline IOReturn rwlnErrnoOf(IOReturn result)
+{
+	switch (static_cast<uint32_t>(result)) {
+	case static_cast<uint32_t>(kIOReturnSuccess):
+	case EIO: // after the last network of a scan
+		return result;
+	case static_cast<uint32_t>(kIOReturnBadArgument):
+		return EINVAL;
+	case static_cast<uint32_t>(kIOReturnNotReady):
+		return EBUSY;
+	case static_cast<uint32_t>(kIOReturnUnsupported):
+		return EOPNOTSUPP;
+	default:
+		return ENXIO;
+	}
+}
+
 // macOS 13's, 12's and 11's, in ReimsWlanEthernet.cpp: a network driver as IOKit has them.
 class ReimsWlan : public IO80211Controller {
 	OSDeclareDefaultStructors(ReimsWlan)
@@ -173,8 +195,29 @@ public:
 	uint32_t reporterAsked; // nobody asks for a fault reporter here
 	bool powerWasSet() const { return powerSet; }
 
+#if RWLN_AWDL
+	// The family's calls for an interface beside the station's, which is awdl0 alone.
+	IOReturn apple80211VirtualRequest(uint32_t command, int number, IO80211VirtualInterface *which,
+	                                  void *data) override;
+	IO80211VirtualInterface *createVirtualInterface(ether_addr *address, uint32_t role) override;
+	IOReturn setVirtualHardwareAddress(IO80211VirtualInterface *which, ether_addr *address) override;
+	IOReturn enableVirtualInterface(IO80211VirtualInterface *which) override;
+	IOReturn disableVirtualInterface(IO80211VirtualInterface *which) override;
+
+	void dropAwdl();
+	void interrupted(); // the device interrupted, for either of its sides
+	RwlnAbilities awdlAbilities() const { return device.awdlAbilities(); }
+#endif
+
 private:
 	void dropInterface();
+#if RWLN_AWDL
+	// macOS asks for its AWDL interface, under an address of its own: the interface's name.
+	IOReturn makeAwdl(const uint8_t address[6], char *name, size_t size);
+	ReimsWlanAwdl *heldAwdl();
+	ReimsWlanAwdl *awdl;
+	bool awdlGoes; // its rings are being freed
+#endif
 	IOReturn take(int number, bool set, void *data); // the request, in a block of kRwlnBlockMax
 	void refuse(int number, bool set);               // counts one the adapter does not take
 

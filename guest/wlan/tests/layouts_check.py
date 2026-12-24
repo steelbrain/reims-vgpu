@@ -176,6 +176,28 @@ EXPECTED["13"] = EXPECTED["12"] = {
         346: "__ZN16IO80211Interface14handleDebugCmdEP24apple80211_debug_command",
     }),
 }
+# Of macOS 13's kext with AWDL alone, whose interface's class leaves nothing open.
+P2P = "__ZN19IO80211P2PInterface"
+EXPECTED["13"] = {**EXPECTED["13"], "IO80211P2PInterface": (0x220, 320, {
+    18: VIRTUAL + "4freeEv",
+    128: VIRTUAL + "13willTerminateEP9IOServicej",
+    206: VIRTUAL + "6attachEP9IOService",
+    241: VIRTUAL + "15errnoFromReturnEi",
+    258: VIRTUAL + "21powerStateDidChangeToEmmP9IOService",
+    266: VIRTUAL + "4initEP17IO80211ControllerP10ether_addrjPKc",
+    267: P2P + "17createPeerManagerEP10ether_addrPP18IO80211PeerManager",
+    269: VIRTUAL + "12setLinkStateE16IO80211LinkStatej",
+    270: VIRTUAL + "36dequeueOutputPacketsWithServiceClassEj18IOMbufServiceClassPP6__mbufS3_PjPy",
+    274: VIRTUAL + "11inputPacketEP6__mbufP15packet_info_tag",
+    276: VIRTUAL + "29controllerDidChangePowerStateEP17IO80211ControllermjP9IOService",
+    282: VIRTUAL + "11outputStartEj",
+    284: P2P + "13setUnitNumberEPKc",
+    285: P2P + "16initIfnetEparamsEP18ifnet_init_eparams",
+    287: P2P + "14configureIfnetEv",
+    303: VIRTUAL + "34_RESERVEDIO80211VirtualInterface15Ev",
+    304: P2P + "29_RESERVEDIO80211P2PInterface0Ev",
+    319: P2P + "30_RESERVEDIO80211P2PInterface15Ev",
+})}
 # macOS 11's controller has 16 bytes more, and no other slots.
 EXPECTED["11"] = {**EXPECTED["12"], "IO80211Controller": (0x428, *EXPECTED["12"]["IO80211Controller"][1:])}
 # Methods that a kext cannot leave to the family. On macOS 14 its own answers nothing where it needs
@@ -189,6 +211,7 @@ ANSWERED = {
 }
 # The first of the requests, which are pure to the last slot.
 REQUESTS = {"26": 469, "15": 465, "14": 451}
+AWDL_CLASSES = ("IO80211AWDLProtocol", "IO80211P2PInterface")
 AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", {"26": 505, "15": 500, "14": 485}
 
 
@@ -201,7 +224,7 @@ def main(argv):
     if argv[4:] not in ([], ["awdl"]) or len(argv) < 4 or argv[1] not in EXPECTED or argv[2] not in ("x86_64", "arm64e"):
         raise SystemExit(__doc__)
     release = argv[1]
-    expected = {n: e for n, e in EXPECTED[release].items() if n != AWDL or argv[4:]}
+    expected = {n: e for n, e in EXPECTED[release].items() if n not in AWDL_CLASSES or argv[4:]}
     here = on_arm64 if argv[2] == "arm64e" else lambda slot: slot
     with open(argv[3], encoding="utf-8") as file:
         recorded = json.load(file)
@@ -233,6 +256,8 @@ def main(argv):
             methods = [m.replace(f"{len(name)}{name}", f"{len(direct)}{direct}") for m in methods]
             name = direct
         for method in methods:
+            if argv[4:]:  # its classes have names of their own
+                name, method = "ReimsWlanDirect", method.replace("9ReimsWlan", "15ReimsWlanDirect")
             check(method in consumers.get(name, []), f"{name} leaves {method} to macOS")
     if AWDL in expected:
         requests = built.get(AWDL, {"slots": []})["slots"][here(AWDL_REQUESTS[release]):]

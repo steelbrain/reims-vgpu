@@ -11,6 +11,7 @@
 
 #include "ReimsWlan.hpp"
 
+#include "ReimsWlanAwdl.hpp"
 #include "ReimsWlanInterface.hpp"
 #include "RwlnBlocks.hpp"
 #include "RwlnBuild.hpp"
@@ -23,7 +24,6 @@
 #include <net/ethernet.h>
 #include <net/if.h>
 #include <string.h>
-#include <sys/errno.h>
 #include <sys/kpi_mbuf.h>
 #include <sys/sockio.h>
 
@@ -39,35 +39,23 @@ OSDefineMetaClassAndStructors(ReimsWlan, IO80211Controller)
 namespace {
 
 // On the device, the macOS the kext did not start on.
+#if RWLN_AWDL
+const char kRefused[] = "ReimsWlanAwdlUnknownKernel";
+#define RWLN_WITHOUT "AWDL" // the kext without it takes the device then
+#else
 const char kRefused[] = "ReimsWlanUnknownKernel";
+#define RWLN_WITHOUT "Wi-Fi"
+#endif
 constexpr uint32_t kSendDepth = 512;
 
 // The requests the controller answers itself, by their numbers.
 enum : int {
-	kCapabilities = 0x0c,
 	kPower = 0x13,
 	kDriverVersion = 0x2b,
 	kHardwareVersion = 0x2c,
 	kCountry = 0x33,
+	kMakeInterface = 0x5e,
 };
-
-// These releases take an answer as an errno: that there is no link, that it is busy, and so on.
-IOReturn errnoOf(IOReturn result)
-{
-	switch (static_cast<uint32_t>(result)) {
-	case static_cast<uint32_t>(kIOReturnSuccess):
-	case EIO: // after the last network of a scan
-		return result;
-	case static_cast<uint32_t>(kIOReturnBadArgument):
-		return EINVAL;
-	case static_cast<uint32_t>(kIOReturnNotReady):
-		return EBUSY;
-	case static_cast<uint32_t>(kIOReturnUnsupported):
-		return EOPNOTSUPP;
-	default:
-		return ENXIO;
-	}
-}
 
 IOReturn putVersion(void *data, const char *text)
 {
@@ -87,7 +75,7 @@ IOService *ReimsWlan::probe(IOService *provider, SInt32 *score)
 	if (!rwlnKernelKnown(version)) {
 		// In the registry too, where Graft's own refusals are.
 		provider->setProperty(kRefused, version);
-		IOLog("ReimsWlan: no Wi-Fi on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
+		IOLog("ReimsWlan: no " RWLN_WITHOUT " on this macOS, whose Wi-Fi classes the kext does not know: %s\n",
 		      version);
 		return nullptr;
 	}
@@ -149,6 +137,9 @@ void ReimsWlan::dropInterface()
 
 void ReimsWlan::stop(IOService *provider)
 {
+#if RWLN_AWDL
+	dropAwdl();
+#endif
 	device.stop();
 	dropInterface();
 	super::stop(provider);
@@ -269,7 +260,8 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 	void *const room = IOMallocZero(kRwlnBlockMax);
 	if (!room)
 		return ENOMEM;
-	const IOReturn result = rwlnInBlock(data, size, set, room, [this, number, set](void *own) {
+	// What sets something with an answer is copied both ways.
+	const IOReturn result = rwlnInBlock(data, size, set && !block->back, room, [this, number, set](void *own) {
 		return take(number, set, own);
 	});
 	if (!powerSet && interface && result != EOPNOTSUPP) // which refuse() lists
@@ -284,11 +276,23 @@ IOReturn ReimsWlan::apple80211Request(uint32_t command, int number, IO80211Inter
 IOReturn ReimsWlan::take(int number, bool set, void *data)
 {
 	switch (number) {
-	case kCapabilities:
+	case kRwlnCapabilities:
 		if (set)
 			break;
+#if RWLN_AWDL
+		rwlnPutCapabilities(data, device.awdlOffered(), device.awdlChannels());
+#else
 		rwlnPutCapabilities(data);
+#endif
 		return kIOReturnSuccess;
+#if RWLN_AWDL
+	case kMakeInterface: { // the address it is to have, its kind, and room for the name it got
+		auto *const bytes = static_cast<uint8_t *>(data);
+		if (!set || rwlnGet<uint32_t>(data, 0x0c) != ReimsWlanAwdl::kRole)
+			break;
+		return rwlnErrnoOf(makeAwdl(bytes + 4, reinterpret_cast<char *>(bytes) + 0x10, 15));
+	}
+#endif
 	case kDriverVersion:
 		return set ? EOPNOTSUPP : putVersion(data, "ReimsWlan " BUNDLE_VERSION);
 	case kHardwareVersion:
@@ -316,7 +320,7 @@ IOReturn ReimsWlan::take(int number, bool set, void *data)
 	default:
 		break;
 	}
-	return errnoOf(interface ? interface->answer(number, set, data) : kIOReturnNotReady);
+	return rwlnErrnoOf(interface ? interface->answer(number, set, data) : kIOReturnNotReady);
 }
 
 void ReimsWlan::refuse(int number, bool set)

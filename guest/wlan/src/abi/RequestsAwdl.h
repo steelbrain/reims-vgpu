@@ -4,8 +4,9 @@
 //
 // The requests macOS makes of an adapter's AWDL interface (IO80211AWDLProtocol.h): 63 on macOS 26.7
 // and 15.8, in the order of their slots, 507 to 569 on 26 and 502 to 564 on 15, counted from the
-// vtable's first word. macOS 14.8 has all of them but setAWDL_CONFIG, 487 to 548. AWDL is the link
-// between nearby Apple devices that AirDrop uses.
+// vtable's first word. macOS 14.8 has all of them but setAWDL_CONFIG, 487 to 548, and macOS 13 has
+// them by number, in RequestsAwdl13.h. AWDL is the link between nearby Apple devices that AirDrop
+// uses.
 //
 // RWLN_AWDL_REQUESTS lists them once, as RWLN_REQUESTS (Requests.h) does the station's. What
 // ReimsWlanAwdl does with each is its first word: ANSWER, a method of its own; ACCEPT, taken with
@@ -18,6 +19,7 @@
 
 #include "Release.h"
 
+#if RWLN_SKYWALK
 // clang-format off
 #if RWLN_MACOS >= 15
 #define RWLN_AWDL_CONFIG(X) X(ACCEPT, setAWDL_CONFIG, apple80211_awdl_config_request *)
@@ -89,6 +91,9 @@
 	RWLN_AWDL_CONFIG(X) /* 568 */ \
 	X(ACCEPT, setAWDL_RTG_PEER_STATS_CONFIG, apple80211_rtg_peer_stats_cfg *) /* 569 */
 // clang-format on
+#else
+#include "RequestsAwdl13.h"
+#endif
 
 #define RWLN_COUNT_AWDL_REQUEST(kind, method, argument) +1
 static constexpr unsigned kRwlnAwdlRequests = 0 RWLN_AWDL_REQUESTS(RWLN_COUNT_AWDL_REQUEST);
