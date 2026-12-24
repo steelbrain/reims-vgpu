@@ -26,8 +26,8 @@
 //! It crashes on a volume its disk service has not named yet, a race it loses where QEMU emulates
 //! the CPU (reims-restore's design.md has the measurements). There the waiter also reads the
 //! console of the guest's kernel from a buffer in QEMU's memory ([`CONSOLE`]), and where the
-//! kernel says the eraser crashed, it powers QEMU off and starts the first boot again, up to
-//! [`CRASHES_MAX`] in a row.
+//! kernel says the eraser crashed, it powers QEMU off and starts the first boot again, one of the
+//! tries a boot whose EACS failed is given too, counted and said as those are.
 //!
 //! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
 
@@ -36,8 +36,8 @@ use crate::paths;
 use crate::qmp;
 use crate::runtime::{self, StartExtras, Started};
 use crate::vm::Vm;
-use anyhow::{Result, bail};
-use reims_restore::pipeline::{Finish, GiveUp};
+use anyhow::{Result, anyhow, bail};
+use reims_restore::pipeline::{Finish, GiveUp, eraser_crashed};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -62,6 +62,14 @@ pub fn socket(vm: &Vm) -> PathBuf {
 /// first boot, which ends at the guest's reset, unlike an older reims-ctl's.
 pub fn waited_on(vm: &Vm) -> bool {
     std::fs::symlink_metadata(socket(vm)).is_ok()
+}
+
+/// Whether QEMU emulates `vm`'s first boot now with nothing waiting on it, as after the command or
+/// the interface that started it ended: QEMU answers on [`socket`], which it does for one client
+/// at a time. A start then waits on that boot itself, and reads what [`CONSOLE`] kept meanwhile.
+pub fn unwaited(vm: &Vm, host: Host) -> bool {
+    let free = || qmp::Qmp::connect(&socket(vm), Duration::from_secs(2)).is_ok();
+    emulated(vm, host) && left(vm) && free()
 }
 
 /// What a start says where the finish made the VM ready.
@@ -94,11 +102,7 @@ pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()
     }
     let done = match reims_restore::pipeline::finish_eacs(&vm.dir) {
         Ok(done) => done,
-        Err(e) if e.downcast_ref::<GiveUp>().is_some() => {
-            let name = vm.name();
-            bail!("{e} (reims-ctl delete {name}, then reims-ctl create {name} --ipsw)")
-        }
-        Err(e) => return Err(e.context(format!("finish {}'s first boot", vm.name()))),
+        Err(e) => return Err(unfinished(vm, e)),
     };
     match &done {
         Finish::Ready => {
@@ -111,12 +115,20 @@ pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()
     go(&done, progress)
 }
 
+/// `e`, an error of reims-restore's on `vm`'s first boot, with how to restore the VM again where it
+/// gives up.
+fn unfinished(vm: &Vm, e: anyhow::Error) -> anyhow::Error {
+    let name = vm.name();
+    if e.downcast_ref::<GiveUp>().is_some() {
+        anyhow!("{e} (reims-ctl delete {name}, then reims-ctl create {name} --ipsw)")
+    } else {
+        e.context(format!("finish {name}'s first boot"))
+    }
+}
+
 /// How many boots in a row may end with the guest's reset before EACS began (the finish found
 /// the first boot still to run) before [`wait`] stops starting the VM again.
 pub const EARLY_MAX: u32 = 3;
-
-/// How many boots in a row the eraser's crash may end before [`wait`] stops starting the VM again.
-pub const CRASHES_MAX: u32 = 10;
 
 /// The chardev of an emulated first boot's serial port ([`emulated`]): a buffer of
 /// [`CONSOLE_SIZE`] bytes in QEMU's memory, which keeps the newest, and which QMP's
@@ -176,7 +188,7 @@ pub fn wait_on(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Option<Started>> {
     let name = vm.name();
-    let (mut early, mut crashes) = (0, 0);
+    let mut early = 0;
     progress(&waiting(name));
     loop {
         let end = match boots.end(vm) {
@@ -187,21 +199,8 @@ pub fn wait_on(
             ),
         };
         match end.as_deref() {
-            Some(CRASHED) => {
-                crashes += 1;
-                if crashes >= CRASHES_MAX {
-                    bail!(
-                        "macOS's first boot crashed {CRASHES_MAX} times in a row before it made \
-                         its Data volume, so {name} was not started again: reims-ctl start \
-                         {name} tries again"
-                    );
-                }
-                progress(&crashed(crashes));
-            }
-            Some(reason @ ("guest-reset" | "guest-panic")) => {
-                crashes = 0;
-                progress(&ended_with(reason));
-            }
+            Some(CRASHED) => {}
+            Some(reason @ ("guest-reset" | "guest-panic")) => progress(&ended_with(reason)),
             Some(reason) => {
                 progress(&format!(
                     "its first boot ended before it finished ({}): reims-ctl start {name} \
@@ -217,11 +216,17 @@ pub fn wait_on(
             ),
         }
         boots.gone(vm)?;
+        let crash = end.as_deref() == Some(CRASHED);
         let started = boots.start(
             vm,
             &mut |done, progress| {
-                if crashes > 0 || !matches!(done, Finish::FirstBootLeft) {
+                if !matches!(done, Finish::FirstBootLeft) {
                     early = 0;
+                    return Ok(());
+                }
+                if crash {
+                    early = 0;
+                    progress(&eraser_crashed(&vm.dir).map_err(|e| unfinished(vm, e))?);
                     return Ok(());
                 }
                 early += 1;
@@ -275,16 +280,6 @@ fn started_again(name: &str, pid: i32) -> String {
 fn ended_with(reason: &str) -> String {
     let by = reason.trim_start_matches("guest-");
     format!("its first boot ended with the guest's {by} ({reason}): finishing the VM")
-}
-
-/// What a wait says where the eraser crashed for the `n`th time in a row, before the VM's next
-/// start.
-fn crashed(n: u32) -> String {
-    format!(
-        "macOS crashed before it made its Data volume, as it can where its CPU is emulated, and \
-         would stand still from here on ({n} of {CRASHES_MAX} such crashes in a row): starting \
-         its first boot again"
-    )
 }
 
 /// What ended a first boot, by its SHUTDOWN event's `reason` other than the guest's reset or
@@ -557,35 +552,86 @@ mod tests {
         assert!(e.ends_with("reims-ctl start t finishes the VM"), "{e}");
     }
 
-    /// A first boot whose eraser crashed is started again, each saying so and in how many it was,
-    /// and not counted as a reset before EACS began, which its disk looks like; the VM of
-    /// [`CRASHES_MAX`] in a row is not started again, and a boot the guest's reset ended starts
-    /// that count again.
+    /// A first boot whose eraser crashed is started again, said and counted as one whose EACS
+    /// failed (reims-restore's `eacs-tries`), and not as a reset before EACS began, which its disk
+    /// looks like. After the last try the VM is not started, and the error says how to restore it.
     #[test]
     fn a_first_boot_whose_eraser_crashed_is_started_again() {
-        let some = CRASHES_MAX as usize - 1;
-        let mut ends = vec![Some(CRASHED); some];
-        ends.push(Some("guest-reset"));
-        ends.extend(vec![Some(CRASHED); some + 1]);
-        let mut finishes = vec![Finish::FirstBootLeft; some];
-        finishes.push(Finish::BootAgain("again".into()));
-        finishes.extend(vec![Finish::FirstBootLeft; some]);
-        let mut fake = Fake {
-            ends,
-            finishes,
-            started: Vec::new(),
+        use reims_restore::pipeline::{EACS_MAX_TRIES, EACS_TRIES};
+        let dir = crate::testenv::SocketDir::new("crashed-first-boot");
+        let vm = Vm {
+            dir: dir.0.clone(),
+            ..vm()
         };
-        let (r, said) = run(&mut fake);
-        let e = r.unwrap_err();
-        assert!(
-            e.starts_with(&format!("macOS's first boot crashed {CRASHES_MAX} times")),
-            "{e}"
+        let mut run = |ends: Vec<Option<&'static str>>, finishes| {
+            let mut fake = Fake {
+                ends,
+                finishes,
+                started: Vec::new(),
+            };
+            let mut said = Vec::new();
+            let r = wait_on(&vm, &mut fake, &mut |s| said.push(s.to_string()));
+            (r.map_err(|e| format!("{e:#}")), said, fake.started.len())
+        };
+        let crash = Some(CRASHED);
+        let (r, said, _) = run(
+            vec![crash, crash, crash, Some("guest-reset")],
+            [vec![Finish::FirstBootLeft; 3], vec![Finish::Ready]].concat(),
         );
-        assert!(e.ends_with("reims-ctl start t tries again"), "{e}");
-        assert_eq!(fake.started.len(), 2 * some + 1);
-        let of = |n: u32| said.iter().filter(|s| **s == crashed(n)).count();
-        assert_eq!((of(1), of(CRASHES_MAX - 1)), (2, 2), "{said:?}");
-        assert!(!said.iter().any(|s| s.starts_with("it reset before")));
+        assert!(!r.unwrap().unwrap().first_boot);
+        let again = |n: u32| {
+            format!(
+                "macOS did not finish setting up its disk, as happens by chance: starting it \
+                 again (try {n} of {EACS_MAX_TRIES})"
+            )
+        };
+        assert_eq!(
+            said,
+            [
+                waiting("t"),
+                again(2),
+                started_again("t", 100),
+                again(3),
+                started_again("t", 101),
+                again(4),
+                started_again("t", 102),
+                ended_with("guest-reset"),
+            ]
+        );
+        std::fs::write(dir.0.join(EACS_TRIES), format!("{}\n", EACS_MAX_TRIES - 1)).unwrap();
+        let (r, _, started) = run(vec![crash], vec![Finish::FirstBootLeft]);
+        let e = r.unwrap_err();
+        assert!(e.contains("in 20 tries (the last crashed)"), "{e}");
+        assert!(e.contains("then reims-ctl create t --ipsw"), "{e}");
+        assert_eq!(started, 0);
+    }
+
+    /// A start waits on an emulated first boot that already runs where no other command does, and
+    /// on no other VM: not one past its first boot, nor one whose CPU the host runs, nor one with
+    /// no QEMU.
+    #[test]
+    fn a_start_waits_on_an_emulated_first_boot_that_nothing_waits_on() {
+        use crate::host::{Arch, Os};
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+        let dir = crate::testenv::SocketDir::new("unwaited");
+        let vm = Vm {
+            dir: dir.0.clone(),
+            ..vm()
+        };
+        let on = |os, arch| Host { os, arch };
+        let (linux, mac) = (on(Os::Linux, Arch::X86_64), on(Os::Mac, Arch::Aarch64));
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::write(vm.dir.join(f), "").unwrap();
+        }
+        assert!(!unwaited(&vm, linux), "no QEMU runs");
+        crate::testenv::one_client_qmp(&socket(&vm));
+        assert!(unwaited(&vm, linux));
+        assert!(!unwaited(&vm, mac));
+        let waiter = qmp::Qmp::connect(&socket(&vm), Duration::from_secs(5)).unwrap();
+        assert!(!unwaited(&vm, linux), "another command waits on it");
+        drop(waiter);
+        std::fs::remove_file(vm.dir.join(EACS_ISC)).unwrap();
+        assert!(!unwaited(&vm, linux), "its first boot is finished");
     }
 
     /// The wait on an emulated first boot reads the guest's console from QEMU's buffer at every

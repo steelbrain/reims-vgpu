@@ -2408,7 +2408,8 @@ fn stopping_at_interrupt<T>(stops: bool, create: impl FnOnce() -> T) -> T {
 
 /// Starts `vm` from the command line, saying its pid and its window; where QEMU runs an arm64
 /// VM's first boot, then waits on that boot and starts the VM again until it runs finished
-/// ([`crate::first_boot::wait`]), saying the same of that start.
+/// ([`crate::first_boot::wait`]), saying the same of that start. Where QEMU emulates that boot
+/// already and nothing waits on it ([`crate::first_boot::unwaited`]), it waits at once.
 fn start_and_wait(
     vm: &Vm,
     host: Host,
@@ -2436,9 +2437,14 @@ fn start_and_wait(
             println!("{}", emulated_line(name));
         }
     };
-    let started = runtime::start(vm, host, headless, extras, &mut say)?;
-    report(&started);
-    if started.first_boot
+    let first_boot = if crate::first_boot::unwaited(vm, host) {
+        true
+    } else {
+        let started = runtime::start(vm, host, headless, extras, &mut say)?;
+        report(&started);
+        started.first_boot
+    };
+    if first_boot
         && let Some(finished) = crate::first_boot::wait(vm, host, headless, extras, &mut say)?
     {
         report(&finished);

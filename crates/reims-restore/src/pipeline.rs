@@ -1051,6 +1051,33 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     }))
 }
 
+/// After a first boot whose eraser, the guest's program that runs EACS, crashed before it erased
+/// anything, which a reader of its console told: counts the boot in [`EACS_TRIES`], as a boot
+/// whose EACS failed is counted, for one more first boot of the disk as it is, and says so in the
+/// same words. After [`EACS_MAX_TRIES`] it gives up ([`GiveUp`]).
+///
+/// # Errors
+///
+/// The count can't be written, or it gives up.
+pub fn eraser_crashed(dir: &Path) -> Result<String> {
+    let tries = dir.join(EACS_TRIES);
+    let failed = count_at(&tries) + 1;
+    if failed >= EACS_MAX_TRIES {
+        return Err(GiveUp(format!(
+            "macOS's first boot did not make its Data volume in {EACS_MAX_TRIES} tries (the last \
+             crashed): restore the VM again"
+        ))
+        .into());
+    }
+    std::fs::write(&tries, format!("{failed}\n"))
+        .with_context(|| format!("write {}", tries.display()))?;
+    Ok(format!(
+        "macOS did not finish setting up its disk, as happens by chance: starting it again (try \
+         {} of {EACS_MAX_TRIES})",
+        failed + 1
+    ))
+}
+
 /// Writes the auxiliary storage `trimmed` as `aux.img.trimmed` and, behind VZ's header, as
 /// `aux.img`, each under a temporary name first.
 fn put_aux(dir: &Path, trimmed: &[u8]) -> Result<()> {
@@ -1738,6 +1765,27 @@ mod tests {
         assert_eq!(std::fs::read(d.join(DISK)).unwrap(), b"the restored disk");
         assert_eq!(std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(), "1\n");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Each first boot whose eraser crashed is one of the [`EACS_MAX_TRIES`] tries, those EACS
+    /// failed among them, and needs nothing put back; the last gives up.
+    #[test]
+    fn an_erasers_crash_counts_as_a_try() {
+        let dir = temp_dir();
+        let d = dir.as_path();
+        assert_eq!(
+            eraser_crashed(d).unwrap(),
+            "macOS did not finish setting up its disk, as happens by chance: starting it again \
+             (try 2 of 20)"
+        );
+        std::fs::write(d.join(EACS_TRIES), "17\n").unwrap();
+        assert!(eraser_crashed(d).unwrap().ends_with("(try 19 of 20)"));
+        assert!(eraser_crashed(d).unwrap().ends_with("(try 20 of 20)"));
+        let e = eraser_crashed(d).unwrap_err();
+        assert!(e.downcast_ref::<GiveUp>().is_some(), "{e}");
+        assert_eq!(std::fs::read_to_string(d.join(EACS_TRIES)).unwrap(), "19\n");
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 1);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// After [`EACS_MAX_TRIES`] first boots cut short, finishing leaves the VM as it is and
