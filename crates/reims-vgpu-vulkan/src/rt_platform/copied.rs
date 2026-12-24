@@ -712,6 +712,10 @@ impl TiledOver {
     }
 }
 
+/// Where a texture's bytes lie in its copy ([`texture_span`]): its buffer's offset in the copy's
+/// block, and the buffer's bytes from there.
+type Span = (u64, Range<u64>);
+
 /// A copy a command buffer uses, and the bytes of it its uses can read and can write ([`Used`]),
 /// as ranges of the copy's bytes from its first, which is its block's.
 #[derive(Clone)]
@@ -734,7 +738,7 @@ pub(super) struct CopyUse {
     named: Vec<Arc<Pending>>,
     /// The tiled textures over it that its uses only read, each once, and the bytes each takes
     /// ([`texture_span`]), which join `reads` at the commit where it owes a take ([`Used::take`]).
-    tiled: Vec<(Arc<TiledOver>, Option<(u64, Range<u64>)>)>,
+    tiled: Vec<(Arc<TiledOver>, Option<Span>)>,
 }
 
 impl CopyUse {
@@ -970,7 +974,7 @@ impl Used {
 
     /// The command buffer reads, or writes where `writes`, the bytes `span` names of `copied`,
     /// its range from its offset ([`Self::add_ranges`]); every byte where `span` is `None`.
-    fn add_span(&self, copied: &Arc<Copied>, writes: bool, span: Option<(u64, Range<u64>)>) {
+    fn add_span(&self, copied: &Arc<Copied>, writes: bool, span: Option<Span>) {
         match span {
             Some((offset, range)) => {
                 self.add_ranges(copied, writes, offset, std::iter::once(range));
@@ -1068,7 +1072,7 @@ impl Used {
     }
 
     /// The bytes of its copy `texture` lies over ([`texture_span`]).
-    fn span_of(texture: &super::texture::RtTexture) -> Option<(u64, Range<u64>)> {
+    fn span_of(texture: &super::texture::RtTexture) -> Option<Span> {
         let over = texture.over().and_then(|(buffer, bytes)| {
             let buffer = buffer.upgrade()?;
             Some((buffer.rt().offset(), buffer.byte_length(), bytes))
@@ -1922,10 +1926,7 @@ impl Copied {
 /// the buffer where the texture is rt's texture over both planes of a surface (`two_plane`),
 /// whose bytes `over` names plane 0's of, or where it lies over none of them. `None` where it
 /// lies over no buffer that lives, whose use reaches the whole of the copy.
-fn texture_span(
-    over: Option<(u64, u64, &Range<u64>)>,
-    two_plane: bool,
-) -> Option<(u64, Range<u64>)> {
+fn texture_span(over: Option<(u64, u64, &Range<u64>)>, two_plane: bool) -> Option<Span> {
     let (buf_offset, buf_len, range) = over?;
     let span = if two_plane || range.is_empty() {
         0..buf_len
