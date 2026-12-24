@@ -52,6 +52,11 @@ int main()
 	check(rwlnAwdlBlock(0x04, true)->bare && !rwlnAwdlBlock(0x04, false),
 	      "a channel of awdl0's is taken unread, and none is told");
 	check(!rwlnAwdlBlock(0x14, true) && !rwlnAwdlBlock(0x5e, true), "nothing of the station's is awdl0's");
+	for (const int number : {0x0c, 0x2b, 0x2c})
+		check(rwlnAwdlAsksAdapter(number, false) && !rwlnAwdlAsksAdapter(number, true) &&
+		          rwlnBlock(number, false) && !rwlnAwdlBlock(number, false),
+		      "awdl0 is asked for the adapter's versions, which the station's block has");
+	check(!rwlnAwdlAsksAdapter(0x01, false) && !rwlnAwdlAsksAdapter(0x13, false), "and for nothing else");
 	check((rwlnBlock(0x5e, true) != nullptr) == (RWLN_AWDL != 0), "an interface is made with AWDL alone");
 
 	check(rwlnInKernel(reinterpret_cast<void *>(0xffffffba71737c78)) &&

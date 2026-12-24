@@ -91,6 +91,12 @@ static constexpr RwlnBlock kRwlnAwdlBlocks[] = {
     RWLN_AWDL_NUMBERED(RWLN_BLOCK)
 #undef RWLN_BLOCK
 };
+// What the adapter itself is asked by way of awdl0, and answers as for the station: what it can do,
+// and the versions. macOS 11's airportd leaves an interface down whose driver has no version.
+inline bool rwlnAwdlAsksAdapter(int number, bool set)
+{
+	return !set && (number == 0x0c || number == 0x2b || number == 0x2c);
+}
 inline const RwlnBlock *rwlnAwdlBlock(int number, bool set)
 {
 	for (const RwlnBlock &block : kRwlnAwdlBlocks)

@@ -158,7 +158,7 @@ IOReturn ReimsWlan::apple80211VirtualRequest(uint32_t command, int number,
 {
 	const bool set = (command & 0xff) == 200;
 	auto *const of = OSDynamicCast(ReimsWlanAwdl, which);
-	const bool station = number == kRwlnCapabilities && !set; // the adapter's own answer
+	const bool station = rwlnAwdlAsksAdapter(number, set);
 	const RwlnBlock *const block = station ? rwlnBlock(number, set) : rwlnAwdlBlock(number, set);
 	if (!of || !block) {
 		if (of)
@@ -171,8 +171,9 @@ IOReturn ReimsWlan::apple80211VirtualRequest(uint32_t command, int number,
 		of->refuse(number, set);
 		return EFAULT;
 	}
-	// The family asks what the adapter can do as it makes the interface, with a block on its stack.
-	const size_t size = station ? kRwlnCapabilitiesTold : set ? block->set : block->get;
+	// The family asks what the adapter can do as it makes the interface, with a block on its stack
+	// that is shorter than the station's.
+	const size_t size = number == kRwlnCapabilities ? kRwlnCapabilitiesTold : set ? block->set : block->get;
 	void *const room = IOMallocZero(kRwlnBlockMax);
 	if (!room)
 		return ENOMEM;
