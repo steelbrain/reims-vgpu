@@ -253,6 +253,34 @@ mod unix {
                 ),
             );
         }
+        // Once a node was heard, a group's data goes to it by its own address.
+        for number in 0..5 {
+            two.say(&Order::Send {
+                number,
+                one: false,
+                bytes: write_action(Address::ALL, TWO, &body),
+            });
+        }
+        all(&mut one, Duration::from_millis(300));
+        all(&mut two, Duration::from_millis(100));
+        let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
+        one.say(&Order::Send {
+            number: 0,
+            one: false,
+            bytes: write_data(group, ONE, 9, &[0x60; 90]),
+        });
+        let mine = outcomes(&all(&mut one, second));
+        let copy = write_data(TWO, ONE, 9, &[0x60; 90]);
+        let came = all(&mut two, Duration::from_millis(100));
+        let came = came.iter().filter(|r| match r {
+            Report::Heard { bytes: b, .. } => b[4..10] == copy[4..10] && b[24..] == copy[24..],
+            _ => false,
+        });
+        let came = came.count();
+        said.is(
+            mine == (1, 0) && came == 1,
+            &format!("a group's data to a node that was heard: (went, not) {mine:?}, {came} came"),
+        );
         // More nodes than the card is told of at once, and then the first of them again.
         let mut send = |number: u64, to: Address| {
             one.say(&Order::Send {

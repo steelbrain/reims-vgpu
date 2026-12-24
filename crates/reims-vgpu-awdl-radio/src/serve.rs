@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use reims_vgpu_awdl::Address;
+use reims_vgpu_awdl::frame::copy_for;
 use reims_vgpu_awdl::sequence::Slots;
 use reims_vgpu_awdl::service::{Channels, Inbox, LONGEST, Order, Plan, Report};
 use reims_vgpu_awdl::template::Served;
@@ -569,6 +570,21 @@ impl Service {
             );
             return false;
         };
+        // A group's data goes to each node near. Where there is none, or the card has no time for
+        // them, it goes as it is.
+        let near = if one { Vec::new() } else { radio.near.now(now) };
+        let mut copied = false;
+        for node in near {
+            let Some(copy) = copy_for(&bytes, node) else {
+                break;
+            };
+            copied |= radio.share.take(gate::airtime(copy.len()), now)
+                && radio.know(node, now).is_ok()
+                && self.given.packets.send(&radiotap::write(&copy, false));
+        }
+        if copied {
+            return true;
+        }
         let room = !one || radio.flights.room(now);
         if !room || !radio.share.take(gate::airtime(bytes.len()), now) {
             count(
@@ -620,6 +636,9 @@ impl Service {
                 if got.frame.len() > LONGEST.saturating_sub(16) {
                     count(&mut self.counts.long, "frames longer than the link has");
                     continue;
+                }
+                if let Some(from) = from.and_then(|a| a.try_into().ok()) {
+                    radio.near.heard(Address(from), got.signal, now);
                 }
                 Report::Heard {
                     ago: got.time.map_or(0, |time| radio.stamp.ago(time, now)),

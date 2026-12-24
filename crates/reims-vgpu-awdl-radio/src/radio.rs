@@ -9,6 +9,7 @@ use crate::card::{Card, Interface, STATION, keeps};
 use crate::flights::Flights;
 use crate::gate::Share;
 use crate::kernel::Wifi;
+use crate::near::Near;
 use crate::packet::Packets;
 use crate::stamp::Stamp;
 
@@ -53,6 +54,8 @@ pub struct Radio {
     /// The guest's address, which both have.
     pub address: Address,
     known: Vec<Known>,
+    /// The nodes heard of late.
+    pub near: Near,
     /// The frames the card has.
     pub flights: Flights,
     /// The guest's share of the air.
@@ -95,6 +98,7 @@ impl Radio {
             listener,
             address,
             known: Vec::new(),
+            near: Near::default(),
             flights: Flights::default(),
             share: Share::default(),
             stamp: Stamp::default(),

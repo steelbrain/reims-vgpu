@@ -1,0 +1,84 @@
+//! The nodes heard of late, each of which gets a group's data as a copy of its own: some cards
+//! send no data for a group, and a copy for one node is acknowledged, and sent again where it
+//! isn't.
+
+use reims_vgpu_awdl::Address;
+
+/// The most nodes that get copies: those heard the loudest, which are the nearest.
+const MOST: usize = 8;
+/// The most nodes kept.
+const KEPT: usize = 64;
+/// How long after it was last heard a node counts as near, in microseconds. Each says something
+/// several times a second.
+const LATELY: u64 = 5_000_000;
+
+struct Node {
+    address: Address,
+    signal: i8,
+    heard: u64,
+}
+
+/// The nodes.
+#[derive(Default)]
+pub struct Near(Vec<Node>);
+
+impl Near {
+    /// A frame of the link's came from `address` at `now`, with a signal in dBm where the card
+    /// says one.
+    pub fn heard(&mut self, address: Address, signal: Option<i8>, now: u64) {
+        if !address.is_one_node() {
+            return;
+        }
+        let signal = signal.unwrap_or(i8::MIN);
+        if let Some(n) = self.0.iter_mut().find(|n| n.address == address) {
+            (n.signal, n.heard) = (signal, now);
+            return;
+        }
+        if self.0.len() >= KEPT {
+            let nodes = self.0.iter().enumerate();
+            if let Some((oldest, _)) = nodes.min_by_key(|(_, n)| n.heard) {
+                self.0.swap_remove(oldest);
+            }
+        }
+        self.0.push(Node {
+            address,
+            signal,
+            heard: now,
+        });
+    }
+
+    /// Those that get copies at `now`, the loudest first.
+    pub fn now(&mut self, now: u64) -> Vec<Address> {
+        self.0.retain(|n| now.saturating_sub(n.heard) < LATELY);
+        self.0.sort_by_key(|n| std::cmp::Reverse(n.signal));
+        self.0.iter().take(MOST).map(|n| n.address).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(n: u8) -> Address {
+        Address([2, 0, 0, 0, 0, n])
+    }
+
+    #[test]
+    fn the_loudest_of_those_heard_lately_get_copies() {
+        let mut near = Near::default();
+        assert_eq!(near.now(0), []);
+        near.heard(node(1), Some(-70), 0);
+        near.heard(node(2), Some(-40), 1);
+        near.heard(node(3), None, 2);
+        near.heard(Address::ALL, Some(-10), 2);
+        assert_eq!(near.now(3), [node(2), node(1), node(3)]);
+        near.heard(node(1), Some(-30), 4);
+        assert_eq!(near.now(4), [node(1), node(2), node(3)]);
+        assert_eq!(near.now(LATELY + 1), [node(1), node(3)]);
+        for n in 10..200 {
+            near.heard(node(n), Some(-50), LATELY + u64::from(n));
+        }
+        assert_eq!(near.0.len(), KEPT);
+        assert_eq!(near.now(LATELY + 200).len(), MOST);
+    }
+}

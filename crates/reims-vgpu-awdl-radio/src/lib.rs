@@ -7,6 +7,9 @@
 //! - each node the guest writes to, made known to the card first, as some cards' drivers send
 //!   nothing to a node they don't know without a complaint in the kernel's log.
 //!
+//! **Data for a group** goes to each node near as a copy for it alone ([`near`]), as some cards send
+//! none for a group. Action frames for all go as they are.
+//!
 //! **Giving it back.** Both interfaces belong to the service's own netlink socket, and the kernel
 //! deletes them as that socket closes, whatever ended the process (net/wireless/nl80211.c,
 //! `nl80211_netlink_notify`). They hold every change the service makes, so nothing outlives it.
@@ -46,6 +49,7 @@ pub mod host;
 #[cfg(target_os = "linux")]
 pub mod kernel;
 pub mod memory;
+pub mod near;
 #[cfg(target_os = "linux")]
 pub mod netlink;
 #[cfg(target_os = "linux")]
