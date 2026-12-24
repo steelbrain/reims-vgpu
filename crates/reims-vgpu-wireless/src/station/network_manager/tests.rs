@@ -1271,6 +1271,22 @@ fn an_end_by_the_hosts_user_is_told_apart_from_a_loss() {
     assert_eq!(played.reports(), ["down", "left"]);
 }
 
+/// NetworkManager sends the state as a property first (`_set_state_full`).
+#[test]
+fn an_end_is_told_before_its_reason_whatever_comes_first() {
+    for reason in [39, 60] {
+        let mut played = Played::on(true);
+        played.reports();
+        let args = [Arg::Word(110), Arg::Word(100), Arg::Word(reason)];
+        played.signal(RADIO, DEVICE, "StateChanged", &args);
+        assert_eq!(played.reports(), ["down", "left"], "reason {reason}");
+        let pair = Arg::Pair(110, reason);
+        played.change(RADIO, DEVICE, &[("StateReason", pair)]);
+        played.change(RADIO, DEVICE, &[("State", Arg::Word(110))]);
+        assert_eq!(played.reports(), [""; 0], "reason {reason}");
+    }
+}
+
 #[test]
 fn a_network_the_hosts_user_chooses_is_not_taken_from_them_by_a_join() {
     let mut played = Played::on(true);

@@ -615,7 +615,12 @@ impl Follower {
             }
             (Some(DEVICE), "StateChanged", Some(state), _) if self.radio.as_ref() == Some(path) => {
                 let reason = args.next().and_then(|reason| reason.number());
-                self.device_is(state.number().unwrap_or(0), reason.unwrap_or(0), now);
+                let number = state.number().unwrap_or(0);
+                // NetworkManager sends the property first, and the station goes by that order: a
+                // connection's end comes before what is said of it.
+                self.objects.set(path, DEVICE, "State", state);
+                self.look(now);
+                self.device_is(number, reason.unwrap_or(0), now);
             }
             _ => {}
         }

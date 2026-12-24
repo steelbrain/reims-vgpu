@@ -66,6 +66,15 @@ impl Objects {
         }
     }
 
+    /// The new value of one property.
+    pub(super) fn set(&mut self, path: &str, interface: &str, name: &str, value: Value) {
+        if let Some(object) = self.0.get_mut(path)
+            && let Some(properties) = object.get_mut(interface)
+        {
+            properties.insert(name.to_owned(), value);
+        }
+    }
+
     pub(super) fn has(&self, path: &str, interface: &str) -> bool {
         self.0.get(path).is_some_and(|o| o.contains_key(interface))
     }
