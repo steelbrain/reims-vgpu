@@ -55,7 +55,7 @@ int main()
 	check(rwlnKernelKnown("root:xnu-8020.240.18.709.2~1/RELEASE_X86_64") == (RWLN_MACOS == 12),
 	      "macOS 12.7.6");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.700.19~2/RELEASE_X86_64"), "macOS 26.7.1");
-	check(!rwlnKernelKnown("root:xnu-12377.161.15.702.13~1/RELEASE_X86_64"), "macOS 26.7.3");
+	check(!rwlnKernelKnown("root:xnu-12377.161.15.702.13~1/RELEASE_X86_64"), "a 26.7 of a build we have not seen");
 	check(rwlnKernelKnown("root:xnu-12377.161.15.702.20~3/RELEASE_X86_64") == (RWLN_MACOS == 26 && !RWLN_AWDL),
 	      "macOS 26.7.5");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.701.48~21/RELEASE_X86_64"), "a longer build number");

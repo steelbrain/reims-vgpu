@@ -619,8 +619,8 @@ fn a_macos_without_a_driver_is_named() {
     let (x86, arm64) = (Profile::Q35X86_64, Profile::VmappleArm64);
     let says = |profile, versions: &[&str]| no_driver(profile, Some(&held(versions)));
     assert_eq!(
-        says(x86, &["26.7.3"]).unwrap(),
-        "No Wi-Fi in macOS 26.7.3: we have no driver for its Wi-Fi card yet, so the VM stays online \
+        says(x86, &["26.5.1"]).unwrap(),
+        "No Wi-Fi in macOS 26.5.1: we have no driver for its Wi-Fi card yet, so the VM stays online \
          over its wired network. Wi-Fi works in macOS 26.7.5: update macOS in the VM"
     );
     assert_eq!(
@@ -651,6 +651,8 @@ fn a_macos_without_a_driver_is_named() {
     assert_eq!(no_driver(x86, Some(&[build("14.8.10", "23J643")])), None);
     assert_eq!(no_driver(x86, Some(&[build("15.8.3", "24H241")])), None);
     assert_eq!(no_driver(x86, Some(&[build("15.8.4", "24H326")])), None);
+    assert_eq!(no_driver(x86, Some(&[build("26.7.3", "25G342")])), None);
+    assert_eq!(no_driver(x86, Some(&[build("26.7.4", "25G429")])), None);
     assert_eq!(no_driver(x86, Some(&[build("11.7.10", "20G1427")])), None);
     let another = no_driver(x86, Some(&[build("26.7.2", "25G999")])).unwrap();
     assert!(another.starts_with("No Wi-Fi in macOS 26.7.2 (25G999): we have"));
