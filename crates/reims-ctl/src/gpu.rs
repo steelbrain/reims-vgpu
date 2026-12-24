@@ -1104,7 +1104,7 @@ mod tests {
         assert_eq!(icd_files(), installed_icd_files());
         assert_eq!(named_note(), None);
         env.set("VK_ICD_FILENAMES", &one);
-        assert_eq!(icd_files(), [one.clone()]);
+        assert_eq!(icd_files(), std::slice::from_ref(&one));
         let named = std::env::join_paths([&one, &dir]).unwrap();
         env.set("VK_DRIVER_FILES", &named);
         let both = [one, dir.join("a.json"), dir.join("b.json")];
