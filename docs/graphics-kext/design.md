@@ -5493,17 +5493,24 @@ guest keeps it only as the fallback, counted by why.
   default level where a copy was made in that minute, and the first of each
   reason logged at the default level with the surface's format and shape
   (`rgfxIOSurfaceSetCacheEvery`). A plane goes in place where its offset and
-  rows are multiples of 16 bytes rather than of the host's linear texture
-  alignment: the host's textures over it are views of images it fills from
-  the plane's place and pitch in the cache and writes back there, by copies
-  that address them in texels of the view's format, and 16 bytes is the
-  largest texel of a format of texels (`kShapeCopyAlign`).
+  rows are multiples of 4 bytes, of its own element and of the texel of the
+  texture that makes the view, rather than of the host's linear texture
+  alignment (`copyMultiple`): the host's textures over it are views of images
+  it fills from the plane's place and pitch in the cache and writes back
+  there, by copies that address them in texels of the view's format, and a
+  copy's place in a buffer is a multiple of 4 on a queue that only copies
+  (`kShapeCopyAlign`). Rows with no padding lie so: a HEIC's pictures 356
+  across, decoded at 356 bytes a row. A later texture of a larger texel that
+  the rows in place are not whole numbers of is nil, logged. The buffer over
+  a copy names no GPU address, as one over a surface in place names none: the
+  host would not keep it, so the textures over either answer 0.
 - **What the guest sees.** No Metal answer changes: a texture over a surface
   is in place or over a copy, as before. A process's surface whose block the
   kext refused uncacheable or uncached is a copy where it lay in place
   uncached before; on the host that offers the bit, the host refused such a
-  block's pages all the same. A surface whose planes lie at multiples of 16
-  bytes but not of the host's alignment is in place where it was a copy.
+  block's pages all the same. A surface whose planes lie at multiples of 4
+  bytes and of their elements but not of the host's alignment is in place
+  where it was a copy.
 - **The host.** It makes no view of a surface's pages, nor a buffer over
   them, for a block named cached: each fill and download of the cache goes
   through Shared pieces that the host's CPU fills from the pages, or empties

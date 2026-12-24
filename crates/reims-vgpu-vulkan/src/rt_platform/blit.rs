@@ -1462,6 +1462,73 @@ mod tests {
         assert_eq!((counted(gap), counted(unbuilt)), (before.0, before.1 + 1));
     }
 
+    /// The planes of a surface whose rows have no padding go into textures and out of them byte for
+    /// byte, as the host fills and writes back the textures over its device cache (design.md,
+    /// "Every surface cached"): a `420v` surface of 356 x 356, its rows 356 bytes apart, no
+    /// multiple of 16.
+    #[test]
+    fn unpadded_planes_copy_in_and_out_on_vulkan() {
+        const SIDE: u64 = 356;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let luma = SIDE * SIDE;
+        let length = luma + luma / 2;
+        let bytes: Vec<u8> = (0..length)
+            .map(|at| at.to_le_bytes()[0] ^ (at / SIDE).to_le_bytes()[0])
+            .collect();
+        let buffer = |bytes: &[u8]| {
+            let made = device.new_buffer_of_length(length, 0).expect("a buffer");
+            write(&made, bytes);
+            made
+        };
+        let (cache, out) = (buffer(&bytes), buffer(&vec![0; length.to_usize()]));
+        // `R8Unorm` over plane 0, `RG8Unorm` over plane 1: ShaderRead, Private.
+        let planes = [(10, SIDE, 0), (30, SIDE / 2, luma)].map(|(format, side, offset)| {
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                pixel_format: format,
+                width: side,
+                height: side,
+                usage: 1,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            (made.expect("a texture"), side, offset)
+        });
+        let mut cmds = Vec::new();
+        for (texture, side, offset) in &planes {
+            let (size, origin) = (MtlSize::new(*side, *side, 1), MtlOrigin::default());
+            cmds.push(BlitCmd::CopyBufferToTexture {
+                source_buffer: Some(&cache),
+                source_offset: *offset,
+                source_bytes_per_row: SIDE,
+                source_bytes_per_image: SIDE * side,
+                source_size: size,
+                destination_texture: Some(texture),
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: origin,
+                options: None,
+            });
+            cmds.push(BlitCmd::CopyTextureToBuffer {
+                source_texture: Some(texture),
+                source_slice: 0,
+                source_level: 0,
+                source_origin: origin,
+                source_size: size,
+                destination_buffer: Some(&out),
+                destination_offset: *offset,
+                destination_bytes_per_row: SIDE,
+                destination_bytes_per_image: SIDE * side,
+                options: None,
+            });
+        }
+        assert_eq!(blit(&queue, cmds), CommandBufferStatus::COMPLETED);
+        let back = read(&out, length.to_usize());
+        let wrong = (back.iter().zip(&bytes)).position(|(b, a)| b != a);
+        assert_eq!(wrong, None, "the first byte that differs");
+    }
+
     /// Blits on the GPU the test holds: buffer fills, a pattern of one byte value among them,
     /// and copies, one at an offset and a size that are not multiples of 4, which Metal copies;
     /// a buffer to a texture and back, a region of it to another texture, through the plain and

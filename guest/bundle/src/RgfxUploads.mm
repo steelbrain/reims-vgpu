@@ -356,6 +356,7 @@ const char *RgfxCopyReserve::make()
 	                                                  regionOffset:m_block.offset
 	                                                        length:kSize
 	                                                       options:MTLResourceStorageModeShared
+	                                                   deallocator:nil
 	                                                        device:m_device
 	                                                    serializer:m_serializer];
 	if (buffer == nil)

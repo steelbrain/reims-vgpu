@@ -167,8 +167,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// A texture of shape `descriptor` over plane `plane` of `surface`, over the plane's GPU
 /// view, taken on first use: the surface's pages in place, else a copy in its shared block or a
 /// block of this process's own in `region`, synced from the surface's pages. Nil when the
-/// surface has no such plane, its plane has no CPU mapping, the region has no room, or no
-/// texture resource id is left. The device's creator first ends the process where Metal does
+/// surface has no such plane, its plane has no CPU mapping, the region has no room, the view lies
+/// in place and the plane's rows are not whole texels of the descriptor's format, or no texture
+/// resource id is left. The device's creator first ends the process where Metal does
 /// (rgfxEndAtInvalidSurfaceTexture). A block-compressed texture is made as any other, its row j
 /// of blocks at the plane's row j, as the AMD 5300M and the Intel 630 make one wherever its rows
 /// fit (oracle_surftex, Q20).

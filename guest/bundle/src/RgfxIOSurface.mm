@@ -43,13 +43,13 @@ const uint64_t kShadowRowAlign = 256;
 /// place.
 const uint64_t kSurfacePage = 0x1000;
 
-/// What a plane's offset and rows in place are a multiple of where the device caches every
-/// surface in place (gCacheEvery): no host texture lies over the pages then, each a view of an
-/// image the host fills from the plane's place and pitch in the cache, and writes back there, by
-/// copies that address them in texels of the view's format (design.md, "Every surface cached").
-/// 16 bytes, the largest texel of a format of texels (RGBA32Float's), so every view's copies
-/// address the plane whatever format of texels a view of it takes.
-const uint64_t kShapeCopyAlign = 16;
+/// The least a plane's offset and rows in place are a multiple of where the device caches every
+/// surface in place (copyMultiple): 4 bytes, which Vulkan asks of a copy's place in a buffer on a
+/// queue that neither draws nor computes.
+const uint64_t kShapeCopyAlign = 4;
+
+/// The bytes of the largest texel of a format of texels (RGBA32Float's).
+const uint64_t kTexelMost = 16;
 
 uint64_t alignUp(uint64_t v, uint64_t a)
 {
@@ -123,6 +123,30 @@ bool cpuSpan(MTLPixelFormat format, const PlaneShape &s, MTLRegion region,
 	return true;
 }
 
+/// The bytes of a texel of `format`, or of a block of a compressed one, which the copies of a view
+/// of it address its plane in; 1 for a format rgfxPixelFormatBlock gives none, whose texels are
+/// its plane's elements (the two-plane formats).
+uint64_t viewTexel(MTLPixelFormat format)
+{
+	RgfxFormatBlock b = {};
+	return rgfxPixelFormatBlock(static_cast<uint32_t>(format), &b) ? b.bytes : 1;
+}
+
+/// What the offset and rows of a plane of shape `s` are a multiple of, for a view of `texel` bytes
+/// a texel (viewTexel) to lie in place where the device caches every surface in place
+/// (gCacheEvery). No host texture lies over the pages then: each is a view of an image the host
+/// fills from the plane's place and pitch in the cache, and writes back there, by copies that
+/// address them in the view's texels (design.md, "Every surface cached"). So a multiple of the
+/// view's texel, of the plane's own element (the power of two it is a multiple of; one of no
+/// size counts as the largest texel), and of kShapeCopyAlign. CoreVideo lays a buffer's rows out
+/// at any multiple its maker names: ImageIO's HEIC pictures 356 across lie at rows of 356 bytes.
+uint64_t copyMultiple(const PlaneShape &s, uint64_t texel)
+{
+	const uint64_t e = s.bytesPerElement;
+	const uint64_t element = e == 0 ? kTexelMost : std::min(e & (~e + 1), kTexelMost);
+	return std::max({texel, element, kShapeCopyAlign});
+}
+
 /// The CPU address of plane `plane` of `s` in this process (null when unmapped).
 uint8_t *planeBase(IOSurfaceRef s, size_t plane)
 {
@@ -154,14 +178,15 @@ std::string format(const char *fmt, ...)
 /// The planes of `s` where its own memory holds them, for its GPU view in place: each at its
 /// offset from the surface's base (CoreVideo's planar buffers start plane 0 past a header), with
 /// its own rows. False, saying why in `*why`, where the host's textures cannot lie over them: the
-/// base is not a page's, a plane's offset or rows are not a multiple of `align` (0: none known;
-/// the host's linear texture alignment, or kShapeCopyAlign where every surface is cached), or a
-/// plane passes the allocation.
-bool placeInPlace(IOSurfaceRef s, std::vector<ShadowPlane> *planes, uint64_t align,
-                  std::string *why)
+/// base is not a page's, a plane's offset or rows are not a multiple of `align`, the host's linear
+/// texture alignment (0: none known), or where every surface is cached (`every`) of what the
+/// host's copies address them in (copyMultiple), for plane `viewed` in a view's `texel` bytes, or
+/// a plane passes the allocation.
+bool placeInPlace(IOSurfaceRef s, std::vector<ShadowPlane> *planes, uint64_t align, bool every,
+                  size_t viewed, uint64_t texel, std::string *why)
 {
 	uintptr_t base = reinterpret_cast<uintptr_t>(IOSurfaceGetBaseAddress(s));
-	if (align == 0) {
+	if (align == 0 && !every) {
 		*why = "the host's linear texture alignment is not known";
 		return false;
 	}
@@ -179,11 +204,12 @@ bool placeInPlace(IOSurfaceRef s, std::vector<ShadowPlane> *planes, uint64_t ali
 		}
 		p.offset = at - base;
 		p.pitch = p.shape.rowBytes;
-		if (p.offset % align != 0 || p.pitch % align != 0) {
+		const uint64_t of = every ? copyMultiple(p.shape, k == viewed ? texel : 1) : align;
+		if (p.offset % of != 0 || p.pitch % of != 0) {
 			*why = format("plane %zu's offset %llu or rows of %llu bytes are not a multiple of "
 			              "the host's %llu",
 			              k, (unsigned long long)p.offset, (unsigned long long)p.pitch,
-			              (unsigned long long)align);
+			              (unsigned long long)of);
 			return false;
 		}
 		if (p.offset > alloc || p.pitch * p.shape.rows > alloc - p.offset) {
@@ -1243,9 +1269,11 @@ void logStaleView(const RgfxSurfaceShadow &view, IOSurfaceRef asked, const char 
 	            fourCharacters(IOSurfaceGetPixelFormat(asked)).c_str());
 }
 
-/// The process's GPU view of every plane of `surface`, made (and, a copy, synced) on first use.
-std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *region,
-                                             id<MTLDevice> device, RgfxSerializer *serializer)
+/// The process's GPU view of every plane of `surface`, made (and, a copy, synced) on first use,
+/// for a texture over plane `viewed` of `texel` bytes a texel (viewTexel).
+std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, size_t viewed, uint64_t texel,
+                                             RgfxRegion *region, id<MTLDevice> device,
+                                             RgfxSerializer *serializer)
 {
 	// Every holder lays a copy out alike, from the surface's shape alone: each plane's rows in
 	// plane order, then the header, then the writers.
@@ -1329,10 +1357,8 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 	if (!region->hasSurfacePages()) {
 		countCopy(kRgfxSurfaceCopiedUnsupported, surface);
 		notInPlace = "the device uses no surface in place";
-	} else if (!placeInPlace(surface, &own,
-	                         gCacheEvery.load(std::memory_order_relaxed)
-	                             ? kShapeCopyAlign
-	                             : region->surfacePagesAlignment(),
+	} else if (!placeInPlace(surface, &own, region->surfacePagesAlignment(),
+	                         gCacheEvery.load(std::memory_order_relaxed), viewed, texel,
 	                         &notInPlace)) {
 		countCopy(kRgfxSurfaceCopiedAlignment, surface);
 	} else {
@@ -1459,13 +1485,15 @@ std::shared_ptr<RgfxSurfaceShadow> shadowFor(IOSurfaceRef surface, RgfxRegion *r
 		                                                         device:device
 		                                                     serializer:serializer];
 	} else {
-		shadow->buffer = [RgfxBuffer bufferOverHostMemoryWithContents:shadow->copy()
-		                                                regionOffset:offset
-		                                                      length:shadow->block.size
-		                                                     options:MTLResourceStorageModeShared
-		                                                 deallocator:letGo
-		                                                      device:device
-		                                                  serializer:serializer];
+		// At the host's own GPU address, as over the pages: the host keeps no address the guest
+		// picks for a buffer over such a block, so the copy's textures answer none.
+		shadow->buffer = [RgfxBuffer bufferOverRegionAtHostAddress:shadow->copy()
+		                                             regionOffset:offset
+		                                                   length:shadow->block.size
+		                                                  options:MTLResourceStorageModeShared
+		                                              deallocator:letGo
+		                                                   device:device
+		                                               serializer:serializer];
 	}
 	if (shadow->buffer == nil) {
 		logNoTexture(surface, "buffer",
@@ -1812,7 +1840,9 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 		return nil;
 	}
 	// shadowFor logs why it made no view.
-	std::shared_ptr<RgfxSurfaceShadow> shadow = shadowFor(surface, region, device, serializer);
+	const uint64_t texel = viewTexel(descriptor.pixelFormat);
+	std::shared_ptr<RgfxSurfaceShadow> shadow =
+	    shadowFor(surface, plane, texel, region, device, serializer);
 	if (shadow == nullptr) {
 		return nil;
 	}
@@ -1821,7 +1851,7 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	// one, once; one that still does not lay out the surface's planes makes no texture.
 	if (!describes(*shadow, surface)) {
 		logStaleView(*shadow, surface, "at a texture's make");
-		shadow = shadowFor(surface, region, device, serializer);
+		shadow = shadowFor(surface, plane, texel, region, device, serializer);
 		if (shadow == nullptr) {
 			return nil;
 		}
@@ -1851,6 +1881,16 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 		             format("%llux%llu at (%lu, %lu) of plane %lu, past the plane",
 		                    (unsigned long long)width, (unsigned long long)height,
 		                    (unsigned long)origin.x, (unsigned long)origin.y, (unsigned long)plane));
+		return nil;
+	}
+	// A view in place for texels the plane's rows are whole numbers of (copyMultiple) takes no
+	// texture of larger ones they are not: the host's copies could not address its rows.
+	if (shadow->inPlace && ((p.offset + offset) % texel != 0 || p.pitch % texel != 0)) {
+		logNoTexture(surface, "texel",
+		             format("plane %lu at %llu, rows of %llu bytes, in place: not whole texels of "
+		                    "%llu bytes",
+		                    (unsigned long)plane, (unsigned long long)(p.offset + offset),
+		                    (unsigned long long)p.pitch, (unsigned long long)texel));
 		return nil;
 	}
 	const RgfxSurfaceFacts facts = shadow->facts();
@@ -1913,18 +1953,12 @@ static const std::shared_ptr<RgfxSurfaceShadow> &rgfxShadowOfRoot(
 
 RGFX_ANSWERS(IOSurfaceRef, iosurface, _shadow->surface)
 
-// The texture lies at its plane's offset in its view's buffer, in the buffer's allocation, so the
-// textures over one plane share both, as Metal's over one surface do (measured on the M3 Max under
-// macOS 27: one allocationID and one gpuAddress for two textures and a view over a surface, of any
-// storage mode); plane 0's lie at the buffer's start, and one inside its plane past the plane's
-// offset by its own. A buffer over the surface's pages in place has no GPU address (its create
-// names none), and nor do its textures.
-- (uint64_t)gpuAddress
-{
-	uint64_t base = _shadow->buffer.gpuAddress;
-	return base == 0 ? 0 : base + _shadow->planes[_plane].offset + _offset;
-}
-
+// The texture lies in its view's buffer's allocation, so the textures over one surface share it, as
+// Metal's do (measured on the M3 Max under macOS 27: one allocationID and one gpuAddress for two
+// textures and a view over a surface, of any storage mode). A view's buffer has no GPU address,
+// over the surface's pages in place or over a copy (its create names none), and nor do its
+// textures.
+RGFX_ANSWERS(uint64_t, gpuAddress, 0)
 RGFX_ANSWERS(uint64_t, rgfxAllocationId,
              static_cast<RgfxResource *>(_shadow->buffer).rgfxAllocationId)
 RGFX_ANSWERS(NSUInteger, iosurfacePlane, _plane)

@@ -76,13 +76,15 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
                                                serializer:(nullable RgfxSerializer *)serializer;
 
 /// As bufferOverHostMemoryWithContents:..., for the bundle's own buffer over a region block that
-/// only its own blits name by id (RgfxCopyReserve): at the host's own GPU address, so it picks
-/// none of the context's addresses (RgfxSerializer::createBufferOverHostMemoryAtHostAddress), and
-/// its gpuAddress answers 0. No deallocator: the block is its maker's.
+/// only its own blits name by id (RgfxCopyReserve, whose block stays its maker's: no
+/// `deallocator`) or that an IOSurface's copy lies in (RgfxIOSurface.mm): at the host's own GPU
+/// address, so it picks none of the context's addresses
+/// (RgfxSerializer::createBufferOverHostMemoryAtHostAddress), and its gpuAddress answers 0.
 + (nullable instancetype)bufferOverRegionAtHostAddress:(void *)contents
                                           regionOffset:(uint64_t)regionOffset
                                                 length:(NSUInteger)length
                                                options:(MTLResourceOptions)options
+                                           deallocator:(nullable void (^)(void))deallocator
                                                 device:(nullable id<MTLDevice>)device
                                             serializer:(nullable RgfxSerializer *)serializer;
 

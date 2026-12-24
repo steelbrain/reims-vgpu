@@ -336,6 +336,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
                                  regionOffset:(uint64_t)regionOffset
                                        length:(NSUInteger)length
                                       options:(MTLResourceOptions)options
+                                  deallocator:(void (^)(void))deallocator
                                        device:(id<MTLDevice>)device
                                    serializer:(RgfxSerializer *)serializer
 {
@@ -351,7 +352,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options)
 	                                  length:length
 	                                 options:options
 	                                contents:contents
-	                             deallocator:nil
+	                             deallocator:deallocator
 	                                  device:device
 	                              serializer:serializer];
 }
