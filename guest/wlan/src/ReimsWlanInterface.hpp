@@ -23,6 +23,9 @@
  * is answered here, from the link the host has. It never reaches the device, so nothing of it
  * can touch the host's connection, and no password is asked or known. What becomes of a link that
  * macOS leaves is in RwlnLink.hpp.
+ *
+ * macOS 14's family has no Wi-Fi core that a scan's networks, a join and a link go through: it
+ * asks the driver itself, in requests of its own (ReimsWlan14.cpp).
  */
 
 #pragma once
@@ -33,6 +36,9 @@
 #include <kern/thread_call.h>
 
 #include "RwlnDevice.hpp"
+#if RWLN_MACOS < 15
+#include "RwlnHeard.hpp"
+#endif
 #include "RwlnLink.hpp"
 #include "RwlnPayloads.hpp"
 #include "abi/IO80211InfraProtocol.h"
@@ -79,7 +85,7 @@ public:
 #if RWLN_MACOS >= 26
 	IOReturn setMacAddress(mloAddrArray &addresses) override;
 	IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *data) override;
-#else
+#elif RWLN_MACOS >= 15
 	IOReturn setMacAddress(ether_addr &address) override;
 #endif
 	// Every request of the protocol, in ReimsWlanRequests.cpp.
@@ -209,8 +215,12 @@ private:
 	thread_call_t takeCall;
 	bool takeDue, taking, taken;
 	bool routing; // the call that makes the request has not returned
-#if RWLN_MACOS < 26
+#if RWLN_MACOS == 15
 	bool heardOf; // macOS was told of the network for the try at hand
+#endif
+#if RWLN_MACOS < 15
+	RwlnHeard *heardNetworks; // what macOS is given of a scan
+	uint32_t joinStatus;      // how the last join ended, 0 where it worked
 #endif
 	uint8_t takenName[RWL_SSID_MAX], takenLength; // what macOS asked for
 	uint8_t associate[kRwlnAssociateSize]; // takeLink()'s request, and its network as heard: a

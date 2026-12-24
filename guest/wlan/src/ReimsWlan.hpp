@@ -36,8 +36,13 @@ public:
 
 	bool createWorkQueue() override;
 	IO80211WorkQueue *getWorkQueue() const override;
+#if RWLN_MACOS >= 15
 	CCLogStream *getLogger() const override;
 	IO80211FaultReporter *getFaultReporterFromDriver() override;
+#else
+	CCLogStream *getLogger() const;
+	CCFaultReporter *getFaultReporterFromDriver() override;
+#endif
 
 	int isCommandProhibited(int command) override;
 	IOReturn handleCardSpecific(IO80211SkywalkInterface *interface, unsigned long command,
@@ -71,7 +76,9 @@ private:
 	CCPipe *faultPipe;
 	CCStream *faultStream;
 	CCFaultReporter *streamReporter;
+#if RWLN_MACOS >= 15
 	IO80211FaultReporter *faultReporter;
+#endif
 	ReimsWlanInterface *interface;
 
 	uint32_t power;     // as macOS last set it

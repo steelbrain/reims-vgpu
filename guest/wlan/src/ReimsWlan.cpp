@@ -51,7 +51,7 @@ bool taken(int command)
 	case 0x0f: // OP_MODE
 	case 0x10: // RSSI
 	case 0x13: // POWER
-	case 0x14: // ASSOCIATE, which the driver asks for itself, for the host's own link
+	case 0x14: // ASSOCIATE, which on macOS 15 and 26 only the driver asks for, for the host's link
 	case 0x1b: // SUPPORTED_CHANNELS
 	case 0x2b: // DRIVER_VERSION
 	case 0x2c: // HARDWARE_VERSION
@@ -64,6 +64,7 @@ bool taken(int command)
 	case 0x167: // HW_ADDR
 	case 0x16b: // USB_HOST_NOTIFICATION
 	case 0x170: // the station's address
+#if RWLN_MACOS >= 15
 	case 0x1a9: // WCL_LEAVE_NETWORK
 	case 0x1ab: // WCL_LOW_LATENCY_INFO
 	case 0x1ac: // WCL_SET_ROAM_LOCK
@@ -85,6 +86,24 @@ bool taken(int command)
 	case 0x1f6: // WCL_UPDATE_FAST_LANE
 	case 0x200: // INFRA_ENUMERATED
 	case 0x22d: // DBRG_ENTROPY
+#else
+	case 0x01: // SSID
+	case 0x02: // AUTH_TYPE
+	case 0x09: // BSSID
+	case 0x0a: // SCAN_REQ
+	case 0x0b: // SCAN_RESULT
+	case 0x0d: // STATE
+	case 0x0e: // PHY_MODE
+	case 0x11: // NOISE
+	case 0x16: // DISASSOCIATE
+	case 0x2e: // RSN_IE
+	case 0x30: // AP_IE_LIST
+	case 0x32: // ASSOCIATION_STATUS
+	case 0x5a: // SCANCACHE_CLEAR
+	case 0x67: // CURRENT_NETWORK
+	case 0x9c: // LINK_CHANGED_EVENT_DATA
+	case 0x1d5: // OS_FEATURE_FLAGS
+#endif
 		return true;
 	case 0x1c1: // WCL_CHANNELS_INFO, whose block is known on macOS 26 alone
 		return RWLN_MACOS >= 26;
@@ -223,14 +242,20 @@ bool ReimsWlan::makeFaultReporter()
 		if (faultStream)
 			streamReporter = CCFaultReporter::withStreamWorkloop(
 			    reinterpret_cast<CCDataStream *>(faultStream), workQueue);
+#if RWLN_MACOS >= 15
 		if (streamReporter)
 			faultReporter = IO80211FaultReporter::allocWithParams(streamReporter);
+#endif
 	}
 	if (pipe)
 		IOFree(pipe, kCCPipeOptionsSize);
 	if (stream)
 		IOFree(stream, kCCStreamOptionsSize);
+#if RWLN_MACOS >= 15
 	return faultReporter != nullptr;
+#else
+	return streamReporter != nullptr;
+#endif
 }
 
 bool ReimsWlan::makeInterface()
@@ -280,7 +305,9 @@ void ReimsWlan::stop(IOService *provider)
 void ReimsWlan::free()
 {
 	dropInterface();
+#if RWLN_MACOS >= 15
 	drop(faultReporter);
+#endif
 	drop(streamReporter);
 	drop(faultStream);
 	drop(faultPipe);
@@ -307,7 +334,11 @@ IOWorkLoop *ReimsWlan::getWorkLoop() const
 }
 
 CCLogStream *ReimsWlan::getLogger() const { return reinterpret_cast<CCLogStream *>(logStream); }
+#if RWLN_MACOS >= 15
 IO80211FaultReporter *ReimsWlan::getFaultReporterFromDriver() { return faultReporter; }
+#else
+CCFaultReporter *ReimsWlan::getFaultReporterFromDriver() { return streamReporter; }
+#endif
 
 IOReturn ReimsWlan::selectMedium(const IONetworkMedium *medium)
 {

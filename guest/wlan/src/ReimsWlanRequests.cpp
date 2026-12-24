@@ -182,6 +182,7 @@ IOReturn ReimsWlanInterface::getMCS_VHT(apple80211_mcs_vht_data *data)
 	return kIOReturnSuccess;
 }
 
+#if RWLN_MACOS >= 15
 IOReturn ReimsWlanInterface::getWCL_BSS_INFO(apple80211_beacon_msg *data)
 {
 	RWLN_TAKE(getWCL_BSS_INFO);
@@ -247,31 +248,204 @@ IOReturn ReimsWlanInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link
 	});
 }
 
+#else
+
+// macOS 14 asks the driver itself what it is connected to, and what it heard.
+
+// What an adapter answers after the last network a scan heard.
+constexpr IOReturn kNoMoreResults = 5;
+
+IOReturn ReimsWlanInterface::getSSID(apple80211_ssid_data *data)
+{
+	RWLN_TAKE(getSSID);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	rwlnPutName(data, network);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getBSSID(apple80211_bssid_data *data)
+{
+	RWLN_TAKE(getBSSID);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	rwlnPut<uint32_t>(data, 0, 1);
+	memcpy(reinterpret_cast<uint8_t *>(data) + 4, network.bssid, 6);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getAUTH_TYPE(apple80211_authtype_data *data)
+{
+	RWLN_TAKE(getAUTH_TYPE);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, 1); // open authentication, as all but WEP's
+	rwlnPut<uint32_t>(data, 8, rwlnUpperOf(rwlnSecurityOf(elements, network.elements_length)));
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getSTATE(apple80211_state_data *data)
+{
+	RWLN_TAKE(getSTATE);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, hostLink.told ? kRwlnStateRuns : scanId != 0 ? kRwlnStateScans
+	                                                          : kRwlnStateIdle);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getPHY_MODE(apple80211_phymode_data *data)
+{
+	RWLN_TAKE(getPHY_MODE);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, kRwlnPhysAll);
+	rwlnPut<uint32_t>(data, 8, hostLink.told ? rwlnPhyMode(quality.phy, network.band) : 0);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getNOISE(apple80211_noise_data *data)
+{
+	RWLN_TAKE(getNOISE);
+	if (!hostLink.told)
+		return kNotAssociated;
+	bzero(reinterpret_cast<uint8_t *>(data) + 4, 0x30);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, 1); // one antenna
+	rwlnPut<int32_t>(data, 0x0c, quality.noise);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getRSN_IE(apple80211_rsn_ie_data *data)
+{
+	RWLN_TAKE(getRSN_IE);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	const bool there = rwlnPutSecurity(data, network, elements);
+	IOLockUnlock(linkLock);
+	return there ? kIOReturnSuccess : kIOReturnNotFound;
+}
+
+IOReturn ReimsWlanInterface::getAP_IE_LIST(apple80211_ap_ie_data *data)
+{
+	RWLN_TAKE(getAP_IE_LIST);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	rwlnPutElements(data, network, elements);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getASSOCIATION_STATUS(apple80211_assoc_status_data *data)
+{
+	RWLN_TAKE(getASSOCIATION_STATUS);
+	rwlnPut<uint32_t>(data, 0, 1);
+	rwlnPut<uint32_t>(data, 4, joinStatus);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getLINK_CHANGED_EVENT_DATA(apple80211_link_changed_event_data *data)
+{
+	RWLN_TAKE(getLINK_CHANGED_EVENT_DATA);
+	bzero(data, 0x20);
+	rwlnPut<uint8_t>(data, 0, hostLink.told ? 1 : 0);
+	rwlnPut<int32_t>(data, 4, hostLink.told ? quality.signal : 0);
+	return kIOReturnSuccess;
+}
+
+IOReturn ReimsWlanInterface::getCURRENT_NETWORK(apple80211_scan_result *data)
+{
+	RWLN_TAKE(getCURRENT_NETWORK);
+	if (!hostLink.told)
+		return kNotAssociated;
+	IOLockLock(linkLock);
+	rwlnPutScanResult(data, network, elements);
+	IOLockUnlock(linkLock);
+	return kIOReturnSuccess;
+}
+
+// One network a call, until there is no more.
+IOReturn ReimsWlanInterface::getSCAN_RESULT(apple80211_scan_result *data)
+{
+	RWLN_TAKE(getSCAN_RESULT);
+	return gated([this, data]() -> IOReturn {
+		const RwlnHeard::Network *const next = heardNetworks->next();
+		if (!next)
+			return kNoMoreResults;
+		rwlnPutScanResult(data, next->network, next->elements);
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn ReimsWlanInterface::setSCANCACHE_CLEAR(void *)
+{
+	counted(kRequest_setSCANCACHE_CLEAR);
+	return gated([this] {
+		heardNetworks->clear();
+		return kIOReturnSuccess;
+	});
+}
+
+// Before a join, an address of the station's own for that network.
+IOReturn ReimsWlanInterface::setSET_MAC_ADDRESS(apple80211_set_mac_address *data)
+{
+	RWLN_TAKE(setSET_MAC_ADDRESS);
+	ether_addr address;
+	memcpy(&address, reinterpret_cast<const uint8_t *>(data) + 4, 6);
+	return setHardwareAddress(&address);
+}
+#endif
+
 // --- Scanning, joining and leaving --------------------------------------------------------------
 
+// The four requests have a name of their own on macOS 14, which asks its driver what the family's
+// Wi-Fi core asks it on the later ones.
+#if RWLN_MACOS >= 15
 IOReturn ReimsWlanInterface::setWCL_SCAN_REQ(apple80211ScanRequest *data)
 {
 	RWLN_TAKE(setWCL_SCAN_REQ);
+#else
+IOReturn ReimsWlanInterface::setSCAN_REQ(apple80211_scan_data *data)
+{
+	RWLN_TAKE(setSCAN_REQ);
+#endif
 	RwlScan scan = {};
-	scan.ssid_length = rwlnGet<uint32_t>(data, 0x1c);
+	scan.ssid_length = rwlnGet<uint32_t>(data, kRwlnScanName);
 	if (scan.ssid_length > RWL_SSID_MAX)
 		return kIOReturnBadArgument;
-	memcpy(scan.ssid, reinterpret_cast<const uint8_t *>(data) + 0x20, scan.ssid_length);
+	memcpy(scan.ssid, reinterpret_cast<const uint8_t *>(data) + kRwlnScanName + 4,
+	       scan.ssid_length);
 	return gated([this, &scan] {
 		const uint32_t id = nextId();
 		if (!post(&scan, RWL_REQUEST_SCAN, sizeof(scan), id))
 			return kIOReturnNotReady;
 		// It takes the place of one still running, whose networks no longer count.
 		scanId = id;
+#if RWLN_MACOS < 15
+		heardNetworks->begins();
+#endif
 		scanTimer->setTimeoutMS(kScanMs);
 		counters.scans++;
 		return kIOReturnSuccess;
 	});
 }
 
+#if RWLN_MACOS >= 15
 IOReturn ReimsWlanInterface::setWCL_SCAN_ABORT(void *)
 {
 	counted(kRequest_setWCL_SCAN_ABORT);
+#else
+IOReturn ReimsWlanInterface::setABORT_SCAN(apple80211_abort_scan *)
+{
+	counted(kRequest_setABORT_SCAN);
+#endif
 	return gated([this] {
 		if (scanId != 0) {
 			scanId = 0;
@@ -282,9 +456,15 @@ IOReturn ReimsWlanInterface::setWCL_SCAN_ABORT(void *)
 	});
 }
 
+#if RWLN_MACOS >= 15
 IOReturn ReimsWlanInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *data)
 {
 	RWLN_TAKE(setWCL_ASSOCIATE);
+#else
+IOReturn ReimsWlanInterface::setASSOCIATE(apple80211_assoc_data *data)
+{
+	RWLN_TAKE(setASSOCIATE);
+#endif
 	RwlJoin join;
 	if (!rwlnReadJoin(data, join)) {
 		rwlnClear(&join, sizeof(join));
@@ -317,9 +497,15 @@ IOReturn ReimsWlanInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *data)
 	return result;
 }
 
+#if RWLN_MACOS >= 15
 IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 {
 	counted(kRequest_setWCL_LEAVE_NETWORK);
+#else
+IOReturn ReimsWlanInterface::setDISASSOCIATE(apple80211_disassoc_data *)
+{
+	counted(kRequest_setDISASSOCIATE);
+#endif
 	return gated([this] {
 		lookAtConsole();
 		const uint32_t spared = hostLink.spared;
@@ -336,6 +522,7 @@ IOReturn ReimsWlanInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 	});
 }
 
+#if RWLN_MACOS >= 15
 IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(RwlnAbortJoin *)
 {
 	counted(kRequest_setWCL_JOIN_ABORT);
@@ -351,3 +538,4 @@ IOReturn ReimsWlanInterface::setWCL_JOIN_ABORT(RwlnAbortJoin *)
 		return kIOReturnSuccess;
 	});
 }
+#endif

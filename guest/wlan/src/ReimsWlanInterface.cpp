@@ -17,12 +17,14 @@
 #define super IO80211InfraProtocol
 OSDefineMetaClassAndStructors(ReimsWlanInterface, IO80211InfraProtocol)
 
+#if RWLN_MACOS >= 15
 // The way for a driver to make a request of macOS's Wi-Fi itself, a member of the interface that no
 // header declares (IO80211SkywalkInterface::routeIoctlToWcl). A release may be without it: the kext
 // binds all the same, and only the host's own connection does not show by itself.
 extern "C" IOReturn rwlnRouteToFamily(IO80211SkywalkInterface *interface, uint32_t command,
                                       uint32_t type, void *data, unsigned long size)
     __asm("__ZN23IO80211SkywalkInterface15routeIoctlToWclEjjPvm") __attribute__((weak_import));
+#endif
 
 // IOKit's, as IOKit/pwr_mgt/RootDomain.h declares it, which does not compile in the macOS 27.2 SDK.
 extern "C" IONotifier *registerPrioritySleepWakeInterest(IOServiceInterestHandler handler, void *self,
@@ -32,7 +34,11 @@ namespace {
 
 bool hasWayToFamily()
 {
+#if RWLN_MACOS >= 15
 	return reinterpret_cast<const void *>(&rwlnRouteToFamily) != gOSKextUnresolved;
+#else
+	return true; // the driver itself tells of the link
+#endif
 }
 
 template <typename T> void drop(T *&object)
@@ -65,18 +71,22 @@ uint32_t consoleSession()
 	return id;
 }
 
+#if RWLN_MACOS >= 15
 // The family's request to join a network (APPLE80211_IOC_ASSOCIATE), as a set.
 constexpr uint32_t kSetRequest = 0x802869c8, kAssociate = 20;
 // What that way answers where macOS's Wi-Fi did not take the request.
 constexpr IOReturn kNobodyTook = static_cast<IOReturn>(0xe082280f);
+#endif
 
 // How long after each try for the host's link the next one comes, in ms.
 constexpr uint32_t kTakeAfter[] = {500, 1500, 3000, 6000, 12000, 20000, 30000, 60000};
 static_assert(sizeof(kTakeAfter) / sizeof(kTakeAfter[0]) == RwlnLink::kAsks, "a wait for each");
+#if RWLN_MACOS >= 15
 // How long macOS has to ask once the request was taken. One made too soon after a start, a sleep or
 // a power-on, or while a join runs, is lost without a word.
 constexpr uint32_t kTakenMs = 4000;
-#if RWLN_MACOS < 26
+#endif
+#if RWLN_MACOS == 15
 // How long macOS has to take in the network it is told of before it is asked to join it, and how long
 // after a look at a scan that runs comes the next one, in ms.
 constexpr uint32_t kHeardMs = 100;
@@ -108,13 +118,22 @@ ReimsWlanInterface *ReimsWlanInterface::withController(ReimsWlan *controller, Rw
 	ether_addr address;
 	memcpy(&address, device->address(), 6);
 	made->linkLock = IOLockAlloc();
+#if RWLN_MACOS >= 15
 	if (!made->linkLock || !made->init() ||
 	    !made->IO80211SkywalkInterface::init(controller, &address)) {
+#else
+	made->heardNetworks = static_cast<RwlnHeard *>(IOMallocZero(sizeof(RwlnHeard)));
+	if (!made->linkLock || !made->heardNetworks || !made->init() ||
+	    !made->IO80211SkywalkInterface::init(controller)) {
+#endif
 		made->release();
 		return nullptr;
 	}
 	made->setInterfaceRole(1); // the adapter's station
 	made->setInterfaceId(0);
+#if RWLN_MACOS < 15
+	made->setSelfMacAddr(&address);
+#endif
 	made->controller = controller;
 	made->device = device;
 	memcpy(made->station, device->address(), 6);
@@ -382,6 +401,10 @@ void ReimsWlanInterface::free()
 	unpublish();
 	if (linkLock)
 		IOLockFree(linkLock);
+#if RWLN_MACOS < 15
+	if (heardNetworks)
+		IOFree(heardNetworks, sizeof(*heardNetworks));
+#endif
 	super::free();
 }
 
@@ -726,7 +749,11 @@ void ReimsWlanInterface::tell(uint32_t code, void *data, size_t length)
 {
 	if (code < sizeof(messageCounts) / sizeof(messageCounts[0]))
 		messageCounts[code]++;
+#if RWLN_MACOS >= 15
 	controller->postMessage(this, code, data, length, true);
+#else
+	controller->postMessage(code, data, length, getInterfaceId(), nullptr);
+#endif
 }
 
 void ReimsWlanInterface::badEvent(uint32_t kind, const char *why)
@@ -754,12 +781,19 @@ void ReimsWlanInterface::onNetwork(const RwlHeader &header, uint32_t length)
 		return;
 	}
 	counters.networks++;
+#if RWLN_MACOS < 15
+	heardNetworks->put(found, record + sizeof(RwlNetworkEvent));
+#else
 	tell(kRwlnScanResult, message, rwlnPutBeacon(message, found, record + sizeof(RwlNetworkEvent)));
+#endif
 }
 
 void ReimsWlanInterface::onScanDone(uint32_t status)
 {
 	scanTimer->cancelTimeout();
+#if RWLN_MACOS < 15
+	heardNetworks->ends(status == RWL_SCAN_OK);
+#endif
 	uint32_t failed = status == RWL_SCAN_OK ? 0 : 1;
 	tell(kRwlnScanDone, &failed, sizeof(failed));
 	reportSoon();
@@ -770,6 +804,9 @@ void ReimsWlanInterface::onJoinFailed(uint32_t reason)
 	joinId = 0;
 	joinTimer->cancelTimeout();
 	counters.joinsFailed++;
+#if RWLN_MACOS < 15
+	joinStatus = rwlnJoinFailure(reason).status;
+#endif
 	rwlnTellJoinFailed(joinAt, reason, [this](uint32_t code, void *data, size_t length) {
 		tell(code, data, length);
 	});
@@ -834,7 +871,7 @@ void ReimsWlanInterface::takeSoon()
 {
 	if (hasWayToFamily() && !takeDue && !taking && published && powered && joinId == 0 &&
 	    hostLink.ask()) {
-#if RWLN_MACOS < 26
+#if RWLN_MACOS == 15
 		heardOf = false;
 #endif
 		takeIn(kTakeAfter[hostLink.asked - 1]);
@@ -849,6 +886,7 @@ void ReimsWlanInterface::takeIn(uint32_t ms)
 	thread_call_enter_delayed(takeCall, at);
 }
 
+#if RWLN_MACOS >= 15
 // The request is made with the queue's gate held, and never on the queue's own thread, so this runs
 // on one of its own. The call may take up to 50 s, with the gate let go meanwhile: what macOS makes
 // of it, setWCL_ASSOCIATE(), comes during it on another thread, or after it. So nothing read before
@@ -919,6 +957,18 @@ void ReimsWlanInterface::takeLink()
 		return kIOReturnSuccess;
 	});
 }
+#else
+// macOS 14 takes a link that came up by itself, so the host's is told of as one of the driver's.
+void ReimsWlanInterface::takeLink()
+{
+	gated([this] {
+		takeDue = false;
+		if (published && hostLink.due() && enabled && powered && joinId == 0)
+			announce();
+		return kIOReturnSuccess;
+	});
+}
+#endif
 
 // The link's state in the family's own numbers, 1 down and 2 up.
 inline void ReimsWlanInterface::setState(bool up)
@@ -943,6 +993,13 @@ void ReimsWlanInterface::announce()
 	controller->setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
 	                          controller->getSelectedMedium(), quality.transmit_kbps * 1000ull);
 	setState(true);
+#if RWLN_MACOS < 15
+	joinStatus = 0;
+	// macOS 14 has no word of its own for a link it took.
+	if (hostLink.taken())
+		counters.hosts++;
+	device->link(true);
+#endif
 	rwlnTellJoined(message, network, elements, [this](uint32_t code, void *data, size_t length) {
 		tell(code, data, length);
 	});
@@ -957,9 +1014,11 @@ void ReimsWlanInterface::withdraw()
 	counters.linkDowns++;
 	controller->setLinkStatus(kIONetworkLinkValid, nullptr, 0);
 	setState(false);
+#if RWLN_MACOS >= 15
 	uint8_t data[kRwlnLinkStatusSize];
 	rwlnPutLinkStatus(data, network.bssid, false);
 	tell(kRwlnLinkStatus, data, sizeof(data));
+#endif
 	setMeasure(-1);
 	reportSoon();
 }
@@ -1130,6 +1189,7 @@ void ReimsWlanInterface::setPower(bool on)
 }
 
 // The address macOS gives the station: before a join, one of its own for that network.
+#if RWLN_MACOS >= 15
 #if RWLN_MACOS >= 26
 IOReturn ReimsWlanInterface::setMacAddress(mloAddrArray &wanted) // its first is the station's
 #else
@@ -1147,7 +1207,9 @@ IOReturn ReimsWlanInterface::setMacAddress(ether_addr &wanted)
 	});
 }
 
-// macOS also sets the interface's address past setMacAddress.
+#endif
+
+// macOS also sets the interface's address past setMacAddress, and macOS 14 only so.
 IOReturn ReimsWlanInterface::processBSDCommand(__ifnet *netif, uint32_t command, void *data)
 {
 	const IOReturn result = super::processBSDCommand(netif, command, data);

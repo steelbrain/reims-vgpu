@@ -8,6 +8,7 @@
 #   make        build/ReimsWlan.kext, for macOS 26, and build/15/ReimsWlan15.kext, for macOS 15
 #   make test   both, with the layouts Graft holds a guest's classes to, and the native tests of
 #               the kext's own rules (tests/*.cpp, against the headers they test), for each
+#   make test-14  build/14/ReimsWlan14.kext, for macOS 14, and its tests: not finished
 #   make clean  remove build/
 #
 # The family's classes have other sizes and slots on the two releases, which a kext derived from
@@ -53,6 +54,9 @@ OBJECTS = $(BUILD)/obj/ReimsWlan.o $(BUILD)/obj/ReimsWlanInterface.o \
 
 all: $(BINARY) $(NOTICE)
 
+# macOS 14 lacks a class of the family that the kext makes on the later releases.
+GRAFT_DECL = src/graft$(filter 14,$(RWLN_MACOS)).json
+
 # The kext's Info.plist, with its ID and the release it is for.
 GRAFT_INFO_PLIST = $(BUILD)/Info.plist
 $(GRAFT_INFO_PLIST): src/Info.plist Makefile
@@ -80,6 +84,7 @@ include tests.mk
 
 # macOS 15's, with the tool that staged macOS 26's.
 ifeq ($(RWLN_MACOS),26)
+FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
 
 all: all-15
@@ -89,9 +94,15 @@ all-15: $(GRAFT_KEXT)
 test: test-15
 test-15: all-15
 	$(MAKE) $(FOR_15) test
+
+# macOS 14's, which no guest has run yet, so neither `all` nor the prebuilt set has it.
+all-14: $(GRAFT_KEXT)
+	$(MAKE) $(FOR_14) all
+test-14: all-14
+	$(MAKE) $(FOR_14) test
 endif
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all all-15 test-15 clean
+.PHONY: all all-14 all-15 test-14 test-15 clean
