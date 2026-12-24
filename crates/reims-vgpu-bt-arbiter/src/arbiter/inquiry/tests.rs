@@ -1,11 +1,12 @@
 use super::{CANCEL_REFUSED, INQUIRY_REFUSED, NAMES_MOST, guest_may};
-use crate::arbiter::{Arbiter, End};
+use crate::arbiter::{Arbiter, End, Stack};
 use crate::claims::GUEST_INQUIRY;
 use crate::hci;
 use crate::rig::{
     Rig, answer_r, command, complete, connection_complete, create_connection, drain, event, status,
 };
 use crate::virt::Caps;
+use crate::virt::bredr::Classic;
 
 /// Inquiry, Inquiry Cancel, Periodic Inquiry Mode and Exit Periodic Inquiry Mode.
 const INQUIRY: u16 = 0x0401;
@@ -153,6 +154,57 @@ fn one_inquiry_on_r_serves_both_stacks() {
     );
     assert!(drain(&mut a, End::Guest).is_empty());
     assert!(a.next_packet(End::Real).is_none());
+}
+
+/// A stack that searches while the other's search runs hears of the devices R told of before, as R
+/// tells of each once a search: the headset, already found by the host, is in the guest's list at
+/// once, and neither stack hears of it twice.
+#[test]
+fn a_stack_that_joins_an_inquiry_hears_what_r_told_before() {
+    let mut rig = Rig::new(Caps::default());
+    let mut headset = Classic::sink(PEER);
+    headset.pairing_mode();
+    rig.r.air.classic = vec![headset];
+    rig.settle();
+    let found = |rig: &mut Rig, stack| -> Vec<[u8; 6]> {
+        let results = rig.events(stack).into_iter();
+        let results = results.filter(|e| matches!(e.code, 0x02 | 0x22 | 0x2f));
+        results.map(|e| hci::peer_at(&e.params, 1)).collect()
+    };
+    assert_eq!(rig.host(INQUIRY, &inquiry(GIAC, 8, 0)), [0]);
+    rig.tick();
+    assert_eq!(found(&mut rig, Stack::Host), [PEER]);
+    assert_eq!(rig.send(Stack::Guest, INQUIRY, &inquiry(GIAC, 8, 0)), [0]);
+    assert_eq!(found(&mut rig, Stack::Guest), [PEER]);
+    rig.tick();
+    assert!(found(&mut rig, Stack::Guest).is_empty());
+    assert!(found(&mut rig, Stack::Host).is_empty());
+}
+
+/// What a stack hears as it joins counts to its Num_Responses, and ends its inquiry there; the
+/// other's goes on. An inquiry R runs anew tells of everything itself.
+#[test]
+fn what_a_stack_hears_as_it_joins_counts_as_its_responses() {
+    let mut a = host_inquiring(4);
+    a.input(End::Real, &extended(PEER, PHONE));
+    a.input(End::Real, &extended(PEER, LIMITED_PHONE));
+    a.input(End::Real, &extended(PEER_2, PHONE));
+    assert_eq!(drain(&mut a, End::Host).len(), 3);
+    a.input(End::Guest, &command(INQUIRY, &inquiry(GIAC, 4, 1)));
+    let heard = [
+        status(INQUIRY, 0),
+        standard(PEER, LIMITED_PHONE),
+        inquiry_complete(0),
+    ];
+    assert_eq!(drain(&mut a, End::Guest), heard);
+    assert!(drain(&mut a, End::Host).is_empty());
+    a.input(End::Real, &inquiry_complete(0));
+    assert_eq!(drain(&mut a, End::Host), [inquiry_complete(0)]);
+    let asked = command(INQUIRY, &inquiry(GIAC, 4, 0));
+    a.input(End::Host, &asked);
+    assert_eq!(answer_r(&mut a), [asked]);
+    a.input(End::Guest, &command(INQUIRY, &inquiry(GIAC, 4, 0)));
+    assert_eq!(drain(&mut a, End::Guest), [status(INQUIRY, 0)]);
 }
 
 /// The guest hears each result in the form its inquiry mode takes: standard where it wrote

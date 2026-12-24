@@ -7,7 +7,10 @@
 //!   results and Inquiry Complete are that stack's. Where R's inquiry runs for the other stack
 //!   already, the stack's is answered here with Command Status of success, and R's serves both:
 //!   each stack gets R's results while its inquiry lasts, and its Inquiry Complete at its own
-//!   length (Inquiry_Length units of 1.28 s) or once it has its Num_Responses, here. Where R's
+//!   length (Inquiry_Length units of 1.28 s) or once it has its Num_Responses, here. A stack whose
+//!   inquiry joins R's running one hears first of the devices R told of since that one started, as
+//!   R may tell of each once an inquiry (INFERRED: the controllers' own filter, which the
+//!   specification leaves to them). Where R's
 //!   inquiry ends before a stack's has, R runs again as the arbiter's own for the time left,
 //!   with no limit on its responses, and with GIAC where the stacks ask for different access
 //!   codes; a stack that asked only for LIAC then gets only the results whose class of device
@@ -89,6 +92,9 @@ const LIMITED: u8 = 0x20;
 const NAME_LEN: usize = 248;
 /// The most peers whose names are read at once.
 const NAMES_MOST: usize = 8;
+/// The most devices kept that R's inquiry told of: past them, the first is forgotten, and a stack
+/// that joins R's inquiry hears of it at its next one.
+const HEARD_MOST: usize = 64;
 /// The most creates pausing R's inquiry at once.
 const PAUSES_MOST: usize = 4;
 
@@ -250,6 +256,9 @@ pub(super) struct Inquiry {
     periodic: PerStack<Option<Periodic>>,
     /// R's inquiry, where it has one.
     r: Option<OnR>,
+    /// What R's inquiry told of, for a stack whose own joins it: the last response of each device,
+    /// with its event's form, at most [`HEARD_MOST`].
+    heard: Vec<(u8, Vec<u8>)>,
     /// The earliest R is asked for an inquiry of the arbiter's own again, after it refused one.
     retry_at: u64,
     /// The peers of the creates that pause R's inquiry.
@@ -264,6 +273,7 @@ impl Default for Inquiry {
             asks: PerStack::both(None),
             periodic: PerStack::both(None),
             r: None,
+            heard: Vec::new(),
             retry_at: 0,
             pauses: Vec::new(),
             names: Vec::new(),
@@ -301,6 +311,24 @@ impl Inquiry {
             first
         } else {
             GIAC
+        }
+    }
+
+    /// R is asked for the inquiry `on`, which has told of no device yet.
+    fn start(&mut self, on: OnR) {
+        self.r = Some(on);
+        self.heard.clear();
+    }
+
+    /// Keeps the devices R's inquiry result `event` tells of.
+    fn hear(&mut self, event: &Event) {
+        for response in responses(event) {
+            let device = response.get(..6);
+            self.heard.retain(|(_, r)| r.get(..6) != device);
+            if self.heard.len() >= HEARD_MOST {
+                self.heard.remove(0);
+            }
+            self.heard.push((event.code, response.to_vec()));
         }
     }
 
@@ -375,6 +403,13 @@ fn cut(code: u8, response: &[u8], to: u8) -> (u8, Vec<u8>) {
     (RESULT, out)
 }
 
+/// The responses R's inquiry result `event` carries.
+fn responses(event: &Event) -> impl Iterator<Item = &[u8]> {
+    let n = usize::from(u8_at(&event.params, 0));
+    let body = event.params.get(1..).unwrap_or(&[]);
+    body.chunks_exact(response_len(event.code)).take(n)
+}
+
 /// R's inquiry result `event` as a stack hears it: whole where it takes the form and needs no
 /// sorting; else a response at a time, each cut to the form `mode` takes (no cutting for None),
 /// and only the limited-discoverable ones where `limited`. Each with its responses' count.
@@ -385,10 +420,8 @@ fn results_for(event: &Event, limited: bool, mode: Option<u8>) -> Vec<(Vec<u8>, 
     if !limited && rank(code) <= to {
         return vec![(event.h4(), n)];
     }
-    let len = response_len(code);
-    let body = event.params.get(1..).unwrap_or(&[]);
     let mut out = Vec::new();
-    for response in body.chunks_exact(len).take(usize::from(n)) {
+    for response in responses(event) {
         let second = u8_at(response, class_at(code).saturating_add(1));
         if limited && second & LIMITED == 0 {
             continue;
@@ -436,6 +469,7 @@ impl Arbiter {
         if !alone {
             *self.inquiry.asks.get_mut(stack) = Some(ask);
             self.reply(stack, INQUIRY, hci::SUCCESS);
+            self.inquiry_joined(stack);
             return true;
         }
         if !self.script(stack, vec![Step::new(c.clone(), Then::Answer(stack))]) {
@@ -444,7 +478,7 @@ impl Arbiter {
         }
         ask.r_ends = true;
         *self.inquiry.asks.get_mut(stack) = Some(ask);
-        self.inquiry.r = Some(OnR {
+        self.inquiry.start(OnR {
             state: State::Starting,
             lap: ask.lap,
             for_one: Some(stack),
@@ -696,33 +730,53 @@ impl Arbiter {
         if !self.inquiry.live() {
             return self.inquiry.r.is_some();
         }
-        let r_lap = self.inquiry.r.map_or(GIAC, |on| on.lap);
+        self.inquiry.hear(event);
         for s in STACKS {
-            let Some(ask) = *self.inquiry.asks.get(s) else {
-                continue;
-            };
-            let limited = ask.lap == LIAC && r_lap != LIAC;
-            let mode = match s {
-                Stack::Host => None,
-                Stack::Guest => Some(self.bredr.inquiry_mode(s).unwrap_or(0)),
-            };
-            let mut heard = ask.heard;
-            for (packet, n) in results_for(event, limited, mode) {
-                if ask.most != 0 && heard >= ask.most {
-                    break;
-                }
-                self.send(s.end(), packet);
-                heard = heard.saturating_add(n);
-            }
-            if let Some(a) = self.inquiry.asks.get_mut(s).as_mut() {
-                a.heard = heard;
-            }
-            if ask.most != 0 && heard >= ask.most && !ask.r_ends {
-                *self.inquiry.asks.get_mut(s) = None;
-                self.send(s.end(), inquiry_complete(hci::SUCCESS));
-            }
+            self.inquiry_told(s, event);
         }
         true
+    }
+
+    /// `stack`'s inquiry joined R's running one: it hears of the devices R told of since that one
+    /// started. One R is asked for only now, or is to run again, tells of them itself.
+    fn inquiry_joined(&mut self, stack: Stack) {
+        if self.inquiry.r.is_none_or(|on| on.state != State::Running) {
+            return;
+        }
+        for (code, response) in self.inquiry.heard.clone() {
+            let mut params = vec![1];
+            params.extend(response);
+            self.inquiry_told(stack, &Event { code, params });
+        }
+    }
+
+    /// The inquiry result `event` to `s`, where its inquiry lasts, in its form; its inquiry ends
+    /// here where it then has its responses.
+    fn inquiry_told(&mut self, s: Stack, event: &Event) {
+        let Some(ask) = *self.inquiry.asks.get(s) else {
+            return;
+        };
+        let r_lap = self.inquiry.r.map_or(GIAC, |on| on.lap);
+        let limited = ask.lap == LIAC && r_lap != LIAC;
+        let mode = match s {
+            Stack::Host => None,
+            Stack::Guest => Some(self.bredr.inquiry_mode(s).unwrap_or(0)),
+        };
+        let mut heard = ask.heard;
+        for (packet, n) in results_for(event, limited, mode) {
+            if ask.most != 0 && heard >= ask.most {
+                break;
+            }
+            self.send(s.end(), packet);
+            heard = heard.saturating_add(n);
+        }
+        if let Some(a) = self.inquiry.asks.get_mut(s).as_mut() {
+            a.heard = heard;
+        }
+        if ask.most != 0 && heard >= ask.most && !ask.r_ends {
+            *self.inquiry.asks.get_mut(s) = None;
+            self.send(s.end(), inquiry_complete(hci::SUCCESS));
+        }
     }
 
     /// R's Inquiry Complete: R's inquiry ended. The stack whose inquiry R ran as it sent it
@@ -798,6 +852,7 @@ impl Arbiter {
                 periodic: true,
             };
             *self.inquiry.asks.get_mut(s) = Some(ask);
+            self.inquiry_joined(s);
             return true;
         }
         if self.own.len() >= self.own.capacity() {
@@ -819,7 +874,7 @@ impl Arbiter {
                     opcode: INQUIRY,
                     params: vec![a, b, c, length, 0],
                 };
-                self.inquiry.r = Some(OnR {
+                self.inquiry.start(OnR {
                     state: State::Starting,
                     lap,
                     for_one: None,
