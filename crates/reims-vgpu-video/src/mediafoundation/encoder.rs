@@ -57,8 +57,10 @@ pub struct Encoder {
     /// The pictures given to it, and each one's duration, in 100 ns.
     given: u64,
     duration: u64,
-    /// The QP last set.
-    qp: Option<u8>,
+    /// The QP last set for each layer, the pictures others predict from first.
+    qps: [Option<u8>; 2],
+    /// Whether it takes a layer to set the next QP for ([`Self::configure`]).
+    selects: bool,
     /// The samples given to it, for the next pictures once it holds them no more.
     kept: Vec<Filled>,
     times: Times,
@@ -132,7 +134,7 @@ impl Encoder {
     /// settings but its layers, goes on where that one stands. `Err` where `other` coded more, or
     /// where the picture comes out in other bytes, whose stream this one's pictures do not go on.
     pub fn go_on_from(&mut self, other: &Self, written: &[u8]) -> Result<(), String> {
-        let (1, Some(first), Some(qp)) = (other.given, other.kept.last(), other.qp) else {
+        let (1, Some(first), Some(qp)) = (other.given, other.kept.last(), other.qps[0]) else {
             return Err("the stream is past its first picture".to_owned());
         };
         let runtime = Arc::clone(&self.runtime);
@@ -196,7 +198,8 @@ impl Encoder {
             since_key: 0,
             given: 0,
             duration,
-            qp: None,
+            qps: [None; 2],
+            selects: false,
             kept: Vec::new(),
             times: Times::default(),
             failed: None,
@@ -224,6 +227,10 @@ impl Encoder {
         set_codec(codec, &ffi::GOP_SIZE, Value::U32(gop))?;
         if layers == Layers::Two {
             set_codec(codec, &ffi::TEMPORAL_LAYERS, Value::U32(2))?;
+            self.selects = [1, 0].into_iter().all(|layer| {
+                let layer = Value::U32(layer);
+                set_codec(codec, &ffi::SELECT_LAYER, layer).is_ok()
+            });
         }
         // Those an encoder may not have, whose stream is read for what it does (`Stream`).
         let cabac = settings.h264_entropy() == Entropy::Cabac;
@@ -337,15 +344,24 @@ impl Encoder {
         Ok(picture)
     }
 
-    /// Hands the encoder its next picture, once it asks for one.
+    /// Hands the encoder its next picture, once it asks for one. A QP is its layer's until the
+    /// next one set for that layer.
     fn give(&mut self, sample: &Sample, qp: u8, key: bool) -> Result<(), String> {
         if !self.wait(|encoder| encoder.asked > 0)? {
             return Err("the encoder asked for no picture in time".to_owned());
         }
         let qp = qp.min(MOST_QP);
-        if self.qp != Some(qp) {
+        let (layer, set) = if self.selects && !self.next_is_reference() {
+            (1, &mut self.qps[1])
+        } else {
+            (0, &mut self.qps[0])
+        };
+        if *set != Some(qp) {
+            if self.selects {
+                set_codec(&self.codec, &ffi::SELECT_LAYER, Value::U32(layer))?;
+            }
             set_codec(&self.codec, &ffi::ENCODE_QP, Value::U64(u64::from(qp)))?;
-            self.qp = Some(qp);
+            *set = Some(qp);
         }
         if key {
             set_codec(&self.codec, &ffi::FORCE_KEY_FRAME, Value::U32(1))?;
@@ -654,8 +670,8 @@ fn tried(
 }
 
 /// Codes a few pictures more on `encoder`, of two layers and one picture so far: every other one is
-/// to be one no other predicts from, and one asked to be a key frame, the first of the next two.
-/// The QP of a picture no other predicts from is the encoder's to pick (module doc).
+/// to be one no other predicts from, one asked to be a key frame, the first of the next two, and
+/// each at its QP.
 fn tried_two_layers(encoder: &mut Encoder, source: &mut TrialPicture) -> Result<(), String> {
     let mut out = Vec::new();
     for i in 1..=TRIED_KEY + 1 {
@@ -664,15 +680,10 @@ fn tried_two_layers(encoder: &mut Encoder, source: &mut TrialPicture) -> Result<
         let key = i == TRIED_KEY;
         let qp = TRIED_QPS.get(i).copied().unwrap_or(MOST_QP);
         let picture = encoder.encode(source.planes(), qp, key, &mut out)?;
-        let reference = i.is_multiple_of(2);
         let asked = Picture {
             idr: key,
-            reference,
-            qp: if reference {
-                i32::from(qp)
-            } else {
-                picture.qp
-            },
+            reference: i.is_multiple_of(2),
+            qp: i32::from(qp),
         };
         if picture != asked {
             return Err(format!(

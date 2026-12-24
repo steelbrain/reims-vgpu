@@ -24,7 +24,9 @@
 //!   its caller makes a new encoder for one there. An encoder of two layers goes on from the first
 //!   picture of a stream of one ([`Encoder::go_on_from`]), where it codes it to the same bytes:
 //!   its headers say other references, which [`crate::codec::encode::h264_written`] makes alike.
-//!   Their QP is the encoder's own pick: after a key frame at 20, one asked at 32 came at 26.
+//!   Each layer has a QP of its own, set with the layer selected
+//!   (`CODECAPI_AVEncVideoSelectLayer`): with none selected it is the first's, and a picture
+//!   between, asked at 32 after a key frame at 20, came at 26.
 //!   The pictures between cost bytes: at QP 28 of the tests' moving pictures 10 to 17 KB each at
 //!   1920x1080, where one layer's took 1 to 7, and 5 to 8 KB at 1280x720 for 1 to 3 (measured, the
 //!   same GPU and day). So a stream has them only where the guest asks two layers.

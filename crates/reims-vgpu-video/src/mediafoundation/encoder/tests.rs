@@ -219,12 +219,10 @@ fn two_layers_decode_without_every_other_picture() {
                 let picture = encoder
                     .encode(source.planes(), 26, i == 8, &mut out)
                     .unwrap_or_else(|why| panic!("{profile:?} {size:?} picture {i}: {why}"));
-                // The QP of a picture no other predicts from is the encoder's.
-                let reference = i % 2 == 0;
                 let want = Picture {
                     idr: i % 8 == 0,
-                    reference,
-                    qp: if reference { 26 } else { picture.qp },
+                    reference: i % 2 == 0,
+                    qp: 26,
                 };
                 assert_eq!(picture, want, "{profile:?} {size:?} picture {i}");
                 units.push(out);
@@ -309,8 +307,8 @@ fn two_layers_go_on_from_one_s_first_picture() {
 }
 
 /// The QP each picture of two layers comes out at, and how near its source it is, where the QP
-/// asked changes from picture to picture, where it stays and where it steps: printed, for the
-/// arm's docs.
+/// asked changes from picture to picture, where it stays and where it steps, with each layer's QP
+/// set for it and with no layer selected: printed, for the arm's docs.
 #[test]
 #[ignore = "a measurement on the Windows host's GPU"]
 fn measure_the_qps_of_two_layers() {
@@ -319,13 +317,18 @@ fn measure_the_qps_of_two_layers() {
     let display = Display::open_adapter(Some(adapter), Arc::clone(&runtime)).expect("a VA display");
     let size = [1280, 720];
     let settings = settings(Profile::H264High, size);
-    for asked in [
-        [20, 32, 44, 26, 38, 23, 47, 30, 30, 30, 21, 40],
-        [28; 12],
-        [24, 24, 24, 24, 36, 36, 36, 36, 24, 24, 24, 24],
-    ] {
+    for (selects, asked) in [true, false].into_iter().flat_map(|selects| {
+        [
+            [20, 32, 44, 26, 38, 23, 47, 30, 30, 30, 21, 40],
+            [28; 12],
+            [24, 24, 24, 24, 36, 36, 36, 36, 24, 24, 24, 24],
+        ]
+        .map(|asked| (selects, asked))
+    }) {
         let mut encoder =
             Encoder::new(adapter, &settings, Layers::Two, &runtime).expect("an encoder");
+        let accepted = encoder.selects;
+        encoder.selects &= selects;
         let mut decoder = H264Decoder::new_annex_b(&display);
         let mut source = TrialPicture::new(size[0], size[1]);
         let (mut said, mut frames) = (Vec::new(), Vec::new());
@@ -335,8 +338,8 @@ fn measure_the_qps_of_two_layers() {
             let picture = encoder
                 .encode(source.planes(), qp, false, &mut out)
                 .expect("a picture");
-            let mark = if picture.reference { "P" } else { "p" };
-            said.push(format!("{mark}{qp}:{} {}", picture.qp, out.len()));
+            let layer = u8::from(!picture.reference);
+            said.push(format!("{layer}/{qp}:{} {}", picture.qp, out.len()));
             frames.extend(decoder.decode(&out, i as u64).expect("a decode"));
         }
         frames.extend(decoder.flush().expect("the flush"));
@@ -345,7 +348,10 @@ fn measure_the_qps_of_two_layers() {
             said[i].push_str(&format!(" ({:.2})", mean_error(frame, &source)));
         }
         let said = said.join(", ");
-        eprintln!("mediafoundation: two layers' QPs, asked:came bytes (error): {said}");
+        eprintln!(
+            "mediafoundation: two layers' QPs, a layer selected {selects} (taken {accepted}), \
+             layer/asked:came bytes (error): {said}"
+        );
     }
 }
 
@@ -354,7 +360,7 @@ fn measure_the_qps_of_two_layers() {
 /// printed, for the arm's docs.
 #[test]
 #[ignore = "a measurement on the Windows host's GPU"]
-fn measure_the_layers() {
+fn measure_two_layers_beside_one() {
     let runtime = runtime();
     for size in [[1280, 720], [1920, 1080]] {
         let settings = settings(Profile::H264High, size);

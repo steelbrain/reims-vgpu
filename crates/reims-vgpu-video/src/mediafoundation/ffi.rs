@@ -212,6 +212,13 @@ pub(super) const TEMPORAL_LAYERS: Guid = guid(
     0x4cfd,
     [0x8c, 0x27, 0xc2, 0xf9, 0xd9, 0x7d, 0x5f, 0x52],
 );
+/// The temporal layer the QPs set after it are for.
+pub(super) const SELECT_LAYER: Guid = guid(
+    0xeb10_84f5,
+    0x6aaa,
+    0x4914,
+    [0xbb, 0x2f, 0x61, 0x47, 0x22, 0x7f, 0x12, 0xe7],
+);
 
 // The vtable indices of the methods called (the SDK's `<interface>Vtbl` structures).
 const ATTRIBUTES_GET_UINT32: usize = 7;
