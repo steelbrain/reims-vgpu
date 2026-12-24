@@ -13,6 +13,9 @@
 //! [`ESCAPE_MS`] after, since the keys and the pointer reach the guest through two devices. The
 //! window's keyboard grab is let go for the drag: SDL's hook would keep Escape from OLE's loop
 //! (read from SDL 3.4.22's code, `WIN_KeyboardHookProc`).
+//!
+//! The VM's own windows take no drop meanwhile: SDL makes each a drop target, which would take the
+//! files back into the VM's window and have them told as dropped.
 
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
@@ -20,7 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sdl3_sys::everything::{
-    SDL_GetTicks, SDL_GetWindowKeyboardGrab, SDL_ResetKeyboard, SDL_SetWindowKeyboardGrab,
+    SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_TEXT, SDL_EventEnabled, SDL_GetTicks,
+    SDL_GetWindowKeyboardGrab, SDL_ResetKeyboard, SDL_SetEventEnabled, SDL_SetWindowKeyboardGrab,
 };
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL,
@@ -36,8 +40,9 @@ use windows::Win32::System::Ole::{
     IDropSource_Impl,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::core::{BOOL, HRESULT, Result, implement};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
 use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Watch, continue_drag};
 use crate::handle::Window;
@@ -154,7 +159,19 @@ fn drag_out(id: u64, files: &[PathBuf]) -> bool {
         window.title(),
         files.len()
     );
+    // SDL's windows are drop targets while either event is on.
+    let drops = [SDL_EVENT_DROP_FILE.0, SDL_EVENT_DROP_TEXT.0]
+        // SAFETY: SDL's video runs on this thread; its event types are its own constants.
+        .map(|kind| (kind, unsafe { SDL_EventEnabled(kind) }));
+    for (kind, _) in drops {
+        // SAFETY: as above.
+        unsafe { SDL_SetEventEnabled(kind, false) };
+    }
     let (answer, effect) = ole_drag(files, Arc::clone(&window));
+    for (kind, enabled) in drops {
+        // SAFETY: as above.
+        unsafe { SDL_SetEventEnabled(kind, enabled) };
+    }
     let dropped = answer == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
     log::info!(
         "window {:?}: the drag out of the guest ended ({answer:?}): {}",
@@ -203,10 +220,14 @@ fn hdrop_payload(paths: &[PathBuf]) -> Vec<u8> {
     bytes
 }
 
-/// Whether the left button is down now, whatever messages of it wait to be read.
+/// Whether the person's left button is down now, whatever messages of it wait to be read: the
+/// mouse's right one where they swapped the two, as `GetAsyncKeyState` answers for the mouse's own.
 fn button_down() -> bool {
+    // SAFETY: a plain query of a setting.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let button = if swapped { VK_RBUTTON } else { VK_LBUTTON };
     // SAFETY: a plain query of the button's state.
-    (unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } as u16) & 0x8000 != 0
+    (unsafe { GetAsyncKeyState(i32::from(button.0)) } as u16) & 0x8000 != 0
 }
 
 /// The data object of a drag: its files as `CF_HDROP`, given to a target as global memory it owns.

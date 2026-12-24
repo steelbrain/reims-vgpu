@@ -1285,7 +1285,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   and are reached through no link, each marked as from the internet (the Mark
   of the Web) before the drag starts. In the guest the drag ends with
   nothing dropped: Escape is pressed there as the host's drag starts, and
-  the button goes up after it. Escape cancels the host's drag,
+  the button goes up after it. The VM's own windows take no drop of the
+  host's drag. Escape cancels the host's drag,
   and so does the window's end. While the host's drag runs, the guest runs
   and its picture goes on, and the input of the VM's windows waits, as
   while a window is moved.
