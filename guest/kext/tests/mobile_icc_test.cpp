@@ -716,7 +716,7 @@ void releases()
 	          r14.curveBlend2XYZ == 11,
 	      "14.6.1's numbers", "releases");
 	check(r15.matrixBlock == 0x32 && r15.curveBlock == 0x33 && r15.curveBlockSize == 0x258 &&
-	          r15.curveBlend2XYZ == 12 && r26.curveMeasured == (r15.curveMeasured | 1u << 16) &&
+	          r15.curveBlend2XYZ == 12 && r15.curveMeasured == r26.curveMeasured &&
 	          r15.matrixMeasured == r26.matrixMeasured,
 	      "15.6.1's numbers", "releases");
 	check(r26.matrixBlock == 0x32 && r26.curveBlock == 0x33 && r26.curveBlockSize == 0x290 &&
@@ -752,7 +752,7 @@ void releases()
 	    {&r27, 18, kRgfxICCCurveDICOM},       {&r27, 19, -1},
 	    {&r27, 64, -1},                       {&r15, 11, 11},
 	    {&r15, 12, kRgfxICCCurveBlend2XYZ},   {&r15, 13, -1},
-	    {&r15, 16, -1},
+	    {&r15, 16, kRgfxICCCurveUserGammaAdjustment},
 	};
 	for (const Expect &e : expects) {
 		uint32_t canonical = 0;
@@ -1157,17 +1157,20 @@ void userCurve()
 	          userIs(e, [](int, double) { return 0.0; }),
 	      "a curve to black is black", "user black");
 
-	// A release whose location was not measured keeps the refusal, and shows nothing changed; so
-	// does a host that took no colour.
-	fresh(24, "user 15");
+	// 15.6.1 and 26.6.2 send it at 27's location.
+	for (int major : {24, 25}) {
+		fresh(major, "user 15 and 26");
+		state.user.host = true;
+		check(user(7, kRgfxICCCurveType2, half) && userPost(&m, e) &&
+		          userIs(e, [](int, double x) { return x / 2; }),
+		      "15.6.1's and 26.6.2's curve is taken", "user 15 and 26");
+	}
+	// 15.6.1's black point, at 17, was not measured, and a location that was not keeps the refusal;
+	// so does a host that took no colour.
+	fresh(24, "user 15 unmeasured");
 	state.user.host = true;
-	check(!user(7, kRgfxICCCurveType2, half) && !userTable(7, 1024, 0x1000) && !userPost(&m, e),
-	      "a location not measured on the release is refused", "user 15");
-	fresh(25, "user 26");
-	state.user.host = true;
-	check(user(7, kRgfxICCCurveType2, half) && userPost(&m, e) &&
-	          userIs(e, [](int, double x) { return x / 2; }),
-	      "26.6.2's curve is taken", "user 26");
+	check(!curve(17, 7, 0, kRgfxICCCurveType2, half) && !userPost(&m, e),
+	      "a location not measured on the release is refused", "user 15 unmeasured");
 	fresh(27, "user no colour");
 	check(!user(7, kRgfxICCCurveType2, half) && !userTable(7, 1024, 0x1000) && !userPost(&m, e),
 	      "a host without the colour stages is sent nothing", "user no colour");
