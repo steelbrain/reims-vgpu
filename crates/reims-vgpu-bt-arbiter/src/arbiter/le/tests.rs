@@ -4,7 +4,7 @@ use crate::arbiter::{
     Config, End, NO_GUEST_BUFFERS, NO_GUEST_SET, NO_IDENTITY, PREEMPTED, PUBLIC_ADDRESS, Stack,
 };
 use crate::hci::{self, Event};
-use crate::rig::{Rig, acl, count, ext_create, ext_scan};
+use crate::rig::{Rig, acl, count, ext_create, ext_scan, legacy_scan};
 use crate::virt::{Caps, Frame, Peer};
 
 /// The guest's identity: a static random address.
@@ -233,6 +233,76 @@ fn r2_the_guests_legacy_advertising_takes_its_connections() {
     assert_eq!(hci::handle_at(&guest[0], 2), handle);
     assert!(rig.le_events(Stack::Host).is_empty());
     assert_eq!(rig.a.owners.owner(handle), Stack::Guest);
+}
+
+/// The advertising reports among `events` that name `address`, legacy or extended.
+fn reports_of(events: Vec<Vec<u8>>, address: [u8; 6]) -> Vec<Vec<u8>> {
+    let from = |e: &Vec<u8>| match e[0] {
+        0x02 => e[4..10] == address,
+        0x0d => e[5..11] == address,
+        _ => false,
+    };
+    events.into_iter().filter(from).collect()
+}
+
+/// Two guests, each behind an arbiter and an adapter of its own, whose hosts advertise and scan
+/// at the same time: what one advertises, the other's passive scan reports, byte for byte, with
+/// the advertiser's random address and type of advertising. The data has the published form of
+/// AirDrop's advertisement: flags, then the manufacturer's data of type 0x05, 18 bytes long. It
+/// goes under the guest's next random address once the guest advertises again, and ends with
+/// its advertising.
+#[test]
+fn a_guest_hears_another_guests_airdrop_advertisement() {
+    // The event mask macOS writes: subevents 1 to 5.
+    let mask = [0x1f, 0, 0, 0, 0, 0, 0, 0];
+    let mut airdrop = vec![0x02, 0x01, 0x1a, 0x17, 0xff, 0x4c, 0x00, 0x05, 0x12];
+    airdrop.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0x01]);
+    airdrop.extend_from_slice(&[0x11, 0x12, 0x21, 0x22, 0x31, 0x32, 0x41, 0x42, 0x00]);
+    let mut data = vec![u8::try_from(airdrop.len()).unwrap()];
+    data.extend_from_slice(&airdrop);
+    data.resize(32, 0);
+    // Connectable undirected advertising, and not connectable.
+    for kind in [0x00, 0x03] {
+        let mut sender = rig(Caps::default());
+        let mut receiver = rig(Caps::default());
+        for rig in [&mut sender, &mut receiver] {
+            assert_eq!(rig.send(Stack::Guest, 0x2001, &mask), vec![0]);
+            assert_eq!(rig.host(0x2036, &set_params(0, 0x0013, 0)), vec![0, 0]);
+            assert_eq!(rig.host(0x2037, &[0, 3, 1, 3, 2, 1, 6]), vec![0]);
+            assert_eq!(rig.host(0x2039, &[1, 1, 0, 0, 0, 0]), vec![0]);
+            assert_eq!(rig.host(0x2041, &ext_scan(0, 0, true)), vec![0]);
+            assert_eq!(rig.host(0x2042, &[1, 1, 0, 0, 0, 0]), vec![0]);
+        }
+        let scan = legacy_scan(1, 0, false);
+        assert_eq!(receiver.send(Stack::Guest, 0x200b, &scan), vec![0]);
+        assert_eq!(receiver.send(Stack::Guest, 0x200c, &[1, 0]), vec![0]);
+        let mut params = legacy_params(1);
+        params[4] = kind;
+        assert_eq!(sender.send(Stack::Guest, 0x2006, &params), vec![0]);
+        assert_eq!(sender.send(Stack::Guest, 0x2008, &data), vec![0]);
+        for address in [GUEST_RANDOM, HOST_RANDOM] {
+            assert_eq!(sender.send(Stack::Guest, 0x2005, &address), vec![0]);
+            assert_eq!(sender.send(Stack::Guest, 0x200a, &[1]), vec![0]);
+            receiver.r.air.peers = sender.r.on_air();
+            assert_eq!(receiver.r.air.peers.len(), 2, "the host's and the guest's");
+            receiver.tick();
+            let mut report = vec![0x02, 1, kind, 0x01];
+            report.extend_from_slice(&address);
+            report.push(data[0]);
+            report.extend_from_slice(&airdrop);
+            report.push(0xc4);
+            let guest = receiver.le_events(Stack::Guest);
+            assert_eq!(reports_of(guest, address), vec![report]);
+            let host = reports_of(receiver.le_events(Stack::Host), address);
+            assert!(host[0].ends_with(&airdrop), "{host:02x?}");
+            assert_eq!(sender.send(Stack::Guest, 0x200a, &[0]), vec![0]);
+        }
+        receiver.r.air.peers = sender.r.on_air();
+        assert_eq!(receiver.r.air.peers.len(), 1, "the host's alone");
+        for rig in [&sender, &receiver] {
+            assert!(rig.r.violations.is_empty(), "{:?}", rig.r.violations);
+        }
+    }
 }
 
 /// R12: the guest's advertising never carries R's public address. Its random addresses naming

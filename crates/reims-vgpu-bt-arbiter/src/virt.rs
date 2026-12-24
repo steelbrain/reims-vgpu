@@ -271,6 +271,26 @@ struct Set {
     random: Option<[u8; 6]>,
     enabled: bool,
     filter: u8,
+    data: Vec<u8>,
+    response: Vec<u8>,
+}
+
+impl Set {
+    /// Takes LE Set Extended Advertising Data's (or Scan Response Data's) parameters `p` into its
+    /// data or, for `response`, its scan response (7.8.54, 7.8.55).
+    fn take_data(&mut self, response: bool, p: &[u8]) {
+        let kept = if response {
+            &mut self.response
+        } else {
+            &mut self.data
+        };
+        // The first fragment and complete data replace what it had; the others go on.
+        if matches!(u8_at(p, 1), 0x01 | 0x03) {
+            kept.clear();
+        }
+        let len = usize::from(u8_at(p, 3));
+        kept.extend(p.iter().skip(4).take(len));
+    }
 }
 
 /// A resolving list entry.
@@ -462,6 +482,23 @@ impl Virt {
                 self.event(hci::NUMBER_OF_COMPLETED_PACKETS, &params);
             }
         }
+    }
+
+    /// What its enabled sets put on the air, as the peers another controller hears them as, in
+    /// the order of their handles.
+    pub fn on_air(&self) -> Vec<Peer> {
+        let enabled = self.sets.values().filter(|s| s.enabled);
+        enabled
+            .map(|s| {
+                let address = self.set_address(s);
+                let mut peer =
+                    Peer::beacon(u8::from(address != self.caps.public), address, &s.data);
+                peer.connectable = s.properties & 0x01 != 0;
+                peer.response = (s.properties & 0x02 != 0).then(|| s.response.clone());
+                peer.extended_pdu = s.properties & 0x10 == 0;
+                peer
+            })
+            .collect()
     }
 
     /// A peer central connects to the advertising set `set`, from `peer`: the connection's event
@@ -1256,10 +1293,12 @@ impl Virt {
                 self.complete(op, &[st, 0x00]);
             }
             0x2037 | 0x2038 => {
-                let st = if self.sets.contains_key(&handle) {
-                    0
-                } else {
-                    UNKNOWN_SET
+                let st = match self.sets.get_mut(&handle) {
+                    Some(s) => {
+                        s.take_data(op == 0x2038, p);
+                        0
+                    }
+                    None => UNKNOWN_SET,
                 };
                 self.complete(op, &[st]);
             }
