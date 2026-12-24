@@ -32,7 +32,7 @@
 //! router's address to the serial port, and a program may quote what it was near:
 //! - every hardware address, by its form, and every IP address but the host's own loopback and those
 //!   of QEMU's own network, as `<address N>` and `<IP N>`, each one the same number throughout the
-//!   report ([`Private::hide_addresses`]);
+//!   report ([`Private::scrub_log`]);
 //! - on Linux, the names of the networks and Bluetooth devices the host knows, the host's own name
 //!   and the user's full one ([`names`]), as `<network N>`, `<device N>`, `<host>` and `<person>`,
 //!   as whole words: one of under 4 bytes between quotes or brackets only, and none that
