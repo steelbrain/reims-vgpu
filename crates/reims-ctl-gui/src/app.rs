@@ -483,6 +483,12 @@ fn heard(event: Event, status: event::Status, _: window::Id) -> Option<Message> 
                 {
                     Key::New
                 }
+                // Ctrl with either, and Cmd on macOS, whose menu takes Cmd+Q itself.
+                keyboard::Key::Character("w" | "q")
+                    if modifiers.command() && status == event::Status::Ignored =>
+                {
+                    return Some(Message::CloseAsked);
+                }
                 _ => return None,
             };
             Some(Message::Key(key))
