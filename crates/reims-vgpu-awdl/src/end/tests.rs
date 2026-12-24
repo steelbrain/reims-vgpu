@@ -96,10 +96,10 @@ fn a_burst_stops_before_the_node_leaves_and_goes_on_a_round_later() {
 }
 
 #[test]
-fn the_radio_is_given_four_frames_at_most() {
+fn the_radio_is_given_no_more_than_it_may_hold() {
     let mut end = End::new(ME, ALL, 0);
     end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
-    for _ in 0..10 {
+    for _ in 0..2 * MOST_WITH_RADIO {
         end.packet(PEER, &[0x60; 100], 0);
     }
     let now = GUARD;
@@ -110,7 +110,7 @@ fn the_radio_is_given_four_frames_at_most() {
     assert!(end.next_frame(now).is_none());
     // A radio that never answers holds the link up for a round alone.
     assert!(end.next_frame(now + ROUND).is_some());
-    assert_eq!(end.counts().lost, 4);
+    assert_eq!(end.counts().lost, MOST_WITH_RADIO as u64);
 }
 
 #[test]

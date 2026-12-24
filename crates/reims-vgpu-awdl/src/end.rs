@@ -21,9 +21,10 @@ pub const GUARD: u64 = 3 * TU;
 /// The most frames that wait for their time: a busy TCP connection's window of some 256 KiB, in
 /// frames of 1,428 bytes, with room for the guest's own frames.
 pub const MOST_WAITING: usize = 256;
-/// The most frames with the radio at once. What the radio holds can't be called back, so they are
-/// few: at the lowest rate they are out within a tenth of a slot.
-pub const MOST_WITH_RADIO: usize = 4;
+/// The most frames with the radio at once. A radio may take milliseconds to say how one went, so it
+/// has the next ones by then. What it holds can't be called back: at 12 Mbit/s they are out within a
+/// third of a slot, and near a slot's end it gets no more than still fit.
+pub const MOST_WITH_RADIO: usize = 16;
 /// How long a data frame waits for its node: two rounds, so a node that visits this channel once a
 /// round gets two chances.
 pub const DATA_WAITS: u64 = 2 * ROUND;

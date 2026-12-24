@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 /// The most frames with the card at once: twice what a guest's end gives it.
-pub const MOST: usize = 8;
+pub const MOST: usize = 32;
 /// How long a frame may be with the card, in microseconds, before it counts as lost. The guest's
 /// end has counted it so itself by then.
 const LOST: u64 = 2_000_000;
@@ -77,7 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_has_eight_at_most_and_lost_ones_make_room() {
+    fn the_card_has_so_many_at_most_and_lost_ones_make_room() {
         let mut flights = Flights::default();
         for n in 0..MOST as u64 {
             assert!(flights.room(n));
