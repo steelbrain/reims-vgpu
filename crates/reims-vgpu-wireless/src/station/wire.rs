@@ -730,7 +730,5 @@ const _: () = {
         RWL_AWDL_REQUEST_MAX as usize
             == size_of::<RwlAwdlTemplate>() + RWL_AWDL_TEMPLATE_MAX as usize
     );
-    assert!(
-        RWL_AWDL_EVENT_MAX as usize == size_of::<RwlAwdlFrame>() + RWL_AWDL_BODY_MAX as usize
-    );
+    assert!(RWL_AWDL_EVENT_MAX as usize == size_of::<RwlAwdlFrame>() + RWL_AWDL_BODY_MAX as usize);
 };
