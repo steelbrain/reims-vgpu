@@ -1166,6 +1166,40 @@ fn a_radio_that_stays_silent_after_a_join_holds_nothing_up() {
     assert_eq!(p.events(), [found, done, Seen::Up { id: 4, channel: 6 }]);
 }
 
+/// As on a Windows host whose driver failed in the middle of a join: no word for a while, then no
+/// network at all for a minute, and then the radio is back.
+#[test]
+fn a_radio_that_comes_back_from_a_failure_goes_on() {
+    let p = Played::on();
+    let done = |id, count| Seen::ScanDone {
+        id,
+        status: RWL_SCAN_OK,
+        count,
+    };
+    p.station.request(&open(1, "cafe"));
+    passes(&p, Duration::ZERO);
+    let reason = RWL_JOIN_FAILED_TIMEOUT;
+    assert_eq!(next(&p), [Seen::JoinFailed { id: 1, reason }]);
+    assert_eq!(p.asked(), [Asked::Join(0), Asked::GiveUpJoin]);
+    for id in 2..20 {
+        p.station.request(&scan(id, "cafe"));
+        p.report(Report::Networks(vec![]));
+        assert_eq!(p.asked(), [Asked::Scan(true)], "each is asked for");
+        assert_eq!(p.events(), [done(id, 0)]);
+    }
+    // What it still says of the first join is nobody's.
+    p.report(Report::JoinFailed(JoinFailure::Other));
+    p.report(Report::JoinLate);
+    assert_eq!(p.events(), []);
+    p.station.request(&scan(20, "cafe"));
+    p.report(Report::Networks(vec![network("cafe", 6)]));
+    let found = Seen::Network { id: 20, channel: 6 };
+    assert_eq!(p.events(), [found, done(20, 1)]);
+    p.station.request(&open(21, "cafe"));
+    p.report(connection("cafe", 6));
+    assert_eq!(p.events(), [Seen::Up { id: 21, channel: 6 }]);
+}
+
 /// Scans of one name that come while one runs are answered with it, and do not put its end off.
 #[test]
 fn a_scan_asked_for_again_ends_no_later() {
