@@ -278,7 +278,11 @@ impl Kept {
 
     /// What is kept of the network `name`: nothing of the one the host is `on`.
     pub(super) fn of(&self, name: &Name, on: Option<&Name>) -> impl Iterator<Item = &Network> {
-        let kept = if on == Some(name) { &[][..] } else { &self.0[..] };
+        let kept = if on == Some(name) {
+            &[][..]
+        } else {
+            &self.0[..]
+        };
         kept.iter().filter(move |kept| kept.name == *name)
     }
 }

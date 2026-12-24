@@ -744,6 +744,45 @@ fn a_network_the_host_forgets_between_scans_is_shown_and_joined() {
     assert_eq!(scan(&mut played), ["heard Attic"]);
 }
 
+/// A scan for it could cost the host its link, and macOS asks for a WPA3 this radio may be without
+#[test]
+fn a_network_the_host_forgot_is_known_by_its_name_and_security() {
+    let mut objects = host(true);
+    objects[2].1 = point("Loft", "02:00:00:00:0A:02", BOTH);
+    let mut played = Played::with(YES, &objects);
+    played.follower.scan(None, played.now);
+    let calls = played.calls();
+    played.answer(&calls, "RequestScan", &[]);
+    played.change(RADIO, WIRELESS, &[("LastScan", Arg::Long(6000))]);
+    assert_eq!(played.reports(), ["up Attic", "heard Attic Loft"]);
+    played.change(RADIO, WIRELESS, &[("AccessPoints", Arg::Paths(&[]))]);
+    let looks = |played: &mut Played, name: &str| {
+        let name = Name::new(name.as_bytes()).unwrap();
+        played.follower.scan(Some(&name), played.now);
+        let (names, calls) = played.named();
+        if !names.is_empty() {
+            played.answer(&calls, "RequestScan", &[]);
+        }
+        names
+    };
+    assert_eq!(looks(&mut played, "Loft"), [""; 0]);
+    assert_eq!(played.reports(), ["heard Loft"]);
+    assert_eq!(
+        looks(&mut played, "Attic"),
+        ["RequestScan"],
+        "not the host's own"
+    );
+    assert_eq!(looks(&mut played, "Cellar"), ["RequestScan"]);
+    let password = Key::Password(Secret::new(b"correct horse"));
+    played.join("Loft", Security::Wpa3, password);
+    let calls = played.calls();
+    played.answer(&calls, "GetSettings", &[Arg::Groups(&saved("Attic"))]);
+    let calls = played.calls();
+    let args = find(&calls, "AddAndActivateConnection2").args().unwrap();
+    let way = setting(&args, "802-11-wireless-security", "key-mgmt");
+    assert_eq!(way.and_then(Value::text), Some("wpa-psk"));
+}
+
 #[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);

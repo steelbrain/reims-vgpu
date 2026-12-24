@@ -489,6 +489,37 @@ fn a_network_the_host_forgets_between_scans_is_shown_and_joined() {
     assert_eq!(scan(&mut played), ["heard Attic"]);
 }
 
+/// A scan for it could cost the host its link, and macOS asks for a WPA3 this radio may be without
+#[test]
+fn a_network_the_host_forgot_is_known_by_its_name_and_security() {
+    let mut played = Played::on(true);
+    let points = vec![heard("Attic", &[2]), heard("Loft", &[2, 8])];
+    played.world.lock().points = points;
+    played.world.lock().profiles.truncate(1);
+    played.scan();
+    played.notice(Notice::Scanned);
+    played.world.lock().points.clear();
+    assert_eq!(played.asked(), ["scan"]);
+    assert_eq!(played.reports(), ["heard Attic Loft"]);
+    let looks = |played: &mut Played, name: &str| {
+        let name = Name::new(name.as_bytes()).unwrap();
+        played.follower.scan(Some(&name), played.now);
+        played.asked()
+    };
+    assert_eq!(looks(&mut played, "Loft"), NOTHING);
+    assert_eq!(played.reports(), ["heard Loft"]);
+    assert_eq!(
+        looks(&mut played, "Attic"),
+        ["scan Attic"],
+        "not the host's own"
+    );
+    assert_eq!(looks(&mut played, "Cellar"), ["scan Cellar"]);
+    let password = Key::Password(Secret::new(b"correct horse"));
+    played.join("Loft", Security::Wpa3, password);
+    assert_eq!(played.asked(), ["connect new"]);
+    assert!(played.world.lock().given.contains(">WPA2PSK<"));
+}
+
 #[test]
 fn a_host_on_no_network_scans_each_time() {
     let mut played = Played::on(false);

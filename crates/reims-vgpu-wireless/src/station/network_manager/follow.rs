@@ -910,6 +910,7 @@ impl Follower {
         let heard = name.is_some_and(|name| {
             let mut heard = self.points().filter(|(_, heard)| heard.offered);
             heard.any(|(_, heard)| heard.network.name == *name)
+                || self.kept_of(name).next().is_some()
         });
         if !self.scans.due(on, name, heard, now) {
             self.networks();
@@ -964,6 +965,12 @@ impl Follower {
             }
         }
         networks
+    }
+
+    /// What is kept of the network `name`: nothing of the one the host is on.
+    fn kept_of(&self, name: &Name) -> impl Iterator<Item = &Network> {
+        let on = self.told.as_ref().map(|told| &told.network.name);
+        self.kept.of(name, on)
     }
 
     fn networks(&mut self) {
@@ -1035,7 +1042,7 @@ impl Follower {
             }
             // A connection is not given up for a network the radio does not hear. One that hides
             // its name is heard once the guest has looked for it by its name.
-            let kept = self.kept.of(&name, Some(&told.network.name)).next();
+            let kept = self.kept_of(&name).next();
             if kept.is_none() && !self.points().any(|(_, heard)| heard.network.name == name) {
                 self.fail(JoinFailure::NotFound);
                 return;
@@ -1189,7 +1196,11 @@ impl Follower {
             vec![("ssid", Arg::Bytes(join.name.bytes()))],
         )];
         if let Some(key) = key {
-            let mixed = point.is_some_and(|(_, h)| h.network.security == Security::Wpa2Wpa3);
+            let both = |network: &Network| network.security == Security::Wpa2Wpa3;
+            let mixed = match point {
+                Some((_, heard)) => both(&heard.network),
+                None => self.kept_of(&join.name).any(both),
+            };
             // A password that WPA2 takes too opens a network of both by whichever this radio has:
             // the guest cannot tell that it has no WPA3.
             let either =

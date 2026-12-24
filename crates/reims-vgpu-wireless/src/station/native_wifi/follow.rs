@@ -341,6 +341,11 @@ impl Follower {
         points::unheard(link, channel)
     }
 
+    /// The name of the network the host is on.
+    fn on(&self) -> Option<&Name> {
+        self.told.as_ref().map(|told| &told.connection.network.name)
+    }
+
     fn tell(&self) {
         if let Some(told) = &self.told {
             self.report(Report::Connection(Some(told.connection.clone())));
@@ -562,23 +567,23 @@ impl Follower {
             }
         }
         let points = self.points(now);
-        if let Some(told) = &self.told {
+        if self.told.is_some() {
             // A connection is not given up for a network the radio does not hear. One that hides
             // its name is heard once the guest has looked for it by its name.
             let points = points.as_ref().map_err(|_| JoinFailure::Other)?;
-            let on = &told.connection.network.name;
-            let kept = self.kept.of(&join.name, Some(on)).next();
+            let kept = self.kept.of(&join.name, self.on()).next();
             if kept.is_none() && !points.iter().any(|heard| heard.network.name == join.name) {
                 return Err(JoinFailure::NotFound);
             }
         }
         // A password opens a network of WPA2 and WPA3 by either, and the guest, which asks for
         // WPA3, cannot tell that this radio has none.
-        let either = |heard: &Heard| {
-            heard.network.name == join.name && heard.network.security == Security::Wpa2Wpa3
+        let either = |network: &Network| {
+            network.name == join.name && network.security == Security::Wpa2Wpa3
         };
         if matches!(join.key, Key::Password(_))
-            && points.is_ok_and(|points| points.iter().any(either))
+            && (points.is_ok_and(|points| points.iter().any(|heard| either(&heard.network)))
+                || self.kept.of(&join.name, self.on()).any(either))
         {
             join.security = Security::Wpa2Wpa3;
         }
@@ -651,7 +656,9 @@ impl Follower {
         let auto = !self.saved(&join.name, now).iter().any(another);
         // 6 GHz has WPA3 alone, so a radio that hears the network there does that, and a profile
         // for WPA2 would keep it from there.
-        let six = named.iter().any(|heard| heard.network.band == Band::Six);
+        let six = |network: &Network| network.band == Band::Six;
+        let six = named.iter().any(|heard| six(&heard.network))
+            || self.kept.of(&join.name, self.on()).any(six);
         if six && join.security == Security::Wpa2Wpa3 {
             join.security = Security::Wpa3;
         }
@@ -795,6 +802,7 @@ impl Does for Follower {
             let points = self.points(now).unwrap_or_default();
             let mut offered = points.iter().filter(|heard| heard.offered);
             offered.any(|heard| heard.network.name == *name)
+                || self.kept.of(name, self.on()).next().is_some()
         });
         if !self.scans.due(on, name, heard, now) {
             self.networks(now);
