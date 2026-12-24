@@ -28,7 +28,12 @@ fn made(args: &str) -> String {
 }
 
 fn turned(text: &str, on: bool) -> Option<String> {
-    let new = with_bluetooth(text.as_bytes(), on).unwrap();
+    let named = if on { Named::Adapter } else { Named::Nothing };
+    as_named(text, named)
+}
+
+fn as_named(text: &str, named: Named) -> Option<String> {
+    let new = with_bluetooth(text.as_bytes(), named).unwrap();
     new.map(|b| String::from_utf8(b).unwrap())
 }
 
@@ -101,7 +106,7 @@ fn what_the_config_lacks_is_made() {
         let old = config(&nvram);
         let on = turned(&old, true).unwrap();
         assert_eq!(args(&on).as_deref(), Some(TRANSPORT), "{nvram}");
-        assert!(complete(&parsed(&on).unwrap()), "{nvram}");
+        assert!(complete(&parsed(&on).unwrap(), Named::Adapter), "{nvram}");
         assert_eq!(on.len(), old.len(), "{nvram}");
         let off = turned(&on, false).unwrap();
         assert_eq!(args(&off), None, "{nvram}");
@@ -129,7 +134,7 @@ fn the_users_own_names_stay() {
         let old = config(&made(own));
         let on = turned(&old, true).unwrap();
         assert_eq!(args(&on).unwrap(), own);
-        assert!(complete(&parsed(&on).unwrap()), "{own}");
+        assert!(complete(&parsed(&on).unwrap(), Named::Adapter), "{own}");
         let off = turned(&on, false).unwrap();
         assert_eq!(parsed(&off).unwrap(), parsed(&old).unwrap(), "{own}");
     }
@@ -141,6 +146,51 @@ fn the_users_own_names_stay() {
     assert_eq!(added(&on, info), added(&old, info));
     let off = turned(&on, false).unwrap();
     assert_eq!(parsed(&off).unwrap(), parsed(&old).unwrap());
+}
+
+/// The argument for advertising sets goes before all others, so before the one for USB, whoever
+/// wrote that. It goes in and out as the host's adapter changes, at the same length, and out with
+/// the adapter's names; the user's own stays, whatever its value.
+#[test]
+fn the_sets_argument_comes_and_goes_with_the_hosts_adapter() {
+    for (own, with, plain) in [
+        ("", format!("{SETS} {TRANSPORT}"), TRANSPORT.to_string()),
+        (
+            "-v",
+            format!("{SETS} -v {TRANSPORT}"),
+            format!("-v {TRANSPORT}"),
+        ),
+        (
+            "bt-transport-override=2 -v",
+            format!("{SETS} bt-transport-override=2 -v"),
+            "bt-transport-override=2 -v".into(),
+        ),
+        (
+            "bt_pcie_srs=0",
+            format!("bt_pcie_srs=0 {TRANSPORT}"),
+            format!("bt_pcie_srs=0 {TRANSPORT}"),
+        ),
+    ] {
+        let old = config(&made(own));
+        let sets = as_named(&old, Named::AdapterWithSets).unwrap();
+        assert_eq!(args(&sets).unwrap(), with);
+        assert_eq!(sets.len(), old.len());
+        assert!(complete(&parsed(&sets).unwrap(), Named::AdapterWithSets));
+        assert_eq!(as_named(&sets, Named::AdapterWithSets), None);
+        // Another adapter, without sets, and the first again.
+        let other = as_named(&sets, Named::Adapter).unwrap_or_else(|| sets.clone());
+        assert_eq!(args(&other).unwrap(), plain);
+        let again = as_named(&other, Named::AdapterWithSets).unwrap_or(other);
+        assert_eq!(args(&again).unwrap(), with);
+        let off = turned(&again, false).unwrap();
+        assert_eq!(off.len(), old.len());
+        assert_eq!(parsed(&off).unwrap(), parsed(&old).unwrap(), "{own}");
+    }
+    // Without boot arguments of its own it has none again.
+    let bare = config("");
+    let sets = as_named(&bare, Named::AdapterWithSets).unwrap();
+    assert_eq!(args(&sets).unwrap(), format!("{SETS} {TRANSPORT}"));
+    assert_eq!(args(&turned(&sets, false).unwrap()), None);
 }
 
 /// What the user changed since the names went in is theirs: arguments added after ours stay as
@@ -181,7 +231,7 @@ fn only_a_whole_argument_is_taken_out() {
             "bt-transport-override=0 -v",
         ),
     ] {
-        assert_eq!(without_transport(args), left, "{args}");
+        assert_eq!(without(args, TRANSPORT), left, "{args}");
     }
 }
 
@@ -192,11 +242,11 @@ fn a_config_the_names_do_not_fit_is_refused() {
     let list = made("-v").replacen("<string>-v</string>", "<array/>", 1);
     let text = format!("<key>NVRAM</key><dict><key>Add</key><string>{APPLE_NVRAM}</string></dict>");
     for nvram in [list, text] {
-        assert!(with_bluetooth(config(&nvram).as_bytes(), true).is_err());
+        assert!(with_bluetooth(config(&nvram).as_bytes(), Named::Adapter).is_err());
     }
     let whole = config(&made("-v"));
-    assert!(with_bluetooth(&whole.as_bytes()[..whole.len() / 2], true).is_err());
-    assert!(with_bluetooth(b"bplist00\xff\xfe", true).is_err());
+    assert!(with_bluetooth(&whole.as_bytes()[..whole.len() / 2], Named::Adapter).is_err());
+    assert!(with_bluetooth(b"bplist00\xff\xfe", Named::Adapter).is_err());
 }
 
 /// The length is kept by whitespace between tags alone: none within a text is taken, a text of
@@ -228,16 +278,16 @@ fn an_image_takes_the_adapters_names() {
         };
         let vm = on_reims_vgpu(&dir, &bytes, format);
         let held = || Config::read(&dir.join(file), format).unwrap().0;
-        assert!(!match_bluetooth(&vm, false).unwrap());
+        assert!(!match_bluetooth(&vm, Named::Nothing).unwrap());
         STOP_BEFORE_RENAME.set(true);
-        let stopped = match_bluetooth(&vm, true);
+        let stopped = match_bluetooth(&vm, Named::Adapter);
         STOP_BEFORE_RENAME.set(false);
         assert!(stopped.is_err());
         assert_eq!(std::fs::read(dir.join(file)).unwrap(), bytes);
-        assert!(match_bluetooth(&vm, true).unwrap());
-        assert!(complete(&held()));
-        assert!(!match_bluetooth(&vm, true).unwrap());
-        assert!(match_bluetooth(&vm, false).unwrap());
+        assert!(match_bluetooth(&vm, Named::Adapter).unwrap());
+        assert!(complete(&held(), Named::Adapter));
+        assert!(!match_bluetooth(&vm, Named::Adapter).unwrap());
+        assert!(match_bluetooth(&vm, Named::Nothing).unwrap());
         assert_eq!(held(), parsed(&old).unwrap());
         assert!(!dir.join(format!("{file}.part")).exists());
     }

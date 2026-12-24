@@ -37,7 +37,7 @@ impl Address {
 
     /// The address the text of a file gives: six pairs of hex digits, with colons, and a line's
     /// end, as [`Address::text`] writes it.
-    fn parse(text: &str) -> Option<Address> {
+    pub fn parse(text: &str) -> Option<Address> {
         let mut bytes = [0; 6];
         let mut pairs = text.strip_suffix('\n')?.split(':');
         for b in &mut bytes {

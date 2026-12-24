@@ -2,6 +2,9 @@
 //! Bluetooth adapter for its Mac's own ([`crate::wireless`]), under Apple's NVRAM GUID:
 //! - `bt-transport-override=0` among the boot arguments, which has bluetoothd look for its
 //!   controller on USB;
+//! - `bt_pcie_srs=1` before it, where the guest may use advertising sets
+//!   ([`crate::bluetooth_advertising`]), which has bluetoothd advertise over Bluetooth LE through
+//!   them. It also points bluetoothd away from USB, which the argument after it takes back;
 //! - `bluetoothInternalControllerInfo`, 14 zero bytes, and `bluetoothExternalDongleFailed`, a
 //!   zero byte, without which it takes the adapter for a dongle beside a controller of the Mac's.
 //!
@@ -9,7 +12,7 @@
 //! before, without which an older value stays.
 //!
 //! The image may be the user's own, with names of its own: one that is there already stays as it
-//! is, a `bt-transport-override` among them, and what is added is written down in Add beside it,
+//! is, either argument among them, and what is added is written down in Add beside it,
 //! under [`RECORD`], so that taking it out again leaves the user's. OpenCore skips a key that
 //! starts with `#`; its own Sample.plist has such a one in that dictionary.
 //!
@@ -22,9 +25,10 @@ use super::{APPLE_NVRAM, Config};
 use anyhow::{Context, Result, bail, ensure};
 use std::ops::Range;
 
-/// The boot argument, and what tells one from the others whatever its value.
+/// The boot argument for USB, and the one for advertising sets, which goes before it. What is
+/// before the `=` tells one from the others whatever its value.
 const TRANSPORT: &str = "bt-transport-override=0";
-const TRANSPORT_NAME: &str = "bt-transport-override";
+const SETS: &str = "bt_pcie_srs=1";
 const BOOT_ARGS: &str = "boot-args";
 /// The variables, with their bytes as a property list has them.
 const VARIABLES: [(&str, &str); 2] = [
@@ -37,11 +41,23 @@ const RECORD: &str = "#INFO (added by reims-ctl for Bluetooth)";
 const ADD: [&str; 3] = ["NVRAM", "Add", APPLE_NVRAM];
 const DELETE: [&str; 3] = ["NVRAM", "Delete", APPLE_NVRAM];
 
-/// The config.plist `bytes` with the names where `given`, or without those added before; None where
-/// that is what it holds. One that nothing was added to is not read for the second.
-pub fn with_bluetooth(bytes: &[u8], given: bool) -> Result<Option<Vec<u8>>> {
+/// What an image is to name to macOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// No Bluetooth adapter, as the VM has none.
+    Nothing,
+    /// The VM's adapter.
+    Adapter,
+    /// The adapter, whose advertising sets macOS is to use.
+    AdapterWithSets,
+}
+
+/// The config.plist `bytes` with the names of what is `named`, and without others added before;
+/// None where that is what it holds. One that nothing was added to is not read for
+/// [`Named::Nothing`].
+pub fn with_bluetooth(bytes: &[u8], named: Named) -> Result<Option<Vec<u8>>> {
     let recorded = bytes.windows(RECORD.len()).any(|w| w == RECORD.as_bytes());
-    if !given && !recorded {
+    if named == Named::Nothing && !recorded {
         return Ok(None);
     }
     let old = std::str::from_utf8(bytes).context("its config.plist is not UTF-8 text")?;
@@ -57,12 +73,12 @@ pub fn with_bluetooth(bytes: &[u8], given: bool) -> Result<Option<Vec<u8>>> {
             "the config.plist without the Bluetooth adapter's names does not read as the old one"
         );
     }
-    if given {
-        let added = Added::to(&without);
+    if named != Named::Nothing {
+        let added = Added::to(&without, named);
         added.put_in(&mut text)?;
         let mut undone = parsed(&text)?;
         ensure!(
-            Added::of(&undone).as_ref() == Some(&added) && complete(&undone),
+            Added::of(&undone).as_ref() == Some(&added) && complete(&undone, named),
             "the new config.plist does not name the Bluetooth adapter"
         );
         added.undo(&mut undone);
@@ -92,7 +108,8 @@ fn parsed(text: &str) -> Result<plist::Dictionary> {
 struct Added {
     /// The variables under Add.
     variables: Vec<String>,
-    /// Whether [`TRANSPORT`] is among the boot arguments, and boot-args with it.
+    /// Whether [`SETS`] and [`TRANSPORT`] are among the boot arguments, and boot-args with them.
+    sets: bool,
     transport: bool,
     boot_args: bool,
     /// The names under Delete.
@@ -111,6 +128,7 @@ impl Added {
         for word in words.by_ref().take_while(|w| *w != "Delete:") {
             match word {
                 "Add:" => {}
+                SETS => added.sets = true,
                 TRANSPORT => added.transport = true,
                 BOOT_ARGS => added.boot_args = true,
                 name => added.variables.push(name.into()),
@@ -120,8 +138,8 @@ impl Added {
         Some(added)
     }
 
-    /// What `config`, which holds nothing added, lacks.
-    fn to(config: &plist::Dictionary) -> Added {
+    /// What `config`, which holds nothing added, lacks of what is `named`, the adapter at least.
+    fn to(config: &plist::Dictionary, named: Named) -> Added {
         let add = at(config, &ADD).and_then(plist::Value::as_dictionary);
         let has = |name: &str| add.is_some_and(|d| d.contains_key(name));
         let deletes = |name: &str| {
@@ -134,7 +152,8 @@ impl Added {
             variables: (names.iter().filter(|n| !has(n)))
                 .map(|n| n.to_string())
                 .collect(),
-            transport: !names_transport(config),
+            sets: named == Named::AdapterWithSets && !has_argument(config, SETS),
+            transport: !has_argument(config, TRANSPORT),
             boot_args: !has(BOOT_ARGS),
             delete: (names.iter().chain(&[BOOT_ARGS]))
                 .filter(|n| !deletes(n))
@@ -148,6 +167,7 @@ impl Added {
         let mut words = vec!["Add:"];
         words.extend(self.variables.iter().map(String::as_str));
         words.extend(self.boot_args.then_some(BOOT_ARGS));
+        words.extend(self.sets.then_some(SETS));
         words.extend(self.transport.then_some(TRANSPORT));
         words.push("Delete:");
         words.extend(self.delete.iter().map(String::as_str));
@@ -176,13 +196,16 @@ impl Added {
                 &format!("<key>{BOOT_ARGS}</key><string></string>"),
             )?;
         }
-        if self.transport {
+        if self.sets || self.transport {
             let args = boot_args(text)?;
-            let mut now = text[args.inside.clone()].to_string();
-            if !now.is_empty() {
-                now.push(' ');
-            }
-            now.push_str(TRANSPORT);
+            let had = &text[args.inside.clone()];
+            // The first before any bt-transport-override, the user's own among them: of the two
+            // bluetoothd goes by the later one.
+            let words: Vec<&str> = (self.sets.then_some(SETS).into_iter())
+                .chain(Some(had).filter(|had| !had.is_empty()))
+                .chain(self.transport.then_some(TRANSPORT))
+                .collect();
+            let now = words.join(" ");
             text.replace_range(args.all, &format!("<string>{now}</string>"));
         }
         for (name, data) in VARIABLES {
@@ -214,9 +237,11 @@ impl Added {
                 remove(text, e.all);
             }
         }
-        if self.transport && value(text, &[&ADD[..], &[BOOT_ARGS]].concat())?.is_some() {
+        if (self.sets || self.transport)
+            && value(text, &[&ADD[..], &[BOOT_ARGS]].concat())?.is_some()
+        {
             let args = boot_args(text)?;
-            let now = without_transport(&text[args.inside.clone()]);
+            let now = self.out_of(&text[args.inside.clone()]);
             text.replace_range(args.all, &format!("<string>{now}</string>"));
         }
         let emptied = self.boot_args && boot_args(text).is_ok_and(|a| text[a.inside].is_empty());
@@ -244,10 +269,10 @@ impl Added {
         let Some(add) = at_mut(config, &ADD).and_then(plist::Value::as_dictionary_mut) else {
             return;
         };
-        if self.transport
+        if (self.sets || self.transport)
             && let Some(args) = add.get(BOOT_ARGS).and_then(plist::Value::as_string)
         {
-            let args = without_transport(args);
+            let args = self.out_of(args);
             add.insert(BOOT_ARGS.into(), args.into());
         }
         let args = add.get(BOOT_ARGS).and_then(plist::Value::as_string);
@@ -259,40 +284,54 @@ impl Added {
         }
         add.remove(RECORD);
     }
+
+    /// The boot arguments `args` without those of them it added.
+    fn out_of(&self, args: &str) -> String {
+        let ours = [
+            self.sets.then_some(SETS),
+            self.transport.then_some(TRANSPORT),
+        ];
+        let mut args = args.to_string();
+        for argument in ours.into_iter().flatten() {
+            args = without(&args, argument);
+        }
+        args
+    }
 }
 
-/// Whether `config` has all the names, its own or added.
-fn complete(config: &plist::Dictionary) -> bool {
-    let nothing_lacks = Added::to(config);
+/// Whether `config` has all the names of what is `named`, its own or added.
+fn complete(config: &plist::Dictionary, named: Named) -> bool {
+    let nothing_lacks = Added::to(config, named);
     nothing_lacks == Added::default()
 }
 
-/// Whether the boot arguments of `config` have a `bt-transport-override`, whatever its value.
-fn names_transport(config: &plist::Dictionary) -> bool {
+/// Whether the boot arguments of `config` have `argument`, whatever its value.
+fn has_argument(config: &plist::Dictionary, argument: &str) -> bool {
+    let name = argument.split('=').next();
     let args = at(config, &ADD)
         .and_then(plist::Value::as_dictionary)
         .and_then(|d| d.get(BOOT_ARGS))
         .and_then(plist::Value::as_string);
     args.unwrap_or_default()
         .split_whitespace()
-        .any(|a| a.split('=').next() == Some(TRANSPORT_NAME))
+        .any(|a| a.split('=').next() == name)
 }
 
-/// The boot arguments `args` without the last [`TRANSPORT`] and the space before it, or after it
+/// The boot arguments `args` without the last `argument` and the space before it, or after it
 /// where it is the first.
-fn without_transport(args: &str) -> String {
+fn without(args: &str, argument: &str) -> String {
     let is_word = |i: &usize| {
         let before = args[..*i].chars().next_back();
-        let after = args[i + TRANSPORT.len()..].chars().next();
+        let after = args[i + argument.len()..].chars().next();
         [before, after]
             .iter()
             .all(|c| c.is_none_or(char::is_whitespace))
     };
-    let mut last_first = args.rmatch_indices(TRANSPORT).map(|(i, _)| i);
+    let mut last_first = args.rmatch_indices(argument).map(|(i, _)| i);
     let Some(i) = last_first.find(is_word) else {
         return args.into();
     };
-    let (before, after) = (&args[..i], &args[i + TRANSPORT.len()..]);
+    let (before, after) = (&args[..i], &args[i + argument.len()..]);
     match before.strip_suffix(char::is_whitespace) {
         Some(before) => format!("{before}{after}"),
         None => after

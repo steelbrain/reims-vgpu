@@ -32,6 +32,7 @@
 //! never appears, its entry in the task bar alone showing.
 
 use crate::host::{Host, Os, Profile};
+use crate::opencore::Named;
 use crate::paths::real;
 use crate::qemu::{self, Ctx, Invocation};
 use crate::qmp;
@@ -2399,7 +2400,12 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             let now = crate::wireless::host_address();
             w.extend(crate::bluetooth_address::keep(vm, now, progress));
         }
-        match crate::opencore::match_bluetooth(vm, given) {
+        let named = match given {
+            false => Named::Nothing,
+            true if crate::bluetooth_advertising::uses_sets(vm) => Named::AdapterWithSets,
+            true => Named::Adapter,
+        };
+        match crate::opencore::match_bluetooth(vm, named) {
             Ok(true) if given => {
                 progress("its OpenCore image now has macOS use the VM's Bluetooth adapter")
             }

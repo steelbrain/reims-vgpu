@@ -11,7 +11,8 @@
 //! - **Bluetooth** is QEMU's `usb-reims-bt`, a USB adapter whose radio is the host's, through the
 //!   host's sharing service ([`crate::bluetooth_sharing`]). macOS takes it for the Mac's own by
 //!   three names of its NVRAM, which each start writes ([`crate::opencore::match_bluetooth`]). Its
-//!   address is the host adapter's, kept from one start to the next ([`bluetooth_address`]).
+//!   address is the host adapter's, kept from one start to the next ([`bluetooth_address`]), and
+//!   macOS 26 uses its advertising sets where it has some ([`crate::bluetooth_advertising`]).
 //! - **AirDrop** comes with the two where the host's Wi-Fi card can do it ([`crate::airdrop`]).
 //!
 //! A VM gets each half where the host has it ([`Halves`]). `create` and `set` refuse the toggle

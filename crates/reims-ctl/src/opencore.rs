@@ -38,6 +38,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 mod nvram;
+pub use nvram::Named;
 
 /// The kexts of reims-vgpu's own that images held before today's set, by bundle name: only
 /// reims-util put them in one, so an image that lists any is one an older reims-ctl made. Lilu,
@@ -395,20 +396,20 @@ fn rewrite_config(
     Ok(true)
 }
 
-/// Has a stopped x86-64 VM's OpenCore image name the VM's Bluetooth adapter to macOS where
-/// `given`, or no longer (nvram.rs), and whether that changed it; written and refused as
+/// Has a stopped x86-64 VM's OpenCore image name the VM's Bluetooth adapter to macOS as `named`
+/// says, or no longer (nvram.rs), and whether that changed it; written and refused as
 /// [`match_processor_type`] says.
-pub fn match_bluetooth(vm: &Vm, given: bool) -> Result<bool> {
+pub fn match_bluetooth(vm: &Vm, named: Named) -> Result<bool> {
     let Some(q) = vm.config.q35.as_ref() else {
         return Ok(false);
     };
-    let edit = |config: &[u8]| nvram::with_bluetooth(config, given);
+    let edit = |config: &[u8]| nvram::with_bluetooth(config, named);
     let now = match read_file(&vm.path(&q.opencore), q.opencore_format, CONFIG_PLIST) {
         Ok(Some(now)) => now,
         // An image without a config.plist is not OpenCore's; and one that does not read has none of
         // these names that this could take out.
         Ok(None) => return Ok(false),
-        Err(_) if !given => return Ok(false),
+        Err(_) if named == Named::Nothing => return Ok(false),
         Err(e) => return Err(e),
     };
     let Some(wanted) = edit(&now)? else {
