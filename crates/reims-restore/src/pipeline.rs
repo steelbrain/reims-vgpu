@@ -383,11 +383,7 @@ fn write(
         .write(&mut disk)
         .context("write the disk's partition table")?;
     for (what, part, volumes) in [
-        (
-            "Sealing the system volume and writing the main container",
-            table.main(),
-            &plan.main,
-        ),
+        ("Writing the main container", table.main(), &plan.main),
         ("Writing the iBoot system container", table.isc(), &plan.isc),
         (
             "Writing the recoveryOS container",
@@ -396,9 +392,9 @@ fn write(
         ),
     ] {
         cancelled(cancel)?;
-        events(Event::Step(what.to_owned()));
-        containers::write_container(&mut disk, part, volumes, &mut src, events)?;
+        containers::write_container(&mut disk, what, part, volumes, &mut src, events)?;
     }
+    events(Event::Step("Flushing the disk".to_owned()));
     synced(&disk).context("flush the disk")?;
     let mut trimmed = OpenOptions::new()
         .write(true)

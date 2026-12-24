@@ -202,7 +202,7 @@ fn a_sealed_set_is_the_same_on_one_thread_and_on_several() {
     use reims_apfs::canon::{SealedSet, sealed_set_on};
     let c = open(source(container())).unwrap();
     let v = c.system_volume().unwrap();
-    let set = |workers| sealed_set_on(&v, 0, &|| false, workers).unwrap();
+    let set = |workers| sealed_set_on(&v, 0, &|| false, &|_, _| (), workers).unwrap();
     let records = |s: &SealedSet| -> Vec<(Vec<u8>, Vec<u8>)> {
         s.records
             .iter()
@@ -333,7 +333,7 @@ fn a_sealed_set_reads_compressed_files_where_their_content_lies() {
     let booter = v.extents(&v.lookup(BOOTER).unwrap()).unwrap()[0].offset;
     let content = [booter.unwrap(), second, first];
     reads.lock().unwrap().clear();
-    reims_apfs::canon::sealed_set_on(&v, 0, &|| false, 1).unwrap();
+    reims_apfs::canon::sealed_set_on(&v, 0, &|| false, &|_, _| (), 1).unwrap();
     let mut seen: Vec<u64> = (reads.lock().unwrap().iter().copied())
         .filter(|at| content.contains(at))
         .collect();
@@ -371,11 +371,35 @@ fn a_failing_seal_gives_its_first_failing_files_error_on_one_thread_and_on_sever
     let late = v.read(&pair[1]).unwrap_err().to_string();
     assert_ne!(early, late);
     for workers in [1, 2, 8] {
-        match sealed_set_on(&v, 0, &|| false, workers) {
+        match sealed_set_on(&v, 0, &|| false, &|_, _| (), workers) {
             Ok(_) => panic!("a seal of two files that do not decode made its set on {workers}"),
             Err(e) => assert_eq!(e.to_string(), early, "on {workers} threads"),
         }
     }
+}
+
+/// The seal's read of a system volume tells how much of the files' content it has read, from the
+/// first piece to all of it: the plain files' bytes and the compressed files' resource forks, as
+/// the volume stores them.
+#[test]
+fn a_sealed_set_read_tells_how_far_it_is() {
+    let c = open(source(container())).unwrap();
+    let v = c.system_volume().unwrap();
+    let told = std::cell::RefCell::new(Vec::new());
+    let read = |done, total| told.borrow_mut().push((done, total));
+    reims_apfs::canon::sealed_set_on(&v, 0, &|| false, &read, 2).unwrap();
+    let told = told.into_inner();
+    let total = told[0].1;
+    let booter = v.lookup(BOOTER).unwrap();
+    assert!(total > v.read(&booter).unwrap().len() as u64, "{total}");
+    assert!(told.iter().all(|t| t.1 == total));
+    assert!(told.windows(2).all(|w| w[0].0 <= w[1].0));
+    // The pieces add up to all of it by themselves: the last call only says so again.
+    let [.., last, end] = told[..] else {
+        panic!("{told:?}")
+    };
+    assert!(told[0].0 < total);
+    assert_eq!((last, end), ((total, total), (total, total)));
 }
 
 /// The seal's read of a system volume stops once it is asked to, as a restore's Ctrl-C or
@@ -400,7 +424,7 @@ fn a_sealed_set_read_stops_when_asked() {
         }
         n >= 3
     };
-    let r = reims_apfs::canon::sealed_set_until(&v, 0, &stop);
+    let r = reims_apfs::canon::sealed_set_until(&v, 0, &stop, &|_, _| ());
     match r {
         Err(Error::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "{e}"),
         Err(e) => panic!("{e}"),
