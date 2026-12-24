@@ -141,27 +141,6 @@ If `reims-ctl update` in an archive says there's no install record, that archive
 could update itself. Replace it by hand once: download a newer archive and use its folder instead of
 the old one. Your VMs aren't in it, so they stay as they are.
 
-If `reims-ctl update` on Reims OS only tells you to run `sudo pacman -Syu`, that system is from before
-the releases carried its packages. Run this command in a terminal, once. It updates the system
-together with the newest nightly release, and from then on the system follows the weekly releases:
-
-```sh
-bash -c '
-r=https://github.com/steelbrain/reims-vgpu/releases c=$(mktemp)
-n=$(curl -fsL $r.atom | grep -om1 "nightly-[0-9a-f.-]*")
-(cat /etc/pacman.conf; printf "\n[reimsos]\nSigLevel = Never\nServer = $r/download/$n\n") > $c
-sudo pacman -Syu --config $c'
-```
-
-If pacman says `failed retrieving file 'reimsos.db'` with error 404 and stops, the newest nightly has
-no Reims OS packages, or there is no nightly now. Nothing was installed or changed; run the command
-again after the next nightly.
-
-Reims OS's packages come from this project's GitHub releases over HTTPS, and they are not signed.
-`SigLevel = Never` tells pacman so, for these packages alone. pacman still checks each one against
-the checksum the release lists, which finds a damaged download, but not a release that someone else
-replaced on GitHub. The other packages are checked by their signatures as before.
-
 To uninstall, see [docs/uninstall.md](docs/uninstall.md); your VMs are in one of the folders it lists.
 
 ### Set up a VM
