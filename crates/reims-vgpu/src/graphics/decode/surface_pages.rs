@@ -4351,6 +4351,7 @@ pub(super) mod tests {
     /// none goes, and the view is made all the same, as the platform maps it.
     #[test]
     fn a_view_short_of_room_lets_unheld_cached_views_go_by_the_mappings_they_hold() {
+        use reims_vgpu_vulkan::core::testkit::HeldCall;
         let mut r = rig(64);
         let page = r.page;
         let block = |i: u64| BLOCK + i * 0x8000;
@@ -4373,20 +4374,27 @@ pub(super) mod tests {
                 .block_released(&r.device, at, 0, || (), Box::new(|| ()), no_raise());
         }
         // The oldest unheld view's memory, held by a device that lets go of it on a thread of
-        // its own a little after the view's life ends, as a CUDA registration's reaper does.
+        // its own once the view's life ended, as a CUDA registration's reaper does: while the
+        // view being made looks at the room its mapping gives back, a look that ends only then,
+        // so a thread that runs late never comes after the longest wait for the room.
         let memory = unheld[0]
             .upgrade()
             .and_then(|v| v.memory())
             .expect("a view's memory");
         let threads = r.p.threads().handle();
+        let vm = r.p.fake_vm().clone();
         memory.identity().when_gone(move || {
+            let look = HeldCall::new();
+            vm.hold_view_room(look.clone());
             reims_vgpu_vulkan::core::rt::spawn_named(
                 &*threads,
                 "reims-vgpu.test",
                 512 * 1024,
                 move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    // No look comes where the view is made with no wait: the test fails then.
+                    let _ = look.reached(std::time::Duration::from_secs(10));
                     drop(memory);
+                    look.open();
                 },
             );
         });

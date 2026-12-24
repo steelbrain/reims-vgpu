@@ -25,7 +25,7 @@ use crate::core::sync::Mutex;
 
 use super::calllog::{Arg, CallLog};
 use super::guest_ram::{GuestRam, PAGE_SIZE, RawRegion, copy_between};
-use super::script::Script;
+use super::script::{HeldCall, Script};
 use crate::core::host::HostPtr;
 use crate::core::num::{self, ToU64, ToUsize};
 use crate::core::platform::ObjId;
@@ -180,6 +180,8 @@ struct VmState {
     /// The budget [`HostVm::view_room`] answers the room under, less the remaps live, where no
     /// room is set ([`FakeVm::set_view_budget`]).
     view_budget: Option<u64>,
+    /// What holds the next [`HostVm::view_room`] ([`FakeVm::hold_view_room`]).
+    view_room_held: Option<HeldCall>,
     /// What [`HostVm::view_mappings`] answers for the view at each first byte, in place of its
     /// remaps ([`FakeVm::set_view_mappings`]).
     view_mappings: std::collections::BTreeMap<u64, u64>,
@@ -257,6 +259,13 @@ impl FakeVm {
     /// Has [`HostVm::view_room`] answer `mappings` from now on (`None` at first, as Mach's).
     pub fn set_view_room(&self, mappings: Option<u64>) {
         self.state.lock().view_room = mappings;
+    }
+
+    /// Has `held` hold the next [`HostVm::view_room`] on the thread that asks, with nothing of the
+    /// fake's locked, until the test lets it go: what a test does on another thread meanwhile is
+    /// done before the answer, however late that thread runs.
+    pub fn hold_view_room(&self, held: HeldCall) {
+        self.state.lock().view_room_held = Some(held);
     }
 
     /// Has [`HostVm::view_room`] answer, where no room is set ([`FakeVm::set_view_room`]), the
@@ -565,8 +574,13 @@ impl HostVm for FakeVm {
 
     /// As set ([`FakeVm::set_view_room`]), else the room under the budget set
     /// ([`FakeVm::set_view_budget`]), less the remaps live, a view through dma-bufs counted as its
-    /// mappings ([`FakeVm::set_views_through`]); unlogged, as no Mach call answers it.
+    /// mappings ([`FakeVm::set_views_through`]); unlogged, as no Mach call answers it. Held first
+    /// where a test asked for that ([`FakeVm::hold_view_room`]).
     fn view_room(&self) -> Option<u64> {
+        let held = self.state.lock().view_room_held.take();
+        if let Some(held) = held {
+            held.hold();
+        }
         self.state.lock().room()
     }
 
