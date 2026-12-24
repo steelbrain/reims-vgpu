@@ -2153,6 +2153,10 @@ Graphics/Displays:
         );
         std::fs::write(dir.join(crate::vm::CONFIG_FILE), toml).unwrap();
         let vm = Vm::load(&dir).unwrap();
+        // What a suspend keeps of the VM's USB devices is in no report.
+        let last_serial = "4C530001230704115291";
+        let last = format!(r#"{{"usb-0781-5583":"in;3-2;;={last_serial}"}}"#);
+        std::fs::write(dir.join(crate::usb::LAST), last).unwrap();
 
         let mut log = Vec::new();
         writeln!(log, "home={}", home.join("vms/secret.img").display()).unwrap();
@@ -2204,6 +2208,7 @@ Graphics/Displays:
         for (name, bytes) in &entries {
             assert!(!contains_bytes_icase(bytes, mac.as_bytes()), "{name}");
             assert!(!contains_bytes(bytes, usb_serial.as_bytes()), "{name}");
+            assert!(!contains_bytes(bytes, last_serial.as_bytes()), "{name}");
             assert!(!contains_bytes(bytes, disk1.as_bytes()), "{name}");
             assert!(!contains_bytes(bytes, disk2.as_bytes()), "{name}");
             assert!(!contains_bytes(bytes, b"C02D40VEPN5T"), "{name}");

@@ -828,8 +828,9 @@ pub(crate) fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
 
 /// The file in a VM's directory that holds, from a suspend that takes its USB devices out to the
 /// moment they are given back, what QEMU knew of each by its id: which of the host's devices it
-/// was, and which others with its IDs are not it (vendor/qemu's `usb-host`, `last-device`).
-const LAST: &str = ".reims-ctl-usb-last";
+/// was, and which others with its IDs are not it (vendor/qemu's `usb-host`, `last-device`). It
+/// can hold a device's serial number, which no report, log or error line is to show.
+pub(crate) const LAST: &str = ".reims-ctl-usb-last";
 
 /// Takes every one of the host's USB devices out of the running VM `vm` of QMP's `q`, as a pull
 /// of each does, for a suspend, whose state holds none of the host's hardware, until
@@ -895,12 +896,7 @@ pub(crate) fn give(q: &mut qmp::Qmp, profile: Profile, u: &UsbDevice) -> Result<
 }
 
 /// [`give`], of the device that QEMU `last` knew it for ([`LAST`]), where it did.
-fn give_as(
-    q: &mut qmp::Qmp,
-    profile: Profile,
-    u: &UsbDevice,
-    last: Option<&str>,
-) -> Result<bool> {
+fn give_as(q: &mut qmp::Qmp, profile: Profile, u: &UsbDevice, last: Option<&str>) -> Result<bool> {
     let bus = match profile {
         Profile::VmappleArm64 => controller_bus(profile, 0),
         Profile::Q35X86_64 => match live_bus(&running_usb(q)?) {
@@ -908,9 +904,14 @@ fn give_as(
             None => return Ok(false),
         },
     };
-    let mut device = device_add(u, &bus)?;
+    let device = device_add(u, &bus)?;
     if let Some(last) = last {
-        device["last-device"] = json!(last);
+        let mut known = device.clone();
+        known["last-device"] = json!(last);
+        // A QEMU from before it had this refuses the device with it, and takes it without.
+        if q.execute("device_add", Some(known)).is_ok() {
+            return Ok(true);
+        }
     }
     q.execute("device_add", Some(device))?;
     Ok(true)
@@ -2371,7 +2372,8 @@ mod tests {
     }
 
     /// A suspend takes a VM's devices out with what QEMU knows each for, and whoever brings the
-    /// VM back, another reims-ctl among them, gives QEMU each with that, once.
+    /// VM back, another reims-ctl among them, gives QEMU each with that, once. A QEMU that
+    /// doesn't know that is given the device without it.
     #[test]
     fn a_suspend_hands_on_which_device_a_vm_had() {
         let dir = crate::testenv::SocketDir::new("usb-last");
@@ -2399,7 +2401,12 @@ mod tests {
                     json!({})
                 }
                 "device_add" => {
-                    tell.send((a["id"].clone(), a["last-device"].clone())).unwrap();
+                    let told = (a["id"].clone(), a["last-device"].clone());
+                    tell.send(told).unwrap();
+                    if a["last-device"] == "in;1-1;;=B" {
+                        return json!({ "error": { "class": "GenericError",
+                            "desc": "Property 'usb-host.last-device' not found" } });
+                    }
                     json!({})
                 }
                 _ => json!({}),
@@ -2408,17 +2415,26 @@ mod tests {
         });
         let mut vm = crate::qemu::tests::q35_vm();
         vm.dir = dir.0.clone();
-        vm.config.usb = vec![choice("1050:0407", None, ""), choice("0403:6001", None, "")];
+        vm.config.usb = ["1050:0407", "0403:6001"].map(|id| choice(id, None, "")).into();
         let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
         take_out(&vm, &mut q).unwrap();
         assert!(given(&mut q).unwrap().is_empty());
         put_back(&vm, &mut q);
-        let known = json!("in;3-2;3-4;=A;\"1");
         let none = serde_json::Value::Null;
-        assert_eq!(added.try_recv().unwrap(), (json!("usb-1050-0407"), known));
-        assert_eq!(added.try_recv().unwrap(), (json!("usb-0403-6001"), none.clone()));
+        let known = (json!("usb-1050-0407"), json!("in;3-2;3-4;=A;\"1"));
+        assert_eq!(added.try_recv().unwrap(), known);
+        let unknown = (json!("usb-0403-6001"), none.clone());
+        assert_eq!(added.try_recv().unwrap(), unknown);
         put_back(&vm, &mut q);
-        assert_eq!(added.try_recv().unwrap(), (json!("usb-1050-0407"), none));
+        let without = (json!("usb-1050-0407"), none);
+        assert_eq!(added.try_recv().unwrap(), without);
+        added.try_recv().unwrap();
+        let refused = json!({ "usb-1050-0407": "in;1-1;;=B" });
+        std::fs::write(vm.dir.join(LAST), refused.to_string()).unwrap();
+        put_back(&vm, &mut q);
+        let with = (json!("usb-1050-0407"), json!("in;1-1;;=B"));
+        assert_eq!(added.try_recv().unwrap(), with);
+        assert_eq!(added.try_recv().unwrap(), without);
     }
 
     /// Apple's iOS devices, as usbmuxd's udev rule names them, and those alone are never reset:
