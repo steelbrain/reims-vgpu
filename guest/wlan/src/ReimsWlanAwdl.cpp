@@ -511,12 +511,14 @@ void ReimsWlanAwdl::onState(uint32_t state)
 {
 	counters.state = state;
 	on = wanted && state == RWL_AWDL_ON;
-	if (on)
+	if (on) {
+		busies = 0;
 		return;
+	}
 	clock.forget();
 	windowTimer->cancelTimeout();
 	if (wanted && state != RWL_AWDL_OFF)
-		retryTimer->setTimeoutMS(rwlnAwdlAgainMs(0));
+		retryTimer->setTimeoutMS(rwlnAwdlAgainMs(busies++));
 }
 
 // A frame's body goes to the family in a buffer of its own, which the family gives back.
@@ -810,6 +812,7 @@ IOReturn ReimsWlanAwdl::getAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
 	return kIOReturnSuccess;
 }
 
+// macOS 15 asks for the state in a block of two words, and sets it in the whole one.
 IOReturn ReimsWlanAwdl::setAWDL_SYNC_STATE(apple80211_awdl_sync_state *data)
 {
 	RWLN_TAKE(setAWDL_SYNC_STATE);

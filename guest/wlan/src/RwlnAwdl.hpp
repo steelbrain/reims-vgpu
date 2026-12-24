@@ -23,16 +23,16 @@
 static constexpr size_t kRwlnAwdlEnabledSize = 0x0c, kRwlnAwdlMasterChannelSize = 0x08,
                         kRwlnAwdlSyncStateSize = 0x18, kRwlnAwdlElectionSize = 0x24,
                         kRwlnAwdlSequenceSize = 0x190;
-// macOS 15 reads the state's first two words alone, and its block has no more.
+// macOS 15 asks for the state's first two words alone, in a block that has no more.
 static constexpr size_t kRwlnAwdlStateTold = RWLN_MACOS >= 26 ? kRwlnAwdlSyncStateSize : 0x08;
 static constexpr size_t kRwlnAwdlSequenceEntries = 0x0c, kRwlnAwdlEntrySize = 0x0c;
 static_assert(kRwlnAwdlSequenceEntries + RWL_AWDL_WINDOWS * kRwlnAwdlEntrySize <=
                   kRwlnAwdlSequenceSize,
               "a round's channels do not fit their block");
 
-// How long after the host could not have AWDL on it is asked again, in ms, and longer after each
-// time in a row that the device refused its side.
-inline uint32_t rwlnAwdlAgainMs(uint32_t refusals) { return 5000u << (refusals < 4 ? refusals : 4); }
+// How long after the host could not have AWDL on, or the device refused its side, it is asked again,
+// in ms: longer after each time in a row before.
+inline uint32_t rwlnAwdlAgainMs(uint32_t before) { return 5000u << (before < 4 ? before : 4); }
 
 inline bool rwlnAwdlEnabled(const void *data) { return rwlnGet<uint32_t>(data, 8) != 0; }
 inline void rwlnPutAwdlEnabled(void *data, bool on)

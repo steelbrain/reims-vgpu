@@ -136,6 +136,7 @@ private:
 	bool ended; // unpublished
 	uint32_t refusals; // of the device's side in a row
 	uint32_t failures; // in all, of one that ran
+	uint32_t busies;   // how often in a row the host could not have AWDL on
 	bool wanted;  // macOS has AWDL on
 	bool on;      // the host has
 	uint32_t given; // of Set, what macOS has set
