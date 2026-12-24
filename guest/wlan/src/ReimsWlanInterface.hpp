@@ -108,6 +108,9 @@ public:
 #else
 	SInt32 performCommand(IONetworkController *of, unsigned long command, void *first,
 	                      void *second) override;
+#if RWLN_MACOS == 13
+	IOReturn attachToDataLinkLayer(uint32_t options, void *parameter) override;
+#endif
 
 	// The controller's: a request of macOS's by its number; the frames to send; whether the network
 	// stack has the interface up.

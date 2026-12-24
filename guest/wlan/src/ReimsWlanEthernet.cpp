@@ -21,6 +21,7 @@
 #include <IOKit/network/IONetworkMedium.h>
 #include <libkern/version.h>
 #include <net/ethernet.h>
+#include <net/if.h>
 #include <string.h>
 #include <sys/errno.h>
 #include <sys/kpi_mbuf.h>
@@ -487,6 +488,27 @@ bool ReimsWlanInterface::deliver(const uint8_t *frame, uint32_t length)
 	counters.received++;
 	return true;
 }
+
+#if RWLN_MACOS == 13
+// The first time macOS starts with the adapter, it names it some seconds after its Wi-Fi service came
+// up. The service looks for the interface in the registry as the kernel says that it is attached, and
+// never again. It goes by two properties that the family sets only at the end of the attach, a few ms
+// later: the service would find no adapter and leave Wi-Fi off until the next start.
+IOReturn ReimsWlanInterface::attachToDataLinkLayer(uint32_t options, void *parameter)
+{
+	static const char kName[] = "IOInterfaceName", kRole[] = "IO80211InterfaceRole";
+	char name[IFNAMSIZ];
+	snprintf(name, sizeof(name), "%s%u", getNamePrefix(), getUnitNumber());
+	setProperty(kName, name);
+	setProperty(kRole, "Infrastructure");
+	const IOReturn result = IO80211Interface::attachToDataLinkLayer(options, parameter);
+	if (result != kIOReturnSuccess) {
+		removeProperty(kName);
+		removeProperty(kRole);
+	}
+	return result;
+}
+#endif
 
 // macOS also sets the interface's address past its Wi-Fi requests.
 SInt32 ReimsWlanInterface::performCommand(IONetworkController *of, unsigned long command, void *first,
