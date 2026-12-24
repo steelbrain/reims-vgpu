@@ -10,6 +10,7 @@
 
 use crate::host::Profile;
 use crate::paths;
+use crate::webcam::Webcam;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -73,6 +74,10 @@ pub struct VmConfig {
     /// only when on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wireless: bool,
+    /// The host's camera the guest is given while the VM runs ([`crate::webcam`]); saved only when
+    /// it is not off.
+    #[serde(default, skip_serializing_if = "Webcam::is_off")]
+    pub webcam: Webcam,
     /// The guest's graphics device ([`VmConfig::graphics`]): None, as settings an older
     /// reims-ctl saved may have it, is reims-vgpu's own device, the default. A create saves it
     /// by name.
@@ -1387,7 +1392,9 @@ impl VmConfig {
     /// which QEMU would refuse by its id; and an ID or port that names no device.
     fn check_usb(&self) -> Result<()> {
         let max = |p| crate::usb::devices_max(p);
-        if self.usb.len() > max(self.profile) {
+        // The webcam is one of them.
+        let n = self.usb.len() + usize::from(!self.webcam.is_off());
+        if n > max(self.profile) {
             let (this, other, other_max) = match self.profile {
                 Profile::Q35X86_64 => ("an x86-64", "an arm64", max(Profile::VmappleArm64)),
                 Profile::VmappleArm64 => ("an arm64", "an x86-64", max(Profile::Q35X86_64)),
@@ -1396,7 +1403,7 @@ impl VmConfig {
                 "{}: {this} VM takes {} USB devices at most ({other} VM takes {other_max}), not {}",
                 self.name,
                 max(self.profile),
-                self.usb.len()
+                n
             );
         }
         for (i, u) in self.usb.iter().enumerate() {
@@ -1408,7 +1415,7 @@ impl VmConfig {
                 bail!("{}: USB device {} is chosen twice", self.name, u.id);
             }
         }
-        Ok(())
+        crate::webcam::check(self)
     }
 
     /// Refuses host disks the VM cannot be given: more than the SATA ports its own disks leave
@@ -2838,6 +2845,7 @@ pub(crate) mod tests {
             stop_timeout_secs: 90,
             extra_args: vec!["-boot".into(), "menu=on".into()],
             wireless: false,
+            webcam: Webcam::Off,
             graphics: None,
             display: Display::default(),
             gpu: Gpu {

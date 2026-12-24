@@ -136,6 +136,7 @@ impl Spec {
             audio: true,
             network: true,
             wireless: false,
+            webcam: Default::default(),
             ssh_port: None,
             forwards: Vec::new(),
             mac: None,

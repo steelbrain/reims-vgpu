@@ -136,7 +136,7 @@
 //! keyboard, the tablet and up to four host devices ([`crate::usb::devices_max`]).
 
 use crate::host::{Host, Os, Profile};
-use crate::vm::{DISPLAYS_MAX, DiskController, Graphics, Vm};
+use crate::vm::{DISPLAYS_MAX, DiskController, Graphics, UsbDevice, Vm};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -257,6 +257,8 @@ pub struct Ctx {
     /// The host's Wi-Fi and Bluetooth a VM with wireless on is given at this start
     /// ([`crate::wireless::given`]).
     pub wireless: crate::wireless::Given,
+    /// The host's camera the guest is given at this start ([`crate::webcam::given`]).
+    pub webcam: Option<UsbDevice>,
     /// The file the VM's Bluetooth adapter has its address from
     /// ([`crate::wireless::address_file`]).
     pub bluetooth_address: Option<PathBuf>,
@@ -772,7 +774,8 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     ]);
     // With any USB device chosen, the controllers after the first that hold them and the ports
     // a start leaves free (crate::usb::controllers).
-    for i in 1..crate::usb::controllers(c.profile, c.usb.len()) {
+    let usb: Vec<&UsbDevice> = c.usb.iter().chain(&ctx.webcam).collect();
+    for i in 1..crate::usb::controllers(c.profile, usb.len()) {
         push(&["-device", &crate::usb::more_controller_arg(i)?]);
     }
     push(&[
@@ -781,8 +784,8 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-device",
         "usb-tablet,id=tablet,bus=xhci.0",
     ]);
-    let buses = crate::usb::start_buses(c.profile, c.usb.len());
-    for (u, bus) in c.usb.iter().zip(&buses) {
+    let buses = crate::usb::start_buses(c.profile, usb.len());
+    for (u, bus) in usb.iter().zip(&buses) {
         push(&["-device", &crate::usb::device_arg(u, bus)?]);
     }
     if ctx.wireless.bluetooth {
@@ -925,8 +928,9 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // devices after them.
     if ctx.host.os == Os::Linux {
         push(&["-global", "qemu-xhci.p2=7", "-global", "qemu-xhci.p3=7"]);
-        let buses = crate::usb::start_buses(c.profile, c.usb.len());
-        for (u, bus) in c.usb.iter().zip(&buses) {
+        let usb: Vec<&UsbDevice> = c.usb.iter().chain(&ctx.webcam).collect();
+        let buses = crate::usb::start_buses(c.profile, usb.len());
+        for (u, bus) in usb.iter().zip(&buses) {
             push(&["-device", &crate::usb::device_arg(u, bus)?]);
         }
     }
@@ -1411,7 +1415,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn q35_vm() -> Vm {
+    pub(crate) fn q35_vm() -> Vm {
         Vm {
             dir: "/vms/t".into(),
             config: VmConfig {
@@ -1424,6 +1428,7 @@ pub(crate) mod tests {
                 stop_timeout_secs: 90,
                 extra_args: vec![],
                 wireless: false,
+                webcam: Default::default(),
                 graphics: None,
                 display: Display::default(),
                 gpu: Gpu::default(),
@@ -1483,6 +1488,7 @@ pub(crate) mod tests {
             disk_qcow2_version: Some(3),
             disk_counts_lazily: false,
             wireless: Default::default(),
+            webcam: None,
             bluetooth_address: None,
             bluetooth_sets: false,
         }
@@ -2257,6 +2263,45 @@ pub(crate) mod tests {
         };
         let a = invocation(&arm64_vm(), &c).unwrap().args;
         assert!(has(&a, &["-smp", "3"]), "{a:?}");
+    }
+
+    /// The webcam a start gives a VM is one more of its USB devices, after those it is given by name,
+    /// and the controllers are counted with it; with none, the command is as it was.
+    #[test]
+    fn the_webcam_is_the_last_usb_device() {
+        let camera = UsbDevice {
+            id: "046d:0825".into(),
+            port: None,
+            name: String::new(),
+            serial: None,
+        };
+        let key = UsbDevice {
+            id: "1050:0407".into(),
+            ..camera.clone()
+        };
+        let mut vm = q35_vm();
+        let hosts = |a: &[String]| -> Vec<String> {
+            a.iter()
+                .filter(|x| x.starts_with("usb-host") || x.starts_with("qemu-xhci"))
+                .map(|x| x.split(",vendorid").next().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(hosts(&invocation(&vm, &ctx(linux())).unwrap().args).len(), 1);
+        vm.config.usb = vec![key.clone()];
+        let with = Ctx {
+            webcam: Some(camera.clone()),
+            ..ctx(linux())
+        };
+        let a = hosts(&invocation(&vm, &with).unwrap().args);
+        assert_eq!(a.len(), 4, "{a:?}");
+        assert_eq!(a[2], "usb-host,id=usb-1050-0407,bus=xhci.0");
+        assert_eq!(a[3], "usb-host,id=usb-046d-0825,bus=xhci.0");
+        let with = Ctx {
+            webcam: Some(camera),
+            ..arm64_ctx(linux())
+        };
+        let a = hosts(&invocation(&arm64_vm(), &with).unwrap().args);
+        assert_eq!(a.last().unwrap(), "usb-host,id=usb-046d-0825,bus=usb-bus.0");
     }
 
     /// The host's USB devices a VM is given are on its xHCI controller after the keyboard and

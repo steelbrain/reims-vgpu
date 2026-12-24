@@ -448,6 +448,9 @@ pub enum Cmd {
     },
     /// List the GPUs a VM can be given (Linux and Windows)
     Gpus,
+    /// List the webcams a VM can be given (Linux and Windows)
+    #[command(after_help = WEBCAMS_HELP)]
+    Webcams,
     /// List this host's USB devices, and give a VM some or take them back (Linux and Windows)
     #[command(after_help = usb_help())]
     Usb {
@@ -900,6 +903,21 @@ machine, and the VM keeps its OVMF variables, which hold its boot entries. Its b
 OpenCore's picker, is carried over unless --boot-selection gives it; hidden, OpenCore boots \
 macOS's startup disk at once. Whatever else was changed in the old image is not carried over. The \
 VM must be stopped.";
+
+/// `webcams --help`'s account of what `set --webcam` gives a VM.
+const WEBCAMS_HELP: &str = "\
+Give a VM one with: reims-ctl set NAME --webcam WEBCAM, where WEBCAM is
+
+  off      no webcam (the default)
+  default  the first in this list that no other VM or program has, looked for at each start
+  or one of the list: its number, its ID (046d:0825), its port (3-2.1) or a word of its name
+
+While the VM runs, the webcam is the guest's alone: this host's own apps don't have it until the \
+VM stops or you turn it off. A webcam with a microphone brings it along, whatever the VM's audio \
+settings say. A change applies at once, to a running VM too.
+
+Only USB webcams are listed. How this host lets a VM have one is what reims-ctl usb --help says of \
+any USB device.";
 
 /// `usb --help`'s account of passthrough, with the udev rule the install adds.
 fn usb_help() -> String {
@@ -1606,6 +1624,12 @@ pub struct SetArgs {
     /// pipewire, pa, alsa, none, or auto
     #[arg(long)]
     pub audio_backend: Option<String>,
+    /// The host's USB webcam the VM has while it runs: off (as a new VM has it), default (the first
+    /// one free), or one that `reims-ctl webcams` lists, by its number, ID, port or a word of its
+    /// name. The guest has it alone, with the microphone built into it. It changes at once in a
+    /// running VM (Linux hosts; x86-64 VMs on Windows)
+    #[arg(long, value_name = "off|default|WEBCAM")]
+    pub webcam: Option<String>,
     /// An arm64 VM's serial number, 1 to 31 letters and digits, or new for a random one: macOS and
     /// the apps in it then take the VM for another Mac
     #[arg(long, value_name = "SERIAL|new")]
@@ -1961,6 +1985,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             );
         }
         Cmd::Gpus => gpus(host),
+        Cmd::Webcams => webcams(host)?,
         Cmd::Snapshot { action } => snapshot_cmd(action, host)?,
         Cmd::Upgrade {
             name: None,
@@ -2237,6 +2262,7 @@ fn prepare_and_warn(vm: &mut Vm, host: Host) -> Result<()> {
         .into_iter()
         .chain(runtime::warnings(vm, host))
         .chain(crate::usb::problems(vm))
+        .chain(crate::webcam::problems(vm, host))
     {
         eprintln!("warning: {w}");
     }
@@ -3044,6 +3070,9 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
         "" => id,
         n => format!("{n} ({id})"),
     };
+    if !c.webcam.is_off() {
+        add("webcam", c.webcam.to_string());
+    }
     if !c.host_disks.is_empty() {
         add(
             "host disks",
@@ -3303,19 +3332,39 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let (mut vm, ()) = Vm::change(&vm.dir, |vm| {
+    let webcam = (a.webcam.as_deref())
+        .map(|w| resolve_webcam(w, vm.config.profile, host))
+        .transpose()?;
+    let (mut vm, before) = Vm::change(&vm.dir, |vm| {
+        let mut before = vm.config.clone();
+        if let Some(w) = webcam {
+            vm.config.webcam = w.clone();
+            before.webcam = w;
+            let pinned: Vec<_> = vm.config.webcam.pinned().into_iter().collect();
+            crate::usb::refuse_in_use_here(&pinned)?;
+        }
         apply_set(vm, &a, gpu, &backends)?;
         if a.settings.wireless == Some(true) {
             crate::wireless::check_vm(vm, host)?;
         }
-        Ok(())
+        Ok(before)
     })?;
-    let note = if runtime::running(&vm) {
+    // A webcam changes now, and says so itself; the rest at the next start.
+    let only_webcam = a.webcam.is_some() && before == vm.config;
+    let note = if runtime::running(&vm) && !only_webcam {
         " (at its next start)"
     } else {
         ""
     };
     println!("{}: saved{note}", vm.name());
+    if a.webcam.is_some() {
+        for s in crate::webcam::follow(&vm, host)? {
+            println!("{s}");
+        }
+        for s in crate::webcam::problems(&vm, host) {
+            println!("{}: {s}", vm.name());
+        }
+    }
     let windows = host.os == crate::host::Os::Windows;
     if !a.settings.forwards.is_empty()
         && let Some(n) = firewall_note(&vm.config.network.forwards, windows)
@@ -3620,6 +3669,43 @@ fn usb(host: Host, name: Option<&str>, add: &[String], remove: &[String], yes: b
             "Give {name} one with: reims-ctl usb {name} --add NUMBER; take one back with --remove NUMBER"
         );
     }
+    Ok(())
+}
+
+/// The camera `--webcam ARG` names for a VM of `profile`; `off` on any host.
+fn resolve_webcam(arg: &str, profile: Profile, host: Host) -> Result<crate::webcam::Webcam> {
+    use crate::webcam::{self, Webcam};
+    if let Ok(Webcam::Off) = Webcam::parse(arg) {
+        return Ok(Webcam::Off);
+    }
+    if let Err(why) = webcam::available(profile, host) {
+        bail!("{why}");
+    }
+    webcam::choose(arg, &crate::usb::host_devices())
+}
+
+/// `reims-ctl webcams`: this host's USB cameras, and which one is `default` now.
+fn webcams(host: Host) -> Result<()> {
+    use crate::{usb, webcam};
+    let profile = host.default_profile().context(crate::host::UNSUPPORTED)?;
+    if let Err(why) = webcam::available(profile, host) {
+        bail!("{why}");
+    }
+    let devices = usb::host_devices();
+    if let Some(why) = devices.is_empty().then(usb::unlisted).flatten() {
+        println!("{why}");
+        return Ok(());
+    }
+    let (rows, first) = webcam::listed(&devices);
+    if rows.is_empty() {
+        println!("No USB webcam is plugged into this host.");
+        return Ok(());
+    }
+    for (i, r) in rows.iter().enumerate() {
+        let mark = if first == Some(i) { " (default)" } else { "" };
+        println!("{}{mark}", usb_line(i, None, r, &devices));
+    }
+    println!("Give a VM one with: reims-ctl set NAME --webcam NUMBER");
     Ok(())
 }
 

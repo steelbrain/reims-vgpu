@@ -47,6 +47,8 @@ use crate::host::{Host, Os, Profile};
 #[cfg(not(windows))]
 use crate::vm::parse_usb_port;
 use crate::vm::{UsbDevice, Vm};
+#[cfg(not(windows))]
+use crate::webcam::Webcam;
 use crate::{qmp, runtime};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -767,18 +769,24 @@ fn peripherals(q: &mut qmp::Qmp, kind: &str) -> Result<Vec<String>> {
 }
 
 /// The host's USB devices the VM of QMP's `q` has now, by their ids there.
-fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
+pub(crate) fn given(q: &mut qmp::Qmp) -> Result<Vec<String>> {
     peripherals(q, "usb-host")
 }
 
 /// Takes every one of the host's USB devices out of the running VM of QMP's `q`, as a pull of
 /// each does, for a suspend, whose state holds none of the host's hardware.
 pub fn take_out(q: &mut qmp::Qmp) -> Result<()> {
-    for id in &given(q)? {
+    let all = given(q)?;
+    take_out_these(q, &all)
+}
+
+/// [`take_out`] of those with the ids `ids` alone.
+pub(crate) fn take_out_these(q: &mut qmp::Qmp, ids: &[String]) -> Result<()> {
+    for id in ids {
         q.execute("device_del", Some(json!({ "id": id })))?;
     }
     let until = std::time::Instant::now() + Duration::from_secs(5);
-    while !given(q)?.is_empty() {
+    while given(q)?.iter().any(|id| ids.contains(id)) {
         if std::time::Instant::now() > until {
             bail!("its USB devices were not taken out of it within 5 s");
         }
@@ -791,14 +799,25 @@ pub fn take_out(q: &mut qmp::Qmp) -> Result<()> {
 /// is there for: the guest sees each plugged in. One it has already stays, and one QEMU does not
 /// take is the guest's at the VM's next boot.
 pub fn put_back(vm: &Vm, q: &mut qmp::Qmp) {
-    for u in &vm.config.usb {
-        let bus = running_usb(q).map(|used| live_bus(&used));
-        if let Ok(Some(bus)) = bus
-            && let Ok(add) = device_add(u, &bus)
-        {
-            let _ = q.execute("device_add", Some(add));
-        }
+    let webcam = crate::webcam::given(vm, Host::current());
+    for u in vm.config.usb.iter().chain(&webcam) {
+        let _ = give(q, vm.config.profile, u);
     }
+}
+
+/// Gives the running VM of QMP's `q` the device `u`, on an x86-64 VM on its first controller with a
+/// free port, on an arm64 VM on the machine's own, which has room for every device the VM takes.
+/// False where every port is taken.
+pub(crate) fn give(q: &mut qmp::Qmp, profile: Profile, u: &UsbDevice) -> Result<bool> {
+    let bus = match profile {
+        Profile::VmappleArm64 => controller_bus(profile, 0),
+        Profile::Q35X86_64 => match live_bus(&running_usb(q)?) {
+            Some(bus) => bus,
+            None => return Ok(false),
+        },
+    };
+    q.execute("device_add", Some(device_add(u, &bus)?))?;
+    Ok(true)
 }
 
 /// Whether QEMU never resets the device with IDs `v` and `p`: neither at the guest's port resets
@@ -1060,7 +1079,7 @@ fn give_back() {
             return;
         }
         let vms = crate::vm::Registry::load().unwrap_or_default().vms;
-        let given = |vm: &Vm| !vm.config.usb.is_empty();
+        let given = |vm: &Vm| !vm.config.usb.is_empty() || !vm.config.webcam.is_off();
         let (running, ended): (Vec<Vm>, Vec<Vm>) = (vms.iter())
             .filter_map(|e| Vm::load(&e.dir).ok())
             .filter(given)
@@ -1068,13 +1087,27 @@ fn give_back() {
         if ended.is_empty() {
             return;
         }
-        let usb = |vms: Vec<Vm>| {
-            vms.into_iter()
-                .flat_map(|v| v.config.usb)
-                .collect::<Vec<_>>()
-        };
         let devices = host_devices();
-        for (d, interfaces) in undriven(&usb(ended), &usb(running), &devices, Path::new(SYSFS)) {
+        // A webcam followed by default may have been any camera. One a running VM has is not
+        // undriven, as its QEMU holds it through usbfs.
+        let any_camera = || devices.iter().filter(|d| crate::webcam::is_camera(d));
+        let usb = |vms: Vec<Vm>, ended: bool| {
+            let of = |v: Vm| {
+                let mut had = v.config.usb;
+                match v.config.webcam {
+                    Webcam::Off => {}
+                    Webcam::Device(u) => had.push(u),
+                    Webcam::Default if ended => {
+                        had.extend(any_camera().map(|d| choice_of(d, &devices)))
+                    }
+                    Webcam::Default => {}
+                }
+                had
+            };
+            vms.into_iter().flat_map(of).collect::<Vec<_>>()
+        };
+        let (ended, running) = (usb(ended, true), usb(running, false));
+        for (d, interfaces) in undriven(&ended, &running, &devices, Path::new(SYSFS)) {
             let Ok(file) = std::fs::OpenOptions::new().write(true).open(d.file()) else {
                 continue;
             };
@@ -1367,36 +1400,27 @@ pub fn apply(
             )),
         }
     }
+    let has = given(&mut q).unwrap_or_default();
     for u in new {
         let plugged = devices.iter().find(|d| d.is(u));
+        // The guest's already, as its webcam followed by default.
+        if has.contains(&qemu_id(u)) {
+            said.push(format!("{name}: {} is the guest's", label(u)));
+            continue;
+        }
         let later = |e: &anyhow::Error| {
             format!(
                 "{name}: {} is the guest's from its next start; attaching it now failed: {e:#}",
                 label(u)
             )
         };
-        // On an x86-64 VM, the first controller with a free port; on an arm64 VM, the machine's
-        // own, which has room for every device the VM takes.
-        let bus = match now.config.profile {
-            Profile::VmappleArm64 => controller_bus(Profile::VmappleArm64, 0),
-            Profile::Q35X86_64 => match running_usb(&mut q).map(|used| live_bus(&used)) {
-                Ok(Some(bus)) => bus,
-                Ok(None) => {
-                    said.push(format!(
-                        "{name}: {} is the guest's from its next start: every USB port the VM \
-                         has is taken until then",
-                        label(u)
-                    ));
-                    continue;
-                }
-                Err(e) => {
-                    said.push(later(&e));
-                    continue;
-                }
-            },
-        };
-        match q.execute("device_add", Some(device_add(u, &bus)?)) {
-            Ok(_) => said.push(match plugged {
+        match give(&mut q, now.config.profile, u) {
+            Ok(false) => said.push(format!(
+                "{name}: {} is the guest's from its next start: every USB port the VM has is \
+                 taken until then",
+                label(u)
+            )),
+            Ok(true) => said.push(match plugged {
                 Some(d) if !d.usable() => {
                     format!("{name}: {} can't be the guest's: {}", label(u), unusable(d))
                 }
@@ -1490,7 +1514,7 @@ fn refuse_in_use(
 /// The guard on this host's USB devices and disks; none where `chosen` is empty. On Linux
 /// `refuse_in_use`, from sysfs; on Windows, by the disk each device holds as the listing found
 /// it ([`HostDevice::holds`], from Windows' device tree and volumes: `pnp`).
-fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
+pub(crate) fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
     if chosen.is_empty() {
         return Ok(());
     }
@@ -1511,7 +1535,8 @@ fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
 /// ([`refuse_in_use_here`]): one chosen and plugged in. One plugged in while the VM runs is
 /// QEMU's to take (`usb_host_auto_check`), unseen here.
 pub fn check_start(vm: &Vm) -> Result<()> {
-    let chosen: Vec<&UsbDevice> = vm.config.usb.iter().collect();
+    let pinned = vm.config.webcam.pinned();
+    let chosen: Vec<&UsbDevice> = vm.config.usb.iter().chain(pinned).collect();
     refuse_in_use_here(&chosen)
 }
 

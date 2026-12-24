@@ -68,6 +68,7 @@ mod upgrade;
 mod usb;
 mod view;
 mod vm;
+mod webcam;
 mod wireless;
 mod work;
 

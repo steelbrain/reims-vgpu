@@ -1387,6 +1387,7 @@ pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
         .chain(vm.config.incompatibilities())
         .chain(warnings(vm, host))
         .chain(crate::usb::problems(vm))
+        .chain(crate::webcam::problems(vm, host))
         .chain(crate::disks::problems(vm))
         .collect()
 }
@@ -1832,7 +1833,11 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     }
     // QEMU's configure leaves usb-host out where it finds no libusb, as an install before
     // scripts/install-ctl.sh named it did.
-    if !vm.config.usb.is_empty() && crate::install::has_device(&qemu, "usb-host") == Some(false) {
+    let webcam = !vm.config.webcam.is_off()
+        && crate::webcam::available(vm.config.profile, host).is_ok();
+    if (!vm.config.usb.is_empty() || webcam)
+        && crate::install::has_device(&qemu, "usb-host") == Some(false)
+    {
         bail!(
             "this QEMU has no usb-host, which passes USB devices through: {}, which gives you \
              one with it",
@@ -1889,6 +1894,7 @@ fn context_of(
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
         bluetooth_address: crate::wireless::address_file(vm, wireless.bluetooth, &qemu),
+        webcam: crate::webcam::given(vm, host),
         bluetooth_sets: wireless.bluetooth && crate::bluetooth_advertising::told(vm),
         wireless,
         qemu,

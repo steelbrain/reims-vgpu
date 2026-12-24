@@ -1913,6 +1913,25 @@ the Normal TRB's event after a short packet. `qemu-xhci` posts both
 and Photo Booth shows them on `reims-graphics-pci`; on `vmware-svga`, which has
 no Metal, its viewfinder stays black.
 
+`reims-ctl set VM --webcam off|default|WEBCAM` gives a VM one of the host's USB
+cameras as such a `usb-host` device, the last of the VM's
+(`crates/reims-ctl/src/webcam.rs`). It is off unless the user turns it on:
+- While the VM runs the host has no use of the camera, and the guest gets the
+  whole device, a built-in microphone with it, whatever the VM's audio
+  settings.
+- `default` is the first camera, by the host's bus and port, that the user may
+  open and no other VM or program has. Each start looks for it again. A camera
+  plugged in after a start that found none is the guest's from the next one.
+- A camera pinned by its IDs that isn't plugged in joins the guest when it is.
+- On a running VM, a change of the setting takes the camera out or gives it at
+  once (QMP's `device_del` and `device_add`).
+- `reims-ctl webcams` lists the host's USB cameras. One built into a laptop is
+  there where it is a USB device.
+
+**Unknown**: a camera in an arm64 guest, in an x86-64 guest on a Windows host,
+and in a macOS release other than 26. A VM on a Mac is given none: reims-ctl's
+QEMU there has no libusb.
+
 What you see with an iPhone or iPad given to a VM on a Linux host:
 - While the VM runs, the phone is the guest's. This host's own tools for
   it, usbmuxd and the programs that use it, don't see it, until you unplug
