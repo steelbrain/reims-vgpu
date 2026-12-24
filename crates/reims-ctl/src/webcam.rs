@@ -314,15 +314,16 @@ fn read_claim(dir: &std::path::Path) -> Option<(UsbDevice, i32)> {
     Some((camera, by.parse().ok()?))
 }
 
-/// Writes `vm`'s claim on `camera`, or takes the one it had away.
-fn write_claim(dir: &std::path::Path, camera: Option<&UsbDevice>) {
+/// Writes a VM's claim on `camera`, for this process where it is `starting` the VM, or takes the
+/// one it had away.
+fn write_claim(dir: &std::path::Path, camera: Option<&UsbDevice>, starting: bool) {
     let file = dir.join(CLAIM);
     // Where it can't be written, the VM goes on without one, as another user's does.
     let _ = match camera {
-        Some(u) => std::fs::write(
-            file,
-            format!("{} {}\n", Webcam::Device(u.clone()), std::process::id()),
-        ),
+        Some(u) => {
+            let by = if starting { std::process::id() } else { 0 };
+            std::fs::write(file, format!("{} {by}\n", Webcam::Device(u.clone())))
+        }
         None => std::fs::remove_file(file),
     };
 }
@@ -337,8 +338,7 @@ impl Drop for Starting {
         if let Some((camera, by)) = read_claim(&self.0)
             && by == std::process::id() as i32
         {
-            let ended = format!("{} 0\n", Webcam::Device(camera));
-            let _ = std::fs::write(self.0.join(CLAIM), ended);
+            write_claim(&self.0, Some(&camera), false);
         }
     }
 }
@@ -401,14 +401,15 @@ pub fn given(vm: &Vm, host: Host) -> Option<UsbDevice> {
 /// ([`claimed`]).
 pub fn take(vm: &Vm, host: Host) -> Option<UsbDevice> {
     if vm.config.webcam.is_off() || available(vm.config.profile, host).is_err() {
-        write_claim(&vm.dir, None);
+        write_claim(&vm.dir, None, false);
         return None;
     }
     let _choosing = choosing();
-    let mine = runtime::running(vm).then(|| claimed(vm)).flatten();
+    let running = runtime::running(vm);
+    let mine = running.then(|| claimed(vm)).flatten();
     let cameras = look_here(Some(vm), mine.as_ref());
     let camera = pick(&vm.config, &cameras, mine.as_ref()).and_then(Result::ok);
-    write_claim(&vm.dir, camera.as_ref());
+    write_claim(&vm.dir, camera.as_ref(), !running);
     camera
 }
 
@@ -584,14 +585,14 @@ pub fn follow(vm: &Vm, host: Host) -> Result<Vec<String>> {
             .with_context(|| format!("{name}: its webcam stays the guest's until the VM stops"))?;
         said.push(format!("{name}: its webcam is back with this host"));
     }
-    write_claim(&vm.dir, new.as_ref());
+    write_claim(&vm.dir, new.as_ref(), false);
     let Some(new) = new else {
         return Ok(said);
     };
     let label = shown(&new).map_or(new.id.as_str(), |d| d.name.as_str());
     let gave = usb::give(&mut q, vm.config.profile, &new);
     if !matches!(gave, Ok(true)) {
-        write_claim(&vm.dir, None);
+        write_claim(&vm.dir, None, false);
     }
     said.push(match gave {
         Ok(true) => format!("{name}: webcam {label} is the guest's"),
@@ -772,7 +773,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read_claim(&dir), None);
         let camera = at_its_port(&devices()[2]);
-        write_claim(&dir, Some(&camera));
+        write_claim(&dir, Some(&camera), true);
         let (claimed, by) = read_claim(&dir).unwrap();
         assert_eq!(usb::qemu_id(&claimed), DESK);
         assert_eq!(by, std::process::id() as i32);
@@ -780,7 +781,7 @@ mod tests {
         drop(Starting(dir.clone()));
         let (claimed, by) = read_claim(&dir).unwrap();
         assert_eq!((usb::qemu_id(&claimed).as_str(), by), (DESK, 0));
-        write_claim(&dir, None);
+        write_claim(&dir, None, false);
         drop(Starting(dir.clone()));
         assert_eq!(read_claim(&dir), None);
         std::fs::write(dir.join(CLAIM), "default 1\n").unwrap();
