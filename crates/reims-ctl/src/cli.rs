@@ -2350,7 +2350,11 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     );
     // What of it the host lacks is among the VM's warnings (runtime::warnings).
     if c.wireless {
-        add("wireless", "this host's Wi-Fi and Bluetooth".into());
+        let what = match c.profile {
+            Profile::VmappleArm64 => "this host's Wi-Fi",
+            _ => "this host's Wi-Fi and Bluetooth",
+        };
+        add("wireless", what.into());
     }
     let named = |name: &str, id: String| match name {
         "" => id,
@@ -4988,6 +4992,12 @@ mod tests {
             "wireless".to_string(),
             "this host's Wi-Fi and Bluetooth".to_string(),
         );
+        assert!(summary.contains(&line), "{summary:?}");
+        // An arm64 VM has the Wi-Fi card alone.
+        let mut arm = vm.clone();
+        arm.config.profile = Profile::VmappleArm64;
+        let line = ("wireless".to_string(), "this host's Wi-Fi".to_string());
+        let summary = describe(&arm, mac, None);
         assert!(summary.contains(&line), "{summary:?}");
         assert_eq!(
             crate::wireless::left_out(&vm, mac),
