@@ -246,15 +246,6 @@ IOReturn ReimsWlanAwdl::getSUPPORTED_CHANNELS(apple80211_sup_channel_data *data)
 	return kIOReturnSuccess;
 }
 
-// How many peers the adapter itself keeps, which AWDL is not set up without. The device keeps none
-// and has no limit of its own, so this is more than a room holds.
-IOReturn ReimsWlanAwdl::getPEER_CACHE_MAXIMUM_SIZE(apple80211_peer_cache_maximum_size *data)
-{
-	rwlnPut<uint32_t>(data, 0, 1);
-	rwlnPut<uint32_t>(data, 4, 64);
-	return kIOReturnSuccess;
-}
-
 IOReturn ReimsWlanAwdl::getHT_CAPABILITY(apple80211_ht_capability *data)
 {
 	const RwlnAbilities can = controller->awdlAbilities();
