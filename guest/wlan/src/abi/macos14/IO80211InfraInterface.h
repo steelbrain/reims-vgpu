@@ -135,10 +135,6 @@ public:
 	virtual IOReturn setWCL_ADVISORTY_INFO(apple80211_wcl_advisory_info *a1); // 451
 	virtual IOReturn getWCL_TX_RX_LATENCY(apple80211_wcl_tx_rx_latency *a1); // 452
 
-	IOReturn registerInfraEthernetInterface(IOSkywalkEthernetInterface::RegistrationInfo *info,
-	        IOSkywalkPacketQueue **queues, uint32_t count, IOSkywalkPacketBufferPool *txPool,
-	        IOSkywalkPacketBufferPool *rxPool);
-
 protected:
 	uint8_t opaqueIO80211InfraInterface[0x120 - sizeof(IO80211SkywalkInterface)];
 };

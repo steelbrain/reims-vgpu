@@ -287,8 +287,14 @@ bool ReimsWlanInterface::publish()
 		// Both buffer sizes are told without the headroom.
 		rwlnPut<uint32_t>(block, 0x48, rwlnGet<uint32_t>(block, 0x48) - kHeadroom);
 		rwlnPut<uint32_t>(block, 0x4c, rwlnGet<uint32_t>(block, 0x4c) - kHeadroom);
+#if RWLN_MACOS >= 15
 		if (!what && registerInfraEthernetInterface(info, queues, kSubmissions + 2, pool, pool) !=
 		                 kIOReturnSuccess)
+#else
+		// macOS 14's family has no such method: the interface is registered as any other.
+		if (!what && registerEthernetInterface(info, queues, kSubmissions + 2, pool, pool, 0) !=
+		                 kIOReturnSuccess)
+#endif
 			what = "the network stack refused it";
 	}
 	if (!what) {

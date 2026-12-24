@@ -78,6 +78,9 @@ public:
 	virtual void _RESERVEDIOSkywalkEthernetInterface10();
 
 	IOReturn initRegistrationInfo(RegistrationInfo *info, uint32_t version, unsigned long size);
+	IOReturn registerEthernetInterface(const RegistrationInfo *info, IOSkywalkPacketQueue **queues,
+	        uint32_t count, IOSkywalkPacketBufferPool *txPool, IOSkywalkPacketBufferPool *rxPool,
+	        uint32_t a6);
 
 protected:
 	uint8_t opaqueIOSkywalkEthernetInterface[kIOSkywalkEthernetInterfaceSize -
