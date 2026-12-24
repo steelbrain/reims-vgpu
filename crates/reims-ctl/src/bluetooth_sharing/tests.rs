@@ -121,12 +121,21 @@ fn the_rule_is_the_services() {
 fn the_socket_says_whether_a_vm_can_use_it() {
     let env = crate::testenv::Env::new("bluetooth-state");
     let files = files(&env.root);
-    let states: [(&Service, fn(&Files) -> State, fn(&Files) -> State); 2] = [
-        (&files.bluetooth, Files::state, Files::airdrop_state),
-        (&files.airdrop, Files::airdrop_state, Files::state),
-    ];
-    for (service, state, others) in states {
-        let state = || state(&files);
+    for of_airdrop in [false, true] {
+        let states = || {
+            let (bluetooth, airdrop) = (files.state(), files.airdrop_state());
+            if of_airdrop {
+                (airdrop, bluetooth)
+            } else {
+                (bluetooth, airdrop)
+            }
+        };
+        let state = || states().0;
+        let service = if of_airdrop {
+            &files.airdrop
+        } else {
+            &files.bluetooth
+        };
         assert_eq!(state(), State::NotInstalled);
         fs::write(&service.socket_unit, "").unwrap();
         assert_eq!(state(), State::NotListening);
@@ -144,7 +153,7 @@ fn the_socket_says_whether_a_vm_can_use_it() {
         assert_eq!(listed("00010000", "/run/other"), State::NotListening);
         assert_eq!(listed("00010000", ""), State::NotListening);
         assert_eq!(listed("00010000", &path.to_string()), State::Ready);
-        assert_eq!(others(&files), State::NotInstalled);
+        assert_eq!(states().1, State::NotInstalled);
         fs::remove_file(&service.socket_unit).unwrap();
     }
 }
