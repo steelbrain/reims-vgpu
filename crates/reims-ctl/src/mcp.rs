@@ -2291,6 +2291,39 @@ mod tests {
         assert_eq!(told("no such view"), "no such view");
     }
 
+    /// A tool that needs the name of a file to write is not told of as one that only looks.
+    #[test]
+    fn a_tool_that_writes_a_file_is_not_said_to_only_look() {
+        let writes = |t: &&Value| {
+            let needs = t["inputSchema"]["required"].as_array().unwrap();
+            needs.contains(&json!("save"))
+        };
+        let writers: Vec<_> = tools().iter().filter(writes).cloned().collect();
+        assert_eq!(writers.len(), 1);
+        assert_eq!(writers[0]["name"], "record");
+        assert_eq!(writers[0]["annotations"]["readOnlyHint"], false);
+    }
+
+    /// Without its serial log, a VM whose logs are off names the command that turns them on, and
+    /// one whose logs are on is told to have none yet.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_log_says_how_to_have_it() {
+        let env = Env::new("mcp-logs");
+        let mut vm = register(&env, "mac");
+        let mut server = server(&[]);
+        let mut said = |log: &str| {
+            let args = json!({ "vm": "mac", "log": log });
+            let r = server.call("vm_logs", args, &|| false);
+            r.unwrap_err().to_string()
+        };
+        assert!(said("serial").contains("reims-ctl set mac --logs"));
+        assert!(said("qemu").contains("no such log yet"));
+        vm.config.logs.enabled = true;
+        vm.save().unwrap();
+        assert!(said("serial").contains("no such log yet"));
+    }
+
     /// A display's picture comes at the size asked, with the view number a click on it takes, and
     /// a click whose display changed its size since is refused.
     #[test]
