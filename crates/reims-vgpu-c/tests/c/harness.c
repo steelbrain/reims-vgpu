@@ -669,6 +669,8 @@ static void check_awdl(void) {
     CHECK(ht[0] == 0 && vht[0] == 0);
     CHECK(rvg_awdl_next_event(a, buf, sizeof buf) == 0);
     rvg_awdl_request(a, on, sizeof on);
+    /* From a thread of the library's, once that found no service. */
+    CHECK(wait_for(&awdl_wakes, 1));
     CHECK(awdl_wakes == 1);
     CHECK(rvg_awdl_next_event(a, buf, 8) == 0);
     CHECK(rvg_awdl_next_event(a, buf, sizeof buf) == 28);
