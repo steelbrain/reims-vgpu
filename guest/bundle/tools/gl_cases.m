@@ -453,6 +453,13 @@ static int drawPolygonMode(GLuint p, GLenum mode) {
 static int drawPolygonPoints(GLuint p, const char **skip) { return drawPolygonMode(p, GL_POINT); }
 static int drawPolygonLines(GLuint p, const char **skip) { return drawPolygonMode(p, GL_LINE); }
 
+// The same as points of 9 pixels: GL gives a polygon's points the point size, so pixel (20, 16) is
+// in the first one.
+static int drawPolygonPointSize(GLuint p, const char **skip) {
+	glPointSize(9);
+	return drawPolygonMode(p, GL_POINT);
+}
+
 static void setupFirstVertex(GLuint p) {
 	glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
 }
@@ -636,6 +643,18 @@ static int drawLegacyFlatFour(GLenum primitive) {
 static int drawLegacyFlatQuads(GLuint p, const char **skip) { return drawLegacyFlatFour(GL_QUADS); }
 static int drawLegacyFlatPolygon(GLuint p, const char **skip) { return drawLegacyFlatFour(GL_POLYGON); }
 
+// Legacy: a front-facing triangle over the centre where front faces are filled and back faces are
+// drawn as lines: orange.
+static int drawLegacyPolygonModes(GLuint p, const char **skip) {
+	glPolygonMode(GL_FRONT, GL_FILL);
+	glPolygonMode(GL_BACK, GL_LINE);
+	glColor4f(1, 0.5f, 0, 1);
+	glBegin(GL_TRIANGLES);
+	for (int i = 0; i < 3; i++) glVertex2f(kTriangle[i * 6], kTriangle[i * 6 + 1]);
+	glEnd();
+	return 1;
+}
+
 // --- the cases ------------------------------------------------------------------------------
 
 #define VS41 "#version 410\nin vec2 p; out vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.5, 1.0); }\n"
@@ -755,6 +774,7 @@ static const Case kCases[] = {
     {"feedback-first", VSFLAT, FSFLAT, setupFirstVertex, 0, GREEN, 0, drawFeedback, 40, 40, {{20, 20, RED}}, 1},
     {"polygon-point", VS41, FSWHITE, NULL, 0, WHITE, 0, drawPolygonPoints, 16, 16, {{48, 16, WHITE}, {24, 24, CLEARED}}, 2},
     {"polygon-line", VS41, FSWHITE, NULL, 0, WHITE, 0, drawPolygonLines, 32, 16, {{16, 32, WHITE}, {24, 24, CLEARED}}, 2},
+    {"polygon-point-size", VS41, FSWHITE, NULL, 0, WHITE, 0, drawPolygonPointSize, 20, 16, {{16, 16, WHITE}, {24, 24, CLEARED}}, 2},
     {"restart-index8", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartIndex8, 0, 0, RESTART_MORE},
     {"restart-fan", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartFan, 0, 0, RESTART_MORE},
     {"restart-list", VS41, FSWHITE, NULL, 0, CLEARED, 0, drawRestartList, 60, 32, RESTART_MORE},
@@ -769,6 +789,7 @@ static const Case kCases[] = {
     {"restart-fixed", VS41, FSWHITE, NULL, 0, {64, 128, 191, 255}, 0, drawRestartFixed, 0, 0, RESTART_MORE},
     {"legacy-flat", NULL, NULL, NULL, 0, {0, 0, 255, 255}, 0, drawLegacyFlat},
     {"legacy-flat-quads", NULL, NULL, NULL, 0, WHITE, 0, drawLegacyFlatQuads},
+    {"legacy-polygon-modes", NULL, NULL, NULL, 0, {255, 128, 0, 255}, 1, drawLegacyPolygonModes},
     {"legacy-flat-polygon", NULL, NULL, NULL, 0, RED, 0, drawLegacyFlatPolygon},
 };
 
