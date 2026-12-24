@@ -519,9 +519,15 @@ mod tests {
         let sent = crate::radiotap::for_one(&write_data(one, two, 0, &packet));
         assert_eq!(u32::try_from(sent.len()), Ok(LONGEST));
         assert!(MTUS.into_iter().all(|mtu| mtu + ETHERNET >= LONGEST));
-        assert!(1500 + ETHERNET < LONGEST, "what an interface starts with is too little");
+        assert!(
+            1500 + ETHERNET < LONGEST,
+            "what an interface starts with is too little"
+        );
         let message = resized(7, 2304);
-        assert_eq!(message[..16], [0, 7, 0, 0].map(u32::to_ne_bytes)[..].as_flattened()[..]);
+        assert_eq!(
+            message[..16],
+            [0, 7, 0, 0].map(u32::to_ne_bytes)[..].as_flattened()[..]
+        );
         assert_eq!(message[16..], [8, 0, 4, 0, 0, 9, 0, 0]);
     }
 
