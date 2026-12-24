@@ -208,10 +208,12 @@ counts! {
     "rt-over-copies-captured" over_copies_captured;
     "rt-rows-contents" rows_contents;
     "rt-rows-content-ns" rows_content_nanos;
-    "rt-rows-contents-unrun" rows_contents_unrun;
     "rt-rows-dispatches" rows_dispatches;
     "rt-imports-held" imports_held;
     "rt-import-settles" import_settles;
+    // One each 5 s in which work was in flight and none of it completed: a stall that long, which
+    // on NVIDIA's driver may be a loss it tells nobody about.
+    "rt-loss-asks" loss_asks, degrades;
     // These five stay 0 where the Shared memory type is host-coherent, as on every GPU this
     // project's tests and boots run on.
     "rt-shared-flushes" shared_flushes;
