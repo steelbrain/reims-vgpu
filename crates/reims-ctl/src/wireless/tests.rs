@@ -135,7 +135,7 @@ fn each_half_is_told_apart_from_the_other() {
     );
 }
 
-/// Other hosts, arm64 VMs and VMs on VMware SVGA are refused before the host is asked anything.
+/// Other hosts and VMs on VMware SVGA are refused before the host is asked anything.
 #[test]
 fn vms_that_cannot_have_it_are_refused() {
     let nmcli = |args: &[&str]| -> Answer { panic!("{args:?}") };
@@ -152,14 +152,6 @@ fn vms_that_cannot_have_it_are_refused() {
             assert_eq!(refused, Err(Refusal::NotLinux));
         }
     }
-    let arm64 = halves_with(
-        Profile::VmappleArm64,
-        Graphics::ReimsVgpu,
-        true,
-        LINUX,
-        &asks,
-    );
-    assert_eq!(arm64, Err(Refusal::Arm64));
     let svga = halves_with(Profile::Q35X86_64, Graphics::VmwareSvga, true, LINUX, &asks);
     assert_eq!(svga, Err(Refusal::VmwareSvga));
     assert_eq!(
@@ -167,6 +159,42 @@ fn vms_that_cannot_have_it_are_refused() {
         "wireless gives a VM this host's Wi-Fi and Bluetooth through reims-vgpu's macOS drivers, \
          which a VM on VMware SVGA doesn't have: --graphics reims-vgpu gives it those"
     );
+}
+
+/// An arm64 VM gets the Wi-Fi an x86-64 one would, and no Bluetooth, for which the host is not
+/// asked; so it is refused where it can have no Wi-Fi.
+#[test]
+fn an_arm64_vm_has_the_wifi_alone() {
+    for devices in [DEVICES, "ethernet:connected\n"] {
+        let nmcli = |args: &[&str]| match args.last() {
+            Some(&"general") => said(RUNNING),
+            Some(&"device") => said(devices),
+            _ => said(PERMITTED),
+        };
+        let asks = Asks {
+            nmcli: &nmcli,
+            adapter: &|| panic!("the adapter"),
+            sharing: &|| panic!("the service"),
+            qemu_has: &|device, _| device == WIFI_DEVICE,
+        };
+        let arm64 = Profile::VmappleArm64;
+        let halves = halves_with(arm64, Graphics::ReimsVgpu, true, LINUX, &asks).unwrap();
+        assert_eq!(halves.bluetooth, Err(NoBluetooth::Arm64));
+        if devices == DEVICES {
+            assert_eq!(halves.wifi, Ok(()));
+            assert_eq!(refused(halves), Ok(()));
+            assert_eq!(
+                missing(halves),
+                ["No Bluetooth: arm64 VMs don't have it yet"]
+            );
+            assert_eq!(arm64_macos(arm64, halves), Some(ARM64_MACOS.into()));
+            assert_eq!(arm64_macos(Profile::Q35X86_64, halves), None);
+        } else {
+            assert_eq!(arm64_macos(arm64, halves), None);
+            let (wifi, bluetooth) = (NoWifi::NoRadio, NoBluetooth::Arm64);
+            assert_eq!(refused(halves), Err(Refusal::Neither(wifi, bluetooth)));
+        }
+    }
 }
 
 /// The toggle is refused only where neither half can be had, with both reasons. A Bluetooth

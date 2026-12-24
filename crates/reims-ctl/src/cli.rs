@@ -1023,9 +1023,9 @@ pub struct Settings {
     /// card, connected to nothing: macOS needs one to start its display
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub network: Option<bool>,
-    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). x86-64 VMs on
-    /// Linux hosts: Wi-Fi in macOS 15 and 26, where NetworkManager runs it, Bluetooth once the
-    /// sharing service is installed (reims-ctl bluetooth-sharing install)
+    /// This host's Wi-Fi and Bluetooth, which the host goes on using (default off). Linux hosts:
+    /// Wi-Fi in macOS 15 and 26, or an arm64 VM's 26.6.2, where NetworkManager runs it; Bluetooth
+    /// in x86-64 VMs, once the sharing service is installed (reims-ctl bluetooth-sharing install)
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub wireless: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
@@ -4993,7 +4993,8 @@ mod tests {
             crate::wireless::left_out(&vm, mac),
             [
                 "No Wi-Fi or Bluetooth of this host's: wireless gives a VM this host's Wi-Fi and \
-              Bluetooth, and only Linux hosts have it"
+              Bluetooth, and only Linux hosts have it yet, as it goes through Linux's \
+              NetworkManager and Bluetooth"
             ]
         );
         assert_eq!(crate::wireless::given(&vm, mac), Default::default());

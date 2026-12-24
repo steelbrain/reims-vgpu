@@ -2690,10 +2690,10 @@ impl App {
                 .placeholder(crate::vm::QEMU_SERIAL),
             );
         }
+        if self.host.os == Os::Linux || c.wireless {
+            fields.push(wireless_field(c.wireless));
+        }
         if let Some(q) = &c.q35 {
-            if self.host.os == Os::Linux || c.wireless {
-                fields.push(wireless_field(c.wireless));
-            }
             let options =
                 DiskController::ALL.map(|d| (d.id().to_string(), d.describe().to_string()));
             fields.push(Field::choice(
@@ -3575,9 +3575,9 @@ fn wireless_field(on: bool) -> Field {
         "wireless",
         "Wireless",
         on,
-        "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and 26, \
-         where NetworkManager runs it, Bluetooth through a sharing service, which reims-ctl offers \
-         to install where it is missing.",
+        "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 15 and 26, or \
+         an arm64 VM's 26.6.2, where NetworkManager runs it, and in x86-64 VMs Bluetooth through a \
+         sharing service, which reims-ctl offers to install where it is missing.",
     )
 }
 

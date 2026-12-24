@@ -116,7 +116,9 @@
 //! and no HDA: arm64 macOS's AppleVirtIOSound drives them, on vendor/qemu's `virtio-sound-pci`
 //! whose capabilities vmapple links in address order, without which macOS 27's virtio transport
 //! never starts the device (docs/qemu.md, "arm64 guests: audio"). Under HVF and TCG, where no
-//! guest has booted with them yet, it has none.
+//! guest has booted with them yet, it has none. With wireless on it has the host's Wi-Fi as an
+//! x86-64 VM has it, on the card QEMU places after the machine's other PCI devices, and no
+//! Bluetooth ([`crate::wireless`]).
 //!
 //! Each xHCI controller of a VM has seven ports (`p2=7,p3=7`), each taking a USB 2 and a USB 3
 //! device, so the host's devices run at their own speeds. Its 14 ports are within the 15 macOS
@@ -253,7 +255,7 @@ pub struct Ctx {
     /// Whether the VM's system disk counts its clusters lazily, qcow2's `lazy-refcounts=on`
     /// ([`crate::snapshot::counts_lazily`]).
     pub disk_counts_lazily: bool,
-    /// The host's Wi-Fi and Bluetooth an x86-64 VM with wireless on is given at this start
+    /// The host's Wi-Fi and Bluetooth a VM with wireless on is given at this start
     /// ([`crate::wireless::given`]).
     pub wireless: crate::wireless::Given,
     /// The file the VM's Bluetooth adapter has its address from
@@ -696,9 +698,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         // With the host's Wi-Fi, both cards are on the one user networking, by a hub: the
         // forwards then reach the guest by whichever card it uses.
         let card = if ctx.wireless.wifi {
-            push(&["-netdev", "hubport,id=lan0,hubid=0,netdev=net0"]);
-            push(&["-netdev", &format!("hubport,id={WIRED},hubid=0")]);
-            push(&["-netdev", "hubport,id=wifi0,hubid=0"]);
+            for port in shared_netdevs() {
+                push(&["-netdev", &port]);
+            }
             WIRED
         } else {
             "net0"
@@ -709,7 +711,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("virtio-net-pci,netdev={card},id=net0,mac={mac},addr=0x3"),
         ]);
         if ctx.wireless.wifi {
-            push(&["-device", &wifi_arg(mac)]);
+            push(&["-device", &format!("{},addr=0x1c", wifi_arg(mac))]);
         }
     }
     push(&["-vga", "none"]);
@@ -865,7 +867,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-device",
         "vmapple-virtio-blk-pci,variant=root,drive=root",
     ]);
-    let card = nic(vm);
+    let card = nic(vm, ctx.wireless.wifi);
     push(&card.iter().map(String::as_str).collect::<Vec<_>>());
     push(&[
         "-device",
@@ -896,6 +898,10 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             push(&["-device", &crate::usb::device_arg(u, bus)?]);
         }
     }
+    // After the other PCI devices, so that each keeps the slot it has without it.
+    if c.network.enabled && ctx.wireless.wifi {
+        push(&["-device", &wifi_arg(&c.network.mac)]);
+    }
     push(&[
         "-device",
         &format!(
@@ -908,21 +914,27 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
 
 /// An arm64 VM's network card, virtio-net with the VM's MAC and no option ROM, at the same place
 /// in the command line whether networking is on or off, so the guest finds it at the same address
-/// either way. With networking on, the card is on user networking ([`netdev`]). With networking
+/// either way. With networking on, the card is on user networking ([`netdev`]), which it shares with
+/// the host's Wi-Fi where the VM has that (`wifi`, [`shared_netdevs`]). With networking
 /// off it is on no backend at all: QEMU drops what the guest sends on it and gives it nothing
 /// (`net/net.c`, a NIC without a peer), and warns of the card as it starts; `-nic none`
 /// ([`common`]) keeps QEMU's default NIC on user networking off the machine. macOS needs the card
 /// to start its display: arm64 macOS 27.3's time-sync clock manager takes its identity from an
 /// Ethernet interface, and with none its window server never starts (docs/qemu.md, "arm64
 /// guests: the network card").
-fn nic(vm: &Vm) -> Vec<String> {
+fn nic(vm: &Vm, wifi: bool) -> Vec<String> {
     let c = &vm.config;
     let mut a: Vec<String> = Vec::new();
-    let mut peer = "";
+    let mut peer = String::new();
     if c.network.enabled {
-        a.push("-netdev".to_string());
-        a.push(netdev(vm));
-        peer = "netdev=net0,";
+        a.extend(["-netdev".to_string(), netdev(vm)]);
+        peer = "netdev=net0,".to_string();
+        if wifi {
+            for port in shared_netdevs() {
+                a.extend(["-netdev".to_string(), port]);
+            }
+            peer = format!("netdev={WIRED},");
+        }
     }
     let mac = &c.network.mac;
     a.push("-device".to_string());
@@ -934,13 +946,23 @@ fn nic(vm: &Vm) -> Vec<String> {
 /// that names none.
 const WIRED: &str = "wired0";
 
+/// The hub that has a VM's network card and its Wi-Fi card on the one user networking ([`netdev`]):
+/// its port to that, the network card's and the Wi-Fi card's.
+fn shared_netdevs() -> [String; 3] {
+    [
+        "hubport,id=lan0,hubid=0,netdev=net0".to_string(),
+        format!("hubport,id={WIRED},hubid=0"),
+        "hubport,id=wifi0,hubid=0".to_string(),
+    ]
+}
+
 /// The guest's Wi-Fi card on the host's radio ([`crate::wireless`]), beside the network card of MAC
-/// `mac`, whose link it takes down while the guest is joined to a Wi-Fi network (`wired`). Its
-/// slot, 28, is that of ICH9's root ports, which QEMU's q35 leaves out: every slot below ICH9's own
-/// is another device's, or a USB controller's ([`crate::usb::MORE_XHCI_SLOTS`]).
+/// `mac`, whose link it takes down while the guest is joined to a Wi-Fi network (`wired`). On q35
+/// its slot is 28, that of ICH9's root ports, which QEMU's q35 leaves out: every slot below ICH9's
+/// own is another device's, or a USB controller's ([`crate::usb::MORE_XHCI_SLOTS`]).
 fn wifi_arg(mac: &str) -> String {
     format!(
-        "{},id=wlan,netdev=wifi0,wired={WIRED},radio=network-manager,mac={},addr=0x1c",
+        "{},id=wlan,netdev=wifi0,wired={WIRED},radio=network-manager,mac={}",
         crate::wireless::WIFI_DEVICE,
         crate::wireless::address(mac, 1)
     )
@@ -2521,7 +2543,7 @@ pub(crate) mod tests {
     /// Each half of wireless adds its own devices to a VM's command line and changes no other: the
     /// Wi-Fi card shares the network card's user networking, whose slot, MAC and forwards stay,
     /// through a hub, and names the network card's netdev; the Bluetooth adapter has a USB
-    /// controller of its own. An arm64 VM is given neither.
+    /// controller of its own.
     #[test]
     fn wireless_adds_a_wifi_card_and_a_bluetooth_adapter() {
         let args = |vm: &Vm, wifi, bluetooth| {
@@ -2579,6 +2601,46 @@ pub(crate) mod tests {
             let slot = u8::from_str_radix(&slot[2..], 16).unwrap();
             assert!(!crate::usb::MORE_XHCI_SLOTS.contains(&slot));
         }
+    }
+
+    /// The host's Wi-Fi adds the same card to an arm64 VM's command line, after every other PCI
+    /// device, so that each keeps its slot; with networking off it adds nothing.
+    #[test]
+    fn wireless_adds_a_wifi_card_to_an_arm64_vm() {
+        let ctx = |wifi| Ctx {
+            wireless: crate::wireless::Given {
+                wifi,
+                bluetooth: false,
+            },
+            ..arm64_ctx(linux())
+        };
+        let mut vm = arm64_vm();
+        let args = |vm: &Vm, wifi| invocation(vm, &ctx(wifi)).unwrap().args;
+        let (wired, both) = (args(&vm, false), args(&vm, true));
+        let mac = vm.config.network.mac.clone();
+        let card = format!("virtio-net-pci,netdev=wired0,id=net0,mac={mac},romfile=");
+        let wifi = format!(
+            "reims-wlan,id=wlan,netdev=wifi0,wired=wired0,radio=network-manager,mac={}",
+            crate::wireless::address(&mac, 1)
+        );
+        let new: Vec<_> = both.iter().filter(|x| !wired.contains(x)).collect();
+        assert_eq!(
+            new,
+            [
+                "hubport,id=lan0,hubid=0,netdev=net0",
+                "hubport,id=wired0,hubid=0",
+                "hubport,id=wifi0,hubid=0",
+                &card,
+                &wifi,
+            ]
+        );
+        let devices: Vec<_> = (both.windows(2).filter(|w| w[0] == "-device"))
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(devices[devices.len() - 2], wifi);
+        assert!(devices[devices.len() - 1].starts_with("loader,"));
+        vm.config.network.enabled = false;
+        assert_eq!(args(&vm, true), args(&vm, false));
     }
 
     /// With networking off nothing in a VM's command line reaches the host or its network,

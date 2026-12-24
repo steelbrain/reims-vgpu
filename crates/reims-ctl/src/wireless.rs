@@ -1,5 +1,5 @@
-//! Wireless, `create|set --wireless`, off unless given: an x86-64 VM on a Linux host gets the
-//! host's Wi-Fi and Bluetooth, which the host goes on using.
+//! Wireless, `create|set --wireless`, off unless given: a VM on a Linux host gets the host's Wi-Fi
+//! and, an x86-64 one, its Bluetooth, which the host goes on using.
 //!
 //! - **Wi-Fi** is QEMU's `reims-wlan`, the guest's Wi-Fi card, which scans and joins with the
 //!   host's radio through NetworkManager. The VM's network card stays, in its slot and with its
@@ -86,6 +86,9 @@ impl std::fmt::Display for NoWifi {
 /// Why a VM has no Bluetooth of the host's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoBluetooth {
+    /// The VM is an arm64 one: the names by which macOS takes the adapter for the Mac's own are
+    /// written to an OpenCore image, which it has none of, and no arm64 guest has used one.
+    Arm64,
     /// The host has no Bluetooth adapter.
     NoAdapter,
     /// The host's sharing service is not installed.
@@ -112,6 +115,7 @@ impl std::fmt::Display for NoBluetooth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let install = bluetooth_sharing::INSTALL;
         match self {
+            NoBluetooth::Arm64 => f.write_str("arm64 VMs don't have it yet"),
             NoBluetooth::NoAdapter => f.write_str("this host has no Bluetooth adapter"),
             NoBluetooth::NotInstalled => write!(
                 f,
@@ -142,9 +146,6 @@ fn old_qemu() -> String {
 pub enum Refusal {
     /// The host is not Linux.
     NotLinux,
-    /// The VM is an arm64 one: the guest's Wi-Fi driver and the names its Bluetooth takes are an
-    /// x86-64 macOS's.
-    Arm64,
     /// The VM is on VMware SVGA, whose OpenCore image has none of reims-vgpu's macOS drivers: the
     /// Wi-Fi card's is one of them, and RgfxGate, another, is what has macOS take the Bluetooth
     /// adapter as it is.
@@ -157,8 +158,11 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const GIVES: &str = "wireless gives a VM this host's Wi-Fi and Bluetooth";
         match self {
-            Refusal::NotLinux => write!(f, "{GIVES}, and only Linux hosts have it"),
-            Refusal::Arm64 => write!(f, "{GIVES}, and only x86-64 VMs have it"),
+            Refusal::NotLinux => write!(
+                f,
+                "{GIVES}, and only Linux hosts have it yet, as it goes through Linux's \
+                 NetworkManager and Bluetooth"
+            ),
             Refusal::VmwareSvga => write!(
                 f,
                 "{GIVES} through reims-vgpu's macOS drivers, which a VM on VMware SVGA doesn't \
@@ -284,9 +288,6 @@ fn halves_with(
     if host.os != Os::Linux {
         return Err(Refusal::NotLinux);
     }
-    if profile != Profile::Q35X86_64 {
-        return Err(Refusal::Arm64);
-    }
     if graphics != Graphics::ReimsVgpu {
         return Err(Refusal::VmwareSvga);
     }
@@ -300,6 +301,9 @@ fn halves_with(
         radio(asks.nmcli)
     };
     let bluetooth = || {
+        if profile == Profile::VmappleArm64 {
+            return Err(NoBluetooth::Arm64);
+        }
         if !(asks.adapter)() {
             return Err(NoBluetooth::NoAdapter);
         }
@@ -475,6 +479,7 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
         Some(Ok(halves)) => {
             let renewal = halves.bluetooth.is_ok().then(bluetooth_sharing::renewal);
             let mut said = missing(halves);
+            said.extend(arm64_macos(vm.config.profile, halves));
             said.extend(renewal.flatten());
             said
         }
@@ -485,11 +490,21 @@ pub fn left_out(vm: &Vm, host: Host) -> Vec<String> {
     said
 }
 
+/// What an arm64 VM with the Wi-Fi card is told of the macOS it needs, as reims-ctl does not know
+/// which one the VM has now: the one its driver starts on (guest/wlan/src/RwlnBuild.hpp).
+const ARM64_MACOS: &str = "Its Wi-Fi card works in macOS 26.6.2 only. macOS 27 and the others have \
+                           no driver for it yet: they show no Wi-Fi and stay on the wired network";
+
 /// The halves a VM does without, a sentence each.
 fn missing(halves: Halves) -> Vec<String> {
     let wifi = halves.wifi.err().map(|no| format!("No Wi-Fi: {no}"));
     let bluetooth = (halves.bluetooth.err()).map(|no| format!("No Bluetooth: {no}"));
     wifi.into_iter().chain(bluetooth).collect()
+}
+
+/// [`ARM64_MACOS`], for a VM of `profile` that has the card.
+fn arm64_macos(profile: Profile, halves: Halves) -> Option<String> {
+    (profile == Profile::VmappleArm64 && halves.wifi.is_ok()).then(|| ARM64_MACOS.into())
 }
 
 /// The address `n` after the VM's network card's `mac`, in its last byte alone, as a Mac's Wi-Fi

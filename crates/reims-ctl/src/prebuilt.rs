@@ -10,8 +10,9 @@
 //!   build.rs builds from `firmware/ambrosia/ReimsGraphicsModule.c`. Its QEMU loads them into
 //!   the guest as Ambrosia's configuration bundle ([`ambrosia_bundle`]), the bundle
 //!   `make -C firmware/ambrosia config-bundle` makes of the same files; under KVM with
-//!   `firmware/ambrosia/kvm.plist`'s patches added, as `config-bundle KVM=1` adds them, and at
-//!   the VM's first boot with [`FIRST_BOOT_ARGS`].
+//!   `firmware/ambrosia/kvm.plist`'s patches added, as `config-bundle KVM=1` adds them, at
+//!   the VM's first boot with [`FIRST_BOOT_ARGS`], and with the Wi-Fi card's driver where the VM
+//!   has wireless on.
 //!
 //! Embedded, they are the ones of the commit reims-ctl was built from, however
 //! scripts/install-ctl.sh installed it (`cargo install --path`, with or without the QEMU of that
@@ -48,7 +49,7 @@ pub struct Kext {
 
 /// The guest's drivers for QEMU's Wi-Fi card, `reims-wlan`, each for macOS releases of its own, as
 /// their Darwin versions say: the kexts of the set only a VM with wireless on ([`crate::wireless`])
-/// has in its OpenCore image.
+/// has in its OpenCore image. An arm64 VM's is [`AMBROSIA_WIFI`].
 pub const WIFI_KEXTS: [&str; 2] = ["ReimsWlan.kext", "ReimsWlan15.kext"];
 
 impl Kext {
@@ -102,6 +103,10 @@ const AMBROSIA_KEXTS: [(&str, &str); 3] = [
     ("ReimsGraphics.kext", "ai.aneesiqbal.ReimsGraphics"),
     ("RgfxGate.kext", "ai.aneesiqbal.RgfxGate"),
 ];
+/// The driver of QEMU's Wi-Fi card, which comes after them in the bundle of a VM with wireless on
+/// alone: stage-config.py's `WLAN`. Ambrosia places it on any macOS, and Graft and the kext itself
+/// keep it from starting on one it does not know.
+const AMBROSIA_WIFI: (&str, &str) = ("ReimsWlan.kext", "ai.aneesiqbal.ReimsWlan");
 
 /// How many displays' nodes the bundle names (`Graphics > DisplayNode`, `reims-display0` on),
 /// one for each display a device can have: stage-config.py's `DISPLAY_NODES`.
@@ -174,7 +179,8 @@ fn content_file(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> PathBuf {
 /// An arm64 VM's configuration bundle for Ambrosia, written there if it is not: QEMU loads it
 /// into the guest's memory, where Ambrosia reads it. It is ours, with the VM's own patches where
 /// it has them, its [`Vm::ambrosia_config`]'s, where the VM runs on KVM (`kvm`),
-/// [`AMBROSIA_KVM`]'s after them, and where its first boot is left, [`FIRST_BOOT_ARGS`].
+/// [`AMBROSIA_KVM`]'s after them, where its first boot is left, [`FIRST_BOOT_ARGS`], and where it
+/// has wireless on, the Wi-Fi card's driver.
 pub fn ambrosia_bundle(vm: &Vm, kvm: bool) -> Result<PathBuf> {
     let (set, module) = carried_arm64();
     let set = set.context(
@@ -189,7 +195,7 @@ pub fn ambrosia_bundle(vm: &Vm, kvm: bool) -> Result<PathBuf> {
         )
     })?;
     let patches = patches(&vm.ambrosia_config(), kvm)?;
-    let bundle = config_bundle(set, module, patches, boot_args(vm))?;
+    let bundle = config_bundle(set, module, vm.config.wireless, patches, boot_args(vm))?;
     file_in(&dir(), "Config", "cpio", &bundle)
 }
 
@@ -205,7 +211,7 @@ pub fn ambrosia_bundle_path(vm: &Vm, kvm: bool) -> Option<PathBuf> {
         return None;
     };
     let patches = patches(&vm.ambrosia_config(), kvm).ok()?;
-    let bundle = config_bundle(set, module, patches, boot_args(vm)).ok()?;
+    let bundle = config_bundle(set, module, vm.config.wireless, patches, boot_args(vm)).ok()?;
     Some(content_file(&dir(), "Config", "cpio", &bundle))
 }
 
@@ -303,12 +309,14 @@ fn newc_config_plist(bytes: &[u8]) -> Result<&[u8]> {
 /// makes it: a cpio archive in the "newc" format, Ambrosia's, of `config.plist`, which is
 /// [`AMBROSIA_CONFIG`] with a `Kernel > Add` entry for each kext and the displays' nodes, then
 /// the module as `Drivers/ReimsGraphics.elf`, then each kext's files under
-/// `Kexts/<its name>.kext/`, all of them in byte order of their paths. A VM's own `patches`
+/// `Kexts/<its name>.kext/`, all of them in byte order of their paths. With `wireless` the Wi-Fi
+/// card's driver is one of the kexts ([`AMBROSIA_WIFI`]). A VM's own `patches`
 /// ([`vm_patches`]) follow the configuration's in its `Kernel > Patch`, and `boot_args` is its
 /// `BootArgs`.
 fn config_bundle(
     set: &[Kext],
     module: &[u8],
+    wireless: bool,
     patches: Vec<plist::Value>,
     boot_args: Option<&str>,
 ) -> Result<Vec<u8>> {
@@ -319,7 +327,10 @@ fn config_bundle(
         _ => bail!("firmware/ambrosia/config.plist is not a dictionary"),
     };
     let mut kexts = Vec::new();
-    for (name, identifier) in AMBROSIA_KEXTS {
+    for (name, identifier) in AMBROSIA_KEXTS
+        .into_iter()
+        .chain(wireless.then_some(AMBROSIA_WIFI))
+    {
         let kext = set
             .iter()
             .find(|k| bundle_identifier(k).as_deref() == Some(identifier))
@@ -625,6 +636,16 @@ mod tests {
                 ("Contents/MacOS/ReimsGraphics", b"reims graphics"),
             ],
         },
+        Kext {
+            bundle: "ReimsWlan.kext",
+            executable: Some("Contents/MacOS/ReimsWlan"),
+            min_kernel: Some("23.0.0"),
+            max_kernel: None,
+            files: &[
+                ("Contents/Info.plist", info!("ai.aneesiqbal.ReimsWlan")),
+                ("Contents/MacOS/ReimsWlan", b"reims wlan"),
+            ],
+        },
     ];
 
     /// The members of a "newc" archive, its trailer's aside, as Ambrosia reads them: each one's
@@ -690,7 +711,7 @@ mod tests {
     /// in byte order under their roles' names, executables 0755.
     #[test]
     fn the_ambrosia_bundle_holds_the_config_module_and_kexts() {
-        let a = config_bundle(SET_ARM64E, b"\x7fELF module", Vec::new(), None).unwrap();
+        let a = config_bundle(SET_ARM64E, b"\x7fELF module", false, Vec::new(), None).unwrap();
         let m = members(&a);
         let names: Vec<_> = m.iter().map(|(n, ..)| n.as_str()).collect();
         assert_eq!(
@@ -763,7 +784,7 @@ mod tests {
         );
         // The same files make the same bytes, written once under their hash.
         assert_eq!(
-            config_bundle(SET_ARM64E, b"\x7fELF module", Vec::new(), None).unwrap(),
+            config_bundle(SET_ARM64E, b"\x7fELF module", false, Vec::new(), None).unwrap(),
             a
         );
         let d = scratch("bundle");
@@ -799,7 +820,7 @@ mod tests {
         .unwrap();
         assert_eq!(vm_patches(&file).unwrap(), patches);
         let patched = vm_patches(&file).unwrap();
-        let bundle = members(&config_bundle(SET_ARM64E, b"m", patched, None).unwrap());
+        let bundle = members(&config_bundle(SET_ARM64E, b"m", false, patched, None).unwrap());
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
@@ -846,7 +867,7 @@ mod tests {
         assert_eq!(replace, Some(&b"/usr/libexec/rosetta/refused\0"[..]));
         assert_eq!(p["Count"].as_signed_integer(), Some(1));
         assert!(!p.contains_key("Expect"));
-        let bundle = members(&config_bundle(SET_ARM64E, b"m", Vec::new(), None).unwrap());
+        let bundle = members(&config_bundle(SET_ARM64E, b"m", false, Vec::new(), None).unwrap());
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"].as_dictionary();
         assert_eq!(kernel.unwrap()["Patch"], plist::Value::Array(patches));
@@ -908,7 +929,7 @@ mod tests {
         want.extend(gic);
         assert_eq!(patches(&file, true).unwrap(), want);
         let patched = patches(&file, true).unwrap();
-        let bundle = members(&config_bundle(SET_ARM64E, b"m", patched, None).unwrap());
+        let bundle = members(&config_bundle(SET_ARM64E, b"m", false, patched, None).unwrap());
         let plist = plist::Value::from_reader(std::io::Cursor::new(&bundle[0].2)).unwrap();
         let kernel = plist.as_dictionary().unwrap()["Kernel"]
             .as_dictionary()
@@ -933,7 +954,7 @@ mod tests {
             config: toml::from_str(config).unwrap(),
         };
         let of = |vm: &Vm| {
-            let made = config_bundle(SET_ARM64E, b"m", Vec::new(), boot_args(vm)).unwrap();
+            let made = config_bundle(SET_ARM64E, b"m", false, Vec::new(), boot_args(vm)).unwrap();
             let mut files = members(&made);
             let plist = files.remove(0).2;
             let plist = plist::Value::from_reader(std::io::Cursor::new(plist)).unwrap();
@@ -958,7 +979,7 @@ mod tests {
     /// A set without a kext of a role makes no bundle, and says which.
     #[test]
     fn a_set_without_a_role_makes_no_bundle() {
-        let e = config_bundle(&SET_ARM64E[..2], b"m", Vec::new(), None).unwrap_err();
+        let e = config_bundle(&SET_ARM64E[..2], b"m", false, Vec::new(), None).unwrap_err();
         assert!(
             e.to_string().contains("ai.aneesiqbal.ReimsGraphics"),
             "{e:#}"
@@ -987,17 +1008,61 @@ mod tests {
         assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183, "EM_AARCH64");
     }
 
-    /// The bundle of the embedded set and module is the one `make -C firmware/ambrosia
-    /// config-bundle` makes of them: the same files, in the same order, with the same bytes, and
+    /// The bundle of a VM with wireless on has the Wi-Fi card's driver after the other kexts, and
+    /// nothing else of it changes.
+    #[test]
+    fn the_ambrosia_bundle_holds_the_wifi_driver_with_wireless_alone() {
+        let of = |wireless| {
+            members(&config_bundle(SET_ARM64E, b"m", wireless, Vec::new(), None).unwrap())
+        };
+        let (without, with) = (of(false), of(true));
+        let names = |m: &[(String, u32, Vec<u8>)]| -> Vec<String> {
+            m.iter().map(|(n, ..)| n.clone()).collect()
+        };
+        assert!(!names(&without).iter().any(|n| n.contains("ReimsWlan")));
+        assert_eq!(
+            names(&with)[names(&without).len()..],
+            [
+                "Kexts/ReimsWlan.kext/Contents/Info.plist",
+                "Kexts/ReimsWlan.kext/Contents/MacOS/ReimsWlan"
+            ]
+        );
+        assert_eq!(with[1..without.len()], without[1..]);
+        let add = |m: &[(String, u32, Vec<u8>)]| -> Vec<plist::Value> {
+            let config = plist::Value::from_reader(std::io::Cursor::new(&m[0].2)).unwrap();
+            let kernel = config.as_dictionary().unwrap()["Kernel"].clone();
+            let add = &kernel.as_dictionary().unwrap()["Add"];
+            add.as_array().unwrap().clone()
+        };
+        let (mut before, after) = (add(&without), add(&with));
+        let mut last = plist::Dictionary::new();
+        last.insert("BundlePath".into(), "Kexts/ReimsWlan.kext".into());
+        before.push(plist::Value::Dictionary(last));
+        assert_eq!(after, before);
+    }
+
+    /// The bundle of the embedded set and module, without the Wi-Fi card's driver and with it, is
+    /// the one `make -C firmware/ambrosia config-bundle` makes of them: the same files, in the same order, with the same bytes, and
     /// a config.plist of the same values (tools/stage-config.py writes it, with Python's plist
     /// writer).
     #[cfg(not(windows))]
     #[test]
     fn the_embedded_bundle_is_the_makefiles() {
+        for wireless in [false, true] {
+            embedded_bundle_is_the_makefiles(wireless);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn embedded_bundle_is_the_makefiles(wireless: bool) {
         let set = super::SET_ARM64E.expect("guest/prebuilt-arm64e/set.toml");
         let module = AMBROSIA_MODULE.expect("the module (the_module_is_built)");
-        let ours = members(&config_bundle(set, module, Vec::new(), None).unwrap());
-        let d = scratch("stage-config");
+        let ours = members(&config_bundle(set, module, wireless, Vec::new(), None).unwrap());
+        let d = scratch(if wireless {
+            "stage-config-wifi"
+        } else {
+            "stage-config"
+        });
         let bundles = kexts_in(&d.join("set"), set).unwrap();
         std::fs::write(d.join("ReimsGraphics.elf"), module).unwrap();
         let dir = std::env::var_os("CARGO_MANIFEST_DIR").unwrap();
@@ -1008,7 +1073,8 @@ mod tests {
             .arg(d.join("out"))
             .arg(ambrosia.join("config.plist"))
             .arg(d.join("ReimsGraphics.elf"));
-        for (_, identifier) in AMBROSIA_KEXTS {
+        let wifi = wireless.then_some(AMBROSIA_WIFI);
+        for (_, identifier) in AMBROSIA_KEXTS.into_iter().chain(wifi) {
             let i = set
                 .iter()
                 .position(|k| bundle_identifier(k).as_deref() == Some(identifier))

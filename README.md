@@ -254,7 +254,7 @@ reims-ctl update                # see "Update" above
 
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`.
 
-On a Linux host, an x86-64 VM can use your computer's Wi-Fi and Bluetooth; see
+On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth; see
 [docs/wireless.md](docs/wireless.md).
 
 `reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and

@@ -1,15 +1,24 @@
 # Wi-Fi and Bluetooth in a VM
 
-On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and your computer
-goes on using both:
+On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and an Apple
+silicon VM its Wi-Fi. Your computer goes on using both:
 
 ```sh
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-Wi-Fi works in macOS 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5. In any other macOS the VM shows no
-Wi-Fi, and stays online over its wired network. That's also so after you update macOS to a release
-this reims-vgpu doesn't know yet, until you update reims-vgpu.
+Wi-Fi works in macOS 15.7.9, 15.8.2, 26.6.1, 26.7.2 and 26.7.5 on an Intel Mac VM, and in macOS
+26.6.2 on an Apple silicon VM. In any other macOS the VM shows no Wi-Fi, and stays online over its
+wired network. That's also so after you update macOS to a release this reims-vgpu doesn't know yet,
+until you update reims-vgpu.
+
+An Apple silicon VM has these limits for now:
+
+- On a Mac it has no Wi-Fi card. The card finds and joins networks through NetworkManager, which only
+  Linux has. The VM is online over its wired network.
+- macOS 27 shows no Wi-Fi. Its Wi-Fi system differs from macOS 26's, and we have no driver for it
+  yet. If you let `reims-ctl` pick the newest macOS for the VM, you get 27.
+- It has no Bluetooth.
 
 macOS then has a Wi-Fi card, which finds and joins networks with your computer's radio, through
 NetworkManager. There's one connection for both, so what you do in the VM can change your computer's:
@@ -26,9 +35,9 @@ While the VM is on a Wi-Fi network, its wired network shows as unplugged, and it
 computer's own desktop: over SSH, the system doesn't let it change networks. If NetworkManager isn't
 running when the VM starts, the VM has no Wi-Fi until you start it again.
 
-The first start after you turn wireless on makes the VM a new OpenCore image, which adds the Wi-Fi
-driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own, what
-you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
+The first start after you turn wireless on makes an Intel Mac VM a new OpenCore image, which adds the
+Wi-Fi driver, and keeps the one it had beside it. If you gave the VM an OpenCore image of your own,
+what you changed in it isn't carried over. A VM on VMware SVGA graphics can't have wireless.
 
 Bluetooth needs a small system service, which `reims-ctl` offers to install when you turn wireless
 on. It says first what it installs, and asks for your password once. Your computer keeps its
