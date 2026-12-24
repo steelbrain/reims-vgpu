@@ -2800,12 +2800,54 @@ device, and with no installer attached OpenCore started macOS from the virtio
 disk. On a Lexar NM620 under btrfs (2026-12-13), a 4 GiB file written and
 deleted gave 3.98 GiB back to the host, with one wait of 0.49 s after it.
 
-**Unknown**: whether macOS 11 to 15 start from a disk on virtio, whether
-macOS's Recovery and installers find a new disk there, how virtio's disk
-waits on btrfs compare with AHCI's and NVMe's now that its requests run on an
-iothread, how virtio's waits with and without `discard-no-unref` compare on
-an image that shares no extents with another file, and anything on a Windows
-host, where no run has used the option.
+**Measured** on 2026-12-24: installed macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9 and
+15.8.2, none of which had been on virtio before, each started from it twice on a
+Linux host with a Radeon 780M. Each reached its desktop, its kernel logged no
+error of the disk, `diskutil verifyVolume` found the system's volume good and
+`qemu-img check` the image. The Dock came 17 to 25 s after QEMU's start at the
+first start and 12 to 13 s at the next, where a start on NVMe after them took 10
+to 17 s; other jobs ran on the host meanwhile.
+
+The same day macOS's own Recovery of 12, 13, 14 and 15 found and erased an empty
+disk on virtio, and 11.7.11 and 26.7.5 installed whole onto one from their
+offline installers, in 23 and 30 minutes, the last 4 of them spent waiting at
+Setup Assistant; each started again without the installer.
+An online install, and 12 to 15 installed whole, were not tried.
+
+A suspended VM comes back on virtio since QEMU's `84f49acb`, which lets
+`bdrv_register_buf()` run in a coroutine: virtio-blk registers each new block of
+RAM, NVMe and AHCI do not, and the graphics device maps its pool's memory as its
+state is loaded. **Measured** with 26.7.2 and 14.8.9: a 2 GiB file read back
+whole after the resume, after a kernel panic and after a machine reset, the last
+two in the middle of writes, with the volume and the image clean.
+
+On a Windows host an installed 26.7.2 started from virtio once, its Dock 44 s
+after QEMU's start, beside a build on the same host.
+
+The two disks side by side, on 2026-12-24: one boot of macOS 26.7.2 on an Iris
+Xe host with one NVMe and one virtio disk on images on btrfs, five rounds, the
+disk that went first changing each round; the medians, and in how many rounds a
+disk was ahead:
+
+| | NVMe | virtio | ahead |
+|---|---|---|---|
+| walking 6,000 small files, after the host dropped the image | 0.67 s | 0.48 s | virtio, 5 of 5 |
+| and again | 0.47 s | 0.38 s | virtio, 5 of 5 |
+| 1 GiB read | 585 MiB/s | 725 MiB/s | virtio, 5 of 5 |
+| random 4 KiB reads, 32 at a time | 125,058 IOPS | 87,542 IOPS | NVMe, 5 of 5 |
+| the same, one at a time | 23,526 IOPS | 45,510 IOPS | virtio, 3 of 5 |
+
+Of the reads one at a time, the disk that went second in a round mostly did
+10,000 to 13,000 a second; where each went first, virtio did about 1.9 times
+NVMe's. Writes had no clear order. With 32 reads at a time virtio was ahead on
+the Radeon host in the table under "x86-64 macOS guests: the disk on NVMe",
+before QEMU read from the host's page cache at once; what turned it is not
+known.
+
+**Unknown**: how virtio's disk waits on btrfs compare with AHCI's and NVMe's
+now that its requests run on an iothread, how virtio's waits with and without
+`discard-no-unref` compare on an image that shares no extents with another
+file, and how fast virtio is against NVMe on a Windows host.
 
 ### x86-64 macOS guests: compacting the disk
 
