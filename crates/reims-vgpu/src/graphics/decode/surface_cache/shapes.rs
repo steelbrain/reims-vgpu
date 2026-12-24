@@ -709,8 +709,8 @@ pub(crate) const DOWNLOADS_REFUSED: &str = "rt-shape-downloads-refused";
 /// the shape lives, for which a begin moves it there once they have (the module doc, "In
 /// place"): the cache's layout (pages it carries until its pages are named), a texture over its
 /// buffer, its pages not named yet, its CPU generation not settled or a CPU lock that may be
-/// held at it (`super::may_be_locked`), a write the pages lack, and
-/// the hold's refusal of a make while the cache was in use ("The hold").
+/// held at it (`super::may_be_locked`), a write the pages lack, and a copy into the pages on its
+/// way, or the hold's refusal of a make while the cache was in use ("The hold").
 pub(crate) const MOVABLE: [&str; 6] = [
     "layout",
     "over-buffer",

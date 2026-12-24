@@ -1283,7 +1283,8 @@ impl<P: Platform> SurfaceCache<P> {
     /// no carried pages, no texture over its buffer and no
     /// video of the host's; its pages are named by their runs, or its import is made; no shape
     /// holds a write the pages lack, nor do command buffers behind its deferred copies
-    /// (`dirty_since`), and the buffer holds no byte they lack; no picture is to land in it; and
+    /// (`dirty_since`), and the buffer holds no byte they lack; no copy into the pages is on its
+    /// way, whose bytes they lack till it lands; no picture is to land in it; and
     /// the generation is settled ([`InPlace::settled`]).
     fn not_in_place(
         &self,
@@ -1309,7 +1310,11 @@ impl<P: Platform> SurfaceCache<P> {
         if !settled {
             return Some("unsettled");
         }
-        self.behind(dirty_since).then_some("behind")
+        if self.behind(dirty_since) {
+            return Some("behind");
+        }
+        let landed = (self.out.as_ref()).is_none_or(|out| out.landing.landed_whole());
+        (!landed).then_some("busy")
     }
 
     /// Whether the pages lack a byte the cache holds or is to hold ([`Self::not_in_place`]'s

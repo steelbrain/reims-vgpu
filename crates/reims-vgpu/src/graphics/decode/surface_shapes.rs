@@ -5925,6 +5925,93 @@ mod tests {
         assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
     }
 
+    /// A promotion between the rounds of a long straight download leaves the plain image as the
+    /// first round found it: nothing writes it, the texture made over it is a view of the storage
+    /// image, and a command buffer that writes the surface waits for the last round. The later
+    /// rounds copy out of the plain image, which the download alone keeps once the caches let go
+    /// of it, until it lands (`surface_cache`'s `RoundsFrom`)
+    #[test]
+    fn a_promotion_between_a_long_downloads_rounds_leaves_its_image_unwritten() {
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        let mut r = shaped_staged();
+        r.dec.surface_caches.set_staging_piece(208);
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        write(&mut r, 0x100, 21, (32, 8));
+        complete_staged(&r);
+        let named = handle(&r, 21).0;
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        assert_eq!(r.p.world().committed().len(), 2, "two rounds in flight");
+        let first = parts_of_1k(&r.p.call_log().since(mark)).len();
+
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        write(&mut r, 0x101, 21, (32, 8));
+        destroy(&mut r, 21);
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        let moved = retargets(&calls);
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!((moved[0].0, moved[0].1), (named, storage), "promoted");
+        assert_eq!(r.dec.caches().counts().shapes.promoted_let_go, 1);
+        let alive = |r: &Rig| r.p.world().find(ObjId(plain)).is_some();
+        assert!(alive(&r), "the download keeps it");
+        let own = (calls.iter())
+            .find(|c| c.sel == "encodeSignalEvent:value:" && c.args[1].as_u64() == Some(1))
+            .and_then(|c| c.args[0].as_obj())
+            .expect("the copy's own event");
+        assert!(
+            (calls.iter()).any(|c| c.sel == "encodeWaitForEvent:value:"
+                && c.args[0].as_obj() == Some(own)
+                && c.args[1].as_u64() == Some(2)),
+            "the writer waits for the last round"
+        );
+
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let calls = r.p.call_log().since(mark);
+        let parts = parts_of_1k(&calls);
+        assert!(first < 12, "rounds left at the promotion");
+        assert_eq!(parts.len(), 12);
+        assert!(parts.iter().all(|p| p.1 == plain), "each out of the image");
+        let written = (fills(&calls).iter().map(|f| f.2))
+            .chain(texture_copies(&calls).iter().map(|c| c.1))
+            .any(|into| into == plain);
+        assert!(!written, "nothing into it");
+        assert!(!alive(&r), "let go of once it landed");
+    }
+
+    /// A shape is not moved in place over its pages while a download into them is on its way, as
+    /// they lack the bytes of its later rounds: a begin between two rounds leaves it on its own
+    /// image, which every round copies out of, and the first begin once the download landed moves
+    /// it (`shapes`, "In place")
+    #[test]
+    fn a_shape_moves_in_place_only_once_a_long_download_landed() {
+        let mut r = shaped_staged_deferred();
+        r.dec.surface_caches.set_staging_piece(208);
+        let made = in_place(&r, |_| None);
+        let own = writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        attach_pages(&mut r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        assert!(!done.load(Ordering::SeqCst), "on its way");
+        assert!(made.lock().is_empty(), "no image in place asked for");
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let calls = r.p.call_log().since(mark);
+        assert!(retargets(&calls).is_empty(), "not moved");
+        let parts = parts_of_1k(&calls);
+        assert_eq!(parts.len(), 12);
+        assert!(parts.iter().all(|p| p.1 == own), "each out of its image");
+
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        assert_eq!(made.lock().len(), 1, "moved once the pages hold its bytes");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+        complete_staged(&r);
+    }
+
     /// A long straight download the platform refuses a later round of is answered refused, and
     /// its shape is dirty again: the next download copies all of it
     /// (`surface_cache`'s module doc, "Refused copies")
