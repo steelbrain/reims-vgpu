@@ -2386,6 +2386,48 @@ pub(crate) mod tests {
         assert!(AudioStream::Off.is_off() && !AudioStream::Default.is_off());
     }
 
+    /// A save over an existing `vm.toml` keeps each microphone and speaker choice, so `set` is
+    /// never refused for a choice the file can't hold (the save refuses what does not read back as
+    /// it was given, `crate::record::text_over`). Every direction and every value, device names
+    /// with a space, a comma, quotes, a colon and non-ASCII letters among them.
+    #[test]
+    fn a_saved_audio_choice_reads_back_as_it_was_given() {
+        let base = r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.qcow2"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+        "#;
+        let mut cfg: VmConfig = toml::from_str(base).unwrap();
+        let old = toml::to_string_pretty(&cfg).unwrap();
+        let devices = [
+            AudioStream::Off,
+            AudioStream::Default,
+            AudioStream::Device("Built-in Microphone".into()),
+            AudioStream::Device("alsa_output.pci, HDMI".into()),
+            AudioStream::Device("he said \"mic\"".into()),
+            AudioStream::Device("hw:CARD=PCH,DEV=0".into()),
+            AudioStream::Device("Mikrofon (Büro) 🎙".into()),
+        ];
+        for a in &devices {
+            for b in &devices {
+                cfg.audio.input = a.clone();
+                cfg.audio.output = b.clone();
+                let text =
+                    crate::record::text_over(&cfg, Path::new("vm.toml"), Some(&old), &RETIRED)
+                        .unwrap_or_else(|e| panic!("save refused for {a:?}/{b:?}: {e:#}"));
+                let back: VmConfig = toml::from_str(&text).unwrap();
+                assert_eq!(&back.audio.input, a, "input {a:?}");
+                assert_eq!(&back.audio.output, b, "output {b:?}");
+            }
+        }
+    }
+
     /// A new VM's microphone and speaker both follow the host's default device, the behaviour a VM
     /// with audio on had before the setting existed, so the setting changes nothing on its own; a
     /// VM saved then, whose `vm.toml` names neither stream, reads back the same, not off.
