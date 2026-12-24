@@ -102,9 +102,9 @@ fn an_idr_picture_goes_out_with_its_sets_and_our_vui_and_a_later_one_as_its_slic
         assert_eq!(said, Ok(picture(true, true, 20)));
         let sent = units(&out);
         // Each unit is one others need, whatever priority the encoder gave it.
-        let mut pps = pps;
-        pps[0] = 0x28;
-        assert_eq!(&sent[1..], [pps.clone(), idr]);
+        let mut sent_pps = pps.clone();
+        sent_pps[0] = 0x28;
+        assert_eq!(&sent[1..], [sent_pps.clone(), idr]);
         let ours = Sps::parse(&sent[0]).unwrap();
         let vui = ours.vui.clone().unwrap();
         assert!(vui.video_full_range_flag);
@@ -132,7 +132,7 @@ fn an_idr_picture_goes_out_with_its_sets_and_our_vui_and_a_later_one_as_its_slic
         let idr = slice(Coded::I, true, 31, &set);
         let said = stream.take(&written(&[&idr]), &mut out);
         assert_eq!(said, Ok(picture(true, true, 31)));
-        assert_eq!(units(&out), [sent[0].clone(), pps, idr]);
+        assert_eq!(units(&out), [sent[0].clone(), sent_pps, idr]);
     }
 }
 
