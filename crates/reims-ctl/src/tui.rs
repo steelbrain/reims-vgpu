@@ -21,6 +21,7 @@ use crate::release::Kind;
 use crate::runtime::{StartWindow, State};
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
+use crate::webcam::Webcam;
 use crate::{
     bluetooth_sharing, cells, disks, install, logs, opencore, paths, reims_util, runtime, update,
     usb,
@@ -2678,6 +2679,10 @@ impl App {
                 },
             ));
         }
+        // Not on a Mac, where no VM is given one.
+        if crate::webcam::available(c.profile, self.host).is_ok() {
+            fields.push(webcam_field(&c.webcam, &usb::host_devices()));
+        }
         fields.extend([
             Field::toggle(
                 "logs",
@@ -2931,7 +2936,22 @@ impl App {
                 if wireless {
                     self.wireless_on = Some(name.clone());
                 }
-                let note = if runtime::running(&vm) {
+                // The webcam changes now, and says so itself; the rest at the next start.
+                let webcam = if vm.config.webcam != was.config.webcam {
+                    crate::webcam::follow(&vm, self.host)
+                        .unwrap_or_else(|e| vec![format!("{e:#}")])
+                        .iter()
+                        .map(|s| format!("; {}", s.strip_prefix(&format!("{name}: ")).unwrap_or(s)))
+                        .collect()
+                } else {
+                    String::new()
+                };
+                let only_webcam = !webcam.is_empty() && {
+                    let mut before = was.config.clone();
+                    before.webcam = vm.config.webcam.clone();
+                    before == vm.config
+                };
+                let note = if runtime::running(&vm) && !only_webcam {
                     " (at its next start)"
                 } else {
                     ""
@@ -2949,7 +2969,10 @@ impl App {
                     .flatten()
                     .map(|n| format!("; {n}"))
                     .unwrap_or_default();
-                self.say(&format!("{name}: saved{note}{driver}{firewall}"), Level::Ok);
+                self.say(
+                    &format!("{name}: saved{note}{webcam}{driver}{firewall}"),
+                    Level::Ok,
+                );
                 self.reload()?;
                 // After the rest is saved: a DMG takes seconds to convert, and a new OpenCore image
                 // about as long. The image first: the form, submitted again after a failure, finds
@@ -3661,6 +3684,32 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
      each display's mode.";
 
 /// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
+/// The webcam a VM has, of the host's `devices`: off, the first one free, or one of them, and the
+/// one it is pinned to where that is not plugged in.
+fn webcam_field(current: &Webcam, devices: &[usb::HostDevice]) -> Field {
+    let mut options = opts(&[("off", "Off"), ("default", "The first one free")]);
+    for d in crate::webcam::cameras(devices) {
+        let u = usb::choice_of(&d, devices);
+        let label = match &u.port {
+            Some(p) => format!("{} (port {p})", d.name),
+            None => d.name.clone(),
+        };
+        options.push((Webcam::Device(u).to_string(), label));
+    }
+    let selected = current.to_string();
+    if !options.iter().any(|o| o.0 == selected) {
+        options.push((selected.clone(), format!("{selected}, not plugged in")));
+    }
+    Field::choice(
+        "webcam",
+        "Webcam",
+        options,
+        &selected,
+        "A USB webcam of this host's. The VM has it alone while it runs, and hears the microphone \
+         built into it, whatever Audio says. It changes at once in a running VM.",
+    )
+}
+
 fn wireless_field(on: bool, os: Os) -> Field {
     let help = match os {
         Os::Windows => {
@@ -3863,6 +3912,15 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     // Hidden where an arm64 VM has no sound (open_edit).
     if f.is_shown("audio") {
         c.audio.enabled = f.toggle("audio");
+    }
+    // Hidden on a Mac.
+    if f.is_shown("webcam") {
+        let picked = f.choice("webcam");
+        if picked != c.webcam.to_string() {
+            c.webcam = Webcam::parse(&picked)?;
+            let pinned: Vec<_> = c.webcam.pinned().into_iter().collect();
+            usb::refuse_in_use_here(&pinned)?;
+        }
     }
     c.logs.enabled = f.toggle("logs");
     if f.is_shown("log_level") && !f.text("log_level").is_empty() {
@@ -6688,6 +6746,57 @@ mod tests {
         );
     }
 
+    /// The webcam's choices are off, the first one free, and each of the host's cameras by its
+    /// name, with its port where two are alike; one the VM is pinned to that is not plugged in
+    /// stays, and stays chosen.
+    #[test]
+    fn the_webcam_field_lists_the_hosts_cameras() {
+        let camera = |port: &str, id: (u16, u16), name: &str, kind| usb::HostDevice {
+            vendor: id.0,
+            product: id.1,
+            port: port.into(),
+            bus: 1,
+            address: 2,
+            name: name.into(),
+            kinds: vec![kind],
+            #[cfg(not(windows))]
+            held: false,
+            #[cfg(not(windows))]
+            serial: None,
+            #[cfg(windows)]
+            openable: true,
+            #[cfg(windows)]
+            holds: None,
+        };
+        let devices = [
+            camera("1-1", (0x1050, 0x0407), "YubiKey", "keyboard"),
+            camera("1-4", (0x5986, 0x1193), "FHD Camera", "camera"),
+            camera("3-1", (0x046d, 0x0825), "Desk Webcam", "camera"),
+            camera("3-2", (0x046d, 0x0825), "Desk Webcam", "camera"),
+        ];
+        let shown = |w: &str| {
+            let f = webcam_field(&Webcam::parse(w).unwrap(), &devices);
+            let f = Form::new("t", "save", vec![f]);
+            assert_eq!(f.choice("webcam"), w);
+            match &f.fields[0].value {
+                form::Value::Choice { options, .. } => options.clone(),
+                _ => unreachable!(),
+            }
+        };
+        let of_host = opts(&[
+            ("off", "Off"),
+            ("default", "The first one free"),
+            ("5986:1193", "FHD Camera"),
+            ("046d:0825@3-1", "Desk Webcam (port 3-1)"),
+            ("046d:0825@3-2", "Desk Webcam (port 3-2)"),
+        ]);
+        assert_eq!(shown("off"), of_host);
+        assert_eq!(shown("5986:1193"), of_host);
+        let mut absent = of_host.clone();
+        absent.extend(opts(&[("0c45:6366", "0c45:6366, not plugged in")]));
+        assert_eq!(shown("0c45:6366"), absent);
+    }
+
     /// An arm64 VM's edit form has what `reims-ctl set` takes for one: no graphics, disk
     /// controller, installer or boot selection, a GPU where the host lets it pick one, Audio under
     /// KVM and HVF, where the VM has sound, and Wireless on Linux. A save changes what was edited
@@ -6728,6 +6837,7 @@ mod tests {
                 "refresh_rate",
                 "gpu",
                 "audio",
+                "webcam",
                 "logs",
                 "log_level",
                 "network",
@@ -6743,6 +6853,7 @@ mod tests {
                 "gpu" => gpu,
                 "audio" => audio,
                 "wireless" => wireless,
+                "webcam" => host.os == Os::Linux,
                 _ => true,
             });
             assert_eq!(keys, want.collect::<Vec<_>>(), "{host:?}");
