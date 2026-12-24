@@ -541,7 +541,13 @@ answers for the device (`rt_platform::HostGpu`). The arm
      row 20). The copier there declines every picture that reaches it, each
      counted as `rt-video-gpu-copy-declined` (`src/graphics/vaapi/rt_windows.rs`):
      rt imports no image of the shared texture, so a picture that lands in a
-     cache's buffer lands the third way;
+     cache's buffer lands the third way. In Safari 26.6.2 in a macOS 26.7.2
+     guest on a UHD 630 under Windows, H.264 at 1080p and at
+     3840x2160 and HEVC at 3840x2160, each at 60 frames a second, dropped 1,
+     1 and 0 of 1050 pictures, and the window showed 59.9 to 60.0 frames a
+     second, 27 ms apart at most (**measured**, 2026-12-24, one run, the
+     17.5 s of each clip after its first 2, the VM's window at 1920x1080 on a
+     3840x2160 screen at 59 Hz, potluck job 118331);
   3. by the CPU: the frame read back ("The copy back") and copied into the
      planes' host bytes, or into the session's staging where a plane lies
      in a device cache.
@@ -1461,7 +1467,8 @@ lists their decoder and surfaces: on the Iris Xe the 12-bit 4:2:0 one and the th
 and on the RX 7900 XTX none (potluck jobs 77605 and 77604, 2026-11-27). Its
 stream whose inter frames change size (352x288, 30 frames of one pass, made 176x144, 264x216,
 352x288 and 320x240 between inter frames) decodes the same way, every frame at its own size, on
-radeonsi (a Radeon 780M, potluck job 79777) and iHD (the Iris Xe, job 79848), 2026-12-02.
+radeonsi (a Radeon 780M, potluck job 79777) and iHD (the Iris Xe, job 79848), 2026-12-02, and on
+vaon12 of Mesa 26.3.2 (a UHD 630 under Windows, job 118332), 2026-12-24.
 
 ## The encoders
 

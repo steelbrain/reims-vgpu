@@ -151,12 +151,12 @@ memory is used behind that figure: over two of those 4K plays it grew by 11.5 Gi
 available memory didn't drop and its committed memory didn't rise. We haven't measured this on an
 NVIDIA or AMD card on a Windows host.
 
-With Mesa 26.2 on a Windows host, a VP9 video whose picture gets smaller partway through, on a
+With Mesa 26.2 or older on a Windows host, a VP9 video whose picture gets smaller partway through, on a
 frame that isn't a key frame, shows old pictures from that frame on, most likely until its next
 key frame. Mesa's Direct3D 12 video driver turns that frame down and still reports it decoded, so
-nothing tells the guest. Mesa 26.3 changes the code that turns it down; we haven't tried 26.3 yet.
-We've seen this on an Intel UHD 630 with Mesa 26.2.7. VP9 videos that keep one size aren't
-affected.
+nothing tells the guest. We've seen this on an Intel UHD 630 with Mesa 26.2.7, and it's gone there
+with Mesa 26.3.2. To get the newer Mesa, run the installer, `scripts/install.ps1`, again:
+`reims-ctl update` keeps the Mesa you have. VP9 videos that keep one size aren't affected.
 
 ## Some video formats don't use your GPU
 
