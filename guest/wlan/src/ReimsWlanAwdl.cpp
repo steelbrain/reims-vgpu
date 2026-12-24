@@ -24,7 +24,7 @@ template <typename T> void drop(T *&object)
 	object = nullptr;
 }
 
-constexpr uint32_t kRole = 6; // of an AWDL interface, as macOS numbers them
+constexpr uint32_t kAwdlRole = 6; // of an AWDL interface, as macOS numbers them
 const uint8_t kEveryone[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 enum Request : uint32_t {
@@ -65,7 +65,7 @@ ReimsWlanAwdl *ReimsWlanAwdl::withController(ReimsWlan *controller, RwlnSide *si
 	made->role.role = RWL_AWDL_MASTER;
 	memcpy(made->role.master, address, 6);
 	memcpy(made->role.top, address, 6);
-	if (!made->init(controller, &own, kRole, "awdl") || !made->attach(controller)) {
+	if (!made->init(controller, &own, kAwdlRole, "awdl") || !made->attach(controller)) {
 		made->release();
 		return nullptr;
 	}
