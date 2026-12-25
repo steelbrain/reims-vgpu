@@ -1259,13 +1259,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (a drag from Explorer onto a VM window: enter/over/leave/drop
   over the image, a cancelled drag, and a drop answered with the guest's
   effect)
-- Files dragged out of the guest, on a Windows host, for a launcher that
-  names a directory in `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the window takes the
-  guest's drag over as the host's own (OLE's, `CF_HDROP`, a copy) of files
-  the launcher staged for it, and drops them where the person lets go. The
-  launcher writes `request` (`gen=<number>`, then a full path a line) and,
-  once the files are whole, `ready` (`gen=<number>`); the window writes
-  `taken` as it takes the request and `result`, `dropped` or `cancelled`
+- Files and folders dragged out of the guest, on a Windows host, for a
+  launcher that names a directory in `REIMS_VGPU_WINDOW_DRAG_OUT_DIR`: the
+  window takes the guest's drag over as the host's own (OLE's, `CF_HDROP`, a
+  copy) of files and folders the launcher staged for it, and drops them where
+  the person lets go. A folder goes out whole with its tree, empty folders
+  included. The launcher writes `request` (`gen=<number>`, then a full path a
+  line) and, once the files are whole, `ready` (`gen=<number>`); the window
+  writes `taken` as it takes the request and `result`, `dropped` or `cancelled`
   (`src/drag_out.rs` has the format). Nothing in this repository writes
   requests, so with no launcher that does, the variable does nothing.
   The window takes a request only while the left button alone is held and
@@ -1275,10 +1276,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   50 ms while the drag is at the edge, and never waits for the files: until
   `ready` the drag stays the guest's. A request that waits as the button
   goes down or up is answered `cancelled`. A request goes out whole or not at
-  all: at most 64 regular files, 16 GiB together, that lie in the directory
-  and are reached through no link, each marked as from the internet (the Mark
-  of the Web) before the drag starts. In the guest the drag ends with
-  nothing dropped: Escape is pressed there as the host's drag starts, and
+  all: at most 64 top-level files or folders, 4096 entries and 16 GiB
+  together, that lie in the directory and are reached through no link, each
+  regular file marked as from the internet (the Mark of the Web) before the
+  drag starts, including the files inside a folder. In the guest the drag ends
+  with nothing dropped: Escape is pressed there as the host's drag starts, and
   the button goes up after it. The VM's own windows take no drop of the
   host's drag. Escape cancels the host's drag,
   and so does the window's end. While the host's drag runs, the guest runs
@@ -1289,9 +1291,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: drag_out::a_request_is_taken_once_its_files_are_ready`,
   `test: drag_out::a_request_left_behind_is_cancelled`,
   `test: drag_out::a_refused_request_is_answered`,
-  `test: drag_out::only_regular_files_in_the_directory_go_out`,
+  `test: drag_out::only_regular_files_and_folders_in_the_directory_go_out`,
+  `test: drag_out::a_folder_tree_carries_its_files_and_no_link`,
   `test: drag_out::no_link_goes_out`,
   `test: native::windows::drag::a_file_is_marked_as_from_the_internet`,
+  `test: native::windows::drag::a_folder_is_marked_through_its_tree`,
   `test: drag_out::the_exchange_is_looked_at_only_in_a_drag_at_the_edge`,
   `test: drag_out::a_query_cancels_on_escape_or_the_end_drops_on_button_up_and_drags_while_held`,
   `test: input::a_drag_may_leave_the_guest_at_an_edge_with_the_left_button_alone`,

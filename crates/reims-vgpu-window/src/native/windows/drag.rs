@@ -114,7 +114,7 @@ pub(in super::super) fn pass() {
                 && button_down()
                 && let Some((generation, files)) = exchange.take()
             {
-                let marked = files.iter().try_for_each(|file| mark(file));
+                let marked = files.iter().try_for_each(|file| mark_tree(file));
                 if let Err(error) = &marked {
                     log::warn!(
                         kind:% = error.kind();
@@ -129,11 +129,25 @@ pub(in super::super) fn pass() {
 
 /// Marks `file` as from the internet, as a browser does a download (the Mark of the Web, its
 /// stream `Zone.Identifier`), which a copy on NTFS keeps: Windows then asks before it runs a
-/// program the guest gave. A file system with no streams, FAT's among them, refuses it.
+/// program the guest gave. A folder carries the mark on every regular file inside it. A file
+/// system with no streams, FAT's among them, refuses it.
 fn mark(file: &Path) -> std::io::Result<()> {
     let mut stream = file.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
     std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+/// Marks `path`, recursing into a folder: every regular file inside gets the Mark of the Web.
+fn mark_tree(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            mark_tree(&entry?.path())?;
+        }
+        Ok(())
+    } else {
+        mark(path)
+    }
 }
 
 /// Has the host drag `files` out of window `id` in the place of the guest's drag, which it ends,
@@ -449,6 +463,26 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(marked, "[ZoneTransfer]\r\nZoneId=3\r\n");
         assert_eq!(text, "text");
+    }
+
+    /// A folder's files are all marked as from the internet
+    #[test]
+    fn a_folder_is_marked_through_its_tree() {
+        let dir = std::env::temp_dir().join(format!("rvg-mark-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let one = dir.join("one.txt");
+        let two = dir.join("nested/two.txt");
+        std::fs::write(&one, "one").unwrap();
+        std::fs::write(&two, "two").unwrap();
+        mark_tree(&dir).unwrap();
+        for file in [one, two] {
+            let mut stream = file.clone().into_os_string();
+            stream.push(":Zone.Identifier");
+            let marked = std::fs::read_to_string(stream).unwrap();
+            assert_eq!(marked, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The files go out as `DROPFILES`: its header, each path in UTF-16 with its NUL, and one more
