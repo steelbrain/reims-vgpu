@@ -482,11 +482,14 @@ fn an_airdrop_service_from_before_is_asked_nothing_and_given_to_no_vm() {
         let input = Stdio::from(fs::File::open(&both).unwrap());
         assert!(run(&env.root, &install_script(&parts), input).0);
     };
-    // That of one night kept off a used card, and not off MediaTek's.
-    let earlier = "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown to \
-                   stand both.";
-    install(&|text| text.replace(KEEPS_OFF, earlier), b"a0");
-    assert!(files.airdrop_is_older());
+    // Those of one day: they kept off fewer cards.
+    let first = "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown to \
+                 stand both";
+    for more in [".", ", and off a MediaTek card always."] {
+        let line = format!("{first}{more}");
+        install(&|text| text.replace(KEEPS_OFF, &line), b"a0");
+        assert!(files.airdrop_is_older(), "{line}");
+    }
     install(&|text| text.replace(&format!("{KEEPS_OFF}\n"), ""), b"a0");
     let mut list = String::new();
     for service in [&files.bluetooth, &files.airdrop] {

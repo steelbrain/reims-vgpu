@@ -192,10 +192,9 @@ fn keeps(driver: &str, known: Option<Found>, uses: &[Use]) -> bool {
     shown::keeps(driver, uses) || known == Some(Found::Can)
 }
 
-/// Why a card gets no link because of what the computer does with it, by its `driver` and what is `known`
-/// of it: `uses` are the computer's now, and `lately` says
-/// that it had one a moment ago that the driver was not shown to stand. A verdict that is against the
-/// card is another reason.
+/// Why a card gets no link because of what the computer does with it, by its `driver` and what is
+/// `known` of it: `uses` are the computer's now, and `lately` says that it had one a moment ago
+/// that the driver was not shown to stand. A verdict that is against the card is another reason.
 fn kept_off(driver: &str, known: Option<Found>, uses: &[Use], lately: bool) -> Option<Why> {
     let bad = known.is_some_and(|found| !matches!(found, Found::Can | Found::Alone));
     if bad {

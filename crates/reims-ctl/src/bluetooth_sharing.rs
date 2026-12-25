@@ -61,11 +61,12 @@ const CONTROLLERS: &str = "/sys/class/bluetooth";
 const SYSTEMD: &str = "/run/systemd/system";
 
 /// A line of AirDrop's service unit, which says what cards the program beside it leaves alone: one
-/// that this computer uses, but where the card's driver was shown to stand that, and one of MediaTek's
-/// always. A service without it did not, and on some cards that ended the computer's connection or
-/// stopped the card: reims-ctl never starts one ([`Files::airdrop_is_older`]).
+/// that this computer uses, but where the card's driver was shown to stand that and a network
+/// joined beside the link, and one of MediaTek's always. A service without it did not, and on some
+/// cards that ended the computer's connection or stopped the card: reims-ctl never starts one
+/// ([`Files::airdrop_is_older`]).
 const KEEPS_OFF: &str = "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown \
-                         to stand both, and off a MediaTek card always.";
+                         to stand both and a join, and off a MediaTek card always.";
 
 /// The command that installs the service, or renews it.
 pub const INSTALL: &str = "reims-ctl bluetooth-sharing install";

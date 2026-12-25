@@ -372,7 +372,7 @@ mod tests {
     fn a_card_that_was_shown_on_some_bands_can_beside_a_connection_on_one_of_them() {
         let on = |mhz: &[u32], connection| {
             let mut its = card(2, PLACE, false, false);
-            its.stands.driver = "iwlmvm".into();
+            its.stands.driver = shown::tests::SOME.into();
             its.uses = mhz.iter().map(|&mhz| Use { connection, mhz }).collect();
             told(&[its])
         };
@@ -388,7 +388,7 @@ mod tests {
             let part = if can {
                 "also while the computer is connected on 2.4 or 5 GHz."
             } else {
-                "driver iwlmvm keeps a connection beside AirDrop's link on 2.4 or 5 GHz, and not on \
+                "driver some-bands keeps a connection beside AirDrop's link on 2.4 or 5 GHz, and not on \
                  another band or with a hotspot"
             };
             assert_eq!((did, says.contains(part)), (can, true), "{mhz:?}: {says}");

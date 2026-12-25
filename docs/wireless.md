@@ -151,28 +151,14 @@ On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your co
 can do it. There's nothing more to turn on. `reims-ctl show mac` says in its AirDrop line whether
 the VM has it, and if not, why.
 
-**With most Wi-Fi cards AirDrop is off for now while your computer uses the card itself**, for a
-connection or a hotspot. On one computer, whose Intel card uses the driver `iwlmld`, the card stopped
-when the VM's AirDrop was tried beside the computer's own connection, and the computer was off its
-Wi-Fi for some seconds. So AirDrop is on beside your connection only with a driver that we've shown
-to keep one. `reims-ctl show mac` says which it is for your computer.
-
-So far that is Intel's `iwlmvm`, while your computer is connected on 2.4 or 5 GHz and has no hotspot.
-We've shown it on one card, an Intel AX200 with firmware 77 on Linux 7.3.8: the connection held for
-the 4 minutes that AirDrop's link was on the card beside it, on a network 80 MHz wide on channel 149
-and on ones of 20 MHz on channels 1, 6 and 153. No other device was there, so we haven't tried a
-file beside a connection. Nor have we tried another card with this driver, or a wide network on
-2.4 GHz or on channels 36 to 48. On another card, the first try may interrupt your Wi-Fi for some
-seconds. AirDrop then stays off for that card. Intel's Wi-Fi 7 cards, such as the BE200, count as
-cards with another driver, whichever of Intel's they have.
-
-With such a driver, AirDrop leaves the card while your computer joins a network, wakes up, or has
-lost its connection. The VM has it again by itself, some seconds after your connection stands. A
-file that was under way breaks off, and you send it again. At times nothing tells of a join before
-it begins, as when you pick a network from a list that was just made, or when your computer goes to
-another access point of its network. AirDrop's link is then on the card for the join's first
-moments, 20 to 50 ms with a simulated card. There, your computer joined as fast with a VM as
-without. We haven't tried a join beside AirDrop's link with a real card.
+**AirDrop is off for now while your computer uses its Wi-Fi card itself**, for a connection or a
+hotspot. On one computer, whose Intel card uses the driver `iwlmld`, the card stopped when the VM's
+AirDrop was tried beside the computer's own connection, and the computer was off its Wi-Fi for some
+seconds. So AirDrop comes on beside your connection only once we've shown that a card's driver keeps
+one, also while the computer joins a network, and that's so for no driver yet. Intel's `iwlmvm` has
+passed the first half: on an Intel AX200 with firmware 77 on Linux 7.3.8, connections on 2.4 and
+5 GHz held for the 4 minutes that AirDrop's link was on the card beside them. We haven't tried a join
+beside the link with a real card.
 
 **With a MediaTek card AirDrop is off for now, whether your computer uses the card or not.** That's
 any card whose driver's name begins with `mt76` or `mt79`, such as `mt7921e` or `mt7925e`, USB
@@ -180,7 +166,7 @@ adapters included. In our test, an MT7922 with the driver `mt7921e` stopped afte
 been on it, didn't come back by itself, and held up the computer's network with it. We don't know
 yet what stopped it. This doesn't affect Wi-Fi and Bluetooth in the VM.
 
-With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
+With any other card, do this to use AirDrop:
 
 1. Connect your computer to the network by cable.
 2. Disconnect it from Wi-Fi, and turn off its hotspot. Leave Wi-Fi itself switched on.
@@ -188,8 +174,13 @@ With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
 
 The VM is then online over your computer's cable. Don't join a Wi-Fi network in the VM, as your
 computer's card would connect to it. When your computer connects to Wi-Fi while the VM runs, AirDrop
-in the VM stops and your connection goes on. With a driver that keeps both, AirDrop is back some
-seconds later.
+in the VM stops, a file that was under way breaks off, and your connection goes on. About a minute
+after you disconnect again, the VM has AirDrop back by itself.
+
+AirDrop leaves the card as your computer begins to look for a network to join. At times nothing tells
+of a join before it begins, as when you pick a network from a list that was just made. AirDrop's link
+is then on the card for the join's first moments, 20 to 50 ms with a simulated card. There, your
+computer joined as fast with a VM as without.
 
 In the guest, turn on both Wi-Fi and Bluetooth, and in the Finder choose AirDrop, and Everyone under
 "Allow me to be discovered by". Contacts Only needs an Apple Account in the guest.
@@ -214,9 +205,8 @@ the Bluetooth one, with one question and one password. If you have the Bluetooth
 from an earlier nightly can cut your computer off its Wi-Fi, so VMs you start no longer use it until
 you've renewed it.
 
-- The service tries your card once, for some seconds, while your computer doesn't use it, or, with a
-  driver that keeps both, also beside your connection. It never tries a MediaTek card. If the card
-  can't do it, the VM has Wi-Fi and Bluetooth without AirDrop.
+- The service tries your card once, for some seconds, while your computer doesn't use it. It never
+  tries a MediaTek card. If the card can't do it, the VM has Wi-Fi and Bluetooth without AirDrop.
 - If your card stops, or your computer loses its connection, right as AirDrop begins, the service
   turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
   yourself doesn't count. To try the card again, remove the services and install them again.
@@ -277,8 +267,8 @@ others:
 4. The first time, the VM shows a code of four digits. Type it on the other device.
 
 Your computer's Wi-Fi card has to be free for this, and not one of MediaTek's ([AirDrop](#airdrop)):
-your computer must not be connected to Wi-Fi, nor have a hotspot. Where the card's driver keeps a
-connection beside [AirDrop](#airdrop), one on channel 149 may stay, which we haven't tried with
+your computer must not be connected to Wi-Fi, nor have a hotspot. Where an earlier nightly found
+that your card keeps both, a connection on channel 149 may stay, which we haven't tried with
 AirPlay. The VM looks once, as it starts. If the card isn't free, the VM doesn't appear in the other
 device's Screen Mirroring list, and nothing in the VM says why. `reims-ctl show mac` says in its
 AirPlay line whether a VM that starts now can have it, and why not. If your computer joins a network

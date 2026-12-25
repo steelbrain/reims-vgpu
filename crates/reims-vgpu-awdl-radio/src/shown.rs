@@ -9,25 +9,22 @@
 //! A run holds for the bands the connection was on: that Intel card stopped beside one on 6 GHz. And it
 //! holds for a connection alone, not for a hotspot of the computer's.
 //!
-//! `iwlmvm` is in by one run on one card, an Intel AX200 (firmware 77.563a6e92.0, Linux 7.3.8), which
-//! was connected all the while (measured): beside a network of 80 MHz on channel 149, and beside ones
-//! of 20 MHz on channels 1, 153 and 6, in 6 of 6 tries of the card, 28 starts of the link and 48 moves
-//! of it between channels, 259 s together. The connection never went, and was silent for no half
-//! second. The run says nothing of
+//! No real card's driver is in (`SHOWN`). `iwlmvm` was near it, by one run on one card, an Intel AX200
+//! (firmware 77.563a6e92.0, Linux 7.3.8), which was connected all the while (measured): beside a
+//! network of 80 MHz on channel 149, and beside ones of 20 MHz on channels 1, 153 and 6, in 6 of 6
+//! tries of the card, 28 starts of the link and 48 moves of it between channels, 259 s together. The
+//! connection never went, and was silent for no half second. The run says nothing of
+//! - a connection that comes up while the link is on the card: each was there before it. A computer
+//!   that is connected goes from one access point of its network to another by itself, and nothing
+//!   tells of that before it begins, so the link would be beside its beginning ([`crate::joins`]). A
+//!   driver that is to come in is shown to stand that too;
 //! - another card of this driver, or other firmware;
 //! - a wide network on channels 36 to 48 or on 2.4 GHz;
-//! - a transfer: no other node was there to answer on the link;
-//! - a connection that comes up while the link is on the card: each was there before it. So the link
-//!   leaves the card for as long as the computer joins a network ([`crate::joins`]). It is beside the
-//!   beginning of a join that nothing tells of before, as where the computer goes from one access
-//!   point of its network to another.
+//! - a transfer: no other node was there to answer on the link.
 //!
-//! Intel's Wi-Fi 7 cards count as not shown also where `iwlmvm` has one (`WIFI_7`).
+//! Intel's Wi-Fi 7 cards aren't told as `iwlmvm`'s where it has one (`WIFI_7`).
 //!
-//! So the first try on another card may still cost the computer its connection for some seconds. The
-//! service then leaves that card alone for good ([`crate::memory`]).
-//!
-//! Where a connection comes while such a card has the link, the kernel's first word of it is that of
+//! Where a connection comes while a card has the link, the kernel's first word of it is that of
 //! the access point's entry (net/mac80211/mlme.c, `ieee80211_prep_connection`, which gives the
 //! interface its channel), and it holds its lock until the first authentication is on its way: the
 //! link leaves only after that, and is beside the beginning of the connection for a moment.
@@ -59,19 +56,19 @@ pub enum Band {
 const EVERY: &[Band] = &[Band::Two, Band::Five, Band::Six];
 
 /// The drivers that kept a connection beside the link, on which bands, and what showed it. A driver
-/// comes in with a run on a real card that was connected all the while: runs on cards with no
-/// connection say nothing here.
+/// comes in with a run on a real card that was connected all the while, and in which the computer
+/// joined a network beside the link: runs on cards with no connection say nothing here.
 const SHOWN: &[(&str, &[Band], &str)] = &[
     (
         "mac80211_hwsim",
         EVERY,
         "the kernel's made-up card: tools/hwsim-guest.sh, case 9",
     ),
+    #[cfg(test)]
     (
-        "iwlmvm",
+        tests::SOME,
         &[Band::Two, Band::Five],
-        "an Intel AX200, firmware 77, Linux 7.3.8: 28 starts and 48 moves beside a connection on \
-         channels 149, 153, 1 and 6",
+        "the tests', for a driver that is shown on some bands",
     ),
 ];
 
@@ -159,15 +156,20 @@ pub fn named(driver: &str, numbers: &str, loaded: impl Fn(&str) -> bool) -> Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A driver that is shown on 2.4 and 5 GHz, and that no card has.
+    pub(crate) const SOME: &str = "some-bands";
 
     #[test]
     fn the_drivers_shown_are_those_of_a_run_on_the_bands_of_its_connections() {
         assert!(on_every_band("mac80211_hwsim"));
-        assert_eq!(bands("iwlmvm"), [Band::Two, Band::Five]);
-        assert!(!on_every_band("iwlmvm"));
-        for driver in ["iwlmld", "iwldvm", "iwlwifi", "mt7921e", "ath11k_pci", ""] {
+        assert_eq!(bands(SOME), [Band::Two, Band::Five]);
+        assert!(!on_every_band(SOME));
+        // No real card's: none was shown to stand a join beside the link.
+        assert_eq!(SHOWN.len(), 2);
+        for driver in ["iwlmvm", "iwlmld", "iwldvm", "iwlwifi", "ath11k_pci", ""] {
             assert!(bands(driver).is_empty(), "{driver}");
         }
     }
@@ -205,6 +207,7 @@ mod tests {
             assert!(!stops(driver), "{driver}");
         }
         for driver in [
+            "iwlmvm",
             "iwlmld",
             "iwlwifi",
             "ath11k_pci",
@@ -233,9 +236,9 @@ mod tests {
             (&[6295], false),
             (&[5745, 6295], false),
         ] {
-            assert_eq!(keeps("iwlmvm", &uses(mhz, true)), stands, "{mhz:?}");
+            assert_eq!(keeps(SOME, &uses(mhz, true)), stands, "{mhz:?}");
         }
-        assert!(!keeps("iwlmvm", &uses(&[5745], false)), "a hotspot");
+        assert!(!keeps(SOME, &uses(&[5745], false)), "a hotspot");
         assert!(!keeps("mac80211_hwsim", &uses(&[2437], false)), "a hotspot");
         let bands = [2412, 2484, 5180, 5885, 5955, 7115].map(Band::of);
         let [two, five, six] = [Band::Two, Band::Five, Band::Six];
@@ -252,11 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn a_wifi_7_card_of_intel_s_is_shown_with_no_driver() {
+    fn a_wifi_7_card_of_intel_s_is_none_of_iwlmvm_s() {
         for numbers in WIFI_7 {
             for part in ["iwlmvm", "iwlmld"] {
                 let driver = named("iwlwifi", numbers, |m| m == part);
-                assert!(bands(&driver).is_empty(), "{numbers} with {part}: {driver}");
+                assert!(driver != "iwlmvm", "{numbers} with {part}: {driver}");
             }
         }
     }
