@@ -7,6 +7,7 @@ use crate::host::{Host, Profile};
 use crate::piece::{self, Piece};
 use crate::runtime::State;
 use crate::screen::{self, Area, Cut, FrameDir, Target};
+use crate::update::Services;
 use crate::view::keys::Mods;
 use crate::vm::{self, Registry, Vm, format_mib, parse_size_mib};
 use crate::{
@@ -591,8 +592,8 @@ pub enum Cmd {
     #[command(name = "__shutdown-lock", hide = true)]
     ShutdownLock { name: String, pid: i32 },
     /// What an update of a prebuilt release runs of the new reims-ctl: downloads the Ambrosia it
-    /// boots arm64 VMs on, where there is such a VM, and names a Bluetooth sharing service that is
-    /// older than it
+    /// boots arm64 VMs on, where there is such a VM, and renews a Bluetooth sharing or AirDrop
+    /// service that is older than it
     #[command(name = "__fetch-ambrosia", hide = true)]
     FetchAmbrosia,
     #[command(name = "__record-install", hide = true)]
@@ -2105,10 +2106,9 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Tui => unreachable!(),
         Cmd::VulkanProbe => return Ok(gpu::probe_main()),
         Cmd::FetchAmbrosia => {
-            let service = bluetooth_sharing::renewal;
-            for note in after_an_update(&registered_vms(), service) {
-                println!("{note}");
-            }
+            after_an_update(&registered_vms(), &Services::here(), &mut |line| {
+                println!("{line}");
+            });
         }
         #[cfg(target_os = "linux")]
         Cmd::ShutdownLock { name, pid } => {
@@ -2157,9 +2157,7 @@ pub fn main(cli: Cli) -> Result<i32> {
                 Ok(())
             })?;
             crate::app_entry::install();
-            if let Some(older) = update::older_service(bluetooth_sharing::renewal) {
-                println!("{older}");
-            }
+            Services::here().renew(&mut |line| println!("{line}"));
         }
     }
     Ok(0)
@@ -4425,12 +4423,11 @@ fn fetch_ambrosia(vms: &[Vm]) -> Option<String> {
     ))
 }
 
-/// What the new reims-ctl does and tells as an update of a prebuilt release ends, on a host with
-/// `vms`: [`fetch_ambrosia`], then that the sharing service is an older install's, where `service`
-/// says so ([`update::older_service`]).
-fn after_an_update(vms: &[Vm], service: impl FnOnce() -> Option<String>) -> Vec<String> {
-    let older = || update::older_service(service);
-    fetch_ambrosia(vms).into_iter().chain(older()).collect()
+/// What the new reims-ctl does as an update of a prebuilt release ends, on a host with `vms`, and
+/// tells `out`: [`fetch_ambrosia`], then the renewal of older `services`.
+fn after_an_update(vms: &[Vm], services: &Services, out: &mut dyn FnMut(String)) {
+    fetch_ambrosia(vms).into_iter().for_each(&mut *out);
+    services.renew(out);
 }
 
 /// Whether the VM's start opens the library's window: on reims-vgpu's own device, unless its
@@ -6376,26 +6373,56 @@ mod tests {
         assert!(own(&command));
     }
 
-    /// The new reims-ctl names a sharing service of an older install as an update ends, with the
-    /// one command that renews it, whatever VMs there are, and after what it says of the arm64
-    /// VMs' firmware; it says nothing of one that is its own or not there.
+    /// The new reims-ctl renews the services of an older install as an update ends, after what it
+    /// says of the arm64 VMs' firmware, and says first what it does. With no terminal it asks for
+    /// no password, and where one is refused the services stay: it names the command then. It
+    /// neither does nor says anything where they are its own or not there.
     #[test]
-    fn an_update_names_an_older_bluetooth_sharing_service() {
+    fn an_update_renews_older_services() {
         let _env = Env::new("update-old-service");
-        let told = "this host's Bluetooth sharing service is from an earlier version of \
-                    reims-vgpu: reims-ctl bluetooth-sharing install renews it";
-        let older = || Some(told.to_string());
+        let told = "this host's AirDrop service is from an earlier version of reims-vgpu: reims-ctl \
+                    bluetooth-sharing install renews it";
+        let ran = std::cell::Cell::new(0);
+        let tells = |vms: &[Vm], old: bool, terminal: bool, sudo: bool| {
+            ran.set(0);
+            let services = Services {
+                older: &|| old.then(|| told.to_string()),
+                begins: &|| Some("Updating it too".into()),
+                renewed: &|| {
+                    ran.set(ran.get() + 1);
+                    match sudo {
+                        true => Ok("The AirDrop service is updated".into()),
+                        false => bail!("Not updated: sudo did not finish it"),
+                    }
+                },
+                terminal,
+            };
+            let mut lines = Vec::new();
+            after_an_update(vms, &services, &mut |line| lines.push(line));
+            (ran.get(), lines)
+        };
         let named = format!("warning: {told}");
-        assert_eq!(after_an_update(&[], older), [named.as_str()]);
-        assert!(after_an_update(&[], || None).is_empty());
+        let begins = "Updating it too".to_string();
+        let done = "The AirDrop service is updated".to_string();
+        let refused = "warning: Not updated: sudo did not finish it".to_string();
+        assert_eq!(
+            tells(&[], true, true, true),
+            (1, vec![begins.clone(), done])
+        );
+        assert_eq!(
+            tells(&[], true, true, false),
+            (1, vec![begins, refused, named.clone()])
+        );
+        assert_eq!(tells(&[], true, false, true), (0, vec![named.clone()]));
+        assert_eq!(tells(&[], false, true, true), (0, Vec::new()));
         let mut vm = Vm {
             dir: "/nonexistent/reims-ctl/t".into(),
             config: toml::from_str(&config("")).unwrap(),
         };
         vm.config.profile = Profile::VmappleArm64;
-        let notes = after_an_update(&[vm], older);
-        assert_eq!(notes.len(), 2, "{notes:?}");
-        assert_eq!(notes[1], named);
+        let (_, lines) = tells(&[vm], true, false, true);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1], named);
     }
 
     /// doctor fails on /dev/kvm only where a VM this host runs needs KVM: on x86-64 Linux an

@@ -614,6 +614,28 @@ impl Old {
         }
     }
 
+    /// What an update says before it renews them, with what that does to the VMs that `run`.
+    fn begins(self, run: &[(String, crate::wireless::Uses)]) -> String {
+        let (services, they) = match self {
+            Old::Bluetooth => ("Bluetooth sharing service", "it runs"),
+            Old::AirDrop => ("AirDrop service", "it runs"),
+            Old::Both => ("Bluetooth sharing and AirDrop services", "they run"),
+        };
+        let programs = if self == Old::Both {
+            "programs"
+        } else {
+            "program"
+        };
+        let begins = format!(
+            "Updating this host's {services} too. sudo may ask for your password, as only root can \
+             replace the {programs} {they}."
+        );
+        std::iter::once(begins)
+            .chain(self.touches(run))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// What a renewal of them does to the VMs that `run`, each with what it has of the services;
     /// None where it does nothing to any.
     ///
@@ -853,13 +875,22 @@ pub fn renewal() -> Option<String> {
 /// whole sentences; None where none of them uses those services.
 #[allow(dead_code)]
 pub fn renewal_touches() -> Option<String> {
-    let old = Old::here()?;
+    Old::here()?.touches(&that_run())
+}
+
+/// What an update says before it has [`renew`] ask for the password at the terminal; None where
+/// [`renewal`] tells of nothing.
+pub fn renewal_begins() -> Option<String> {
+    Some(Old::here()?.begins(&that_run()))
+}
+
+/// The user's VMs, each with what it uses of the services now.
+fn that_run() -> Vec<(String, crate::wireless::Uses)> {
     let vms = crate::vm::Registry::load().unwrap_or_default().vms;
-    let run: Vec<_> = (vms.iter())
+    (vms.iter())
         .filter_map(|e| crate::vm::Vm::load(&e.dir).ok())
         .map(|vm| (vm.name().to_string(), crate::wireless::uses(&vm)))
-        .collect();
-    old.touches(&run)
+        .collect()
 }
 
 /// Whether the user said "not now" to a renewal ([`put_off_renewal`]) and the services this install
@@ -966,7 +997,6 @@ pub enum Asks {
 /// Puts this install's services in the place of the older ones that [`renewal`] tells of, and
 /// returns what was done. It asks nothing but the password, by `asks`, and installs none that was
 /// not there.
-#[allow(dead_code)]
 pub fn renew(asks: Asks) -> Result<String> {
     let program = installable(Host::current())?;
     let files = Files::host();

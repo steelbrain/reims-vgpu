@@ -169,9 +169,9 @@ release with a macOS 26.7.2 VM:
 AirDrop sends files straight from one device to another, over a second link that your Wi-Fi card
 keeps beside its own connection. A second small system service sets that link up, and `reims-ctl`
 installs it together with the Bluetooth one, with one question and one password. If you have the
-Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's. Run it again after an
-update of reims-vgpu when `reims-ctl` tells you to: with an older AirDrop service, large files may not
-arrive.
+Bluetooth service already, `reims-ctl bluetooth-sharing install` adds AirDrop's. `reims-ctl update`
+renews both services. If `reims-ctl` says one is from an earlier version, run the install command
+again: with an older AirDrop service, large files may not arrive.
 
 - Right after the install, the service tries your card for some seconds. If the card can't keep the
   second link beside its connection, the VM has Wi-Fi and Bluetooth without AirDrop.

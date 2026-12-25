@@ -515,6 +515,11 @@ fn a_renewal_says_what_it_does_to_the_vms_that_run() {
     assert_eq!(Old::Both.touches(&run[..2]), Some(both));
     assert_eq!(Old::Both.touches(&run[1..2]), None);
     assert_eq!(Old::AirDrop.touches(&run[1..]), None);
+    // An update says it after what it asks the password for.
+    let begins = "Updating this host's AirDrop service too. sudo may ask for your password, as only \
+                  root can replace the program it runs.";
+    assert_eq!(Old::AirDrop.begins(&run[1..]), begins);
+    assert_eq!(Old::AirDrop.begins(&run), format!("{begins}\n{airdrop}"));
 }
 
 /// The desktop's question for the password runs the script with the programs on its input, and each

@@ -89,10 +89,13 @@ What that does depends on how you installed `reims-ctl`:
 `reims-ctl upgrade` is the same command; with a VM's name it upgrades that VM's macOS instead (Apple
 silicon VMs). A running VM keeps the QEMU it started with.
 
-On Linux, an update leaves the services that share your computer's Bluetooth and Wi-Fi card with VMs
-([Wi-Fi, Bluetooth and AirDrop](wireless.md)) as they are, as installing them takes your password.
-Where they're older than the new `reims-ctl`, the update says so at its end, and
-`reims-ctl bluetooth-sharing install` renews them.
+On Linux, if you installed the services that share your computer's Bluetooth and Wi-Fi card with VMs
+([Wi-Fi, Bluetooth and AirDrop](wireless.md)), the update renews them too, as its last step. `sudo`
+may ask for your password then: the services run with administrator rights, so only an administrator
+may replace their programs. If you give no password, or the update runs in a script without a
+terminal, the rest of the update stays done, and `reims-ctl bluetooth-sharing install` renews the
+services later. While they're renewed, a running VM's Bluetooth devices and your computer's own
+disconnect for some seconds.
 
 To get changes sooner, run `reims-ctl update --channel nightly`: prebuilt archives and Reims OS then
 follow the nightly releases, one for each day that has changes. A source install has the development
