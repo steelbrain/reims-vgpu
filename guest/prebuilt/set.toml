@@ -44,7 +44,7 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL"
-sha256 = "ac9e84f2d3ee851744e71f7b0b21dc8e17f81726aff08a0647ddcba4ceb3c89d"
+sha256 = "4feef2f44e52430a6a7e5c9110f1f3461ecc0c345639f30cc9697e9ac8b0178e"
 
 [[kext]]
 BundlePath = "ReimsWlan.kext"
@@ -54,7 +54,7 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device"
-sha256 = "befa233f5d04f322ab2a153d82f3ecb9c837732decd6ffe812acc5c70623467a"
+sha256 = "d35b284b05b700b472254b145ca8d6ff3c5713dc649ef23f87b16e584136bcb8"
 
 [[kext]]
 BundlePath = "ReimsWlan15Awdl.kext"
@@ -64,7 +64,7 @@ Arch = "x86_64"
 MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15, with AWDL"
-sha256 = "215da66e3d2003d01f417435ac144aa91d4a2fce2f15f374466f80ff37ca2a47"
+sha256 = "2997f916fee0ca8e8f3448392581e8ad1099db50b1b9ef3af6fdf41cfe27fb58"
 
 [[kext]]
 BundlePath = "ReimsWlan15.kext"
@@ -74,7 +74,7 @@ Arch = "x86_64"
 MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15"
-sha256 = "5cc187b286bc86e48833514d1a70459d6f23daf035668f8fd1654e6049ee9a7d"
+sha256 = "c0c172b5e57e74a7163862d03a6b2663fc6292e7d1283c1a85e379b96562079a"
 
 [[kext]]
 BundlePath = "ReimsWlan14Awdl.kext"
@@ -84,7 +84,7 @@ Arch = "x86_64"
 MinKernel = "23.6.0"
 MaxKernel = "23.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14, with AWDL"
-sha256 = "ded8ddd5b0bfdd39aac787bf7b3bd05d463bda9aa1a43dc2dfcac983c5f4671e"
+sha256 = "500606f752c31c9fb8d3e725fc2a8ec10840d5014f5e2b7c0a1df18b120b575e"
 
 [[kext]]
 BundlePath = "ReimsWlan14.kext"
@@ -94,7 +94,7 @@ Arch = "x86_64"
 MinKernel = "23.6.0"
 MaxKernel = "23.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14"
-sha256 = "785f8978ed34b508bbc48b62c36c24c7f1d73a416fbcb6ccfbcac8a72d64bc7b"
+sha256 = "4c6acf1b76b3dd6a494bfc593e00019a1be8abd3f56002aa6bf8181914ce9813"
 
 [[kext]]
 BundlePath = "ReimsWlan13Awdl.kext"
