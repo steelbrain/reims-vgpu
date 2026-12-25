@@ -347,6 +347,8 @@ enum Why {
     /// The computer uses it, and its driver, of this name where the kernel tells it, was not shown to
     /// stand that.
     InUse(String),
+    /// Its driver, of this name, gets no link ([`shown::stops`]).
+    Stops(String),
     /// It is being tried, or asked whether it still works.
     Trying,
     /// The host joins a network with it.
@@ -375,6 +377,10 @@ impl std::fmt::Display for Why {
                      stand both"
                 )
             }
+            Why::Stops(driver) => write!(
+                f,
+                "a Wi-Fi card with the driver {driver} may stop for good with it"
+            ),
             Why::Trying => f.write_str("the Wi-Fi card is being tried"),
             Why::Joins => f.write_str("the host joins a network, or is about to"),
             Why::Now(why) => f.write_str(why),
@@ -810,6 +816,11 @@ impl Service {
         cards.retain(|c| self.given.card.is_none_or(|n| n == c.number));
         let mut why = Why::No(No::Card);
         for mut card in cards {
+            let seat = Seat::of(card.number);
+            if let Some(seat) = seat.as_ref().filter(|seat| shown::stops(&seat.driver)) {
+                why = Why::Stops(seat.driver.clone());
+                continue;
+            }
             let mut there = wifi.interfaces().map_err(passing(asks))?;
             // A guest that starts while another has the link is told what the card can do, and not of
             // the one channel the link is on just then.
@@ -833,7 +844,6 @@ impl Service {
                 channel,
                 mhz,
             };
-            let seat = Seat::of(card.number);
             let known = seat.as_ref().and_then(|seat| self.known(seat));
             let driver = seat.as_ref().map(|seat| &*seat.driver);
             let seat_card = here.card.number;
@@ -1071,7 +1081,7 @@ impl Service {
             said.map_err(passing("the kernel"))
         };
         let why = match place {
-            Ok(()) | Err(Why::No(_) | Why::InUse(_)) => match asked(self) {
+            Ok(()) | Err(Why::No(_) | Why::InUse(_) | Why::Stops(_)) => match asked(self) {
                 Ok(mut said) => {
                     let of = |s: &&Spot| only.is_none_or(|n| n == s.card);
                     for spot in self.silent.iter().filter(of) {
@@ -2050,6 +2060,8 @@ mod tests {
         let says = |driver: &str| Why::InUse(driver.into()).to_string();
         assert!(says("iwlmld").contains("its driver iwlmld wasn't shown"));
         assert!(says("").contains("its driver wasn't shown"));
+        let says = Why::Stops("mt7921e".into()).to_string();
+        assert!(says.contains("the driver mt7921e may stop"), "{says}");
     }
 
     #[test]

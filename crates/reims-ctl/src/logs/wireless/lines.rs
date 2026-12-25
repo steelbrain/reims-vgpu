@@ -212,7 +212,9 @@ mod tests {
              to nodes the card won't know, 5 to nodes that aren't there, 6 too long to hear",
             "no radio for a VM's direct link: the Wi-Fi card is being tried",
             "no radio for a VM's direct link: the host uses the Wi-Fi card itself, and its driver \
-             mt7921e wasn't shown to stand both",
+             iwlmld wasn't shown to stand both",
+            "no radio for a VM's direct link: a Wi-Fi card with the driver mt7921e may stop for good \
+             with it",
             "the host's own connection, beside a VM's direct link: lost, reason 4 from this computer",
             "the direct link goes to channel 157, where its node is in 15 of 16 slots, from channel \
              6, where it is in 1",

@@ -110,8 +110,7 @@ impl std::fmt::Display for No {
             No::Older => write!(
                 f,
                 "this host's AirDrop service is from an earlier version of reims-vgpu, which can cut \
-                 this computer off its Wi-Fi for some seconds, so no VM uses it any more: {install} \
-                 renews it"
+                 this computer off its Wi-Fi, so no VM uses it any more: {install} renews it"
             ),
         }
     }

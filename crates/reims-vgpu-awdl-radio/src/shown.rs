@@ -32,6 +32,18 @@
 //! interface its channel), and it holds its lock until the first authentication is on its way: the
 //! link leaves only after that, and is beside the beginning of the connection for a moment.
 
+//!
+//! # The drivers that get no link
+//!
+//! A MediaTek MT7922 (`mt7921e`, Linux 7.3.1) stopped answering its driver after a run in which the
+//! link had been on it 28 times beside a connection, with nothing lost (measured). The driver's reset
+//! of it failed again and again, each time holding what the kernel needs for every network interface,
+//! so the computer's other network programs stood still too. What the card was doing as it stopped
+//! isn't known: the link had just left it, and a new one with no connection beside it was due. So it
+//! may not take a connection. The drivers of these cards share their queues, resets and orders to the
+//! firmware (drivers/net/wireless/mediatek/mt76), and none of them gets the link or is tried
+//! ([`stops`]), until that is explained.
+
 use std::fmt;
 
 /// A band of the computer's own connection.
@@ -129,6 +141,13 @@ pub fn keeps(driver: &str, uses: &[Use]) -> bool {
         .all(|u| u.connection && bands(driver).contains(&Band::of(u.mhz)))
 }
 
+/// Whether a card with this `driver` gets no link and isn't tried, whatever the computer does with it:
+/// it is one of MediaTek's on the kernel's `mt76`, whose names all begin with that or with `mt79`.
+/// `mt7601u` is none of them, and has no interface for the link.
+pub fn stops(driver: &str) -> bool {
+    driver != "mt7601u" && ["mt76", "mt79"].iter().any(|of| driver.starts_with(of))
+}
+
 /// The name to go by for a card's `driver`: Intel's is in two parts, and the second, of which there
 /// is one for each kind of card, gives the firmware its orders. `loaded` says whether the kernel has
 /// a module. A Wi-Fi 7 card, by its `numbers`, is none that `iwlmvm` was shown on, and goes by the
@@ -151,6 +170,50 @@ mod tests {
         assert!(!on_every_band("iwlmvm"));
         for driver in ["iwlmld", "iwldvm", "iwlwifi", "mt7921e", "ath11k_pci", ""] {
             assert!(bands(driver).is_empty(), "{driver}");
+        }
+    }
+
+    /// By the names the kernel has for them (the drivers' `.name` and the Makefiles in
+    /// drivers/net/wireless/mediatek/mt76, Linux 7.0).
+    #[test]
+    fn every_driver_on_mt76_gets_no_link() {
+        for driver in [
+            "mt7603e",
+            "mt7615e",
+            "mt7663s",
+            "mt7663u",
+            "mt76x0e",
+            "mt76x0u",
+            "mt76x2e",
+            "mt76x2u",
+            "mt7915e",
+            "mt7915e_hif",
+            "mt7921e",
+            "mt7921s",
+            "mt7921u",
+            "mt7925e",
+            "mt7925u",
+            "mt7996e",
+            "mt7996e_hif",
+            "mt76_wmac",
+            "mt7622-wmac",
+            "mt798x-wmac",
+        ] {
+            let named = named(driver, "0x14c3:0x0616", |_| true);
+            assert!(stops(&named) && bands(&named).is_empty(), "{driver}");
+        }
+        for (driver, ..) in SHOWN {
+            assert!(!stops(driver), "{driver}");
+        }
+        for driver in [
+            "iwlmld",
+            "iwlwifi",
+            "ath11k_pci",
+            "rtw89_8852ce",
+            "mt7601u",
+            "",
+        ] {
+            assert!(!stops(driver), "{driver}");
         }
     }
 

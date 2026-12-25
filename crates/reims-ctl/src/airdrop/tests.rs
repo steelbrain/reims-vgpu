@@ -137,8 +137,8 @@ fn the_services_state_is_told_where_the_card_can() {
 #[test]
 fn a_service_that_is_not_to_be_used_is_told_first() {
     let older = "this host's AirDrop service is from an earlier version of reims-vgpu, which can cut \
-                 this computer off its Wi-Fi for some seconds, so no VM uses it any more: reims-ctl \
-                 bluetooth-sharing install renews it";
+                 this computer off its Wi-Fi, so no VM uses it any more: reims-ctl bluetooth-sharing \
+                 install renews it";
     let no_bluetooth = Halves {
         bluetooth: Err(NoBluetooth::NotInstalled),
         ..BOTH

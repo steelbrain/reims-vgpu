@@ -281,6 +281,7 @@ the Wi-Fi card doesn't say what becomes of its frames, or ends it by itself
 the Wi-Fi card stopped with it once, or the host's own connection was lost
 the host uses the Wi-Fi card itself, and its driver {driver} wasn't shown to stand both
 the host uses the Wi-Fi card itself, and its driver wasn't shown to stand both
+a Wi-Fi card with the driver {driver} may stop for good with it
 the computer used it a moment ago. Wait a minute, and start the VM again
 the Wi-Fi card's driver refuses it
 the Wi-Fi card is being tried
@@ -349,6 +350,7 @@ AirDrop for VMs is off for now while this computer uses its Wi-Fi card: we haven
 AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver {driver} keeps a connection beside AirDrop's link.
 AirDrop for VMs is off for now on this computer's Wi-Fi card: the card has one channel, and we haven't shown yet that its driver keeps a connection beside AirDrop's link.
 This computer's Wi-Fi card can't carry AirDrop for a VM here: it may start no link of its own on channel 6, 44 or 149.
+AirDrop for VMs is off for now on this computer's Wi-Fi card, whether the computer uses the card or not: in our test, a card whose driver is of the same family as this one's, {driver}, stopped, didn't come back by itself and held up the computer's network. We haven't found out why yet.
 This computer has no Wi-Fi card.
 This computer's Wi-Fi card can't carry AirDrop for a VM: its driver has no second link beside a connection.
 This computer's Wi-Fi card can't carry AirDrop for a VM: its driver doesn't let programs listen to other devices, which AirDrop needs.

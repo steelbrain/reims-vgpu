@@ -60,12 +60,12 @@ const CONTROLLERS: &str = "/sys/class/bluetooth";
 /// There where systemd runs the host (sd_booted(3)).
 const SYSTEMD: &str = "/run/systemd/system";
 
-/// A line of AirDrop's service unit, which says that the program beside it tries no card that this
-/// computer uses, but where the card's driver was shown to stand that. A service without it did, and
-/// on some cards that ended the computer's connection: reims-ctl never starts one
-/// ([`Files::airdrop_is_older`]).
-const KEEPS_OFF: &str =
-    "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown to stand both.";
+/// A line of AirDrop's service unit, which says what cards the program beside it leaves alone: one
+/// that this computer uses, but where the card's driver was shown to stand that, and one of MediaTek's
+/// always. A service without it did not, and on some cards that ended the computer's connection or
+/// stopped the card: reims-ctl never starts one ([`Files::airdrop_is_older`]).
+const KEEPS_OFF: &str = "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown \
+                         to stand both, and off a MediaTek card always.";
 
 /// The command that installs the service, or renews it.
 pub const INSTALL: &str = "reims-ctl bluetooth-sharing install";
@@ -944,7 +944,7 @@ fn why_now(apart: &str, files: &Files) -> String {
         return String::new();
     }
     format!(
-        "{apart}The earlier AirDrop service can cut this computer off its Wi-Fi for some seconds. VMs \
+        "{apart}The earlier AirDrop service can cut this computer off its Wi-Fi. VMs \
          you start from now on don't use it, and one that runs already does until it is updated."
     )
 }

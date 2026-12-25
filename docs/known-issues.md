@@ -588,6 +588,13 @@ VM](wireless.md)):
   Wi-Fi for some seconds. To use AirDrop, connect your computer by cable, disconnect it from Wi-Fi,
   turn off its hotspot, and start the VM a minute later ([AirDrop](wireless.md#airdrop)). Wi-Fi in
   the VM isn't affected.
+- With a MediaTek Wi-Fi card, AirDrop and AirPlay in a VM are off for now, whether your computer uses
+  the card or not. That's any card whose driver's name begins with `mt76` or `mt79`, such as
+  `mt7921e`, USB adapters included. In our test such a card stopped after AirDrop's link had been on
+  it, didn't come back by itself, and held up the computer's network. We don't know yet why.
+  `reims-ctl show` says so for your card. If you installed AirDrop's service before, update
+  `reims-ctl`: VMs you start then no longer use the earlier service. A VM that runs meanwhile does,
+  so shut it down first.
 - With Intel's driver `iwlmvm`, AirDrop is on also while your computer is connected on 2.4 or 5 GHz.
   We've shown that on one card only, an AX200. If you have another card with this driver, your
   computer may lose its Wi-Fi for some seconds as your first VM with AirDrop starts. The service then
@@ -598,10 +605,10 @@ VM](wireless.md)):
   Wi-Fi network, or loses its connection. Send it again: with a driver that keeps both, the VM has
   AirDrop again some seconds later.
 - If AirDrop's service is from a nightly before 26 December 2026, your computer could lose its Wi-Fi
-  for some seconds as the service was installed and as a VM started. Update `reims-ctl`: VMs you
-  start then no longer use that service. A VM that runs meanwhile does, so shut it down, or renew
-  the service with `reims-ctl bluetooth-sharing install`. If your card stopped or lost the
-  connection once, AirDrop stays off for that card. `reims-ctl bluetooth-sharing remove` takes the
+  as the service was installed and as a VM started. Update `reims-ctl`: VMs you start then no longer
+  use that service. A VM that runs meanwhile does, so shut it down, or renew the service with
+  `reims-ctl bluetooth-sharing install`. If your card stopped or lost the connection once, AirDrop
+  stays off for that card. `reims-ctl bluetooth-sharing remove` takes the
   service out, and the one that shares your Bluetooth with it.
 - While the VM sends or receives a file by AirDrop on a 5 GHz channel, a device that uses only
   2.4 GHz for AirDrop can't find the VM. It can again a few seconds after the transfer.

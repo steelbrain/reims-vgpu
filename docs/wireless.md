@@ -174,6 +174,12 @@ another access point of its network. AirDrop's link is then on the card for the 
 moments, 20 to 50 ms with a simulated card. There, your computer joined as fast with a VM as
 without. We haven't tried a join beside AirDrop's link with a real card.
 
+**With a MediaTek card AirDrop is off for now, whether your computer uses the card or not.** That's
+any card whose driver's name begins with `mt76` or `mt79`, such as `mt7921e` or `mt7925e`, USB
+adapters included. In our test, an MT7922 with the driver `mt7921e` stopped after AirDrop's link had
+been on it, didn't come back by itself, and held up the computer's network with it. We don't know
+yet what stopped it. This doesn't affect Wi-Fi and Bluetooth in the VM.
+
 With any other card, or on 6 GHz, or with a hotspot, do this to use AirDrop:
 
 1. Connect your computer to the network by cable.
@@ -205,12 +211,12 @@ keeps. A second small system service sets that link up, and `reims-ctl` installs
 the Bluetooth one, with one question and one password. If you have the Bluetooth service already,
 `reims-ctl bluetooth-sharing install` adds AirDrop's. `reims-ctl update` renews both services. If
 `reims-ctl` says one is from an earlier version, run the install command again. An AirDrop service
-from an earlier nightly can cut your computer off its Wi-Fi for some seconds, so VMs you start no
-longer use it until you've renewed it.
+from an earlier nightly can cut your computer off its Wi-Fi, so VMs you start no longer use it until
+you've renewed it.
 
 - The service tries your card once, for some seconds, while your computer doesn't use it, or, with a
-  driver that keeps both, also beside your connection. If the card can't do it, the VM has Wi-Fi and
-  Bluetooth without AirDrop.
+  driver that keeps both, also beside your connection. It never tries a MediaTek card. If the card
+  can't do it, the VM has Wi-Fi and Bluetooth without AirDrop.
 - If your card stops, or your computer loses its connection, right as AirDrop begins, the service
   turns AirDrop off for that card for good, also after a restart or a new kernel. Leaving a network
   yourself doesn't count. To try the card again, remove the services and install them again.
@@ -270,13 +276,13 @@ others:
 3. On the other device, choose the VM under Screen Mirroring. The VM asks whether to accept it.
 4. The first time, the VM shows a code of four digits. Type it on the other device.
 
-Your computer's Wi-Fi card has to be free for this: your computer must not be connected to Wi-Fi, nor
-have a hotspot. Where the card's driver keeps a connection beside [AirDrop](#airdrop), one on channel
-149 may stay, which we haven't tried with AirPlay. The VM looks once, as it starts. If the
-card isn't free, the VM doesn't appear in the other device's Screen Mirroring list, and nothing in
-the VM says why. `reims-ctl show mac` says in its AirPlay line whether a VM that starts now can have
-it, and why not. If your computer joins a network later, AirPlay to the VM ends until you leave that
-network, shut the VM down and start it again.
+Your computer's Wi-Fi card has to be free for this, and not one of MediaTek's ([AirDrop](#airdrop)):
+your computer must not be connected to Wi-Fi, nor have a hotspot. Where the card's driver keeps a
+connection beside [AirDrop](#airdrop), one on channel 149 may stay, which we haven't tried with
+AirPlay. The VM looks once, as it starts. If the card isn't free, the VM doesn't appear in the other
+device's Screen Mirroring list, and nothing in the VM says why. `reims-ctl show mac` says in its
+AirPlay line whether a VM that starts now can have it, and why not. If your computer joins a network
+later, AirPlay to the VM ends until you leave that network, shut the VM down and start it again.
 
 ## Send us a report
 

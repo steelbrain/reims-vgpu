@@ -136,6 +136,11 @@ impl Stands {
     fn every(&self) -> bool {
         self.can || shown::on_every_band(&self.driver)
     }
+
+    /// Whether the link stays off it altogether.
+    fn stops(&self) -> bool {
+        shown::stops(&self.driver)
+    }
 }
 
 /// A driver's name, to be put behind "its driver"; nothing where the kernel doesn't tell it.
@@ -161,7 +166,7 @@ struct Said {
 impl Said {
     /// Whether the link has a place there now.
     fn has_a_place(&self) -> bool {
-        self.place.is_ok() && self.stands.all(&self.uses)
+        !self.stands.stops() && self.place.is_ok() && self.stands.all(&self.uses)
     }
 
     /// Whether it carries the link beside a connection on every band.
@@ -178,7 +183,9 @@ fn names(bands: &[Band]) -> String {
 
 /// The line for these cards, and whether one of them can.
 fn told(said: &[Said]) -> (String, bool) {
-    let one = |of: &dyn Fn(&Said) -> bool| said.iter().find(|s| of(s));
+    // One that gets no link says nothing of another that can, or may.
+    let others = || said.iter().filter(|s| !s.stands.stops());
+    let one = |of: &dyn Fn(&Said) -> bool| others().find(|s| of(s));
     let kept = |of: &dyn Fn(&Said) -> bool| one(&|s| s.keeps() && of(s)).is_some();
     let shown = |s: &Said| shown::bands(&s.stands.driver);
     let no = |no: No| one(&|s| s.place == Err(no)).is_some();
@@ -237,6 +244,15 @@ fn told(said: &[Said]) -> (String, bool) {
         let says = "This computer's Wi-Fi card can't carry AirDrop for a VM: its driver doesn't let \
                     programs listen to other devices, which AirDrop needs.";
         (says.into(), false)
+    } else if let Some(card) = said.iter().find(|s| s.stands.stops()) {
+        let says = format!(
+            "AirDrop for VMs is off for now on this computer's Wi-Fi card, whether the computer uses \
+             the card or not: in our test, a card whose driver is of the same family as this one's, \
+             {}, stopped, didn't come back by itself and held up the computer's network. We haven't \
+             found out why yet.",
+            card.stands.driver
+        );
+        (says, false)
     } else if said.is_empty() {
         ("This computer has no Wi-Fi card.".into(), false)
     } else {
@@ -326,6 +342,30 @@ mod tests {
             let (says, did) = told(&[shown]);
             assert_eq!((did, says.contains(part)), (can, true), "{says}");
         }
+    }
+
+    /// Connected or not, and also where an earlier version wrote down that the card can.
+    #[test]
+    fn a_card_that_gets_no_link_is_told_as_that_and_hides_no_other() {
+        let stops = |place, can, used| {
+            let mut its = card(2, place, can, used);
+            its.stands.driver = "mt7921e".into();
+            its
+        };
+        for place in [PLACE, Err(No::Now), Err(No::Listener), Err(No::Card)] {
+            for (found, used) in [(true, true), (true, false), (false, true), (false, false)] {
+                let its = stops(place, found, used);
+                assert!(!its.has_a_place());
+                let (says, can) = told(&[its]);
+                let part = "whether the computer uses the card or not";
+                assert!(!can && says.contains(part), "{says}");
+                assert!(says.contains("this one's, mt7921e, stopped"), "{says}");
+            }
+        }
+        let with = |other| told(&[stops(PLACE, true, false), other]);
+        assert!(with(card(2, PLACE, false, false)).1);
+        let (says, can) = with(card(2, PLACE, false, true));
+        assert!(!can && says.contains("driver iwlmld keeps"), "{says}");
     }
 
     #[test]

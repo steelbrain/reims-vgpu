@@ -482,6 +482,11 @@ fn an_airdrop_service_from_before_is_asked_nothing_and_given_to_no_vm() {
         let input = Stdio::from(fs::File::open(&both).unwrap());
         assert!(run(&env.root, &install_script(&parts), input).0);
     };
+    // That of one night kept off a used card, and not off MediaTek's.
+    let earlier = "# Keeps off a Wi-Fi card that this computer uses, unless its driver was shown to \
+                   stand both.";
+    install(&|text| text.replace(KEEPS_OFF, earlier), b"a0");
+    assert!(files.airdrop_is_older());
     install(&|text| text.replace(&format!("{KEEPS_OFF}\n"), ""), b"a0");
     let mut list = String::new();
     for service in [&files.bluetooth, &files.airdrop] {
