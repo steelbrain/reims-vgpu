@@ -4302,8 +4302,8 @@ const MAC_VULKAN: [(&str, &str); 2] = [
 
 /// doctor's Vulkan line on a Mac, of the QEMU binary `qemu`. The library in it loads each of
 /// [`MAC_VULKAN`] from beside the binary or from `../lib`, the first there (rt_driver.rs), where
-/// scripts/install-ctl.sh, `make qemu` and a release archive put links to the files of Homebrew's
-/// mesa and vulkan-loader. Ok where both are there, naming each link's file; a failure naming each
+/// scripts/install-ctl.sh and `make qemu` put links to the files of Homebrew's mesa and
+/// vulkan-loader, and a release archive the files themselves. Ok where both are there, naming each link's file; a failure naming each
 /// link whose file is missing, as mesa's is until it is installed, and each not there at all, as
 /// an install leaves KosmicKrisp before macOS 26, whose mesa has none. Without KosmicKrisp the
 /// library finds no GPU device it can use, and a VM does not start.
@@ -4667,7 +4667,7 @@ mod tests {
     }
 
     /// doctor's Vulkan line on a Mac, of a QEMU whose ../lib links to stand-ins of Homebrew's
-    /// mesa and vulkan-loader, as an install's and a release archive's do: a failure naming the
+    /// mesa and vulkan-loader, as an install's do: a failure naming the
     /// link to mesa's missing KosmicKrisp, as on a Mac without mesa; ok with both, naming each
     /// link's file; both broken links named with the fix once; a driver not there at all, as an
     /// install leaves it before macOS 26, named; and one beside the binary taken first, as the
