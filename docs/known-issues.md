@@ -1156,13 +1156,6 @@ restarts and shows a progress bar for about ten minutes, so leave the VM running
 After an update, macOS may ask for your password and a few questions, among them your Apple Account,
 which you can skip: choose Other Sign-In Options, then Sign in Later in Settings.
 
-## An older reims-vgpu can lose a macOS upgrade on a slow drive
-
-In an Intel Mac VM, macOS 15.8.2's upgrade to 26.6.2 once ended in the macOS it started from, with no
-message on the screen. The VM's drive was slower than macOS wrote, macOS waited too long for it to
-save, and restarted. If an upgrade ends like that, run `reims-ctl update`, shut the VM down and start
-it again, and then upgrade once more: a VM now keeps such waits short.
-
 ## An Intel Mac VM on vmware-svga isn't offered macOS updates
 
 On an x86-64 VM with `--graphics vmware-svga`, Software Update offers Safari's updates but none of
