@@ -974,7 +974,8 @@ mod tests {
 
     /// On a Mac an archive names every package of Homebrew's it needs and the Mac lacks at once,
     /// where the system's loader names the first library alone; and Homebrew, where that is
-    /// missing. One QEMU built here has no list, and no such line.
+    /// missing. One QEMU built here has no list, and no such line; nor has an archive that carries
+    /// the libraries, as each does now, so the list here is an older archive's.
     #[test]
     fn a_mac_s_missing_packages_are_named_in_one_command() {
         let env = crate::testenv::Env::new("homebrew");
@@ -1010,14 +1011,6 @@ mod tests {
         std::fs::create_dir_all(brew.join("opt/mesa")).unwrap();
         assert_eq!(homebrew_note(list, &brew), None);
         assert_eq!(homebrew_problem(&env.root.join("qemu/bin/qemu")), None);
-        // The list as .github/release.sh writes it.
-        let script = repo_file(".github/release.sh");
-        for line in [
-            "- Homebrew, at /opt/homebrew, with these packages",
-            "  - $f [$(brew list --versions",
-        ] {
-            assert!(script.contains(line), "{line}");
-        }
     }
 
     /// Where no GPU's Vulkan driver is found, the message gives the packages by the distribution, and
