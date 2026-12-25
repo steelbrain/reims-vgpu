@@ -9,7 +9,8 @@
 //!   settings has them again and again with no join after them. So one counts only while there is no
 //!   connection, and after one that nothing came of none counts until something is joined or lost;
 //! - a step of the join itself, of which the first the kernel tells is the access point's entry. The
-//!   link is beside the beginning of the join then, until its interfaces are gone.
+//!   link is beside the beginning of the join then, until its interfaces are gone: 20 to 50 ms with
+//!   simulated cards (tools/hwsim-guest.sh, case 18).
 
 use crate::attributes::{number, read};
 use crate::ends;
