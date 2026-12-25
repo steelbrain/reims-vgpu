@@ -130,14 +130,15 @@
 //!   its last vertex. `setTriangleFillMode:` 2: a triangle is drawn as its vertices' points, of one
 //!   pixel. `setPrimitiveRestartEnabled:index:`: the encoder's indexed line and triangle strips
 //!   restart at that index alone, at none, or at the all-ones index as Metal's do
-//!   ([`primitive_restart`]). Lists do where the command says so, as a pass in OpenGL's mode has it,
-//!   on a device whose lists can (`Device::supports_primitive_restart_in_lists`); on another the
-//!   strips alone restart, and the index is a vertex in a list. An indirect command buffer's strips restart at the
-//!   all-ones index under each. The guest's renderer is given those settings only where rt draws all
-//!   three on the host's device (`Flags`' `supports_gl_raster_modes`), once a process. So a process
-//!   goes on sending them on a device that lacks one only where its VM was resumed there: rt then
-//!   refuses the last vertex, or an index that is not the all-ones one, counted, the first with its
-//!   line on stderr, and draws as before the call, and it fills the triangles of points.
+//!   ([`primitive_restart`]). Lists do where the command says so, as a pass in OpenGL's mode has
+//!   it, on a device whose lists can (`Device::supports_primitive_restart_in_lists`); on another
+//!   the strips alone restart, and the index is a vertex in a list. An indirect command buffer's
+//!   strips restart at the all-ones index under each. The guest's renderer is given those settings
+//!   only where rt draws all three on the host's device (`Flags`' `supports_gl_raster_modes`),
+//!   once a process. So a process goes on sending them on a device that lacks one only where its
+//!   VM was resumed there: rt then refuses the last vertex, or an index that is not the all-ones
+//!   one, counted, the first with its line on stderr, and draws as before the call, and it fills
+//!   the triangles of points.
 //! - **Metal's refusals**, each encoding nothing, counted (`rt-refused-metal`): a draw with no
 //!   pipeline state set, or with nil set since; a value no Metal enumeration has (a primitive,
 //!   index or fill type, a cull mode, a winding, a depth clip mode, a store action, a visibility
@@ -3787,8 +3788,8 @@ mod tests {
     }
 
     /// The restart op as rt takes it: an index alone where it is enabled, one past 32 bits as the
-    /// all-ones index, and of lists too where the command says so; not enabled, none for index 0 and the all-ones index, Metal's, for the index
-    /// every guest set sends.
+    /// all-ones index, and of lists too where the command says so; not enabled, none for index 0
+    /// and the all-ones index, Metal's, for the index every guest set sends.
     #[test]
     fn a_restart_op_is_an_index_none_or_metal_s() {
         use rt::PrimitiveRestart::{AllOnes, AllOnesInLists, Index, IndexInLists, Never};

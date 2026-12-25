@@ -4716,7 +4716,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 *encoder = Some(match cb.render_encoder(&pass) {
                     Some(enc) => {
                         super::work::render_encoder(self.context);
-                        render::begun(&enc, &facts)?;
+                        render::begun::<P>(&enc, &facts);
                         OpenEncoder::Render(enc, facts)
                     }
                     None => unmade(RGFX_OP_GROUP_RENDER),

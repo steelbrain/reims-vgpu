@@ -533,11 +533,10 @@ fn restart<P: Platform>(pass: &PassFacts, enabled: bool, index: u64) -> RenderCm
 
 /// What a new encoder `enc` of the pass `pass` describes starts with beside Metal's defaults: in
 /// OpenGL's mode, lists that restart at their index type's all-ones index as strips do.
-pub(crate) fn begun<P: Platform>(enc: &P::RenderEncoder, pass: &PassFacts) -> RaiseResult<()> {
+pub(crate) fn begun<P: Platform>(enc: &P::RenderEncoder, pass: &PassFacts) {
     if pass.open_gl {
-        enc.encode(restart(pass, true, u32::MAX.into())).go_on()?;
+        enc.encode(restart(pass, true, u32::MAX.into())).go_on();
     }
-    Ok(())
 }
 
 /// The bytes of one visibility result.
