@@ -34,7 +34,8 @@ int main()
 #else
 int main()
 {
-	check(!rwlnKernelKnown("root:xnu-12377.161.14~5/RELEASE_X86_64"), "macOS 26.6.2, which no x86-64 guest has run");
+	check(rwlnKernelKnown("root:xnu-12377.161.14~5/RELEASE_X86_64") == (RWLN_MACOS == 26), "macOS 26.6.2");
+	check(!rwlnKernelKnown("root:xnu-12377.161.14~51/RELEASE_X86_64"), "a longer build number of 26.6.2's");
 	check(rwlnKernelKnown("Darwin Kernel Version 25.6.0: Thu Oct  8 2026; "
 	                      "root:xnu-12377.161.15.701.48~2/RELEASE_X86_64") == (RWLN_MACOS == 26),
 	      "macOS 26.7.2");
@@ -53,7 +54,8 @@ int main()
 	      "macOS 13.7.8");
 	check(rwlnKernelKnown("root:xnu-8020.240.18.709.2~1/RELEASE_X86_64") == (RWLN_MACOS == 12),
 	      "macOS 12.7.6");
-	check(!rwlnKernelKnown("root:xnu-12377.161.15.700.19~2/RELEASE_X86_64"), "macOS 26.7.1");
+	check(rwlnKernelKnown("root:xnu-12377.161.15.700.19~2/RELEASE_X86_64") == (RWLN_MACOS == 26),
+	      "macOS 26.7 and 26.7.1, which have one kernel");
 	check(!rwlnKernelKnown("root:xnu-12377.161.15.702.13~1/RELEASE_X86_64"), "a 26.7 of a build we have not seen");
 	check(rwlnKernelKnown("root:xnu-12377.161.15.702.20~3/RELEASE_X86_64") == (RWLN_MACOS == 26 && !RWLN_AWDL),
 	      "macOS 26.7.5");

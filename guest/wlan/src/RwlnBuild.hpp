@@ -32,12 +32,16 @@ static constexpr const char *kRwlnKernels[] = {
 #elif defined(__arm64e__) || defined(RWLN_TEST_ARM64E)
     "xnu-10063.141.2~1", // macOS 14.6.1 (23G93)
 #elif RWLN_AWDL && RWLN_MACOS >= 26
+    "xnu-12377.161.14~5",        // macOS 26.6.2 (25G83)
+    "xnu-12377.161.15.700.19~2", // macOS 26.7 (25G229), 26.7.1 (25G241), compared alone
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332); 26.7.3 (25G342) too
 #elif RWLN_AWDL && RWLN_MACOS >= 15
     "xnu-11417.140.69.713.47~2", // macOS 15.8.2 (24H232); 15.8.3 (24H241) too
     "xnu-11417.140.69.714.21~3", // macOS 15.8.5 (24H350); 15.8.4 (24H326) too
 #elif RWLN_MACOS >= 26
     "xnu-12377.161.13~4",        // macOS 26.6.1 (25G76)
+    "xnu-12377.161.14~5",        // macOS 26.6.2 (25G83)
+    "xnu-12377.161.15.700.19~2", // macOS 26.7 (25G229), 26.7.1 (25G241), compared alone
     "xnu-12377.161.15.701.48~2", // macOS 26.7.2 (25G332); 26.7.3 (25G342) too
     "xnu-12377.161.15.702.20~3", // macOS 26.7.5 (25G450); 26.7.4 (25G429) too
 #elif RWLN_MACOS >= 15
