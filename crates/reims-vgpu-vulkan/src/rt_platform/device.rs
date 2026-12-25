@@ -112,6 +112,16 @@ pub const RUNTIME_THREADS: [&str; 5] = [
     "m2v-blocks",
 ];
 
+/// The runtime's threads that take the place of the one that hears of each completion while a
+/// handler keeps that one, as many as it starts for the purpose, all of this name.
+pub const STANDBY_THREADS: &str = "m2v-standby";
+
+/// Whether a thread of the runtime's named `name` serves a device: one of those it starts with it
+/// ([`RUNTIME_THREADS`]) or of those it starts in their place ([`STANDBY_THREADS`]).
+pub fn serves_a_device(name: &str) -> bool {
+    RUNTIME_THREADS.contains(&name) || name == STANDBY_THREADS
+}
+
 /// One of rt's figures on the counts line.
 struct Figure {
     /// Its code.

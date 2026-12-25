@@ -95,7 +95,12 @@ pub const ROLES: [(&str, &[&str]); 4] = [
     ),
     (
         "completion",
-        &["m2v-complete", "m2v-host", "reims-vgpu.rt-handed-on"],
+        &[
+            "m2v-complete",
+            "m2v-host",
+            "m2v-standby",
+            "reims-vgpu.rt-handed-on",
+        ],
     ),
     ("window", &["reims-vgpu.window", "reims-vgpu.ui"]),
     (
@@ -772,6 +777,7 @@ mod tests {
         assert_eq!(group("reims-vgpu.graphics-ring0-2"), Group::Role(0));
         assert_eq!(group("m2v-complete"), Group::Role(1));
         assert_eq!(group("m2v-host"), Group::Role(1));
+        assert_eq!(group("m2v-standby"), Group::Role(1));
         assert_eq!(group("reims-vgpu.wind"), Group::Role(2));
         assert_eq!(group("reims-vgpu.graphics-video-land"), Group::Role(3));
         assert_eq!(group("reims-vgpu-video.va-calls"), Group::Role(3));

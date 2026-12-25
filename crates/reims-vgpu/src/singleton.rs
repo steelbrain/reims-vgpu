@@ -13,7 +13,7 @@ use std::sync::{Arc, Once, OnceLock};
 
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::work::{is_our_thread, spawn_driver};
-use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
+use reims_vgpu_vulkan::rt_platform::device::serves_a_device;
 
 static PLATFORM: OnceLock<Arc<RtPlatform>> = OnceLock::new();
 static HOOK: Once = Once::new();
@@ -74,8 +74,7 @@ pub(crate) fn spawn_off_wake_path<T: Send + 'static>(
 
 /// Whether a panic on the current thread is the library's ([`install_panic_hook`]).
 fn panics_here_are_ours() -> bool {
-    is_our_thread()
-        || (std::thread::current().name()).is_some_and(|name| RUNTIME_THREADS.contains(&name))
+    is_our_thread() || (std::thread::current().name()).is_some_and(serves_a_device)
 }
 
 /// The line the hook writes before it aborts.
@@ -86,7 +85,7 @@ pub(crate) fn hook_message(info: &dyn std::fmt::Display) -> String {
 /// Installs the panic hook of architecture 6.5, once per process. A panic is a bug, and a panic
 /// in the library's code (on one of its threads, in one of its queue blocks, in a Metal completion
 /// handler, inside a public entry point or a C export, each marked by `work::enter_ours`, or on one
-/// of the runtime's threads that serve the device, [`RUNTIME_THREADS`]) ends the
+/// of the runtime's threads that serve the device, [`serves_a_device`]) ends the
 /// process as a death does: one line on stderr, then `abort()`, before anything unwinds, so no
 /// panic crosses into the host's frames and no drop runs first. Inside a refusal scope (the
 /// graphics lane's ops) it is refused as a death there is: the line is written, and the panic
@@ -122,6 +121,7 @@ mod tests {
     use std::process::Command;
 
     use reims_vgpu_vulkan::core::testkit::child::{exit_signal, no_core_at_spawn};
+    use reims_vgpu_vulkan::rt_platform::device::{RUNTIME_THREADS, STANDBY_THREADS};
 
     use super::*;
 
@@ -248,7 +248,8 @@ mod tests {
             return;
         }
         let test = "singleton::tests::a_panic_on_a_thread_that_serves_the_guest_ends_the_process";
-        for at in ["device", "decoder"].iter().chain(&RUNTIME_THREADS) {
+        let ours = ["device", "decoder", STANDBY_THREADS];
+        for at in ours.iter().chain(&RUNTIME_THREADS) {
             let out = child(test, ("RVG_HOOK_THREAD_CHILD", at));
             assert_eq!(exit_signal(out.status), Some(6), "{at}: {out:?}");
             let stderr = String::from_utf8_lossy(&out.stderr);

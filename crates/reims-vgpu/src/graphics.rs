@@ -149,7 +149,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::work::SerialQueue;
 use reims_vgpu_vulkan::first_time;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
-use reims_vgpu_vulkan::rt_platform::device::RUNTIME_THREADS;
+use reims_vgpu_vulkan::rt_platform::device::serves_a_device;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
 use zerocopy::{FromBytes, IntoBytes};
@@ -7175,9 +7175,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     /// queue's ring and raise its vector inline; the others run no handler.
     fn times_posts_here(&self) -> bool {
         reims_vgpu_vulkan::core::trace::on()
-            && std::thread::current()
-                .name()
-                .is_some_and(|name| RUNTIME_THREADS.contains(&name))
+            && std::thread::current().name().is_some_and(serves_a_device)
     }
 
     fn ring_degraded(&self, kind: RingDegradation) {
