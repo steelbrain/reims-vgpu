@@ -22,10 +22,11 @@
 //! - **A multisample texture's copy** from or into a buffer is rt's own draw or kernel, for a
 //!   colour, a stencil and a depth: sample `s` of texel `x` of the region is unit `x * n + s` of
 //!   the buffer's row, `n` the texture's samples. So a row holds `n` units a texel
-//!   ([`buffer_image_ranges`]). rt refuses a copy into a 32-bit float depth, one of a colour held
-//!   in two planes, one into a depth or stencil made without `RenderTarget` usage, one out of
-//!   either made without `ShaderRead` usage, and one out of a colour the device has no element
-//!   left to read through (`Gap::TextureBytes`), each counted (`rt-refused-gap`).
+//!   ([`buffer_image_ranges`]). A copy into a 32-bit float depth keeps what one into a depth of
+//!   one sample does, above. rt refuses a copy of a colour held in two planes, one into a depth or
+//!   stencil made without `RenderTarget` usage, one out of either made without `ShaderRead` usage,
+//!   and one out of a colour the device has no element left to read through (`Gap::TextureBytes`),
+//!   each counted (`rt-refused-gap`).
 //! - **`synchronizeTexture:slice:level:`** synchronizes the whole texture, rt's one form: the
 //!   other slices' and levels' bytes the host reads take the GPU's too, which for a Managed
 //!   texture whose host writes reached the GPU (`replaceRegion`, `didModifyRange`) are the
