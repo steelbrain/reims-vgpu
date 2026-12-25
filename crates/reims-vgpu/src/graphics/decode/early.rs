@@ -571,7 +571,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             decoder: self.for_pieces(queue),
             encoder: None,
             cb: Some(cb),
-            place: Some(InFlight::new(&counts.in_flight, &counts.out)),
+            place: Some(InFlight::new(
+                &counts.in_flight,
+                &counts.out,
+                &self.shared.stands,
+            )),
             walked: Duration::ZERO,
             fault: None,
             changes,

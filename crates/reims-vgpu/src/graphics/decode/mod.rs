@@ -1409,6 +1409,8 @@ pub(crate) struct Shared<P: Platform> {
     /// that went on waiting, one before each slice of a wait (for the tests).
     #[cfg(test)]
     pace_waits: std::sync::atomic::AtomicU64,
+    /// Says that the GPU stands still, by the oldest command buffer committed.
+    stands: Arc<super::standstill::Standstill>,
     /// The device's BAR 2 region: the host memory the over-host-memory buffers
     /// and heaps are placed over. Held so it stays mapped while the decoder's
     /// objects live; declared last so the contexts drop before it (a buffer
@@ -2199,6 +2201,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cache_wait_looks: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pace_waits: std::sync::atomic::AtomicU64::new(0),
+            stands: super::standstill::Standstill::watched(),
             region,
         });
         // What the decoder holds, in the host's summary where it is on (`summary::kept`).

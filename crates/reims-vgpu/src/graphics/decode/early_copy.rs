@@ -152,7 +152,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Its places on the queue and its hold of the drain, let go of once it has completed, or
         // with its handler where it is never committed.
         let holds = (
-            InFlight::new(&counts.in_flight, &counts.out),
+            InFlight::new(&counts.in_flight, &counts.out, &self.shared.stands),
             CopyOut::new(&counts.copies),
             drain.cloned(),
         );

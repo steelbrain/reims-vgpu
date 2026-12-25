@@ -223,6 +223,7 @@ use zerocopy::{FromBytes, IntoBytes};
 use super::super::completion::{
     cb_complete, cb_failed, cb_out_of_memory, cb_refused_named, cb_unlanded, cb_untold,
 };
+use super::super::standstill::{Committed, Standstill};
 use super::super::{present, rt_now};
 use super::commit_order::Until;
 use super::completions::{CompletionTurn, Completions, Post};
@@ -761,6 +762,10 @@ const LANDING_WAIT_SLICE_MS: u64 = 10;
 pub(super) struct InFlight {
     count: Arc<AtomicUsize>,
     out: Arc<AtomicUsize>,
+    /// What says that the GPU stands still ([`super::super::standstill`]).
+    stands: Arc<Standstill>,
+    /// Its number there from its commit, where it is a whole buffer's.
+    stood: Option<u64>,
     committed: bool,
     /// Its queue's buffers committed and not completed as it was committed, for the trip
     /// ([`trip::idle`]).
@@ -769,12 +774,18 @@ pub(super) struct InFlight {
 
 impl InFlight {
     /// A place in `count`, a queue's count of command buffers made and not completed, whose count
-    /// of those committed is `out`.
-    pub(super) fn new(count: &Arc<AtomicUsize>, out: &Arc<AtomicUsize>) -> InFlight {
+    /// of those committed is `out`, its commit and completion told to `stands`.
+    pub(super) fn new(
+        count: &Arc<AtomicUsize>,
+        out: &Arc<AtomicUsize>,
+        stands: &Arc<Standstill>,
+    ) -> InFlight {
         count.fetch_add(1, Ordering::AcqRel);
         InFlight {
             count: Arc::clone(count),
             out: Arc::clone(out),
+            stands: Arc::clone(stands),
+            stood: None,
             committed: false,
             depth: 0,
         }
@@ -793,12 +804,20 @@ impl InFlight {
         }
         self
     }
+
+    /// [`Self::commits`], of the guest's buffer `buffer` itself or its last part: from now on it is
+    /// one of those the GPU stands still on ([`Standstill`]).
+    fn commits_whole(mut self, buffer: Committed) -> InFlight {
+        self.stood = Some(self.stands.committed(buffer));
+        self.commits()
+    }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         if self.committed {
             self.out.fetch_sub(1, Ordering::AcqRel);
+            self.stands.completed(self.stood);
         }
         self.count.fetch_sub(1, Ordering::AcqRel);
     }
@@ -828,6 +847,8 @@ pub(super) struct Splitting {
     in_flight: Arc<AtomicUsize>,
     /// Its queue's count of those committed ([`QueueCounts::out`](super::tables::QueueCounts::out)).
     out: Arc<AtomicUsize>,
+    /// What its parts' completions are told to ([`InFlight`]).
+    stands: Arc<Standstill>,
     /// When the walk of the part it is walking began.
     since: MonoTime,
     /// Its context's gate, from its first part's commit to its last ([`SplitHold`]).
@@ -900,6 +921,8 @@ struct Deal<'a, P: Platform> {
     in_flight: Arc<AtomicUsize>,
     /// Its queue's count of those committed ([`QueueCounts::out`](super::tables::QueueCounts::out)).
     out: Arc<AtomicUsize>,
+    /// What its parts' completions are told to ([`InFlight`]).
+    stands: Arc<Standstill>,
     /// This thread's chunks walked and not yet committed, at their index.
     own: Vec<Option<Walked<P>>>,
     /// The next chunk to commit.
@@ -2507,7 +2530,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             drain.as_ref(),
         );
         super::work::command_buffer(self.context);
-        let in_flight = InFlight::new(&counts.in_flight, &counts.out);
+        let in_flight = InFlight::new(&counts.in_flight, &counts.out, &self.shared.stands);
         // Its queue's commit marks rise to it, where its begin on a queue's service thread did
         // not note it already: begun now, and committed as the message ends
         // ([`super::commit_order`]).
@@ -2775,6 +2798,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 context,
                 in_flight: Arc::clone(&in_flight.count),
                 out: Arc::clone(&in_flight.out),
+                stands: Arc::clone(&in_flight.stands),
                 // Its first part's walk is its pieces' too.
                 since: MonoTime::from_nanos(
                     (self.shared.platform.clock().now_mono().as_nanos()).saturating_sub(
@@ -2938,11 +2962,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         // ([`GraphicsDecoder::failed`]).
         self.failed.take().max(failure).fail::<P>(&cb);
         self.name_firsts();
+        let standing = Committed {
+            buffer: cb_obj_id,
+            queue: queue_obj_id,
+            waits: held.is_some() || behind,
+        };
         let commit = || {
             if let Some(submission) = submission {
                 cb.add_submission_handler(submission);
             }
-            cb.add_completion_seen_handler(leaving(handler, in_flight.commits()));
+            let in_flight = in_flight.commits_whole(standing);
+            cb.add_completion_seen_handler(leaving(handler, in_flight));
             if let Some(order_hold) = &order_hold {
                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
             }
@@ -3172,7 +3202,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The bytes of the textures the buffer gave one of the platform's own, which the buffers
         // after it name ([`super::own_copy`]).
         self.seed_own_copies(&cb);
-        let in_flight = InFlight::new(&counts.in_flight, &counts.out);
+        let in_flight = InFlight::new(&counts.in_flight, &counts.out, &self.shared.stands);
         let mut events = EventOps::default();
         let carried = event_ops(ops);
         // The work its walk handed sessions, in stream order: each waited for after the event ops
@@ -3222,7 +3252,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         drop(handed);
         // It holds its queue as the buffer would have.
-        let (_, held, _) = hold(counts, !events.waits.is_empty(), false);
+        let (behind, held, _) = hold(counts, !events.waits.is_empty(), false);
         if let Some(held) = &held {
             let held = Arc::clone(held);
             cb.add_submission_handler(Box::new(move || held.release()));
@@ -3246,7 +3276,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ending::of(turn),
         );
         let handler = signalling(handler, signalled);
-        cb.add_completion_seen_handler(leaving(handler, in_flight.commits()));
+        let standing = Committed {
+            buffer: m.cb_obj_id,
+            queue: queue_obj_id,
+            waits: held.is_some() || behind,
+        };
+        let in_flight = in_flight.commits_whole(standing);
+        cb.add_completion_seen_handler(leaving(handler, in_flight));
         // In the commit order where the buffer was, after its context's range messages before it
         // ([`Self::wait_to_commit`]).
         self.wait_to_commit();
@@ -3734,7 +3770,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Arc::clone((s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))));
         // The part's own place among its queue's command buffers, until its completion; the
         // buffer's goes on to its last part.
-        let place = InFlight::new(&s.in_flight, &s.out).commits();
+        let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits();
         let at = (walked, clock.now_mono());
         cb.add_completion_seen_handler(parts.part_handler(place, Some(at)));
         self.name_firsts();
@@ -4027,6 +4063,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         else {
             return self.walk_ops(ops, cb, events, split);
         };
+        let stands = &self.shared.stands;
         let ends = cuts.iter().copied().chain(std::iter::once(ops.len()));
         let chunks: Vec<Range<usize>> = (std::iter::once(0).chain(cuts.iter().copied()))
             .zip(ends)
@@ -4043,7 +4080,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         for _ in 1..n {
             let room = in_flight.load(Ordering::Acquire) < TAKE_IN_FLIGHT_MAX;
             match if room { cb.part() } else { None } {
-                Some(part) => parts.push((part, InFlight::new(&in_flight, &out))),
+                Some(part) => parts.push((part, InFlight::new(&in_flight, &out, stands))),
                 None => {
                     drop(parts);
                     return self.walk_ops(ops, cb, events, split);
@@ -4097,6 +4134,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ours,
             in_flight,
             out,
+            stands: Arc::clone(stands),
             own: (0..n).map(|_| None).collect(),
             next: 0,
             place: None,
@@ -4395,8 +4433,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Some((part, place)) => (Some(part), place),
                 None => (None, deal.place.take()),
             };
-            let place =
-                (place.unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out))).commits();
+            let place = (place
+                .unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out, &deal.stands)))
+            .commits();
             let parts = Arc::clone(
                 (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
             );

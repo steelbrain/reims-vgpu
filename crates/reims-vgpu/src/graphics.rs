@@ -230,6 +230,7 @@ mod rt_window;
 mod sink;
 mod slow_answers;
 mod snapshot;
+mod standstill;
 mod summary;
 mod trip;
 #[cfg(any(target_os = "linux", windows))]

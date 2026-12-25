@@ -15,12 +15,16 @@
 //! ([`sleep_owed`], [`say_owed`]): told of a first answer, it wakes [`SAID_AFTER`] on, so however
 //! many come, it wakes for them once in that time at most, and not at all while none is owed.
 //!
+//! **What is looked at beside** ([`Look`]): something that stands still with no wait of its own,
+//! as the GPU does. Each look asks when to be looked at next, and [`look_by`] asks for one.
+//!
 //! **The rate.** A site, the kind of wait, begins at most one line every [`SAID_EVERY`], however
 //! many waits of it stand. A wait held back so is not forgotten: it is looked at again as the
 //! site's next line may go, so of the waits that never end one of each site is always said, and
 //! the line counts those held back. A line's end is always said.
 
 use std::collections::BTreeMap;
+use std::sync::Weak;
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -208,14 +212,8 @@ pub fn owed(site: &'static str, what: impl Fn() -> String + Send + 'static) -> O
     table.next += 1;
     let entry: Entry = std::sync::Arc::new(Mutex::new((open, Box::new(what))));
     table.owed.insert(id, entry);
-    let sooner = table.look.is_none_or(|at| look < at);
-    if sooner {
-        table.look = Some(look);
-    }
     drop(table);
-    if sooner {
-        SOONER.notify_all();
-    }
+    look_by(look);
     Owed(id)
 }
 
@@ -224,6 +222,36 @@ impl Drop for Owed {
     fn drop(&mut self) {
         let entry = OWED.lock().owed.remove(&self.0);
         drop(entry);
+    }
+}
+
+/// What the counts' thread looks at beside the answers owed ([`say_owed`]).
+pub trait Look: Send + Sync {
+    /// Looks at it now, `now` the clock's nanoseconds, holding none of this module's locks: when
+    /// it is to be looked at next, `None` until its [`look_by`].
+    fn look(&self, now: u64) -> Option<u64>;
+}
+
+/// What is looked at beside, while it is there.
+static BESIDE: Mutex<Vec<Weak<dyn Look>>> = Mutex::new(Vec::new());
+
+/// Looks at `beside` too from now on, while it is there, each time one is due ([`look_by`]).
+pub fn look_at(beside: Weak<dyn Look>) {
+    let mut all = BESIDE.lock();
+    all.retain(|beside| beside.strong_count() > 0);
+    all.push(beside);
+}
+
+/// Asks for a look at `at`, the clock's nanoseconds, or sooner ([`Look`]).
+pub fn look_by(at: u64) {
+    let mut table = OWED.lock();
+    let sooner = table.look.is_none_or(|look| at < look);
+    if sooner {
+        table.look = Some(at);
+    }
+    drop(table);
+    if sooner {
+        SOONER.notify_all();
     }
 }
 
@@ -269,6 +297,11 @@ pub fn say_owed() {
             next = Some(next.map_or(at, |n: u64| n.min(at)));
         }
     }
+    let beside: Vec<_> = BESIDE.lock().iter().filter_map(Weak::upgrade).collect();
+    let next = (beside.iter())
+        .filter_map(|beside| beside.look(now_ns()))
+        .chain(next)
+        .min();
     let mut table = OWED.lock();
     table.look = table.look.into_iter().chain(next).min();
 }
