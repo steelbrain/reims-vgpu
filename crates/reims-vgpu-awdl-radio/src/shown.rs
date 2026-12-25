@@ -22,6 +22,8 @@
 //!   beginning of a join that nothing tells of before, as where the computer goes from one access
 //!   point of its network to another.
 //!
+//! Intel's Wi-Fi 7 cards count as not shown also where `iwlmvm` has one (`WIFI_7`).
+//!
 //! So the first try on another card may still cost the computer its connection for some seconds. The
 //! service then leaves that card alone for good ([`crate::memory`]).
 //!
@@ -60,6 +62,23 @@ const SHOWN: &[(&str, &[Band], &str)] = &[
         "an Intel AX200, firmware 77, Linux 7.3.8: 28 starts and 48 moves beside a connection on \
          channels 149, 153, 1 and 6",
     ),
+];
+
+/// Intel's Wi-Fi 7 cards, by the maker's and the device's numbers: the families Bz and Sc of the
+/// kernel's table (drivers/net/wireless/intel/iwlwifi/pcie/drv.c, `iwl_hw_card_ids`, Linux 7.0). One
+/// goes to `iwlmvm` where the kernel has no `iwlmld`, or where its radio is an older one (iwl-drv.c,
+/// `iwl_drv_is_wifi7_supported`). The run of `iwlmvm` was on none of them, and one, the BE200, is the
+/// card that crashed.
+const WIFI_7: &[&str] = &[
+    "0x8086:0x272b",
+    "0x8086:0xa840",
+    "0x8086:0x7740",
+    "0x8086:0x4d40",
+    "0x8086:0xe440",
+    "0x8086:0xe340",
+    "0x8086:0xd340",
+    "0x8086:0x6e70",
+    "0x8086:0xd240",
 ];
 
 impl Band {
@@ -112,10 +131,12 @@ pub fn keeps(driver: &str, uses: &[Use]) -> bool {
 
 /// The name to go by for a card's `driver`: Intel's is in two parts, and the second, of which there
 /// is one for each kind of card, gives the firmware its orders. `loaded` says whether the kernel has
-/// a module.
-pub fn named(driver: &str, loaded: impl Fn(&str) -> bool) -> String {
+/// a module. A Wi-Fi 7 card, by its `numbers`, is none that `iwlmvm` was shown on, and goes by the
+/// first part's name there, which no run has shown.
+pub fn named(driver: &str, numbers: &str, loaded: impl Fn(&str) -> bool) -> String {
     let parts = ["iwlmld", "iwlmvm", "iwldvm"];
     let part = (parts.into_iter()).find(|part| driver == "iwlwifi" && loaded(part));
+    let part = part.filter(|part| *part != "iwlmvm" || !WIFI_7.contains(&numbers));
     part.unwrap_or(driver).into()
 }
 
@@ -161,9 +182,20 @@ mod tests {
 
     #[test]
     fn intel_s_driver_goes_by_its_second_part() {
-        assert_eq!(named("iwlwifi", |m| m == "iwlmvm"), "iwlmvm");
-        assert_eq!(named("iwlwifi", |m| m == "iwlmld"), "iwlmld");
-        assert_eq!(named("iwlwifi", |_| false), "iwlwifi");
-        assert_eq!(named("mt7921e", |_| true), "mt7921e");
+        let ax200 = "0x8086:0x2723";
+        assert_eq!(named("iwlwifi", ax200, |m| m == "iwlmvm"), "iwlmvm");
+        assert_eq!(named("iwlwifi", ax200, |m| m == "iwlmld"), "iwlmld");
+        assert_eq!(named("iwlwifi", ax200, |_| false), "iwlwifi");
+        assert_eq!(named("mt7921e", "0x14c3:0x0616", |_| true), "mt7921e");
+    }
+
+    #[test]
+    fn a_wifi_7_card_of_intel_s_is_shown_with_no_driver() {
+        for numbers in WIFI_7 {
+            for part in ["iwlmvm", "iwlmld"] {
+                let driver = named("iwlwifi", numbers, |m| m == part);
+                assert!(bands(&driver).is_empty(), "{numbers} with {part}: {driver}");
+            }
+        }
     }
 }

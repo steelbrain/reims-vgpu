@@ -21,6 +21,8 @@ pub struct Seat {
     pub name: String,
     /// Its driver's name ([`shown::named`]).
     pub driver: String,
+    /// Its maker's number and its own, as the kernel writes them.
+    numbers: String,
     /// The kernel's folder of the card's Wi-Fi.
     wifi: PathBuf,
     /// And of the device it is.
@@ -47,7 +49,7 @@ impl Seat {
     pub fn of(card: u32) -> Option<Seat> {
         let mut seat = Seat::within(Path::new("/sys/class/ieee80211"), card)?;
         let loaded = |module: &str| Path::new("/sys/module").join(module).exists();
-        seat.driver = shown::named(&seat.driver, loaded);
+        seat.driver = shown::named(&seat.driver, &seat.numbers, loaded);
         // The tests', whose cards all have one driver.
         #[cfg(feature = "testkit")]
         if let Ok(driver) = std::env::var("RVG_TEST_DRIVER") {
@@ -89,6 +91,7 @@ impl Seat {
         Some(Seat {
             name: format!("{place} {numbers} {driver}"),
             driver,
+            numbers,
             wifi,
             device,
         })
@@ -186,6 +189,7 @@ mod tests {
         assert_eq!(pci.name, "0000:02:00.0 0x1:0x2 one");
         assert_eq!(usb.name, "1-4:1.0 0a:0b ");
         assert_eq!((&*pci.driver, &*usb.driver), ("one", ""));
+        assert_eq!((&*pci.numbers, &*usb.numbers), ("0x1:0x2", "0a:0b"));
         assert!(of(1).is_none());
         // A crash of its own, and one of another device's.
         let dumps = root.join("dumps");

@@ -163,7 +163,8 @@ the 4 minutes that AirDrop's link was on the card beside it, on a network 80 MHz
 and on ones of 20 MHz on channels 1, 6 and 153. No other device was there, so we haven't tried a
 file beside a connection. Nor have we tried another card with this driver, or a wide network on
 2.4 GHz or on channels 36 to 48. On another card, the first try may interrupt your Wi-Fi for some
-seconds. AirDrop then stays off for that card.
+seconds. AirDrop then stays off for that card. Intel's Wi-Fi 7 cards, such as the BE200, count as
+cards with another driver, whichever of Intel's they have.
 
 With such a driver, AirDrop leaves the card while your computer joins a network, wakes up, or has
 lost its connection. The VM has it again by itself, some seconds after your connection stands. A
