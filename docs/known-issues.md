@@ -1207,11 +1207,10 @@ one is out.
 
 ### You need macOS 26 or later to run VMs
 
-On a Mac, reims-vgpu runs on Mesa's KosmicKrisp Vulkan driver, in the build Homebrew makes of it for
-macOS 26 and later. On a Mac running macOS 15 or earlier VMs don't start: QEMU finds no GPU it can
-use and stops. The prebuilt archive carries the driver. Building from source,
-`scripts/install-ctl.sh` installs Homebrew's `mesa` for you on macOS 26 and later, and tells you
-when your Mac's macOS is too old. We've booted arm64
+On a Mac, reims-vgpu runs on Mesa's KosmicKrisp Vulkan driver, which comes with Homebrew's `mesa`.
+Homebrew builds KosmicKrisp only on macOS 26 and later, so on a Mac running macOS 15 or earlier,
+VMs don't start: QEMU finds no GPU it can use and stops. `scripts/install-ctl.sh` installs `mesa`
+for you on macOS 26 and later, and tells you when your Mac's macOS is too old. We've booted arm64
 macOS 27.0.1 to its desktop this way on an M3 Max.
 
 ### macOS may ask whether the VM can reach your local network
