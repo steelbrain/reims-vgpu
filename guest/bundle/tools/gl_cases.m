@@ -117,6 +117,15 @@ static void setupOrthoRange(GLuint p) {
 	orthoDepth(p, 1, GL_LESS);
 	glDepthRange(0.4, 0.6);
 }
+// Every depth at 0.3; and the range the other way round, where the quad's 0.25 is at 0.75.
+static void setupOrthoRangeSingle(GLuint p) {
+	orthoDepth(p, 1, GL_LESS);
+	glDepthRange(0.3, 0.3);
+}
+static void setupOrthoRangeReversed(GLuint p) {
+	orthoDepth(p, 1, GL_LESS);
+	glDepthRange(1, 0);
+}
 
 // Linear filtering of a 2x1 texture, black then white, sampled at its middle: grey.
 static void setupLinear(GLuint p) {
@@ -770,6 +779,9 @@ static const Case kCases[] = {
     {"ortho-nearer-than-cleared", VSORTHO("2.5"), FSDEPTH, setupOrthoCleared03, 0, {64, 255, 0, 255}, 1},
     {"ortho-farther-than-cleared", VSORTHO("2.5"), FSDEPTH, setupOrthoCleared02, 0, CLEARED, 1},
     {"ortho-depth-range", VSORTHO("2.5"), FSDEPTH, setupOrthoRange, 0, {115, 255, 0, 255}, 1},
+    {"ortho-depth-range-single", VSORTHO("2.5"), FSDEPTH, setupOrthoRangeSingle, 0, {77, 255, 0, 255}, 1},
+    {"ortho-depth-range-reversed", VSORTHO("2.5"), FSDEPTH, setupOrthoRangeReversed, 0, {191, 255, 0, 255}, 1},
+    {"ortho-depth-range-reversed-near", VSORTHO("0.1"), FSDEPTH, setupOrthoRangeReversed, 0, {252, 255, 0, 255}, 1},
     {"constant", VS41, FS41("void main() { o = vec4(0.25, 0.5, 0.75, 1.0); }"), NULL, 0, {64, 128, 191, 255}, 1},
     {"varying", VS41, FS41("void main() { o = vec4(uv, 0.0, 1.0); }"), NULL, 0, {128, 128, 0, 255}, 2},
     {"fragcoord", VS41, FS41("void main() { o = vec4(gl_FragCoord.xy / 64.0, 0.0, 1.0); }"), NULL, 0, {129, 129, 0, 255}, 2},
