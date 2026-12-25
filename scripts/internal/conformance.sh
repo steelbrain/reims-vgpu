@@ -7,8 +7,10 @@
 # h264-check.sh and hevc-check.sh write their test streams with x264, x265 and kvazaar, and take a stream that
 # is there already. DIR, which every machine has, keeps the encoders' streams, in a folder named for the two
 # scripts, which say what the streams are. A green run on a machine with the encoders leaves its streams there,
-# and a run on one without kvazaar takes them. The references and what the scripts craft from the streams are
-# made again in each run. Without STREAMS the machine needs the encoders.
+# and a run on one without kvazaar takes them, with the lists the two scripts write of the streams to refuse and
+# of the range extensions' (refused.txt, range-extensions.txt), which the ignored VA-API tests read beside them.
+# The references and what the scripts craft from the streams are made again in each run. Without STREAMS the
+# machine needs the encoders.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -43,3 +45,7 @@ if [ -n "$ready" ] && [ ! -d "$ready" ]; then
   mv -T "$part" "$ready" || rm -r "$part"
   echo "conformance: left the streams in $ready"
 fi
+# The lists, which a folder from before they were kept lacks.
+for list in h264-check/refused.txt hevc-check/refused.txt hevc-check/range-extensions.txt; do
+  [ -z "$ready" ] || [ -e "$ready/$list" ] || cp "build/$list" "$ready/$list"
+done
